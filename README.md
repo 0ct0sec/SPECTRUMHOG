@@ -61,7 +61,10 @@ python3 -m hog --demo          # synthetic signals, no hardware
 ```
 
 Needs Python 3.11 with `pyserial` and `numpy` (both in Debian) and a
-truecolor terminal (falls back to 256 colours). Keys inside the app:
+truecolor terminal (falls back to 256 colours). If the radio is absent or
+the port stops answering, hog waits and opens it again, then puts the gain
+and bandwidth back. A command the firmware rejects is shown and does not
+reconnect. Keys inside the app:
 
 | Key | Action |
 | --- | --- |

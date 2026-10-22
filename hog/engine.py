@@ -99,6 +99,8 @@ class Engine(threading.Thread):
         self.cmds: queue.Queue = queue.Queue()
         self.radio = None
         self.stop_flag = False
+        self.retry_s = 2.0
+        self._link_failures = 0
         self._bytes_mark = (time.monotonic(), 0)
         self._prev_mode = "PANO"
         self._shapes = {}
@@ -202,24 +204,87 @@ class Engine(threading.Thread):
                 self.state.bytes_per_s = (self.radio.bytes_in - b0) / (now - t0)
             self._bytes_mark = (now, self.radio.bytes_in)
 
+    def _wait(self, seconds: float) -> bool:
+        """Sleep, still applying queued commands. Returns False if quitting."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end and not self.stop_flag:
+            self._drain_cmds(min(0.2, max(0.0, end - time.monotonic())))
+        return not self.stop_flag
+
+    def _restore_receiver(self, gain, bandwidth: int):
+        try:
+            if gain is None:
+                self.radio.gain_hardware()
+            else:
+                self.radio.gain_manual(int(gain))
+            if bandwidth:
+                self.radio.bandwidth(int(bandwidth))
+        except HogError as e:
+            self.log("settings not restored: %s" % e)
+
+    def _connect(self):
+        """Open a radio, replacing one that has stopped answering."""
+        old = self.radio
+        self.radio = None
+        if old is not None:
+            try:
+                old.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self.radio = self.radio_factory()
+        info = self.radio.open()
+        try:
+            temp = self.radio.temperature()
+        except HogError:
+            temp = None
+        with self.lock:
+            s = self.state
+            s.connected = True
+            s.error = ""
+            s.device = "%s on %s" % (info.family, getattr(self.radio, "port_name", "demo"))
+            s.fw = " ".join((info.hog or info.fwopt or "esp-sdr").replace("FWOPT ", "").replace("HOG ", "hog ").split()[:3])
+            s.temperature = temp
+            gain, bandwidth = s.gain, s.bandwidth
+        self.log("connected: %s (%s)" % (s.device, s.fw))
+        self.radio.log = lambda line: None
+        self._link_failures = 0
+        self._restore_receiver(gain, bandwidth)
+
     # ------------------------------------------------------------ main loop
     def run(self):
         s = self.state
         try:
-            self.radio = self.radio_factory()
-            info = self.radio.open()
-            with self.lock:
-                s.connected = True
-                s.device = "%s on %s" % (info.family, getattr(self.radio, "port_name", "demo"))
-                s.fw = " ".join((info.hog or info.fwopt or "esp-sdr").replace("FWOPT ", "").replace("HOG ", "hog ").split()[:3])
-                s.temperature = self.radio.temperature()
-            self.log("connected: %s (%s)" % (s.device, s.fw))
-            self.radio.log = lambda line: None
-        except HogError as e:
-            with self.lock:
-                s.error = "connect failed: %s" % e
-            self.log(s.error)
-            return
+            while not self.stop_flag:
+                try:
+                    self._connect()
+                except (HogError, OSError) as e:
+                    with self.lock:
+                        s.connected = False
+                        s.error = "connect failed: %s" % e
+                    self.log(s.error)
+                    if not self._wait(self.retry_s):
+                        break
+                    continue
+                if not self._serve():
+                    break
+                if not self._wait(0.5):
+                    break
+        finally:
+            try:
+                if self.radio:
+                    self.radio.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _serve(self) -> bool:
+        """Run the current mode until quit or the link is given up.
+
+        Returns False when the thread should stop. A dropped port, or three
+        sync failures in a row, returns True so run() opens the radio again.
+        A protocol ERR does not; that is the firmware refusing a command,
+        and reopening would only retune it.
+        """
+        s = self.state
         last_temp = time.monotonic()
         while not self.stop_flag:
             try:
@@ -257,18 +322,29 @@ class Engine(threading.Thread):
                 try:
                     self.radio.sync()
                     self.radio.mhz = -1
-                except HogError as e2:
+                    self._link_failures = 0
+                except (HogError, OSError) as e2:
+                    self._link_failures += 1
                     self.log("resync failed: %s" % e2)
-                    time.sleep(0.5)
+                    with self.lock:
+                        s.error = "resync failed: %s" % e2
+                        if self._link_failures >= 3:
+                            s.connected = False
+                    if self._link_failures >= 3:
+                        return True
+                    self._wait(0.5)
             except HogError as e:
                 self.log("error: %s" % e)
                 with self.lock:
                     s.error = str(e)
-                time.sleep(0.2)
-        try:
-            self.radio.close()
-        except Exception:  # noqa: BLE001
-            pass
+                self._wait(0.2)
+            except OSError as e:
+                self.log("radio failed: %s" % e)
+                with self.lock:
+                    s.connected = False
+                    s.error = "radio failed: %s" % e
+                return True
+        return False
 
     # ------------------------------------------------------------ modes
     def _pano_once(self):

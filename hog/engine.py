@@ -7,7 +7,7 @@ Modes
   LIVE   snapshot spectra at one centre frequency (SPEC), or the continuous
          engine (CSPEC) when `continuous` is set
   BLE    GFSK packet catcher cycling the three advertising channels
-  WIFI   one Wi-Fi survey (SPECTRUMHOG firmware), then back to the previous mode
+  WIFI   one Wi-Fi survey of both bands (SPECTRUMHOG firmware), then back to the previous mode
 
 Commands from the UI arrive through a queue; results are written under a lock.
 """
@@ -76,6 +76,7 @@ class State:
     ble_devices: dict = field(default_factory=dict)
     ble_packets: int = 0
     ble_channel: int = 37
+    ble_hop: bool = True            # false: stay on ble_channel until hopping is resumed
     # Wi-Fi survey
     aps: list = field(default_factory=list)
     survey_time: float = 0.0
@@ -86,7 +87,7 @@ class State:
     log: collections.deque = field(default_factory=lambda: collections.deque(maxlen=200))
     peak_hold: bool = True
     paused: bool = False
-    new_rows: list = field(default_factory=list)   # rows pushed for the waterfall since last UI read
+    wf_acc: Optional[np.ndarray] = None   # max-hold waterfall row since the UI last took it
 
 
 class Engine(threading.Thread):
@@ -131,7 +132,7 @@ class Engine(threading.Thread):
                     if s.mode != args[0]:
                         self._prev_mode = s.mode if s.mode != "WIFI" else self._prev_mode
                         s.mode = args[0]
-                        s.new_rows = []
+                        s.wf_acc = None
                 return True
             if cmd == "band":
                 with self.lock:
@@ -166,11 +167,20 @@ class Engine(threading.Thread):
                     if cmd in ("rate", "nfft", "continuous"):
                         s.live_peak = None
                 return cmd in ("rate", "nfft", "navg", "continuous") and s.mode == "LIVE"
+            if cmd == "ble_channel":
+                with self.lock:
+                    s.ble_channel = int(args[0])
+                    s.ble_hop = False
+                return True
+            if cmd == "ble_hop":
+                with self.lock:
+                    s.ble_hop = bool(args[0])
+                return True
             if cmd == "clear":
                 with self.lock:
                     s.pano_peak = None
                     s.live_peak = None
-                    s.new_rows = []
+                    s.wf_acc = None
                 return False
             if cmd == "capture":
                 self._capture(int(args[0]) if args else 16384)
@@ -240,7 +250,10 @@ class Engine(threading.Thread):
                 self._bytes_rate()
                 self._drain_cmds(0.0)
             except HogTimeout as e:
-                self.log("timeout: %s" % e)
+                msg = "timeout: %s" % e
+                self.log(msg)
+                with self.lock:
+                    s.error = msg
                 try:
                     self.radio.sync()
                     self.radio.mhz = -1
@@ -303,9 +316,7 @@ class Engine(threading.Thread):
             s.sweeps_per_s = 0.8 * s.sweeps_per_s + 0.2 / max(dt, 1e-3) if s.sweeps_per_s else 1.0 / max(dt, 1e-3)
             if s.peak_hold:
                 s.pano_peak = pano.copy() if s.pano_peak is None or len(s.pano_peak) != len(pano) else np.maximum(s.pano_peak, pano)
-            s.new_rows.append(pano)
-            if len(s.new_rows) > 8:
-                s.new_rows = s.new_rows[-8:]
+            self._push_row(pano)
 
     def _live_once(self):
         s = self.state
@@ -324,9 +335,16 @@ class Engine(threading.Thread):
             s.frames_per_s = 0.9 * s.frames_per_s + 0.1 / max(dt, 1e-3) if s.frames_per_s else 1.0 / max(dt, 1e-3)
             if s.peak_hold:
                 s.live_peak = db.copy() if s.live_peak is None or len(s.live_peak) != len(db) else np.maximum(s.live_peak, db)
-            s.new_rows.append(db)
-            if len(s.new_rows) > 8:
-                s.new_rows = s.new_rows[-8:]
+            self._push_row(db)
+
+    def _push_row(self, db: np.ndarray):
+        """Max-hold one waterfall row until the UI takes it. The lock is held."""
+        s = self.state
+        row = np.asarray(db, dtype=float)
+        if s.wf_acc is None or len(s.wf_acc) != len(row):
+            s.wf_acc = row.copy()
+        else:
+            np.maximum(s.wf_acc, row, out=s.wf_acc)
 
     def _live_continuous(self):
         """CSPEC: continuous max-hold spectra; one waterfall row per block."""
@@ -357,9 +375,7 @@ class Engine(threading.Thread):
                     s.frames_per_s = lines / el if el > 0 else 0.0
                     if s.peak_hold:
                         s.live_peak = db.copy() if s.live_peak is None or len(s.live_peak) != len(db) else np.maximum(s.live_peak, db)
-                    s.new_rows.append(db)
-                    if len(s.new_rows) > 8:
-                        s.new_rows = s.new_rows[-8:]
+                    self._push_row(db)
                 self._bytes_rate()
                 if self._drain_cmds(0.0) or self.stop_flag or s.paused:
                     break
@@ -369,7 +385,12 @@ class Engine(threading.Thread):
     def _ble_round(self):
         """One advertising channel for ~1.2 s with a fixed gain (the AGC breaks GFSK)."""
         s = self.state
-        chan = s.ble_channel
+        now = time.time()
+        with self.lock:
+            dead = [k for k, d in s.ble_devices.items() if now - d.get("last", now) > 60]
+            for k in dead:
+                del s.ble_devices[k]
+            chan = s.ble_channel
         self.radio.set_freq(BLE_ADV[chan])
         prev_gain = s.gain
         if prev_gain is None:
@@ -404,17 +425,24 @@ class Engine(threading.Thread):
             if prev_gain is None:
                 self.radio.gain_hardware()
         with self.lock:
-            s.ble_channel = {37: 38, 38: 39, 39: 37}[chan]
+            if s.ble_hop and s.ble_channel == chan:
+                s.ble_channel = {37: 38, 38: 39, 39: 37}[chan]
 
     def _survey(self):
         s = self.state
         if "HOG" not in self.radio.info.caps:
             self.log("firmware has no SURVEY; Wi-Fi labels unavailable")
+            with self.lock:
+                s.error = "firmware has no SURVEY"
             return
-        band = 2 if s.band == "2.4" else 5
         t = time.monotonic()
-        res = self.radio.survey(120, band)
-        aps = sorted(res["aps"], key=lambda a: -a[2])
+        res = self.radio.survey(120, 0)
+        best = {}
+        for ap in res["aps"]:
+            prev = best.get(ap[0])
+            if prev is None or ap[2] > prev[2]:
+                best[ap[0]] = ap
+        aps = sorted(best.values(), key=lambda a: -a[2])
         with self.lock:
             s.aps = aps
             s.survey_time = time.time()

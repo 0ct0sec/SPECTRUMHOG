@@ -44,11 +44,12 @@ HELP = [
     "  1 / 2       panorama 2.4 GHz / 5 GHz (device sweep, stitched)",
     "  3 / Enter   live spectrum at the cursor frequency",
     "  4           BLE advertising catcher (channels 37/38/39)",
-    "  5           Wi-Fi survey: label the panorama with network names",
+    "  5           Wi-Fi survey of both bands, then label the panorama",
     "  Tab         next mode        Space  pause",
     ("TUNING", theme.OVERLAY_TITLE),
     "  Left/Right  cursor or centre -/+ 1 MHz      PgUp/PgDn  -/+ 20 MHz",
     "  Home/End    band edges     f  type a frequency in MHz",
+    "  In BLE, Left/Right locks one advertising channel; t resumes hopping",
     ("RECEIVER", theme.OVERLAY_TITLE),
     "  g / G       gain index down / up (PHY table index)   a  hardware AGC",
     "  b           analog bandwidth (0 = widest)   r  sample rate   n  FFT size",
@@ -270,6 +271,12 @@ class App:
             e.post("mode", order[(order.index(s.mode) + 1) % len(order)] if s.mode in order else "PANO")
         elif key == "SPACE":
             e.post("paused", not s.paused)
+        elif s.mode == "BLE" and key in ("LEFT", "RIGHT"):
+            order = [37, 38, 39]
+            i = order.index(s.ble_channel) if s.ble_channel in order else 0
+            i = (i + (-1 if key == "LEFT" else 1)) % len(order)
+            e.post("ble_channel", order[i])
+            self.say("BLE %d, hop off" % order[i])
         elif key in ("LEFT", "RIGHT", "PGUP", "PGDN", "HOME", "END"):
             step = {"LEFT": -1, "RIGHT": 1, "PGUP": -20, "PGDN": 20}.get(key, 0)
             band = BANDS[s.band]
@@ -291,7 +298,11 @@ class App:
         elif key == "v":
             e.post("navg", {1: 2, 2: 4, 4: 8, 8: 16, 16: 1}.get(s.navg, 4))
         elif key == "t":
-            e.post("continuous", not s.continuous)
+            if s.mode == "BLE":
+                e.post("ble_hop", not s.ble_hop)
+                self.say("BLE hop %s" % ("off" if s.ble_hop else "on"))
+            else:
+                e.post("continuous", not s.continuous)
         elif key == "p":
             e.post("peak_hold", not s.peak_hold)
         elif key == "x":
@@ -339,10 +350,12 @@ class App:
             pano, pano_peak = s.pano, s.pano_peak
             live, live_peak = s.live, s.live_peak
             pano_f0, pano_f1, live_f0, live_f1 = s.pano_f0, s.pano_f1, s.live_f0, s.live_f1
-            new_rows, s.new_rows = s.new_rows, []
+            wf_row, s.wf_acc = s.wf_acc, None
             aps = list(s.aps)
             devices = dict(s.ble_devices)
             err, survey_time = s.error, s.survey_time
+            last_capture = s.last_capture
+            ble_channel, ble_hop = s.ble_channel, s.ble_hop
             centre, paused, gain = s.centre_mhz, s.paused, s.gain
             peak_hold, connected = s.peak_hold, s.connected
             device, fw = s.device, s.fw
@@ -353,6 +366,14 @@ class App:
         if survey_time and survey_time != getattr(self, "_seen_survey", 0.0):
             self._seen_survey = survey_time
             self.say("survey: %d networks" % len(aps))
+        if connected and err and err != getattr(self, "_seen_err", ""):
+            self._seen_err = err
+            self.say(err, 3.5)
+        elif not err:
+            self._seen_err = ""
+        if last_capture and last_capture != getattr(self, "_seen_capture", ""):
+            self._seen_capture = last_capture
+            self.say("saved %s" % os.path.basename(last_capture), 3.0)
         mode_items = [("1", "2.4G"), ("2", "5G"), ("3", "LIVE"), ("4", "BLE"), ("5", "WIFI"), ("H", "Help"), ("Q", "Quit")]
         widgets.draw_menu_bar(scr, 0, mode_items)
         title = {"PANO": "%s PANORAMA" % BANDS[band]["name"], "LIVE": "LIVE %.0f MHz" % centre,
@@ -363,10 +384,10 @@ class App:
         scr.box(0, 1, scr.w, scr.h - 3, theme.BORDER, None, theme.DOUBLE, "SPECTRUMHOG  " + title, theme.TITLE, title_right=right)
         ix, iy, iw, ih = 1, 2, scr.w - 2, scr.h - 5
         if mode == "BLE":
-            self._draw_ble(ix, iy, iw, ih, devices)
+            self._draw_ble(ix, iy, iw, ih, devices, ble_channel, ble_packets, ble_hop)
         else:
             self._draw_spectrum_area(ix, iy, iw, ih, mode, band, pano, pano_peak, live, live_peak,
-                                     pano_f0, pano_f1, live_f0, live_f1, new_rows, aps,
+                                     pano_f0, pano_f1, live_f0, live_f1, wf_row, aps,
                                      centre, peak_hold, connected, err)
         # status + key bars. Trailing fields are dropped by the bar when the line is short.
         left = "%s │ %s" % (device or "no device", fw) if connected else (err or "connecting...")
@@ -380,8 +401,12 @@ class App:
         rightbar = "%s%s │ %.0f kB/s │ %s │ ui %.0f fps" % (rates, extra, bytes_per_s / 1000.0,
                                                            "%.1f°C" % temperature if temperature else "--°C", self.fps)
         widgets.draw_status_bar(scr, scr.h - 2, left, rightbar)
-        keys = [("←→", "tune"), ("F", "mhz"), ("Pg", "±20"), ("G", "gain"), ("A", "agc"), ("B", "bw"), ("R", "rate"), ("N", "fft"),
-                ("T", "cont"), ("P", "peak"), ("X", "clr"), ("C", "cap"), ("W", "wifi"), ("L", "log")]
+        if mode == "BLE":
+            keys = [("←→", "chan"), ("T", "hop"), ("F", "mhz"), ("G", "gain"), ("A", "agc"), ("P", "peak"),
+                    ("X", "clr"), ("C", "cap"), ("L", "log")]
+        else:
+            keys = [("←→", "tune"), ("F", "mhz"), ("Pg", "±20"), ("G", "gain"), ("A", "agc"), ("B", "bw"), ("R", "rate"), ("N", "fft"),
+                    ("T", "cont"), ("P", "peak"), ("X", "clr"), ("C", "cap"), ("W", "wifi"), ("L", "log")]
         widgets.draw_menu_bar(scr, scr.h - 1, keys, theme.MENU_BG, theme.MENU_FG, theme.CYAN)
         if self.tune_entry is not None:
             t = " tune %s_ MHz " % self.tune_entry
@@ -395,7 +420,7 @@ class App:
         self.resized = False
 
     def _draw_spectrum_area(self, x, y, w, h, mode, band, pano, pano_peak, live, live_peak,
-                            pano_f0, pano_f1, live_f0, live_f1, new_rows, aps,
+                            pano_f0, pano_f1, live_f0, live_f1, wf_row, aps,
                             centre, peak_hold, connected, err):
         scr = self.scr
         if mode in ("PANO", "WIFI"):
@@ -419,13 +444,13 @@ class App:
             self._wf_pending = None
             self._range_snap = 3
             self.wf_mode = wf_key
-        if new_rows:
-            # Pace the waterfall at about five rows per second: rows arriving in
-            # between are max-held so short bursts stay visible, and the terminal
-            # is not flooded with escape sequences at 26 sweeps/s.
-            for row in new_rows:
-                r = widgets.resample_max(np.asarray(row, dtype=float), plot_w)
-                self._wf_pending = r if self._wf_pending is None or len(self._wf_pending) != len(r) else np.maximum(self._wf_pending, r)
+            wf_row = None   # this row was measured on the previous span
+        if wf_row is not None:
+            # Pace the waterfall at about five rows per second. The engine has
+            # already max-held everything since the previous frame, so a burst
+            # between draws is not dropped on the way to this slower pace.
+            r = widgets.resample_max(np.asarray(wf_row, dtype=float), plot_w)
+            self._wf_pending = r if self._wf_pending is None or len(self._wf_pending) != len(r) else np.maximum(self._wf_pending, r)
         now = time.monotonic()
         if self._wf_pending is not None and now - self._wf_last >= WF_ROW_S:
             self.wf.push(self._wf_pending)
@@ -475,8 +500,8 @@ class App:
                 age = max(1, round(2 * (wf_h - 1) * WF_ROW_S))
                 scr.put(x, wf_y + wf_h - 1, "%ds" % age, theme.DIM)
 
-    def _draw_ble(self, x, y, w, h, devices):
-        scr, s = self.scr, self.state
+    def _draw_ble(self, x, y, w, h, devices, channel, packets, hop):
+        scr = self.scr
         rows = sorted(devices.values(), key=lambda d: -d.get("rssi", -99))
         hdr = "%-17s %-12s %6s %5s %4s  %-10s %s" % ("ADDRESS", "PDU", "dBFS", "N", "CRC", "VENDOR", "NAME")
         scr.put(x + 1, y, hdr, theme.LABEL, None, True, maxw=w - 2)
@@ -490,8 +515,8 @@ class App:
                                                            d.get("crc_ok", 0), d.get("vendor", "")[:10], d.get("name", ""))
             scr.put(x + 1, y + 2 + i, line, fg, None, maxw=w - 12)
             scr.put(x + w - 10, y + 2 + i, bar, theme.LIME if age < 2 else theme.DIM)
-        foot = "channel %d (%d MHz)  packets %d  devices %d   gain fixed at 60 while catching" % (
-            s.ble_channel, BLE_ADV[s.ble_channel], s.ble_packets, len(rows))
+        foot = "channel %d (%d MHz, %s)  packets %d  devices %d   gain fixed at 60 while catching" % (
+            channel, BLE_ADV[channel], "locked" if not hop else "hopping", packets, len(rows))
         scr.put(x + 1, y + h - 1, foot, theme.DIM, None, maxw=w - 2)
 
     # ------------------------------------------------------------ main loop

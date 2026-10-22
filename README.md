@@ -67,8 +67,8 @@ truecolor terminal (falls back to 256 colours). Keys inside the app:
 | --- | --- |
 | `1` / `2` | 2.4 GHz / 5 GHz panorama (device sweep, stitched on the uConsole) |
 | `3` / Enter | live spectrum and waterfall at the cursor frequency |
-| `4` | BLE advertising catcher (packets decoded from the raw I/Q) |
-| `5` | Wi-Fi survey; `w` toggles network labels, `W` opens the list (Enter tunes) |
+| `4` | BLE advertising catcher; Left/Right locks a channel, `t` resumes hopping |
+| `5` | Wi-Fi survey of both bands; `w` toggles labels, `W` opens the list (Enter tunes) |
 | Left/Right, PgUp/PgDn, Home/End | tune 1 MHz, 20 MHz, band edges |
 | `f` | type a frequency in MHz (Enter tunes, Esc cancels) |
 | `g`/`G`, `a` | gain index down/up, hardware AGC |

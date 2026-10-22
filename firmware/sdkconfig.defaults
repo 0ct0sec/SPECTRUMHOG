@@ -1,0 +1,41 @@
+# SPECTRUMHOG firmware defaults (Seeed Studio XIAO ESP32-C5).
+# Based on ESPsoup's sdkconfig.defaults.esp32c5; C5 is the only target.
+CONFIG_IDF_TARGET="esp32c5"
+# XIAO ESP32-C5 flash size; verified with "esptool flash_id" on the bench.
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_ESP_PHY_ENABLE_CERT_TEST=y
+CONFIG_ESP_PHY_DEBUG=y
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+CONFIG_FREERTOS_HZ=1000
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+# CONFIG_PM_ENABLE is not set
+# Leave enough non-modem SRAM for static data and task stacks.
+# CONFIG_ESP_WIFI_IRAM_OPT is not set
+# CONFIG_ESP_WIFI_EXTRA_IRAM_OPT is not set
+# CONFIG_ESP_WIFI_RX_IRAM_OPT is not set
+# CONFIG_ESP_WIFI_SLP_IRAM_OPT is not set
+# CONFIG_ESP_PHY_IRAM_OPT is not set
+# CONFIG_ESP_WIFI_AMPDU_TX_ENABLED is not set
+# CONFIG_ESP_WIFI_AMPDU_RX_ENABLED is not set
+
+# Native USB (the XIAO's USB-C port) and the UART0 bridge share the burst receiver.
+CONFIG_ESP_SDR_UART_ENABLED=y
+CONFIG_ESP_SDR_UART_BAUD=2000000
+CONFIG_ESP_SDR_UART_TX_PIN=11
+CONFIG_ESP_SDR_UART_RX_PIN=12
+
+# Fewer static Wi-Fi RX buffers leave more heap for the continuous engine.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4
+
+# Continuous capture runs the main task for seconds without yielding; the task
+# watchdog would print a register dump into the USB stream.
+# CONFIG_ESP_TASK_WDT_EN is not set
+# GDMA/PARLIO driver code stays in flash: in IRAM it pushed the largest heap
+# block below the 48 KiB the continuous engine needs.
+# CONFIG_GDMA_CTRL_FUNC_IN_IRAM is not set
+# CONFIG_GDMA_ISR_HANDLER_IN_IRAM is not set
+# CONFIG_PARLIO_TX_ISR_HANDLER_IN_IRAM is not set
+# CONFIG_PARLIO_RX_ISR_HANDLER_IN_IRAM is not set

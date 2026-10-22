@@ -1,0 +1,39 @@
+SPECTRUMHOG firmware
+====================
+
+This directory is a derivative work of two GPL-3.0 projects, reduced to the
+ESP32-C5 target and extended with SPECTRUMHOG commands (main/hog/).
+
+  ESP-SDR            Copyright (C) ESP-SDR contributors (ESPARGOS)
+                     https://github.com/ESPARGOS/esp-sdr   GPL-3.0-or-later
+  ESPsoup additions  Copyright (C) 2026 ESPsoup contributors / Peter Holzhauser
+                     https://github.com/pit711/espsoup-firmware   GPL-3.0-or-later
+  SPECTRUMHOG        Copyright (C) 2026 0ct0 <0ct0sec@users.noreply.github.com>   GPL-3.0-or-later
+
+Provenance of the vendored files (ESPsoup tree, which includes ESP-SDR):
+
+  main/families/c5_c6_c61/   receiver, register-level engine, DSP, continuous
+                             engine, demodulators, DC calibration, PARLIO path
+  main/targets/esp32c5/      chip addresses, tuning paths, SRAM linker guard
+  main/common/               burst serial transport, gain, limits, bandwidth,
+                             tuning range, on-chip spectrum protocol
+  main/diagnostics/          optional register probes (not in release builds)
+  main/Kconfig.projbuild     UART transport options
+  tests/, tools/             ESPsoup host tests and the spectrum checker
+  docs/                      upstream protocol and mechanism documentation
+  components/esp-dsp         Espressif ESP-DSP (Apache-2.0), pinned submodule
+
+The ESPsoup NOTICE is kept verbatim as NOTICE.espsoup; it also records that the
+PARLIO path and the TUNEM 5 tuning sequence follow ideas of the C5VRX project
+(GPL-3.0-only) without copying its code.
+
+Every upstream command and reply is unchanged, so the ESP-SDR browser viewer
+and the ESPsoup app keep working with this firmware. SPECTRUMHOG commands are
+announced by new CAPS tokens.
+
+Binary builds contain ESP-IDF including Espressif's binary Wi-Fi/PHY libraries
+(Apache-2.0). Anyone distributing SPECTRUMHOG binaries must make the matching
+source available (GPLv3 section 6): the commit of this repository and the
+pinned ESP-IDF revision below.
+
+Pinned ESP-IDF: master commit 25fe69f946311abdaf9ad56591f25fedbc20ac98

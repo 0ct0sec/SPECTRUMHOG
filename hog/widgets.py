@@ -230,12 +230,21 @@ def draw_status_bar(scr: Screen, y: int, left: str, right: str = "", bg=theme.ST
         scr.put(max(1, scr.w - 1 - len(right_fit)), y, right_fit, fg, bg, False, maxw=scr.w - 2)
 
 
+def _line_segments(ln):
+    """A line is a string, a (text, colour) pair, or a list of those pairs."""
+    if isinstance(ln, list):
+        return [(str(t), fg) for t, fg in ln]
+    if isinstance(ln, tuple):
+        return [(str(ln[0]), ln[1])]
+    return [(str(ln), theme.OVERLAY_FG)]
+
+
 class Overlay:
     """A centred DOS dialog with a drop shadow. Content is a list of lines or
     (text, fg) tuples; an optional selectable list with a highlighted row."""
 
     def __init__(self, title: str, lines: Sequence, width: Optional[int] = None, height: Optional[int] = None,
-                 footer: str = "Esc close", selectable: bool = False, select_min: int = 0):
+                 footer: str = "Esc close", selectable: bool = False, select_min: int = 0, follow_end: bool = False):
         self.title = title
         self.lines = list(lines)
         self.width = width
@@ -245,12 +254,14 @@ class Overlay:
         self.select_min = select_min
         self.selected = select_min
         self.scroll = 0
+        self.follow_end = follow_end
+        self.user_scrolled = False
 
     def draw(self, scr: Screen):
-        inner = []
-        for ln in self.lines:
-            inner.append(ln if isinstance(ln, tuple) else (str(ln), theme.OVERLAY_FG))
-        w = self.width or min(scr.w - 6, max(len(self.title) + 6, max((len(t) for t, _ in inner), default=20) + 4, len(self.footer) + 6))
+        inner = [_line_segments(ln) for ln in self.lines]
+        texts = ["".join(t for t, _ in segs) for segs in inner]
+        footer = self.footer
+        w = self.width or min(scr.w - 6, max(len(self.title) + 6, max((len(t) for t in texts), default=20) + 4, len(footer) + 6))
         w = max(20, min(w, scr.w - 4))
         h = self.height or min(scr.h - 4, len(inner) + 4)
         h = max(5, min(h, scr.h - 2))
@@ -258,30 +269,45 @@ class Overlay:
         y = (scr.h - h) // 2
         scr.box(x, y, w, h, theme.OVERLAY_BORDER, theme.OVERLAY_BG, theme.DOUBLE, self.title, theme.OVERLAY_TITLE, shadow=True)
         rows = h - 4
+        max_scroll = max(0, len(inner) - rows)
         if self.selectable:
             if self.selected < self.scroll:
                 self.scroll = self.selected
             elif self.selected >= self.scroll + rows:
                 self.scroll = self.selected - rows + 1
+        elif self.follow_end and not self.user_scrolled:
+            self.scroll = max_scroll
+        self.scroll = max(0, min(self.scroll, max_scroll))
+        if max_scroll:
+            footer = self.footer + "  ↑↓"
         for i in range(rows):
             idx = self.scroll + i
             if idx >= len(inner):
                 break
-            text, fg = inner[idx]
+            text, segs = texts[idx], inner[idx]
             if self.selectable and idx == self.selected:
                 scr.fill(x + 1, y + 2 + i, w - 2, 1, " ", theme.SELECT_FG, theme.SELECT_BG)
                 scr.put(x + 2, y + 2 + i, text, theme.SELECT_FG, theme.SELECT_BG, True, maxw=w - 4)
             else:
-                scr.put(x + 2, y + 2 + i, text, fg, theme.OVERLAY_BG, maxw=w - 4)
-        if len(inner) > rows:
-            pos = int((self.scroll / max(1, len(inner) - rows)) * (rows - 1))
+                cx = x + 2
+                for part, fg in segs:
+                    scr.put(cx, y + 2 + i, part, fg, theme.OVERLAY_BG, maxw=x + w - 2 - cx)
+                    cx += len(part)
+        if max_scroll:
+            pos = int((self.scroll / max_scroll) * (rows - 1))
             for i in range(rows):
                 scr.cell(x + w - 1, y + 2 + i, "█" if i == pos else "░", theme.OVERLAY_BORDER, theme.OVERLAY_BG)
-        scr.put(x + w - 2 - len(self.footer), y + h - 1, " %s " % self.footer, theme.OVERLAY_TITLE, theme.OVERLAY_BG, maxw=w - 2)
+        foot = " %s " % footer
+        fx = max(x + 1, x + w - 1 - len(foot) - 1)
+        scr.put(fx, y + h - 1, foot, theme.OVERLAY_TITLE, theme.OVERLAY_BG, maxw=x + w - 1 - fx)
 
     def move(self, delta: int):
         if self.selectable and self.lines:
             self.selected = max(self.select_min, min(len(self.lines) - 1, self.selected + delta))
+
+    def scroll_by(self, delta: int):
+        self.user_scrolled = True
+        self.scroll = max(0, self.scroll + delta)
 
 
 def draw_logo(scr: Screen, y: int, color=theme.MAGENTA, small: bool = False):

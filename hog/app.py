@@ -61,6 +61,68 @@ HELP = [
     ("TOOLS", theme.OVERLAY_TITLE),
     "  c  capture I/Q to captures/ (SigMF)   l  log   h or F1  this help   q  quit",
 ]
+# Two columns for a wide, short terminal. The long form above is one column
+# and needs a scroll on 27 rows; these lines are short enough to sit side by
+# side on the uConsole's 124 columns.
+_HELP_LEFT = [
+    ("MODES", theme.OVERLAY_TITLE),
+    "  1 / 2      panorama, 2.4 GHz / 5 GHz",
+    "  3 / Enter  live spectrum at the cursor",
+    "  4          BLE catcher, channels 37-39",
+    "  5          Wi-Fi survey of both bands",
+    "  Tab        next mode       Space pause",
+    ("TUNING", theme.OVERLAY_TITLE),
+    "  Left/Right 1 MHz     PgUp/PgDn 20 MHz",
+    "  Home / End band edges",
+    "  f          type a frequency in MHz",
+    "  BLE        Left/Right locks, t hops",
+]
+_HELP_RIGHT = [
+    ("RECEIVER", theme.OVERLAY_TITLE),
+    "  g / G      gain down / up      a  AGC",
+    "  b          bandwidth      r  rate",
+    "  n          FFT size       v  averages",
+    "  t          continuous engine (live)",
+    "",
+    ("DISPLAY", theme.OVERLAY_TITLE),
+    "  p          peak hold      x  clear",
+    "  w          labels on/off",
+    "  W          network list, Enter tunes",
+    "  [ ]        dB floor     { } ceiling",
+    "  z          auto range",
+    ("TOOLS", theme.OVERLAY_TITLE),
+    "  c          capture I/Q     l  log",
+    "  h / F1     this help       q  quit",
+]
+
+
+def help_lines(width: int):
+    """Help body. Two columns when they fit; otherwise the single long form."""
+    def plain(ln):
+        return ln[0] if isinstance(ln, tuple) else str(ln)
+
+    gap = 2
+    lw = max(len(plain(ln)) for ln in _HELP_LEFT)
+    rw = max(len(plain(ln)) for ln in _HELP_RIGHT)
+    if lw + gap + rw > width - 8:
+        return HELP
+    rows = []
+    n = max(len(_HELP_LEFT), len(_HELP_RIGHT))
+    for i in range(n):
+        segs = []
+        if i < len(_HELP_LEFT):
+            ln = _HELP_LEFT[i]
+            text, fg = (ln[0], ln[1]) if isinstance(ln, tuple) else (ln, theme.OVERLAY_FG)
+            segs.append((text.ljust(lw), fg))
+        else:
+            segs.append((" " * lw, theme.OVERLAY_FG))
+        segs.append((" " * gap, theme.OVERLAY_FG))
+        if i < len(_HELP_RIGHT):
+            ln = _HELP_RIGHT[i]
+            text, fg = (ln[0], ln[1]) if isinstance(ln, tuple) else (ln, theme.OVERLAY_FG)
+            segs.append((text, fg))
+        rows.append(segs)
+    return rows
 
 
 class App:
@@ -161,11 +223,12 @@ class App:
     def open_overlay(self, kind: str):
         s = self.state
         if kind == "help":
-            self.overlay = widgets.Overlay("SPECTRUMHOG %s  HELP" % VERSION, HELP, footer="Esc close")
+            self.overlay = widgets.Overlay("SPECTRUMHOG %s  HELP" % VERSION, help_lines(self.scr.w), footer="Esc close")
         elif kind == "log":
             with self.lock:
                 lines = list(s.log)[-60:]
-            self.overlay = widgets.Overlay("LOG", lines or ["(empty)"], width=min(self.scr.w - 4, 100), footer="Esc close")
+            self.overlay = widgets.Overlay("LOG", lines or ["(empty)"], width=min(self.scr.w - 4, 100),
+                                           footer="Esc close", follow_end=bool(lines))
         elif kind == "aps":
             with self.lock:
                 aps = list(s.aps)
@@ -225,8 +288,12 @@ class App:
         if self.overlay:
             if key in ("ESC", "q"):
                 self.overlay = None
-            elif key in ("UP", "DOWN", "PGUP", "PGDN") and self.overlay.selectable:
-                self.overlay.move({"UP": -1, "DOWN": 1, "PGUP": -10, "PGDN": 10}[key])
+            elif key in ("UP", "DOWN", "PGUP", "PGDN", "HOME", "END"):
+                step = {"UP": -1, "DOWN": 1, "PGUP": -8, "PGDN": 8, "HOME": -10 ** 9, "END": 10 ** 9}[key]
+                if self.overlay.selectable:
+                    self.overlay.move(step)
+                else:
+                    self.overlay.scroll_by(step)
             elif key == "ENTER":
                 if self.overlay_kind == "capture":
                     e.post("capture", 16384)

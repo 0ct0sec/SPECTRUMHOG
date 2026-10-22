@@ -32,6 +32,10 @@ KEYMAP = {
     "\x1b[20~": "F9", "\x1b[21~": "F10", "\x1b": "ESC", "\r": "ENTER", "\n": "ENTER", "\t": "TAB", "\x7f": "BACKSPACE",
     "\x03": "CTRL-C", " ": "SPACE",
 }
+# Longest first so a complete F-key or arrow is not consumed as a bare Esc.
+_SEQUENCES = tuple(sorted(
+    ((k.encode("ascii"), v) for k, v in KEYMAP.items() if k[:1] == "\x1b"),
+    key=lambda kv: len(kv[0]), reverse=True))
 
 HELP = [
     ("MODES", theme.OVERLAY_TITLE),
@@ -81,6 +85,7 @@ class App:
         self._last_frame = time.monotonic()
         self.toast = ""
         self.toast_until = 0.0
+        self._keybuf = b""
 
     # ------------------------------------------------------------ terminal
     def _setup_tty(self):
@@ -93,17 +98,54 @@ class App:
         termios.tcsetattr(self.fd, termios.TCSADRAIN, self.saved)
 
     def _read_key(self, timeout: float) -> Optional[str]:
-        r, _, _ = select.select([self.fd], [], [], timeout)
-        if not r:
+        """One key. Bytes already read stay buffered, so a second keystroke in
+        the same read is not thrown away, and a partial escape sequence is
+        finished on the next call instead of becoming a bare Esc."""
+        if not self._keybuf:
+            ready, _, _ = select.select([self.fd], [], [], timeout)
+            if not ready:
+                return None
+            chunk = os.read(self.fd, 64)
+            if not chunk:
+                return None
+            self._keybuf += chunk
+            if len(self._keybuf) > 512:
+                self._keybuf = self._keybuf[-64:]
+        return self._pop_key(0.03 if timeout > 0 else 0.0)
+
+    def _pop_key(self, wait: float) -> Optional[str]:
+        buf = self._keybuf
+        if not buf:
             return None
-        data = os.read(self.fd, 16).decode("utf-8", "replace")
-        if not data:
+        if buf[:1] == b"\x1b" and any(len(seq) > len(buf) and seq.startswith(buf) for seq, _ in _SEQUENCES):
+            fd = getattr(self, "fd", None)
+            if wait > 0 and fd is not None:
+                ready, _, _ = select.select([fd], [], [], wait)
+                if ready:
+                    chunk = os.read(fd, 64)
+                    if chunk:
+                        self._keybuf += chunk
+                        return self._pop_key(0.0)
+                if buf == b"\x1b":
+                    self._keybuf = b""
+                    return "ESC"
+                # waited out a sequence that never finished: keep the rest
+                self._keybuf = buf[1:]
+                return "ESC"
+            if buf == b"\x1b" and fd is None:
+                self._keybuf = b""
+                return "ESC"
             return None
-        if data in KEYMAP:
-            return KEYMAP[data]
-        if data.startswith("\x1b") and len(data) > 1:
-            return KEYMAP.get(data, "ESC")
-        return data[0]
+        if buf[:1] == b"\x1b":
+            for seq, name in _SEQUENCES:
+                if buf.startswith(seq):
+                    self._keybuf = buf[len(seq):]
+                    return name
+            self._keybuf = buf[1:]
+            return "ESC"
+        self._keybuf = buf[1:]
+        ch = bytes([buf[0]]).decode("latin1")
+        return KEYMAP.get(ch, ch)
 
     # ------------------------------------------------------------ actions
     def say(self, text: str, seconds: float = 2.0):

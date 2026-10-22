@@ -48,7 +48,7 @@ HELP = [
     "  Tab         next mode        Space  pause",
     ("TUNING", theme.OVERLAY_TITLE),
     "  Left/Right  cursor or centre -/+ 1 MHz      PgUp/PgDn  -/+ 20 MHz",
-    "  Home/End    band edges",
+    "  Home/End    band edges     f  type a frequency in MHz",
     ("RECEIVER", theme.OVERLAY_TITLE),
     "  g / G       gain index down / up (PHY table index)   a  hardware AGC",
     "  b           analog bandwidth (0 = widest)   r  sample rate   n  FFT size",
@@ -89,6 +89,7 @@ class App:
         self._last_frame = time.monotonic()
         self.toast = ""
         self.toast_until = 0.0
+        self.tune_entry: Optional[str] = None
         self._keybuf = b""
 
     # ------------------------------------------------------------ terminal
@@ -178,9 +179,48 @@ class App:
                 footer="Enter / Esc")
         self.overlay_kind = kind
 
+    def _tune_mhz(self, mhz: float):
+        """Move the cursor. Stay on the panorama when the frequency is inside
+        one; otherwise open the live view. The receiver locks in two windows."""
+        if not ((2130 <= mhz <= 2730) or (4790 <= mhz <= 5990)):
+            self.say("%.0f MHz is outside the receiver" % mhz)
+            return
+        s = self.state
+        if s.mode == "PANO":
+            plan = BANDS[s.band]
+            if not (plan["f0"] <= mhz <= plan["f1"]):
+                for name in ("2.4", "5"):
+                    if BANDS[name]["f0"] <= mhz <= BANDS[name]["f1"]:
+                        self.engine.post("band", name)
+                        break
+                else:
+                    self.engine.post("mode", "LIVE")
+        elif s.mode != "LIVE":
+            self.engine.post("mode", "LIVE")
+        self.engine.post("centre", mhz)
+        self.say("tune %.0f MHz" % mhz)
+
     def handle_key(self, key: str):
         s = self.state
         e = self.engine
+        if self.tune_entry is not None and self.overlay is None:
+            if key in ("ESC", "CTRL-C"):
+                self.tune_entry = None
+            elif key == "ENTER":
+                text = self.tune_entry.strip()
+                self.tune_entry = None
+                try:
+                    mhz = float(text)
+                except ValueError:
+                    self.say("need a frequency in MHz")
+                else:
+                    self._tune_mhz(mhz)
+            elif key == "BACKSPACE":
+                self.tune_entry = self.tune_entry[:-1]
+            elif len(key) == 1 and key in "0123456789." and len(self.tune_entry) < 8:
+                if key != "." or "." not in self.tune_entry:
+                    self.tune_entry += key
+            return
         if self.overlay:
             if key in ("ESC", "q"):
                 self.overlay = None
@@ -203,6 +243,8 @@ class App:
             self.quit = True
         elif key in ("h", "?", "F1"):
             self.open_overlay("help")
+        elif key == "f":
+            self.tune_entry = ""
         elif key == "l":
             self.open_overlay("log")
         elif key == "1":
@@ -338,10 +380,13 @@ class App:
         rightbar = "%s%s │ %.0f kB/s │ %s │ ui %.0f fps" % (rates, extra, bytes_per_s / 1000.0,
                                                            "%.1f°C" % temperature if temperature else "--°C", self.fps)
         widgets.draw_status_bar(scr, scr.h - 2, left, rightbar)
-        keys = [("←→", "tune"), ("PgUp/Dn", "±20"), ("G/g", "gain"), ("A", "agc"), ("B", "bw"), ("R", "rate"), ("N", "fft"),
-                ("T", "cont"), ("P", "peak"), ("X", "clear"), ("C", "capture"), ("W", "labels"), ("L", "log")]
+        keys = [("←→", "tune"), ("F", "mhz"), ("Pg", "±20"), ("G", "gain"), ("A", "agc"), ("B", "bw"), ("R", "rate"), ("N", "fft"),
+                ("T", "cont"), ("P", "peak"), ("X", "clr"), ("C", "cap"), ("W", "wifi"), ("L", "log")]
         widgets.draw_menu_bar(scr, scr.h - 1, keys, theme.MENU_BG, theme.MENU_FG, theme.CYAN)
-        if self.toast and time.monotonic() < self.toast_until:
+        if self.tune_entry is not None:
+            t = " tune %s_ MHz " % self.tune_entry
+            scr.put(max(2, scr.w - 2 - len(t)), 2, t, theme.BLACK, theme.YELLOW, True)
+        elif self.toast and time.monotonic() < self.toast_until:
             t = " %s " % self.toast
             scr.put(scr.w - 2 - len(t), 2, t, theme.BLACK, theme.YELLOW, True)
         if self.overlay:

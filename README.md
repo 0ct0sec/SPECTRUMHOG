@@ -70,6 +70,7 @@ truecolor terminal (falls back to 256 colours). Keys inside the app:
 | `4` | BLE advertising catcher (packets decoded from the raw I/Q) |
 | `5` | Wi-Fi survey; `w` toggles network labels, `W` opens the list (Enter tunes) |
 | Left/Right, PgUp/PgDn, Home/End | tune 1 MHz, 20 MHz, band edges |
+| `f` | type a frequency in MHz (Enter tunes, Esc cancels) |
 | `g`/`G`, `a` | gain index down/up, hardware AGC |
 | `b`, `r`, `n`, `v`, `t` | bandwidth, sample rate, FFT size, averages, continuous engine |
 | `p`, `x`, `[` `]` `{` `}`, `z` | peak hold, clear, dB floor/ceiling, auto range |

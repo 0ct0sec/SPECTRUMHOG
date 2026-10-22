@@ -91,16 +91,17 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
                 ch = scr.cells[row][cx][0]
                 scr.cell(cx, row, "┆" if ch in " ·" else ch, theme.CURSOR, None, True)
             cursor_label = (cx, "▲%.0f" % cursor_mhz)
-    # markers: flags above the trace on up to three rows; a flag that would
-    # still collide is dropped rather than drawn over another one
-    rows_end = [-1, -1, -1]
+    # Flags sit above the trace. A short plot keeps two rows of them; a flag
+    # that would still collide is dropped rather than drawn over another one.
+    nmark = 1 if plot_h < 8 else 2 if plot_h < 12 else 3
+    rows_end = [-1] * nmark
     for text, mhz, color in sorted(markers, key=lambda m: m[1]):
         if not (f0 <= mhz <= f1):
             continue
         mx = plot_x + int((mhz - f0) / (f1 - f0) * (plot_w - 1))
         label = " %s " % text[:12]
         lx = max(plot_x, min(mx - len(label) // 2, plot_x + plot_w - len(label)))
-        for r in range(3):
+        for r in range(nmark):
             if lx > rows_end[r]:
                 scr.put(lx, y + r, label, theme.BLACK, color, True, maxw=plot_x + plot_w - lx)
                 if y + r + 1 < y + plot_h:

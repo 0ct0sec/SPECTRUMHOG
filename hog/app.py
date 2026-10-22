@@ -598,11 +598,13 @@ class App:
                             markers.append(("ch%d" % ch, mhz, theme.BLUE))
                     for ch, mhz in BLE_ADV.items():
                         markers.append(("ble%d" % ch, mhz, theme.PURPLE))
-                for a in aps[:12]:
-                    if f0 <= a[1] <= f1:
-                        rssi = "%d" % a[2]
-                        name = a[4][:max(0, 12 - len(rssi) - 1)]
-                        markers.append(("%s %s" % (name, rssi) if name else rssi, a[1], _BW_COLOR.get(a[3], theme.LIME)))
+                # Strongest in this span, not the strongest anywhere. A loud
+                # 2.4 GHz list used to crowd out every 5 GHz name.
+                in_view = [a for a in aps if f0 <= a[1] <= f1]
+                for a in in_view[:max(8, plot_w // 6)]:
+                    rssi = "%d" % a[2]
+                    name = a[4][:max(0, 12 - len(rssi) - 1)]
+                    markers.append(("%s %s" % (name, rssi) if name else rssi, a[1], _BW_COLOR.get(a[3], theme.LIME)))
             widgets.draw_spectrum(scr, x, y, w, spec_h, cols, lo, hi, f0, f1, pk, cursor, markers)
             if f1 > f0 and plot_w > 1 and f0 <= cursor <= f1:
                 i = max(0, min(plot_w - 1, int((cursor - f0) / (f1 - f0) * (plot_w - 1))))
@@ -620,12 +622,35 @@ class App:
         scr.put(x + 2, wf_y - 1, label, theme.TITLE, None, True)
         if readout and x + 2 + len(label) + 2 < x + w - len(readout) - 1:
             scr.put(x + w - len(readout) - 1, wf_y - 1, readout, theme.VALUE, None, True)
+        self._draw_bw_key(x, wf_y - 1, w, label, readout)
         if wf_h > 0:
             self.wf.draw(scr, x + 6, wf_y, plot_w, wf_h, lo, hi)
             scr.put(x, wf_y, "now", theme.DIM)
             if wf_h > 2:
                 age = max(1, round(2 * (wf_h - 1) * WF_ROW_S))
                 scr.put(x, wf_y + wf_h - 1, "%ds" % age, theme.DIM)
+                mid = wf_h // 2
+                if wf_h >= 6 and 1 < mid < wf_h - 1:
+                    scr.put(x, wf_y + mid, "%ds" % max(1, round(2 * mid * WF_ROW_S)), theme.DIM)
+
+    def _draw_bw_key(self, x, y, w, label, readout):
+        """20/40/80/160 colour key, centred in whatever the separator has spare."""
+        if not self.show_labels:
+            return
+        parts = (("20", theme.LIME), ("40", theme.YELLOW), ("80", theme.ORANGE), ("160", theme.PINK))
+        prefix = "bw "
+        legend_w = len(prefix) + sum(len(t) for t, _ in parts) + len(parts) - 1
+        left = x + 2 + len(label)
+        right = x + w - (len(readout) + 1 if readout else 0)
+        if right - left < legend_w + 4:
+            return
+        lx = left + (right - left - legend_w) // 2
+        self.scr.put(lx, y, prefix, theme.DIM, None, False)
+        lx += len(prefix)
+        for i, (text, color) in enumerate(parts):
+            chunk = text if i == len(parts) - 1 else text + " "
+            self.scr.put(lx, y, chunk, color, None, True)
+            lx += len(chunk)
 
     def _draw_ble(self, x, y, w, h, devices, channel, packets, hop):
         scr = self.scr

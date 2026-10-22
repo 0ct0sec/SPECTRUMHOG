@@ -19,6 +19,7 @@ import os
 import queue
 import threading
 import time
+import traceback
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -39,6 +40,39 @@ WIFI24[14] = 2484
 BLE_ADV = {37: 2402, 38: 2426, 39: 2480}
 RATES = [0, 1, 2, 3, 4, 5]
 NFFTS = [256, 512, 1024]
+RX_WINDOWS = ((2130, 2730), (4790, 5990))   # where the C5 receiver locks, MHz
+
+
+def rx_tunable(mhz: float) -> bool:
+    return any(lo <= mhz <= hi for lo, hi in RX_WINDOWS)
+
+
+def rx_window(mhz: float):
+    """The lock window holding mhz, else the nearer one."""
+    for lo, hi in RX_WINDOWS:
+        if lo <= mhz <= hi:
+            return lo, hi
+    gap_mid = (RX_WINDOWS[0][1] + RX_WINDOWS[1][0]) / 2.0
+    return RX_WINDOWS[0] if mhz < gap_mid else RX_WINDOWS[1]
+
+
+def rx_clamp(mhz: float, direction: float = 0) -> float:
+    """Nearest tunable frequency. A step into the gap between the windows
+    lands on the far side, so the arrow keys walk from one band to the other."""
+    mhz = max(RX_WINDOWS[0][0], min(RX_WINDOWS[-1][1], mhz))
+    for (_, a1), (b0, _) in zip(RX_WINDOWS, RX_WINDOWS[1:]):
+        if a1 < mhz < b0:
+            return b0 if direction > 0 else a1
+    return mhz
+
+
+def continuous_params(rate: int, nfft: int):
+    """What the continuous engine actually runs for a requested rate and FFT
+    size: 4 to 10 MS/s, at most 256 points, and nfft * navg inside the
+    firmware's 4096-sample block."""
+    rate = max(rate, 3)
+    nfft = min(nfft, 256)
+    return rate, nfft, max(1, min(16, 4096 // nfft))
 
 
 @dataclass
@@ -104,6 +138,12 @@ class Engine(threading.Thread):
         self._bytes_mark = (time.monotonic(), 0)
         self._prev_mode = "PANO"
         self._shapes = {}
+        # While a stream (CSPEC, GFSK) runs, any line the host sends is the
+        # stop line and is not executed, so receiver commands wait until the
+        # stream has ended and are sent from the serve loop.
+        self._streaming = False
+        self._rx_dirty = False
+        self._capture_pending: Optional[int] = None
 
     # ------------------------------------------------------------ helpers
     def log(self, msg: str):
@@ -127,7 +167,9 @@ class Engine(threading.Thread):
 
     def _apply(self, cmd: str, args) -> bool:
         s = self.state
-        r = self.radio
+        # A radio that is still being opened, or has stopped answering, takes
+        # no commands; the settings are kept and restored on the next connect.
+        r = self.radio if s.connected else None
         try:
             if cmd == "mode":
                 with self.lock:
@@ -150,6 +192,9 @@ class Engine(threading.Thread):
             if cmd == "gain":
                 with self.lock:
                     s.gain = args[0]
+                if self._streaming:
+                    self._rx_dirty = True
+                    return True
                 if r:
                     if args[0] is None:
                         r.gain_hardware()
@@ -160,6 +205,9 @@ class Engine(threading.Thread):
             if cmd == "bandwidth":
                 with self.lock:
                     s.bandwidth = int(args[0])
+                if self._streaming:
+                    self._rx_dirty = True
+                    return True
                 if r:
                     r.bandwidth(int(args[0]))
                 return False
@@ -185,7 +233,14 @@ class Engine(threading.Thread):
                     s.wf_acc = None
                 return False
             if cmd == "capture":
-                self._capture(int(args[0]) if args else 16384)
+                n = int(args[0]) if args else 16384
+                if self._streaming:
+                    self._capture_pending = n
+                    return True
+                if r is None:
+                    self.log("no radio to capture from")
+                    return False
+                self._capture(n)
                 return True
             if cmd == "quit":
                 self.stop_flag = True
@@ -221,6 +276,23 @@ class Engine(threading.Thread):
                 self.radio.bandwidth(int(bandwidth))
         except HogError as e:
             self.log("settings not restored: %s" % e)
+
+    def _apply_deferred(self):
+        """Send what arrived while a stream was running. Errors go to the
+        serve loop like any other command's."""
+        if self._rx_dirty:
+            self._rx_dirty = False
+            with self.lock:
+                gain, bandwidth = self.state.gain, self.state.bandwidth
+            if gain is None:
+                self.radio.gain_hardware()
+            else:
+                self.radio.gain_manual(int(gain))
+            self.radio.bandwidth(int(bandwidth))
+            self.log("gain %s, bw %s" % ("AGC" if gain is None else gain, bandwidth or "auto"))
+        if self._capture_pending is not None:
+            n, self._capture_pending = self._capture_pending, None
+            self._capture(n)
 
     def _connect(self):
         """Open a radio, replacing one that has stopped answering."""
@@ -307,6 +379,7 @@ class Engine(threading.Thread):
                         s.mode = self._prev_mode
                 else:
                     time.sleep(0.05)
+                self._apply_deferred()
                 if time.monotonic() - last_temp > 10:
                     t = self.radio.temperature()
                     with self.lock:
@@ -343,6 +416,14 @@ class Engine(threading.Thread):
                 with self.lock:
                     s.connected = False
                     s.error = "radio failed: %s" % e
+                return True
+            except Exception as e:  # noqa: BLE001 - a bug must not end the engine thread silently
+                self.log("internal error: %s: %s" % (type(e).__name__, e))
+                for line in traceback.format_exc().rstrip().splitlines()[-4:]:
+                    self.log("  " + line.strip())
+                with self.lock:
+                    s.connected = False
+                    s.error = "internal error: %s" % type(e).__name__
                 return True
         return False
 
@@ -426,14 +507,13 @@ class Engine(threading.Thread):
         """CSPEC: continuous max-hold spectra; one waterfall row per block."""
         s = self.state
         self.radio.set_freq(int(round(s.centre_mhz)))
-        rate = max(s.rate, 3)                       # the continuous engine covers 4-10 MS/s well
-        nfft = min(s.nfft, 256)
-        navg = max(1, min(16, 4096 // nfft))        # firmware limit: nfft*navg*stride <= 4096
+        rate, nfft, navg = continuous_params(s.rate, s.nfft)
         hdr = self.radio.cspec_start(rate, nfft, navg, 1, 1)
         fs = hdr["fs"] / 1e6
         sh = max(0, int(np.log2(nfft)) - 6)
         started = time.monotonic()
         lines = 0
+        self._streaming = True
         try:
             for blk in self.radio.cspec_iter():
                 arr = np.frombuffer(blk.data, dtype=np.uint8).reshape(blk.lines, blk.nfft).astype(float)
@@ -456,6 +536,7 @@ class Engine(threading.Thread):
                 if self._drain_cmds(0.0) or self.stop_flag or s.paused:
                     break
         finally:
+            self._streaming = False
             self.radio.cspec_stop()
 
     def _ble_round(self):
@@ -473,6 +554,7 @@ class Engine(threading.Thread):
             self.radio.gain_manual(60)
         try:
             self.radio.gfsk_start(4, 2, 1000, 0, 64, chan=chan)
+            self._streaming = True
             t0 = time.monotonic()
             for pkt in self.radio.gfsk_iter():
                 dev = ble.parse_advertisement(pkt.data)
@@ -497,6 +579,7 @@ class Engine(threading.Thread):
                 if time.monotonic() - t0 > 1.2 or self._drain_cmds(0.0) or self.stop_flag:
                     break
         finally:
+            self._streaming = False
             self.radio.gfsk_stop()
             if prev_gain is None:
                 self.radio.gain_hardware()

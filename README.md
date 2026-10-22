@@ -75,7 +75,7 @@ reconnect. Keys inside the app:
 | `3` / Enter | live spectrum and waterfall at the cursor frequency |
 | `4` | BLE advertising catcher; Left/Right locks a channel, `t` resumes hopping |
 | `5` | Wi-Fi survey of both bands; `w` toggles labels, `W` opens the list (Enter tunes) |
-| Left/Right, PgUp/PgDn, Home/End | tune 1 MHz, 20 MHz, band edges |
+| Left/Right, PgUp/PgDn, Home/End | tune 1 MHz, 20 MHz, band edges (the live view steps across the gap between the two receiver windows) |
 | `f` | type a frequency in MHz (Enter tunes, Esc cancels) |
 | Trackball | click or drag the plot to tune; the wheel steps 1 MHz |
 | `g`/`G`, `a` | gain index down/up, hardware AGC |
@@ -96,6 +96,12 @@ on the frequency axis; `s` lists frequency, level, width and the nearest
 surveyed name, and `o` lists Wi-Fi channel power and how often each channel
 was busy over the last 8 seconds. The gutter marks how far back the middle
 of the waterfall is, as well as the oldest row. Levels are relative, not dBm.
+
+The UI has unit tests that need no hardware:
+
+```
+python3 -m unittest discover -s tests
+```
 
 ## Status (2026-10-22, on the bench)
 

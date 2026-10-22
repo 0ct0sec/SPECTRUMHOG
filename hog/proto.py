@@ -30,6 +30,7 @@ import binascii
 import random
 import struct
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Callable, Iterator, Optional
 
@@ -38,6 +39,19 @@ import serial.tools.list_ports
 
 RATE_HZ = {0: 80_000_000, 1: 40_000_000, 2: 20_000_000, 3: 10_000_000, 4: 8_000_000, 5: 4_000_000}
 ESPRESSIF_USB = (0x303A, 0x1001)
+
+
+def clean_text(text: str, limit: int = 32) -> str:
+    """A network name as one row of single-width cells: control characters,
+    combining marks and double-width glyphs would break the cell grid."""
+    out = []
+    for ch in str(text):
+        if ch == " " or (ch.isprintable() and unicodedata.category(ch)[0] in "LNPS"
+                         and unicodedata.east_asian_width(ch) not in "WF"):
+            out.append(ch)
+        else:
+            out.append("?")
+    return "".join(out).strip()[:limit]
 
 
 class HogError(Exception):
@@ -213,7 +227,7 @@ class C5Radio:
             if nl >= 0:
                 line = bytes(self._buf[:nl])
                 del self._buf[: nl + 1]
-                return line.decode("ascii", "replace").rstrip("\r")
+                return line.decode("utf-8", "replace").rstrip("\r")
             if not self._fill(deadline):
                 raise HogTimeout("timeout waiting for a reply line (buffer %d bytes)" % len(self._buf))
 
@@ -329,27 +343,31 @@ class C5Radio:
         """Device-side panorama: one spectrum per step from f0 to f1 (MHz)."""
         self.write_line("SWEEP %d %d %d %d %d %d" % (f0, f1, step, rate, nfft, navg))
         out = []
+        # The sweep stops on any byte, so no nudging until it has ended; the
+        # flag must come back even when the sweep fails part way.
         self.tickle = False
-        while True:
-            line = self.read_line()
-            p = line.split()
-            if not p:
-                continue
-            if p[0] == "SWP":
-                mhz, n = int(p[1]), int(p[2])
-                bins = self._payload(n * 2, p[3])
-                s = Spectrum(mhz, n, RATE_HZ[rate], bins, int(p[4]))
-                out.append(s)
-                if on_step:
-                    on_step(s)
-            elif p[0] == "END":
-                break
-            elif p[0] == "ERR":
-                raise HogError("SWEEP -> " + line)
-            else:
-                raise HogError("unexpected line during SWEEP: " + line)
-        self.tickle = True
-        self.mhz = out[-1].mhz if out else self.mhz
+        try:
+            while True:
+                line = self.read_line()
+                p = line.split()
+                if not p:
+                    continue
+                if p[0] == "SWP":
+                    mhz, n = int(p[1]), int(p[2])
+                    bins = self._payload(n * 2, p[3])
+                    s = Spectrum(mhz, n, RATE_HZ[rate], bins, int(p[4]))
+                    out.append(s)
+                    if on_step:
+                        on_step(s)
+                elif p[0] == "END":
+                    break
+                elif p[0] == "ERR":
+                    raise HogError("SWEEP -> " + line)
+                else:
+                    raise HogError("unexpected line during SWEEP: " + line)
+        finally:
+            self.tickle = True
+            self.mhz = out[-1].mhz if out else -1
         return out
 
     def capture(self, n: int, rate: int) -> Capture:
@@ -478,23 +496,32 @@ class C5Radio:
         scan_s = dwell_ms / 1000.0 * 48 + 4.0
         deadline = time.monotonic() + scan_s + 5.0
         first = True
-        while time.monotonic() < deadline:
-            line = self.read_line(timeout=scan_s if first else 3.0)
-            first = False
-            if on_line:
-                on_line(line)
-            p = line.split(maxsplit=6)
-            if not p:
-                continue
-            if p[0] == "SVC":
-                res["channels"].append((int(p[1]), int(p[2]), int(p[3]), int(p[4]), int(p[5])))
-            elif p[0] == "SVA":
-                ssid = p[6] if len(p) > 6 else ""
-                res["aps"].append((p[1], int(p[2]), int(p[3]), int(p[4]), ssid))
-            elif p[0] == "END":
-                break
-            elif p[0] == "ERR":
-                raise HogError("SURVEY -> " + line)
-        self.tickle = True
-        self.mhz = -1   # the survey retunes through the Wi-Fi driver; force a FREQ next time
+        try:
+            while time.monotonic() < deadline:
+                line = self.read_line(timeout=scan_s if first else 3.0)
+                first = False
+                if on_line:
+                    on_line(line)
+                # SVA bssid mhz rssi width ssid: five fields, then the name,
+                # which may itself contain spaces.
+                p = line.split(maxsplit=5)
+                if not p:
+                    continue
+                if p[0] == "END":
+                    break
+                if p[0] == "ERR":
+                    raise HogError("SURVEY -> " + line)
+                # A network name is 32 arbitrary bytes; one with a newline in
+                # it leaves a broken line behind, which is not worth a crash.
+                try:
+                    if p[0] == "SVC":
+                        res["channels"].append((int(p[1]), int(p[2]), int(p[3]), int(p[4]), int(p[5])))
+                    elif p[0] == "SVA":
+                        ssid = clean_text(p[5]) if len(p) > 5 else ""
+                        res["aps"].append((p[1], int(p[2]), int(p[3]), int(p[4]), ssid))
+                except (ValueError, IndexError):
+                    self.log("! survey line skipped: " + line)
+        finally:
+            self.tickle = True
+            self.mhz = -1   # the survey retunes through the Wi-Fi driver; force a FREQ next time
         return res

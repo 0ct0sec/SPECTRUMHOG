@@ -16,8 +16,9 @@ from typing import Optional
 import numpy as np
 
 from . import measure, theme, widgets
-from .engine import BANDS, BLE_ADV, Engine, NFFTS, RATES, State, WIFI24
-from .proto import RATE_HZ
+from .engine import (BANDS, BLE_ADV, Engine, NFFTS, RATES, State, WIFI24, continuous_params, rx_clamp,
+                     rx_tunable, rx_window)
+from .proto import RATE_HZ, clean_text
 from .screen import Screen
 
 BANDWIDTHS = [0, 11, 16, 24, 32, 40]
@@ -169,6 +170,7 @@ class App:
         self._occ = measure.Occupancy()
         self._meas_gen = None
         self._meas_key = None
+        self._meas_aps = -1
 
     # ------------------------------------------------------------ terminal
     def _setup_tty(self):
@@ -348,8 +350,10 @@ class App:
 
     def _tune_mhz(self, mhz: float):
         """Move the cursor. Stay on the panorama when the frequency is inside
-        one; otherwise open the live view. The receiver locks in two windows."""
-        if not ((2130 <= mhz <= 2730) or (4790 <= mhz <= 5990)):
+        one; otherwise open the live view. The receiver locks in two windows
+        and tunes whole megahertz."""
+        mhz = float(round(mhz))
+        if not rx_tunable(mhz):
             self.say("%.0f MHz is outside the receiver" % mhz)
             return
         s = self.state
@@ -406,8 +410,7 @@ class App:
                         aps = list(s.aps)
                     idx = self.overlay.selected - 1
                     if 0 <= idx < len(aps):
-                        e.post("centre", aps[idx][1])
-                        e.post("mode", "LIVE")
+                        self._tune_mhz(aps[idx][1])
                 elif self.overlay_kind == "signals" and self.overlay.selectable and self.overlay.selected >= 1:
                     idx = self.overlay.selected - 1
                     if 0 <= idx < len(self._menu_signals):
@@ -461,10 +464,15 @@ class App:
             self.say("BLE %d, hop off" % order[i])
         elif key in ("LEFT", "RIGHT", "PGUP", "PGDN", "HOME", "END"):
             step = {"LEFT": -1, "RIGHT": 1, "PGUP": -20, "PGDN": 20}.get(key, 0)
-            band = BANDS[s.band]
-            lo, hi = (band["f0"], band["f1"]) if s.mode == "PANO" else (2130, 5990)
-            new = band["f0"] if key == "HOME" else band["f1"] if key == "END" else s.centre_mhz + step
-            e.post("centre", max(lo, min(hi, new)))
+            if s.mode == "PANO":
+                lo, hi = BANDS[s.band]["f0"], BANDS[s.band]["f1"]
+                new = lo if key == "HOME" else hi if key == "END" else max(lo, min(hi, s.centre_mhz + step))
+            else:
+                # Live: the whole receiver, stepping across the gap between
+                # its two lock windows; Home/End are the edges of this window.
+                lo, hi = rx_window(s.centre_mhz)
+                new = lo if key == "HOME" else hi if key == "END" else rx_clamp(s.centre_mhz + step, step)
+            e.post("centre", new)
         elif key == "g":
             e.post("gain", max(0, (s.gain if s.gain is not None else 60) - 2))
         elif key == "G":
@@ -557,7 +565,8 @@ class App:
         else:
             spec = None
         if spec is not None:
-            self._update_measure(spec, sf0, sf1, aps, gen, gain, bandwidth, continuous)
+            kind = "pano" if mode in ("PANO", "WIFI") else ("cont" if continuous else "snap")
+            self._update_measure(spec, sf0, sf1, aps, gen, gain, bandwidth, kind)
         elif mode in ("PANO", "LIVE", "WIFI"):
             self.signals = []
             self.channels = []
@@ -596,6 +605,8 @@ class App:
             plan = BANDS[band]
             extra = " │ step %d MHz %d-pt x%d" % (plan["centres"][2], plan["nfft"], plan["navg"])
         else:
+            if continuous and mode == "LIVE":
+                rate, nfft, navg = continuous_params(rate, nfft)   # what the engine really runs
             extra = " │ %d MS/s %d-pt x%d%s" % (RATE_HZ[rate] // 1_000_000, nfft, navg, " cont" if continuous else "")
         extra += " │ bw %s" % ("auto" if not bandwidth else "%d MHz" % bandwidth)
         rightbar = "%s%s │ %.0f kB/s │ %s │ ui %.0f fps" % (rates, extra, bytes_per_s / 1000.0,
@@ -727,11 +738,14 @@ class App:
                 best, best_rssi = name, rssi
         if not best:
             return ""
-        return "".join(ch if 32 <= ord(ch) < 127 else " " for ch in best).strip()[:16]
+        return clean_text(best, 16)
 
-    def _update_measure(self, db, f0, f1, aps, generation, gain, bandwidth, continuous):
-        """Peaks and channel powers from this frame. Occupancy advances once per sweep."""
-        rx = (gain, bandwidth, bool(continuous))
+    def _update_measure(self, db, f0, f1, aps, generation, gain, bandwidth, kind):
+        """Peaks and channel powers, once per new spectrum rather than once per
+        drawn frame. Occupancy advances once per sweep. `kind` is "pano" for a
+        stitched panorama, "snap" or "cont" for the two live engines; each has
+        its own noise floor memory."""
+        rx = (gain, bandwidth)
         if rx != self._floor_rx:
             self._floor_rx = rx
             self._floor.clear()
@@ -742,19 +756,23 @@ class App:
             self.signals = []
             self.channels = []
             return
-        kind = "cont" if continuous else "snap"
-        floor = self._floor.estimate(db, f0, f1, kind)
+        key = (round(float(f0), 1), round(float(f1), 1), kind)
+        new_frame = generation != self._meas_gen or key != self._meas_key
+        if not new_frame and len(aps) == self._meas_aps:
+            return
+        self._meas_gen, self._meas_key, self._meas_aps = generation, key, len(aps)
+        n = len(db)
+        # A wide live window has the analog passband rolling off towards its
+        # edges; those bins would drag the floor below the real noise level.
+        sample = db[n // 4:n - n // 4] if kind != "pano" and f1 - f0 > 40 else db
+        floor = self._floor.estimate(sample, f0, f1, kind)
         peaks = measure.find_peaks(db, f0, f1, floor_db=floor)
         self.signals = [measure.Peak(p.mhz, p.level_db, p.width_mhz, p.snr_db, p.floor_db,
                                       self._near_ap(p.mhz, aps)) for p in peaks]
         chans = measure.channel_powers(db, f0, f1, measure.band_channels(f0, f1), floor_db=floor)
-        key = (round(float(f0), 1), round(float(f1), 1))
-        if generation != self._meas_gen or key != self._meas_key:
-            self._meas_gen = generation
-            self._meas_key = key
-            now = time.monotonic()
+        if new_frame:
             busy_at = floor + measure.SNR_DB
-            self._occ.update(key, [(c.number, c.power_db >= busy_at) for c in chans], now)
+            self._occ.update(key, [(c.number, c.power_db >= busy_at) for c in chans], time.monotonic())
         self.channels = chans
 
     def _draw_bw_key(self, x, y, w, label, readout):

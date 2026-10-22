@@ -45,6 +45,32 @@ class PeakTests(unittest.TestCase):
         self.assertGreater(peaks[0].snr_db, 30)
         self.assertAlmostEqual(peaks[1].mhz, 2472, delta=1.5)
 
+    def test_noise_bumps_in_a_valley_do_not_join_two_signals(self):
+        # A floor well under the noise, as a rolled-off live window edge
+        # produces, puts every noise bump above the threshold. Consecutive
+        # bumps step down into the valley by less than a valley each, which
+        # must not chain the two Wi-Fi channels into one 50 MHz signal.
+        rng = np.random.default_rng(3)
+        n, f0, f1 = 1024, 2397.0, 2477.0
+        freqs = bin_mhz(n, f0, f1)
+        db = -62.0 + rng.normal(0, 1.6, n)
+        for centre, level in ((2412, -24.0), (2437, -16.0)):
+            on = np.abs(freqs - centre) <= 9
+            db[on] = level + rng.normal(0, 2.5, int(on.sum()))
+        peaks = find_peaks(db, f0, f1, floor_db=-76.0)
+        self.assertEqual(len(peaks), 2)
+        self.assertAlmostEqual(peaks[0].mhz, 2437, delta=2)
+        self.assertAlmostEqual(peaks[1].mhz, 2412, delta=2)
+        self.assertLess(max(p.width_mhz for p in peaks), 24)
+
+    def test_holes_do_not_sink_the_floor(self):
+        db = np.full(400, -60.0)
+        db[100:140] = -20
+        db[300:360] = np.nan
+        peaks = find_peaks(db, 2400, 2500)
+        self.assertEqual(len(peaks), 1)
+        self.assertAlmostEqual(peaks[0].floor_db, -60, delta=0.1)
+
     def test_one_bin_spike_is_not_a_signal(self):
         db = np.full(200, -60.0)
         db[100] = -30.0

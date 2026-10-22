@@ -121,7 +121,7 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
         lbl = "%.0f" % fx if (f1 - f0) >= 20 else "%.1f" % fx
         lx = min(max(plot_x, cx - len(lbl) // 2), plot_x + plot_w - len(lbl))
         scr.put(lx, axis_y + 1, lbl, label_fg)
-        scr.put(x, axis_y + 1, "MHz", theme.DIM)
+    scr.put(x, axis_y + 1, "MHz", theme.DIM)
     # Diamonds before the cursor label, so the cursor text keeps the axis cell.
     if f1 > f0:
         for mhz in marks:

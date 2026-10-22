@@ -49,6 +49,7 @@ HELP = [
     ("TUNING", theme.OVERLAY_TITLE),
     "  Left/Right  cursor or centre -/+ 1 MHz      PgUp/PgDn  -/+ 20 MHz",
     "  Home/End    band edges     f  type a frequency in MHz",
+    "  Trackball   click or drag the plot to tune; wheel steps 1 MHz",
     "  In BLE, Left/Right locks one advertising channel; t resumes hopping",
     ("RECEIVER", theme.OVERLAY_TITLE),
     "  g / G       gain index down / up (PHY table index)   a  hardware AGC",
@@ -75,6 +76,7 @@ _HELP_LEFT = [
     "  Left/Right 1 MHz     PgUp/PgDn 20 MHz",
     "  Home / End band edges",
     "  f          type a frequency in MHz",
+    "  Click      drag the plot; wheel 1 MHz",
     "  BLE        Left/Right locks, t hops",
 ]
 _HELP_RIGHT = [
@@ -154,6 +156,8 @@ class App:
         self.toast_until = 0.0
         self.tune_entry: Optional[str] = None
         self._keybuf = b""
+        self._plot = None          # (x, y, w, h, f0, f1) of the spectrum hit target
+        self._pointer_mhz = None   # last click or drag this frame; posted once
 
     # ------------------------------------------------------------ terminal
     def _setup_tty(self):
@@ -185,6 +189,8 @@ class App:
         buf = self._keybuf
         if not buf:
             return None
+        if buf.startswith(b"\x1b[<"):
+            return self._pop_mouse(wait)
         if buf[:1] == b"\x1b" and any(len(seq) > len(buf) and seq.startswith(buf) for seq, _ in _SEQUENCES):
             fd = getattr(self, "fd", None)
             if wait > 0 and fd is not None:
@@ -214,6 +220,53 @@ class App:
         self._keybuf = buf[1:]
         ch = bytes([buf[0]]).decode("latin1")
         return KEYMAP.get(ch, ch)
+
+    def _pop_mouse(self, wait: float):
+        """SGR mouse: Esc [ < btn ; x ; y M/m. One event, or None if it is still arriving."""
+        buf = self._keybuf
+        for i in range(3, len(buf)):
+            if buf[i] in (ord("M"), ord("m")):
+                body = buf[3:i]
+                self._keybuf = buf[i + 1:]
+                try:
+                    btn, x, y = (int(p) for p in body.split(b";"))
+                except ValueError:
+                    return self._pop_key(0)
+                return ("mouse", btn, x, y, buf[i:i + 1] == b"M")
+        if len(buf) > 48:
+            self._keybuf = buf[1:]
+            return "ESC"
+        fd = getattr(self, "fd", None)
+        if wait > 0 and fd is not None:
+            ready, _, _ = select.select([fd], [], [], wait)
+            if ready:
+                chunk = os.read(fd, 64)
+                if chunk:
+                    self._keybuf += chunk
+                    return self._pop_key(0)
+        return None
+
+    def _mhz_at(self, col: int, row: int):
+        box = self._plot
+        if not box:
+            return None
+        x, y, w, h, f0, f1 = box
+        if w < 2 or f1 <= f0 or not (x <= col < x + w and y <= row < y + h):
+            return None
+        return f0 + (col - x) / (w - 1) * (f1 - f0)
+
+    def _handle_mouse(self, btn: int, x: int, y: int, down: bool):
+        if self.overlay is not None or self.tune_entry is not None or not down:
+            return
+        kind = btn & ~0b11100  # drop shift, alt, ctrl
+        if kind in (64, 65):
+            self.handle_key("RIGHT" if kind == 64 else "LEFT")
+            return
+        if kind not in (0, 32):
+            return
+        mhz = self._mhz_at(x - 1, y - 1)
+        if mhz is not None:
+            self._pointer_mhz = int(round(mhz))
 
     # ------------------------------------------------------------ actions
     def say(self, text: str, seconds: float = 2.0):
@@ -412,6 +465,7 @@ class App:
     def draw(self):
         scr, s = self.scr, self.state
         scr.clear()
+        self._plot = None
         with self.lock:
             mode, band = s.mode, s.band
             pano, pano_peak = s.pano, s.pano_peak
@@ -504,6 +558,7 @@ class App:
         wf_y = y + spec_h + 1
         wf_h = h - spec_h - 1
         plot_w = w - 6
+        self._plot = (x + 6, y, plot_w, h, f0, f1)
         kind = "PANO" if mode in ("PANO", "WIFI") else mode
         wf_key = (kind, band if kind == "PANO" else "", round(f0, 1), round(f1, 1), plot_w)
         if self.wf_mode != wf_key:
@@ -623,8 +678,16 @@ class App:
                 if not self.headless:
                     key = self._read_key(period)
                     while key is not None:
-                        self.handle_key(key)
+                        if isinstance(key, tuple) and key[0] == "mouse":
+                            self._handle_mouse(*key[1:])
+                        else:
+                            self.handle_key(key)
                         key = self._read_key(0)
+                    if self._pointer_mhz is not None:
+                        mhz = self._pointer_mhz
+                        self._pointer_mhz = None
+                        if abs(mhz - self.state.centre_mhz) >= 0.5:
+                            self.engine.post("centre", mhz)
                 else:
                     time.sleep(period)
                 now = time.monotonic()

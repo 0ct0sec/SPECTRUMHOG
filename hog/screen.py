@@ -48,11 +48,13 @@ class Screen:
         self.prev = []   # forces a full redraw
 
     def enter(self):
-        self.out.write(ESC + "[?1049h" + ESC + "[?25l" + ESC + "[H" + ESC + "[2J")
+        # 1000/1002/1006: clicks, drags, and the wheel, as SGR coordinates.
+        self.out.write(ESC + "[?1049h" + ESC + "[?25l" + ESC + "[?1000h" + ESC + "[?1002h" + ESC + "[?1006h"
+                       + ESC + "[H" + ESC + "[2J")
         self.out.flush()
 
     def leave(self):
-        self.out.write(ESC + "[0m" + ESC + "[?25h" + ESC + "[?1049l")
+        self.out.write(ESC + "[0m" + ESC + "[?1000l" + ESC + "[?1002l" + ESC + "[?1006l" + ESC + "[?25h" + ESC + "[?1049l")
         self.out.flush()
 
     def clear(self, bg=theme.BG):

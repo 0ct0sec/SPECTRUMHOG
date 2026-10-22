@@ -74,6 +74,7 @@ reconnect. Keys inside the app:
 | `5` | Wi-Fi survey of both bands; `w` toggles labels, `W` opens the list (Enter tunes) |
 | Left/Right, PgUp/PgDn, Home/End | tune 1 MHz, 20 MHz, band edges |
 | `f` | type a frequency in MHz (Enter tunes, Esc cancels) |
+| Trackball | click or drag the plot to tune; the wheel steps 1 MHz |
 | `g`/`G`, `a` | gain index down/up, hardware AGC |
 | `b`, `r`, `n`, `v`, `t` | bandwidth, sample rate, FFT size, averages, continuous engine |
 | `p`, `x`, `[` `]` `{` `}`, `z` | peak hold, clear, dB floor/ceiling, auto range |

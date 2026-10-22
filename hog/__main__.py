@@ -14,6 +14,7 @@ def main():
     ap.add_argument("--fps", type=float, default=12.0)
     ap.add_argument("--mode", default="PANO", choices=["PANO", "LIVE", "BLE"], help="initial mode")
     ap.add_argument("--band", default="2.4", choices=["2.4", "5", "5lo", "5hi"])
+    ap.add_argument("--survey", action="store_true", help="run a Wi-Fi survey at start to label the panorama")
     a = ap.parse_args()
 
     from .app import App
@@ -29,7 +30,7 @@ def main():
     app.state.mode = a.mode
     app.state.band = a.band
     app.state.pano_f0, app.state.pano_f1 = {"2.4": (2400, 2520), "5": (5150, 5910), "5lo": (5150, 5350), "5hi": (5470, 5910)}[a.band]
-    app.run(frames=a.frames, dump=a.dump, fps=a.fps)
+    app.run(frames=a.frames, dump=a.dump, fps=a.fps, survey=a.survey)
     return 0
 
 

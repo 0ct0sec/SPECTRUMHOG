@@ -251,6 +251,10 @@ class App:
             aps = list(s.aps)
             devices = dict(s.ble_devices)
             err = s.error
+            survey_time = s.survey_time
+        if survey_time and survey_time != getattr(self, "_seen_survey", 0.0):
+            self._seen_survey = survey_time
+            self.say("survey: %d networks" % len(aps))
         mode_items = [("1", "2.4G"), ("2", "5G"), ("3", "LIVE"), ("4", "BLE"), ("5", "WIFI"), ("H", "Help"), ("Q", "Quit")]
         widgets.draw_menu_bar(scr, 0, mode_items)
         title = {"PANO": "%s PANORAMA" % BANDS[band]["name"], "LIVE": "LIVE %.0f MHz" % s.centre_mhz,
@@ -266,8 +270,12 @@ class App:
         # status + key bars
         left = "%s │ %s" % (s.device or "no device", s.fw) if s.connected else (err or "connecting...")
         rates = ("%.1f sweeps/s" % s.sweeps_per_s) if mode == "PANO" else ("%.0f fps" % s.frames_per_s if mode == "LIVE" else "%d pkts" % s.ble_packets)
-        extra = " │ %d MS/s %d-pt x%d%s │ bw %s" % (RATE_HZ[s.rate] // 1_000_000, s.nfft, s.navg, " cont" if s.continuous else "",
-                                                     "auto" if not s.bandwidth else "%d MHz" % s.bandwidth)
+        if mode == "PANO":
+            plan = BANDS[band]
+            extra = " │ step %d MHz %d-pt x%d" % (plan["centres"][2], plan["nfft"], plan["navg"])
+        else:
+            extra = " │ %d MS/s %d-pt x%d%s" % (RATE_HZ[s.rate] // 1_000_000, s.nfft, s.navg, " cont" if s.continuous else "")
+        extra += " │ bw %s" % ("auto" if not s.bandwidth else "%d MHz" % s.bandwidth)
         rightbar = "%s%s │ %.0f kB/s │ %s │ ui %.0f fps" % (rates, extra, s.bytes_per_s / 1000.0,
                                                            "%.1f°C" % s.temperature if s.temperature else "--°C", self.fps)
         widgets.draw_status_bar(scr, scr.h - 2, left, rightbar)
@@ -276,7 +284,7 @@ class App:
         widgets.draw_menu_bar(scr, scr.h - 1, keys, theme.MENU_BG, theme.MENU_FG, theme.CYAN)
         if self.toast and time.monotonic() < self.toast_until:
             t = " %s " % self.toast
-            scr.put((scr.w - len(t)) // 2, 1, t, theme.BLACK, theme.YELLOW, True)
+            scr.put(scr.w - 2 - len(t), 2, t, theme.BLACK, theme.YELLOW, True)
         if self.overlay:
             self.overlay.draw(scr)
         scr.flush(force=self.resized)
@@ -363,8 +371,10 @@ class App:
         scr.put((scr.w - len(tip)) // 2, scr.h // 2 + 4, tip, theme.DIM)
         scr.flush(force=True)
 
-    def run(self, frames: Optional[int] = None, dump: Optional[str] = None, fps: float = 12.0):
+    def run(self, frames: Optional[int] = None, dump: Optional[str] = None, fps: float = 12.0, survey: bool = False):
         self.engine.start()
+        if survey:
+            self.engine.post("mode", "WIFI")
         if not self.headless:
             self._setup_tty()
             self.scr.enter()

@@ -81,27 +81,30 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
         if part:
             scr.cell(plot_x + i, y + plot_h - 1 - full, theme.EIGHTHS[part], color, theme.BG)
     # cursor
+    cursor_label = None
     if cursor_mhz is not None and f1 > f0:
         cx = plot_x + int((cursor_mhz - f0) / (f1 - f0) * (plot_w - 1))
         if plot_x <= cx < plot_x + plot_w:
             for row in range(y, y + plot_h):
                 ch = scr.cells[row][cx][0]
                 scr.cell(cx, row, "┆" if ch in " ·" else ch, theme.CURSOR, None, True)
-            scr.put(cx - 4, y, "▼%7.1f" % cursor_mhz, theme.CURSOR, theme.BG, True)
-    # markers: flags above the trace, right-shifted when they would overlap
-    last_end = -1
+            cursor_label = (cx, "▲%.0f" % cursor_mhz)
+    # markers: flags above the trace on up to three rows; a flag that would
+    # still collide is dropped rather than drawn over another one
+    rows_end = [-1, -1, -1]
     for text, mhz, color in sorted(markers, key=lambda m: m[1]):
         if not (f0 <= mhz <= f1):
             continue
         mx = plot_x + int((mhz - f0) / (f1 - f0) * (plot_w - 1))
-        label = " %s " % text
+        label = " %s " % text[:12]
         lx = max(plot_x, min(mx - len(label) // 2, plot_x + plot_w - len(label)))
-        row = y
-        if lx <= last_end:
-            row = y + 1
-        scr.put(lx, row, label, theme.BLACK, color, True, maxw=plot_x + plot_w - lx)
-        scr.cell(mx, row + 1, "╿", color)
-        last_end = lx + len(label)
+        for r in range(3):
+            if lx > rows_end[r]:
+                scr.put(lx, y + r, label, theme.BLACK, color, True, maxw=plot_x + plot_w - lx)
+                if y + r + 1 < y + plot_h:
+                    scr.cell(mx, y + r + 1, "╿", color)
+                rows_end[r] = lx + len(label)
+                break
     # frequency axis
     axis_y = y + plot_h
     scr.hline(plot_x, axis_y, plot_w, "─", theme.GRID)
@@ -114,6 +117,10 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
         lx = min(max(plot_x, cx - len(lbl) // 2), plot_x + plot_w - len(lbl))
         scr.put(lx, axis_y + 1, lbl, label_fg)
     scr.put(x, axis_y + 1, "MHz", theme.DIM)
+    if cursor_label:
+        cx, text = cursor_label
+        lx = min(max(plot_x, cx - 1), plot_x + plot_w - len(text))
+        scr.put(lx, axis_y, text, theme.BLACK, theme.CURSOR, True)
 
 
 class Waterfall:
@@ -192,7 +199,8 @@ def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=theme.MENU_BG,
 
 def draw_status_bar(scr: Screen, y: int, left: str, right: str = "", bg=theme.STATUS_BG, fg=theme.STATUS_FG):
     scr.fill(0, y, scr.w, 1, " ", fg, bg)
-    scr.put(1, y, left, fg, bg, True, maxw=scr.w - 2)
+    room = scr.w - 2 - (len(right) + 2 if right else 0)
+    scr.put(1, y, left, fg, bg, True, maxw=max(0, room))
     if right:
         scr.put(max(1, scr.w - 1 - len(right)), y, right, fg, bg, False, maxw=scr.w - 2)
 

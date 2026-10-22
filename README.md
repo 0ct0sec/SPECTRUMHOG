@@ -23,8 +23,8 @@ uConsole, draws the 2.4 and 5 GHz bands in DOS-overlay style with neon colours.
   continuous 4 to 10 MS/s engine, with a waterfall.
 * **BLE** advertising packets decoded from the raw I/Q (GFSK catcher), listed
   by address, RSSI and name.
-* **Wi-Fi survey**: access points per channel from decoded beacons, used to
-  label the panorama (SPECTRUMHOG firmware addition).
+* **Wi-Fi survey**: access points from a passive Wi-Fi driver scan, used to
+  label the panorama with network names (SPECTRUMHOG firmware addition).
 * **I/Q capture** to file for offline analysis.
 
 ## What the radio can and cannot do
@@ -54,9 +54,36 @@ ESPsoup pin for the C5). See `firmware/README.md`.
 ## Running the UI
 
 ```
-python3 -m hog            # auto-detects the C5 on /dev/ttyACM*
-python3 -m hog --demo     # synthetic signals, no hardware
+python3 -m hog                 # auto-detects the C5 on /dev/ttyACM*
+python3 -m hog --survey        # also run a Wi-Fi survey at start (network labels)
+python3 -m hog --band 5        # start on the 5 GHz panorama
+python3 -m hog --demo          # synthetic signals, no hardware
 ```
+
+Needs Python 3.11 with `pyserial` and `numpy` (both in Debian) and a
+truecolor terminal (falls back to 256 colours). Keys inside the app:
+
+| Key | Action |
+| --- | --- |
+| `1` / `2` | 2.4 GHz / 5 GHz panorama (device sweep, stitched on the uConsole) |
+| `3` / Enter | live spectrum and waterfall at the cursor frequency |
+| `4` | BLE advertising catcher (packets decoded from the raw I/Q) |
+| `5` | Wi-Fi survey; `w` opens the network list (Enter tunes to one) |
+| Left/Right, PgUp/PgDn, Home/End | tune 1 MHz, 20 MHz, band edges |
+| `g`/`G`, `a` | gain index down/up, hardware AGC |
+| `b`, `r`, `n`, `v`, `t` | bandwidth, sample rate, FFT size, averages, continuous engine |
+| `p`, `x`, `[` `]` `{` `}`, `z` | peak hold, clear, dB floor/ceiling, auto range |
+| `c` | capture 16k I/Q samples to `captures/` (SigMF) |
+| `l`, `h`, `q` | log, help, quit |
+
+## Status (2026-10-22, on the bench)
+
+Firmware flashed and verified on the XIAO ESP32-C5 (8 MB flash). Measured on
+the uConsole over USB: 2.4 GHz panorama 26 sweeps/s, 5 GHz panorama (19 steps)
+2.8 sweeps/s, live 1024-point spectra 44 fps, continuous spectra 418 lines/s,
+BLE catcher 50 packets/s with valid CRC on one channel, Wi-Fi survey of 22
+networks in 1.5 s. See `the operator manual` for the USB quirk of the CM5
+host and the flashing procedure.
 
 ## Licence
 

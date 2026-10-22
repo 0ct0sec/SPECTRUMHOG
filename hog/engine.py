@@ -100,6 +100,7 @@ class Engine(threading.Thread):
         self.stop_flag = False
         self._bytes_mark = (time.monotonic(), 0)
         self._prev_mode = "PANO"
+        self._shapes = {}
 
     # ------------------------------------------------------------ helpers
     def log(self, msg: str):
@@ -200,7 +201,7 @@ class Engine(threading.Thread):
             with self.lock:
                 s.connected = True
                 s.device = "%s on %s" % (info.family, getattr(self.radio, "port_name", "demo"))
-                s.fw = (info.hog or info.fwopt or "esp-sdr").replace("FWOPT ", "").replace("HOG ", "hog ")
+                s.fw = " ".join((info.hog or info.fwopt or "esp-sdr").replace("FWOPT ", "").replace("HOG ", "hog ").split()[:3])
                 s.temperature = self.radio.temperature()
             self.log("connected: %s (%s)" % (s.device, s.fw))
             self.radio.log = lambda line: None
@@ -278,6 +279,20 @@ class Engine(threading.Thread):
             m = keep // 2
             seg[m - 1:m + 2] = np.minimum(seg[m - 1:m + 2], (seg[m - 3] + seg[m + 3]) / 2.0)
             parts.append(seg)
+        if len(parts) >= 8:
+            # The receiver passband is not flat across each +-20 MHz window and the
+            # shape repeats in every step. Estimate it as the per-position median
+            # across steps (robust to signals), smooth it, track it slowly, and
+            # flatten each step so the stitched panorama has no periodic humps.
+            stack = np.array(parts)
+            shape = np.median(stack, axis=0)
+            k = max(3, keep // 12)
+            shape = np.convolve(np.pad(shape, k // 2, mode="edge"), np.ones(k) / k, mode="valid")[:keep]
+            prev = self._shapes.get(s.band)
+            shape = shape if prev is None or len(prev) != keep else 0.8 * prev + 0.2 * shape
+            self._shapes[s.band] = shape
+            corr = shape - np.median(shape)
+            parts = [seg - corr for seg in parts]
         pano = np.concatenate(parts)
         f0 = steps[0].mhz - step / 2.0
         f1 = steps[-1].mhz + step / 2.0

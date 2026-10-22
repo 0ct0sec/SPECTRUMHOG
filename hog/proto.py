@@ -1,0 +1,440 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 0ct0 <0ct0sec@users.noreply.github.com>
+"""Serial client for the SPECTRUMHOG / ESPsoup / ESP-SDR line protocol.
+
+The firmware speaks ASCII command lines over the XIAO ESP32-C5's native USB
+Serial/JTAG port. Every command gets exactly one text reply line; some replies
+are followed by a binary payload (CRC32, zlib polynomial). Long-running
+commands (SWEEP, CSPEC, GFSK, STREAM) emit framed blocks until the host sends
+any line, then finish with an "END ..." line.
+
+Wire formats (little endian) implemented here:
+
+  SPEC <rate> <nfft> <navg>     -> "SPEC nfft crc us t0"     + nfft x int16 (0.01 dB)
+  SWEEP f0 f1 step rate nfft navg
+                                 -> "SWP mhz nfft crc us"    + nfft x int16, ...,
+                                    "END SWEEP steps us"
+  CSPEC rate nfft navg [mode]    -> "OK CSPEC fs nfft navg mode words lines",
+                                    "SPL seq t_us lines nfft mode gap crc" + lines*nfft u8 (0.5 dB),
+                                    ..., "END CSPEC seq blocks lost overruns why"
+  GFSK rate R kbps mode ...      -> "OK GFSK ...", "GPK seq t_us n flags rssi10 cfo dev errs crc" + n bytes,
+                                    ..., "END GFSK ..."
+  CAPT16 n rate                  -> "DATAT n crc us t0 seq lag" + 2n x int8 (I, Q)
+  SURVEY ms band                 -> SPECTRUMHOG addition, see firmware/main/hog/README.md
+
+Only pyserial is required.
+"""
+from __future__ import annotations
+
+import binascii
+import random
+import struct
+import time
+from dataclasses import dataclass, field
+from typing import Callable, Iterator, Optional
+
+import serial
+import serial.tools.list_ports
+
+RATE_HZ = {0: 80_000_000, 1: 40_000_000, 2: 20_000_000, 3: 10_000_000, 4: 8_000_000, 5: 4_000_000}
+ESPRESSIF_USB = (0x303A, 0x1001)
+
+
+class HogError(Exception):
+    """Protocol error: an ERR reply, a CRC mismatch, or a timeout."""
+
+
+class HogTimeout(HogError):
+    pass
+
+
+@dataclass
+class DeviceInfo:
+    family: str = ""
+    protocol: int = 0
+    mode: str = ""
+    max_samples: int = 0
+    caps: set = field(default_factory=set)
+    limits: dict = field(default_factory=dict)
+    fwopt: str = ""
+    hog: str = ""
+
+    @property
+    def is_spectrumhog(self) -> bool:
+        return "HOG" in self.caps
+
+
+@dataclass
+class Spectrum:
+    """One power spectrum in 0.01 dB units (arbitrary, device-constant reference)."""
+    mhz: int
+    nfft: int
+    rate_hz: int
+    bins: bytes            # nfft x int16 LE
+    elapsed_us: int = 0
+    t0_us: int = 0
+
+    def as_db(self):
+        return [v / 100.0 for v in struct.unpack("<%dh" % self.nfft, self.bins)]
+
+
+@dataclass
+class CspecBlock:
+    seq: int
+    t_us: int
+    lines: int
+    nfft: int
+    mode: int
+    gap: int
+    data: bytes            # lines x nfft u8, 0.5 dB steps (+ 12*sh offset for nfft > 64)
+
+
+@dataclass
+class GfskPacket:
+    seq: int
+    t_us: int
+    flags: int
+    rssi_dbfs: float
+    cfo_hz: int
+    dev_hz: int
+    errs: int
+    data: bytes
+
+    @property
+    def crc_ok(self) -> bool:
+        return bool(self.flags & 1)
+
+
+@dataclass
+class Capture:
+    n: int
+    rate_hz: int
+    mhz: int
+    iq: bytes              # int8 I,Q interleaved
+    elapsed_us: int = 0
+    t0_us: int = 0
+
+
+def find_port() -> Optional[str]:
+    """The first Espressif USB Serial/JTAG port, else the first ttyACM."""
+    ports = list(serial.tools.list_ports.comports())
+    for p in ports:
+        if (p.vid, p.pid) == ESPRESSIF_USB:
+            return p.device
+    for p in ports:
+        if "ttyACM" in p.device:
+            return p.device
+    return None
+
+
+class C5Radio:
+    """Synchronous client. One thread drives the radio; replies are read in order."""
+
+    def __init__(self, port: Optional[str] = None, timeout: float = 3.0):
+        self.port_name = port or find_port()
+        if not self.port_name:
+            raise HogError("no ESP32-C5 found on any ttyACM port")
+        self.timeout = timeout
+        self._ser: Optional[serial.Serial] = None
+        self._buf = bytearray()
+        self.info = DeviceInfo()
+        self.mhz = 2412
+        self.bytes_in = 0
+        self.log: Callable[[str], None] = lambda s: None
+
+    # ------------------------------------------------------------ transport
+    def open(self) -> DeviceInfo:
+        # DTR/RTS are left at their defaults: toggling them resets the chip
+        # through the USB Serial/JTAG peripheral.
+        self._ser = serial.Serial(self.port_name, 115200, timeout=0.05, write_timeout=2.0)
+        self._buf.clear()
+        self.sync()
+        return self.identify()
+
+    def close(self):
+        if self._ser:
+            try:
+                self._ser.close()
+            finally:
+                self._ser = None
+
+    def _fill(self, deadline: float) -> bool:
+        assert self._ser is not None
+        chunk = self._ser.read(max(1, self._ser.in_waiting or 1))
+        if chunk:
+            self._buf += chunk
+            self.bytes_in += len(chunk)
+            return True
+        return time.monotonic() < deadline
+
+    def read_line(self, timeout: Optional[float] = None) -> str:
+        deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
+        while True:
+            nl = self._buf.find(b"\n")
+            if nl >= 0:
+                line = bytes(self._buf[:nl])
+                del self._buf[: nl + 1]
+                return line.decode("ascii", "replace").rstrip("\r")
+            if not self._fill(deadline):
+                raise HogTimeout("timeout waiting for a reply line (buffer %d bytes)" % len(self._buf))
+
+    def read_exact(self, n: int, timeout: Optional[float] = None) -> bytes:
+        deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
+        while len(self._buf) < n:
+            if not self._fill(deadline):
+                raise HogTimeout("timeout waiting for %d payload bytes (have %d)" % (n, len(self._buf)))
+        data = bytes(self._buf[:n])
+        del self._buf[:n]
+        return data
+
+    def write_line(self, line: str):
+        assert self._ser is not None
+        self.log("> " + line)
+        self._ser.write((line + "\n").encode("ascii"))
+        self._ser.flush()
+
+    def sync(self, tries: int = 4):
+        """Stop any running stream and resynchronise on an echoed nonce."""
+        for attempt in range(tries):
+            nonce = random.randrange(1, 1 << 31)
+            self.write_line("SYNC %d" % nonce)
+            deadline = time.monotonic() + 1.0 + attempt
+            while time.monotonic() < deadline:
+                try:
+                    line = self.read_line(timeout=0.3)
+                except HogTimeout:
+                    continue
+                if line == "SYNC %d" % nonce:
+                    self._buf.clear()
+                    return
+        raise HogError("no SYNC echo from %s: wrong firmware or port busy" % self.port_name)
+
+    def cmd(self, line: str, timeout: Optional[float] = None) -> str:
+        """Send one command, return its reply line; ERR replies raise."""
+        self.write_line(line)
+        reply = self.read_line(timeout)
+        self.log("< " + reply)
+        if reply.startswith("ERR"):
+            raise HogError("%s -> %s" % (line, reply))
+        return reply
+
+    def _payload(self, size: int, crc_hex: str, timeout: Optional[float] = None) -> bytes:
+        data = self.read_exact(size, timeout)
+        if binascii.crc32(data) & 0xFFFFFFFF != int(crc_hex, 16):
+            raise HogError("CRC mismatch on %d-byte payload" % size)
+        return data
+
+    # ------------------------------------------------------------ identity
+    def identify(self) -> DeviceInfo:
+        info = DeviceInfo()
+        parts = self.cmd("INFO").split()
+        if len(parts) >= 4:
+            info.family, info.protocol, info.mode, info.max_samples = parts[0], int(parts[1]), parts[2], int(parts[3])
+        info.caps = set(self.cmd("CAPS").split()[1:])
+        lim = self.cmd("LIMITS?")
+        if lim.startswith("LIMITS "):
+            import json
+            try:
+                info.limits = json.loads(lim[7:])
+            except ValueError:
+                info.limits = {}
+        if "FWOPT" in info.caps:
+            info.fwopt = self.cmd("FWOPT?")
+        if "HOG" in info.caps:
+            info.hog = self.cmd("HOG?")
+        self.info = info
+        return info
+
+    # ------------------------------------------------------------ receiver settings
+    def set_freq(self, mhz: int):
+        mhz = int(mhz)
+        if mhz != self.mhz:
+            self.cmd("FREQ %d" % mhz)
+            self.mhz = mhz
+
+    def set_freq_khz(self, khz: int):
+        self.cmd("FREQK %d" % khz)
+        self.mhz = khz // 1000
+
+    def gain_hardware(self):
+        self.cmd("GAIN HARDWARE")
+
+    def gain_manual(self, index: int):
+        self.cmd("GAIN MANUAL %d" % index)
+
+    def bandwidth(self, mhz: int):
+        self.cmd("BANDWIDTH %d" % mhz)
+
+    def temperature(self) -> Optional[float]:
+        if "TEMP" not in self.info.caps:
+            return None
+        return float(self.cmd("TEMP?").split()[1])
+
+    # ------------------------------------------------------------ snapshots
+    def spec(self, rate: int, nfft: int, navg: int) -> Spectrum:
+        head = self.cmd("SPEC %d %d %d" % (rate, nfft, navg))
+        p = head.split()
+        if p[0] != "SPEC":
+            raise HogError("unexpected SPEC reply: " + head)
+        n = int(p[1])
+        bins = self._payload(n * 2, p[2])
+        return Spectrum(self.mhz, n, RATE_HZ[rate], bins, int(p[3]), int(p[4]) if len(p) > 4 else 0)
+
+    def sweep(self, f0: int, f1: int, step: int, rate: int, nfft: int, navg: int,
+              on_step: Optional[Callable[[Spectrum], None]] = None) -> list:
+        """Device-side panorama: one spectrum per step from f0 to f1 (MHz)."""
+        self.write_line("SWEEP %d %d %d %d %d %d" % (f0, f1, step, rate, nfft, navg))
+        out = []
+        while True:
+            line = self.read_line()
+            p = line.split()
+            if not p:
+                continue
+            if p[0] == "SWP":
+                mhz, n = int(p[1]), int(p[2])
+                bins = self._payload(n * 2, p[3])
+                s = Spectrum(mhz, n, RATE_HZ[rate], bins, int(p[4]))
+                out.append(s)
+                if on_step:
+                    on_step(s)
+            elif p[0] == "END":
+                break
+            elif p[0] == "ERR":
+                raise HogError("SWEEP -> " + line)
+            else:
+                raise HogError("unexpected line during SWEEP: " + line)
+        self.mhz = out[-1].mhz if out else self.mhz
+        return out
+
+    def capture(self, n: int, rate: int) -> Capture:
+        """Timestamped 8-bit I/Q snapshot (CAPT16, falls back to CAP16)."""
+        if "CAPT" in self.info.caps:
+            head = self.cmd("CAPT16 %d %d" % (n, rate))
+            p = head.split()
+            data = self._payload(n * 2, p[2])
+            return Capture(n, RATE_HZ[rate], self.mhz, data, int(p[3]), int(p[4]))
+        head = self.cmd("CAP16 %d %d" % (n, rate))
+        p = head.split()
+        data = self._payload(n * 2, p[2])
+        return Capture(n, RATE_HZ[rate], self.mhz, data, int(p[3]))
+
+    # ------------------------------------------------------------ streams
+    def _stop_stream(self, end_token: str, frame_reader: Callable[[list], None], timeout: float = 5.0):
+        """Send a stop line, then consume frames until the END line."""
+        self.write_line("STOP")
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                line = self.read_line(timeout=1.0)
+            except HogTimeout:
+                continue
+            p = line.split()
+            if not p:
+                continue
+            if p[0] == "END" and (len(p) < 2 or p[1] == end_token):
+                return line
+            try:
+                frame_reader(p)
+            except HogError:
+                pass
+        raise HogTimeout("no END %s after STOP" % end_token)
+
+    def cspec_start(self, rate: int, nfft: int, navg: int, mode: int = 1, stride: int = 1) -> dict:
+        head = self.cmd("CSPEC %d %d %d %d %d" % (rate, nfft, navg, mode, stride))
+        p = head.split()
+        if p[:2] != ["OK", "CSPEC"]:
+            raise HogError("unexpected CSPEC reply: " + head)
+        return {"fs": int(p[2]), "nfft": int(p[3]), "navg": int(p[4]), "mode": int(p[5]),
+                "words": int(p[6]), "lines": int(p[7]), "mhz": self.mhz}
+
+    def _cspec_frame(self, p: list) -> Optional[CspecBlock]:
+        if p[0] != "SPL":
+            return None
+        seq, t_us, lines, nfft, mode, gap = (int(x) for x in p[1:7])
+        per_line = nfft * (2 if mode == 2 else 1)
+        data = self._payload(lines * per_line, p[7])
+        return CspecBlock(seq, t_us, lines, nfft, mode, gap, data)
+
+    def cspec_iter(self, timeout: float = 2.0) -> Iterator[CspecBlock]:
+        """Yield blocks until the caller stops iterating (then call cspec_stop)."""
+        while True:
+            line = self.read_line(timeout)
+            p = line.split()
+            if not p:
+                continue
+            if p[0] == "END":
+                return
+            if p[0] == "ERR":
+                raise HogError("CSPEC -> " + line)
+            blk = self._cspec_frame(p)
+            if blk:
+                yield blk
+
+    def cspec_stop(self) -> str:
+        return self._stop_stream("CSPEC", lambda p: self._cspec_frame(p))
+
+    def gfsk_start(self, rate: int = 4, R: int = 2, kbps: int = 1000, mode: int = 0, length: int = 64,
+                   sync_hex: str = "8E89BED6", nbits: int = 32, maxerr: int = 1, chan: int = -1,
+                   okonly: int = 0) -> dict:
+        """BLE 1 Mbit catcher by default: 8 MS/s decimated by 2, access address 8E89BED6."""
+        if chan < 0:
+            chan = {2402: 37, 2426: 38, 2480: 39}.get(self.mhz, 37)
+        head = self.cmd("GFSK %d %d %d %d %d %s %d %d %d %d" % (rate, R, kbps, mode, length, sync_hex, nbits, maxerr, chan, okonly))
+        p = head.split()
+        if p[:2] != ["OK", "GFSK"]:
+            raise HogError("unexpected GFSK reply: " + head)
+        return {"fin": int(p[2]), "R": int(p[3]), "fout": int(p[4]), "sps": int(p[5]), "mode": int(p[6]), "mhz": self.mhz}
+
+    def _gfsk_frame(self, p: list) -> Optional[GfskPacket]:
+        if p[0] != "GPK":
+            return None
+        seq, t_us, n, flags, rssi10, cfo, dev, errs = (int(x) for x in p[1:9])
+        data = self._payload(n, p[9])
+        return GfskPacket(seq, t_us, flags, rssi10 / 10.0, cfo, dev, errs, data)
+
+    def gfsk_iter(self, timeout: float = 2.0) -> Iterator[GfskPacket]:
+        while True:
+            line = self.read_line(timeout)
+            p = line.split()
+            if not p:
+                continue
+            if p[0] == "END":
+                return
+            if p[0] == "ERR":
+                raise HogError("GFSK -> " + line)
+            pkt = self._gfsk_frame(p)
+            if pkt:
+                yield pkt
+
+    def gfsk_stop(self) -> str:
+        return self._stop_stream("GFSK", lambda p: self._gfsk_frame(p))
+
+    # ------------------------------------------------------------ SPECTRUMHOG additions
+    def survey(self, dwell_ms: int = 120, band: int = 0, on_line: Optional[Callable[[str], None]] = None) -> dict:
+        """Wi-Fi beacon survey (firmware addition). band: 0 both, 2 or 5.
+
+        Returns {"channels": [(chan, mhz, frames, max_rssi, noise)], "aps": [(bssid, mhz, rssi, width, ssid)]}.
+        """
+        if "HOG" not in self.info.caps:
+            raise HogError("firmware has no SURVEY command")
+        self.write_line("SURVEY %d %d" % (dwell_ms, band))
+        res = {"channels": [], "aps": []}
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            line = self.read_line(timeout=max(3.0, dwell_ms / 1000.0 * 2))
+            if on_line:
+                on_line(line)
+            p = line.split(maxsplit=6)
+            if not p:
+                continue
+            if p[0] == "SVC":
+                res["channels"].append((int(p[1]), int(p[2]), int(p[3]), int(p[4]), int(p[5])))
+            elif p[0] == "SVA":
+                ssid = p[6] if len(p) > 6 else ""
+                res["aps"].append((p[1], int(p[2]), int(p[3]), int(p[4]), ssid))
+            elif p[0] == "END":
+                break
+            elif p[0] == "ERR":
+                raise HogError("SURVEY -> " + line)
+        self.mhz = -1   # the survey retunes through the Wi-Fi driver; force a FREQ next time
+        return res

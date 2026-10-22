@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Bench smoke test for the SPECTRUMHOG firmware on the XIAO ESP32-C5.
+
+Prints identity, runs one snapshot spectrum, a short 2.4 GHz sweep, a
+continuous-spectrum burst and (if the firmware has it) a Wi-Fi survey, with
+timings. Usage: tools/c5_smoke.py [/dev/ttyACM0]
+"""
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from hog.proto import C5Radio, HogError  # noqa: E402
+
+
+def main():
+    port = sys.argv[1] if len(sys.argv) > 1 else None
+    r = C5Radio(port)
+    t = time.monotonic()
+    info = r.open()
+    print("port      :", r.port_name)
+    print("INFO      :", info.family, info.protocol, info.mode, info.max_samples)
+    print("CAPS      :", " ".join(sorted(info.caps)))
+    print("FWOPT     :", info.fwopt)
+    print("HOG       :", info.hog or "(not a SPECTRUMHOG build)")
+    print("limits    :", {k: info.limits[k] for k in ("gain", "rates", "lockMHz", "maxSamples") if k in info.limits})
+    print("temp      :", r.temperature(), "C")
+    print("connect   : %.0f ms" % ((time.monotonic() - t) * 1000))
+
+    r.set_freq(2437)
+    t = time.monotonic()
+    s = r.spec(0, 512, 8)
+    db = s.as_db()
+    print("SPEC 0 512 8 @2437: %d bins, device %d us, round trip %.1f ms, min %.1f max %.1f dB" %
+          (s.nfft, s.elapsed_us, (time.monotonic() - t) * 1000, min(db), max(db)))
+
+    t = time.monotonic()
+    steps = r.sweep(2400, 2500, 20, 2, 256, 8)
+    dt = time.monotonic() - t
+    peaks = ", ".join("%d:%.0f" % (st.mhz, max(st.as_db())) for st in steps)
+    print("SWEEP 2400-2500/20 rate2 256x8: %d steps in %.0f ms (%s)" % (len(steps), dt * 1000, peaks))
+
+    t = time.monotonic()
+    steps = r.sweep(5150, 5900, 40, 0, 512, 4)
+    dt = time.monotonic() - t
+    print("SWEEP 5150-5900/40 rate0 512x4: %d steps in %.0f ms, max %.0f dB" %
+          (len(steps), dt * 1000, max(max(st.as_db()) for st in steps)))
+
+    r.set_freq(2437)
+    hdr = r.cspec_start(3, 256, 64, 1)
+    n, t = 0, time.monotonic()
+    for blk in r.cspec_iter():
+        n += blk.lines
+        if time.monotonic() - t > 1.0:
+            break
+    end = r.cspec_stop()
+    print("CSPEC 3 256 64: %s -> %d lines in 1 s (%s)" % (hdr, n, end))
+
+    if "HOG" in info.caps:
+        t = time.monotonic()
+        res = r.survey(100, 2)
+        print("SURVEY 100 2: %d channels, %d APs in %.0f ms" % (len(res["channels"]), len(res["aps"]), (time.monotonic() - t) * 1000))
+        for ap in sorted(res["aps"], key=lambda a: -a[2])[:10]:
+            print("   %s %5d MHz %4d dBm %3d MHz %s" % ap)
+    r.close()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except HogError as e:
+        print("ERROR:", e)
+        sys.exit(1)

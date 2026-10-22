@@ -1,0 +1,64 @@
+# SPECTRUMHOG
+
+A software-defined-radio spectrum analyser for the ClockworkPi uConsole, with a
+Seeed Studio XIAO ESP32-C5 as the radio. The C5 plugs into the uConsole's
+USB-C port; firmware on it captures raw I/Q samples from the chip's own Wi-Fi
+receiver through an undocumented debug path, and `hog`, a terminal UI on the
+uConsole, draws the 2.4 and 5 GHz bands in DOS-overlay style with neon colours.
+
+```
+ ┌──────────────────────┐   USB Serial/JTAG (≈0.94 MB/s)   ┌─────────────────────────┐
+ │  XIAO ESP32-C5       │ ───────────────────────────────▶ │  uConsole (CM5, Debian) │
+ │  SPECTRUMHOG firmware│ ◀─────────────────────────────── │  hog  (python3, TUI)    │
+ │  raw I/Q · FFT · BLE │        line protocol + CRC        │  panorama · waterfall   │
+ └──────────────────────┘                                   └─────────────────────────┘
+```
+
+## What it does
+
+* **Panorama** of 2400 to 2500 MHz and 5150 to 5900 MHz from on-device
+  snapshot FFTs (`SWEEP`), stitched on the uConsole, with peak hold and a
+  waterfall of past sweeps.
+* **Live view** at one centre frequency: 80 MS/s snapshot spectra or the
+  continuous 4 to 10 MS/s engine, with a waterfall.
+* **BLE** advertising packets decoded from the raw I/Q (GFSK catcher), listed
+  by address, RSSI and name.
+* **Wi-Fi survey**: access points per channel from decoded beacons, used to
+  label the panorama (SPECTRUMHOG firmware addition).
+* **I/Q capture** to file for offline analysis.
+
+## What the radio can and cannot do
+
+The ESP32-C5 receiver locks from about 2130 to 2730 MHz and 4790 to 5990 MHz.
+Nothing below 2.1 GHz is receivable (no ADS-B, GNSS, 433/868 MHz). Raw I/Q
+comes in bursts of up to 32,704 samples; the continuous spectrum engine covers
+about 90 to 96 % of the signal. It is receive only. Gain is an uncalibrated
+PHY table index, so levels are relative, not dBm. The stock XIAO antenna is a
+2.4 GHz part; use a dual-band antenna on the U.FL connector for 5 GHz work.
+
+## Layout
+
+| Path | Contents |
+| --- | --- |
+| `firmware/` | ESP-IDF project for the ESP32-C5, derived from [ESPsoup firmware](https://github.com/pit711/espsoup-firmware) and [ESP-SDR](https://github.com/ESPARGOS/esp-sdr) (GPL-3.0), reduced to the C5 target, plus SPECTRUMHOG additions in `firmware/main/hog/`. |
+| `hog/` | The uConsole terminal UI and the serial protocol client (Python 3, pyserial, no other dependencies). |
+| `tools/` | Bench scripts: flashing, protocol smoke test, capture helpers. |
+| `docs/` | Research notes (`research.md`), hardware notes, protocol notes. |
+
+## Building the firmware
+
+The firmware is pinned to ESP-IDF master commit
+`25fe69f946311abdaf9ad56591f25fedbc20ac98` (the same commit ESP-SDR and
+ESPsoup pin for the C5). See `firmware/README.md`.
+
+## Running the UI
+
+```
+python3 -m hog            # auto-detects the C5 on /dev/ttyACM*
+python3 -m hog --demo     # synthetic signals, no hardware
+```
+
+## Licence
+
+GPL-3.0. The firmware is a derivative of GPL-3.0 work by ESPARGOS and ESPsoup;
+see `NOTICE` and `firmware/NOTICE`.

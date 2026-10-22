@@ -1,0 +1,20 @@
+# ESP-IDF build output
+firmware/build*/
+firmware/sdkconfig
+firmware/sdkconfig.old
+firmware/managed_components/
+firmware/dependencies.lock
+# Python
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+# captures and logs
+captures/
+*.log
+*.sigmf-data
+*.sigmf-meta
+# editors
+.vscode/
+.idea/
+*.swp

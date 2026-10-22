@@ -1,0 +1,43 @@
+SPECTRUMHOG
+===========
+
+SPECTRUMHOG is an SDR spectrum analyser for the ClockworkPi uConsole that uses
+a Seeed Studio XIAO ESP32-C5 as its radio front end. The whole project is
+licensed under the GNU General Public License, version 3 (see LICENSE).
+
+  SPECTRUMHOG (host UI "hog/", tools, docs, firmware additions under
+  firmware/main/hog/):            Copyright (C) 2026 0ct0 <0ct0sec@users.noreply.github.com>
+
+Firmware lineage
+----------------
+
+firmware/ is a derivative of two GPL-3.0 projects. Their copyright notices and
+file headers are preserved; see firmware/NOTICE for the full statement.
+
+  * ESP-SDR by ESPARGOS (Florian Euchner, Zoltan Doczi and contributors)
+    https://github.com/ESPARGOS/esp-sdr        GPL-3.0-or-later
+    The undocumented raw I/Q "dump engine" capture path, PHY tuning, gain and
+    bandwidth control, the burst serial protocol and the on-chip spectrum code.
+
+  * ESPsoup firmware by Peter Holzhauser / ESPsoup contributors
+    https://github.com/pit711/espsoup-firmware   GPL-3.0-or-later
+    The ESP32-C5 extensions: register-level capture engine, BIGCAP, SWEEP
+    panorama, continuous CSPEC/STREAM engine, GFSK/BLE packet catcher, DC
+    calibration, TUNEM 5 GHz tuning path, PARLIO capture path.
+
+SPECTRUMHOG keeps only the ESP32-C5 target of those trees and adds its own
+commands (see firmware/main/hog/). Every upstream command and reply is left
+unchanged so the upstream browser viewer and the ESPsoup app still work with
+the SPECTRUMHOG firmware.
+
+Third-party components keep their own licences: ESP-DSP (Apache-2.0,
+firmware/components/esp-dsp) and ESP-IDF including Espressif's binary Wi-Fi
+and PHY libraries (Apache-2.0).
+
+Whoever distributes SPECTRUMHOG firmware binaries must also make the
+corresponding source available under the GPL (GPLv3 section 6): the commit of
+this repository the binary was built from and the pinned ESP-IDF revision in
+firmware/README.md.
+
+ESP32 is a trademark of Espressif Systems. SPECTRUMHOG is not affiliated with
+Espressif Systems, ESPARGOS, ESPsoup or ClockworkPi.

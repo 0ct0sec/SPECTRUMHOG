@@ -25,6 +25,9 @@ uConsole, draws the 2.4 and 5 GHz bands in DOS-overlay style with neon colours.
   by address, RSSI and name.
 * **Wi-Fi survey**: access points from a passive Wi-Fi driver scan, used to
   label the panorama with network names (SPECTRUMHOG firmware addition).
+* **Signals**: peaks above the noise floor, marked on the axis and listed
+  with level and width. Wi-Fi channel power, and how often each channel was
+  busy over the last 8 seconds.
 * **I/Q capture** to file for offline analysis.
 
 ## What the radio can and cannot do
@@ -78,6 +81,7 @@ reconnect. Keys inside the app:
 | `g`/`G`, `a` | gain index down/up, hardware AGC |
 | `b`, `r`, `n`, `v`, `t` | bandwidth, sample rate, FFT size, averages, continuous engine |
 | `p`, `x`, `[` `]` `{` `}`, `z` | peak hold, clear, dB floor/ceiling, auto range |
+| `s`, `o` | signal list (Enter tunes); channel power and 8 s occupancy |
 | `c` | capture 16k I/Q samples to `captures/` (SigMF) |
 | `l`, `h`, `q` | log, help, quit |
 
@@ -87,9 +91,11 @@ oldest row is. The menu bar keeps that frequency. When it sits outside the
 span on screen, the separator says so and a chevron marks the edge. Network
 labels carry the survey RSSI of the strongest networks in the span on screen;
 colour follows channel width (20 / 40 / 80 / 160 MHz), and that key is drawn
-on the waterfall rule when the line has room. The gutter marks how far back
-the middle of the waterfall is, as well as the oldest row. Levels are
-relative, not dBm.
+on the waterfall rule when the line has room. Detected signals are diamonds
+on the frequency axis; `s` lists frequency, level, width and the nearest
+surveyed name, and `o` lists Wi-Fi channel power and how often each channel
+was busy over the last 8 seconds. The gutter marks how far back the middle
+of the waterfall is, as well as the oldest row. Levels are relative, not dBm.
 
 ## Status (2026-10-22, on the bench)
 

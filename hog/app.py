@@ -15,7 +15,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import theme, widgets
+from . import measure, theme, widgets
 from .engine import BANDS, BLE_ADV, Engine, NFFTS, RATES, State, WIFI24
 from .proto import RATE_HZ
 from .screen import Screen
@@ -60,6 +60,7 @@ HELP = [
     "  w  Wi-Fi labels on/off    W  network list (Enter tunes to one)",
     "  [ / ]  dB floor down / up   { / }  dB ceiling   z  auto range",
     ("TOOLS", theme.OVERLAY_TITLE),
+    "  s  signal list (Enter tunes)   o  channel power and 8 s occupancy",
     "  c  capture I/Q to captures/ (SigMF)   l  log   h or F1  this help   q  quit",
 ]
 # Two columns for a wide, short terminal. The long form above is one column
@@ -93,6 +94,7 @@ _HELP_RIGHT = [
     "  [ ]        dB floor     { } ceiling",
     "  z          auto range",
     ("TOOLS", theme.OVERLAY_TITLE),
+    "  s / o      signals / channels",
     "  c          capture I/Q     l  log",
     "  h / F1     this help       q  quit",
 ]
@@ -158,6 +160,15 @@ class App:
         self._keybuf = b""
         self._plot = None          # (x, y, w, h, f0, f1) of the spectrum hit target
         self._pointer_mhz = None   # last click or drag this frame; posted once
+        self.signals: list = []
+        self.channels: list = []
+        self._menu_signals: list = []
+        self._menu_channels: list = []
+        self._floor = measure.NoiseFloor()
+        self._floor_rx = None
+        self._occ = measure.Occupancy()
+        self._meas_gen = None
+        self._meas_key = None
 
     # ------------------------------------------------------------ terminal
     def _setup_tty(self):
@@ -294,6 +305,45 @@ class App:
                 "Snapshot at %.0f MHz, rate %d MS/s" % (s.centre_mhz, RATE_HZ[s.rate] // 1_000_000),
                 "16384 samples -> captures/*.cs8 + .sigmf-meta", "", "Enter capture   Esc cancel"],
                 footer="Enter / Esc")
+        elif kind == "signals":
+            sigs = list(self.signals)
+            self._menu_signals = sigs
+            if not sigs:
+                lines = ["nothing above the noise floor"]
+                selectable = False
+                select_min = 0
+            else:
+                lines = ["%2s %8s %6s %4s %5s  %s" % ("#", "MHz", "dB", "snr", "width", "near")]
+                for i, p in enumerate(sigs, 1):
+                    lines.append("%2d %s %+6.0f %4.0f %s  %s" % (
+                        i, measure.fmt_mhz_col(p.mhz), p.level_db, p.snr_db,
+                        measure.fmt_width(p.width_mhz), p.near or "--"))
+                selectable = True
+                select_min = 1
+            self.overlay = widgets.Overlay("SIGNALS (%d)" % len(sigs), lines,
+                                           width=min(self.scr.w - 4, 72),
+                                           footer="relative dB, not dBm   Enter tune  Esc close",
+                                           selectable=selectable, select_min=select_min)
+        elif kind == "channels":
+            chans = list(self.channels)
+            self._menu_channels = chans
+            sweeps = self._occ.count()
+            title = "CHANNELS (%d)  %d/%ds" % (len(chans), sweeps, int(measure.OCC_WINDOW_S))
+            if not chans:
+                lines = ["no channels in this span"]
+                selectable = False
+                select_min = 0
+            else:
+                lines = ["%4s %8s %7s %7s %5s" % ("ch", "MHz", "power", "peak", "occ")]
+                for c in chans:
+                    frac = self._occ.fraction(c.number)
+                    occ = "--" if frac is None else "%3.0f%%" % (100.0 * frac)
+                    lines.append("%4d %8.0f %+7.0f %+7.0f %5s" % (c.number, c.mhz, c.power_db, c.peak_db, occ))
+                selectable = True
+                select_min = 1
+            self.overlay = widgets.Overlay(title, lines, width=min(self.scr.w - 4, 48),
+                                           footer="8 dB over the floor is busy   Enter tune  Esc",
+                                           selectable=selectable, select_min=select_min)
         self.overlay_kind = kind
 
     def _tune_mhz(self, mhz: float):
@@ -358,6 +408,14 @@ class App:
                     if 0 <= idx < len(aps):
                         e.post("centre", aps[idx][1])
                         e.post("mode", "LIVE")
+                elif self.overlay_kind == "signals" and self.overlay.selectable and self.overlay.selected >= 1:
+                    idx = self.overlay.selected - 1
+                    if 0 <= idx < len(self._menu_signals):
+                        self._tune_mhz(self._menu_signals[idx].mhz)
+                elif self.overlay_kind == "channels" and self.overlay.selectable and self.overlay.selected >= 1:
+                    idx = self.overlay.selected - 1
+                    if 0 <= idx < len(self._menu_channels):
+                        self._tune_mhz(self._menu_channels[idx].mhz)
                 self.overlay = None
             return
         if key in ("q", "F10", "CTRL-C"):
@@ -386,6 +444,10 @@ class App:
             self.say("labels %s" % ("on" if self.show_labels else "off"))
         elif key == "W":
             self.open_overlay("aps")
+        elif key == "s":
+            self.open_overlay("signals")
+        elif key == "o":
+            self.open_overlay("channels")
         elif key == "TAB":
             order = ["PANO", "LIVE", "BLE"]
             e.post("mode", order[(order.index(s.mode) + 1) % len(order)] if s.mode in order else "PANO")
@@ -471,6 +533,7 @@ class App:
             pano, pano_peak = s.pano, s.pano_peak
             live, live_peak = s.live, s.live_peak
             pano_f0, pano_f1, live_f0, live_f1 = s.pano_f0, s.pano_f1, s.live_f0, s.live_f1
+            pano_rows, live_rows = s.pano_rows, s.live_rows
             wf_row, s.wf_acc = s.wf_acc, None
             aps = list(s.aps)
             devices = dict(s.ble_devices)
@@ -487,6 +550,17 @@ class App:
         if survey_time and survey_time != getattr(self, "_seen_survey", 0.0):
             self._seen_survey = survey_time
             self.say("survey: %d networks" % len(aps))
+        if mode in ("PANO", "WIFI"):
+            spec, sf0, sf1, gen = pano, pano_f0, pano_f1, pano_rows
+        elif mode == "LIVE":
+            spec, sf0, sf1, gen = live, live_f0, live_f1, live_rows
+        else:
+            spec = None
+        if spec is not None:
+            self._update_measure(spec, sf0, sf1, aps, gen, gain, bandwidth, continuous)
+        elif mode in ("PANO", "LIVE", "WIFI"):
+            self.signals = []
+            self.channels = []
         if connected and err and err != getattr(self, "_seen_err", ""):
             self._seen_err = err
             self.say(err, 3.5)
@@ -505,6 +579,8 @@ class App:
         right = "PAUSED" if paused else ("AGC" if gain is None else "gain %d" % gain)
         if peak_hold and not paused:
             right += "  peak"
+        if self.signals and mode in ("PANO", "LIVE", "WIFI"):
+            right += "  %d sig" % len(self.signals)
         scr.box(0, 1, scr.w, scr.h - 3, theme.BORDER, None, theme.DOUBLE, "SPECTRUMHOG  " + title, theme.TITLE, title_right=right)
         ix, iy, iw, ih = 1, 2, scr.w - 2, scr.h - 5
         if mode == "BLE":
@@ -529,8 +605,9 @@ class App:
             keys = [("←→", "chan"), ("T", "hop"), ("F", "mhz"), ("G", "gain"), ("A", "agc"), ("P", "peak"),
                     ("X", "clr"), ("C", "cap"), ("L", "log")]
         else:
-            keys = [("←→", "tune"), ("F", "mhz"), ("Pg", "±20"), ("G", "gain"), ("A", "agc"), ("B", "bw"), ("R", "rate"), ("N", "fft"),
-                    ("T", "cont"), ("P", "peak"), ("X", "clr"), ("C", "cap"), ("W", "wifi"), ("L", "log")]
+            keys = [("←→", "tune"), ("F", "mhz"), ("S", "sig"), ("O", "ch"), ("Pg", "±20"), ("G", "gain"), ("A", "agc"),
+                    ("B", "bw"), ("R", "rate"), ("N", "fft"), ("T", "cont"), ("P", "peak"), ("X", "clr"), ("C", "cap"),
+                    ("W", "wifi"), ("L", "log")]
         widgets.draw_menu_bar(scr, scr.h - 1, keys, theme.MENU_BG, theme.MENU_FG, theme.CYAN)
         if self.tune_entry is not None:
             t = " tune %s_ MHz " % self.tune_entry
@@ -605,7 +682,8 @@ class App:
                     rssi = "%d" % a[2]
                     name = a[4][:max(0, 12 - len(rssi) - 1)]
                     markers.append(("%s %s" % (name, rssi) if name else rssi, a[1], _BW_COLOR.get(a[3], theme.LIME)))
-            widgets.draw_spectrum(scr, x, y, w, spec_h, cols, lo, hi, f0, f1, pk, cursor, markers)
+            widgets.draw_spectrum(scr, x, y, w, spec_h, cols, lo, hi, f0, f1, pk, cursor, markers,
+                                  marks=[p.mhz for p in self.signals[:measure.AXIS_MARKS]])
             if f1 > f0 and plot_w > 1 and f0 <= cursor <= f1:
                 i = max(0, min(plot_w - 1, int((cursor - f0) / (f1 - f0) * (plot_w - 1))))
                 if np.isfinite(cols[i]):
@@ -632,6 +710,52 @@ class App:
                 mid = wf_h // 2
                 if wf_h >= 6 and 1 < mid < wf_h - 1:
                     scr.put(x, wf_y + mid, "%ds" % max(1, round(2 * mid * WF_ROW_S)), theme.DIM)
+
+    def _near_ap(self, mhz: float, aps) -> str:
+        """Strongest surveyed network whose channel covers this frequency."""
+        best = None
+        best_rssi = None
+        for ap in aps:
+            try:
+                amhz, rssi, width = float(ap[1]), float(ap[2]), float(ap[3])
+                name = str(ap[4] or ap[0])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if abs(amhz - mhz) > max(10.0, width / 2.0):
+                continue
+            if best is None or rssi > best_rssi:
+                best, best_rssi = name, rssi
+        if not best:
+            return ""
+        return "".join(ch if 32 <= ord(ch) < 127 else " " for ch in best).strip()[:16]
+
+    def _update_measure(self, db, f0, f1, aps, generation, gain, bandwidth, continuous):
+        """Peaks and channel powers from this frame. Occupancy advances once per sweep."""
+        rx = (gain, bandwidth, bool(continuous))
+        if rx != self._floor_rx:
+            self._floor_rx = rx
+            self._floor.clear()
+            self._occ = measure.Occupancy()
+            self._meas_gen = None
+            self._meas_key = None
+        if db is None or len(db) < 5 or not (f1 > f0):
+            self.signals = []
+            self.channels = []
+            return
+        kind = "cont" if continuous else "snap"
+        floor = self._floor.estimate(db, f0, f1, kind)
+        peaks = measure.find_peaks(db, f0, f1, floor_db=floor)
+        self.signals = [measure.Peak(p.mhz, p.level_db, p.width_mhz, p.snr_db, p.floor_db,
+                                      self._near_ap(p.mhz, aps)) for p in peaks]
+        chans = measure.channel_powers(db, f0, f1, measure.band_channels(f0, f1), floor_db=floor)
+        key = (round(float(f0), 1), round(float(f1), 1))
+        if generation != self._meas_gen or key != self._meas_key:
+            self._meas_gen = generation
+            self._meas_key = key
+            now = time.monotonic()
+            busy_at = floor + measure.SNR_DB
+            self._occ.update(key, [(c.number, c.power_db >= busy_at) for c in chans], now)
+        self.channels = chans
 
     def _draw_bw_key(self, x, y, w, label, readout):
         """20/40/80/160 colour key, centred in whatever the separator has spare."""

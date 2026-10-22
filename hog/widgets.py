@@ -40,11 +40,13 @@ def resample_max(values: np.ndarray, width: int) -> np.ndarray:
 def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarray,
                   lo_db: float, hi_db: float, f0: float, f1: float,
                   peak: Optional[np.ndarray] = None, cursor_mhz: Optional[float] = None,
-                  markers: Iterable = (), label_fg=theme.LABEL, dc_mhz: Sequence[float] = ()):
+                  markers: Iterable = (), label_fg=theme.LABEL, dc_mhz: Sequence[float] = (),
+                  marks: Iterable = ()):
     """Bar spectrum inside the rectangle; values are per-column dB (len == w).
 
     Layout: 5-column dB axis on the left, one row of frequency labels at the
-    bottom, markers (text, mhz, colour) as flags above the trace."""
+    bottom, markers (text, mhz, colour) as flags above the trace. `marks` are
+    detected-signal frequencies, drawn as diamonds on the axis."""
     axis_w = 6
     plot_x, plot_w = x + axis_w, w - axis_w
     plot_h = h - 2
@@ -120,6 +122,12 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
         lx = min(max(plot_x, cx - len(lbl) // 2), plot_x + plot_w - len(lbl))
         scr.put(lx, axis_y + 1, lbl, label_fg)
         scr.put(x, axis_y + 1, "MHz", theme.DIM)
+    # Diamonds before the cursor label, so the cursor text keeps the axis cell.
+    if f1 > f0:
+        for mhz in marks:
+            if f0 <= mhz <= f1:
+                mx = plot_x + int((mhz - f0) / (f1 - f0) * (plot_w - 1))
+                scr.cell(mx, axis_y, "◆", theme.ORANGE, None, True)
     if cursor_label:
         cx, text = cursor_label
         lx = min(max(plot_x, cx - 1), plot_x + plot_w - len(text))

@@ -69,7 +69,7 @@ def gradient(stops, steps=256):
     return table
 
 
-WATERFALL = gradient(WATERFALL_STOPS)
+WATERFALL = gradient(WATERFALL_STOPS, steps=48)
 # Spectrum bars: lime at the floor through cyan to magenta/white at the top.
 TRACE_STOPS = [(0.0, (20, 120, 40)), (0.45, LIME), (0.75, CYAN), (0.92, MAGENTA), (1.0, WHITE)]
 TRACE_LUT = gradient(TRACE_STOPS)

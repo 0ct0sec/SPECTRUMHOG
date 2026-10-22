@@ -306,8 +306,16 @@ class App:
         if self.wf_mode != mode + band or self.wf.width != plot_w:
             self.wf.resize(plot_w)
             self.wf_mode = mode + band
-        for row in new_rows:
-            self.wf.push(widgets.resample_max(np.asarray(row, dtype=float), plot_w))
+        if new_rows:
+            # one waterfall row per UI frame: max-hold over the rows that arrived
+            # since the last frame keeps short bursts visible without flooding the
+            # terminal with escape sequences at 26 sweeps/s
+            merged = np.asarray(new_rows[0], dtype=float)
+            for row in new_rows[1:]:
+                r = np.asarray(row, dtype=float)
+                if len(r) == len(merged):
+                    merged = np.maximum(merged, r)
+            self.wf.push(widgets.resample_max(merged, plot_w))
         if data is None:
             msg = "waiting for the radio..." if s.connected else (s.error or "connecting to the C5...")
             scr.put(x + (w - len(msg)) // 2, y + spec_h // 2, msg, theme.DIM)

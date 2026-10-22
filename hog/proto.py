@@ -472,9 +472,15 @@ class C5Radio:
         self.write_line("SURVEY %d %d" % (dwell_ms, band))
         self.tickle = False
         res = {"channels": [], "aps": []}
-        deadline = time.monotonic() + 60
+        # The firmware scans every channel before the first line. A both-band
+        # passive scan at 120 ms/channel measured 5.1 s on the bench, so a
+        # 3 s read gives up while the radio is still on the air.
+        scan_s = dwell_ms / 1000.0 * 48 + 4.0
+        deadline = time.monotonic() + scan_s + 5.0
+        first = True
         while time.monotonic() < deadline:
-            line = self.read_line(timeout=max(3.0, dwell_ms / 1000.0 * 2))
+            line = self.read_line(timeout=scan_s if first else 3.0)
+            first = False
             if on_line:
                 on_line(line)
             p = line.split(maxsplit=6)

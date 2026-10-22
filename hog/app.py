@@ -69,6 +69,8 @@ class App:
         self.overlay_kind = ""
         self.wf = widgets.Waterfall(10)
         self.wf_mode = ""
+        self._wf_pending = None
+        self._wf_last = 0.0
         self.show_labels = True
         self.auto_range = True
         self.lo_db, self.hi_db = -70.0, 0.0
@@ -307,15 +309,17 @@ class App:
             self.wf.resize(plot_w)
             self.wf_mode = mode + band
         if new_rows:
-            # one waterfall row per UI frame: max-hold over the rows that arrived
-            # since the last frame keeps short bursts visible without flooding the
-            # terminal with escape sequences at 26 sweeps/s
-            merged = np.asarray(new_rows[0], dtype=float)
-            for row in new_rows[1:]:
-                r = np.asarray(row, dtype=float)
-                if len(r) == len(merged):
-                    merged = np.maximum(merged, r)
-            self.wf.push(widgets.resample_max(merged, plot_w))
+            # Pace the waterfall at about five rows per second: rows arriving in
+            # between are max-held so short bursts stay visible, and the terminal
+            # is not flooded with escape sequences at 26 sweeps/s.
+            for row in new_rows:
+                r = widgets.resample_max(np.asarray(row, dtype=float), plot_w)
+                self._wf_pending = r if self._wf_pending is None or len(self._wf_pending) != len(r) else np.maximum(self._wf_pending, r)
+        now = time.monotonic()
+        if self._wf_pending is not None and now - self._wf_last >= 0.2:
+            self.wf.push(self._wf_pending)
+            self._wf_pending = None
+            self._wf_last = now
         if data is None:
             msg = "waiting for the radio..." if s.connected else (s.error or "connecting to the C5...")
             scr.put(x + (w - len(msg)) // 2, y + spec_h // 2, msg, theme.DIM)

@@ -375,7 +375,10 @@ class App:
             self._seen_capture = last_capture
             self.say("saved %s" % os.path.basename(last_capture), 3.0)
         mode_items = [("1", "2.4G"), ("2", "5G"), ("3", "LIVE"), ("4", "BLE"), ("5", "WIFI"), ("H", "Help"), ("Q", "Quit")]
-        widgets.draw_menu_bar(scr, 0, mode_items)
+        cursor_txt = widgets.fmt_mhz(centre)
+        if mode in ("PANO", "WIFI") and not (pano_f0 <= centre <= pano_f1):
+            cursor_txt += " off"
+        widgets.draw_menu_bar(scr, 0, mode_items, right=cursor_txt, right_fg=theme.VALUE)
         title = {"PANO": "%s PANORAMA" % BANDS[band]["name"], "LIVE": "LIVE %.0f MHz" % centre,
                  "BLE": "BLE ADVERTISING CATCHER", "WIFI": "WI-FI SURVEY"}.get(mode, mode)
         right = "PAUSED" if paused else ("AGC" if gain is None else "gain %d" % gain)
@@ -479,12 +482,14 @@ class App:
                         name = a[4][:max(0, 12 - len(rssi) - 1)]
                         markers.append(("%s %s" % (name, rssi) if name else rssi, a[1], _BW_COLOR.get(a[3], theme.LIME)))
             widgets.draw_spectrum(scr, x, y, w, spec_h, cols, lo, hi, f0, f1, pk, cursor, markers)
-            if f1 > f0 and plot_w > 1:
+            if f1 > f0 and plot_w > 1 and f0 <= cursor <= f1:
                 i = max(0, min(plot_w - 1, int((cursor - f0) / (f1 - f0) * (plot_w - 1))))
                 if np.isfinite(cols[i]):
                     readout = "%s %+.0f dB" % (widgets.fmt_mhz(cursor), cols[i])
                     if pk is not None and np.isfinite(pk[i]):
                         readout += "  pk %+.0f" % pk[i]
+            elif f1 > f0 and not (f0 <= cursor <= f1):
+                readout = "%s outside" % widgets.fmt_mhz(cursor)
         # waterfall separator: span on the left, level at the cursor on the right
         scr.hline(x, wf_y - 1, w, theme.DOUBLE["h"], theme.BORDER)
         scr.cell(x - 1, wf_y - 1, theme.DOUBLE["lt"], theme.BORDER, None, True)

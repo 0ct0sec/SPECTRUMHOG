@@ -118,11 +118,18 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
         lbl = "%.0f" % fx if (f1 - f0) >= 20 else "%.1f" % fx
         lx = min(max(plot_x, cx - len(lbl) // 2), plot_x + plot_w - len(lbl))
         scr.put(lx, axis_y + 1, lbl, label_fg)
-    scr.put(x, axis_y + 1, "MHz", theme.DIM)
+        scr.put(x, axis_y + 1, "MHz", theme.DIM)
     if cursor_label:
         cx, text = cursor_label
         lx = min(max(plot_x, cx - 1), plot_x + plot_w - len(text))
         scr.put(lx, axis_y, text, theme.BLACK, theme.CURSOR, True)
+    elif cursor_mhz is not None and f1 > f0 and not (f0 <= cursor_mhz <= f1):
+        # Off this span: mark the edge the cursor is past. The level at that
+        # edge belongs to the edge, not to the cursor.
+        if cursor_mhz < f0:
+            scr.cell(plot_x, axis_y, "◀", theme.CURSOR, None, True)
+        else:
+            scr.cell(plot_x + plot_w - 1, axis_y, "▶", theme.CURSOR, None, True)
 
 
 class Waterfall:
@@ -186,17 +193,25 @@ class Waterfall:
                 row[x + i] = ("▀", fg, bg, False)
 
 
-def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=theme.MENU_BG, fg=theme.MENU_FG, hot=theme.MENU_HOT):
-    """DOS-style key bar: (hotkey, label) pairs, hotkeys highlighted."""
+def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=theme.MENU_BG, fg=theme.MENU_FG, hot=theme.MENU_HOT,
+                  right: str = "", right_fg=None):
+    """DOS-style key bar: (hotkey, label) pairs, hotkeys highlighted.
+
+    `right` keeps a readout on the spare end of a wide bar. Items stop before
+    they would run into it."""
     scr.fill(0, y, scr.w, 1, " ", fg, bg)
+    reserve = len(right) + 2 if right else 0
     x = 1
+    limit = scr.w - reserve
     for key, label in items:
-        if x + len(key) + len(label) + 3 > scr.w:
+        if x + len(key) + len(label) + 3 > limit:
             break
         scr.put(x, y, key, hot, bg, True)
         x += len(key)
         scr.put(x, y, " " + label + "  ", fg, bg)
         x += len(label) + 3
+    if right and reserve < scr.w:
+        scr.put(scr.w - len(right) - 1, y, right, right_fg or hot, bg, True, maxw=len(right))
 
 
 def draw_status_bar(scr: Screen, y: int, left: str, right: str = "", bg=theme.STATUS_BG, fg=theme.STATUS_FG):

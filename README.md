@@ -82,8 +82,10 @@ reconnect. Keys inside the app:
 
 The waterfall separator shows the level at the cursor, on the same relative
 dB scale as the axis, and the left edge of the waterfall is how far back the
-oldest row is. Network labels carry the survey RSSI; colour follows channel
-width (20 / 40 / 80 / 160 MHz). Levels are relative, not dBm.
+oldest row is. The menu bar keeps that frequency. When it sits outside the
+span on screen, the separator says so and a chevron marks the edge. Network
+labels carry the survey RSSI; colour follows channel width (20 / 40 / 80 /
+160 MHz). Levels are relative, not dBm.
 
 ## Status (2026-10-22, on the bench)
 

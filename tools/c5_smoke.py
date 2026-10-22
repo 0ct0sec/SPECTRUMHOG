@@ -48,14 +48,28 @@ def main():
           (len(steps), dt * 1000, max(max(st.as_db()) for st in steps)))
 
     r.set_freq(2437)
-    hdr = r.cspec_start(3, 256, 64, 1)
+    hdr = r.cspec_start(3, 256, 16, 1)
     n, t = 0, time.monotonic()
     for blk in r.cspec_iter():
         n += blk.lines
         if time.monotonic() - t > 1.0:
             break
     end = r.cspec_stop()
-    print("CSPEC 3 256 64: %s -> %d lines in 1 s (%s)" % (hdr, n, end))
+    print("CSPEC 3 256 16: %s -> %d lines in 1 s (%s)" % (hdr, n, end))
+
+    r.set_freq(2426)
+    r.gain_manual(60)
+    r.gfsk_start(4, 2, 1000, 0, 64, chan=38)
+    pk, ok, t = 0, 0, time.monotonic()
+    for p in r.gfsk_iter():
+        pk += 1
+        ok += 1 if p.crc_ok else 0
+        if time.monotonic() - t > 2.0:
+            break
+    end = r.gfsk_stop()
+    r.gain_hardware()
+    print("GFSK BLE ch38 2 s: %d packets, %d CRC ok (%s)" % (pk, ok, end))
+    print("tickles so far:", r.tickles)
 
     if "HOG" in info.caps:
         t = time.monotonic()

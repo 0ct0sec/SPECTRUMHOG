@@ -140,16 +140,43 @@ class C5Radio:
         self.info = DeviceInfo()
         self.mhz = 2412
         self.bytes_in = 0
+        self.tickle = True          # nudge stalled replies (request/response only)
+        self.tickles = 0
+        self._quiet_since = None
         self.log: Callable[[str], None] = lambda s: None
 
     # ------------------------------------------------------------ transport
     def open(self) -> DeviceInfo:
-        # DTR/RTS are left at their defaults: toggling them resets the chip
-        # through the USB Serial/JTAG peripheral.
+        """Open without touching DTR/RTS (a change can reset the chip through
+        the USB Serial/JTAG peripheral). If the firmware does not answer, pulse
+        a reset and try again."""
         self._ser = serial.Serial(self.port_name, 115200, timeout=0.05, write_timeout=2.0)
         self._buf.clear()
-        self.sync()
+        try:
+            self.sync()
+        except HogError:
+            self.reset()
+            self.sync()
         return self.identify()
+
+    def reset(self):
+        """Hard reset through the USB Serial/JTAG DTR/RTS logic, then wait for boot."""
+        assert self._ser is not None
+        self._ser.dtr = False
+        self._ser.rts = True
+        time.sleep(0.1)
+        self._ser.rts = False
+        deadline = time.monotonic() + 3.0
+        quiet = 0
+        while time.monotonic() < deadline:
+            if self._fill(time.monotonic() + 0.2):
+                quiet = 0
+            else:
+                quiet += 1
+                if quiet >= 2 and len(self._buf):
+                    break
+        self._buf.clear()
+        self.mhz = -1
 
     def close(self):
         if self._ser:
@@ -164,8 +191,20 @@ class C5Radio:
         if chunk:
             self._buf += chunk
             self.bytes_in += len(chunk)
+            self._quiet_since = None
             return True
-        return time.monotonic() < deadline
+        now = time.monotonic()
+        if self.tickle and self._quiet_since is None:
+            self._quiet_since = now
+        elif self.tickle and now - self._quiet_since > 0.15:
+            # a reply that stopped mid-way: nudge the link (the firmware ignores a bare CR)
+            try:
+                self._ser.write(b"\r")
+                self.tickles += 1
+            except serial.SerialTimeoutException:
+                pass
+            self._quiet_since = now
+        return now < deadline
 
     def read_line(self, timeout: Optional[float] = None) -> str:
         deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
@@ -194,17 +233,22 @@ class C5Radio:
         self._ser.flush()
 
     def sync(self, tries: int = 4):
-        """Stop any running stream and resynchronise on an echoed nonce."""
+        """Stop any running stream and resynchronise on an echoed nonce. The
+        same nonce is reused for every attempt so a late echo still matches."""
+        nonce = random.randrange(1, 1 << 31)
+        want = "SYNC %d" % nonce
         for attempt in range(tries):
-            nonce = random.randrange(1, 1 << 31)
-            self.write_line("SYNC %d" % nonce)
-            deadline = time.monotonic() + 1.0 + attempt
+            self.write_line(want)
+            deadline = time.monotonic() + 0.6 + 0.4 * attempt
             while time.monotonic() < deadline:
                 try:
-                    line = self.read_line(timeout=0.3)
+                    line = self.read_line(timeout=0.25)
                 except HogTimeout:
                     continue
-                if line == "SYNC %d" % nonce:
+                if line == want:
+                    # drain anything still queued (stale replies, boot banner)
+                    while self._fill(time.monotonic() + 0.05):
+                        pass
                     self._buf.clear()
                     return
         raise HogError("no SYNC echo from %s: wrong firmware or port busy" % self.port_name)
@@ -285,6 +329,7 @@ class C5Radio:
         """Device-side panorama: one spectrum per step from f0 to f1 (MHz)."""
         self.write_line("SWEEP %d %d %d %d %d %d" % (f0, f1, step, rate, nfft, navg))
         out = []
+        self.tickle = False
         while True:
             line = self.read_line()
             p = line.split()
@@ -303,6 +348,7 @@ class C5Radio:
                 raise HogError("SWEEP -> " + line)
             else:
                 raise HogError("unexpected line during SWEEP: " + line)
+        self.tickle = True
         self.mhz = out[-1].mhz if out else self.mhz
         return out
 
@@ -371,7 +417,10 @@ class C5Radio:
                 yield blk
 
     def cspec_stop(self) -> str:
-        return self._stop_stream("CSPEC", lambda p: self._cspec_frame(p))
+        try:
+            return self._stop_stream("CSPEC", lambda p: self._cspec_frame(p))
+        finally:
+            self.tickle = True
 
     def gfsk_start(self, rate: int = 4, R: int = 2, kbps: int = 1000, mode: int = 0, length: int = 64,
                    sync_hex: str = "8E89BED6", nbits: int = 32, maxerr: int = 1, chan: int = -1,
@@ -407,7 +456,10 @@ class C5Radio:
                 yield pkt
 
     def gfsk_stop(self) -> str:
-        return self._stop_stream("GFSK", lambda p: self._gfsk_frame(p))
+        try:
+            return self._stop_stream("GFSK", lambda p: self._gfsk_frame(p))
+        finally:
+            self.tickle = True
 
     # ------------------------------------------------------------ SPECTRUMHOG additions
     def survey(self, dwell_ms: int = 120, band: int = 0, on_line: Optional[Callable[[str], None]] = None) -> dict:
@@ -418,6 +470,7 @@ class C5Radio:
         if "HOG" not in self.info.caps:
             raise HogError("firmware has no SURVEY command")
         self.write_line("SURVEY %d %d" % (dwell_ms, band))
+        self.tickle = False
         res = {"channels": [], "aps": []}
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
@@ -436,5 +489,6 @@ class C5Radio:
                 break
             elif p[0] == "ERR":
                 raise HogError("SURVEY -> " + line)
+        self.tickle = True
         self.mhz = -1   # the survey retunes through the Wi-Fi driver; force a FREQ next time
         return res

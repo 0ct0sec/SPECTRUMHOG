@@ -1,0 +1,430 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 0ct0 <0ct0sec@users.noreply.github.com>
+"""Radio engine: one background thread owns the C5 and fills the shared State.
+
+Modes
+  PANO   device-side SWEEP over a band, stitched into a panorama (dB per bin)
+  LIVE   snapshot spectra at one centre frequency (SPEC), or the continuous
+         engine (CSPEC) when `continuous` is set
+  BLE    GFSK packet catcher cycling the three advertising channels
+  WIFI   one Wi-Fi survey (SPECTRUMHOG firmware), then back to the previous mode
+
+Commands from the UI arrive through a queue; results are written under a lock.
+"""
+from __future__ import annotations
+
+import collections
+import json
+import os
+import queue
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Optional
+
+import numpy as np
+
+from . import ble
+from .proto import HogError, HogTimeout, RATE_HZ
+
+# Panorama plans: (first centre, last centre, step) so that +-step/2 windows tile the band.
+BANDS = {
+    "2.4": {"name": "2.4 GHz", "f0": 2400, "f1": 2520, "centres": (2420, 2500, 40), "rate": 0, "nfft": 512, "navg": 4},
+    "5":   {"name": "5 GHz",   "f0": 5150, "f1": 5910, "centres": (5170, 5890, 40), "rate": 0, "nfft": 512, "navg": 4},
+    "5lo": {"name": "5 GHz low", "f0": 5150, "f1": 5350, "centres": (5170, 5330, 40), "rate": 0, "nfft": 512, "navg": 4},
+    "5hi": {"name": "5 GHz high", "f0": 5470, "f1": 5910, "centres": (5490, 5890, 40), "rate": 0, "nfft": 512, "navg": 4},
+}
+WIFI24 = {ch: 2407 + 5 * ch for ch in range(1, 14)}
+WIFI24[14] = 2484
+BLE_ADV = {37: 2402, 38: 2426, 39: 2480}
+RATES = [0, 1, 2, 3, 4, 5]
+NFFTS = [256, 512, 1024]
+
+
+@dataclass
+class State:
+    mode: str = "PANO"
+    band: str = "2.4"
+    connected: bool = False
+    device: str = ""
+    fw: str = ""
+    error: str = ""
+    # receiver settings
+    centre_mhz: float = 2437.0
+    gain: Optional[int] = None          # None = hardware AGC
+    bandwidth: int = 0
+    rate: int = 0
+    nfft: int = 1024
+    navg: int = 4
+    continuous: bool = False
+    # panorama
+    pano_f0: float = 2400.0
+    pano_f1: float = 2520.0
+    pano: Optional[np.ndarray] = None
+    pano_peak: Optional[np.ndarray] = None
+    pano_rows: int = 0
+    sweeps_per_s: float = 0.0
+    # live
+    live_f0: float = 0.0
+    live_f1: float = 0.0
+    live: Optional[np.ndarray] = None
+    live_peak: Optional[np.ndarray] = None
+    live_rows: int = 0
+    frames_per_s: float = 0.0
+    cspec_gap: int = 0
+    # BLE
+    ble_devices: dict = field(default_factory=dict)
+    ble_packets: int = 0
+    ble_channel: int = 37
+    # Wi-Fi survey
+    aps: list = field(default_factory=list)
+    survey_time: float = 0.0
+    # misc
+    temperature: Optional[float] = None
+    bytes_per_s: float = 0.0
+    last_capture: str = ""
+    log: collections.deque = field(default_factory=lambda: collections.deque(maxlen=200))
+    peak_hold: bool = True
+    paused: bool = False
+    new_rows: list = field(default_factory=list)   # rows pushed for the waterfall since last UI read
+
+
+class Engine(threading.Thread):
+    def __init__(self, radio_factory, state: State, lock: threading.Lock):
+        super().__init__(daemon=True, name="hog-engine")
+        self.radio_factory = radio_factory
+        self.state = state
+        self.lock = lock
+        self.cmds: queue.Queue = queue.Queue()
+        self.radio = None
+        self.stop_flag = False
+        self._bytes_mark = (time.monotonic(), 0)
+        self._prev_mode = "PANO"
+
+    # ------------------------------------------------------------ helpers
+    def log(self, msg: str):
+        with self.lock:
+            self.state.log.append("%s %s" % (time.strftime("%H:%M:%S"), msg))
+
+    def post(self, cmd: str, *args):
+        self.cmds.put((cmd, args))
+
+    def _drain_cmds(self, block: float = 0.0) -> bool:
+        """Apply queued UI commands; returns True if the mode changed."""
+        changed = False
+        try:
+            while True:
+                cmd, args = self.cmds.get(block=block > 0, timeout=block if block > 0 else None)
+                block = 0.0
+                changed |= self._apply(cmd, args)
+        except queue.Empty:
+            pass
+        return changed
+
+    def _apply(self, cmd: str, args) -> bool:
+        s = self.state
+        r = self.radio
+        try:
+            if cmd == "mode":
+                with self.lock:
+                    if s.mode != args[0]:
+                        self._prev_mode = s.mode if s.mode != "WIFI" else self._prev_mode
+                        s.mode = args[0]
+                        s.new_rows = []
+                return True
+            if cmd == "band":
+                with self.lock:
+                    s.band = args[0]
+                    s.pano = s.pano_peak = None
+                    s.pano_rows = 0
+                return True
+            if cmd == "centre":
+                with self.lock:
+                    s.centre_mhz = float(args[0])
+                    s.live_peak = None
+                return s.mode == "LIVE"
+            if cmd == "gain":
+                with self.lock:
+                    s.gain = args[0]
+                if r:
+                    if args[0] is None:
+                        r.gain_hardware()
+                    else:
+                        r.gain_manual(int(args[0]))
+                self.log("gain %s" % ("AGC" if args[0] is None else args[0]))
+                return False
+            if cmd == "bandwidth":
+                with self.lock:
+                    s.bandwidth = int(args[0])
+                if r:
+                    r.bandwidth(int(args[0]))
+                return False
+            if cmd in ("rate", "nfft", "navg", "continuous", "peak_hold", "paused"):
+                with self.lock:
+                    setattr(s, cmd, args[0])
+                    if cmd in ("rate", "nfft", "continuous"):
+                        s.live_peak = None
+                return cmd in ("rate", "nfft", "navg", "continuous") and s.mode == "LIVE"
+            if cmd == "clear":
+                with self.lock:
+                    s.pano_peak = None
+                    s.live_peak = None
+                    s.new_rows = []
+                return False
+            if cmd == "capture":
+                self._capture(int(args[0]) if args else 16384)
+                return True
+            if cmd == "quit":
+                self.stop_flag = True
+                return True
+        except HogError as e:
+            self.log("error: %s" % e)
+            with self.lock:
+                s.error = str(e)
+        return False
+
+    def _bytes_rate(self):
+        now = time.monotonic()
+        t0, b0 = self._bytes_mark
+        if now - t0 >= 1.0 and self.radio:
+            with self.lock:
+                self.state.bytes_per_s = (self.radio.bytes_in - b0) / (now - t0)
+            self._bytes_mark = (now, self.radio.bytes_in)
+
+    # ------------------------------------------------------------ main loop
+    def run(self):
+        s = self.state
+        try:
+            self.radio = self.radio_factory()
+            info = self.radio.open()
+            with self.lock:
+                s.connected = True
+                s.device = "%s on %s" % (info.family, getattr(self.radio, "port_name", "demo"))
+                s.fw = (info.hog or info.fwopt or "esp-sdr").replace("FWOPT ", "").replace("HOG ", "hog ")
+                s.temperature = self.radio.temperature()
+            self.log("connected: %s (%s)" % (s.device, s.fw))
+            self.radio.log = lambda line: None
+        except HogError as e:
+            with self.lock:
+                s.error = "connect failed: %s" % e
+            self.log(s.error)
+            return
+        last_temp = time.monotonic()
+        while not self.stop_flag:
+            try:
+                if s.paused:
+                    self._drain_cmds(0.1)
+                    continue
+                mode = s.mode
+                if mode == "PANO":
+                    self._pano_once()
+                elif mode == "LIVE":
+                    if s.continuous:
+                        self._live_continuous()
+                    else:
+                        self._live_once()
+                elif mode == "BLE":
+                    self._ble_round()
+                elif mode == "WIFI":
+                    self._survey()
+                    with self.lock:
+                        s.mode = self._prev_mode
+                else:
+                    time.sleep(0.05)
+                if time.monotonic() - last_temp > 10:
+                    t = self.radio.temperature()
+                    with self.lock:
+                        s.temperature = t
+                    last_temp = time.monotonic()
+                self._bytes_rate()
+                self._drain_cmds(0.0)
+            except HogTimeout as e:
+                self.log("timeout: %s" % e)
+                try:
+                    self.radio.sync()
+                    self.radio.mhz = -1
+                except HogError as e2:
+                    self.log("resync failed: %s" % e2)
+                    time.sleep(0.5)
+            except HogError as e:
+                self.log("error: %s" % e)
+                with self.lock:
+                    s.error = str(e)
+                time.sleep(0.2)
+        try:
+            self.radio.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    # ------------------------------------------------------------ modes
+    def _pano_once(self):
+        s = self.state
+        plan = BANDS[s.band]
+        c0, c1, step = plan["centres"]
+        nfft, rate = plan["nfft"], plan["rate"]
+        fs = RATE_HZ[rate] / 1e6
+        keep = int(round(nfft * step / fs))          # bins inside +-step/2 of each centre
+        t = time.monotonic()
+        steps = self.radio.sweep(c0, c1, step, rate, nfft, plan["navg"])
+        dt = time.monotonic() - t
+        if not steps:
+            return
+        parts = []
+        for st in steps:
+            db = np.frombuffer(st.bins, dtype="<i2").astype(float) / 100.0
+            lo = (nfft - keep) // 2
+            seg = db[lo:lo + keep].copy()
+            # the residual LO spur sits in the centre bin of every step
+            m = keep // 2
+            seg[m - 1:m + 2] = np.minimum(seg[m - 1:m + 2], (seg[m - 3] + seg[m + 3]) / 2.0)
+            parts.append(seg)
+        pano = np.concatenate(parts)
+        f0 = steps[0].mhz - step / 2.0
+        f1 = steps[-1].mhz + step / 2.0
+        with self.lock:
+            s.pano = pano
+            s.pano_f0, s.pano_f1 = f0, f1
+            s.pano_rows += 1
+            s.sweeps_per_s = 0.8 * s.sweeps_per_s + 0.2 / max(dt, 1e-3) if s.sweeps_per_s else 1.0 / max(dt, 1e-3)
+            if s.peak_hold:
+                s.pano_peak = pano.copy() if s.pano_peak is None or len(s.pano_peak) != len(pano) else np.maximum(s.pano_peak, pano)
+            s.new_rows.append(pano)
+            if len(s.new_rows) > 8:
+                s.new_rows = s.new_rows[-8:]
+
+    def _live_once(self):
+        s = self.state
+        self.radio.set_freq(int(round(s.centre_mhz)))
+        t = time.monotonic()
+        sp = self.radio.spec(s.rate, s.nfft, s.navg)
+        dt = time.monotonic() - t
+        db = np.frombuffer(sp.bins, dtype="<i2").astype(float) / 100.0
+        m = len(db) // 2
+        db[m - 1:m + 2] = np.minimum(db[m - 1:m + 2], (db[m - 3] + db[m + 3]) / 2.0)
+        fs = RATE_HZ[s.rate] / 1e6
+        with self.lock:
+            s.live = db
+            s.live_f0, s.live_f1 = sp.mhz - fs / 2.0, sp.mhz + fs / 2.0
+            s.live_rows += 1
+            s.frames_per_s = 0.9 * s.frames_per_s + 0.1 / max(dt, 1e-3) if s.frames_per_s else 1.0 / max(dt, 1e-3)
+            if s.peak_hold:
+                s.live_peak = db.copy() if s.live_peak is None or len(s.live_peak) != len(db) else np.maximum(s.live_peak, db)
+            s.new_rows.append(db)
+            if len(s.new_rows) > 8:
+                s.new_rows = s.new_rows[-8:]
+
+    def _live_continuous(self):
+        """CSPEC: continuous max-hold spectra; one waterfall row per block."""
+        s = self.state
+        self.radio.set_freq(int(round(s.centre_mhz)))
+        rate = max(s.rate, 3)                       # the continuous engine covers 4-10 MS/s well
+        nfft = min(s.nfft, 256)
+        navg = max(1, min(16, 4096 // nfft))        # firmware limit: nfft*navg*stride <= 4096
+        hdr = self.radio.cspec_start(rate, nfft, navg, 1, 1)
+        fs = hdr["fs"] / 1e6
+        sh = max(0, int(np.log2(nfft)) - 6)
+        started = time.monotonic()
+        lines = 0
+        try:
+            for blk in self.radio.cspec_iter():
+                arr = np.frombuffer(blk.data, dtype=np.uint8).reshape(blk.lines, blk.nfft).astype(float)
+                arr = (arr - 12 * sh) / 2.0                     # 0.5 dB steps, minus the nfft offset
+                db = arr.max(axis=0)
+                m = nfft // 2
+                db[m - 1:m + 2] = np.minimum(db[m - 1:m + 2], (db[m - 3] + db[m + 3]) / 2.0)
+                lines += blk.lines
+                with self.lock:
+                    s.live = db
+                    s.live_f0, s.live_f1 = hdr["mhz"] - fs / 2.0, hdr["mhz"] + fs / 2.0
+                    s.live_rows += 1
+                    s.cspec_gap = blk.gap
+                    el = time.monotonic() - started
+                    s.frames_per_s = lines / el if el > 0 else 0.0
+                    if s.peak_hold:
+                        s.live_peak = db.copy() if s.live_peak is None or len(s.live_peak) != len(db) else np.maximum(s.live_peak, db)
+                    s.new_rows.append(db)
+                    if len(s.new_rows) > 8:
+                        s.new_rows = s.new_rows[-8:]
+                self._bytes_rate()
+                if self._drain_cmds(0.0) or self.stop_flag or s.paused:
+                    break
+        finally:
+            self.radio.cspec_stop()
+
+    def _ble_round(self):
+        """One advertising channel for ~1.2 s with a fixed gain (the AGC breaks GFSK)."""
+        s = self.state
+        chan = s.ble_channel
+        self.radio.set_freq(BLE_ADV[chan])
+        prev_gain = s.gain
+        if prev_gain is None:
+            self.radio.gain_manual(60)
+        try:
+            self.radio.gfsk_start(4, 2, 1000, 0, 64, chan=chan)
+            t0 = time.monotonic()
+            for pkt in self.radio.gfsk_iter():
+                dev = ble.parse_advertisement(pkt.data)
+                with self.lock:
+                    s.ble_packets += 1
+                    if dev:
+                        key = dev["addr"]
+                        d = s.ble_devices.get(key)
+                        if d is None:
+                            d = dict(dev, count=0, rssi=pkt.rssi_dbfs, first=time.time())
+                            s.ble_devices[key] = d
+                        d["count"] += 1
+                        d["rssi"] = 0.7 * d["rssi"] + 0.3 * pkt.rssi_dbfs
+                        d["last"] = time.time()
+                        d["chan"] = chan
+                        d["crc_ok"] = d.get("crc_ok", 0) + (1 if pkt.crc_ok else 0)
+                        if dev.get("name"):
+                            d["name"] = dev["name"]
+                        if dev.get("vendor"):
+                            d["vendor"] = dev["vendor"]
+                        d["type"] = dev["type"]
+                if time.monotonic() - t0 > 1.2 or self._drain_cmds(0.0) or self.stop_flag:
+                    break
+        finally:
+            self.radio.gfsk_stop()
+            if prev_gain is None:
+                self.radio.gain_hardware()
+        with self.lock:
+            s.ble_channel = {37: 38, 38: 39, 39: 37}[chan]
+
+    def _survey(self):
+        s = self.state
+        if "HOG" not in self.radio.info.caps:
+            self.log("firmware has no SURVEY; Wi-Fi labels unavailable")
+            return
+        band = 2 if s.band == "2.4" else 5
+        t = time.monotonic()
+        res = self.radio.survey(120, band)
+        aps = sorted(res["aps"], key=lambda a: -a[2])
+        with self.lock:
+            s.aps = aps
+            s.survey_time = time.time()
+        self.log("survey: %d access points in %.1f s" % (len(aps), time.monotonic() - t))
+        if s.gain is not None:
+            self.radio.gain_manual(s.gain)
+        if s.bandwidth:
+            self.radio.bandwidth(s.bandwidth)
+
+    def _capture(self, n: int):
+        s = self.state
+        self.radio.set_freq(int(round(s.centre_mhz)))
+        cap = self.radio.capture(n, s.rate)
+        os.makedirs("captures", exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        base = os.path.join("captures", "hog_%dMHz_%dMSps_%s" % (cap.mhz, cap.rate_hz // 1_000_000, stamp))
+        with open(base + ".cs8", "wb") as f:
+            f.write(cap.iq)
+        meta = {"global": {"core:datatype": "ci8", "core:sample_rate": cap.rate_hz, "core:version": "1.0.0",
+                           "core:description": "SPECTRUMHOG capture from XIAO ESP32-C5 (device I/Q orientation: negate Q)",
+                           "core:hw": s.device},
+                "captures": [{"core:sample_start": 0, "core:frequency": cap.mhz * 1e6, "core:datetime": stamp}],
+                "annotations": []}
+        with open(base + ".sigmf-meta", "w") as f:
+            json.dump(meta, f, indent=1)
+        with self.lock:
+            s.last_capture = base + ".cs8"
+        self.log("captured %d samples to %s" % (cap.n, base + ".cs8"))

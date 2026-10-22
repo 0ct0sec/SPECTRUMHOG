@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 0ct0 <0ct0sec@users.noreply.github.com>
+"""Flash the SPECTRUMHOG firmware onto the XIAO ESP32-C5 from the uConsole.
+
+Why not plain `idf.py flash`: on the uConsole (CM5, dwc2 USB host) the C5 sits
+as a full-speed device behind the mainboard's high-speed hub, and the host
+stops polling the bulk IN endpoint after a short packet until the host sends
+something. The ROM loader's replies then arrive truncated and esptool gives
+up with "Packet content transfer stopped". This wrapper drives esptool with a
+serial port that sends a harmless SLIP delimiter (0xC0, an empty frame the
+loader ignores) whenever a reply goes quiet, which releases the stalled data.
+
+Usage: tools/c5_flash.py [--port /dev/ttyACM0] [--build firmware/build] [--no-stub] [--info]
+Run inside an ESP-IDF environment (. ~/esp/esp-idf/export.sh) so esptool is importable.
+"""
+import argparse
+import json
+import os
+import sys
+import time
+
+import serial
+
+try:
+    import esptool
+    from esptool.cmds import attach_flash, flash_id, reset_chip, run_stub, write_flash
+    from esptool.targets import ESP32C5ROM
+except ImportError:
+    print("esptool not importable: source ~/esp/esp-idf/export.sh first")
+    sys.exit(2)
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+
+
+class WakeSerial(serial.Serial):
+    """pyserial port that kicks the host's IN polling during silent reads."""
+
+    wake_byte = b"\xc0"
+    wake_interval = 0.08
+    wakes = 0
+    stalls = 0
+
+    def read(self, size=1):
+        total = self.timeout
+        if total is None or total <= self.wake_interval * 2:
+            return super().read(size)
+        deadline = time.monotonic() + total
+        self.timeout = self.wake_interval
+        try:
+            data = b""
+            woke = False
+            while len(data) < size:
+                chunk = super().read(size - len(data))
+                if chunk:
+                    data += chunk
+                    continue
+                if time.monotonic() >= deadline:
+                    break
+                try:
+                    super().write(self.wake_byte)
+                    self.wakes += 1
+                    if not woke:
+                        self.stalls += 1
+                        woke = True
+                except serial.SerialTimeoutException:
+                    pass
+            return data
+        finally:
+            self.timeout = total
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", default="/dev/ttyACM0")
+    ap.add_argument("--build", default=os.path.join(ROOT, "firmware", "build"))
+    ap.add_argument("--no-stub", action="store_true", help="use the ROM loader only")
+    ap.add_argument("--info", action="store_true", help="identify the chip and flash, do not write")
+    ap.add_argument("--baud", type=int, default=115200)
+    a = ap.parse_args()
+
+    port = WakeSerial(a.port, a.baud, timeout=3, write_timeout=1)
+    t0 = time.time()
+    esp = ESP32C5ROM(port, a.baud)
+    esp.connect("usb-reset", attempts=10)
+    print("connected: %s, MAC %s" % (esp.get_chip_description(), ":".join("%02x" % b for b in esp.read_mac())))
+    if not a.no_stub:
+        try:
+            esp = run_stub(esp)
+            print("stub running")
+        except Exception as e:  # noqa: BLE001
+            print("stub failed (%s); continuing with the ROM loader" % str(e)[:80])
+    attach_flash(esp)
+    flash_id(esp)
+    size = esp.flash_size if hasattr(esp, "flash_size") else None
+    print("wakes so far: %d (stalled reads: %d)" % (port.wakes, port.stalls))
+    if a.info:
+        reset_chip(esp, "hard-reset")
+        return 0
+
+    with open(os.path.join(a.build, "flasher_args.json")) as f:
+        fa = json.load(f)
+    files = sorted(((int(addr, 16), os.path.join(a.build, rel)) for addr, rel in fa["flash_files"].items()))
+    for addr, path in files:
+        print("  0x%06x  %7d bytes  %s" % (addr, os.path.getsize(path), os.path.relpath(path, a.build)))
+    write_flash(esp, files, flash_freq=fa["flash_settings"]["flash_freq"], flash_mode=fa["flash_settings"]["flash_mode"],
+                flash_size="detect", compress=not a.no_stub, no_progress=True)
+    print("flashed in %.0f s, wakes %d (stalled reads %d)" % (time.time() - t0, port.wakes, port.stalls))
+    reset_chip(esp, "hard-reset")
+    port.close()
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except esptool.FatalError as e:
+        print("FATAL:", e)
+        sys.exit(1)

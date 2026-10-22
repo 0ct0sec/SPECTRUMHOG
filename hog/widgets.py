@@ -1,0 +1,258 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 0ct0 <0ct0sec@users.noreply.github.com>
+"""Drawing routines for the SPECTRUMHOG screen: spectrum bars with eighth-block
+resolution, a half-block waterfall, DOS-style overlays, menu and status bars."""
+from __future__ import annotations
+
+import math
+from typing import Iterable, Optional, Sequence
+
+import numpy as np
+
+from . import theme
+from .screen import Screen
+
+
+def fmt_mhz(mhz: float) -> str:
+    if mhz >= 1000:
+        return "%.3f GHz" % (mhz / 1000.0) if mhz % 1 else "%.3f GHz" % (mhz / 1000.0)
+    return "%.1f MHz" % mhz
+
+
+def resample_max(values: np.ndarray, width: int) -> np.ndarray:
+    """Reduce (or stretch) a 1-D array to `width` columns keeping the maximum of
+    each column's span, so narrow peaks survive on a narrow screen."""
+    n = len(values)
+    if width <= 0 or n == 0:
+        return np.zeros(max(width, 0))
+    if n == width:
+        return values
+    edges = np.linspace(0, n, width + 1)
+    out = np.empty(width)
+    for i in range(width):
+        a, b = int(edges[i]), int(math.ceil(edges[i + 1]))
+        out[i] = values[a:max(b, a + 1)].max()
+    return out
+
+
+def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarray,
+                  lo_db: float, hi_db: float, f0: float, f1: float,
+                  peak: Optional[np.ndarray] = None, cursor_mhz: Optional[float] = None,
+                  markers: Iterable = (), label_fg=theme.LABEL, dc_mhz: Sequence[float] = ()):
+    """Bar spectrum inside the rectangle; values are per-column dB (len == w).
+
+    Layout: 5-column dB axis on the left, one row of frequency labels at the
+    bottom, markers (text, mhz, colour) as flags above the trace."""
+    axis_w = 6
+    plot_x, plot_w = x + axis_w, w - axis_w
+    plot_h = h - 2
+    if plot_w < 8 or plot_h < 3:
+        return
+    span = max(1e-9, hi_db - lo_db)
+    # grid: horizontal lines every 10 dB where they land on whole rows
+    for db in range(int(math.ceil(lo_db / 10.0)) * 10, int(hi_db) + 1, 10):
+        row = y + plot_h - 1 - int((db - lo_db) / span * (plot_h - 1))
+        if y <= row < y + plot_h:
+            scr.put(x, row, "%4d ┤" % db, theme.DIM)
+            scr.hline(plot_x, row, plot_w, "·", theme.GRID)
+    scr.vline(x + axis_w - 1, y, plot_h, "│", theme.GRID)
+    # peak hold first so the live bars draw over it
+    if peak is not None:
+        for i in range(plot_w):
+            v = peak[i]
+            if not np.isfinite(v):
+                continue
+            lvl = min(1.0, max(0.0, (v - lo_db) / span))
+            eighths = int(round(lvl * plot_h * 8))
+            row = y + plot_h - 1 - (eighths - 1) // 8 if eighths else y + plot_h - 1
+            if y <= row < y + plot_h:
+                scr.cell(plot_x + i, row, "▔", theme.PEAK)
+    lut = theme.TRACE_LUT
+    for i in range(plot_w):
+        v = values[i]
+        if not np.isfinite(v):
+            continue
+        lvl = min(1.0, max(0.0, (v - lo_db) / span))
+        eighths = int(round(lvl * plot_h * 8))
+        full, part = divmod(eighths, 8)
+        color = lut[int(lvl * (len(lut) - 1))]
+        for k in range(full):
+            scr.cell(plot_x + i, y + plot_h - 1 - k, "█", color, theme.BG)
+        if part:
+            scr.cell(plot_x + i, y + plot_h - 1 - full, theme.EIGHTHS[part], color, theme.BG)
+    # cursor
+    if cursor_mhz is not None and f1 > f0:
+        cx = plot_x + int((cursor_mhz - f0) / (f1 - f0) * (plot_w - 1))
+        if plot_x <= cx < plot_x + plot_w:
+            for row in range(y, y + plot_h):
+                ch = scr.cells[row][cx][0]
+                scr.cell(cx, row, "┆" if ch in " ·" else ch, theme.CURSOR, None, True)
+            scr.put(cx - 4, y, "▼%7.1f" % cursor_mhz, theme.CURSOR, theme.BG, True)
+    # markers: flags above the trace, right-shifted when they would overlap
+    last_end = -1
+    for text, mhz, color in sorted(markers, key=lambda m: m[1]):
+        if not (f0 <= mhz <= f1):
+            continue
+        mx = plot_x + int((mhz - f0) / (f1 - f0) * (plot_w - 1))
+        label = " %s " % text
+        lx = max(plot_x, min(mx - len(label) // 2, plot_x + plot_w - len(label)))
+        row = y
+        if lx <= last_end:
+            row = y + 1
+        scr.put(lx, row, label, theme.BLACK, color, True, maxw=plot_x + plot_w - lx)
+        scr.cell(mx, row + 1, "╿", color)
+        last_end = lx + len(label)
+    # frequency axis
+    axis_y = y + plot_h
+    scr.hline(plot_x, axis_y, plot_w, "─", theme.GRID)
+    nlab = max(2, plot_w // 14)
+    for k in range(nlab + 1):
+        fx = f0 + (f1 - f0) * k / nlab
+        cx = plot_x + int(round((plot_w - 1) * k / nlab))
+        scr.cell(cx, axis_y, "┼", theme.GRID)
+        lbl = "%.0f" % fx if (f1 - f0) >= 20 else "%.1f" % fx
+        lx = min(max(plot_x, cx - len(lbl) // 2), plot_x + plot_w - len(lbl))
+        scr.put(lx, axis_y + 1, lbl, label_fg)
+    scr.put(x, axis_y + 1, "MHz", theme.DIM)
+
+
+class Waterfall:
+    """Ring of rows (per-column dB). Two rows per screen line via half blocks."""
+
+    def __init__(self, width: int, depth: int = 400):
+        self.width = width
+        self.depth = depth
+        self.rows = np.full((depth, max(1, width)), np.nan)
+        self.head = 0
+        self.count = 0
+
+    def resize(self, width: int):
+        if width != self.width:
+            self.width = width
+            self.rows = np.full((self.depth, max(1, width)), np.nan)
+            self.head = 0
+            self.count = 0
+
+    def clear(self):
+        self.rows[:] = np.nan
+        self.head = 0
+        self.count = 0
+
+    def push(self, row: np.ndarray):
+        if len(row) != self.width:
+            row = resample_max(np.asarray(row, dtype=float), self.width)
+        self.rows[self.head] = row
+        self.head = (self.head + 1) % self.depth
+        self.count = min(self.count + 1, self.depth)
+
+    def row_at(self, age: int) -> Optional[np.ndarray]:
+        if age >= self.count:
+            return None
+        return self.rows[(self.head - 1 - age) % self.depth]
+
+    def draw(self, scr: Screen, x: int, y: int, w: int, h: int, lo_db: float, hi_db: float):
+        lut = theme.WATERFALL
+        n = len(lut) - 1
+        span = max(1e-9, hi_db - lo_db)
+        floor = lut[0]
+        for line in range(h):
+            top = self.row_at(2 * line)
+            bot = self.row_at(2 * line + 1)
+            if top is None:
+                scr.fill(x, y + line, w, 1, " ", floor, floor)
+                continue
+            ti = np.clip((top - lo_db) / span, 0, 1)
+            ti = np.where(np.isfinite(ti), ti, 0)
+            tidx = (ti * n).astype(int)
+            if bot is None:
+                bidx = None
+            else:
+                bi = np.clip((bot - lo_db) / span, 0, 1)
+                bi = np.where(np.isfinite(bi), bi, 0)
+                bidx = (bi * n).astype(int)
+            row = scr.cells[y + line]
+            for i in range(min(w, self.width)):
+                fg = lut[tidx[i]]
+                bg = floor if bidx is None else lut[bidx[i]]
+                row[x + i] = ("▀", fg, bg, False)
+
+
+def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=theme.MENU_BG, fg=theme.MENU_FG, hot=theme.MENU_HOT):
+    """DOS-style key bar: (hotkey, label) pairs, hotkeys highlighted."""
+    scr.fill(0, y, scr.w, 1, " ", fg, bg)
+    x = 1
+    for key, label in items:
+        if x + len(key) + len(label) + 3 > scr.w:
+            break
+        scr.put(x, y, key, hot, bg, True)
+        x += len(key)
+        scr.put(x, y, " " + label + "  ", fg, bg)
+        x += len(label) + 3
+
+
+def draw_status_bar(scr: Screen, y: int, left: str, right: str = "", bg=theme.STATUS_BG, fg=theme.STATUS_FG):
+    scr.fill(0, y, scr.w, 1, " ", fg, bg)
+    scr.put(1, y, left, fg, bg, True, maxw=scr.w - 2)
+    if right:
+        scr.put(max(1, scr.w - 1 - len(right)), y, right, fg, bg, False, maxw=scr.w - 2)
+
+
+class Overlay:
+    """A centred DOS dialog with a drop shadow. Content is a list of lines or
+    (text, fg) tuples; an optional selectable list with a highlighted row."""
+
+    def __init__(self, title: str, lines: Sequence, width: Optional[int] = None, height: Optional[int] = None,
+                 footer: str = "Esc close", selectable: bool = False):
+        self.title = title
+        self.lines = list(lines)
+        self.width = width
+        self.height = height
+        self.footer = footer
+        self.selectable = selectable
+        self.selected = 0
+        self.scroll = 0
+
+    def draw(self, scr: Screen):
+        inner = []
+        for ln in self.lines:
+            inner.append(ln if isinstance(ln, tuple) else (str(ln), theme.OVERLAY_FG))
+        w = self.width or min(scr.w - 6, max(len(self.title) + 6, max((len(t) for t, _ in inner), default=20) + 4, len(self.footer) + 6))
+        w = max(20, min(w, scr.w - 4))
+        h = self.height or min(scr.h - 4, len(inner) + 4)
+        h = max(5, min(h, scr.h - 2))
+        x = (scr.w - w) // 2
+        y = (scr.h - h) // 2
+        scr.box(x, y, w, h, theme.OVERLAY_BORDER, theme.OVERLAY_BG, theme.DOUBLE, self.title, theme.OVERLAY_TITLE, shadow=True)
+        rows = h - 4
+        if self.selectable:
+            if self.selected < self.scroll:
+                self.scroll = self.selected
+            elif self.selected >= self.scroll + rows:
+                self.scroll = self.selected - rows + 1
+        for i in range(rows):
+            idx = self.scroll + i
+            if idx >= len(inner):
+                break
+            text, fg = inner[idx]
+            if self.selectable and idx == self.selected:
+                scr.fill(x + 1, y + 2 + i, w - 2, 1, " ", theme.SELECT_FG, theme.SELECT_BG)
+                scr.put(x + 2, y + 2 + i, text, theme.SELECT_FG, theme.SELECT_BG, True, maxw=w - 4)
+            else:
+                scr.put(x + 2, y + 2 + i, text, fg, theme.OVERLAY_BG, maxw=w - 4)
+        if len(inner) > rows:
+            pos = int((self.scroll / max(1, len(inner) - rows)) * (rows - 1))
+            for i in range(rows):
+                scr.cell(x + w - 1, y + 2 + i, "█" if i == pos else "░", theme.OVERLAY_BORDER, theme.OVERLAY_BG)
+        scr.put(x + w - 2 - len(self.footer), y + h - 1, " %s " % self.footer, theme.OVERLAY_TITLE, theme.OVERLAY_BG, maxw=w - 2)
+
+    def move(self, delta: int):
+        if self.selectable and self.lines:
+            self.selected = max(0, min(len(self.lines) - 1, self.selected + delta))
+
+
+def draw_logo(scr: Screen, y: int, color=theme.MAGENTA, small: bool = False):
+    rows = theme.LOGO_SMALL if small or scr.w < len(theme.LOGO[0]) + 2 else theme.LOGO
+    lut = theme.TRACE_LUT
+    for i, row in enumerate(rows):
+        c = lut[int((0.55 + 0.45 * i / max(1, len(rows) - 1)) * (len(lut) - 1))]
+        scr.put((scr.w - len(row)) // 2, y + i, row, c, theme.BG, True)

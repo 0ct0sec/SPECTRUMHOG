@@ -68,13 +68,18 @@ truecolor terminal (falls back to 256 colours). Keys inside the app:
 | `1` / `2` | 2.4 GHz / 5 GHz panorama (device sweep, stitched on the uConsole) |
 | `3` / Enter | live spectrum and waterfall at the cursor frequency |
 | `4` | BLE advertising catcher (packets decoded from the raw I/Q) |
-| `5` | Wi-Fi survey; `w` opens the network list (Enter tunes to one) |
+| `5` | Wi-Fi survey; `w` toggles network labels, `W` opens the list (Enter tunes) |
 | Left/Right, PgUp/PgDn, Home/End | tune 1 MHz, 20 MHz, band edges |
 | `g`/`G`, `a` | gain index down/up, hardware AGC |
 | `b`, `r`, `n`, `v`, `t` | bandwidth, sample rate, FFT size, averages, continuous engine |
 | `p`, `x`, `[` `]` `{` `}`, `z` | peak hold, clear, dB floor/ceiling, auto range |
 | `c` | capture 16k I/Q samples to `captures/` (SigMF) |
 | `l`, `h`, `q` | log, help, quit |
+
+The waterfall separator shows the level at the cursor, on the same relative
+dB scale as the axis, and the left edge of the waterfall is how far back the
+oldest row is. Network labels carry the survey RSSI; colour follows channel
+width (20 / 40 / 80 / 160 MHz). Levels are relative, not dBm.
 
 ## Status (2026-10-22, on the bench)
 

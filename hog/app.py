@@ -22,6 +22,8 @@ from .screen import Screen
 
 BANDWIDTHS = [0, 11, 16, 24, 32, 40]
 VERSION = "0.1.0"
+WF_ROW_S = 0.2          # waterfall advance; rows between pushes are max-held
+_BW_COLOR = {20: theme.LIME, 40: theme.YELLOW, 80: theme.ORANGE, 160: theme.PINK}
 
 KEYMAP = {
     "\x1b[A": "UP", "\x1b[B": "DOWN", "\x1b[C": "RIGHT", "\x1b[D": "LEFT", "\x1b[H": "HOME", "\x1b[F": "END",
@@ -52,7 +54,8 @@ HELP = [
     "  b           analog bandwidth (0 = widest)   r  sample rate   n  FFT size",
     "  v           averages per spectrum           t  continuous engine (live)",
     ("DISPLAY", theme.OVERLAY_TITLE),
-    "  p  peak hold   x  clear peaks and waterfall   w  toggle Wi-Fi labels",
+    "  p  peak hold   x  clear peaks and waterfall",
+    "  w  Wi-Fi labels on/off    W  network list (Enter tunes to one)",
     "  [ / ]  dB floor down / up   { / }  dB ceiling   z  auto range",
     ("TOOLS", theme.OVERLAY_TITLE),
     "  c  capture I/Q to captures/ (SigMF)   l  log   h or F1  this help   q  quit",
@@ -78,6 +81,7 @@ class App:
         self.show_labels = True
         self.auto_range = True
         self.lo_db, self.hi_db = -70.0, 0.0
+        self._range_snap = 3
         self.quit = False
         self.resized = False
         self.frame = 0
@@ -166,9 +170,7 @@ class App:
             lines = ["%-17s %6s %5s %4s  %s" % ("BSSID", "MHz", "dBm", "BW", "SSID")]
             lines += ["%-17s %6d %5d %4d  %s" % (a[0], a[1], a[2], a[3], a[4]) for a in aps] or ["no survey yet: press 5"]
             self.overlay = widgets.Overlay("WI-FI NETWORKS (%d)" % len(aps), lines, width=min(self.scr.w - 4, 80),
-                                           footer="Enter tune  Esc close", selectable=bool(aps))
-            if aps:
-                self.overlay.selected = 1
+                                           footer="Enter tune  Esc close", selectable=bool(aps), select_min=1 if aps else 0)
         elif kind == "capture":
             self.overlay = widgets.Overlay("CAPTURE I/Q", [
                 "Snapshot at %.0f MHz, rate %d MS/s" % (s.centre_mhz, RATE_HZ[s.rate] // 1_000_000),
@@ -217,10 +219,10 @@ class App:
             e.post("mode", "WIFI")
             self.say("Wi-Fi survey running...")
         elif key == "w":
-            if s.aps:
-                self.open_overlay("aps")
-            else:
-                self.show_labels = not self.show_labels
+            self.show_labels = not self.show_labels
+            self.say("labels %s" % ("on" if self.show_labels else "off"))
+        elif key == "W":
+            self.open_overlay("aps")
         elif key == "TAB":
             order = ["PANO", "LIVE", "BLE"]
             e.post("mode", order[(order.index(s.mode) + 1) % len(order)] if s.mode in order else "PANO")
@@ -253,6 +255,7 @@ class App:
         elif key == "x":
             e.post("clear")
             self.wf.clear()
+            self._wf_pending = None
         elif key == "c":
             self.open_overlay("capture")
         elif key == "z":
@@ -278,9 +281,12 @@ class App:
         lo = float(np.percentile(finite, 8)) - 6.0
         hi = float(finite.max()) + 8.0
         hi = max(hi, lo + 30.0)
-        # smooth so the plot does not jump
-        self.lo_db = lo if self.frame < 3 else 0.85 * self.lo_db + 0.15 * lo
-        self.hi_db = hi if self.frame < 3 else 0.85 * self.hi_db + 0.15 * hi
+        # smooth so the plot does not jump; snap after a band or mode change
+        snap = self._range_snap > 0
+        if snap:
+            self._range_snap -= 1
+        self.lo_db = lo if snap else 0.85 * self.lo_db + 0.15 * lo
+        self.hi_db = hi if snap else 0.85 * self.hi_db + 0.15 * hi
         return self.lo_db, self.hi_db
 
     def draw(self):
@@ -294,34 +300,43 @@ class App:
             new_rows, s.new_rows = s.new_rows, []
             aps = list(s.aps)
             devices = dict(s.ble_devices)
-            err = s.error
-            survey_time = s.survey_time
+            err, survey_time = s.error, s.survey_time
+            centre, paused, gain = s.centre_mhz, s.paused, s.gain
+            peak_hold, connected = s.peak_hold, s.connected
+            device, fw = s.device, s.fw
+            rate, nfft, navg = s.rate, s.nfft, s.navg
+            continuous, bandwidth = s.continuous, s.bandwidth
+            bytes_per_s, temperature = s.bytes_per_s, s.temperature
+            sweeps_per_s, frames_per_s, ble_packets = s.sweeps_per_s, s.frames_per_s, s.ble_packets
         if survey_time and survey_time != getattr(self, "_seen_survey", 0.0):
             self._seen_survey = survey_time
             self.say("survey: %d networks" % len(aps))
         mode_items = [("1", "2.4G"), ("2", "5G"), ("3", "LIVE"), ("4", "BLE"), ("5", "WIFI"), ("H", "Help"), ("Q", "Quit")]
         widgets.draw_menu_bar(scr, 0, mode_items)
-        title = {"PANO": "%s PANORAMA" % BANDS[band]["name"], "LIVE": "LIVE %.0f MHz" % s.centre_mhz,
+        title = {"PANO": "%s PANORAMA" % BANDS[band]["name"], "LIVE": "LIVE %.0f MHz" % centre,
                  "BLE": "BLE ADVERTISING CATCHER", "WIFI": "WI-FI SURVEY"}.get(mode, mode)
-        right = "PAUSED" if s.paused else ("AGC" if s.gain is None else "gain %d" % s.gain)
+        right = "PAUSED" if paused else ("AGC" if gain is None else "gain %d" % gain)
+        if peak_hold and not paused:
+            right += "  peak"
         scr.box(0, 1, scr.w, scr.h - 3, theme.BORDER, None, theme.DOUBLE, "SPECTRUMHOG  " + title, theme.TITLE, title_right=right)
         ix, iy, iw, ih = 1, 2, scr.w - 2, scr.h - 5
         if mode == "BLE":
             self._draw_ble(ix, iy, iw, ih, devices)
         else:
             self._draw_spectrum_area(ix, iy, iw, ih, mode, band, pano, pano_peak, live, live_peak,
-                                     pano_f0, pano_f1, live_f0, live_f1, new_rows, aps)
-        # status + key bars
-        left = "%s │ %s" % (s.device or "no device", s.fw) if s.connected else (err or "connecting...")
-        rates = ("%.1f sweeps/s" % s.sweeps_per_s) if mode == "PANO" else ("%.0f fps" % s.frames_per_s if mode == "LIVE" else "%d pkts" % s.ble_packets)
+                                     pano_f0, pano_f1, live_f0, live_f1, new_rows, aps,
+                                     centre, peak_hold, connected, err)
+        # status + key bars. Trailing fields are dropped by the bar when the line is short.
+        left = "%s │ %s" % (device or "no device", fw) if connected else (err or "connecting...")
+        rates = ("%.1f sweeps/s" % sweeps_per_s) if mode == "PANO" else ("%.0f fps" % frames_per_s if mode == "LIVE" else "%d pkts" % ble_packets)
         if mode == "PANO":
             plan = BANDS[band]
             extra = " │ step %d MHz %d-pt x%d" % (plan["centres"][2], plan["nfft"], plan["navg"])
         else:
-            extra = " │ %d MS/s %d-pt x%d%s" % (RATE_HZ[s.rate] // 1_000_000, s.nfft, s.navg, " cont" if s.continuous else "")
-        extra += " │ bw %s" % ("auto" if not s.bandwidth else "%d MHz" % s.bandwidth)
-        rightbar = "%s%s │ %.0f kB/s │ %s │ ui %.0f fps" % (rates, extra, s.bytes_per_s / 1000.0,
-                                                           "%.1f°C" % s.temperature if s.temperature else "--°C", self.fps)
+            extra = " │ %d MS/s %d-pt x%d%s" % (RATE_HZ[rate] // 1_000_000, nfft, navg, " cont" if continuous else "")
+        extra += " │ bw %s" % ("auto" if not bandwidth else "%d MHz" % bandwidth)
+        rightbar = "%s%s │ %.0f kB/s │ %s │ ui %.0f fps" % (rates, extra, bytes_per_s / 1000.0,
+                                                           "%.1f°C" % temperature if temperature else "--°C", self.fps)
         widgets.draw_status_bar(scr, scr.h - 2, left, rightbar)
         keys = [("←→", "tune"), ("PgUp/Dn", "±20"), ("G/g", "gain"), ("A", "agc"), ("B", "bw"), ("R", "rate"), ("N", "fft"),
                 ("T", "cont"), ("P", "peak"), ("X", "clear"), ("C", "capture"), ("W", "labels"), ("L", "log")]
@@ -335,21 +350,30 @@ class App:
         self.resized = False
 
     def _draw_spectrum_area(self, x, y, w, h, mode, band, pano, pano_peak, live, live_peak,
-                            pano_f0, pano_f1, live_f0, live_f1, new_rows, aps):
-        scr, s = self.scr, self.state
-        if mode == "PANO" or (mode == "WIFI"):
+                            pano_f0, pano_f1, live_f0, live_f1, new_rows, aps,
+                            centre, peak_hold, connected, err):
+        scr = self.scr
+        if mode in ("PANO", "WIFI"):
             data, peak, f0, f1 = pano, pano_peak, pano_f0, pano_f1
-            cursor = s.centre_mhz
         else:
             data, peak, f0, f1 = live, live_peak, live_f0, live_f1
-            cursor = None
-        spec_h = max(8, int(h * 0.48))
+        cursor = centre
+        spec_h = max(6, int(h * 0.48))
+        if h >= 16:
+            spec_h = min(spec_h, h - 6)
         wf_y = y + spec_h + 1
         wf_h = h - spec_h - 1
         plot_w = w - 6
-        if self.wf_mode != mode + band or self.wf.width != plot_w:
-            self.wf.resize(plot_w)
-            self.wf_mode = mode + band
+        kind = "PANO" if mode in ("PANO", "WIFI") else mode
+        wf_key = (kind, band if kind == "PANO" else "", round(f0, 1), round(f1, 1), plot_w)
+        if self.wf_mode != wf_key:
+            if self.wf.width != plot_w:
+                self.wf.resize(plot_w)
+            else:
+                self.wf.clear()
+            self._wf_pending = None
+            self._range_snap = 3
+            self.wf_mode = wf_key
         if new_rows:
             # Pace the waterfall at about five rows per second: rows arriving in
             # between are max-held so short bursts stay visible, and the terminal
@@ -358,17 +382,18 @@ class App:
                 r = widgets.resample_max(np.asarray(row, dtype=float), plot_w)
                 self._wf_pending = r if self._wf_pending is None or len(self._wf_pending) != len(r) else np.maximum(self._wf_pending, r)
         now = time.monotonic()
-        if self._wf_pending is not None and now - self._wf_last >= 0.2:
+        if self._wf_pending is not None and now - self._wf_last >= WF_ROW_S:
             self.wf.push(self._wf_pending)
             self._wf_pending = None
             self._wf_last = now
+        readout = ""
         if data is None:
-            msg = "waiting for the radio..." if s.connected else (s.error or "connecting to the C5...")
+            msg = "waiting for the radio..." if connected else (err or "connecting to the C5...")
             scr.put(x + (w - len(msg)) // 2, y + spec_h // 2, msg, theme.DIM)
             lo, hi = self.lo_db, self.hi_db
         else:
             cols = widgets.resample_max(data, plot_w)
-            pk = widgets.resample_max(peak, plot_w) if peak is not None and s.peak_hold else None
+            pk = widgets.resample_max(peak, plot_w) if peak is not None and peak_hold else None
             lo, hi = self._range(cols)
             markers = []
             if self.show_labels:
@@ -380,19 +405,30 @@ class App:
                         markers.append(("ble%d" % ch, mhz, theme.PURPLE))
                 for a in aps[:12]:
                     if f0 <= a[1] <= f1:
-                        markers.append((a[4][:14], a[1], theme.LIME))
+                        rssi = "%d" % a[2]
+                        name = a[4][:max(0, 12 - len(rssi) - 1)]
+                        markers.append(("%s %s" % (name, rssi) if name else rssi, a[1], _BW_COLOR.get(a[3], theme.LIME)))
             widgets.draw_spectrum(scr, x, y, w, spec_h, cols, lo, hi, f0, f1, pk, cursor, markers)
-        # waterfall separator with title
+            if f1 > f0 and plot_w > 1:
+                i = max(0, min(plot_w - 1, int((cursor - f0) / (f1 - f0) * (plot_w - 1))))
+                if np.isfinite(cols[i]):
+                    readout = "%s %+.0f dB" % (widgets.fmt_mhz(cursor), cols[i])
+                    if pk is not None and np.isfinite(pk[i]):
+                        readout += "  pk %+.0f" % pk[i]
+        # waterfall separator: span on the left, level at the cursor on the right
         scr.hline(x, wf_y - 1, w, theme.DOUBLE["h"], theme.BORDER)
         scr.cell(x - 1, wf_y - 1, theme.DOUBLE["lt"], theme.BORDER, None, True)
         scr.cell(x + w, wf_y - 1, theme.DOUBLE["rt"], theme.BORDER, None, True)
         label = " WATERFALL  %s " % ("%.0f-%.0f MHz" % (f0, f1) if data is not None else "")
         scr.put(x + 2, wf_y - 1, label, theme.TITLE, None, True)
+        if readout and x + 2 + len(label) + 2 < x + w - len(readout) - 1:
+            scr.put(x + w - len(readout) - 1, wf_y - 1, readout, theme.VALUE, None, True)
         if wf_h > 0:
             self.wf.draw(scr, x + 6, wf_y, plot_w, wf_h, lo, hi)
-            scr.put(x, wf_y, "now ▸", theme.DIM)
+            scr.put(x, wf_y, "now", theme.DIM)
             if wf_h > 2:
-                scr.put(x, wf_y + wf_h - 1, "past▸", theme.DIM)
+                age = max(1, round(2 * (wf_h - 1) * WF_ROW_S))
+                scr.put(x, wf_y + wf_h - 1, "%ds" % age, theme.DIM)
 
     def _draw_ble(self, x, y, w, h, devices):
         scr, s = self.scr, self.state

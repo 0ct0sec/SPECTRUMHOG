@@ -14,8 +14,10 @@ from .screen import Screen
 
 
 def fmt_mhz(mhz: float) -> str:
-    if mhz >= 1000:
-        return "%.3f GHz" % (mhz / 1000.0) if mhz % 1 else "%.3f GHz" % (mhz / 1000.0)
+    """Frequency for a readout. Whole megahertz stay whole; the axis is still MHz."""
+    rounded = round(mhz)
+    if abs(mhz - rounded) < 0.05:
+        return "%.0f MHz" % rounded
     return "%.1f MHz" % mhz
 
 
@@ -198,11 +200,19 @@ def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=theme.MENU_BG,
 
 
 def draw_status_bar(scr: Screen, y: int, left: str, right: str = "", bg=theme.STATUS_BG, fg=theme.STATUS_FG):
+    """One status line. Fields of `right` are separated by ' │ '; trailing fields
+    are dropped until the line fits, and the device name keeps the left side."""
     scr.fill(0, y, scr.w, 1, " ", fg, bg)
-    room = scr.w - 2 - (len(right) + 2 if right else 0)
+    right_fit = right
+    while right_fit and len(left) + len(right_fit) + 4 > scr.w:
+        cut = right_fit.rfind(" │ ")
+        if cut <= 0:
+            break
+        right_fit = right_fit[:cut]
+    room = scr.w - 2 - (len(right_fit) + 1 if right_fit else 0)
     scr.put(1, y, left, fg, bg, True, maxw=max(0, room))
-    if right:
-        scr.put(max(1, scr.w - 1 - len(right)), y, right, fg, bg, False, maxw=scr.w - 2)
+    if right_fit:
+        scr.put(max(1, scr.w - 1 - len(right_fit)), y, right_fit, fg, bg, False, maxw=scr.w - 2)
 
 
 class Overlay:
@@ -210,14 +220,15 @@ class Overlay:
     (text, fg) tuples; an optional selectable list with a highlighted row."""
 
     def __init__(self, title: str, lines: Sequence, width: Optional[int] = None, height: Optional[int] = None,
-                 footer: str = "Esc close", selectable: bool = False):
+                 footer: str = "Esc close", selectable: bool = False, select_min: int = 0):
         self.title = title
         self.lines = list(lines)
         self.width = width
         self.height = height
         self.footer = footer
         self.selectable = selectable
-        self.selected = 0
+        self.select_min = select_min
+        self.selected = select_min
         self.scroll = 0
 
     def draw(self, scr: Screen):
@@ -255,7 +266,7 @@ class Overlay:
 
     def move(self, delta: int):
         if self.selectable and self.lines:
-            self.selected = max(0, min(len(self.lines) - 1, self.selected + delta))
+            self.selected = max(self.select_min, min(len(self.lines) - 1, self.selected + delta))
 
 
 def draw_logo(scr: Screen, y: int, color=theme.MAGENTA, small: bool = False):

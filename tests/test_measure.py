@@ -1,15 +1,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 0ct0 <0ct0sec@users.noreply.github.com>
 """Peak picking, channel power and the signal/channel overlays."""
+import time
 import unittest
 
 import numpy as np
 
+from hog import theme
 from hog.app import App
 from hog.measure import (
     WIFI_24, WIFI_5, NoiseFloor, Occupancy, band_channels, bin_mhz, channel_powers,
     find_peaks,
 )
+from hog.screen import Screen
+from hog.widgets import resample_max
 
 
 def tone(n, f0, f1, centre, half_width, level, floor=-60.0, rng=None):
@@ -262,6 +266,75 @@ class OverlayTests(unittest.TestCase):
         app.handle_key("o")
         app.draw()
         self.assertIn("2/8s", app.scr.dump_text())
+
+    def test_status_names_the_mode_and_a_zero_bandwidth_is_wide(self):
+        app = self._app()
+        app.draw()
+        text = app.scr.dump_text()
+        self.assertIn("bw wide", text)
+        self.assertNotIn("bw auto", text)
+        app.state.mode = "WIFI"
+        app.state.ble_packets = 50
+        app.draw()
+        text = app.scr.dump_text()
+        self.assertIn("survey", text)
+        self.assertNotIn("pkts", text)
+        app.state.mode = "BLE"
+        app.state.ble_channel = 38
+        app.state.ble_hop = False
+        app.state.gain = 40
+        app.draw()
+        text = app.scr.dump_text()
+        self.assertIn("ch 38 lock", text)
+        self.assertIn("gain 40", text)
+        self.assertNotIn("held at 60", text)
+        self.assertNotIn("fixed at 60", text)
+
+    def test_catcher_names_stay_single_width_and_agc_says_so(self):
+        app = self._app()
+        app.state.mode = "BLE"
+        app.state.gain = None
+        app.state.ble_devices = {
+            "aa": {"addr": "aa:bb:cc:dd:ee:ff", "type": "ADV_IND", "rssi": -50, "count": 3,
+                   "crc_ok": 2, "vendor": "A", "name": "日本", "last": time.time()},
+        }
+        app.draw()
+        text = app.scr.dump_text()
+        self.assertIn("??", text)
+        self.assertNotIn("日", text)
+        self.assertIn("held at 60", text)
+        app.handle_key("s")
+        app.draw()
+        self.assertIn("not the catcher", app.scr.dump_text())
+
+    def test_empty_waterfall_does_not_invent_an_age(self):
+        app = self._app()
+        app.draw()
+        self.assertNotIn("now", app.scr.dump_text())
+        width = app.wf.width
+        for _ in range(12):
+            app.wf.push(np.full(width, -40.0))
+        app.draw()
+        self.assertIn("now", app.scr.dump_text())
+
+    def test_title_yields_to_the_right_badge(self):
+        scr = Screen(out=open("/dev/null", "w"))
+        self.addCleanup(scr.out.close)
+        scr.resize((48, 16))
+        scr.clear()
+        scr.box(0, 0, 48, 10, theme.BORDER, None, theme.DOUBLE,
+                "SPECTRUMHOG  BLE ADVERTISING CATCHER", theme.TITLE,
+                title_right="gain 60  peak  16 sig")
+        row = scr.dump_text().splitlines()[0]
+        self.assertIn("SPECTRUMHOG", row)
+        self.assertIn("gain 60  peak  16 sig", row)
+        self.assertLess(row.index("SPECTRUMHOG"), row.index("gain 60"))
+
+    def test_resample_same_width_is_a_copy(self):
+        src = np.arange(4, dtype=float)
+        out = resample_max(src, 4)
+        out[0] = 99
+        self.assertEqual(src[0], 0)
 
     def test_help_mentions_the_keys(self):
         app = self._app()

@@ -120,13 +120,24 @@ class Screen:
         for yy in range(y + 1, y + h - 1):
             self.cell(x, yy, s["v"], fg, bg, bold)
             self.cell(x + w - 1, yy, s["v"], fg, bg, bold)
+        right = (" %s " % title_right) if title_right else ""
+        # The badge keeps the right edge. A long title moves left and clips
+        # before it, instead of being drawn and then overwritten.
+        limit = (x + w - 1 - len(right) - 1) if right else (x + w - 1)
         if title:
             t = " %s " % title
             tx = x + max(1, (w - len(t)) // 2)
-            self.put(tx, y, t, title_fg, bg, True, maxw=w - 2)
-        if title_right:
-            t = " %s " % title_right
-            self.put(x + w - 1 - len(t) - 1, y, t, title_fg, bg, False, maxw=w - 2)
+            if tx + len(t) > limit:
+                tx = x + 1
+                room = max(0, limit - tx)
+                if len(t) > room:
+                    t = (t[:room - 2] + "..") if room >= 4 else t[:room]
+            if t:
+                self.put(tx, y, t, title_fg, bg, True, maxw=max(0, limit - tx))
+        if right:
+            rx = x + w - 1 - len(right) - 1
+            if rx > x:
+                self.put(rx, y, right, title_fg, bg, False, maxw=x + w - 1 - rx)
 
     def shadow(self, x: int, y: int, w: int, h: int):
         """DOS drop shadow: keep the glyphs underneath, darken their colours."""

@@ -5,7 +5,7 @@ resolution, a half-block waterfall, DOS-style overlays, menu and status bars."""
 from __future__ import annotations
 
 import math
-from typing import Iterable, Optional, Sequence
+from typing import Iterable, Optional
 
 import numpy as np
 
@@ -28,7 +28,8 @@ def resample_max(values: np.ndarray, width: int) -> np.ndarray:
     if width <= 0 or n == 0:
         return np.zeros(max(width, 0))
     if n == width:
-        return values
+        # A view of the engine's spectrum must not become the waterfall's buffer.
+        return np.array(values, dtype=float, copy=True)
     edges = np.linspace(0, n, width + 1)
     out = np.empty(width)
     for i in range(width):
@@ -40,8 +41,7 @@ def resample_max(values: np.ndarray, width: int) -> np.ndarray:
 def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarray,
                   lo_db: float, hi_db: float, f0: float, f1: float,
                   peak: Optional[np.ndarray] = None, cursor_mhz: Optional[float] = None,
-                  markers: Iterable = (), label_fg=theme.LABEL, dc_mhz: Sequence[float] = (),
-                  marks: Iterable = ()):
+                  markers: Iterable = (), label_fg=theme.LABEL, marks: Iterable = ()):
     """Bar spectrum inside the rectangle; values are per-column dB (len == w).
 
     Layout: 5-column dB axis on the left, one row of frequency labels at the

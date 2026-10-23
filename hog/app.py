@@ -313,7 +313,7 @@ class App:
             sigs = list(self.signals)
             self._menu_signals = sigs
             if not sigs:
-                lines = ["nothing above the noise floor"]
+                lines = ["measured on the spectrum, not the catcher"] if s.mode == "BLE" else ["nothing above the noise floor"]
                 selectable = False
                 select_min = 0
             else:
@@ -334,7 +334,7 @@ class App:
             sweeps = self._occ.count()
             title = "CHANNELS (%d)  %d/%ds" % (len(chans), sweeps, int(measure.OCC_WINDOW_S))
             if not chans:
-                lines = ["no channels in this span"]
+                lines = ["measured on the spectrum, not the catcher"] if s.mode == "BLE" else ["no channels in this span"]
                 selectable = False
                 select_min = 0
             else:
@@ -569,7 +569,7 @@ class App:
         if spec is not None:
             kind = "pano" if mode in ("PANO", "WIFI") else ("cont" if continuous else "snap")
             self._update_measure(spec, sf0, sf1, aps, gen, gain, bandwidth, kind)
-        elif mode in ("PANO", "LIVE", "WIFI"):
+        else:
             self.signals = []
             self.channels = []
         if connected and err and err != getattr(self, "_seen_err", ""):
@@ -595,22 +595,31 @@ class App:
         scr.box(0, 1, scr.w, scr.h - 3, theme.BORDER, None, theme.DOUBLE, "SPECTRUMHOG  " + title, theme.TITLE, title_right=right)
         ix, iy, iw, ih = 1, 2, scr.w - 2, scr.h - 5
         if mode == "BLE":
-            self._draw_ble(ix, iy, iw, ih, devices, ble_channel, ble_packets, ble_hop)
+            self._draw_ble(ix, iy, iw, ih, devices, ble_channel, ble_packets, ble_hop, gain)
         else:
             self._draw_spectrum_area(ix, iy, iw, ih, mode, band, pano, pano_peak, live, live_peak,
                                      pano_f0, pano_f1, live_f0, live_f1, wf_row, aps,
                                      centre, peak_hold, connected, err)
         # status + key bars. Trailing fields are dropped by the bar when the line is short.
         left = "%s │ %s" % (device or "no device", fw) if connected else (err or "connecting...")
-        rates = ("%.1f sweeps/s" % sweeps_per_s) if mode == "PANO" else ("%.0f fps" % frames_per_s if mode == "LIVE" else "%d pkts" % ble_packets)
+        # Each mode reports the measurement it is actually taking. A survey is
+        # not a packet count, and the catcher is not the live FFT.
         if mode == "PANO":
+            rates = "%.1f sweeps/s" % sweeps_per_s
             plan = BANDS[band]
             extra = " │ step %d MHz %d-pt x%d" % (plan["centres"][2], plan["nfft"], plan["navg"])
-        else:
-            if continuous and mode == "LIVE":
+        elif mode == "LIVE":
+            rates = "%.0f fps" % frames_per_s
+            if continuous:
                 rate, nfft, navg = continuous_params(rate, nfft)   # what the engine really runs
             extra = " │ %d MS/s %d-pt x%d%s" % (RATE_HZ[rate] // 1_000_000, nfft, navg, " cont" if continuous else "")
-        extra += " │ bw %s" % ("auto" if not bandwidth else "%d MHz" % bandwidth)
+        elif mode == "BLE":
+            rates = "%d pkts" % ble_packets
+            extra = " │ ch %d %s" % (ble_channel, "hop" if ble_hop else "lock")
+        else:
+            rates = "survey"
+            extra = ""
+        extra += " │ bw %s" % ("wide" if not bandwidth else "%d MHz" % bandwidth)
         rightbar = "%s%s │ %.0f kB/s │ %s │ ui %.0f fps" % (rates, extra, bytes_per_s / 1000.0,
                                                            "%.1f°C" % temperature if temperature else "--°C", self.fps)
         widgets.draw_status_bar(scr, scr.h - 2, left, rightbar)
@@ -620,7 +629,7 @@ class App:
         else:
             keys = [("←→", "tune"), ("F", "mhz"), ("S", "sig"), ("O", "ch"), ("Pg", "±20"), ("G", "gain"), ("A", "agc"),
                     ("B", "bw"), ("R", "rate"), ("N", "fft"), ("T", "cont"), ("P", "peak"), ("X", "clr"), ("C", "cap"),
-                    ("W", "wifi"), ("L", "log")]
+                    ("W", "list"), ("L", "log")]
         widgets.draw_menu_bar(scr, scr.h - 1, keys, theme.MENU_BG, theme.MENU_FG, theme.CYAN)
         if self.tune_entry is not None:
             t = " tune %s_ MHz " % self.tune_entry
@@ -716,13 +725,21 @@ class App:
         self._draw_bw_key(x, wf_y - 1, w, label, readout)
         if wf_h > 0:
             self.wf.draw(scr, x + 6, wf_y, plot_w, wf_h, lo, hi)
-            scr.put(x, wf_y, "now", theme.DIM)
-            if wf_h > 2:
-                age = max(1, round(2 * (wf_h - 1) * WF_ROW_S))
-                scr.put(x, wf_y + wf_h - 1, "%ds" % age, theme.DIM)
-                mid = wf_h // 2
-                if wf_h >= 6 and 1 < mid < wf_h - 1:
-                    scr.put(x, wf_y + mid, "%ds" % max(1, round(2 * mid * WF_ROW_S)), theme.DIM)
+            # Ages are the rows on screen. An empty waterfall does not claim
+            # to be several seconds deep.
+            filled = min(wf_h, (self.wf.count + 1) // 2)
+            if self.wf.count:
+                scr.put(x, wf_y, "now", theme.DIM)
+
+                def age_at(line):
+                    row = min(self.wf.count - 1, 2 * line + 1)
+                    return max(1, round(row * WF_ROW_S))
+
+                if filled >= 2:
+                    scr.put(x, wf_y + filled - 1, "%ds" % age_at(filled - 1), theme.DIM)
+                    mid = filled // 2
+                    if filled >= 6 and 1 < mid < filled - 1:
+                        scr.put(x, wf_y + mid, "%ds" % age_at(mid), theme.DIM)
 
     def _near_ap(self, mhz: float, aps) -> str:
         """Strongest surveyed network whose channel covers this frequency."""
@@ -796,7 +813,7 @@ class App:
             self.scr.put(lx, y, chunk, color, None, True)
             lx += len(chunk)
 
-    def _draw_ble(self, x, y, w, h, devices, channel, packets, hop):
+    def _draw_ble(self, x, y, w, h, devices, channel, packets, hop, gain):
         scr = self.scr
         rows = sorted(devices.values(), key=lambda d: -d.get("rssi", -99))
         hdr = "%-17s %-12s %6s %5s %4s  %-10s %s" % ("ADDRESS", "PDU", "dBFS", "N", "CRC", "VENDOR", "NAME")
@@ -806,13 +823,24 @@ class App:
         for i, d in enumerate(rows[: h - 4]):
             age = now - d.get("last", now)
             fg = theme.WHITE if age < 2 else theme.TEXT if age < 10 else theme.DIM
-            bar = "█" * max(0, min(8, int((d.get("rssi", -90) + 90) / 6)))
+            # Names are one cell wide, same rule as survey SSIDs, or a wide
+            # glyph shifts the level bar. The bar needs a wide row; on a short
+            # one it would land on top of the RSSI.
+            vendor = clean_text(d.get("vendor", ""), 10)
+            name = clean_text(d.get("name", ""), 24)
             line = "%-17s %-12s %6.1f %5d %4d  %-10s %s" % (d["addr"], d.get("type", ""), d.get("rssi", 0), d.get("count", 0),
-                                                           d.get("crc_ok", 0), d.get("vendor", "")[:10], d.get("name", ""))
-            scr.put(x + 1, y + 2 + i, line, fg, None, maxw=w - 12)
-            scr.put(x + w - 10, y + 2 + i, bar, theme.LIME if age < 2 else theme.DIM)
-        foot = "channel %d (%d MHz, %s)  packets %d  devices %d   gain fixed at 60 while catching" % (
-            channel, BLE_ADV[channel], "locked" if not hop else "hopping", packets, len(rows))
+                                                           d.get("crc_ok", 0), vendor, name)
+            show_bar = w >= 64
+            scr.put(x + 1, y + 2 + i, line, fg, None, maxw=(w - 12) if show_bar else (w - 2))
+            if show_bar:
+                bar = "█" * max(0, min(8, int((d.get("rssi", -90) + 90) / 6)))
+                scr.put(x + w - 10, y + 2 + i, bar, theme.LIME if age < 2 else theme.DIM)
+        if gain is None:
+            gain_txt = "gain held at 60 while catching"
+        else:
+            gain_txt = "gain %d" % gain
+        foot = "channel %d (%d MHz, %s)  packets %d  devices %d   %s" % (
+            channel, BLE_ADV[channel], "locked" if not hop else "hopping", packets, len(rows), gain_txt)
         scr.put(x + 1, y + h - 1, foot, theme.DIM, None, maxw=w - 2)
 
     # ------------------------------------------------------------ main loop

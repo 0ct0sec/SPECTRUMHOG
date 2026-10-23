@@ -80,7 +80,7 @@ _HELP_LEFT = [
     "  Left/Right 1 MHz     PgUp/PgDn 20 MHz",
     "  Home / End band edges",
     "  f          type a frequency in MHz",
-    "  Click      drag the plot; wheel 1 MHz",
+    "  Plot       click or drag; wheel 1 MHz",
     "  BLE        Left/Right locks, t hops",
 ]
 _HELP_RIGHT = [

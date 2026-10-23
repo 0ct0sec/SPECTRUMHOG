@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 0ct0 <0ct0sec@users.noreply.github.com>
 """Engine command handling, the protocol client's recovery paths, and tuning keys."""
+import os
+import subprocess
+import sys
 import threading
 import time
 import unittest
@@ -125,6 +128,17 @@ class BandCursorTests(unittest.TestCase):
         self.assertEqual(state.mode, "LIVE")
         self.assertEqual(state.centre_mhz, 5200)
         self.assertEqual((state.pano_f0, state.pano_f1), (5150.0, 5350.0))
+
+
+class CliHelpTests(unittest.TestCase):
+    def test_help_names_the_bands_and_the_frame_rate(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        out = subprocess.run([sys.executable, "-m", "hog", "--help"], cwd=root,
+                             capture_output=True, text=True, check=False)
+        self.assertEqual(out.returncode, 0)
+        self.assertIn("5lo", out.stdout)
+        self.assertIn("5470-5910", out.stdout)
+        self.assertIn("frames per second", out.stdout)
 
 
 class PausedSurveyTests(unittest.TestCase):

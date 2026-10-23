@@ -16,9 +16,10 @@ uConsole, draws the 2.4 and 5 GHz bands in DOS-overlay style with neon colours.
 
 ## What it does
 
-* **Panorama** of 2400 to 2500 MHz and 5150 to 5900 MHz from on-device
+* **Panorama** of 2400 to 2520 MHz and 5150 to 5910 MHz from on-device
   snapshot FFTs (`SWEEP`), stitched on the uConsole, with peak hold and a
-  waterfall of past sweeps.
+  waterfall of past sweeps. `5lo` is 5150 to 5350 MHz and `5hi` is 5470 to
+  5910 MHz.
 * **Live view** at one centre frequency: 80 MS/s snapshot spectra or the
   continuous 4 to 10 MS/s engine, with a waterfall.
 * **BLE** advertising packets decoded from the raw I/Q (GFSK catcher), listed
@@ -44,7 +45,7 @@ PHY table index, so levels are relative, not dBm. The stock XIAO antenna is a
 | Path | Contents |
 | --- | --- |
 | `firmware/` | ESP-IDF project for the ESP32-C5, derived from [ESPsoup firmware](https://github.com/pit711/espsoup-firmware) and [ESP-SDR](https://github.com/ESPARGOS/esp-sdr) (GPL-3.0), reduced to the C5 target, plus SPECTRUMHOG additions in `firmware/main/hog/`. |
-| `hog/` | The uConsole terminal UI and the serial protocol client (Python 3, pyserial, no other dependencies). |
+| `hog/` | The uConsole terminal UI and the serial protocol client (Python 3, pyserial, numpy). |
 | `tools/` | Bench scripts: flashing, protocol smoke test, capture helpers. |
 | `docs/` | Research notes (`research.md`), hardware notes, protocol notes. |
 
@@ -59,7 +60,9 @@ ESPsoup pin for the C5). See `firmware/README.md`.
 ```
 python3 -m hog                 # auto-detects the C5 on /dev/ttyACM*
 python3 -m hog --survey        # also run a Wi-Fi survey at start (network labels)
-python3 -m hog --band 5        # start on the 5 GHz panorama
+python3 -m hog --band 5        # 5150 to 5910 MHz, cursor in that span
+python3 -m hog --band 5lo      # 5150 to 5350 MHz
+python3 -m hog --band 5hi      # 5470 to 5910 MHz
 python3 -m hog --demo          # synthetic signals, no hardware
 ```
 
@@ -79,25 +82,26 @@ reconnect. Keys inside the app:
 | `f` | type a frequency in MHz (Enter tunes, Esc cancels) |
 | Trackball | click or drag the plot to tune; the wheel steps 1 MHz |
 | `g`/`G`, `a` | gain index down/up, hardware AGC |
-| `b`, `r`, `n`, `v`, `t` | bandwidth, sample rate, FFT size, averages, continuous engine |
+| `b`, `r`, `n`, `v`, `t` | bandwidth (0 is the widest), sample rate, FFT size, averages, continuous engine |
 | `p`, `x`, `[` `]` `{` `}`, `z` | peak hold, clear, dB floor/ceiling, auto range |
 | `s`, `o` | signal list (Enter tunes); channel power and 8 s occupancy |
 | `c` | capture 16k I/Q samples to `captures/` (SigMF) |
-| `l`, `h`, `q` | log, help, quit |
+| `l`, `h`, `q` | log, help, quit. Ctrl-C quits from an overlay or the frequency entry too |
 
 The waterfall separator shows the level at the cursor, on the same relative
 dB scale as the axis, and the left edge of the waterfall is how far back the
 oldest row is. The menu bar keeps that frequency. When it sits outside the
 span on screen, the separator says so and a chevron marks the edge. Switching
 bands restores the cursor that band last had, and `--band 5` (also `5lo` and
-`5hi`) starts inside that span. Network
-labels carry the survey RSSI of the strongest networks in the span on screen;
+`5hi`) starts inside that span. Network labels carry the survey RSSI of the
+strongest networks in the span on screen;
 colour follows channel width (20 / 40 / 80 / 160 MHz), and that key is drawn
 on the waterfall rule when the line has room. Detected signals are diamonds
 on the frequency axis; `s` lists frequency, level, width and the nearest
 surveyed name, and `o` lists Wi-Fi channel power and how often each channel
-was busy over the last 8 seconds. The gutter marks how far back the middle
-of the waterfall is, as well as the oldest row. Levels are relative, not dBm.
+was busy over the last 8 seconds. The gutter marks the middle of the
+waterfall and the oldest row, once those rows exist. Levels are relative,
+not dBm.
 
 The UI has unit tests that need no hardware:
 

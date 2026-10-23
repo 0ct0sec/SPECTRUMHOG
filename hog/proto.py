@@ -483,6 +483,9 @@ class C5Radio:
     def survey(self, dwell_ms: int = 120, band: int = 0, on_line: Optional[Callable[[str], None]] = None) -> dict:
         """Wi-Fi beacon survey (firmware addition). band: 0 both, 2 or 5.
 
+        The current firmware sends one SVA line per access point. An SVC
+        channel line is accepted if one shows up.
+
         Returns {"channels": [(chan, mhz, frames, max_rssi, noise)], "aps": [(bssid, mhz, rssi, width, ssid)]}.
         """
         if "HOG" not in self.info.caps:

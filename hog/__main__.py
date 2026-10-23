@@ -18,6 +18,7 @@ def main():
     a = ap.parse_args()
 
     from .app import App
+    from .engine import configure_start
     if a.demo:
         from .demo import DemoRadio
         factory = DemoRadio
@@ -27,9 +28,7 @@ def main():
     size = tuple(int(v) for v in a.size.lower().split("x")) if a.size else None
     headless = a.frames is not None
     app = App(factory, demo=a.demo, size=size, headless=headless)
-    app.state.mode = a.mode
-    app.state.band = a.band
-    app.state.pano_f0, app.state.pano_f1 = {"2.4": (2400, 2520), "5": (5150, 5910), "5lo": (5150, 5350), "5hi": (5470, 5910)}[a.band]
+    configure_start(app.state, a.band, a.mode)
     app.run(frames=a.frames, dump=a.dump, fps=a.fps, survey=a.survey)
     return 0
 

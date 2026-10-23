@@ -5,7 +5,7 @@ import threading
 import unittest
 
 from hog.app import App
-from hog.engine import Engine, State, continuous_params, rx_clamp, rx_window
+from hog.engine import Engine, State, band_default_mhz, configure_start, continuous_params, rx_clamp, rx_window
 from hog.proto import C5Radio, HogError, clean_text
 
 
@@ -61,6 +61,69 @@ class DeferredCommandTests(unittest.TestCase):
     def test_continuous_engine_parameters(self):
         self.assertEqual(continuous_params(0, 1024), (3, 256, 16))
         self.assertEqual(continuous_params(5, 256), (5, 256, 16))
+
+
+class BandCursorTests(unittest.TestCase):
+    def test_each_band_keeps_its_cursor_and_a_repeat_does_not_blank(self):
+        eng = engine_with(FakeRadio())
+        eng.state.mode = "PANO"
+        eng.state.band = "2.4"
+        eng.state.centre_mhz = 2412
+        eng.state.pano = "kept"
+        self.assertEqual(band_default_mhz("5"), 5530)
+        self.assertEqual(band_default_mhz("5lo"), 5250)
+        self.assertEqual(band_default_mhz("5hi"), 5690)
+        self.assertTrue(eng._apply("band", ("5",)))
+        self.assertEqual(eng.state.band, "5")
+        self.assertEqual(eng.state.centre_mhz, 5530)
+        self.assertEqual(eng.state.band_mhz["2.4"], 2412)
+        self.assertEqual((eng.state.pano_f0, eng.state.pano_f1), (5150, 5910))
+        self.assertIsNone(eng.state.pano)
+        eng.state.centre_mhz = 5745
+        self.assertTrue(eng._apply("band", ("2.4",)))
+        self.assertEqual(eng.state.centre_mhz, 2412)
+        self.assertEqual(eng.state.band_mhz["5"], 5745)
+        self.assertTrue(eng._apply("band", ("5",)))
+        self.assertEqual(eng.state.centre_mhz, 5745)
+        eng.state.pano = "kept"
+        self.assertFalse(eng._apply("band", ("5",)))
+        self.assertEqual(eng.state.pano, "kept")
+        # Already inside the destination: do not pull it back to the memory.
+        eng.state.band = "2.4"
+        eng.state.centre_mhz = 5180
+        self.assertTrue(eng._apply("band", ("5",)))
+        self.assertEqual(eng.state.centre_mhz, 5180)
+
+    def test_an_in_band_tune_is_what_coming_back_restores(self):
+        eng = engine_with(FakeRadio())
+        eng.state.band = "2.4"
+        eng._apply("centre", (2412,))
+        eng._apply("centre", (2600,))
+        self.assertEqual(eng.state.band_mhz["2.4"], 2412)
+        eng._apply("band", ("5",))
+        eng._apply("band", ("2.4",))
+        self.assertEqual(eng.state.centre_mhz, 2412)
+
+    def test_repeating_the_current_mode_does_not_reset_the_waterfall(self):
+        eng = engine_with(None)
+        eng.state.mode = "LIVE"
+        eng.state.wf_acc = "row"
+        self.assertFalse(eng._apply("mode", ("LIVE",)))
+        self.assertEqual(eng.state.wf_acc, "row")
+        self.assertTrue(eng._apply("mode", ("PANO",)))
+        self.assertIsNone(eng.state.wf_acc)
+
+    def test_start_flags_put_the_cursor_in_the_band(self):
+        state = State()
+        configure_start(state, "5", "PANO")
+        self.assertEqual(state.band, "5")
+        self.assertEqual(state.centre_mhz, 5530)
+        self.assertEqual((state.pano_f0, state.pano_f1), (5150.0, 5910.0))
+        state.centre_mhz = 5200
+        configure_start(state, "5lo", "LIVE")
+        self.assertEqual(state.mode, "LIVE")
+        self.assertEqual(state.centre_mhz, 5200)
+        self.assertEqual((state.pano_f0, state.pano_f1), (5150.0, 5350.0))
 
 
 class ReceiverWindowTests(unittest.TestCase):

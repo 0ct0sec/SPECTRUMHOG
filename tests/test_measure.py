@@ -270,6 +270,7 @@ class OverlayTests(unittest.TestCase):
         text = app.scr.dump_text()
         self.assertIn("signals", text)
         self.assertIn("channels", text)
+        self.assertIn("remembered", text)
 
 
 if __name__ == "__main__":

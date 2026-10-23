@@ -43,6 +43,7 @@ _SEQUENCES = tuple(sorted(
 HELP = [
     ("MODES", theme.OVERLAY_TITLE),
     "  1 / 2       panorama 2.4 GHz / 5 GHz (device sweep, stitched)",
+    "               the cursor is remembered for each band",
     "  3 / Enter   live spectrum at the cursor frequency",
     "  4           BLE advertising catcher (channels 37/38/39)",
     "  5           Wi-Fi survey of both bands, then label the panorama",
@@ -69,7 +70,8 @@ HELP = [
 # side on the uConsole's 124 columns.
 _HELP_LEFT = [
     ("MODES", theme.OVERLAY_TITLE),
-    "  1 / 2      panorama, 2.4 GHz / 5 GHz",
+    "  1 / 2      2.4 / 5 GHz panorama",
+    "             cursor remembered per band",
     "  3 / Enter  live spectrum at the cursor",
     "  4          BLE catcher, channels 37-39",
     "  5          Wi-Fi survey of both bands",

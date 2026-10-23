@@ -88,7 +88,9 @@ reconnect. Keys inside the app:
 The waterfall separator shows the level at the cursor, on the same relative
 dB scale as the axis, and the left edge of the waterfall is how far back the
 oldest row is. The menu bar keeps that frequency. When it sits outside the
-span on screen, the separator says so and a chevron marks the edge. Network
+span on screen, the separator says so and a chevron marks the edge. Switching
+bands restores the cursor that band last had, and `--band 5` (also `5lo` and
+`5hi`) starts inside that span. Network
 labels carry the survey RSSI of the strongest networks in the span on screen;
 colour follows channel width (20 / 40 / 80 / 160 MHz), and that key is drawn
 on the waterfall rule when the line has room. Detected signals are diamonds

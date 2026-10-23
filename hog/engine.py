@@ -43,6 +43,26 @@ NFFTS = [256, 512, 1024]
 RX_WINDOWS = ((2130, 2730), (4790, 5990))   # where the C5 receiver locks, MHz
 
 
+def band_default_mhz(name: str) -> float:
+    """A cursor that sits on that panorama. 2.4 GHz keeps channel 6; the other
+    bands use the middle of the span, so opening 5 GHz is not still 2437."""
+    if name == "2.4":
+        return 2437.0
+    plan = BANDS[name]
+    return float(round((plan["f0"] + plan["f1"]) / 2.0))
+
+
+def configure_start(state, band: str, mode: str) -> None:
+    """Apply --band and --mode. The cursor moves into the band when it is outside."""
+    plan = BANDS[band]
+    state.mode = mode
+    state.band = band
+    state.pano_f0 = float(plan["f0"])
+    state.pano_f1 = float(plan["f1"])
+    if not (plan["f0"] <= state.centre_mhz <= plan["f1"]):
+        state.centre_mhz = band_default_mhz(band)
+
+
 def rx_tunable(mhz: float) -> bool:
     return any(lo <= mhz <= hi for lo, hi in RX_WINDOWS)
 
@@ -111,6 +131,7 @@ class State:
     ble_packets: int = 0
     ble_channel: int = 37
     ble_hop: bool = True            # false: stay on ble_channel until hopping is resumed
+    band_mhz: dict = field(default_factory=lambda: {name: band_default_mhz(name) for name in BANDS})
     # Wi-Fi survey
     aps: list = field(default_factory=list)
     survey_time: float = 0.0
@@ -173,21 +194,40 @@ class Engine(threading.Thread):
         try:
             if cmd == "mode":
                 with self.lock:
-                    if s.mode != args[0]:
-                        self._prev_mode = s.mode if s.mode != "WIFI" else self._prev_mode
-                        s.mode = args[0]
-                        s.wf_acc = None
+                    if s.mode == args[0]:
+                        return False
+                    self._prev_mode = s.mode if s.mode != "WIFI" else self._prev_mode
+                    s.mode = args[0]
+                    s.wf_acc = None
                 return True
             if cmd == "band":
+                name = args[0]
+                if name not in BANDS:
+                    return False
                 with self.lock:
-                    s.band = args[0]
+                    if name == s.band:
+                        return False
+                    old = s.band
+                    if old in BANDS and BANDS[old]["f0"] <= s.centre_mhz <= BANDS[old]["f1"]:
+                        s.band_mhz[old] = float(s.centre_mhz)
+                    s.band = name
+                    plan = BANDS[name]
                     s.pano = s.pano_peak = None
                     s.pano_rows = 0
+                    s.pano_f0, s.pano_f1 = float(plan["f0"]), float(plan["f1"])
+                    s.wf_acc = None
+                    if plan["f0"] <= s.centre_mhz <= plan["f1"]:
+                        s.band_mhz[name] = float(s.centre_mhz)
+                    else:
+                        s.centre_mhz = float(s.band_mhz.get(name, band_default_mhz(name)))
+                        s.live_peak = None
                 return True
             if cmd == "centre":
                 with self.lock:
                     s.centre_mhz = float(args[0])
                     s.live_peak = None
+                    if s.band in BANDS and BANDS[s.band]["f0"] <= s.centre_mhz <= BANDS[s.band]["f1"]:
+                        s.band_mhz[s.band] = float(s.centre_mhz)
                 return s.mode == "LIVE"
             if cmd == "gain":
                 with self.lock:

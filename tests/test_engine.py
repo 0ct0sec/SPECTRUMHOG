@@ -2,6 +2,7 @@
 # Copyright (C) 2026 0ct0 <0ct0sec@users.noreply.github.com>
 """Engine command handling, the protocol client's recovery paths, and tuning keys."""
 import threading
+import time
 import unittest
 
 from hog.app import App
@@ -124,6 +125,37 @@ class BandCursorTests(unittest.TestCase):
         self.assertEqual(state.mode, "LIVE")
         self.assertEqual(state.centre_mhz, 5200)
         self.assertEqual((state.pano_f0, state.pano_f1), (5150.0, 5350.0))
+
+
+class PausedSurveyTests(unittest.TestCase):
+    def test_a_survey_still_runs_while_the_display_is_paused(self):
+        class SurveyRadio(FakeRadio):
+            def __init__(self):
+                super().__init__()
+                self.surveys = 0
+                self.info = type("Info", (), {"caps": {"HOG"}})()
+
+            def survey(self, *args, **kwargs):
+                self.surveys += 1
+                return {"aps": [], "channels": []}
+
+            def close(self):
+                pass
+
+        radio = SurveyRadio()
+        eng = engine_with(radio)
+        eng.state.paused = True
+        eng.state.mode = "WIFI"
+        eng.state.connected = True
+
+        def stop_soon():
+            time.sleep(0.3)
+            eng.stop_flag = True
+
+        threading.Thread(target=stop_soon, daemon=True).start()
+        eng._serve()
+        self.assertGreaterEqual(radio.surveys, 1)
+        self.assertEqual(eng.state.mode, "PANO")
 
 
 class ReceiverWindowTests(unittest.TestCase):

@@ -400,7 +400,10 @@ class Engine(threading.Thread):
         last_temp = time.monotonic()
         while not self.stop_flag:
             try:
-                if s.paused:
+                # Pause freezes the sweeping modes. A survey is the command the
+                # operator just asked for, so it still runs and then returns
+                # to whatever was on screen.
+                if s.paused and s.mode != "WIFI":
                     self._drain_cmds(0.1)
                     continue
                 mode = s.mode
@@ -421,9 +424,14 @@ class Engine(threading.Thread):
                     time.sleep(0.05)
                 self._apply_deferred()
                 if time.monotonic() - last_temp > 10:
-                    t = self.radio.temperature()
-                    with self.lock:
-                        s.temperature = t
+                    try:
+                        t = self.radio.temperature()
+                    except HogError as e:
+                        # A failed TEMP? is not the sweep being refused.
+                        self.log("temperature: %s" % e)
+                    else:
+                        with self.lock:
+                            s.temperature = t
                     last_temp = time.monotonic()
                 self._bytes_rate()
                 self._drain_cmds(0.0)

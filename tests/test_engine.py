@@ -243,6 +243,34 @@ class TuningKeyTests(unittest.TestCase):
         app.handle_key("HOME")
         self.assertEqual(self._posted(app), ("centre", (2400,)))
 
+    def test_ctrl_c_quits_from_an_overlay_and_from_tune_entry(self):
+        app = self._app()
+        app.handle_key("h")
+        self.assertIsNotNone(app.overlay)
+        app.handle_key("CTRL-C")
+        self.assertTrue(app.quit)
+        app.quit = False
+        app.overlay = None
+        app.handle_key("f")
+        app.handle_key("2")
+        self.assertEqual(app.tune_entry, "2")
+        app.handle_key("CTRL-C")
+        self.assertTrue(app.quit)
+        self.assertTrue(app.engine.cmds.empty())
+
+    def test_capture_without_a_radio_is_not_claimed(self):
+        app = self._app()
+        app.state.connected = False
+        app.open_overlay("capture")
+        app.handle_key("ENTER")
+        self.assertIsNone(app.overlay)
+        self.assertIn("no radio", app.toast)
+        self.assertTrue(app.engine.cmds.empty())
+        app.state.connected = True
+        app.open_overlay("capture")
+        app.handle_key("ENTER")
+        self.assertEqual(app.engine.cmds.get_nowait(), ("capture", (16384,)))
+
     def test_tune_rounds_and_refuses_the_gap(self):
         app = self._app()
         app.state.mode = "LIVE"

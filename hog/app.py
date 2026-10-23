@@ -376,8 +376,11 @@ class App:
     def handle_key(self, key: str):
         s = self.state
         e = self.engine
+        if key == "CTRL-C":
+            self.quit = True
+            return
         if self.tune_entry is not None and self.overlay is None:
-            if key in ("ESC", "CTRL-C"):
+            if key == "ESC":
                 self.tune_entry = None
             elif key == "ENTER":
                 text = self.tune_entry.strip()
@@ -405,8 +408,11 @@ class App:
                     self.overlay.scroll_by(step)
             elif key == "ENTER":
                 if self.overlay_kind == "capture":
-                    e.post("capture", 16384)
-                    self.say("capturing...")
+                    if s.connected:
+                        e.post("capture", 16384)
+                        self.say("capturing...")
+                    else:
+                        self.say("no radio to capture from")
                 elif self.overlay_kind == "aps" and self.overlay.selectable and self.overlay.selected >= 1:
                     with self.lock:
                         aps = list(s.aps)
@@ -423,7 +429,7 @@ class App:
                         self._tune_mhz(self._menu_channels[idx].mhz)
                 self.overlay = None
             return
-        if key in ("q", "F10", "CTRL-C"):
+        if key in ("q", "F10"):
             self.quit = True
         elif key in ("h", "?", "F1"):
             self.open_overlay("help")
@@ -863,10 +869,17 @@ class App:
             self._setup_tty()
             self.scr.enter()
             self.splash()
+            # The logo stays long enough to read, then yields once the radio
+            # is open. A missing radio keeps it up for the full wait.
             t0 = time.monotonic()
             while time.monotonic() - t0 < 1.2 and not self.quit:
-                if self._read_key(0.1):
+                if self._read_key(0.05):
                     break
+                if time.monotonic() - t0 >= 0.35:
+                    with self.lock:
+                        up = self.state.connected
+                    if up:
+                        break
         try:
             period = 1.0 / fps
             while not self.quit:

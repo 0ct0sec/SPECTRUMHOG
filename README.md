@@ -25,7 +25,10 @@ uConsole, draws the 2.4 and 5 GHz bands in DOS-overlay style with neon colours.
 * **BLE** advertising packets decoded from the raw I/Q (GFSK catcher), listed
   by address, RSSI and name.
 * **Wi-Fi survey**: access points from a passive Wi-Fi driver scan, used to
-  label the panorama with network names (SPECTRUMHOG firmware addition).
+  label the panorama with network names. Select both bands, one band, or a
+  single channel, with 20–1500 ms dwell per channel.
+* **Radio diagnostics**: firmware identity, temperature, uptime, free/minimum
+  heap and largest free block, plus control of the XIAO LED.
 * **Signals**: peaks above the noise floor, marked on the axis and listed
   with level and width. Wi-Fi channel power, and how often each channel was
   busy over the last 8 seconds.
@@ -60,6 +63,7 @@ ESPsoup pin for the C5). See `firmware/README.md`.
 ```
 python3 -m hog                 # auto-detects the C5 on /dev/ttyACM*
 python3 -m hog --survey        # also run a Wi-Fi survey at start (network labels)
+python3 -m hog --survey --survey-band 5 --survey-channel 36 --survey-dwell 250
 python3 -m hog --band 5        # 5150 to 5910 MHz, cursor in that span
 python3 -m hog --band 5lo      # 5150 to 5350 MHz
 python3 -m hog --band 5hi      # 5470 to 5910 MHz
@@ -77,7 +81,8 @@ reconnect. Keys inside the app:
 | `1` / `2` | 2.4 GHz / 5 GHz panorama (device sweep, stitched on the uConsole) |
 | `3` / Enter | live spectrum and waterfall at the cursor frequency |
 | `4` | BLE advertising catcher; Left/Right locks a channel, `t` resumes hopping |
-| `5` | Wi-Fi survey of both bands; `w` toggles labels, `W` opens the list (Enter tunes) |
+| `5` / `S` | run a passive Wi-Fi survey / configure its band, channel and dwell; `w` toggles labels, `W` opens the list (Enter tunes) |
+| `i` | radio diagnostics; inside the panel, `r` refreshes and `l` toggles the board LED |
 | Left/Right, PgUp/PgDn, Home/End | tune 1 MHz, 20 MHz, band edges (the live view steps across the gap between the two receiver windows) |
 | `f` | type a frequency in MHz (Enter tunes, Esc cancels) |
 | Trackball | click or drag the plot to tune; the wheel steps 1 MHz |
@@ -103,11 +108,38 @@ was busy over the last 8 seconds. The gutter marks the middle of the
 waterfall and the oldest row, once those rows exist. Levels are relative,
 not dBm.
 
+Survey settings apply to key `5` and to `--survey` at startup. Open `S` to
+cycle the band with `b`, the dwell with `d`, and the channel with Left/Right;
+Enter starts the scan. Channel `0` means all channels. A single channel needs
+an explicit `--survey-band 2.4` or `5`; the driver may further restrict it to
+the configured country plan. Scans are passive and synchronous: spectrum
+acquisition pauses until the scan completes, and a full scan at 1500 ms
+dwell can take over a minute. The last successful scan replaces the network
+list; a failed scan preserves it and returns to the previous mode.
+
+Single-channel scans and uptime/heap diagnostics need SPECTRUMHOG firmware
+0.2.0 (`SURVEYCHAN` and `HOGSTAT` in `CAPS`). Band scans, temperature, and LED
+control work with 0.1.0. The diagnostics panel displays the time of its last
+sample; opening it or pressing `r` requests fresh data. Status and LED
+commands briefly stop a continuous-spectrum or BLE stream, then resume it.
+The selected LED state is preserved across surveys and resets at board boot.
+
 The UI has unit tests that need no hardware:
 
 ```
 python3 -m unittest discover -s tests
+python3 -m unittest discover -s firmware/tests
 ```
+
+After installing firmware 0.2.0, exercise diagnostics, LED restoration,
+single-channel scans on both bands, and spectrum acquisition after scanning:
+
+```
+python3 tools/c5_radio_check.py --port /dev/ttyACM0
+```
+
+This receive-only bench check does not flash the board and restores its
+original LED state when finished.
 
 To inspect the display without a terminal or radio, render a fixed number of
 demo frames and save the last one as text:

@@ -38,6 +38,13 @@ def terminal_size(text):
     return width, height
 
 
+def survey_dwell(text):
+    value = positive_int(text)
+    if not 20 <= value <= 1500:
+        raise argparse.ArgumentTypeError("survey dwell must be 20 to 1500 ms per channel")
+    return value
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="hog", description="SPECTRUMHOG: SDR spectrum display for the uConsole + XIAO ESP32-C5")
     ap.add_argument("--port", help="serial port of the C5 (default: auto-detect)")
@@ -50,7 +57,19 @@ def main(argv=None):
     ap.add_argument("--band", default="2.4", choices=["2.4", "5", "5lo", "5hi"],
                     help="panorama: 2.4 (2400-2520), 5 (5150-5910), 5lo (5150-5350), 5hi (5470-5910)")
     ap.add_argument("--survey", action="store_true", help="Wi-Fi survey at start, then label the panorama")
+    ap.add_argument("--survey-band", choices=["all", "2.4", "5"], default="all",
+                    help="passive survey band (default: %(default)s)")
+    ap.add_argument("--survey-dwell", type=survey_dwell, default=120, metavar="MS",
+                    help="passive dwell per channel, 20–1500 ms (default: %(default)s)")
+    ap.add_argument("--survey-channel", type=int, default=0, metavar="N",
+                    help="one Wi-Fi channel; requires --survey-band 2.4 or 5 and SURVEYCHAN firmware (0: all)")
     a = ap.parse_args(argv)
+    from .proto import validate_survey
+    survey_band = {"all": 0, "2.4": 2, "5": 5}[a.survey_band]
+    try:
+        validate_survey(a.survey_dwell, survey_band, a.survey_channel)
+    except ValueError as exc:
+        ap.error("--survey-channel: %s" % exc)
     headless = a.frames is not None
     if not headless and not (sys.stdin.isatty() and sys.stdout.isatty()):
         ap.error("interactive mode needs a terminal; use --frames N for a headless run")
@@ -65,6 +84,9 @@ def main(argv=None):
         factory = lambda: C5Radio(a.port)  # noqa: E731
     app = App(factory, demo=a.demo, size=a.size, headless=headless)
     configure_start(app.state, a.band, a.mode)
+    app.state.survey_dwell_ms = a.survey_dwell
+    app.state.survey_band = survey_band
+    app.state.survey_channel = a.survey_channel
     try:
         app.run(frames=a.frames, dump=a.dump, fps=a.fps, survey=a.survey)
     except OSError as exc:

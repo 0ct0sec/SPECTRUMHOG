@@ -190,7 +190,7 @@ static bool acquire_iq(unsigned n,unsigned divider,unsigned *capture_us) {
 
 #if CONFIG_IDF_TARGET_ESP32C5
 #include "c5_opt.h"        /* ESPsoup extensions (register-level engine, DSP, continuous capture) */
-#include "hog.h"           /* SPECTRUMHOG additions (HOG?, SURVEY, LED) */
+#include "hog.h"           /* SPECTRUMHOG additions (HOG?, HOGSTAT?, SURVEY, LED) */
 #if defined(C5_GAP_PROBE)
 #include "c5_gap_probe.h"
 #endif

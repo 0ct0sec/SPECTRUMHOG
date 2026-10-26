@@ -21,7 +21,7 @@ from .engine import BANDS, BLE_ADV, CONTROL_KEYS, Engine, State, WIFI24, continu
 from .proto import RATE_HZ, clean_text
 from .screen import Screen
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 WF_ROW_S = 0.2          # waterfall advance; rows between pushes are max-held
 _BW_COLOR = {20: theme.LIME, 40: theme.YELLOW, 80: theme.ORANGE, 160: theme.PINK}
 
@@ -45,7 +45,8 @@ HELP = [
     "               the cursor is remembered for each band",
     "  3 / Enter   live spectrum at the cursor frequency",
     "  4           BLE advertising catcher (channels 37/38/39)",
-    "  5           Wi-Fi survey of both bands, then label the panorama",
+    "  5           passive Wi-Fi survey with the selected settings",
+    "  S           survey settings: band, channel and dwell time",
     "  Tab         next mode        Space  pause",
     ("TUNING", theme.OVERLAY_TITLE),
     "  Left/Right  cursor or centre -/+ 1 MHz      PgUp/PgDn  -/+ 20 MHz",
@@ -61,6 +62,7 @@ HELP = [
     "  w  Wi-Fi labels on/off    W  network list (Enter tunes to one)",
     "  [ / ]  dB floor down / up   { / }  dB ceiling   z  auto range",
     ("TOOLS", theme.OVERLAY_TITLE),
+    "  i  radio diagnostics (r refresh, l LED)   S  survey settings",
     "  s  signal list (Enter tunes)   o  channel power and 8 s occupancy",
     "  c  capture I/Q to captures/ (SigMF)   l  log   h or F1  this help   q  quit",
 ]
@@ -73,7 +75,7 @@ _HELP_LEFT = [
     "             cursor remembered per band",
     "  3 / Enter  live spectrum at the cursor",
     "  4          BLE catcher, channels 37-39",
-    "  5          Wi-Fi survey of both bands",
+    "  5          Wi-Fi survey    S settings",
     "  Tab        next mode       Space pause",
     ("TUNING", theme.OVERLAY_TITLE),
     "  Left/Right 1 MHz     PgUp/PgDn 20 MHz",
@@ -98,6 +100,7 @@ _HELP_RIGHT = [
     ("TOOLS", theme.OVERLAY_TITLE),
     "  s / o      signals / channels",
     "  c          capture I/Q     l  log",
+    "  i          radio: status and LED",
     "  h / F1     this help       q  quit",
 ]
 
@@ -309,6 +312,50 @@ class App:
         self.toast = text
         self.toast_until = time.monotonic() + seconds
 
+    def _survey_lines(self):
+        with self.lock:
+            s = self.state
+            band, channel, dwell = s.survey_band, s.survey_channel, s.survey_dwell_ms
+            supported = "SURVEYCHAN" in s.radio_caps
+            connected = s.connected
+            scope = s.survey_scope
+        return [
+            "Band:     %s" % {0: "both bands", 2: "2.4 GHz", 5: "5 GHz"}[band],
+            "Channel:  %s" % (str(channel) if channel else "all"),
+            "Dwell:    %d ms per channel" % dwell,
+            "", "b band   Left/Right channel   d dwell",
+            "Channel steps from both bands select 2.4 GHz.",
+            "Passive scan; available channels follow the radio country.",
+            "All-channel scans can take over a minute at 1500 ms.",
+            "Single-channel scan needs SURVEYCHAN firmware." if connected and not supported else "Enter runs the scan; settings also apply to key 5.",
+            "Last scan: %s" % (scope or "none"),
+        ]
+
+    def _radio_lines(self):
+        with self.lock:
+            s = self.state
+            connected, device, fw, temperature = s.connected, s.device, s.fw, s.temperature
+            caps, status = s.radio_caps, dict(s.radio_status)
+            updated, error, led = s.radio_status_time, s.radio_status_error, s.led_on
+        lines = [device if connected else "No radio connected", "Firmware: %s" % (fw or "--"),
+                 "Temperature: %s" % ("%.1f C" % temperature if temperature is not None else "--")]
+        if status:
+            seconds = status["uptime_ms"] // 1000
+            lines += ["Uptime: %dh %02dm %02ds" % (seconds // 3600, seconds // 60 % 60, seconds % 60),
+                      "Free heap:     %s bytes" % format(status["heap"], ","),
+                      "Minimum heap:  %s bytes" % format(status["min_heap"], ","),
+                      "Largest block: %s bytes" % format(status["largest"], ",")]
+        elif "HOGSTAT" in caps:
+            lines += ["Device status pending; streams stop briefly for a query."]
+        else:
+            lines += ["Uptime and heap need HOGSTAT firmware."]
+        lines += ["LED: %s" % ("unsupported" if "LED" not in caps else "unknown" if led is None else "on" if led else "off"),
+                  "Status sampled: %s" % (time.strftime("%H:%M:%S", time.localtime(updated)) if updated else "--"),
+                  "", "r refresh status   l toggle board LED", "S survey settings   Esc close"]
+        if error:
+            lines += [clean_text(error, 100)]
+        return lines
+
     def open_overlay(self, kind: str):
         s = self.state
         if kind == "help":
@@ -318,6 +365,13 @@ class App:
                 lines = list(s.log)[-60:]
             self.overlay = widgets.Overlay("LOG", lines or ["(empty)"], width=min(self.scr.w - 4, 100),
                                            footer="Esc close", follow_end=bool(lines))
+        elif kind == "survey":
+            self.overlay = widgets.Overlay("PASSIVE WI-FI SURVEY", self._survey_lines(),
+                                           width=min(self.scr.w - 4, 66), footer="Enter scan  Esc close")
+        elif kind == "radio":
+            self.engine.post("radio_status")
+            self.overlay = widgets.Overlay("RADIO DIAGNOSTICS", self._radio_lines(),
+                                           width=min(self.scr.w - 4, 66), footer="r refresh  l LED  Esc close")
         elif kind == "aps":
             with self.lock:
                 aps = list(s.aps)
@@ -422,6 +476,13 @@ class App:
         if self.overlay:
             if key in ("ESC", "q"):
                 self.overlay = None
+            elif self.overlay_kind == "radio" and key in ("r", "l", "S"):
+                if key == "S":
+                    self.open_overlay("survey")
+                else:
+                    e.post("radio_status" if key == "r" else "led_toggle")
+            elif self.overlay_kind == "survey" and key in ("b", "d", "LEFT", "RIGHT"):
+                e.post("survey_control", key)
             elif key in ("UP", "DOWN", "PGUP", "PGDN", "HOME", "END"):
                 step = {"UP": -1, "DOWN": 1, "PGUP": -8, "PGDN": 8, "HOME": -10 ** 9, "END": 10 ** 9}[key]
                 if self.overlay.selectable:
@@ -429,7 +490,10 @@ class App:
                 else:
                     self.overlay.scroll_by(step)
             elif key == "ENTER":
-                if self.overlay_kind == "capture":
+                if self.overlay_kind == "survey":
+                    e.post("mode", "WIFI")
+                    self.say("Wi-Fi survey running...")
+                elif self.overlay_kind == "capture":
                     if s.connected:
                         e.post("capture", 16384)
                         self.say("capturing...")
@@ -457,6 +521,10 @@ class App:
             self.tune_entry = ""
         elif key == "l":
             self.open_overlay("log")
+        elif key == "i":
+            self.open_overlay("radio")
+        elif key == "S":
+            self.open_overlay("survey")
         elif key == "1":
             e.post("band", "2.4")
             e.post("mode", "PANO")
@@ -566,7 +634,7 @@ class App:
         if last_capture and last_capture != getattr(self, "_seen_capture", ""):
             self._seen_capture = last_capture
             self.say("saved %s" % os.path.basename(last_capture), 3.0)
-        mode_items = [("1", "2.4G"), ("2", "5G"), ("3", "LIVE"), ("4", "BLE"), ("5", "WIFI"), ("H", "Help"), ("Q", "Quit")]
+        mode_items = [("1", "2.4G"), ("2", "5G"), ("3", "LIVE"), ("4", "BLE"), ("5", "WIFI"), ("i", "Radio"), ("H", "Help"), ("Q", "Quit")]
         cursor_txt = widgets.fmt_mhz(centre)
         if mode in ("PANO", "WIFI") and not (pano_f0 <= centre <= pano_f1):
             cursor_txt += " off"
@@ -613,7 +681,7 @@ class App:
             keys = [("←→", "chan"), ("T", "hop"), ("F", "mhz"), ("G", "gain"), ("A", "agc"), ("P", "peak"),
                     ("X", "clr"), ("C", "cap"), ("L", "log")]
         else:
-            keys = [("←→", "tune"), ("F", "mhz"), ("S", "sig"), ("O", "ch"), ("Pg", "±20"), ("G", "gain"), ("A", "agc"),
+            keys = [("←→", "tune"), ("F", "mhz"), ("s", "sig"), ("S", "scan"), ("O", "ch"), ("Pg", "±20"), ("G", "gain"), ("A", "agc"),
                     ("B", "bw"), ("R", "rate"), ("N", "fft"), ("T", "cont"), ("P", "peak"), ("X", "clr"), ("C", "cap"),
                     ("W", "list"), ("L", "log")]
         widgets.draw_menu_bar(scr, scr.h - 1, keys, theme.MENU_BG, theme.MENU_FG, theme.CYAN)
@@ -624,6 +692,10 @@ class App:
             t = " %s " % self.toast
             scr.put(scr.w - 2 - len(t), 2, t, theme.BLACK, theme.YELLOW, True)
         if self.overlay:
+            if self.overlay_kind == "radio":
+                self.overlay.lines = self._radio_lines()
+            elif self.overlay_kind == "survey":
+                self.overlay.lines = self._survey_lines()
             self.overlay.draw(scr)
         scr.flush(force=self.resized)
         self.resized = False

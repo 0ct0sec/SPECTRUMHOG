@@ -10,7 +10,7 @@ import time
 
 import numpy as np
 
-from .proto import Capture, CspecBlock, DeviceInfo, GfskPacket, RATE_HZ, Spectrum
+from .proto import Capture, CspecBlock, DeviceInfo, GfskPacket, HogError, RATE_HZ, Spectrum, validate_survey
 
 
 class DemoRadio:
@@ -22,6 +22,7 @@ class DemoRadio:
         self.bytes_in = 0
         self.info = DeviceInfo()
         self.gain = None
+        self._led = False
         self.t0 = time.monotonic()
         self.log = lambda s: None
         # emitters: (centre MHz, width MHz, level dB, duty 0..1, kind)
@@ -39,7 +40,8 @@ class DemoRadio:
     # ------------------------------------------------------------ transport-ish
     def open(self):
         self.info = DeviceInfo(family="DEMO", protocol=6, mode="burst", max_samples=32704,
-                               caps={"SWEEP", "SPECDB", "CSPEC", "GFSKPKT", "CAPT", "TEMP", "FWOPT", "HOG", "SURVEY"},
+                               caps={"SWEEP", "SPECDB", "CSPEC", "GFSKPKT", "CAPT", "TEMP", "FWOPT",
+                                     "HOG", "SURVEY", "SURVEYCHAN", "HOGSTAT", "LED"},
                                limits={"gain": [0, 127, 1], "rates": list(RATE_HZ.values()), "lockMHz": [[2130, 2730], [4790, 5990]]},
                                fwopt="FWOPT demo", hog="HOG demo xiao-esp32c5")
         return self.info
@@ -67,6 +69,15 @@ class DemoRadio:
 
     def temperature(self):
         return 41.5 + 2.0 * math.sin(time.monotonic() / 30.0)
+
+    def hog_status(self):
+        return {"uptime_ms": int((time.monotonic() - self.t0) * 1000),
+                "heap": 84872, "min_heap": 76000, "largest": 65536, "led": int(self._led)}
+
+    def led(self, on):
+        if type(on) not in (bool, int) or on not in (0, 1):
+            raise HogError("LED state must be 0 or 1")
+        self._led = bool(on)
 
     # ------------------------------------------------------------ signal model
     def _spectrum_db(self, centre: float, fs_mhz: float, nfft: int, integrate: float = 1.0) -> np.ndarray:
@@ -181,8 +192,13 @@ class DemoRadio:
     def gfsk_stop(self):
         return "END GFSK demo"
 
-    def survey(self, dwell_ms=120, band=0, on_line=None):
-        time.sleep(0.4)
+    def survey(self, dwell_ms=120, band=0, on_line=None, *, channel=0):
+        try:
+            validate_survey(dwell_ms, band, channel)
+        except ValueError as exc:
+            raise HogError(str(exc)) from None
+        t0 = time.monotonic()
+        time.sleep(min(0.4, dwell_ms / 1000.0) if channel else 0.4)
         aps = [("3c:84:6a:11:22:33", 2412, -48, 20, "uConsole-HQ"), ("f0:9f:c2:aa:bb:cc", 2437, -60, 40, "neon_cafe"),
                ("18:e8:29:00:11:22", 2462, -71, 20, "<hidden>"), ("3c:84:6a:11:22:34", 5180, -52, 80, "uConsole-HQ-5G"),
                ("b4:fb:e4:99:88:77", 5745, -66, 80, "Pirate Radio"), ("dc:a6:32:12:34:56", 5805, -58, 20, "raspberrypi")]
@@ -190,5 +206,12 @@ class DemoRadio:
             aps = [a for a in aps if a[1] < 3000]
         elif band == 5:
             aps = [a for a in aps if a[1] > 3000]
+        if channel:
+            mhz = 2484 if channel == 14 else 2407 + 5 * channel if band == 2 else 5000 + 5 * channel
+            aps = [a for a in aps if a[1] == mhz]
         self.mhz = -1
+        if on_line:
+            for ap in aps:
+                on_line("SVA %s %d %d %d %s" % ap)
+            on_line("END SURVEY %d %d" % (len(aps), int((time.monotonic() - t0) * 1e6)))
         return {"channels": [], "aps": aps}

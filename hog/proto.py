@@ -20,7 +20,7 @@ Wire formats (little endian) implemented here:
   GFSK rate R kbps mode ...      -> "OK GFSK ...", "GPK seq t_us n flags rssi10 cfo dev errs crc" + n bytes,
                                     ..., "END GFSK ..."
   CAPT16 n rate                  -> "DATAT n crc us t0 seq lag" + 2n x int8 (I, Q)
-  SURVEY ms band                 -> SPECTRUMHOG addition, see firmware/main/hog/README.md
+  SURVEY ms band [channel]       -> SPECTRUMHOG addition, see firmware/main/hog/README.md
 
 Only pyserial is required.
 """
@@ -39,6 +39,26 @@ import serial.tools.list_ports
 
 RATE_HZ = {0: 80_000_000, 1: 40_000_000, 2: 20_000_000, 3: 10_000_000, 4: 8_000_000, 5: 4_000_000}
 ESPRESSIF_USB = (0x303A, 0x1001)
+SURVEY_CHANNELS = {
+    2: tuple(range(1, 15)),
+    5: tuple(range(36, 65, 4)) + tuple(range(100, 145, 4)) + tuple(range(149, 178, 4)),
+}
+
+
+def validate_survey(dwell_ms: int, band: int, channel: int = 0) -> None:
+    """Check a passive scan request before it reaches the radio.
+
+    Channel zero scans the selected band; a single channel needs an explicit
+    band. The Wi-Fi driver may further restrict channels to its country plan.
+    """
+    if type(dwell_ms) is not int or not 20 <= dwell_ms <= 1500:
+        raise ValueError("survey dwell must be a whole number from 20 to 1500 ms")
+    if type(band) is not int or band not in (0, 2, 5):
+        raise ValueError("survey band must be 0 (both), 2, or 5")
+    if type(channel) is not int or channel < 0:
+        raise ValueError("survey channel must be a non-negative whole number")
+    if channel and (band not in SURVEY_CHANNELS or channel not in SURVEY_CHANNELS[band]):
+        raise ValueError("survey channel must belong to the selected 2.4 or 5 GHz band")
 
 
 def clean_text(text: str, limit: int = 32) -> str:
@@ -537,28 +557,83 @@ class C5Radio:
         return self._stop_stream("GFSK", self._gfsk_frame)
 
     # ------------------------------------------------------------ SPECTRUMHOG additions
-    def survey(self, dwell_ms: int = 120, band: int = 0, on_line: Optional[Callable[[str], None]] = None) -> dict:
+    def hog_status(self) -> dict:
+        """Firmware uptime, heap health and user LED state, when advertised."""
+        if "HOGSTAT" not in self.info.caps:
+            raise HogError("firmware has no HOGSTAT command")
+        if self._stream_kind is not None:
+            raise HogError("stop %s before querying radio status" % self._stream_kind)
+        line = self.cmd("HOGSTAT?")
+        parts = line.split()
+        required = {"uptime_ms", "heap", "min_heap", "largest", "led"}
+        try:
+            if not parts or parts[0] != "HOGSTAT" or len(parts) % 2 != 1:
+                raise ValueError
+            keys, values = parts[1::2], parts[2::2]
+            if len(set(keys)) != len(keys):
+                raise ValueError
+            status = dict(zip(keys, (int(value) for value in values)))
+            if not required <= status.keys() or any(value < 0 for value in status.values()):
+                raise ValueError
+            if status["led"] not in (0, 1):
+                raise ValueError
+        except ValueError:
+            raise HogError("unexpected HOGSTAT reply: " + line) from None
+        return status
+
+    def led(self, on: bool) -> None:
+        """Set the XIAO user LED without changing receiver settings."""
+        if "LED" not in self.info.caps:
+            raise HogError("firmware has no LED command")
+        if type(on) not in (bool, int) or on not in (0, 1):
+            raise HogError("LED state must be 0 or 1")
+        if self._stream_kind is not None:
+            raise HogError("stop %s before setting the LED" % self._stream_kind)
+        reply = self.cmd("LED %d" % on)
+        if reply != "OK":
+            raise HogError("unexpected LED reply: " + reply)
+
+    def survey(self, dwell_ms: int = 120, band: int = 0, on_line: Optional[Callable[[str], None]] = None,
+               *, channel: int = 0) -> dict:
         """Wi-Fi beacon survey (firmware addition). band: 0 both, 2 or 5.
 
-        The current firmware sends one SVA line per access point. An SVC
-        channel line is accepted if one shows up.
+        channel=0 scans the band; a nonzero channel requires SURVEYCHAN.
+        The firmware sends one SVA line per access point. An SVC channel
+        line is accepted if one shows up.
 
         Returns {"channels": [(chan, mhz, frames, max_rssi, noise)], "aps": [(bssid, mhz, rssi, width, ssid)]}.
         """
-        if "HOG" not in self.info.caps:
+        try:
+            validate_survey(dwell_ms, band, channel)
+        except ValueError as exc:
+            raise HogError(str(exc)) from None
+        if "HOG" not in self.info.caps and "SURVEY" not in self.info.caps:
             raise HogError("firmware has no SURVEY command")
-        self.write_line("SURVEY %d %d" % (dwell_ms, band))
+        if channel and "SURVEYCHAN" not in self.info.caps:
+            raise HogError("firmware has no single-channel survey; update it or select all channels")
+        if self._stream_kind is not None:
+            raise HogError("stop %s before starting a survey" % self._stream_kind)
+        command = "SURVEY %d %d" % (dwell_ms, band)
+        if channel:
+            command += " %d" % channel
+        previous_tickle = self.tickle
         self.tickle = False
+        self._quiet_since = None
         res = {"channels": [], "aps": []}
         # The firmware scans every channel before the first line. A both-band
         # passive scan at 120 ms/channel measured 5.1 s on the bench, so a
         # 3 s read gives up while the radio is still on the air.
-        scan_s = dwell_ms / 1000.0 * 48 + 4.0
+        channel_count = 1 if channel else 14 if band == 2 else 48
+        scan_s = dwell_ms / 1000.0 * channel_count + 4.0
         deadline = time.monotonic() + scan_s + 5.0
         first = True
         try:
-            while time.monotonic() < deadline:
-                line = self.read_line(timeout=scan_s if first else 3.0)
+            self.write_line(command)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise HogTimeout("SURVEY ended without END SURVEY")
+                line = self.read_line(timeout=min(remaining, scan_s if first else 3.0))
                 first = False
                 if on_line:
                     on_line(line)
@@ -568,7 +643,15 @@ class C5Radio:
                 if not p:
                     continue
                 if p[0] == "END":
-                    break
+                    try:
+                        if len(p) != 4 or p[1] != "SURVEY":
+                            raise ValueError
+                        count, elapsed_us = int(p[2]), int(p[3])
+                        if count != len(res["aps"]) or elapsed_us < 0:
+                            raise ValueError
+                    except ValueError:
+                        raise HogError("unexpected SURVEY completion: " + line) from None
+                    return res
                 if p[0] == "ERR":
                     raise HogError("SURVEY -> " + line)
                 # A network name is 32 arbitrary bytes; one with a newline in
@@ -582,6 +665,6 @@ class C5Radio:
                 except (ValueError, IndexError):
                     self.log("! survey line skipped: " + line)
         finally:
-            self.tickle = True
+            self.tickle = previous_tickle
+            self._quiet_since = None
             self.mhz = -1   # the survey retunes through the Wi-Fi driver; force a FREQ next time
-        return res

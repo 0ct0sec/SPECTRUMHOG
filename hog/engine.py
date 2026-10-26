@@ -26,7 +26,7 @@ from typing import Optional
 import numpy as np
 
 from . import ble
-from .proto import HogError, HogTimeout, RATE_HZ
+from .proto import HogError, HogTimeout, RATE_HZ, SURVEY_CHANNELS
 
 # Panorama plans: (first centre, last centre, step) so that +-step/2 windows tile the band.
 BANDS = {
@@ -41,6 +41,7 @@ BLE_ADV = {37: 2402, 38: 2426, 39: 2480}
 RATES = [0, 1, 2, 3, 4, 5]
 NFFTS = [256, 512, 1024]
 BANDWIDTHS = [0, 11, 16, 24, 32, 40]
+SURVEY_DWELLS = (20, 60, 120, 250, 500, 1000, 1500)
 CONTROL_KEYS = frozenset(("TAB", "SPACE", "LEFT", "RIGHT", "PGUP", "PGDN", "HOME", "END",
                           "g", "G", "b", "r", "n", "v", "t", "p"))
 RX_WINDOWS = ((2130, 2730), (4790, 5990))   # where the C5 receiver locks, MHz
@@ -138,6 +139,16 @@ class State:
     # Wi-Fi survey
     aps: list = field(default_factory=list)
     survey_time: float = 0.0
+    survey_dwell_ms: int = 120
+    survey_band: int = 0
+    survey_channel: int = 0
+    survey_scope: str = ""
+    # device diagnostics, queried between streams
+    radio_caps: frozenset = field(default_factory=frozenset)
+    radio_status: dict = field(default_factory=dict)
+    radio_status_time: float = 0.0
+    radio_status_error: str = ""
+    led_on: Optional[bool] = None
     # misc
     temperature: Optional[float] = None
     bytes_per_s: float = 0.0
@@ -168,6 +179,9 @@ class Engine(threading.Thread):
         self._streaming = False
         self._rx_dirty = False
         self._capture_pending: Optional[int] = None
+        self._status_pending = False
+        self._led_pending: Optional[bool] = None
+        self._needs_sync = False
 
     # ------------------------------------------------------------ helpers
     def log(self, msg: str):
@@ -242,7 +256,9 @@ class Engine(threading.Thread):
         s = self.state
         # A radio that is still being opened, or has stopped answering, takes
         # no commands; the settings are kept and restored on the next connect.
-        r = self.radio if s.connected else None
+        r = self.radio if s.connected and not self._needs_sync else None
+        if self._needs_sync:
+            self._rx_dirty = True
         try:
             if cmd == "mode":
                 with self.lock:
@@ -318,6 +334,39 @@ class Engine(threading.Thread):
                 with self.lock:
                     s.ble_hop = bool(args[0])
                 return True
+            if cmd == "survey_control":
+                with self.lock:
+                    key = args[0]
+                    if key == "b":
+                        bands = (0, 2, 5)
+                        s.survey_band = bands[(bands.index(s.survey_band) + 1) % len(bands)]
+                        s.survey_channel = 0
+                    elif key == "d":
+                        s.survey_dwell_ms = next((ms for ms in SURVEY_DWELLS if ms > s.survey_dwell_ms), SURVEY_DWELLS[0])
+                    elif key in ("LEFT", "RIGHT"):
+                        if s.survey_band == 0:
+                            s.survey_band = 2
+                        channels = (0,) + SURVEY_CHANNELS[s.survey_band]
+                        index = channels.index(s.survey_channel)
+                        s.survey_channel = channels[(index + (-1 if key == "LEFT" else 1)) % len(channels)]
+                return False
+            if cmd in ("radio_status", "led_toggle"):
+                if r is None:
+                    with self.lock:
+                        s.radio_status_error = "radio is resynchronizing" if self._needs_sync else "no radio connected"
+                    return False
+                if cmd == "radio_status":
+                    self._status_pending = True
+                else:
+                    if "LED" not in s.radio_caps:
+                        with self.lock:
+                            s.radio_status_error = "firmware has no LED control"
+                        return False
+                    on = not (s.led_on if self._led_pending is None else self._led_pending)
+                    self._led_pending = on
+                # The serve loop owns these exchanges even outside streams,
+                # so timeouts reach its resync path, including while paused.
+                return self._streaming
             if cmd == "clear":
                 with self.lock:
                     s.pano_peak = None
@@ -364,10 +413,18 @@ class Engine(threading.Thread):
                 self.radio.gain_hardware()
             else:
                 self.radio.gain_manual(int(gain))
-            if bandwidth:
-                self.radio.bandwidth(int(bandwidth))
+        except (HogTimeout, OSError):
+            self._rx_dirty = True
+            raise
         except HogError as e:
-            self.log("settings not restored: %s" % e)
+            self.log("gain not restored: %s" % e)
+        try:
+            self.radio.bandwidth(int(bandwidth))
+        except (HogTimeout, OSError):
+            self._rx_dirty = True
+            raise
+        except HogError as e:
+            self.log("bandwidth not restored: %s" % e)
 
     def _apply_deferred(self):
         """Send what arrived while a stream was running. Errors go to the
@@ -385,6 +442,40 @@ class Engine(threading.Thread):
         if self._capture_pending is not None:
             n, self._capture_pending = self._capture_pending, None
             self._capture(n)
+        if self._led_pending is not None:
+            on, self._led_pending = self._led_pending, None
+            self._set_led(on)
+        if self._status_pending:
+            self._status_pending = False
+            self._refresh_radio_status()
+
+    def _set_led(self, on: bool):
+        try:
+            self.radio.led(on)
+        except HogError as exc:
+            with self.lock:
+                self.state.radio_status_error = str(exc)
+            raise
+        with self.lock:
+            self.state.led_on = on
+            self.state.radio_status_error = ""
+
+    def _refresh_radio_status(self):
+        s = self.state
+        try:
+            status = self.radio.hog_status() if "HOGSTAT" in s.radio_caps else {}
+            temperature = self.radio.temperature()
+        except HogError as exc:
+            with self.lock:
+                s.radio_status_error = str(exc)
+            raise
+        with self.lock:
+            s.radio_status = status
+            s.radio_status_time = time.time()
+            s.radio_status_error = ""
+            s.temperature = temperature
+            if status:
+                s.led_on = bool(status["led"])
 
     def _connect(self):
         """Open a radio, replacing one that has stopped answering."""
@@ -408,11 +499,18 @@ class Engine(threading.Thread):
             s.device = "%s on %s" % (info.family, getattr(self.radio, "port_name", "demo"))
             s.fw = " ".join((info.hog or info.fwopt or "esp-sdr").replace("FWOPT ", "").replace("HOG ", "hog ").split()[:3])
             s.temperature = temp
+            s.radio_caps = frozenset(info.caps)
+            s.radio_status = {}
+            s.radio_status_time = 0.0
+            s.radio_status_error = ""
+            s.led_on = None
             gain, bandwidth = s.gain, s.bandwidth
         self.log("connected: %s (%s)" % (s.device, s.fw))
         self.radio.log = lambda line: None
         self._link_failures = 0
         self._restore_receiver(gain, bandwidth)
+        self._rx_dirty = False
+        self._needs_sync = False
 
     # ------------------------------------------------------------ main loop
     def run(self):
@@ -452,6 +550,9 @@ class Engine(threading.Thread):
         last_temp = time.monotonic()
         while not self.stop_flag:
             try:
+                if self._needs_sync:
+                    raise HogTimeout("radio reply still needs resync")
+                self._apply_deferred()
                 # Pause freezes the sweeping modes. A survey is the command the
                 # operator just asked for, so it still runs and then returns
                 # to whatever was on screen.
@@ -469,12 +570,13 @@ class Engine(threading.Thread):
                 elif mode == "BLE":
                     self._ble_round()
                 elif mode == "WIFI":
-                    self._survey()
-                    with self.lock:
-                        s.mode = self._prev_mode
+                    try:
+                        self._survey()
+                    finally:
+                        with self.lock:
+                            s.mode = self._prev_mode
                 else:
                     time.sleep(0.05)
-                self._apply_deferred()
                 if time.monotonic() - last_temp > 10:
                     try:
                         t = self.radio.temperature()
@@ -488,6 +590,7 @@ class Engine(threading.Thread):
                 self._bytes_rate()
                 self._drain_cmds(0.0)
             except HogTimeout as e:
+                self._needs_sync = True
                 msg = "timeout: %s" % e
                 self.log(msg)
                 with self.lock:
@@ -495,8 +598,13 @@ class Engine(threading.Thread):
                 try:
                     self.radio.sync()
                     self.radio.mhz = -1
+                    self._needs_sync = False
+                    if self._rx_dirty:
+                        self._rx_dirty = False
+                        self._restore_receiver(s.gain, s.bandwidth)
                     self._link_failures = 0
                 except (HogError, OSError) as e2:
+                    self._needs_sync = True
                     self._link_failures += 1
                     self.log("resync failed: %s" % e2)
                     with self.lock:
@@ -700,7 +808,22 @@ class Engine(threading.Thread):
                 s.error = "firmware has no SURVEY"
             return
         t = time.monotonic()
-        res = self.radio.survey(120, 0)
+        with self.lock:
+            dwell, band, channel = s.survey_dwell_ms, s.survey_band, s.survey_channel
+        restore_now = True
+        try:
+            # Keep the legacy call shape for older radios and test doubles.
+            res = (self.radio.survey(dwell, band, channel=channel) if channel
+                   else self.radio.survey(dwell, band))
+        except (HogTimeout, OSError):
+            # The scan may still be sending. Let the serve loop resync (or
+            # reconnect) before writing any receiver settings into that reply.
+            restore_now = False
+            self._rx_dirty = True
+            raise
+        finally:
+            if restore_now:
+                self._restore_receiver(s.gain, s.bandwidth)
         best = {}
         for ap in res["aps"]:
             prev = best.get(ap[0])
@@ -710,11 +833,10 @@ class Engine(threading.Thread):
         with self.lock:
             s.aps = aps
             s.survey_time = time.time()
+            s.survey_scope = "%s, %s, %d ms/channel" % (
+                {0: "both bands", 2: "2.4 GHz", 5: "5 GHz"}[band],
+                "channel %d" % channel if channel else "all channels", dwell)
         self.log("survey: %d access points in %.1f s" % (len(aps), time.monotonic() - t))
-        if s.gain is not None:
-            self.radio.gain_manual(s.gain)
-        if s.bandwidth:
-            self.radio.bandwidth(s.bandwidth)
 
     def _capture(self, n: int):
         s = self.state

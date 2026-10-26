@@ -45,10 +45,11 @@ static void fir_design(unsigned taps, float fc, float beta) {
     for (unsigned j = 0; j < (taps - 1) / 2; j++) if (fir_h[j]) fir_nz[fir_nnz++] = j;
 }
 
-/* CIC3 decimator state (integer, wrap-around arithmetic). */
-typedef struct { int32_t a1, a2, a3, b1, b2, b3, da1, da2, da3, db1, db2, db3; unsigned R, k, sh; } cic3_t;
+/* CIC3 decimator state (modulo 2^32 arithmetic). Integrators necessarily
+ * wrap in a continuous run; signed overflow would be undefined in C. */
+typedef struct { uint32_t a1, a2, a3, b1, b2, b3, da1, da2, da3, db1, db2, db3; unsigned R, k, sh; } cic3_t;
 static unsigned __attribute__((noinline)) IRAM_ATTR cic3_run(cic3_t *c, const uint32_t *w, unsigned n, int32_t *out) {
-    int32_t a1 = c->a1, a2 = c->a2, a3 = c->a3, b1 = c->b1, b2 = c->b2, b3 = c->b3;
+    uint32_t a1 = c->a1, a2 = c->a2, a3 = c->a3, b1 = c->b1, b2 = c->b2, b3 = c->b3;
     unsigned k = c->k, R = c->R, o = 0, i = 0;
     while (i < n) {
         unsigned m = R - k; if (m > n - i) m = n - i;
@@ -73,9 +74,9 @@ static unsigned __attribute__((noinline)) IRAM_ATTR cic3_run(cic3_t *c, const ui
         i += m; k += m;
         if (k == R) {
             k = 0;
-            int32_t y1 = a3 - c->da1; c->da1 = a3; int32_t y2 = y1 - c->da2; c->da2 = y1; int32_t y3 = y2 - c->da3; c->da3 = y2;
-            int32_t z1 = b3 - c->db1; c->db1 = b3; int32_t z2 = z1 - c->db2; c->db2 = z1; int32_t z3 = z2 - c->db3; c->db3 = z2;
-            out[o++] = y3 >> c->sh; out[o++] = z3 >> c->sh;
+            uint32_t y1 = a3 - c->da1; c->da1 = a3; uint32_t y2 = y1 - c->da2; c->da2 = y1; uint32_t y3 = y2 - c->da3; c->da3 = y2;
+            uint32_t z1 = b3 - c->db1; c->db1 = b3; uint32_t z2 = z1 - c->db2; c->db2 = z1; uint32_t z3 = z2 - c->db3; c->db3 = z2;
+            out[o++] = (int32_t)y3 >> c->sh; out[o++] = (int32_t)z3 >> c->sh;
         }
     }
     c->a1 = a1; c->a2 = a2; c->a3 = a3; c->b1 = b1; c->b2 = b2; c->b3 = b3; c->k = k;
@@ -284,7 +285,7 @@ static bool dsp_command(const char *line) {
      * (spectrum.c, SPC1 frames) is a different command handled later. */
     unsigned nfft, navg, f0, f1, st;
     if (sscanf(line, "SPEC %u %u %u %c", &rate, &nfft, &navg, &extra) == 3) {
-        if (rate > 5 || nfft < 64 || nfft > 1024 || (nfft & (nfft - 1)) || !navg || nfft * navg > HALF_WORDS - 4) { reply("ERR spec_args\n"); return true; }
+        if (rate > 5 || nfft < 64 || nfft > 1024 || (nfft & (nfft - 1)) || !navg || navg > (HALF_WORDS - 4) / nfft) { reply("ERR spec_args\n"); return true; }
         prepare_rx();
         int16_t *bins = spec_bins; uint32_t el;
         const char *err = spec_compute(rate, nfft, navg, bins, &el);
@@ -298,7 +299,7 @@ static bool dsp_command(const char *line) {
      * "SWP mhz nfft crc us" frame per step, then "END SWEEP <steps> <us>". */
     if (sscanf(line, "SWEEP %u %u %u %u %u %u %c", &f0, &f1, &st, &rate, &nfft, &navg, &extra) == 6) {
         if (!frequency_valid(f0) || !frequency_valid(f1) || f1 < f0 || !st || rate > 5 || nfft < 64 || nfft > 1024 ||
-            (nfft & (nfft - 1)) || !navg || nfft * navg > HALF_WORDS - 4 || (f1 - f0) / st > 2000) { reply("ERR sweep_args\n"); return true; }
+            (nfft & (nfft - 1)) || !navg || navg > (HALF_WORDS - 4) / nfft || (f1 - f0) / st > 2000) { reply("ERR sweep_args\n"); return true; }
         int16_t *bins = spec_bins;
         int64_t t0 = esp_timer_get_time(); unsigned steps = 0;
         for (unsigned f = f0; f <= f1; f += st) {
@@ -310,6 +311,8 @@ static bool dsp_command(const char *line) {
             if (!send_bytes(h, strlen(h)) || !send_bytes(bins, nfft * 2)) return true;
             steps++;
             if (burst_serial_stop_requested()) { burst_serial_drain_stop(); break; }
+            /* A step beyond the endpoint finishes even if f + st would wrap. */
+            if (st > f1 - f) break;
         }
         char h[64]; snprintf(h, sizeof(h), "END SWEEP %u %" PRId64 "\n", steps, esp_timer_get_time() - t0); reply(h);
         return true;

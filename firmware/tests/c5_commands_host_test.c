@@ -1,0 +1,188 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Run the production C5 DSP commands with bounded capture/transport mocks. */
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include "rx_tuning.h"
+
+#define IRAM_ATTR
+#define HALF_WORDS 16384u
+#define BIG_MAX 32704u
+#define MALLOC_CAP_8BIT 1
+#define MALLOC_CAP_INTERNAL 2
+#define DUMP_CTRL 0
+#define REG_READ(reg) (1u << 18)
+#define portSET_INTERRUPT_MASK_FROM_ISR() 0
+#define portCLEAR_INTERRUPT_MASK_FROM_ISR(irq) ((void)(irq))
+static uint32_t dump[2 * HALF_WORDS];
+#define DUMP_BUF dump
+static unsigned frequency_mhz, capture_calls, allocation_calls, tune_calls;
+static int c5_khz_offset;
+static bool rx_ready, stop_sweep;
+static int64_t opt_last_t0;
+static char output[65536];
+static size_t output_len;
+
+static bool send_bytes(const void *p, size_t n) {
+    assert(output_len + n < sizeof(output));
+    memcpy(output + output_len, p, n);
+    output_len += n;
+    output[output_len] = 0;
+    return true;
+}
+static void reply(const char *p) { (void)send_bytes(p, strlen(p)); }
+static void *heap_caps_malloc(size_t n, unsigned caps) {
+    (void)caps;
+    allocation_calls++;
+    assert(n > 0 && n <= sizeof(dump));
+    return calloc(1, n);
+}
+static size_t heap_caps_get_largest_free_block(unsigned caps) { (void)caps; return sizeof(dump); }
+static uint32_t esp_cpu_get_cycle_count(void) { static uint32_t t; return ++t; }
+static int64_t esp_timer_get_time(void) { static int64_t t; return ++t; }
+static uint32_t esp_rom_crc32_le(uint32_t c, const uint8_t *p, size_t n) { (void)p; (void)n; return c; }
+static bool frequency_valid(unsigned f) { return rx_frequency_valid(f); }
+static void prepare_rx(void) { assert(frequency_valid(frequency_mhz)); tune_calls++; }
+static const char *fast_capture(unsigned n, unsigned div, uint32_t *elapsed) {
+    assert(n && n <= BIG_MAX && div <= 5);
+    assert(++capture_calls < 16);
+    memset(dump, 0, sizeof(dump));
+    *elapsed = 1;
+    return NULL;
+}
+static bool opt_send_frame(const void *p, size_t bytes, unsigned n, uint32_t elapsed, bool stamped) {
+    (void)n; (void)elapsed; (void)stamped;
+    return send_bytes(p, bytes);
+}
+static void opt_pack(uint32_t *p, unsigned n, unsigned format) { (void)p; (void)n; (void)format; }
+static size_t opt_wire(unsigned n, unsigned format) { return (n * format + 7) / 8; }
+static bool burst_serial_stop_requested(void) { return stop_sweep; }
+static void burst_serial_drain_stop(void) {}
+static void burst_serial_ring_kick(void) {}
+static int burst_serial_try_send(const void *p, unsigned n) { (void)p; return (int)n; }
+static bool burst_serial_ring_start(uint8_t *p, unsigned n, volatile unsigned *head, volatile unsigned *tail) {
+    (void)p; (void)n; (void)head; (void)tail; return false;
+}
+static void burst_serial_ring_stop(void) {}
+static int burst_serial_poll_run_line(char *line, size_t n) { assert(n >= 5); strcpy(line, "STOP"); return 1; }
+static void rx_analog_apply(unsigned *p) { p[0] = p[1] = 0; }
+static void rx_analog_restore(const unsigned *p) { (void)p; }
+static void dump_arm(unsigned div, unsigned n, bool upper, uint32_t *owner) {
+    assert(div <= 5 && n <= HALF_WORDS && !upper); *owner = 0;
+}
+static void dump_go(void) {}
+static void dump_halt(uint32_t owner) { (void)owner; }
+
+#include "c5_dsp.h"
+/* The ring's RISC-V memory barrier is unnecessary for this single-threaded
+ * mock. Keep volatile declarations intact while omitting only inline asm. */
+#define __asm__
+#define volatile(...)
+#include "c5_cont.h"
+#undef volatile
+#undef __asm__
+
+static void reset(void) {
+    output_len = 0;
+    output[0] = 0;
+    capture_calls = allocation_calls = tune_calls = 0;
+    frequency_mhz = 2412;
+    stop_sweep = false;
+}
+
+static void test_invalid_dimensions(void) {
+    struct { const char *command, *error; bool continuous; } cases[] = {
+        {"SPEC 0 1024 4194305", "ERR spec_args\n", false},
+        {"SPEC 0 1024 4194304", "ERR spec_args\n", false},
+        {"SPEC 0 1024 16", "ERR spec_args\n", false},
+        {"SWEEP 2400 2500 20 0 512 8388610", "ERR sweep_args\n", false},
+        {"CSPEC 4 256 16777216", "ERR cspec_args\n", true},
+        {"CSPEC 4 256 1 1 16777216", "ERR cspec_args\n", true},
+        {"CSBENCH 256 16777216 1", "ERR csbench_args\n", true},
+        {"CSDATA 4 256 16777216 1", "ERR csdata_args\n", true},
+    };
+    for (unsigned j = 0; j < sizeof(cases) / sizeof(cases[0]); j++) {
+        reset();
+        bool handled = cases[j].continuous ? cont_command(cases[j].command) : dsp_command(cases[j].command);
+        assert(handled);
+        assert(!strcmp(output, cases[j].error));
+        assert(!capture_calls && !allocation_calls && !tune_calls);
+    }
+}
+
+static void test_valid_dimensions(void) {
+    reset();
+    assert(dsp_command("SPEC 0 1024 15"));
+    assert(!strncmp(output, "SPEC 1024 ", 10));
+    assert(capture_calls == 1);
+    reset();
+    assert(cont_command("CSPEC 4 256 16 2 1"));
+    assert(!strncmp(output, "OK CSPEC ", 9));
+    reset();
+    assert(cont_command("CSPEC 4 16 1 1 256"));
+    assert(!strncmp(output, "OK CSPEC ", 9));
+    reset();
+    assert(cont_command("CSDATA 4 256 16 1"));
+    assert(capture_calls == 1);
+}
+
+static void test_sweep_step_wrap(void) {
+    reset();
+    assert(dsp_command("SWEEP 2400 2500 4294967295 0 64 1"));
+    assert(capture_calls == 1 && tune_calls == 1);
+    assert(frequency_mhz == 2400);
+    assert(strstr(output + output_len - 32, "END SWEEP 1 "));
+    reset();
+    assert(dsp_command("SWEEP 2400 2500 40 0 64 1"));
+    assert(capture_calls == 3 && frequency_mhz == 2480);
+    reset();
+    stop_sweep = true;
+    assert(dsp_command("SWEEP 2400 2500 20 0 64 1"));
+    assert(capture_calls == 1);
+}
+
+static void test_cic_wrap(void) {
+    /* Constant I/Q has a known settled response, even after all three CIC
+     * integrators wrap repeatedly. Exercise partial decimation blocks too. */
+    const unsigned ratios[] = {4, 20, 128};
+    uint32_t input[257];
+    int32_t out[2 * 65];
+    for (unsigned j = 0; j < 257; j++) input[j] = 511u | (512u << 10);
+    for (unsigned r = 0; r < sizeof(ratios) / sizeof(ratios[0]); r++) {
+        cic3_t c = {0};
+        c.R = ratios[r];
+        c.sh = 10;
+        unsigned produced = 0;
+        for (unsigned block = 0; block < 80; block++) {
+            unsigned n = cic3_run(&c, input, 257, out);
+            for (unsigned j = 0; j < n; j++, produced++) {
+                if (produced < 3) continue;
+                int32_t scale = c.R * c.R * c.R;
+                assert(out[2 * j] == (511 * scale) >> c.sh);
+                assert(out[2 * j + 1] == (-512 * scale) >> c.sh);
+            }
+        }
+    }
+}
+
+static void test_stream_negative_samples(void) {
+    reset();
+    for (unsigned j = 0; j < 2 * HALF_WORDS; j++) dump[j] = 768u | (128u << 10);
+    assert(cont_command("STREAM16 500000"));
+    assert(!strncmp(output, "OK STREAM ", 10));
+}
+
+int main(void) {
+    test_invalid_dimensions();
+    test_valid_dimensions();
+    test_sweep_step_wrap();
+    test_cic_wrap();
+    test_stream_negative_samples();
+    puts("PASS C5 command bounds, sweep steps and CIC wrap");
+    return 0;
+}

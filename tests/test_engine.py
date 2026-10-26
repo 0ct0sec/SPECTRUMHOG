@@ -2,15 +2,21 @@
 # Copyright (C) 2026 0ct0 <0ct0sec@users.noreply.github.com>
 """Engine command handling, the protocol client's recovery paths, and tuning keys."""
 import os
+import contextlib
+import json
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 from hog.app import App
 from hog.engine import Engine, State, band_default_mhz, configure_start, continuous_params, rx_clamp, rx_window
-from hog.proto import C5Radio, HogError, clean_text
+from hog.proto import C5Radio, Capture, DeviceInfo, HogError, HogTimeout, clean_text
 
 
 class FakeRadio:
@@ -34,6 +40,45 @@ def engine_with(radio):
 
 
 class DeferredCommandTests(unittest.TestCase):
+    def test_gain_controls_obey_advertised_maximum_and_reject_direct_invalid_values(self):
+        eng = engine_with(FakeRadio())
+        eng.state.gain_range = (0, 84, 1)
+        eng.state.gain = 84
+        eng.post("control", "G")
+        eng._drain_cmds()
+        self.assertEqual(eng.state.gain, 84)
+        self.assertEqual(eng.radio.calls, [("gain", 84)])
+        eng.radio.calls.clear()
+        for invalid in (86, -1, 3.5, True):
+            eng._apply("gain", (invalid,))
+        self.assertEqual(eng.state.gain, 84)
+        self.assertEqual(eng.radio.calls, [])
+        self.assertIn("0 to 84", eng.state.error)
+
+    def test_non_unit_gain_steps_remain_reachable(self):
+        eng = engine_with(FakeRadio())
+        eng.state.gain_range = (1, 10, 3)
+        eng.state.gain = 4
+        eng._apply("control", ("G",))
+        self.assertEqual(eng.state.gain, 7)
+        eng._apply("control", ("g",))
+        self.assertEqual(eng.state.gain, 4)
+
+    def test_connect_updates_gain_range_before_restoring_and_resets_byte_rate_baseline(self):
+        for maximum in (84, 127):
+            with self.subTest(maximum=maximum):
+                radio = FakeRadio()
+                radio.open = Mock(return_value=DeviceInfo(limits={"gain": [0, maximum, 1]}))
+                radio.temperature = Mock(return_value=42)
+                radio.bytes_in = 100
+                eng = Engine(lambda: radio, State(gain=100), threading.Lock())
+                eng._bytes_mark = (0, 99999)
+                eng._connect()
+                self.assertEqual(eng.state.gain_range, (0, maximum, 1))
+                self.assertEqual(eng.state.gain, min(100, maximum))
+                self.assertEqual(radio.calls, [("gain", min(100, maximum)), ("bw", 0)])
+                self.assertEqual(eng._bytes_mark[1], 100)
+
     def test_receiver_commands_wait_for_the_stream_to_end(self):
         eng = engine_with(FakeRadio())
         eng._streaming = True
@@ -141,6 +186,147 @@ class BandCursorTests(unittest.TestCase):
         self.assertEqual(state.centre_mhz, 5200)
         self.assertEqual((state.pano_f0, state.pano_f1), (5150.0, 5350.0))
 
+    def test_tune_resolves_after_the_queued_band_or_mode(self):
+        eng = engine_with(None)
+        eng.post("band", "5")
+        eng.post("tune", 2412)
+        eng._drain_cmds()
+        self.assertEqual((eng.state.mode, eng.state.band, eng.state.centre_mhz), ("PANO", "2.4", 2412))
+        eng.post("mode", "BLE")
+        eng.post("tune", 5180)
+        eng._drain_cmds()
+        self.assertEqual((eng.state.mode, eng.state.centre_mhz), ("LIVE", 5180))
+
+
+class RecoveryBoundaryTests(unittest.TestCase):
+    def test_failed_immediate_command_blocks_later_serial_commands_until_sync(self):
+        for command, args in (("gain", (44,)), ("bandwidth", (16,)), ("capture", (512,))):
+            for failure in (HogTimeout("missing reply"), OSError("port gone")):
+                with self.subTest(command=command, failure=type(failure).__name__):
+                    eng = engine_with(FakeRadio())
+                    action = {"gain": "gain_manual", "bandwidth": "bandwidth"}.get(command)
+                    if action:
+                        setattr(eng.radio, action, Mock(side_effect=failure))
+                    else:
+                        eng._capture = Mock(side_effect=failure)
+                    eng._apply(command, args)
+                    self.assertTrue(eng._needs_sync)
+                    eng._apply("gain", (62,))
+                    eng._apply("bandwidth", (24,))
+                    self.assertEqual(eng.radio.calls, [])
+                    self.assertTrue(eng._rx_dirty)
+                    self.assertEqual((eng.state.gain, eng.state.bandwidth), (62, 24))
+
+    def test_failed_deferred_settings_are_restored_after_resync(self):
+        eng = engine_with(FakeRadio())
+        eng.state.mode = "LIVE"
+        eng.state.gain, eng.state.bandwidth = 44, 16
+        eng._rx_dirty = True
+        attempts = 0
+
+        def gain(value):
+            nonlocal attempts
+            attempts += 1
+            eng.radio.calls.append(("gain", value))
+            if attempts == 1:
+                raise HogTimeout("missing gain reply")
+
+        eng.radio.gain_manual = gain
+        eng.radio.sync = lambda: eng.radio.calls.append(("sync",))
+
+        def live():
+            eng.radio.calls.append(("live",))
+            eng.stop_flag = True
+
+        eng._live_once = live
+        self.assertFalse(eng._serve())
+        self.assertEqual(eng.radio.calls, [("gain", 44), ("sync",), ("gain", 44), ("bw", 16), ("live",)])
+        self.assertFalse(eng._rx_dirty)
+
+    def test_periodic_temperature_timeout_resynchronizes_before_acquisition(self):
+        eng = engine_with(FakeRadio())
+        clock = [0.0]
+        eng.state.mode = "LIVE"
+
+        def live():
+            eng.radio.calls.append(("live",))
+            if eng.radio.calls.count(("live",)) > 1:
+                raise AssertionError("acquisition resumed before resync")
+            clock[0] = 11.0
+
+        def temperature():
+            eng.radio.calls.append(("temperature",))
+            raise HogTimeout("missing temperature reply")
+
+        def sync():
+            eng.radio.calls.append(("sync",))
+            eng.stop_flag = True
+
+        eng._live_once = live
+        eng.radio.temperature = temperature
+        eng.radio.sync = sync
+        with patch("hog.engine.time.monotonic", side_effect=lambda: clock[0]):
+            self.assertFalse(eng._serve())
+        self.assertEqual(eng.radio.calls, [("live",), ("temperature",), ("sync",)])
+
+    def test_connect_temperature_timeout_does_not_write_settings_into_late_reply(self):
+        radio = FakeRadio()
+        radio.open = Mock(return_value=DeviceInfo())
+        radio.temperature = Mock(side_effect=HogTimeout("missing temperature reply"))
+        eng = Engine(lambda: radio, State(), threading.Lock())
+        with self.assertRaises(HogTimeout):
+            eng._connect()
+        self.assertEqual(radio.calls, [])
+        self.assertFalse(eng.state.connected)
+
+
+class CaptureFileTests(unittest.TestCase):
+    def engine(self):
+        eng = engine_with(FakeRadio())
+        eng.radio.set_freq = Mock()
+        eng.radio.capture = Mock(side_effect=[Capture(1, 8000000, 2437, b"\x01\x02"),
+                                              Capture(1, 8000000, 2437, b"\x03\x04")])
+        return eng
+
+    def test_same_timestamp_captures_keep_both_datasets_and_link_valid_utc_metadata(self):
+        eng = self.engine()
+        when = datetime(2026, 10, 26, 12, 34, 56, 123456, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory), \
+                patch("hog.engine.datetime") as clock:
+            clock.now.return_value = when
+            eng._capture(1)
+            first = Path(eng.state.last_capture)
+            eng._capture(1)
+            second = Path(eng.state.last_capture)
+            self.assertNotEqual(first, second)
+            self.assertEqual(first.read_bytes(), b"\x01\x02")
+            self.assertEqual(second.read_bytes(), b"\x03\x04")
+            for path in (first, second):
+                meta = json.loads(path.with_suffix(".sigmf-meta").read_text())
+                self.assertEqual(meta["global"]["core:dataset"], path.name)
+                self.assertEqual(meta["captures"][0]["core:datetime"], "2026-10-26T12:34:56.123456Z")
+
+    def test_existing_metadata_is_not_overwritten_even_without_a_dataset(self):
+        eng = self.engine()
+        when = datetime(2026, 10, 26, 12, 34, 56, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory), \
+                patch("hog.engine.datetime") as clock:
+            clock.now.return_value = when
+            Path("captures").mkdir()
+            previous = Path("captures/hog_2437MHz_8MSps_20261026-123456.sigmf-meta")
+            previous.write_text("previous metadata")
+            eng._capture(1)
+            self.assertEqual(previous.read_text(), "previous metadata")
+            self.assertTrue(eng.state.last_capture.endswith("_1.cs8"))
+
+    def test_storage_failure_reports_error_without_resynchronizing_radio(self):
+        eng = self.engine()
+        with patch("hog.engine.os.makedirs", side_effect=PermissionError("read-only captures")):
+            eng._apply("capture", (1,))
+        self.assertFalse(eng._needs_sync)
+        self.assertIn("cannot save capture", eng.state.error)
+        self.assertEqual(eng.state.last_capture, "")
+
 
 class CliHelpTests(unittest.TestCase):
     def test_help_names_the_bands_and_the_frame_rate(self):
@@ -204,6 +390,25 @@ def scripted(radio, lines):
 
 
 class ProtocolRecoveryTests(unittest.TestCase):
+    def test_sync_invalidates_assumed_boot_frequency(self):
+        radio = C5Radio(port="fake")
+        radio.write_line = Mock()
+        radio.read_line = Mock(return_value="SYNC 123")
+        radio._fill = Mock(return_value=False)
+        with patch("hog.proto.random.randrange", return_value=123):
+            radio.sync()
+        radio.cmd = Mock(return_value="OK")
+        radio.set_freq(2412)
+        radio.cmd.assert_called_once_with("FREQ 2412")
+
+    def test_whole_mhz_tune_after_fractional_tune_is_not_skipped(self):
+        radio = C5Radio(port="fake")
+        radio.cmd = Mock(return_value="OK")
+        radio.set_freq_khz(2412500)
+        self.assertEqual(radio.mhz, 2412.5)
+        radio.set_freq(2412)
+        self.assertEqual([call.args[0] for call in radio.cmd.call_args_list], ["FREQK 2412500", "FREQ 2412"])
+
     def test_a_failed_sweep_turns_the_nudge_back_on(self):
         r = C5Radio(port="fake")
         scripted(r, ["ERR busy"])
@@ -307,7 +512,7 @@ class TuningKeyTests(unittest.TestCase):
         app = self._app()
         app.state.mode = "LIVE"
         app._tune_mhz(2437.4)
-        self.assertEqual(self._posted(app), ("centre", (2437.0,)))
+        self.assertEqual(self._posted(app), ("tune", (2437.0,)))
         app._tune_mhz(3000)
         self.assertTrue(app.engine.cmds.empty())
         self.assertIn("outside", app.toast)

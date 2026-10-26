@@ -21,6 +21,7 @@ import threading
 import time
 import traceback
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Optional
 
 import numpy as np
@@ -99,6 +100,11 @@ def continuous_params(rate: int, nfft: int):
     return rate, nfft, max(1, min(16, 4096 // nfft))
 
 
+def _clamp_gain(index: int, limits: tuple[int, int, int]) -> int:
+    lo, hi, step = limits
+    return lo + (max(lo, min(hi, index)) - lo) // step * step
+
+
 @dataclass
 class State:
     mode: str = "PANO"
@@ -110,6 +116,7 @@ class State:
     # receiver settings
     centre_mhz: float = 2437.0
     gain: Optional[int] = None          # None = hardware AGC
+    gain_range: tuple[int, int, int] = (0, 127, 1)
     bandwidth: int = 0
     rate: int = 0
     nfft: int = 1024
@@ -225,8 +232,10 @@ class Engine(threading.Thread):
                 value = rx_clamp(s.centre_mhz + step, step)
             return "centre", lo if key == "HOME" else hi if key == "END" else value
         if key in ("g", "G"):
-            gain = s.gain if s.gain is not None else 60
-            return "gain", max(0, min(127, gain + (-2 if key == "g" else 2)))
+            gain = _clamp_gain(s.gain if s.gain is not None else 60, s.gain_range)
+            step = s.gain_range[2]
+            delta = max(1, 2 // step) * step
+            return "gain", _clamp_gain(gain + (-delta if key == "g" else delta), s.gain_range)
         cycles = {
             "TAB": ("mode", ("PANO", "LIVE", "BLE"), "PANO"),
             "b": ("bandwidth", BANDWIDTHS, 0),
@@ -254,6 +263,20 @@ class Engine(threading.Thread):
             cmd, value = resolved
             args = (value,)
         s = self.state
+        if cmd == "tune":
+            mhz = float(round(args[0]))
+            if not rx_tunable(mhz):
+                return False
+            changed = False
+            if s.mode == "PANO":
+                plan = BANDS[s.band]
+                if not (plan["f0"] <= mhz <= plan["f1"]):
+                    name = next((name for name in ("2.4", "5")
+                                 if BANDS[name]["f0"] <= mhz <= BANDS[name]["f1"]), None)
+                    changed = self._apply("band", (name,)) if name else self._apply("mode", ("LIVE",))
+            elif s.mode != "LIVE":
+                changed = self._apply("mode", ("LIVE",))
+            return self._apply("centre", (mhz,)) or changed
         # A radio that is still being opened, or has stopped answering, takes
         # no commands; the settings are kept and restored on the next connect.
         r = self.radio if s.connected and not self._needs_sync else None
@@ -298,8 +321,11 @@ class Engine(threading.Thread):
                         s.band_mhz[s.band] = float(s.centre_mhz)
                 return s.mode == "LIVE"
             if cmd == "gain":
+                value = args[0]
+                if value is not None and (type(value) is not int or _clamp_gain(value, s.gain_range) != value):
+                    raise HogError("gain must be %d to %d in steps of %d" % s.gain_range)
                 with self.lock:
-                    s.gain = args[0]
+                    s.gain = value
                 if self._streaming:
                     self._rx_dirty = True
                     return True
@@ -386,6 +412,15 @@ class Engine(threading.Thread):
             if cmd == "quit":
                 self.stop_flag = True
                 return True
+        except (HogTimeout, OSError) as e:
+            # A missing acknowledgement can arrive later. Keep applying UI
+            # intent, but do not let another command consume that stale reply.
+            self._needs_sync = True
+            if cmd in ("gain", "bandwidth"):
+                self._rx_dirty = True
+            self.log("error: %s" % e)
+            with self.lock:
+                s.error = str(e)
         except HogError as e:
             self.log("error: %s" % e)
             with self.lock:
@@ -433,11 +468,7 @@ class Engine(threading.Thread):
             self._rx_dirty = False
             with self.lock:
                 gain, bandwidth = self.state.gain, self.state.bandwidth
-            if gain is None:
-                self.radio.gain_hardware()
-            else:
-                self.radio.gain_manual(int(gain))
-            self.radio.bandwidth(int(bandwidth))
+            self._restore_receiver(gain, bandwidth)
             self.log("gain %s, bw %s" % ("AGC" if gain is None else gain, bandwidth or "auto"))
         if self._capture_pending is not None:
             n, self._capture_pending = self._capture_pending, None
@@ -490,6 +521,8 @@ class Engine(threading.Thread):
         info = self.radio.open()
         try:
             temp = self.radio.temperature()
+        except HogTimeout:
+            raise
         except HogError:
             temp = None
         with self.lock:
@@ -504,6 +537,15 @@ class Engine(threading.Thread):
             s.radio_status_time = 0.0
             s.radio_status_error = ""
             s.led_on = None
+            gain_range = info.limits.get("gain") if isinstance(info.limits, dict) else None
+            if (isinstance(gain_range, (list, tuple)) and len(gain_range) == 3
+                    and all(type(value) is int for value in gain_range)
+                    and 0 <= gain_range[0] <= gain_range[1] and gain_range[2] > 0):
+                s.gain_range = tuple(gain_range)
+            else:
+                s.gain_range = (0, 127, 1)
+            if s.gain is not None:
+                s.gain = _clamp_gain(s.gain, s.gain_range)
             gain, bandwidth = s.gain, s.bandwidth
         self.log("connected: %s (%s)" % (s.device, s.fw))
         self.radio.log = lambda line: None
@@ -511,6 +553,7 @@ class Engine(threading.Thread):
         self._restore_receiver(gain, bandwidth)
         self._rx_dirty = False
         self._needs_sync = False
+        self._bytes_mark = (time.monotonic(), self.radio.bytes_in)
 
     # ------------------------------------------------------------ main loop
     def run(self):
@@ -580,6 +623,8 @@ class Engine(threading.Thread):
                 if time.monotonic() - last_temp > 10:
                     try:
                         t = self.radio.temperature()
+                    except HogTimeout:
+                        raise
                     except HogError as e:
                         # A failed TEMP? is not the sweep being refused.
                         self.log("temperature: %s" % e)
@@ -759,7 +804,10 @@ class Engine(threading.Thread):
         self.radio.set_freq(BLE_ADV[chan])
         prev_gain = s.gain
         if prev_gain is None:
-            self.radio.gain_manual(60)
+            # This temporary setting must also be restored after a failed
+            # stream stop, once the serve loop has resynchronised the link.
+            self._rx_dirty = True
+            self.radio.gain_manual(_clamp_gain(60, s.gain_range))
         try:
             self.radio.gfsk_start(4, 2, 1000, 0, 64, chan=chan)
             self._streaming = True
@@ -795,7 +843,8 @@ class Engine(threading.Thread):
             self._streaming = False
             self.radio.gfsk_stop()
             if prev_gain is None:
-                self.radio.gain_hardware()
+                self._rx_dirty = False
+                self._restore_receiver(s.gain, s.bandwidth)
         with self.lock:
             if s.ble_hop and s.ble_channel == chan:
                 s.ble_channel = {37: 38, 38: 39, 39: 37}[chan]
@@ -841,18 +890,41 @@ class Engine(threading.Thread):
     def _capture(self, n: int):
         s = self.state
         self.radio.set_freq(int(round(s.centre_mhz)))
+        captured_at = datetime.now(timezone.utc)
         cap = self.radio.capture(n, s.rate)
+        try:
+            self._save_capture(cap, captured_at)
+        except OSError as exc:
+            # The serial exchange has completed. A full disk or unwritable
+            # directory does not require resetting a healthy radio link.
+            raise HogError("cannot save capture: %s" % exc) from exc
+
+    def _save_capture(self, cap, captured_at):
+        s = self.state
         os.makedirs("captures", exist_ok=True)
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        base = os.path.join("captures", "hog_%dMHz_%dMSps_%s" % (cap.mhz, cap.rate_hz // 1_000_000, stamp))
-        with open(base + ".cs8", "wb") as f:
+        stamp = captured_at.strftime("%Y%m%d-%H%M%S")
+        stem = os.path.join("captures", "hog_%dMHz_%dMSps_%s" % (cap.mhz, cap.rate_hz // 1_000_000, stamp))
+        suffix = 0
+        while True:
+            base = stem + ("_%d" % suffix if suffix else "")
+            suffix += 1
+            if os.path.exists(base + ".sigmf-meta"):
+                continue
+            try:
+                data_file = open(base + ".cs8", "xb")
+                break
+            except FileExistsError:
+                continue
+        with data_file as f:
             f.write(cap.iq)
         meta = {"global": {"core:datatype": "ci8", "core:sample_rate": cap.rate_hz, "core:version": "1.0.0",
+                           "core:dataset": os.path.basename(base + ".cs8"),
                            "core:description": "SPECTRUMHOG capture from XIAO ESP32-C5 (device I/Q orientation: negate Q)",
                            "core:hw": s.device},
-                "captures": [{"core:sample_start": 0, "core:frequency": cap.mhz * 1e6, "core:datetime": stamp}],
+                "captures": [{"core:sample_start": 0, "core:frequency": cap.mhz * 1e6,
+                              "core:datetime": captured_at.strftime("%Y-%m-%dT%H:%M:%S.%fZ")}],
                 "annotations": []}
-        with open(base + ".sigmf-meta", "w") as f:
+        with open(base + ".sigmf-meta", "x") as f:
             json.dump(meta, f, indent=1)
         with self.lock:
             s.last_capture = base + ".cs8"

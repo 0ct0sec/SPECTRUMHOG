@@ -5,6 +5,7 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
+from hog.ble import parse_advertisement
 from hog.engine import Engine, State
 from hog.proto import C5Radio, HogError, HogTimeout
 
@@ -182,6 +183,9 @@ class QuietBleEngineTests(unittest.TestCase):
         def gain_hardware(self):
             self.calls.append(("gain", None))
 
+        def bandwidth(self, bandwidth):
+            self.calls.append(("bandwidth", bandwidth))
+
         def gfsk_start(self, *args, **kwargs):
             self.calls.append(("start", kwargs["chan"]))
 
@@ -212,7 +216,7 @@ class QuietBleEngineTests(unittest.TestCase):
             engine._ble_round()
         self.assertEqual(engine.state.ble_channel, 38)
         self.assertLess(clock[0], 1.4)
-        self.assertEqual(engine.radio.calls[-2:], [("stop",), ("gain", None)])
+        self.assertEqual(engine.radio.calls[-3:], [("stop",), ("gain", None), ("bandwidth", 0)])
         self.assertEqual(engine.state.ble_packets, 0)
 
     def test_quit_pause_and_mode_change_interrupt_an_empty_channel(self):
@@ -240,6 +244,10 @@ class QuietBleEngineTests(unittest.TestCase):
         self.assertEqual(engine.radio.calls[-1], ("stop",))
         self.assertNotIn(("gain", None), engine.radio.calls)
         self.assertFalse(engine._streaming)
+        self.assertTrue(engine._rx_dirty)
+        engine._apply_deferred()
+        self.assertEqual(engine.radio.calls[-2:], [("gain", None), ("bandwidth", 0)])
+        self.assertFalse(engine._rx_dirty)
 
     def test_continuous_start_failure_still_attempts_stream_cleanup(self):
         clock = [0.0]
@@ -250,6 +258,44 @@ class QuietBleEngineTests(unittest.TestCase):
             engine._live_continuous()
         engine.radio.cspec_stop.assert_called_once()
         self.assertFalse(engine._streaming)
+
+
+class BleAdvertisementTests(unittest.TestCase):
+    address = bytes.fromhex("112233445566")
+
+    def pdu(self, kind, body):
+        return bytes([kind | 0x40, len(body)]) + body
+
+    def test_directed_target_address_is_not_interpreted_as_a_name(self):
+        target = b"\x05\x09Oops"
+        result = parse_advertisement(self.pdu(1, self.address + target))
+        self.assertEqual(result["addr"], "66:55:44:33:22:11")
+        self.assertEqual(result["name"], "")
+
+    def test_extended_address_follows_header_and_absent_address_is_not_invented(self):
+        result = parse_advertisement(self.pdu(7, b"\x07\x01" + self.address))
+        self.assertEqual(result["addr"], "66:55:44:33:22:11")
+        self.assertEqual(result["type"], "ADV_EXT")
+        self.assertTrue(result["random"])
+        self.assertIsNone(parse_advertisement(self.pdu(7, b"\x07\x02" + self.address)))
+        self.assertIsNone(parse_advertisement(self.pdu(7, b"\x07\x03" + self.address)))
+
+    def test_truncated_declared_payload_and_impossible_legacy_lengths_are_rejected(self):
+        malformed = [b"\x00\x00" + self.address, b"\x00\x25" + self.address,
+                     self.pdu(1, self.address), self.pdu(3, self.address),
+                     self.pdu(5, self.address * 2), self.pdu(15, self.address)]
+        for pdu in malformed:
+            with self.subTest(pdu=pdu):
+                self.assertIsNone(parse_advertisement(pdu))
+
+    def test_truncated_ad_record_does_not_publish_partial_name_or_vendor(self):
+        for record in (b"\x08\x09Oops", b"\x08\xff\x4c\x00"):
+            result = parse_advertisement(self.pdu(0, self.address + record))
+            self.assertEqual((result["name"], result["vendor"]), ("", ""))
+
+    def test_complete_legacy_advertisement_ignores_trailing_crc(self):
+        result = parse_advertisement(self.pdu(0, self.address + b"\x05\x09Hog!\x03\xff\x4c\x00") + b"\x00\x00\x00")
+        self.assertEqual((result["name"], result["vendor"]), ("Hog!", "Apple"))
 
 
 if __name__ == "__main__":

@@ -86,7 +86,7 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
             scr.cell(plot_x + i, y + plot_h - 1 - full, theme.EIGHTHS[part], color, theme.BG)
     # cursor
     cursor_label = None
-    if cursor_mhz is not None and f1 > f0:
+    if cursor_mhz is not None and f1 > f0 and f0 <= cursor_mhz <= f1:
         cx = plot_x + int((cursor_mhz - f0) / (f1 - f0) * (plot_w - 1))
         if plot_x <= cx < plot_x + plot_w:
             for row in range(y, y + plot_h):

@@ -68,7 +68,7 @@ class Screen:
         if y < 0 or y >= self.h or x >= self.w:
             return
         if maxw is not None:
-            text = text[:maxw]
+            text = text[:max(0, maxw)]
         row = self.cells[y]
         for i, ch in enumerate(text):
             cx = x + i

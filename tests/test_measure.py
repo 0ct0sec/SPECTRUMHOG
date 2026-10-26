@@ -115,6 +115,62 @@ class PeakTests(unittest.TestCase):
         self.assertEqual(len(peaks), 1)
         self.assertAlmostEqual(peaks[0].mhz, 2437, delta=1)
 
+    def test_a_flat_shoulder_does_not_move_the_peak_when_reversed(self):
+        # The -25 dB shoulder belongs to the width, but it is outside the
+        # top's 3 dB centre region. Its falling edge is not another maximum.
+        db = np.full(100, -60.0)
+        db[5:26] = -25
+        db[26:83] = -20
+        db[83:99] = -50
+        for values, centre in ((db, 2454.5), (db[::-1], 2445.5)):
+            with self.subTest(centre=centre):
+                peaks = find_peaks(values, 2400, 2500, floor_db=-60)
+                self.assertEqual(len(peaks), 1)
+                self.assertAlmostEqual(peaks[0].mhz, centre)
+                self.assertAlmostEqual(peaks[0].width_mhz, 78)
+
+    def test_flat_signals_cut_by_either_span_edge_keep_their_centres(self):
+        for start, stop, centre in ((0, 20, 2410), (80, 100, 2490)):
+            with self.subTest(start=start):
+                db = np.full(100, -60.0)
+                db[start:stop] = -20
+                peaks = find_peaks(db, 2400, 2500, floor_db=-60)
+                self.assertEqual(len(peaks), 1)
+                self.assertAlmostEqual(peaks[0].mhz, centre)
+                self.assertAlmostEqual(peaks[0].width_mhz, 20)
+
+    def test_a_shallow_bump_between_signals_is_independent_of_frequency_order(self):
+        db = np.full(100, -60.0)
+        db[1:85] = -45
+        db[9:37] = -25
+        db[11:15] = -20
+        db[45:53] = -35
+        db[61] = -40
+        db[75:82] = -20
+        forward = sorted(find_peaks(db, 2400, 2500, floor_db=-60), key=lambda p: p.mhz)
+        reverse = sorted(find_peaks(db[::-1], 2400, 2500, floor_db=-60), key=lambda p: -p.mhz)
+        self.assertEqual(len(forward), 3)
+        self.assertEqual(len(reverse), 3)
+        for a, b in zip(forward, reverse):
+            self.assertAlmostEqual(a.mhz, 4900 - b.mhz)
+            self.assertAlmostEqual(a.width_mhz, b.width_mhz)
+            self.assertAlmostEqual(a.level_db, b.level_db)
+        self.assertAlmostEqual(forward[1].mhz, 2449)
+        self.assertAlmostEqual(forward[1].width_mhz, 8)
+
+    def test_equal_valleys_join_the_nearer_peak_and_split_the_flat_bottom(self):
+        db = np.full(100, -60.0)
+        db[5:80] = -30
+        db[21:23] = -20
+        db[24:34] = -25
+        db[60:72] = -20
+        for values, expected in (
+                (db, [(2427.5, 42), (2466, 12)]),
+                (db[::-1], [(2434, 12), (2472.5, 42)])):
+            with self.subTest(expected=expected):
+                peaks = sorted(find_peaks(values, 2400, 2500, floor_db=-60), key=lambda p: p.mhz)
+                self.assertEqual([(p.mhz, p.width_mhz) for p in peaks], expected)
+
     def test_limit_keeps_the_loudest(self):
         n, f0, f1 = 600, 2400.0, 2520.0
         db = tone(n, f0, f1, 2412, 2, -40)
@@ -241,7 +297,7 @@ class OverlayTests(unittest.TestCase):
         self.assertIn("Cafe", text)
         app.handle_key("ENTER")
         cmd, args = app.engine.cmds.get_nowait()
-        self.assertEqual(cmd, "centre")
+        self.assertEqual(cmd, "tune")
         self.assertAlmostEqual(args[0], 2437, delta=2)
         self.assertIsNone(app.overlay)
 

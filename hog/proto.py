@@ -273,6 +273,10 @@ class C5Radio:
         same nonce is reused for every attempt so a late echo still matches."""
         self._stream_kind = None
         self._stream_end = None
+        # Attaching to a running board does not reset its tuning. The next
+        # frequency command must establish it even when it matches boot's
+        # default or this client's last cached value.
+        self.mhz = -1
         self.tickle = True
         self._quiet_since = None
         nonce = random.randrange(1, 1 << 31)
@@ -338,7 +342,7 @@ class C5Radio:
 
     def set_freq_khz(self, khz: int):
         self.cmd("FREQK %d" % khz)
-        self.mhz = khz // 1000
+        self.mhz = khz / 1000.0
 
     def gain_hardware(self):
         self.cmd("GAIN HARDWARE")

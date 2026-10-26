@@ -178,7 +178,8 @@ class App:
         self._occ = measure.Occupancy()
         self._meas_gen = None
         self._meas_key = None
-        self._meas_aps = -1
+        self._meas_aps = None
+        self._meas_results = ([], [])
 
     # ------------------------------------------------------------ terminal
     def _setup_tty(self):
@@ -407,7 +408,8 @@ class App:
         elif kind == "channels":
             chans = list(self.channels)
             self._menu_channels = chans
-            sweeps = self._occ.count()
+            sampled_at = time.monotonic()
+            sweeps = self._occ.count(sampled_at)
             title = "CHANNELS (%d)  %d/%ds" % (len(chans), sweeps, int(measure.OCC_WINDOW_S))
             if not chans:
                 lines = ["measured on the spectrum, not the catcher"] if s.mode == "BLE" else ["no channels in this span"]
@@ -416,7 +418,7 @@ class App:
             else:
                 lines = ["%4s %8s %7s %7s %5s" % ("ch", "MHz", "power", "peak", "occ")]
                 for c in chans:
-                    frac = self._occ.fraction(c.number)
+                    frac = self._occ.fraction(c.number, sampled_at)
                     occ = "--" if frac is None else "%3.0f%%" % (100.0 * frac)
                     lines.append("%4d %8.0f %+7.0f %+7.0f %5s" % (c.number, c.mhz, c.power_db, c.peak_db, occ))
                 selectable = True
@@ -434,19 +436,8 @@ class App:
         if not rx_tunable(mhz):
             self.say("%.0f MHz is outside the receiver" % mhz)
             return
-        s = self.state
-        if s.mode == "PANO":
-            plan = BANDS[s.band]
-            if not (plan["f0"] <= mhz <= plan["f1"]):
-                for name in ("2.4", "5"):
-                    if BANDS[name]["f0"] <= mhz <= BANDS[name]["f1"]:
-                        self.engine.post("band", name)
-                        break
-                else:
-                    self.engine.post("mode", "LIVE")
-        elif s.mode != "LIVE":
-            self.engine.post("mode", "LIVE")
-        self.engine.post("centre", mhz)
+        # Resolve the mode and band after earlier input queued this frame.
+        self.engine.post("tune", mhz)
         self.say("tune %.0f MHz" % mhz)
 
     def handle_key(self, key: str):
@@ -675,7 +666,7 @@ class App:
             extra = ""
         extra += " │ bw %s" % ("wide" if not bandwidth else "%d MHz" % bandwidth)
         rightbar = "%s%s │ %.0f kB/s │ %s │ ui %.0f fps" % (rates, extra, bytes_per_s / 1000.0,
-                                                           "%.1f°C" % temperature if temperature else "--°C", self.fps)
+                                                           "%.1f°C" % temperature if temperature is not None else "--°C", self.fps)
         widgets.draw_status_bar(scr, scr.h - 2, left, rightbar)
         if mode == "BLE":
             keys = [("←→", "chan"), ("T", "hop"), ("F", "mhz"), ("G", "gain"), ("A", "agc"), ("P", "peak"),
@@ -835,9 +826,19 @@ class App:
             return
         key = (round(float(f0), 1), round(float(f1), 1), kind)
         new_frame = generation != self._meas_gen or key != self._meas_key
-        if not new_frame and len(aps) == self._meas_aps:
+        ap_key = tuple(aps)
+        if not new_frame:
+            # BLE clears the visible lists, but returning to a paused spectrum
+            # must restore them without counting the same sweep a second time.
+            sigs, chans = self._meas_results
+            if ap_key != self._meas_aps:
+                sigs = [measure.Peak(p.mhz, p.level_db, p.width_mhz, p.snr_db, p.floor_db,
+                                     self._near_ap(p.mhz, aps)) for p in sigs]
+            self.signals, self.channels = sigs, chans
+            self._meas_results = (sigs, chans)
+            self._meas_aps = ap_key
             return
-        self._meas_gen, self._meas_key, self._meas_aps = generation, key, len(aps)
+        self._meas_gen, self._meas_key, self._meas_aps = generation, key, ap_key
         n = len(db)
         # A wide live window has the analog passband rolling off towards its
         # edges; those bins would drag the floor below the real noise level.
@@ -847,10 +848,10 @@ class App:
         self.signals = [measure.Peak(p.mhz, p.level_db, p.width_mhz, p.snr_db, p.floor_db,
                                       self._near_ap(p.mhz, aps)) for p in peaks]
         chans = measure.channel_powers(db, f0, f1, measure.band_channels(f0, f1), floor_db=floor)
-        if new_frame:
-            busy_at = floor + measure.SNR_DB
-            self._occ.update(key, [(c.number, c.power_db >= busy_at) for c in chans], time.monotonic())
+        busy_at = floor + measure.SNR_DB
+        self._occ.update(key, [(c.number, c.power_db >= busy_at) for c in chans], time.monotonic())
         self.channels = chans
+        self._meas_results = (self.signals, self.channels)
 
     def _draw_bw_key(self, x, y, w, label, readout):
         """20/40/80/160 colour key, centred in whatever the separator has spare."""

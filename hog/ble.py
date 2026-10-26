@@ -22,18 +22,42 @@ def parse_advertisement(pdu: bytes) -> Optional[dict]:
     hdr, length = pdu[0], pdu[1]
     ptype = hdr & 0x0F
     tx_random = bool(hdr & 0x40)
-    body = pdu[2:2 + length] if length else pdu[2:]
-    if len(body) < 6:
+    if len(pdu) < 2 + length or ptype not in PDU_TYPES:
         return None
-    addr = ":".join("%02x" % b for b in body[5::-1])
+    body = pdu[2:2 + length]
+    data = b""
+    if ptype == 7:
+        # ADV_EXT_IND starts with a length/mode byte and an optional extended
+        # header. Its advertiser address is optional, never the first six
+        # payload bytes; host advertising data lives on the auxiliary channel.
+        if not body:
+            return None
+        ext_len = body[0] & 0x3F
+        if ext_len < 7 or 1 + ext_len > len(body):
+            return None
+        flags = body[1]
+        fields_len = 1 + sum(size for bit, size in enumerate((6, 6, 1, 2, 3, 18, 1))
+                             if flags & (1 << bit))
+        if not flags & 1 or fields_len > ext_len:
+            return None
+        address = body[2:8]
+    else:
+        fixed_len = {1: 12, 3: 12, 5: 34}.get(ptype)
+        if (fixed_len is not None and length != fixed_len) or (fixed_len is None and not 6 <= length <= 37):
+            return None
+        # For request PDUs this is the transmitting scanner/initiator, whose
+        # RSSI the catcher measured. Directed targets are not advertising data.
+        address = body[:6]
+        if ptype in (0, 2, 4, 6):
+            data = body[6:]
+    addr = ":".join("%02x" % b for b in address[::-1])
     out = {"addr": addr, "type": PDU_TYPES.get(ptype, "PDU%d" % ptype), "random": tx_random, "name": "", "vendor": ""}
-    if ptype in (3, 5):          # scan request / connect request carry no adv data
-        return out
-    data = body[6:]
     i = 0
     while i + 1 < len(data):
         ln, t = data[i], data[i + 1]
         if ln == 0:
+            break
+        if i + 1 + ln > len(data):
             break
         val = data[i + 2:i + 1 + ln]
         if t in (0x08, 0x09):

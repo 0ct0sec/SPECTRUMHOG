@@ -209,7 +209,7 @@ static bool stream_run(unsigned bits, unsigned div, unsigned R1, unsigned R2, in
             unsigned k = cic3_run(&cic, cbuf + off, m, mid);
             for (unsigned j = 0; j < k; j++) {
                 int32_t I = mid[2 * j], Q = mid[2 * j + 1];
-                if (dcblock) { dci += ((I << 8) - dci) >> 10; dcq += ((Q << 8) - dcq) >> 10; I -= dci >> 8; Q -= dcq >> 8; }
+                if (dcblock) { dci += (I * 256 - dci) >> 10; dcq += (Q * 256 - dcq) >> 10; I -= dci >> 8; Q -= dcq >> 8; }
                 if (dph) {
                     int32_t cs = sin_tab[((ph >> 22) + 256) & 1023], sn = sin_tab[ph >> 22];
                     int32_t I2 = (I * cs - Q * sn) >> 14, Q2 = (I * sn + Q * cs) >> 14; I = I2; Q = Q2; ph += dph;
@@ -489,7 +489,8 @@ static bool cont_command(const char *line) {
     /* CSPEC <rate_idx> <nfft> <navg> [<mode> [<stride>]]: continuous spectrogram, mode 0 mean, 1 max, 2 both */
     unsigned cn, ca, cm = 1, cst = 1; int cmn;
     if ((cmn = sscanf(line, "CSPEC %u %u %u %u %u %c", &rate, &cn, &ca, &cm, &cst, &extra)) >= 3 && cmn <= 5) {
-        if (rate > 5 || cn < 16 || cn > CS_NMAX || (cn & (cn - 1)) || !ca || (ca & (ca - 1)) || !cst || (cst & (cst - 1)) || cn * ca * cst > CONT_WORDS / 2 || cm > 2 ||
+        if (rate > 5 || cn < 16 || cn > CS_NMAX || (cn & (cn - 1)) || !ca || (ca & (ca - 1)) || !cst || (cst & (cst - 1)) ||
+            ca > CONT_WORDS / 2 / cn || cst > CONT_WORDS / 2 / cn / ca || cm > 2 ||
             (CONT_WORDS / (cn * ca)) * cn * (cm == 2 ? 2 : 1) > 8192) { reply("ERR cspec_args\n"); return true; }
         cspec_run(rate, cn, ca, cm, cst); return true;
     }
@@ -525,7 +526,7 @@ static bool cont_command(const char *line) {
      * parts (first + middle stages, last stage + power). */
     unsigned bn, ba, bm;
     if (sscanf(line, "CSBENCH %u %u %u %c", &bn, &ba, &bm, &extra) == 3) {
-        if (bn < 16 || bn > CS_NMAX || (bn & (bn - 1)) || !ba || (ba & (ba - 1)) || bn * ba > 4096 || bm > 2) { reply("ERR csbench_args\n"); return true; }
+        if (bn < 16 || bn > CS_NMAX || (bn & (bn - 1)) || !ba || (ba & (ba - 1)) || ba > 4096 / bn || bm > 2) { reply("ERR csbench_args\n"); return true; }
         unsigned ns = bn * ba, sh = bn > 64 ? __builtin_ctz(bn) - 6 : 0;
         uint32_t *w = heap_caps_malloc(ns * 4, MALLOC_CAP_8BIT); int32_t *x = heap_caps_malloc(bn * 8, MALLOC_CAP_8BIT);
         uint64_t *acc = heap_caps_malloc(bn * 16, MALLOC_CAP_8BIT); uint8_t *o = heap_caps_malloc(2 * bn, MALLOC_CAP_8BIT);
@@ -550,7 +551,7 @@ static bool cont_command(const char *line) {
      * "CSL lines nfft mode crc" + the CSPEC lines computed on exactly these
      * samples (DSP check on real data). */
     if (sscanf(line, "CSDATA %u %u %u %u %c", &rate, &bn, &ba, &bm, &extra) == 4) {
-        if (rate > 5 || bn < 16 || bn > CS_NMAX || (bn & (bn - 1)) || !ba || (ba & (ba - 1)) || bn * ba > 4096 || bm > 2) { reply("ERR csdata_args\n"); return true; }
+        if (rate > 5 || bn < 16 || bn > CS_NMAX || (bn & (bn - 1)) || !ba || (ba & (ba - 1)) || ba > 4096 / bn || bm > 2) { reply("ERR csdata_args\n"); return true; }
         unsigned per_line = bn * ba, lines = 16380 / per_line, ns = lines * per_line, bpp = bm == 2 ? 2 : 1, sh = bn > 64 ? __builtin_ctz(bn) - 6 : 0;
         int32_t *x = heap_caps_malloc(bn * 8, MALLOC_CAP_8BIT); uint64_t *acc = heap_caps_malloc(bn * 16, MALLOC_CAP_8BIT);
         uint8_t *o = heap_caps_malloc(lines * bn * bpp, MALLOC_CAP_8BIT);

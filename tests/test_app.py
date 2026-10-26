@@ -5,8 +5,11 @@ import os
 import signal
 import tempfile
 import termios
+import time
 import unittest
 from unittest.mock import Mock, patch
+
+import numpy as np
 
 from hog.app import App
 
@@ -136,8 +139,71 @@ class AppTests(unittest.TestCase):
         self.assertIn("first", app.overlay.lines[app.overlay.selected])
         app.state.aps = [second, first]
         app.handle_key("ENTER")
-        self.assertEqual(app.engine.cmds.get_nowait(), ("centre", (2412.0,)))
+        self.assertEqual(app.engine.cmds.get_nowait(), ("tune", (2412.0,)))
         self.assertTrue(app.engine.cmds.empty())
+
+    def test_frequency_entry_resolves_after_buffered_band_and_mode_changes(self):
+        for prior in ("2", "4"):
+            with self.subTest(prior=prior):
+                app = self.app()
+                for key in (prior, "f", "2", "4", "1", "2", "ENTER"):
+                    app.handle_key(key)
+                app.engine._drain_cmds()
+                self.assertEqual(app.state.centre_mhz, 2412)
+                self.assertEqual(app.state.band, "2.4")
+                self.assertEqual(app.state.mode, "PANO" if prior == "2" else "LIVE")
+
+    def measured_app(self):
+        app = self.app()
+        app.state.pano = np.full(600, -60.0)
+        app.state.pano[140:230] = -20.0
+        app.state.pano_rows = 1
+        app.state.paused = True
+        app.state.aps = [("aa:bb:cc:dd:ee:ff", 2437, -40, 20, "Cafe")]
+        app.draw()
+        self.assertEqual(len(app.signals), 1)
+        return app
+
+    def test_paused_spectrum_measurements_return_after_visiting_ble(self):
+        app = self.measured_app()
+        expected_signals, expected_channels = app.signals, app.channels
+        count = app._occ.count()
+        app.handle_key("4")
+        app.engine._drain_cmds()
+        app.draw()
+        self.assertEqual(app.signals, [])
+        self.assertEqual(app.channels, [])
+        app.handle_key("1")
+        app.engine._drain_cmds()
+        app.draw()
+        self.assertEqual(app.signals, expected_signals)
+        self.assertEqual(app.channels, expected_channels)
+        self.assertEqual(app._occ.count(), count)
+
+    def test_same_sized_survey_relabels_paused_signals_without_recounting(self):
+        app = self.measured_app()
+        self.assertEqual(app.signals[0].near, "Cafe")
+        count = app._occ.count()
+        app.state.aps = [("aa:bb:cc:dd:ee:ff", 2437, -40, 20, "Renamed")]
+        app.draw()
+        self.assertEqual(app.signals[0].near, "Renamed")
+        self.assertEqual(app._occ.count(), count)
+
+    def test_zero_temperature_is_displayed(self):
+        app = self.app()
+        app.scr.resize((180, 32))
+        app.state.temperature = 0.0
+        app.draw()
+        self.assertIn("0.0°C", app.scr.dump_text())
+
+    def test_channel_menu_expires_occupancy_when_acquisition_is_paused(self):
+        app = self.measured_app()
+        app.open_overlay("channels")
+        self.assertIn("1/8s", app.overlay.title)
+        with patch("hog.app.time.monotonic", return_value=time.monotonic() + 9):
+            app.open_overlay("channels")
+        self.assertIn("0/8s", app.overlay.title)
+        self.assertFalse(any("%" in line for line in app.overlay.lines))
 
     def test_split_mouse_packet_keeps_the_following_key(self):
         app = self.app()

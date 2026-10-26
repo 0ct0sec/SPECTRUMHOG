@@ -152,36 +152,51 @@ def find_peaks(db, f0: float, f1: float, *, floor_db: Optional[float] = None,
     work[bad] = -300.0
     thr = floor_db + snr_db
     smooth = _median_smooth(work, f0, f1)
-    core = smooth[1:-1]
-    left = smooth[:-2]
-    right = smooth[2:]
-    keep = (core >= thr) & (core >= left) & (core > right) & (np.maximum(left, right) >= core - skirt_db)
-    maxima = (np.flatnonzero(keep) + 1).tolist()
-    # A hump that runs off either end has no interior falling edge.
-    if smooth[0] >= thr and smooth[0] > smooth[1] and smooth[1] >= smooth[0] - skirt_db:
-        maxima.insert(0, 0)
-    if smooth[-1] >= thr and smooth[-1] >= smooth[-2] and smooth[-2] >= smooth[-1] - skirt_db:
-        if not maxima or maxima[-1] != n - 1:
-            maxima.append(n - 1)
+    # Compare both ends of a flat run with its outside neighbours. Checking
+    # only the last bin mistakes every descending flat shoulder for another
+    # maximum and shifts the reported centre when the spectrum is reversed.
+    starts = np.r_[0, np.flatnonzero(smooth[1:] != smooth[:-1]) + 1]
+    ends = np.r_[starts[1:] - 1, n - 1]
+    levels = smooth[starts]
+    left = np.r_[-np.inf, smooth[starts[1:] - 1]]
+    right = np.r_[smooth[ends[:-1] + 1], -np.inf]
+    keep = ((levels >= thr) & (levels > left) & (levels > right)
+            & ((ends > starts) | (np.maximum(left, right) >= levels - skirt_db)))
+    maxima = ends[keep].tolist()
+    centres = ((starts[keep] + ends[keep]) / 2.0).tolist()
     if not maxima:
         return []
-    # A maximum joins the group whose top it cannot be separated from by a
-    # valley. The test is against the group's highest maximum, not its last
-    # one: noise bumps on a skirt step down into a valley a fraction of a dB
-    # at a time, and comparing neighbours would chain two signals together.
-    groups = [[maxima[0]]]
-    tops = [maxima[0]]
-    for i in maxima[1:]:
-        gp = tops[-1]
-        valley = float(smooth[gp:i + 1].min())
-        lower = min(float(smooth[gp]), float(smooth[i]))
-        if lower - valley < valley_db:
-            groups[-1].append(i)
-            if smooth[i] > smooth[gp]:
-                tops[-1] = i
-        else:
-            groups.append([i])
-            tops.append(i)
+    # Join humps across the highest valleys first, comparing their highest
+    # maxima. This keeps noise bumps from chaining two signals together and
+    # avoids assigning every ambiguous shoulder to whichever signal happens
+    # to come first in frequency order.
+    parents = list(range(len(maxima)))
+    group_tops = maxima.copy()
+
+    def root(i):
+        while parents[i] != i:
+            parents[i] = parents[parents[i]]
+            i = parents[i]
+        return i
+
+    valleys = [float(smooth[a:b + 1].min()) for a, b in zip(maxima, maxima[1:])]
+    # At equal valleys prefer the taller, then closer neighbour. Plateau
+    # centres keep that distance independent of which end is scanned first.
+    boundaries = sorted(range(len(valleys)), key=lambda i: (
+        -valleys[i], -max(smooth[maxima[i]], smooth[maxima[i + 1]]),
+        centres[i + 1] - centres[i]))
+    for i in boundaries:
+        left, right = root(i), root(i + 1)
+        lp, rp = group_tops[left], group_tops[right]
+        if min(smooth[lp], smooth[rp]) - valleys[i] < valley_db:
+            parents[right] = left
+            if smooth[rp] > smooth[lp]:
+                group_tops[left] = rp
+    grouped = {}
+    for i, maximum in enumerate(maxima):
+        grouped.setdefault(root(i), []).append(maximum)
+    groups = list(grouped.values())
+    tops = [group_tops[i] for i in grouped]
     freqs = bin_mhz(n, f0, f1)
     bin_w = (f1 - f0) / n
     peaks = []
@@ -189,12 +204,18 @@ def find_peaks(db, f0: float, f1: float, *, floor_db: Optional[float] = None,
         gp = tops[gi]
         g0, g1 = group[0], group[-1]
         left_limit, right_limit = 0, n - 1
+        # Split a flat valley at its middle; choosing its first bin would
+        # assign the entire valley to whichever signal lies on the right.
         if gi > 0:
             prev = groups[gi - 1][-1]
-            left_limit = prev + int(np.argmin(smooth[prev:g0 + 1]))
+            gap = smooth[prev:g0 + 1]
+            bottom = np.flatnonzero(gap == gap.min())
+            left_limit = prev + int((bottom[0] + bottom[-1] + 1) // 2)
         if gi + 1 < len(groups):
             nxt = groups[gi + 1][0]
-            right_limit = g1 + int(np.argmin(smooth[g1:nxt + 1]))
+            gap = smooth[g1:nxt + 1]
+            bottom = np.flatnonzero(gap == gap.min())
+            right_limit = g1 + int((bottom[0] + bottom[-1]) // 2)
         # The top is the maxima within a valley of the highest one; bumps on
         # the skirt that merged into the group do not set the plateau level.
         # Median, not the loudest bin: ripple on a wide top must not set the width.

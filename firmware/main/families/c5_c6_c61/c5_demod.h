@@ -185,6 +185,9 @@ static bool gf_parse(const char *args, unsigned div, gf_t *g) {
     memset(g, 0, sizeof(*g));
     if (!R || !kbps) return false;
     unsigned fin = hw_rates[div];
+    /* Reject rates above the source before converting kbit/s to bit/s;
+     * overflowing that product can otherwise turn the divisor into zero. */
+    if (kbps > fin / 1000) return false;
     if (fin % R || (fin / R) % (kbps * 1000)) return false;
     g->R = R; g->sps = fin / R / (kbps * 1000); g->mode = mode;
     g->len = m >= 4 ? len : (mode == 0 ? 37 : 32);
@@ -211,29 +214,36 @@ static bool vf_parse(const char *args, vf_t *s) {
     return true;
 }
 static void dm_stat(void) {
-    char h[600]; int o = snprintf(h, sizeof(h), "DSTAT");
+    /* Each statistics group fits this buffer; the combined line need not.
+     * Send the groups separately so long-lived counters cannot make a
+     * snprintf return value advance a pointer beyond the stack buffer. */
+    char h[600];
+    if (!send_bytes("DSTAT", 5)) return;
     if (vf_have) {
         const vf_t *s = &vf_last; double ns = s->samples ? (double)s->samples : 1;
-        o += snprintf(h + o, sizeof(h) - o, " vfm blocks %" PRIu32 " lines %" PRIu32 " sync %" PRIu32 " fly %" PRIu32 " out %" PRIu32 " drop_rate %" PRIu32 " drop_cut %" PRIu32
+        snprintf(h, sizeof(h), " vfm blocks %" PRIu32 " lines %" PRIu32 " sync %" PRIu32 " fly %" PRIu32 " out %" PRIu32 " drop_rate %" PRIu32 " drop_cut %" PRIu32
                       " vbi %" PRIu32 " vsyncs %" PRIu32 " relocks %" PRIu32 " acq %" PRIu32 " pol %d std %d qs %u tip_khz %" PRId32 " blank_khz %" PRId32 " T_ns %" PRId32 " bins_lp %d"
                       " cps_disc %.2f cps_sync %.2f cps_slice %.2f",
                       s->blocks, s->lines, s->l_sync, s->l_fly, s->l_out, s->l_drop_rate, s->l_drop_cut, s->l_vbi, s->vsyncs, s->relocks, s->acq, -s->pol, s->std, s->qs,
                       vf_khz(s, s->tip16), vf_khz(s, s->blank16), (int32_t)((int64_t)s->T16 * 200 / 65536), (int)vf_bins_lp, s->cyc_disc / ns, s->cyc_sync / ns, s->cyc_slice / ns);
+        if (!send_bytes(h, strlen(h))) return;
         if (vc_have && s->vc) {
             const vc_t *c = &vc_last;
-            o += snprintf(h + o, sizeof(h) - o, " color lines %" PRIu32 " ref2 %" PRIu32 " weak %" PRIu32 " drop_rate %" PRIu32 " drop_full %" PRIu32 " drop_cut %" PRIu32
+            snprintf(h, sizeof(h), " color lines %" PRIu32 " ref2 %" PRIu32 " weak %" PRIu32 " drop_rate %" PRIu32 " drop_full %" PRIu32 " drop_cut %" PRIu32
                           " pre %" PRIu32 " nseg %u every %u step %u cps_color %.2f cyc_line %.0f",
                           c->lines, c->ref2, c->weak, c->drop_rate, c->drop_full, c->drop_cut, c->pre, c->nseg, c->every, c->step, s->cyc_color / ns,
                           (c->lines + c->pre) ? (double)s->cyc_color / (c->lines + c->pre) : 0.0);
+            if (!send_bytes(h, strlen(h))) return;
         }
     }
     if (gf_have) {
         const gf_t *g = &gf_last; double ns = g->samples ? (double)g->samples : 1;
-        o += snprintf(h + o, sizeof(h) - o, " gfsk blocks %" PRIu32 " hits %" PRIu32 " hit_ovf %" PRIu32 " pkts %" PRIu32 " crc_ok %" PRIu32 " trunc %" PRIu32
+        snprintf(h, sizeof(h), " gfsk blocks %" PRIu32 " hits %" PRIu32 " hit_ovf %" PRIu32 " pkts %" PRIu32 " crc_ok %" PRIu32 " trunc %" PRIu32
                       " rejected %" PRIu32 " pool_ovf %" PRIu32 " cps_scan %.2f cps_dec %.2f",
                       g->blocks, g->hits, g->hit_ovf, g->pkts, g->crc_ok, g->trunc, g->rejected, g->pool_ovf, g->cyc_scan / ns, g->cyc_dec / ns);
+        if (!send_bytes(h, strlen(h))) return;
     }
-    snprintf(h + o, sizeof(h) - o, "\n"); reply(h);
+    reply("\n");
 }
 
 /* ------------------------------------------------------------ commands */

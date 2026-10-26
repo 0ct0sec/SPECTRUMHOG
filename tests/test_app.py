@@ -196,6 +196,77 @@ class AppTests(unittest.TestCase):
         app.draw()
         self.assertIn("0.0°C", app.scr.dump_text())
 
+    def test_paused_waterfall_ages_instead_of_claiming_its_newest_row_is_current(self):
+        app = self.measured_app()
+        for timestamp in (1.0, 2.0, 10.0):
+            app.wf.push(np.full(app.wf.width, -50.0), timestamp=timestamp)
+        with patch("hog.app.time.monotonic", return_value=20.0):
+            app.draw()
+        text = app.scr.dump_text()
+        self.assertIn("10s", text)
+        self.assertIn("19s", text)
+        self.assertNotIn("now", text)
+
+    def test_pending_waterfall_uses_time_of_last_data_when_flush_is_delayed(self):
+        app = self.measured_app()
+        app._wf_last = 10.0
+        app.state.wf_acc = np.full(600, -50.0)
+        with patch("hog.app.time.monotonic", return_value=10.1):
+            app.draw()
+        self.assertEqual(app.wf.count, 0)
+        with patch("hog.app.time.monotonic", return_value=20.0):
+            app.draw()
+        self.assertEqual(app.wf.count, 1)
+        self.assertAlmostEqual(app.wf.age_at(0, 20.0), 9.9)
+
+    def test_ble_discards_pending_spectrum_without_refreshing_old_history(self):
+        app = self.measured_app()
+        app.wf.push(np.full(app.wf.width, -60.0), timestamp=9.0)
+        app._wf_last = 10.0
+        app.state.wf_acc = np.full(600, -20.0)
+        with patch("hog.app.time.monotonic", return_value=10.1):
+            app.draw()
+        self.assertIsNotNone(app._wf_pending)
+        app.state.mode = "BLE"
+        app.draw()
+        self.assertIsNone(app._wf_pending)
+        app.state.mode = "PANO"
+        with patch("hog.app.time.monotonic", return_value=20.0):
+            app.draw()
+        self.assertEqual(app.wf.count, 1)
+        self.assertEqual(app.wf.age_at(0, 20.0), 11.0)
+
+    def test_acquisition_changes_drop_pending_rows_from_previous_settings(self):
+        changes = (("gain", 60), ("bandwidth", 16), ("rate", 3),
+                   ("nfft", 256), ("navg", 8), ("continuous", True))
+        for field, value in changes:
+            with self.subTest(field=field):
+                app = self.app()
+                app.state.mode = "LIVE"
+                app.state.live = np.full(512, -60.0)
+                app.state.live_f0, app.state.live_f1 = 2400.0, 2480.0
+                app.draw()
+                app._wf_last = 10.0
+                app.state.wf_acc = np.full(512, 50.0)
+                with patch("hog.app.time.monotonic", return_value=10.1):
+                    app.draw()
+                self.assertIsNotNone(app._wf_pending)
+                setattr(app.state, field, value)
+                with patch("hog.app.time.monotonic", return_value=10.15):
+                    app.draw()
+                self.assertIsNone(app._wf_pending)
+                app.state.wf_acc = np.full(512, -60.0)
+                with patch("hog.app.time.monotonic", return_value=10.3):
+                    app.draw()
+                np.testing.assert_array_equal(app.wf.row_at(0), np.full(app.wf.width, -60.0))
+
+    def test_device_errors_are_rendered_as_text(self):
+        app = self.app()
+        app.state.error = "ERR \x1b[2J\n\x07"
+        app.draw()
+        self.assertIn("ERR ?[2J??", app.scr.dump_text())
+        self.assertFalse(any(ord(c[0]) < 32 for row in app.scr.cells for c in row))
+
     def test_channel_menu_expires_occupancy_when_acquisition_is_paused(self):
         app = self.measured_app()
         app.open_overlay("channels")

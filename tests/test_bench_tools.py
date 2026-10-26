@@ -1,0 +1,194 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Exercise bench transport failure paths without opening a device."""
+import importlib.util
+import io
+import itertools
+import json
+from pathlib import Path
+import tempfile
+import types
+import unittest
+from unittest.mock import Mock, patch
+
+import serial
+
+from hog.proto import DeviceInfo, HogError
+from tools import c5_smoke
+
+
+class SmokeTests(unittest.TestCase):
+    def setUp(self):
+        self.radio = Mock()
+        self.radio.open.return_value = DeviceInfo(caps={"GFSKPKT"})
+        spectrum = Mock(nfft=2, elapsed_us=100)
+        spectrum.mhz = 2437
+        spectrum.as_db.return_value = [-60.0, -20.0]
+        self.radio.spec.return_value = spectrum
+        self.radio.sweep.return_value = [spectrum]
+        self.radio.cspec_iter.return_value = itertools.repeat(Mock(lines=1))
+        self.radio.gfsk_iter.return_value = iter(())
+        self.radio.tickles = 0
+        self.radio.temperature.return_value = 40.0
+
+    def run_smoke(self):
+        out = io.StringIO()
+        with patch.object(c5_smoke, "C5Radio", return_value=self.radio), \
+                patch.object(c5_smoke.sys, "argv", ["c5_smoke.py", "fake"]), \
+                patch.object(c5_smoke.time, "monotonic", side_effect=itertools.count(0, 0.25)), \
+                patch("sys.stdout", out):
+            c5_smoke.main()
+        return out.getvalue()
+
+    def test_quiet_ble_channel_finishes_without_a_packet(self):
+        def quiet_receiver(timeout, on_idle):
+            for _ in range(20):
+                if on_idle():
+                    return
+            self.fail("the smoke check never stopped its quiet receiver")
+            yield  # keep the same iterator interface as C5Radio
+
+        self.radio.gfsk_iter.side_effect = quiet_receiver
+        self.assertIn("0 packets, 0 CRC ok", self.run_smoke())
+        self.radio.gfsk_stop.assert_called_once()
+        self.radio.gain_hardware.assert_called_once()
+        self.radio.close.assert_called_once()
+
+    def test_failed_stream_is_stopped_and_port_is_closed(self):
+        for method, stop in (("cspec_start", "cspec_stop"),
+                             ("cspec_iter", "cspec_stop"),
+                             ("gfsk_iter", "gfsk_stop")):
+            with self.subTest(method=method):
+                self.setUp()
+                getattr(self.radio, method).side_effect = HogError("bad frame")
+                with self.assertRaisesRegex(HogError, "bad frame"):
+                    self.run_smoke()
+                getattr(self.radio, stop).assert_called_once()
+                self.radio.close.assert_called_once()
+
+    def test_failed_open_still_closes_the_port(self):
+        self.radio.open.side_effect = HogError("bad identity")
+        with self.assertRaises(HogError):
+            self.run_smoke()
+        self.radio.close.assert_called_once()
+
+    def test_survey_is_selected_by_its_own_capability(self):
+        self.radio.open.return_value.caps = {"SURVEY"}
+        self.radio.survey.return_value = {"channels": [], "aps": []}
+        self.run_smoke()
+        self.radio.survey.assert_called_once_with(100, 2)
+
+
+def load_flash_tool():
+    # The serial timeout shim itself has no esptool dependency. Supply only
+    # import names so the ordinary host test suite needs no flashing SDK.
+    esptool = types.ModuleType("esptool")
+    commands = types.ModuleType("esptool.cmds")
+    for name in ("attach_flash", "flash_id", "reset_chip", "run_stub", "write_flash"):
+        setattr(commands, name, Mock())
+    targets = types.ModuleType("esptool.targets")
+    targets.ESP32C5ROM = Mock()
+    path = Path(__file__).resolve().parents[1] / "tools/c5_flash.py"
+    spec = importlib.util.spec_from_file_location("bench_flash_test", path)
+    module = importlib.util.module_from_spec(spec)
+    with patch.dict("sys.modules", {"esptool": esptool, "esptool.cmds": commands,
+                                    "esptool.targets": targets}):
+        spec.loader.exec_module(module)
+    return module
+
+
+class WakeSerialTests(unittest.TestCase):
+    def test_trickled_bytes_do_not_extend_the_read_deadline(self):
+        flash = load_flash_tool()
+        port = flash.WakeSerial(port=None, timeout=0.25)
+        clock = [0.0]
+
+        def read(size):
+            clock[0] += port.timeout
+            return b"x"
+
+        with patch.object(flash.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(serial.Serial, "read", side_effect=read):
+            data = port.read(20)
+        self.assertEqual(len(data), 4)
+        self.assertAlmostEqual(clock[0], 0.25)
+        self.assertEqual(port.timeout, 0.25)
+
+    def test_silent_read_nudges_without_overrunning_deadline(self):
+        flash = load_flash_tool()
+        port = flash.WakeSerial(port=None, timeout=0.25)
+        clock = [0.0]
+
+        def read(size):
+            clock[0] += port.timeout
+            return b""
+
+        with patch.object(flash.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(serial.Serial, "read", side_effect=read), \
+                patch.object(serial.Serial, "write", return_value=1) as write:
+            self.assertEqual(port.read(20), b"")
+        self.assertAlmostEqual(clock[0], 0.25)
+        self.assertEqual(port.wakes, 3)
+        self.assertEqual(port.stalls, 1)
+        self.assertEqual(write.call_count, 3)
+        self.assertEqual(port.timeout, 0.25)
+
+    def test_read_failure_restores_configured_timeout(self):
+        flash = load_flash_tool()
+        port = flash.WakeSerial(port=None, timeout=0.25)
+        with patch.object(serial.Serial, "read", side_effect=OSError("unplugged")):
+            with self.assertRaises(OSError):
+                port.read(20)
+        self.assertEqual(port.timeout, 0.25)
+
+
+class FlashLifecycleTests(unittest.TestCase):
+    def test_info_and_connect_failure_both_close_the_port(self):
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                flash = load_flash_tool()
+                port = Mock(wakes=0, stalls=0)
+                loader = Mock(IS_STUB=False)
+                loader.read_mac.return_value = b"\x00" * 6
+                if fail:
+                    loader.connect.side_effect = OSError("unplugged")
+                flash.ESP32C5ROM.return_value = loader
+                with patch.object(flash, "WakeSerial", return_value=port), \
+                        patch.object(flash.sys, "argv", ["c5_flash.py", "--info", "--no-stub"]), \
+                        patch("sys.stdout", io.StringIO()):
+                    if fail:
+                        with self.assertRaises(OSError):
+                            flash.main()
+                    else:
+                        self.assertEqual(flash.main(), 0)
+                port.close.assert_called_once()
+
+    def test_failed_stub_reconnects_and_flashes_with_rom_settings(self):
+        flash = load_flash_tool()
+        old_rom, new_rom = Mock(IS_STUB=False), Mock(IS_STUB=False)
+        old_rom.read_mac.return_value = b"\x00" * 6
+        flash.ESP32C5ROM.side_effect = [old_rom, new_rom]
+        flash.run_stub.side_effect = RuntimeError("missing stub greeting")
+        port = Mock(wakes=0, stalls=0)
+
+        def attach(loader):
+            self.assertIs(loader, new_rom)
+            new_rom.connect.assert_called_once_with("usb-reset", attempts=10)
+
+        flash.attach_flash.side_effect = attach
+        with tempfile.TemporaryDirectory() as directory:
+            build = Path(directory)
+            (build / "app.bin").write_bytes(b"firmware")
+            (build / "flasher_args.json").write_text(json.dumps({
+                "flash_files": {"0x10000": "app.bin"},
+                "flash_settings": {"flash_freq": "80m", "flash_mode": "dio"},
+            }))
+            args = types.SimpleNamespace(baud=115200, no_stub=False, info=False, build=directory)
+            with patch("sys.stdout", io.StringIO()):
+                self.assertEqual(flash.flash(port, args), 0)
+        self.assertIs(flash.write_flash.call_args.args[0], new_rom)
+        self.assertFalse(flash.write_flash.call_args.kwargs["compress"])
+        flash.reset_chip.assert_called_once_with(new_rom, "hard-reset")
+
+
+if __name__ == "__main__":
+    unittest.main()

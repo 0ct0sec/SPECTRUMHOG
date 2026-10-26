@@ -27,6 +27,7 @@ Only pyserial is required.
 from __future__ import annotations
 
 import binascii
+import math
 import random
 import struct
 import time
@@ -80,6 +81,10 @@ class HogError(Exception):
 
 class HogTimeout(HogError):
     pass
+
+
+class HogProtocolError(HogError):
+    """A damaged exchange whose remaining replies must be resynchronised."""
 
 
 @dataclass
@@ -250,13 +255,13 @@ class C5Radio:
                 line = bytes(self._buf[:nl])
                 del self._buf[: nl + 1]
                 return line.decode("utf-8", "replace").rstrip("\r")
-            if not self._fill(deadline):
+            if time.monotonic() >= deadline or not self._fill(deadline):
                 raise HogTimeout("timeout waiting for a reply line (buffer %d bytes)" % len(self._buf))
 
     def read_exact(self, n: int, timeout: Optional[float] = None) -> bytes:
         deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
         while len(self._buf) < n:
-            if not self._fill(deadline):
+            if time.monotonic() >= deadline or not self._fill(deadline):
                 raise HogTimeout("timeout waiting for %d payload bytes (have %d)" % (n, len(self._buf)))
         data = bytes(self._buf[:n])
         del self._buf[:n]
@@ -291,7 +296,8 @@ class C5Radio:
                     continue
                 if line == want:
                     # drain anything still queued (stale replies, boot banner)
-                    while self._fill(time.monotonic() + 0.05):
+                    drain_deadline = time.monotonic() + 0.2
+                    while time.monotonic() < drain_deadline and self._fill(drain_deadline):
                         pass
                     self._buf.clear()
                     return
@@ -307,18 +313,35 @@ class C5Radio:
         return reply
 
     def _payload(self, size: int, crc_hex: str, timeout: Optional[float] = None) -> bytes:
+        try:
+            crc = int(crc_hex, 16)
+            if not 0 <= crc <= 0xFFFFFFFF or not 0 <= size <= 1 << 20:
+                raise ValueError
+        except ValueError:
+            raise HogProtocolError("invalid payload size or CRC") from None
         data = self.read_exact(size, timeout)
-        if binascii.crc32(data) & 0xFFFFFFFF != int(crc_hex, 16):
-            raise HogError("CRC mismatch on %d-byte payload" % size)
+        if binascii.crc32(data) & 0xFFFFFFFF != crc:
+            raise HogProtocolError("CRC mismatch on %d-byte payload" % size)
         return data
 
     # ------------------------------------------------------------ identity
     def identify(self) -> DeviceInfo:
         info = DeviceInfo()
-        parts = self.cmd("INFO").split()
-        if len(parts) >= 4:
+        line = self.cmd("INFO")
+        parts = line.split()
+        try:
+            if len(parts) < 4:
+                raise ValueError
             info.family, info.protocol, info.mode, info.max_samples = parts[0], int(parts[1]), parts[2], int(parts[3])
-        info.caps = set(self.cmd("CAPS").split()[1:])
+            if info.protocol < 1 or info.max_samples < 1:
+                raise ValueError
+        except ValueError:
+            raise HogProtocolError("unexpected INFO reply: " + line) from None
+        line = self.cmd("CAPS")
+        parts = line.split()
+        if not parts or parts[0] != "CAPS":
+            raise HogProtocolError("unexpected CAPS reply: " + line)
+        info.caps = set(parts[1:])
         lim = self.cmd("LIMITS?")
         if lim.startswith("LIMITS "):
             import json
@@ -356,23 +379,40 @@ class C5Radio:
     def temperature(self) -> Optional[float]:
         if "TEMP" not in self.info.caps:
             return None
-        return float(self.cmd("TEMP?").split()[1])
+        line = self.cmd("TEMP?")
+        p = line.split()
+        try:
+            if len(p) != 2 or p[0] != "TEMP":
+                raise ValueError
+            value = float(p[1])
+            if not math.isfinite(value):
+                raise ValueError
+        except ValueError:
+            raise HogProtocolError("unexpected TEMP reply: " + line) from None
+        return value
 
     # ------------------------------------------------------------ snapshots
     def spec(self, rate: int, nfft: int, navg: int) -> Spectrum:
         head = self.cmd("SPEC %d %d %d" % (rate, nfft, navg))
         p = head.split()
-        if p[0] != "SPEC":
-            raise HogError("unexpected SPEC reply: " + head)
-        n = int(p[1])
+        try:
+            if len(p) < 4 or p[0] != "SPEC":
+                raise ValueError
+            n, elapsed = int(p[1]), int(p[3])
+            t0 = int(p[4]) if len(p) > 4 else 0
+            if n != nfft or n <= 0 or elapsed < 0 or t0 < 0:
+                raise ValueError
+        except ValueError:
+            raise HogProtocolError("unexpected SPEC reply: " + head) from None
         bins = self._payload(n * 2, p[2])
-        return Spectrum(self.mhz, n, RATE_HZ[rate], bins, int(p[3]), int(p[4]) if len(p) > 4 else 0)
+        return Spectrum(self.mhz, n, RATE_HZ[rate], bins, elapsed, t0)
 
     def sweep(self, f0: int, f1: int, step: int, rate: int, nfft: int, navg: int,
               on_step: Optional[Callable[[Spectrum], None]] = None) -> list:
         """Device-side panorama: one spectrum per step from f0 to f1 (MHz)."""
         self.write_line("SWEEP %d %d %d %d %d %d" % (f0, f1, step, rate, nfft, navg))
         out = []
+        completed = False
         # The sweep stops on any byte, so no nudging until it has ended; the
         # flag must come back even when the sweep fails part way.
         self.tickle = False
@@ -383,34 +423,54 @@ class C5Radio:
                 if not p:
                     continue
                 if p[0] == "SWP":
-                    mhz, n = int(p[1]), int(p[2])
+                    try:
+                        if len(p) != 5:
+                            raise ValueError
+                        mhz, n, elapsed = int(p[1]), int(p[2]), int(p[4])
+                        if n != nfft or mhz != f0 + len(out) * step or mhz > f1 or elapsed < 0:
+                            raise ValueError
+                    except ValueError:
+                        raise HogProtocolError("unexpected SWEEP frame: " + line) from None
                     bins = self._payload(n * 2, p[3])
-                    s = Spectrum(mhz, n, RATE_HZ[rate], bins, int(p[4]))
+                    s = Spectrum(mhz, n, RATE_HZ[rate], bins, elapsed)
                     out.append(s)
                     if on_step:
                         on_step(s)
                 elif p[0] == "END":
+                    try:
+                        if len(p) != 4 or p[1] != "SWEEP" or int(p[2]) != len(out) or int(p[3]) < 0:
+                            raise ValueError
+                    except ValueError:
+                        raise HogProtocolError("unexpected SWEEP completion: " + line) from None
+                    completed = True
                     break
                 elif p[0] == "ERR":
                     raise HogError("SWEEP -> " + line)
                 else:
-                    raise HogError("unexpected line during SWEEP: " + line)
+                    raise HogProtocolError("unexpected line during SWEEP: " + line)
         finally:
             self.tickle = True
-            self.mhz = out[-1].mhz if out else -1
+            # A failed step can retune before emitting its error, so the last
+            # delivered spectrum is only authoritative after a complete sweep.
+            self.mhz = out[-1].mhz if completed and out else -1
         return out
 
     def capture(self, n: int, rate: int) -> Capture:
         """Timestamped 8-bit I/Q snapshot (CAPT16, falls back to CAP16)."""
-        if "CAPT" in self.info.caps:
-            head = self.cmd("CAPT16 %d %d" % (n, rate))
-            p = head.split()
-            data = self._payload(n * 2, p[2])
-            return Capture(n, RATE_HZ[rate], self.mhz, data, int(p[3]), int(p[4]))
-        head = self.cmd("CAP16 %d %d" % (n, rate))
+        timestamped = "CAPT" in self.info.caps
+        head = self.cmd(("CAPT16" if timestamped else "CAP16") + " %d %d" % (n, rate))
         p = head.split()
+        try:
+            if len(p) < (5 if timestamped else 4) or p[0] != ("DATAT" if timestamped else "DATA"):
+                raise ValueError
+            count, elapsed = int(p[1]), int(p[3])
+            t0 = int(p[4]) if timestamped else 0
+            if count != n or count <= 0 or elapsed < 0 or t0 < 0:
+                raise ValueError
+        except ValueError:
+            raise HogProtocolError("unexpected capture reply: " + head) from None
         data = self._payload(n * 2, p[2])
-        return Capture(n, RATE_HZ[rate], self.mhz, data, int(p[3]))
+        return Capture(n, RATE_HZ[rate], self.mhz, data, elapsed, t0)
 
     # ------------------------------------------------------------ streams
     def _start_stream(self, line: str, kind: str, fields: tuple[str, ...]) -> dict:
@@ -470,6 +530,8 @@ class C5Radio:
                     return line
                 try:
                     frame_reader(p)
+                except HogProtocolError:
+                    raise
                 except HogError:
                     pass
             raise HogTimeout("no END %s after STOP" % end_token)
@@ -485,7 +547,14 @@ class C5Radio:
     def _cspec_frame(self, p: list) -> Optional[CspecBlock]:
         if p[0] != "SPL":
             return None
-        seq, t_us, lines, nfft, mode, gap = (int(x) for x in p[1:7])
+        try:
+            if len(p) != 8:
+                raise ValueError
+            seq, t_us, lines, nfft, mode, gap = (int(x) for x in p[1:7])
+            if min(seq, t_us, gap) < 0 or lines <= 0 or nfft <= 0 or mode not in (0, 1, 2):
+                raise ValueError
+        except ValueError:
+            raise HogProtocolError("unexpected CSPEC frame: " + " ".join(p)) from None
         per_line = nfft * (2 if mode == 2 else 1)
         data = self._payload(lines * per_line, p[7])
         return CspecBlock(seq, t_us, lines, nfft, mode, gap, data)
@@ -523,7 +592,14 @@ class C5Radio:
     def _gfsk_frame(self, p: list) -> Optional[GfskPacket]:
         if p[0] != "GPK":
             return None
-        seq, t_us, n, flags, rssi10, cfo, dev, errs = (int(x) for x in p[1:9])
+        try:
+            if len(p) != 10:
+                raise ValueError
+            seq, t_us, n, flags, rssi10, cfo, dev, errs = (int(x) for x in p[1:9])
+            if min(seq, t_us, n, flags, errs) < 0:
+                raise ValueError
+        except ValueError:
+            raise HogProtocolError("unexpected GFSK frame: " + " ".join(p)) from None
         data = self._payload(n, p[9])
         return GfskPacket(seq, t_us, flags, rssi10 / 10.0, cfo, dev, errs, data)
 

@@ -5,7 +5,8 @@ resolution, a half-block waterfall, DOS-style overlays, menu and status bars."""
 from __future__ import annotations
 
 import math
-from typing import Iterable, Optional
+import time
+from typing import Iterable, Optional, Sequence
 
 import numpy as np
 
@@ -148,6 +149,7 @@ class Waterfall:
         self.width = width
         self.depth = depth
         self.rows = np.full((depth, max(1, width)), np.nan)
+        self.times = np.zeros(depth)
         self.head = 0
         self.count = 0
 
@@ -163,17 +165,25 @@ class Waterfall:
         self.head = 0
         self.count = 0
 
-    def push(self, row: np.ndarray):
+    def push(self, row: np.ndarray, timestamp: Optional[float] = None):
         if len(row) != self.width:
             row = resample_max(np.asarray(row, dtype=float), self.width)
         self.rows[self.head] = row
+        self.times[self.head] = time.monotonic() if timestamp is None else timestamp
         self.head = (self.head + 1) % self.depth
         self.count = min(self.count + 1, self.depth)
 
     def row_at(self, age: int) -> Optional[np.ndarray]:
-        if age >= self.count:
+        if age < 0 or age >= self.count:
             return None
         return self.rows[(self.head - 1 - age) % self.depth]
+
+    def age_at(self, row: int, now: Optional[float] = None) -> Optional[float]:
+        """Elapsed seconds for a stored row; acquisition may pause between rows."""
+        if row < 0 or row >= self.count:
+            return None
+        now = time.monotonic() if now is None else now
+        return max(0.0, now - self.times[(self.head - 1 - row) % self.depth])
 
     def draw(self, scr: Screen, x: int, y: int, w: int, h: int, lo_db: float, hi_db: float):
         lut = theme.WATERFALL

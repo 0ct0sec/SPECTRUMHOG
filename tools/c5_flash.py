@@ -46,11 +46,14 @@ class WakeSerial(serial.Serial):
         if total is None or total <= self.wake_interval * 2:
             return super().read(size)
         deadline = time.monotonic() + total
-        self.timeout = self.wake_interval
         try:
             data = b""
             woke = False
             while len(data) < size:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self.timeout = min(self.wake_interval, remaining)
                 chunk = super().read(size - len(data))
                 if chunk:
                     data += chunk
@@ -80,6 +83,13 @@ def main():
     a = ap.parse_args()
 
     port = WakeSerial(a.port, a.baud, timeout=3, write_timeout=1)
+    try:
+        return flash(port, a)
+    finally:
+        port.close()
+
+
+def flash(port, a):
     t0 = time.time()
     esp = ESP32C5ROM(port, a.baud)
     esp.connect("usb-reset", attempts=10)
@@ -90,9 +100,12 @@ def main():
             print("stub running")
         except Exception as e:  # noqa: BLE001
             print("stub failed (%s); continuing with the ROM loader" % str(e)[:80])
+            # A failed greeting can leave the stub running. Reset and sync a
+            # fresh ROM connection before issuing any flash commands.
+            esp = ESP32C5ROM(port, a.baud)
+            esp.connect("usb-reset", attempts=10)
     attach_flash(esp)
     flash_id(esp)
-    size = esp.flash_size if hasattr(esp, "flash_size") else None
     print("wakes so far: %d (stalled reads: %d)" % (port.wakes, port.stalls))
     if a.info:
         reset_chip(esp, "hard-reset")
@@ -104,10 +117,9 @@ def main():
     for addr, path in files:
         print("  0x%06x  %7d bytes  %s" % (addr, os.path.getsize(path), os.path.relpath(path, a.build)))
     write_flash(esp, files, flash_freq=fa["flash_settings"]["flash_freq"], flash_mode=fa["flash_settings"]["flash_mode"],
-                flash_size="detect", compress=not a.no_stub, no_progress=True)
+                flash_size="detect", compress=esp.IS_STUB, no_progress=True)
     print("flashed in %.0f s, wakes %d (stalled reads %d)" % (time.time() - t0, port.wakes, port.stalls))
     reset_chip(esp, "hard-reset")
-    port.close()
     return 0
 
 

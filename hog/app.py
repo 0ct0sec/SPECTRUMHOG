@@ -150,6 +150,7 @@ class App:
         self.wf = widgets.Waterfall(10)
         self.wf_mode = ""
         self._wf_pending = None
+        self._wf_pending_time = None
         self._wf_last = 0.0
         self.show_labels = True
         self.auto_range = True
@@ -546,6 +547,7 @@ class App:
             e.post("clear")
             self.wf.clear()
             self._wf_pending = None
+            self._wf_pending_time = None
         elif key == "c":
             self.open_overlay("capture")
         elif key == "z":
@@ -640,11 +642,16 @@ class App:
         scr.box(0, 1, scr.w, scr.h - 3, theme.BORDER, None, theme.DOUBLE, "SPECTRUMHOG  " + title, theme.TITLE, title_right=right)
         ix, iy, iw, ih = 1, 2, scr.w - 2, scr.h - 5
         if mode == "BLE":
+            self._wf_pending = None
+            self._wf_pending_time = None
             self._draw_ble(ix, iy, iw, ih, devices, ble_channel, ble_packets, ble_hop, gain)
         else:
+            acquisition = (gain, bandwidth)
+            if mode == "LIVE":
+                acquisition += (continuous, rate, nfft, navg)
             self._draw_spectrum_area(ix, iy, iw, ih, mode, band, pano, pano_peak, live, live_peak,
                                      pano_f0, pano_f1, live_f0, live_f1, wf_row, aps,
-                                     centre, peak_hold, connected, err)
+                                     centre, peak_hold, connected, err, acquisition)
         # status + key bars. Trailing fields are dropped by the bar when the line is short.
         left = "%s │ %s" % (device or "no device", fw) if connected else (err or "connecting...")
         # Each mode reports the measurement it is actually taking. A survey is
@@ -693,7 +700,7 @@ class App:
 
     def _draw_spectrum_area(self, x, y, w, h, mode, band, pano, pano_peak, live, live_peak,
                             pano_f0, pano_f1, live_f0, live_f1, wf_row, aps,
-                            centre, peak_hold, connected, err):
+                            centre, peak_hold, connected, err, acquisition):
         scr = self.scr
         if mode in ("PANO", "WIFI"):
             data, peak, f0, f1 = pano, pano_peak, pano_f0, pano_f1
@@ -708,26 +715,29 @@ class App:
         plot_w = w - 6
         self._plot = (x + 6, y, plot_w, h, f0, f1)
         kind = "PANO" if mode in ("PANO", "WIFI") else mode
-        wf_key = (kind, band if kind == "PANO" else "", round(f0, 1), round(f1, 1), plot_w)
+        wf_key = (kind, band if kind == "PANO" else "", round(f0, 1), round(f1, 1), plot_w, acquisition)
         if self.wf_mode != wf_key:
             if self.wf.width != plot_w:
                 self.wf.resize(plot_w)
             else:
                 self.wf.clear()
             self._wf_pending = None
+            self._wf_pending_time = None
             self._range_snap = 3
             self.wf_mode = wf_key
             wf_row = None   # this row was measured on the previous span
+        now = time.monotonic()
         if wf_row is not None:
             # Pace the waterfall at about five rows per second. The engine has
             # already max-held everything since the previous frame, so a burst
             # between draws is not dropped on the way to this slower pace.
             r = widgets.resample_max(np.asarray(wf_row, dtype=float), plot_w)
             self._wf_pending = r if self._wf_pending is None or len(self._wf_pending) != len(r) else np.maximum(self._wf_pending, r)
-        now = time.monotonic()
+            self._wf_pending_time = now
         if self._wf_pending is not None and now - self._wf_last >= WF_ROW_S:
-            self.wf.push(self._wf_pending)
+            self.wf.push(self._wf_pending, timestamp=self._wf_pending_time)
             self._wf_pending = None
+            self._wf_pending_time = None
             self._wf_last = now
         readout = ""
         if data is None:
@@ -778,17 +788,18 @@ class App:
             # to be several seconds deep.
             filled = min(wf_h, (self.wf.count + 1) // 2)
             if self.wf.count:
-                scr.put(x, wf_y, "now", theme.DIM)
+                newest_age = self.wf.age_at(0, now)
+                scr.put(x, wf_y, "now" if newest_age < 1 else "%ds" % round(newest_age), theme.DIM, maxw=5)
 
                 def age_at(line):
                     row = min(self.wf.count - 1, 2 * line + 1)
-                    return max(1, round(row * WF_ROW_S))
+                    return max(1, round(self.wf.age_at(row, now)))
 
                 if filled >= 2:
-                    scr.put(x, wf_y + filled - 1, "%ds" % age_at(filled - 1), theme.DIM)
+                    scr.put(x, wf_y + filled - 1, "%ds" % age_at(filled - 1), theme.DIM, maxw=5)
                     mid = filled // 2
                     if filled >= 6 and 1 < mid < filled - 1:
-                        scr.put(x, wf_y + mid, "%ds" % age_at(mid), theme.DIM)
+                        scr.put(x, wf_y + mid, "%ds" % age_at(mid), theme.DIM, maxw=5)
 
     def _near_ap(self, mhz: float, aps) -> str:
         """Strongest surveyed network whose channel covers this frequency."""

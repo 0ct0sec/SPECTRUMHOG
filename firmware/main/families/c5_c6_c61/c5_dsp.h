@@ -163,6 +163,10 @@ static bool ddc_snapshot(unsigned bits, unsigned n_out, unsigned div, unsigned R
             acc_i += (p[2 * t] + p[2 * u]) * h; acc_q += (p[2 * t + 1] + p[2 * u + 1]) * h;
         }
         int32_t oi = acc_i >> 15, oq = acc_q >> 15;
+        /* FIR ringing can exceed the input range even though every input
+         * pair was saturated. Clip before narrowing either output format. */
+        oi = oi > 32767 ? 32767 : oi < -32768 ? -32768 : oi;
+        oq = oq > 32767 ? 32767 : oq < -32768 ? -32768 : oq;
         if (bits == 16) { ((int16_t *)w)[2 * j] = oi; ((int16_t *)w)[2 * j + 1] = oq; }
         else { ((int8_t *)w)[2 * j] = oi >> 8; ((int8_t *)w)[2 * j + 1] = oq >> 8; }
     }

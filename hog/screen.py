@@ -11,11 +11,30 @@ from __future__ import annotations
 
 import os
 import sys
+import unicodedata
+from functools import lru_cache
 from typing import Optional
 
 from . import theme
 
 ESC = "\x1b"
+
+
+@lru_cache(maxsize=1024)
+def cell_glyph(ch: str) -> str:
+    """Keep each cell printable and one column wide, including external errors."""
+    if len(ch) == 1 and (ch == " " or (
+            ch.isprintable() and unicodedata.category(ch)[0] in "LNPS"
+            and unicodedata.east_asian_width(ch) not in "WF"
+            # Hangul continuation jamo occupy no independent column. These
+            # compatibility symbols are wide in terminal width tables even
+            # when Python's Unicode table marks them neutral or ambiguous.
+            and not (0x1160 <= ord(ch) <= 0x11FF
+                     or 0x3248 <= ord(ch) <= 0x324F
+                     or 0x4DC0 <= ord(ch) <= 0x4DFF
+                     or 0xD7B0 <= ord(ch) <= 0xD7FF))):
+        return ch
+    return "?"
 
 
 def rgb256(c):
@@ -77,16 +96,16 @@ class Screen:
             if cx >= self.w:
                 break
             cur = row[cx]
-            row[cx] = (ch, fg, cur[2] if bg is None else bg, bold)
+            row[cx] = (cell_glyph(ch), fg, cur[2] if bg is None else bg, bold)
 
     def cell(self, x: int, y: int, ch: str, fg=None, bg=None, bold=None):
         if 0 <= x < self.w and 0 <= y < self.h:
             cur = self.cells[y][x]
-            self.cells[y][x] = (ch, cur[1] if fg is None else fg, cur[2] if bg is None else bg,
+            self.cells[y][x] = (cell_glyph(ch), cur[1] if fg is None else fg, cur[2] if bg is None else bg,
                                 cur[3] if bold is None else bold)
 
     def fill(self, x: int, y: int, w: int, h: int, ch: str = " ", fg=theme.TEXT, bg=theme.BG, bold=False):
-        c = (ch, fg, bg, bold)
+        c = (cell_glyph(ch), fg, bg, bold)
         for yy in range(max(0, y), min(self.h, y + h)):
             row = self.cells[yy]
             for xx in range(max(0, x), min(self.w, x + w)):

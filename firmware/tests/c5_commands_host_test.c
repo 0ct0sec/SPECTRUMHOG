@@ -15,6 +15,8 @@
 #define BIG_MAX 32704u
 #define MALLOC_CAP_8BIT 1
 #define MALLOC_CAP_INTERNAL 2
+#define MALLOC_CAP_DMA 4
+#define MALLOC_CAP_RTCRAM 8
 #define DUMP_CTRL 0
 #define REG_READ(reg) (1u << 18)
 #define portSET_INTERRUPT_MASK_FROM_ISR() 0
@@ -23,7 +25,7 @@ static uint32_t dump[2 * HALF_WORDS];
 #define DUMP_BUF dump
 static unsigned frequency_mhz, capture_calls, allocation_calls, tune_calls;
 static int c5_khz_offset;
-static bool rx_ready, stop_sweep;
+static bool rx_ready, stop_sweep, preserve_capture;
 static int64_t opt_last_t0;
 static char output[65536];
 static size_t output_len;
@@ -51,7 +53,7 @@ static void prepare_rx(void) { assert(frequency_valid(frequency_mhz)); tune_call
 static const char *fast_capture(unsigned n, unsigned div, uint32_t *elapsed) {
     assert(n && n <= BIG_MAX && div <= 5);
     assert(++capture_calls < 16);
-    memset(dump, 0, sizeof(dump));
+    if (!preserve_capture) memset(dump, 0, sizeof(dump));
     *elapsed = 1;
     return NULL;
 }
@@ -86,6 +88,7 @@ static void dump_halt(uint32_t owner) { (void)owner; }
 #include "c5_cont.h"
 #undef volatile
 #undef __asm__
+#include "c5_demod.h"
 
 static void reset(void) {
     output_len = 0;
@@ -93,6 +96,7 @@ static void reset(void) {
     capture_calls = allocation_calls = tune_calls = 0;
     frequency_mhz = 2412;
     stop_sweep = false;
+    preserve_capture = false;
 }
 
 static void test_invalid_dimensions(void) {
@@ -177,12 +181,82 @@ static void test_stream_negative_samples(void) {
     assert(!strncmp(output, "OK STREAM ", 10));
 }
 
+static void test_gfsk_rate_overflow(void) {
+    reset();
+    assert(demod_command("GFSK 4 1 536870912 0"));
+    assert(!strcmp(output, "ERR gfsk_args\n"));
+    assert(!allocation_calls && !tune_calls);
+    reset();
+    assert(demod_command("GFDATA 4 1024 1 536871912 0"));
+    assert(!strcmp(output, "ERR gfdata_args\n"));
+    assert(!allocation_calls && !tune_calls);
+    gf_t g;
+    frequency_mhz = 2402;
+    assert(gf_parse("1 1000 0", 4, &g));
+    assert(g.sps == 8 && g.R == 1 && g.chan == 37);
+}
+
+static void test_ddc_saturates(void) {
+    /* A full-scale transient can overshoot in the FIR. It must clip at the
+     * output word size, rather than wrapping to the opposite polarity. */
+    for (unsigned bits = 8; bits <= 16; bits += 8) {
+        reset();
+        preserve_capture = true;
+        fir_design(33, 0.25f, 7.0f);
+        for (unsigned j = 0; j < 65; j++) {
+            bool positive = j < 33 ? fir_h[j] >= 0 : (j & 1);
+            unsigned i = positive ? 511 : 512, q = positive ? 512 : 511;
+            dump[j] = i | (q << 10);
+        }
+        uint32_t elapsed; unsigned got;
+        assert(ddc_snapshot(bits, 16, 2, 2, 0, &elapsed, &got));
+        assert(got == 16);
+        if (bits == 16) {
+            assert(((int16_t *)dump)[0] == 32767);
+            assert(((int16_t *)dump)[1] == -32768);
+        } else {
+            assert(((int8_t *)dump)[0] == 127);
+            assert(((int8_t *)dump)[1] == -128);
+        }
+    }
+}
+
+static void test_demod_stats_length(void) {
+    reset();
+    memset(&vf_last, 0, sizeof(vf_last));
+    memset(&vc_last, 0, sizeof(vc_last));
+    memset(&gf_last, 0, sizeof(gf_last));
+    vf_have = vc_have = gf_have = true;
+    vf_last.vc = &vc_last;
+    vf_last.pol = 1;
+    vf_last.fin = 20000000;
+    vf_last.T16 = VF_T16[1];
+    vf_last.blocks = vf_last.lines = vf_last.l_sync = vf_last.l_fly = UINT32_MAX;
+    vf_last.l_out = vf_last.l_drop_rate = vf_last.l_drop_cut = vf_last.l_vbi = UINT32_MAX;
+    vf_last.vsyncs = vf_last.relocks = vf_last.acq = UINT32_MAX;
+    vc_last.lines = vc_last.ref2 = vc_last.weak = vc_last.drop_rate = UINT32_MAX;
+    vc_last.drop_full = vc_last.drop_cut = vc_last.pre = UINT32_MAX;
+    gf_last.blocks = gf_last.hits = gf_last.hit_ovf = gf_last.pkts = UINT32_MAX;
+    gf_last.crc_ok = gf_last.trunc = gf_last.rejected = gf_last.pool_ovf = UINT32_MAX;
+    assert(demod_command("DSTAT?"));
+    assert(output_len > 600);
+    assert(!strncmp(output, "DSTAT vfm blocks 4294967295", strlen("DSTAT vfm blocks 4294967295")));
+    assert(strstr(output, " color lines 4294967295"));
+    assert(strstr(output, " gfsk blocks 4294967295"));
+    assert(strstr(output, " pool_ovf 4294967295 cps_scan 0.00 cps_dec 0.00\n"));
+    assert(strchr(output, '\n') == output + output_len - 1);
+    vf_have = vc_have = gf_have = false;
+}
+
 int main(void) {
     test_invalid_dimensions();
     test_valid_dimensions();
     test_sweep_step_wrap();
     test_cic_wrap();
     test_stream_negative_samples();
+    test_gfsk_rate_overflow();
+    test_ddc_saturates();
+    test_demod_stats_length();
     puts("PASS C5 command bounds, sweep steps and CIC wrap");
     return 0;
 }

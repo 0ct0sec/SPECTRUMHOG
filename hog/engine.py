@@ -27,7 +27,7 @@ from typing import Optional
 import numpy as np
 
 from . import ble
-from .proto import HogError, HogTimeout, RATE_HZ, SURVEY_CHANNELS
+from .proto import HogError, HogProtocolError, HogTimeout, RATE_HZ, SURVEY_CHANNELS
 
 # Panorama plans: (first centre, last centre, step) so that +-step/2 windows tile the band.
 BANDS = {
@@ -315,6 +315,8 @@ class Engine(threading.Thread):
                 return True
             if cmd == "centre":
                 with self.lock:
+                    if s.centre_mhz != float(args[0]) and s.mode == "LIVE":
+                        s.wf_acc = None
                     s.centre_mhz = float(args[0])
                     s.live_peak = None
                     if s.band in BANDS and BANDS[s.band]["f0"] <= s.centre_mhz <= BANDS[s.band]["f1"]:
@@ -325,6 +327,9 @@ class Engine(threading.Thread):
                 if value is not None and (type(value) is not int or _clamp_gain(value, s.gain_range) != value):
                     raise HogError("gain must be %d to %d in steps of %d" % s.gain_range)
                 with self.lock:
+                    if s.gain != value:
+                        s.wf_acc = None
+                        s.live_peak = s.pano_peak = None
                     s.gain = value
                 if self._streaming:
                     self._rx_dirty = True
@@ -338,6 +343,9 @@ class Engine(threading.Thread):
                 return False
             if cmd == "bandwidth":
                 with self.lock:
+                    if s.bandwidth != int(args[0]):
+                        s.wf_acc = None
+                        s.live_peak = s.pano_peak = None
                     s.bandwidth = int(args[0])
                 if self._streaming:
                     self._rx_dirty = True
@@ -347,6 +355,8 @@ class Engine(threading.Thread):
                 return False
             if cmd in ("rate", "nfft", "navg", "continuous", "peak_hold", "paused"):
                 with self.lock:
+                    if cmd in ("rate", "nfft", "navg", "continuous") and getattr(s, cmd) != args[0] and s.mode == "LIVE":
+                        s.wf_acc = None
                     setattr(s, cmd, args[0])
                     if cmd in ("rate", "nfft", "continuous"):
                         s.live_peak = None
@@ -412,7 +422,7 @@ class Engine(threading.Thread):
             if cmd == "quit":
                 self.stop_flag = True
                 return True
-        except (HogTimeout, OSError) as e:
+        except (HogTimeout, HogProtocolError, OSError) as e:
             # A missing acknowledgement can arrive later. Keep applying UI
             # intent, but do not let another command consume that stale reply.
             self._needs_sync = True
@@ -448,14 +458,14 @@ class Engine(threading.Thread):
                 self.radio.gain_hardware()
             else:
                 self.radio.gain_manual(int(gain))
-        except (HogTimeout, OSError):
+        except (HogTimeout, HogProtocolError, OSError):
             self._rx_dirty = True
             raise
         except HogError as e:
             self.log("gain not restored: %s" % e)
         try:
             self.radio.bandwidth(int(bandwidth))
-        except (HogTimeout, OSError):
+        except (HogTimeout, HogProtocolError, OSError):
             self._rx_dirty = True
             raise
         except HogError as e:
@@ -521,7 +531,7 @@ class Engine(threading.Thread):
         info = self.radio.open()
         try:
             temp = self.radio.temperature()
-        except HogTimeout:
+        except (HogTimeout, HogProtocolError):
             raise
         except HogError:
             temp = None
@@ -623,7 +633,7 @@ class Engine(threading.Thread):
                 if time.monotonic() - last_temp > 10:
                     try:
                         t = self.radio.temperature()
-                    except HogTimeout:
+                    except (HogTimeout, HogProtocolError):
                         raise
                     except HogError as e:
                         # A failed TEMP? is not the sweep being refused.
@@ -634,9 +644,9 @@ class Engine(threading.Thread):
                     last_temp = time.monotonic()
                 self._bytes_rate()
                 self._drain_cmds(0.0)
-            except HogTimeout as e:
+            except (HogTimeout, HogProtocolError) as e:
                 self._needs_sync = True
-                msg = "timeout: %s" % e
+                msg = "%s: %s" % ("timeout" if isinstance(e, HogTimeout) else "protocol", e)
                 self.log(msg)
                 with self.lock:
                     s.error = msg
@@ -864,7 +874,7 @@ class Engine(threading.Thread):
             # Keep the legacy call shape for older radios and test doubles.
             res = (self.radio.survey(dwell, band, channel=channel) if channel
                    else self.radio.survey(dwell, band))
-        except (HogTimeout, OSError):
+        except (HogTimeout, HogProtocolError, OSError):
             # The scan may still be sending. Let the serve loop resync (or
             # reconnect) before writing any receiver settings into that reply.
             restore_now = False

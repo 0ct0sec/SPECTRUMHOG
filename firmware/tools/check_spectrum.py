@@ -108,10 +108,9 @@ def main():
     if not 100<=args.milliseconds<=60000:
         parser.error('--milliseconds must be between 100 and 60000')
     import serial
-    port=serial.Serial(port=None,baudrate=args.baud,timeout=5)
-    port.dtr=port.rts=False
-    port.port=args.port
-    port.open()
+    # Match C5Radio's line states. Lowering DTR/RTS here can pulse the USB
+    # Serial/JTAG reset when handing the running radio from one tool to another.
+    port=serial.Serial(args.port,baudrate=args.baud,timeout=5)
     try:
         print(json.dumps(check(port,args.milliseconds,args.stats),indent=2))
     finally:

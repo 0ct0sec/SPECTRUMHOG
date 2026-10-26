@@ -109,6 +109,17 @@ The UI has unit tests that need no hardware:
 python3 -m unittest discover -s tests
 ```
 
+To inspect the display without a terminal or radio, render a fixed number of
+demo frames and save the last one as text:
+
+```
+python3 -m hog --demo --frames 12 --size 124x27 --dump /tmp/hog-frame.txt
+```
+
+`--frames` takes a positive count; `--fps` takes a finite, positive frame rate
+(12 by default). `--size` needs at least 40 columns and 12 rows. Interactive
+runs need a terminal on both input and output; use `--frames` in scripts.
+
 ## Status (2026-10-22, on the bench)
 
 Firmware flashed and verified on the XIAO ESP32-C5 (8 MB flash). Measured on

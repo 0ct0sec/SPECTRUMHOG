@@ -40,6 +40,9 @@ WIFI24[14] = 2484
 BLE_ADV = {37: 2402, 38: 2426, 39: 2480}
 RATES = [0, 1, 2, 3, 4, 5]
 NFFTS = [256, 512, 1024]
+BANDWIDTHS = [0, 11, 16, 24, 32, 40]
+CONTROL_KEYS = frozenset(("TAB", "SPACE", "LEFT", "RIGHT", "PGUP", "PGDN", "HOME", "END",
+                          "g", "G", "b", "r", "n", "v", "t", "p"))
 RX_WINDOWS = ((2130, 2730), (4790, 5990))   # where the C5 receiver locks, MHz
 
 
@@ -186,7 +189,56 @@ class Engine(threading.Thread):
             pass
         return changed
 
+    def _resolve_control(self, key: str):
+        """Resolve relative input here, after all earlier queued commands.
+
+        The UI may read several keys before this thread runs. Sending their
+        intent keeps repeats and mode changes from using the same old state.
+        Only this thread changes settings, through _apply below.
+        """
+        s = self.state
+        if key in ("LEFT", "RIGHT", "PGUP", "PGDN", "HOME", "END"):
+            if s.mode == "BLE" and key in ("LEFT", "RIGHT"):
+                order = (37, 38, 39)
+                index = order.index(s.ble_channel) if s.ble_channel in order else 0
+                return "ble_channel", order[(index + (-1 if key == "LEFT" else 1)) % len(order)]
+            step = {"LEFT": -1, "RIGHT": 1, "PGUP": -20, "PGDN": 20}.get(key, 0)
+            if s.mode == "PANO":
+                lo, hi = BANDS[s.band]["f0"], BANDS[s.band]["f1"]
+                value = max(lo, min(hi, s.centre_mhz + step))
+            else:
+                lo, hi = rx_window(s.centre_mhz)
+                value = rx_clamp(s.centre_mhz + step, step)
+            return "centre", lo if key == "HOME" else hi if key == "END" else value
+        if key in ("g", "G"):
+            gain = s.gain if s.gain is not None else 60
+            return "gain", max(0, min(127, gain + (-2 if key == "g" else 2)))
+        cycles = {
+            "TAB": ("mode", ("PANO", "LIVE", "BLE"), "PANO"),
+            "b": ("bandwidth", BANDWIDTHS, 0),
+            "r": ("rate", RATES, 0),
+            "n": ("nfft", NFFTS, 1024),
+            "v": ("navg", (1, 2, 4, 8, 16), 4),
+        }
+        if key in cycles:
+            field, values, fallback = cycles[key]
+            value = getattr(s, field)
+            return field, values[(values.index(value) + 1) % len(values)] if value in values else fallback
+        if key == "t":
+            field = "ble_hop" if s.mode == "BLE" else "continuous"
+            return field, not getattr(s, field)
+        if key in ("SPACE", "p"):
+            field = "paused" if key == "SPACE" else "peak_hold"
+            return field, not getattr(s, field)
+        return None
+
     def _apply(self, cmd: str, args) -> bool:
+        if cmd == "control":
+            resolved = self._resolve_control(args[0])
+            if resolved is None:
+                return False
+            cmd, value = resolved
+            args = (value,)
         s = self.state
         # A radio that is still being opened, or has stopped answering, takes
         # no commands; the settings are kept and restored on the next connect.
@@ -556,13 +608,13 @@ class Engine(threading.Thread):
         s = self.state
         self.radio.set_freq(int(round(s.centre_mhz)))
         rate, nfft, navg = continuous_params(s.rate, s.nfft)
-        hdr = self.radio.cspec_start(rate, nfft, navg, 1, 1)
-        fs = hdr["fs"] / 1e6
-        sh = max(0, int(np.log2(nfft)) - 6)
-        started = time.monotonic()
-        lines = 0
         self._streaming = True
         try:
+            hdr = self.radio.cspec_start(rate, nfft, navg, 1, 1)
+            fs = hdr["fs"] / 1e6
+            sh = max(0, int(np.log2(nfft)) - 6)
+            started = time.monotonic()
+            lines = 0
             for blk in self.radio.cspec_iter():
                 arr = np.frombuffer(blk.data, dtype=np.uint8).reshape(blk.lines, blk.nfft).astype(float)
                 arr = (arr - 12 * sh) / 2.0                     # 0.5 dB steps, minus the nfft offset
@@ -604,7 +656,12 @@ class Engine(threading.Thread):
             self.radio.gfsk_start(4, 2, 1000, 0, 64, chan=chan)
             self._streaming = True
             t0 = time.monotonic()
-            for pkt in self.radio.gfsk_iter():
+
+            def should_stop():
+                changed = self._drain_cmds(0.0)
+                return changed or self.stop_flag or s.paused or time.monotonic() - t0 >= 1.2
+
+            for pkt in self.radio.gfsk_iter(timeout=0.1, on_idle=should_stop):
                 dev = ble.parse_advertisement(pkt.data)
                 with self.lock:
                     s.ble_packets += 1
@@ -624,7 +681,7 @@ class Engine(threading.Thread):
                         if dev.get("vendor"):
                             d["vendor"] = dev["vendor"]
                         d["type"] = dev["type"]
-                if time.monotonic() - t0 > 1.2 or self._drain_cmds(0.0) or self.stop_flag:
+                if should_stop():
                     break
         finally:
             self._streaming = False

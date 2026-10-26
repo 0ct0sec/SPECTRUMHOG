@@ -152,7 +152,7 @@ class DemoRadio:
         ("d4:3a:2c:9f:88:10", "ADV_SCAN", "Xiaomi", "Mi Band 7"), ("00:1a:7d:da:71:13", "ADV_IND", "Nordic", ""),
     ]
 
-    def gfsk_iter(self, timeout=2.0):
+    def gfsk_iter(self, timeout=2.0, on_idle=None):
         seq = 0
         while True:
             time.sleep(0.02 + self.random.random() * 0.05)

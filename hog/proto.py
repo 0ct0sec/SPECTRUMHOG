@@ -157,6 +157,8 @@ class C5Radio:
         self.tickle = True          # nudge stalled replies (request/response only)
         self.tickles = 0
         self._quiet_since = None
+        self._stream_kind: Optional[str] = None
+        self._stream_end: Optional[tuple[str, str]] = None
         self.log: Callable[[str], None] = lambda s: None
 
     # ------------------------------------------------------------ transport
@@ -249,6 +251,10 @@ class C5Radio:
     def sync(self, tries: int = 4):
         """Stop any running stream and resynchronise on an echoed nonce. The
         same nonce is reused for every attempt so a late echo still matches."""
+        self._stream_kind = None
+        self._stream_end = None
+        self.tickle = True
+        self._quiet_since = None
         nonce = random.randrange(1, 1 << 31)
         want = "SYNC %d" % nonce
         for attempt in range(tries):
@@ -383,33 +389,74 @@ class C5Radio:
         return Capture(n, RATE_HZ[rate], self.mhz, data, int(p[3]))
 
     # ------------------------------------------------------------ streams
+    def _start_stream(self, line: str, kind: str, fields: tuple[str, ...]) -> dict:
+        """Keep request/reply nudges out of a stream, including its startup."""
+        if self._stream_kind is not None:
+            raise HogError("stop %s before starting %s" % (self._stream_kind, kind))
+        self.tickle = False
+        self._quiet_since = None
+        self._stream_kind = kind
+        self._stream_end = None
+        self.write_line(line)
+        head = self.read_line()
+        self.log("< " + head)
+        if head.startswith("ERR"):
+            # An explicit rejection never entered the stream. A timeout or
+            # damaged OK is ambiguous: leave it active so stop() can drain it.
+            self._stream_kind = None
+            self.tickle = True
+            self._quiet_since = None
+            raise HogError("%s -> %s" % (line, head))
+        p = head.split()
+        if p[:2] != ["OK", kind] or len(p) < len(fields) + 2:
+            raise HogError("unexpected %s reply: %s" % (kind, head))
+        try:
+            header = {key: int(value) for key, value in zip(fields, p[2:])}
+        except ValueError:
+            raise HogError("unexpected %s reply: %s" % (kind, head)) from None
+        return dict(header, mhz=self.mhz)
+
+    def _finish_stream(self, kind: str, line: str):
+        self._stream_kind = None
+        self._stream_end = (kind, line)
+        self.tickle = True
+        self._quiet_since = None
+
     def _stop_stream(self, end_token: str, frame_reader: Callable[[list], None], timeout: float = 5.0):
         """Send a stop line, then consume frames until the END line."""
-        self.write_line("STOP")
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            try:
-                line = self.read_line(timeout=1.0)
-            except HogTimeout:
-                continue
-            p = line.split()
-            if not p:
-                continue
-            if p[0] == "END" and (len(p) < 2 or p[1] == end_token):
-                return line
-            try:
-                frame_reader(p)
-            except HogError:
-                pass
-        raise HogTimeout("no END %s after STOP" % end_token)
+        if self._stream_end is not None and self._stream_end[0] == end_token:
+            return self._stream_end[1]
+        if self._stream_kind is None:
+            return ""
+        if self._stream_kind != end_token:
+            raise HogError("cannot stop %s while %s is running" % (end_token, self._stream_kind))
+        try:
+            self.write_line("STOP")
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                try:
+                    line = self.read_line(timeout=1.0)
+                except HogTimeout:
+                    continue
+                p = line.split()
+                if not p:
+                    continue
+                if p[0] == "END" and (len(p) < 2 or p[1] == end_token):
+                    self._finish_stream(end_token, line)
+                    return line
+                try:
+                    frame_reader(p)
+                except HogError:
+                    pass
+            raise HogTimeout("no END %s after STOP" % end_token)
+        finally:
+            self._stream_kind = None
+            self.tickle = True
+            self._quiet_since = None
 
     def cspec_start(self, rate: int, nfft: int, navg: int, mode: int = 1, stride: int = 1) -> dict:
-        head = self.cmd("CSPEC %d %d %d %d %d" % (rate, nfft, navg, mode, stride))
-        p = head.split()
-        if p[:2] != ["OK", "CSPEC"]:
-            raise HogError("unexpected CSPEC reply: " + head)
-        return {"fs": int(p[2]), "nfft": int(p[3]), "navg": int(p[4]), "mode": int(p[5]),
-                "words": int(p[6]), "lines": int(p[7]), "mhz": self.mhz}
+        return self._start_stream("CSPEC %d %d %d %d %d" % (rate, nfft, navg, mode, stride),
+                                  "CSPEC", ("fs", "nfft", "navg", "mode", "words", "lines"))
 
     def _cspec_frame(self, p: list) -> Optional[CspecBlock]:
         if p[0] != "SPL":
@@ -427,6 +474,9 @@ class C5Radio:
             if not p:
                 continue
             if p[0] == "END":
+                if len(p) > 1 and p[1] != "CSPEC":
+                    raise HogError("unexpected line during CSPEC: " + line)
+                self._finish_stream("CSPEC", line)
                 return
             if p[0] == "ERR":
                 raise HogError("CSPEC -> " + line)
@@ -435,10 +485,7 @@ class C5Radio:
                 yield blk
 
     def cspec_stop(self) -> str:
-        try:
-            return self._stop_stream("CSPEC", lambda p: self._cspec_frame(p))
-        finally:
-            self.tickle = True
+        return self._stop_stream("CSPEC", self._cspec_frame)
 
     def gfsk_start(self, rate: int = 4, R: int = 2, kbps: int = 1000, mode: int = 0, length: int = 64,
                    sync_hex: str = "8E89BED6", nbits: int = 32, maxerr: int = 1, chan: int = -1,
@@ -446,11 +493,8 @@ class C5Radio:
         """BLE 1 Mbit catcher by default: 8 MS/s decimated by 2, access address 8E89BED6."""
         if chan < 0:
             chan = {2402: 37, 2426: 38, 2480: 39}.get(self.mhz, 37)
-        head = self.cmd("GFSK %d %d %d %d %d %s %d %d %d %d" % (rate, R, kbps, mode, length, sync_hex, nbits, maxerr, chan, okonly))
-        p = head.split()
-        if p[:2] != ["OK", "GFSK"]:
-            raise HogError("unexpected GFSK reply: " + head)
-        return {"fin": int(p[2]), "R": int(p[3]), "fout": int(p[4]), "sps": int(p[5]), "mode": int(p[6]), "mhz": self.mhz}
+        return self._start_stream("GFSK %d %d %d %d %d %s %d %d %d %d" % (rate, R, kbps, mode, length, sync_hex, nbits, maxerr, chan, okonly),
+                                  "GFSK", ("fin", "R", "fout", "sps", "mode"))
 
     def _gfsk_frame(self, p: list) -> Optional[GfskPacket]:
         if p[0] != "GPK":
@@ -459,13 +503,29 @@ class C5Radio:
         data = self._payload(n, p[9])
         return GfskPacket(seq, t_us, flags, rssi10 / 10.0, cfo, dev, errs, data)
 
-    def gfsk_iter(self, timeout: float = 2.0) -> Iterator[GfskPacket]:
+    def gfsk_iter(self, timeout: float = 2.0,
+                  on_idle: Optional[Callable[[], bool]] = None) -> Iterator[GfskPacket]:
+        """Yield packets; on_idle may return True to stop a quiet receiver.
+
+        Only an empty wait is idle. A partial header or payload timeout still
+        raises, since the next command needs a complete frame boundary.
+        """
         while True:
-            line = self.read_line(timeout)
+            try:
+                line = self.read_line(timeout)
+            except HogTimeout:
+                if on_idle is None or self._buf:
+                    raise
+                if on_idle():
+                    return
+                continue
             p = line.split()
             if not p:
                 continue
             if p[0] == "END":
+                if len(p) > 1 and p[1] != "GFSK":
+                    raise HogError("unexpected line during GFSK: " + line)
+                self._finish_stream("GFSK", line)
                 return
             if p[0] == "ERR":
                 raise HogError("GFSK -> " + line)
@@ -474,10 +534,7 @@ class C5Radio:
                 yield pkt
 
     def gfsk_stop(self) -> str:
-        try:
-            return self._stop_stream("GFSK", lambda p: self._gfsk_frame(p))
-        finally:
-            self.tickle = True
+        return self._stop_stream("GFSK", self._gfsk_frame)
 
     # ------------------------------------------------------------ SPECTRUMHOG additions
     def survey(self, dwell_ms: int = 120, band: int = 0, on_line: Optional[Callable[[str], None]] = None) -> dict:

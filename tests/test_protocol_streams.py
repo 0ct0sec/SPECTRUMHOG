@@ -1,0 +1,256 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 0ct0 <0ct0sec@users.noreply.github.com>
+"""Stream boundaries and quiet BLE receivers must remain controllable."""
+import threading
+import unittest
+from unittest.mock import Mock, patch
+
+from hog.engine import Engine, State
+from hog.proto import C5Radio, HogError, HogTimeout
+
+
+class ProtocolStreamTests(unittest.TestCase):
+    def radio(self, kind):
+        radio = C5Radio(port="fake")
+        header = {"GFSK": "OK GFSK 8000000 2 4000000 4 0",
+                  "CSPEC": "OK CSPEC 10000000 256 16 1 4096 1"}[kind]
+
+        def reply(timeout=None):
+            self.assertFalse(radio.tickle, "startup must already suppress nudges")
+            return header
+
+        radio.write_line = Mock()
+        radio.read_line = Mock(side_effect=reply)
+        if kind == "GFSK":
+            radio.gfsk_start()
+        else:
+            radio.cspec_start(3, 256, 16)
+        radio.write_line = Mock()
+        return radio
+
+    def test_streams_do_not_nudge_during_start_wait_or_stop(self):
+        for kind in ("GFSK", "CSPEC"):
+            with self.subTest(kind=kind):
+                radio = self.radio(kind)
+                radio._ser = Mock(in_waiting=0)
+                radio._ser.read.return_value = b""
+                with patch("hog.proto.time.monotonic", side_effect=[0.0, 1.0]):
+                    radio._fill(10.0)
+                    radio._fill(10.0)
+                radio._ser.write.assert_not_called()
+
+                def end(timeout=None):
+                    self.assertFalse(radio.tickle, "STOP must drain without nudges")
+                    return "END " + kind + " done"
+
+                radio.read_line = end
+                stop = getattr(radio, kind.lower() + "_stop")
+                self.assertEqual(stop(), "END " + kind + " done")
+                radio.write_line.assert_called_once_with("STOP")
+                self.assertTrue(radio.tickle)
+                self.assertEqual(stop(), "END " + kind + " done")
+                radio.write_line.assert_called_once_with("STOP")
+
+    def test_natural_end_is_not_stopped_again(self):
+        for kind in ("GFSK", "CSPEC"):
+            with self.subTest(kind=kind):
+                radio = self.radio(kind)
+                end = "END " + kind + " capture_error"
+                radio.read_line = Mock(return_value=end)
+                self.assertEqual(list(getattr(radio, kind.lower() + "_iter")()), [])
+                self.assertTrue(radio.tickle)
+                self.assertEqual(getattr(radio, kind.lower() + "_stop")(), end)
+                radio.write_line.assert_not_called()
+                radio.read_line.assert_called_once()
+
+    def test_rejected_start_restores_request_reply_reads(self):
+        for kind in ("GFSK", "CSPEC"):
+            with self.subTest(kind=kind):
+                radio = C5Radio(port="fake")
+                radio.write_line = Mock()
+                radio.read_line = Mock(return_value="ERR busy")
+                start = radio.gfsk_start if kind == "GFSK" else lambda: radio.cspec_start(3, 256, 16)
+                with self.assertRaises(HogError):
+                    start()
+                self.assertTrue(radio.tickle)
+                self.assertIsNone(radio._stream_kind)
+                radio.write_line.reset_mock()
+                getattr(radio, kind.lower() + "_stop")()
+                radio.write_line.assert_not_called()
+
+    def test_ambiguous_start_keeps_cleanup_available(self):
+        for kind in ("GFSK", "CSPEC"):
+            for reply in ("OK " + kind, "OK " + kind + " bad 1 2 3 4 5", HogTimeout("startup")):
+                with self.subTest(kind=kind, reply=str(reply)):
+                    radio = C5Radio(port="fake")
+                    radio.write_line = Mock()
+                    radio.read_line = Mock(side_effect=[reply, "END " + kind + " done"])
+                    start = radio.gfsk_start if kind == "GFSK" else lambda: radio.cspec_start(3, 256, 16)
+                    with self.assertRaises(HogError):
+                        start()
+                    self.assertFalse(radio.tickle)
+                    self.assertEqual(radio._stream_kind, kind)
+                    radio.write_line.reset_mock()
+                    getattr(radio, kind.lower() + "_stop")()
+                    radio.write_line.assert_called_once_with("STOP")
+                    self.assertTrue(radio.tickle)
+                    self.assertIsNone(radio._stream_kind)
+
+    def test_failed_stop_restores_request_reply_reads(self):
+        for kind in ("GFSK", "CSPEC"):
+            with self.subTest(kind=kind):
+                radio = self.radio(kind)
+                radio.read_line = Mock(side_effect=OSError("port removed"))
+                with self.assertRaises(OSError):
+                    getattr(radio, kind.lower() + "_stop")()
+                self.assertTrue(radio.tickle)
+                self.assertIsNone(radio._stream_kind)
+
+    def test_stop_timeout_restores_request_reply_reads(self):
+        radio = self.radio("GFSK")
+        with patch("hog.proto.time.monotonic", side_effect=[0.0, 6.0]):
+            with self.assertRaises(HogTimeout):
+                radio.gfsk_stop()
+        self.assertTrue(radio.tickle)
+        self.assertIsNone(radio._stream_kind)
+
+    def test_wrong_stream_operation_preserves_the_active_stream(self):
+        radio = self.radio("GFSK")
+        with self.assertRaises(HogError):
+            radio.cspec_stop()
+        with self.assertRaises(HogError):
+            radio.cspec_start(3, 256, 16)
+        self.assertEqual(radio._stream_kind, "GFSK")
+        self.assertFalse(radio.tickle)
+        radio.write_line.assert_not_called()
+
+    def test_stop_consumes_queued_payload_before_end(self):
+        radio = self.radio("GFSK")
+        radio.read_line = Mock(side_effect=["GPK 1 100 2 1 -400 0 250000 0 12345678", "END GFSK done"])
+        radio._payload = Mock(return_value=b"xx")
+        self.assertEqual(radio.gfsk_stop(), "END GFSK done")
+        radio._payload.assert_called_once_with(2, "12345678")
+
+    def test_quiet_receiver_can_be_polled_without_a_link_error(self):
+        radio = self.radio("GFSK")
+        radio.read_line = Mock(side_effect=HogTimeout("quiet"))
+        idle = Mock(side_effect=[False, False, True])
+        self.assertEqual(list(radio.gfsk_iter(timeout=0.1, on_idle=idle)), [])
+        self.assertEqual(idle.call_count, 3)
+        self.assertFalse(radio.tickle, "the caller still needs to send STOP")
+        radio.read_line = Mock(return_value="END GFSK done")
+        radio.gfsk_stop()
+        self.assertTrue(radio.tickle)
+
+    def test_timeout_without_idle_callback_still_raises(self):
+        radio = self.radio("GFSK")
+        radio.read_line = Mock(side_effect=HogTimeout("quiet"))
+        with self.assertRaises(HogTimeout):
+            next(radio.gfsk_iter())
+
+    def test_partial_header_or_payload_timeout_is_not_idle(self):
+        for partial_header in (True, False):
+            with self.subTest(partial_header=partial_header):
+                radio = self.radio("GFSK")
+                if partial_header:
+                    radio._buf.extend(b"GPK 1")
+                    radio.read_line = Mock(side_effect=HogTimeout("partial header"))
+                else:
+                    radio.read_line = Mock(return_value="GPK 1 100 2 1 -400 0 250000 0 12345678")
+                    radio._payload = Mock(side_effect=HogTimeout("partial payload"))
+                idle = Mock(return_value=True)
+                with self.assertRaises(HogTimeout):
+                    next(radio.gfsk_iter(timeout=0.1, on_idle=idle))
+                idle.assert_not_called()
+                self.assertFalse(radio.tickle)
+
+
+class QuietBleEngineTests(unittest.TestCase):
+    class Radio:
+        def __init__(self, clock, before_idle=None, fail_stop=False):
+            self.clock = clock
+            self.before_idle = before_idle
+            self.fail_stop = fail_stop
+            self.calls = []
+
+        def set_freq(self, mhz):
+            self.calls.append(("freq", mhz))
+
+        def gain_manual(self, gain):
+            self.calls.append(("gain", gain))
+
+        def gain_hardware(self):
+            self.calls.append(("gain", None))
+
+        def gfsk_start(self, *args, **kwargs):
+            self.calls.append(("start", kwargs["chan"]))
+
+        def gfsk_iter(self, timeout, on_idle):
+            while True:
+                self.clock[0] += timeout
+                if self.before_idle:
+                    callback, self.before_idle = self.before_idle, None
+                    callback()
+                if on_idle():
+                    return
+            yield  # keep the fake a generator without producing packets
+
+        def gfsk_stop(self):
+            self.calls.append(("stop",))
+            if self.fail_stop:
+                raise HogTimeout("no END")
+
+    def engine(self, clock, before_idle=None, fail_stop=False):
+        engine = Engine(lambda: None, State(connected=True, mode="BLE"), threading.Lock())
+        engine.radio = self.Radio(clock, before_idle, fail_stop)
+        return engine
+
+    def test_no_packets_still_hops_after_the_dwell(self):
+        clock = [0.0]
+        engine = self.engine(clock)
+        with patch("hog.engine.time.monotonic", side_effect=lambda: clock[0]):
+            engine._ble_round()
+        self.assertEqual(engine.state.ble_channel, 38)
+        self.assertLess(clock[0], 1.4)
+        self.assertEqual(engine.radio.calls[-2:], [("stop",), ("gain", None)])
+        self.assertEqual(engine.state.ble_packets, 0)
+
+    def test_quit_pause_and_mode_change_interrupt_an_empty_channel(self):
+        for command, args in (("quit", ()), ("paused", (True,)), ("mode", ("PANO",))):
+            with self.subTest(command=command):
+                clock = [0.0]
+                engine = self.engine(clock)
+                engine.radio.before_idle = lambda: engine.post(command, *args)
+                with patch("hog.engine.time.monotonic", side_effect=lambda: clock[0]):
+                    engine._ble_round()
+                self.assertLessEqual(clock[0], 0.1)
+                self.assertFalse(engine._streaming)
+                self.assertIn(("stop",), engine.radio.calls)
+                if command == "quit":
+                    self.assertTrue(engine.stop_flag)
+                else:
+                    self.assertEqual(getattr(engine.state, command), args[0])
+
+    def test_stop_failure_does_not_send_receiver_settings_into_a_stream(self):
+        clock = [0.0]
+        engine = self.engine(clock, fail_stop=True)
+        with patch("hog.engine.time.monotonic", side_effect=lambda: clock[0]):
+            with self.assertRaises(HogTimeout):
+                engine._ble_round()
+        self.assertEqual(engine.radio.calls[-1], ("stop",))
+        self.assertNotIn(("gain", None), engine.radio.calls)
+        self.assertFalse(engine._streaming)
+
+    def test_continuous_start_failure_still_attempts_stream_cleanup(self):
+        clock = [0.0]
+        engine = self.engine(clock)
+        engine.radio.cspec_start = Mock(side_effect=HogTimeout("startup"))
+        engine.radio.cspec_stop = Mock()
+        with self.assertRaises(HogTimeout):
+            engine._live_continuous()
+        engine.radio.cspec_stop.assert_called_once()
+        self.assertFalse(engine._streaming)
+
+
+if __name__ == "__main__":
+    unittest.main()

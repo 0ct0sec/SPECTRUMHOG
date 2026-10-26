@@ -66,6 +66,18 @@ class DeferredCommandTests(unittest.TestCase):
         self.assertEqual(continuous_params(0, 1024), (3, 256, 16))
         self.assertEqual(continuous_params(5, 256), (5, 256, 16))
 
+    def test_buffered_receiver_controls_still_wait_for_the_stream(self):
+        eng = engine_with(FakeRadio())
+        eng._streaming = True
+        for key in ("g", "g", "b", "b"):
+            eng.post("control", key)
+        self.assertTrue(eng._drain_cmds())
+        self.assertEqual((eng.state.gain, eng.state.bandwidth), (56, 16))
+        self.assertEqual(eng.radio.calls, [])
+        eng._streaming = False
+        eng._apply_deferred()
+        self.assertEqual(eng.radio.calls, [("gain", 56), ("bw", 16)])
+
 
 class BandCursorTests(unittest.TestCase):
     def test_each_band_keeps_its_cursor_and_a_repeat_does_not_blank(self):
@@ -237,15 +249,19 @@ class TuningKeyTests(unittest.TestCase):
         app.state.mode = "LIVE"
         app.state.centre_mhz = 2730
         app.handle_key("RIGHT")
-        self.assertEqual(self._posted(app), ("centre", (4790,)))
+        app.engine._drain_cmds()
+        self.assertEqual(app.state.centre_mhz, 4790)
         app.state.centre_mhz = 4790
         app.handle_key("LEFT")
-        self.assertEqual(self._posted(app), ("centre", (2730,)))
+        app.engine._drain_cmds()
+        self.assertEqual(app.state.centre_mhz, 2730)
         app.state.centre_mhz = 5985
         app.handle_key("PGDN")
-        self.assertEqual(self._posted(app), ("centre", (5990,)))
+        app.engine._drain_cmds()
+        self.assertEqual(app.state.centre_mhz, 5990)
         app.handle_key("HOME")
-        self.assertEqual(self._posted(app), ("centre", (4790,)))
+        app.engine._drain_cmds()
+        self.assertEqual(app.state.centre_mhz, 4790)
 
     def test_panorama_arrows_stay_in_the_band(self):
         app = self._app()
@@ -253,9 +269,11 @@ class TuningKeyTests(unittest.TestCase):
         app.state.band = "2.4"
         app.state.centre_mhz = 2520
         app.handle_key("RIGHT")
-        self.assertEqual(self._posted(app), ("centre", (2520,)))
+        app.engine._drain_cmds()
+        self.assertEqual(app.state.centre_mhz, 2520)
         app.handle_key("HOME")
-        self.assertEqual(self._posted(app), ("centre", (2400,)))
+        app.engine._drain_cmds()
+        self.assertEqual(app.state.centre_mhz, 2400)
 
     def test_ctrl_c_quits_from_an_overlay_and_from_tune_entry(self):
         app = self._app()

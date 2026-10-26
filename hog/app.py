@@ -3,6 +3,7 @@
 """SPECTRUMHOG terminal application: DOS overlays, neon colours, one engine thread."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 import os
 import select
 import signal
@@ -16,12 +17,10 @@ from typing import Optional
 import numpy as np
 
 from . import measure, theme, widgets
-from .engine import (BANDS, BLE_ADV, Engine, NFFTS, RATES, State, WIFI24, continuous_params, rx_clamp,
-                     rx_tunable, rx_window)
+from .engine import BANDS, BLE_ADV, CONTROL_KEYS, Engine, State, WIFI24, continuous_params, rx_tunable
 from .proto import RATE_HZ, clean_text
 from .screen import Screen
 
-BANDWIDTHS = [0, 11, 16, 24, 32, 40]
 VERSION = "0.1.0"
 WF_ROW_S = 0.2          # waterfall advance; rows between pushes are max-held
 _BW_COLOR = {20: theme.LIME, 40: theme.YELLOW, 80: theme.ORANGE, 160: theme.PINK}
@@ -138,6 +137,7 @@ class App:
         self.lock = threading.Lock()
         self.engine = Engine(radio_factory, self.state, self.lock)
         self.scr = Screen(out=open(os.devnull, "w") if headless else None)
+        self._owned_output = self.scr.out if headless else None
         if size:
             self.scr.resize(size)
         self.headless = headless
@@ -161,12 +161,15 @@ class App:
         self.toast_until = 0.0
         self.tune_entry: Optional[str] = None
         self._keybuf = b""
+        self._tty_active = False
+        self._sigwinch_installed = False
         self._plot = None          # (x, y, w, h, f0, f1) of the spectrum hit target
         self._pointer_mhz = None   # last click or drag this frame; posted once
         self.signals: list = []
         self.channels: list = []
         self._menu_signals: list = []
         self._menu_channels: list = []
+        self._menu_aps: list = []
         self._floor = measure.NoiseFloor()
         self._floor_rx = None
         self._occ = measure.Occupancy()
@@ -178,11 +181,21 @@ class App:
     def _setup_tty(self):
         self.fd = sys.stdin.fileno()
         self.saved = termios.tcgetattr(self.fd)
+        self._saved_sigwinch = signal.getsignal(signal.SIGWINCH)
+        self._tty_active = True
         tty.setraw(self.fd)
         signal.signal(signal.SIGWINCH, lambda *_: setattr(self, "resized", True))
+        self._sigwinch_installed = True
 
     def _restore_tty(self):
-        termios.tcsetattr(self.fd, termios.TCSADRAIN, self.saved)
+        try:
+            if self._sigwinch_installed:
+                signal.signal(signal.SIGWINCH, self._saved_sigwinch)
+                self._sigwinch_installed = False
+        finally:
+            if self._tty_active:
+                termios.tcsetattr(self.fd, termios.TCSADRAIN, self.saved)
+                self._tty_active = False
 
     def _read_key(self, timeout: float) -> Optional[str]:
         """One key. Bytes already read stay buffered, so a second keystroke in
@@ -248,9 +261,14 @@ class App:
                 except ValueError:
                     return self._pop_key(0)
                 return ("mouse", btn, x, y, buf[i:i + 1] == b"M")
+            if buf[i] not in b"0123456789;":
+                # A key or a new escape sequence after an incomplete packet
+                # still belongs to the user, especially Ctrl-C.
+                self._keybuf = buf[i:]
+                return self._pop_key(0)
         if len(buf) > 48:
-            self._keybuf = buf[1:]
-            return "ESC"
+            self._keybuf = b""
+            return None
         fd = getattr(self, "fd", None)
         if wait > 0 and fd is not None:
             ready, _, _ = select.select([fd], [], [], wait)
@@ -259,6 +277,9 @@ class App:
                 if chunk:
                     self._keybuf += chunk
                     return self._pop_key(0)
+            # Match the keyboard escape timeout. Keep partial packets during
+            # a nonblocking drain, but do not let a lost suffix trap input.
+            self._keybuf = b""
         return None
 
     def _mhz_at(self, col: int, row: int):
@@ -300,6 +321,7 @@ class App:
         elif kind == "aps":
             with self.lock:
                 aps = list(s.aps)
+            self._menu_aps = aps
             lines = ["%-17s %6s %5s %4s  %s" % ("BSSID", "MHz", "dBm", "BW", "SSID")]
             lines += ["%-17s %6d %5d %4d  %s" % (a[0], a[1], a[2], a[3], a[4]) for a in aps] or ["no survey yet: press 5"]
             self.overlay = widgets.Overlay("WI-FI NETWORKS (%d)" % len(aps), lines, width=min(self.scr.w - 4, 80),
@@ -414,11 +436,9 @@ class App:
                     else:
                         self.say("no radio to capture from")
                 elif self.overlay_kind == "aps" and self.overlay.selectable and self.overlay.selected >= 1:
-                    with self.lock:
-                        aps = list(s.aps)
                     idx = self.overlay.selected - 1
-                    if 0 <= idx < len(aps):
-                        self._tune_mhz(aps[idx][1])
+                    if 0 <= idx < len(self._menu_aps):
+                        self._tune_mhz(self._menu_aps[idx][1])
                 elif self.overlay_kind == "signals" and self.overlay.selectable and self.overlay.selected >= 1:
                     idx = self.overlay.selected - 1
                     if 0 <= idx < len(self._menu_signals):
@@ -459,50 +479,10 @@ class App:
             self.open_overlay("signals")
         elif key == "o":
             self.open_overlay("channels")
-        elif key == "TAB":
-            order = ["PANO", "LIVE", "BLE"]
-            e.post("mode", order[(order.index(s.mode) + 1) % len(order)] if s.mode in order else "PANO")
-        elif key == "SPACE":
-            e.post("paused", not s.paused)
-        elif s.mode == "BLE" and key in ("LEFT", "RIGHT"):
-            order = [37, 38, 39]
-            i = order.index(s.ble_channel) if s.ble_channel in order else 0
-            i = (i + (-1 if key == "LEFT" else 1)) % len(order)
-            e.post("ble_channel", order[i])
-            self.say("BLE %d, hop off" % order[i])
-        elif key in ("LEFT", "RIGHT", "PGUP", "PGDN", "HOME", "END"):
-            step = {"LEFT": -1, "RIGHT": 1, "PGUP": -20, "PGDN": 20}.get(key, 0)
-            if s.mode == "PANO":
-                lo, hi = BANDS[s.band]["f0"], BANDS[s.band]["f1"]
-                new = lo if key == "HOME" else hi if key == "END" else max(lo, min(hi, s.centre_mhz + step))
-            else:
-                # Live: the whole receiver, stepping across the gap between
-                # its two lock windows; Home/End are the edges of this window.
-                lo, hi = rx_window(s.centre_mhz)
-                new = lo if key == "HOME" else hi if key == "END" else rx_clamp(s.centre_mhz + step, step)
-            e.post("centre", new)
-        elif key == "g":
-            e.post("gain", max(0, (s.gain if s.gain is not None else 60) - 2))
-        elif key == "G":
-            e.post("gain", min(127, (s.gain if s.gain is not None else 60) + 2))
+        elif key in CONTROL_KEYS:
+            e.post("control", key)
         elif key == "a":
             e.post("gain", None)
-        elif key == "b":
-            e.post("bandwidth", BANDWIDTHS[(BANDWIDTHS.index(s.bandwidth) + 1) % len(BANDWIDTHS)] if s.bandwidth in BANDWIDTHS else 0)
-        elif key == "r":
-            e.post("rate", RATES[(RATES.index(s.rate) + 1) % len(RATES)])
-        elif key == "n":
-            e.post("nfft", NFFTS[(NFFTS.index(s.nfft) + 1) % len(NFFTS)] if s.nfft in NFFTS else 1024)
-        elif key == "v":
-            e.post("navg", {1: 2, 2: 4, 4: 8, 8: 16, 16: 1}.get(s.navg, 4))
-        elif key == "t":
-            if s.mode == "BLE":
-                e.post("ble_hop", not s.ble_hop)
-                self.say("BLE hop %s" % ("off" if s.ble_hop else "on"))
-            else:
-                e.post("continuous", not s.continuous)
-        elif key == "p":
-            e.post("peak_hold", not s.peak_hold)
         elif key == "x":
             e.post("clear")
             self.wf.clear()
@@ -862,57 +842,66 @@ class App:
         scr.flush(force=True)
 
     def run(self, frames: Optional[int] = None, dump: Optional[str] = None, fps: float = 12.0, survey: bool = False):
-        self.engine.start()
-        if survey:
-            self.engine.post("mode", "WIFI")
-        if not self.headless:
-            self._setup_tty()
-            self.scr.enter()
-            self.splash()
-            # The logo stays long enough to read, then yields once the radio
-            # is open. A missing radio keeps it up for the full wait.
-            t0 = time.monotonic()
-            while time.monotonic() - t0 < 1.2 and not self.quit:
-                if self._read_key(0.05):
-                    break
-                if time.monotonic() - t0 >= 0.35:
-                    with self.lock:
-                        up = self.state.connected
-                    if up:
-                        break
-        try:
-            period = 1.0 / fps
-            while not self.quit:
-                if self.resized:
-                    self.scr.resize()
+        with ExitStack() as cleanup:
+            if self._owned_output is not None:
+                cleanup.callback(self._owned_output.close)
+            self.engine.start()
+            cleanup.callback(self.engine.join, timeout=3.0)
+            try:
+                if survey:
+                    self.engine.post("mode", "WIFI")
                 if not self.headless:
-                    key = self._read_key(period)
-                    while key is not None:
-                        if isinstance(key, tuple) and key[0] == "mouse":
-                            self._handle_mouse(*key[1:])
-                        else:
-                            self.handle_key(key)
-                        key = self._read_key(0)
-                    if self._pointer_mhz is not None:
-                        mhz = self._pointer_mhz
-                        self._pointer_mhz = None
-                        if abs(mhz - self.state.centre_mhz) >= 0.5:
-                            self.engine.post("centre", mhz)
-                else:
-                    time.sleep(period)
-                now = time.monotonic()
-                self.fps = 0.9 * self.fps + 0.1 / max(1e-3, now - self._last_frame) if self.fps else fps
-                self._last_frame = now
-                self.draw()
-                self.frame += 1
-                if frames is not None and self.frame >= frames:
-                    break
-        finally:
-            self.engine.post("quit")
-            if dump:
-                with open(dump, "w") as f:
-                    f.write(self.scr.dump_text())
-            if not self.headless:
-                self.scr.leave()
-                self._restore_tty()
-            self.engine.join(timeout=3.0)
+                    cleanup.callback(self._restore_tty)
+                    self._setup_tty()
+                    cleanup.callback(self.scr.leave)
+                    self.scr.enter()
+                    self.splash()
+                    # The logo yields to the first key without eating it.
+                    t0 = time.monotonic()
+                    while time.monotonic() - t0 < 1.2 and not self.quit:
+                        key = self._read_key(0.05)
+                        if key is not None:
+                            if isinstance(key, tuple) and key[0] == "mouse":
+                                self._handle_mouse(*key[1:])
+                            else:
+                                self.handle_key(key)
+                            break
+                        if time.monotonic() - t0 >= 0.35:
+                            with self.lock:
+                                up = self.state.connected
+                            if up:
+                                break
+                period = 1.0 / fps
+                while not self.quit:
+                    if self.resized:
+                        self.scr.resize()
+                    if not self.headless:
+                        key = self._read_key(period)
+                        while key is not None and not self.quit:
+                            if isinstance(key, tuple) and key[0] == "mouse":
+                                self._handle_mouse(*key[1:])
+                            else:
+                                self.handle_key(key)
+                            if not self.quit:
+                                key = self._read_key(0)
+                        if self.quit:
+                            break
+                        if self._pointer_mhz is not None:
+                            mhz = self._pointer_mhz
+                            self._pointer_mhz = None
+                            if abs(mhz - self.state.centre_mhz) >= 0.5:
+                                self.engine.post("centre", mhz)
+                    else:
+                        time.sleep(period)
+                    now = time.monotonic()
+                    self.fps = 0.9 * self.fps + 0.1 / max(1e-3, now - self._last_frame) if self.fps else fps
+                    self._last_frame = now
+                    self.draw()
+                    self.frame += 1
+                    if frames is not None and self.frame >= frames:
+                        break
+            finally:
+                self.engine.post("quit")
+                if dump:
+                    with open(dump, "w") as f:
+                        f.write(self.scr.dump_text())

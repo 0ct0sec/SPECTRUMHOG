@@ -29,8 +29,10 @@
 #define DUMP_CTRL 0x600a9004u
 #define DUMP_MODE 0x600a9008u
 #define DUMP_PACK 0x600a9018u
-#define DUMP_WORDS ((volatile uint32_t *)0x40820000u)
+#ifndef DUMP_BUF
 #define DUMP_BUF ((uint32_t *)0x40820000u)
+#endif
+#define DUMP_WORDS ((volatile uint32_t *)DUMP_BUF)
 #define HALF_WORDS 16384u
 #define BIG_MAX 32704u            /* 2 x 16384 minus the worst accepted flip lag */
 #define FLIP_MARGIN 64u
@@ -138,7 +140,10 @@ static const char *fast_capture(unsigned n, unsigned div, uint32_t *elapsed) {
     for (unsigned j = 0; j < L; j++) tmp[j] = w[j];
     memmove(DUMP_BUF, DUMP_BUF + L, (HALF_WORDS - L) * 4);
     for (unsigned j = 0; j < L; j++) DUMP_BUF[HALF_WORDS - L + j] = tmp[j];
-    memmove(DUMP_BUF + HALF_WORDS, DUMP_BUF + HALF_WORDS + L, (n - HALF_WORDS) * 4);
+    /* The guard words force 16381-16383-sample captures onto the two-bank
+     * path too, but those requests have no upper-bank output to copy. */
+    if (n > HALF_WORDS)
+        memmove(DUMP_BUF + HALF_WORDS, DUMP_BUF + HALF_WORDS + L, (n - HALF_WORDS) * 4);
     for (unsigned j = 0; j < n; j++) if (DUMP_BUF[j] == SENTINEL) return "ERR capture_timeout\n";
     return NULL;
 }

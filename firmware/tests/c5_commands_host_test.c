@@ -32,6 +32,9 @@ static size_t output_len;
 static int64_t timer_us;
 static const char *run_control;
 static bool run_control_idle;
+static int64_t control_at_us;
+static unsigned control_polls, dump_starts, dump_halts, analog_applies, analog_restores, live_allocations;
+static bool hardware_armed;
 
 static bool send_bytes(const void *p, size_t n) {
     assert(output_len + n < sizeof(output));
@@ -45,7 +48,13 @@ static void *heap_caps_malloc(size_t n, unsigned caps) {
     (void)caps;
     allocation_calls++;
     assert(n > 0 && n <= sizeof(dump));
-    return calloc(1, n);
+    void *p = calloc(1, n);
+    if (p) live_allocations++;
+    return p;
+}
+static void tracked_free(void *p) {
+    if (p) { assert(live_allocations); live_allocations--; }
+    free(p);
 }
 static size_t heap_caps_get_largest_free_block(unsigned caps) { (void)caps; return sizeof(dump); }
 static uint32_t esp_cpu_get_cycle_count(void) { static uint32_t t; return ++t; }
@@ -75,6 +84,8 @@ static bool burst_serial_ring_start(uint8_t *p, unsigned n, volatile unsigned *h
 }
 static void burst_serial_ring_stop(void) {}
 static int burst_serial_poll_run_line(char *line, size_t n) {
+    control_polls++;
+    if (timer_us < control_at_us) return 0;
     const char *control = run_control;
     if (!control && run_control_idle) return 0;
     if (!control) control = "STOP";
@@ -83,14 +94,17 @@ static int burst_serial_poll_run_line(char *line, size_t n) {
     run_control = NULL;
     return 1;
 }
-static void rx_analog_apply(unsigned *p) { p[0] = p[1] = 0; }
-static void rx_analog_restore(const unsigned *p) { (void)p; }
+static void rx_analog_apply(unsigned *p) { p[0] = 12; p[1] = 34; analog_applies++; }
+static void rx_analog_restore(const unsigned *p) { assert(p[0] == 12 && p[1] == 34); analog_restores++; }
 static void dump_arm(unsigned div, unsigned n, bool upper, uint32_t *owner) {
-    assert(div <= 5 && n <= HALF_WORDS && !upper); *owner = 0;
+    assert(div <= 5 && n <= HALF_WORDS && !upper && !hardware_armed);
+    *owner = 0xfaceu;
+    hardware_armed = true;
 }
-static void dump_go(void) {}
-static void dump_halt(uint32_t owner) { (void)owner; }
+static void dump_go(void) { assert(hardware_armed); dump_starts++; }
+static void dump_halt(uint32_t owner) { assert(hardware_armed && owner == 0xfaceu); hardware_armed = false; dump_halts++; }
 
+#define free tracked_free
 #include "c5_dsp.h"
 /* The ring's RISC-V memory barrier is unnecessary for this single-threaded
  * mock. Keep volatile declarations intact while omitting only inline asm. */
@@ -112,8 +126,10 @@ static unsigned phy_pbus_rd(unsigned block, unsigned bank) { (void)block; (void)
 static void vTaskDelay(unsigned ticks) { (void)ticks; }
 #define pdMS_TO_TICKS(ms) (ms)
 #include "dc_cal.h"
+#undef free
 
 static void reset(void) {
+    assert(!live_allocations && !hardware_armed);
     output_len = 0;
     output[0] = 0;
     capture_calls = allocation_calls = tune_calls = 0;
@@ -123,6 +139,8 @@ static void reset(void) {
     timer_us = 0;
     run_control = NULL;
     run_control_idle = false;
+    control_at_us = 0;
+    control_polls = dump_starts = dump_halts = analog_applies = analog_restores = 0;
 }
 
 static void test_invalid_dimensions(void) {
@@ -398,7 +416,8 @@ static void test_cgrid_scheduling(void) {
         reset();
         assert(cont_command(cases[j].line));
         timer_us = cases[j].now;
-        cont_start(&c, 4, buffer, 256);
+        run_control_idle = true;
+        assert(cont_start(&c, 4, buffer, 256));
         assert(c.grid_next == cases[j].next);
         assert(c.t_go >= cases[j].earliest && c.t_go < cases[j].earliest + 10);
         assert(c.slips == cases[j].slips && c.late == cases[j].late);
@@ -407,7 +426,7 @@ static void test_cgrid_scheduling(void) {
     reset();
     assert(cont_command("CGRID 0 0"));
     timer_us = 1000;
-    cont_start(&c, 4, buffer, 256);
+    assert(cont_start(&c, 4, buffer, 256));
     assert(c.grid_period == 0 && c.t_go < 1010);
     cont_stop(&c);
 }
@@ -443,6 +462,99 @@ static void test_cgrid_adjustment_bounds(void) {
     assert(!cont_poll(&c) && c.grid_next == 1000);
 }
 
+static void test_cgrid_wait_cancellation(void) {
+    struct { const char *command, *kind, *before, *after; bool demod; } cases[] = {
+        {"STREAM16 500000 0 0 1 5", "STREAM", "END STREAM 0 0 0 0 stop\n", "END STREAM 2 1006 0 0 stop\n", false},
+        {"CSPEC 4 256 16", "CSPEC", "END CSPEC 0 0 0 0 stop\n", "END CSPEC 1 1 0 0 stop\n", false},
+        {"CPKT 4 4 40 16 256", "CPKT", "END CPKT 0 0 0 0 0 stop\n", "END CPKT 0 1 0 0 0 stop\n", false},
+        {"VFM 2", "VFM", "END VFM 0 0 0 0 0 0 0 stop\n", "END VFM 0 1 0 0 0 0 0 stop\n", true},
+        {"GFSK 4 2 1000 0", "GFSK", "END GFSK 0 0 0 0 0 0 0 stop\n", "END GFSK 0 1 0 0 0 0 0 stop\n", true},
+    };
+    for (unsigned j = 0; j < sizeof(cases) / sizeof(cases[0]); j++) {
+        for (unsigned rearm = 0; rearm < 2; rearm++) {
+            reset();
+            memset(dump, 0, sizeof(dump));
+            assert(cont_command(rearm ? "CGRID 1000 60000000" : "CGRID 60000000 200"));
+            output_len = 0; output[0] = 0;
+            control_at_us = rearm ? 1500 : 0;
+            assert(cases[j].demod ? demod_command(cases[j].command) : cont_command(cases[j].command));
+            char ack[32]; snprintf(ack, sizeof(ack), "OK %s ", cases[j].kind);
+            assert(!strncmp(output, ack, strlen(ack)));
+            assert(strstr(output, rearm ? cases[j].after : cases[j].before));
+            assert(timer_us < 10000 && control_polls > 0);
+            assert(dump_starts == rearm && dump_halts == rearm && !hardware_armed);
+            assert(analog_applies == 1 && analog_restores == 1 && !live_allocations);
+            assert(cont_last.blocks == rearm && cont_last.cancelled);
+            /* The cancelled schedule must not poison a later free-running run. */
+            reset();
+            assert(cont_command("CGRID 0 0"));
+            output_len = 0; output[0] = 0;
+            assert(cont_command("CSPEC 4 256 16"));
+            assert(strstr(output, "END CSPEC 1 1 0 0 stop\n"));
+            assert(dump_starts == 2 && dump_halts == 2 && !live_allocations);
+        }
+    }
+}
+
+static void test_cgrid_completed_copy_on_rearm_stop(void) {
+    reset();
+    assert(cont_command("CGRID 1000 60000000"));
+    uint32_t buffer[256];
+    cont_t c;
+    run_control_idle = true;
+    assert(cont_start(&c, 4, buffer, 256));
+    for (unsigned j = 0; j < 256; j++) dump[j] = 0x1000u + j;
+    run_control_idle = false;
+    assert(cont_next(&c));
+    for (unsigned j = 0; j < 256; j++) assert(buffer[j] == 0x1000u + j);
+    assert(c.blocks == 1 && c.cancelled && !c.armed && cont_poll(&c));
+    assert(!cont_next(&c));
+    cont_stop(&c);
+    assert(dump_starts == 1 && dump_halts == 1 && analog_restores == 1);
+    assert(cont_command("CGRID 0 0"));
+}
+
+static void test_cgrid_wait_adjustment_and_limits(void) {
+    uint32_t buffer[256];
+    cont_t c;
+    reset();
+    assert(cont_command("CGRID 60000000 200"));
+    run_control = "CADJ -59999000";
+    run_control_idle = true;
+    assert(cont_start(&c, 4, buffer, 256));
+    assert(c.t_go >= 1000 && c.t_go < 1010 && c.grid_next == 1200);
+    cont_stop(&c);
+    reset();
+    assert(cont_command("CGRID 60000000 200"));
+    control_at_us = 5000;
+    assert(!cont_start(&c, 4, buffer, 256));
+    assert(timer_us >= 5000 && timer_us < 6100 && !dump_starts);
+    cont_stop(&c);
+    /* Neither auto-epoch addition nor late-slot rounding may wrap the clock. */
+    const char *limits[] = {"CGRID 0 200", "CGRID 1 200"};
+    for (unsigned j = 0; j < sizeof(limits) / sizeof(limits[0]); j++) {
+        reset();
+        assert(cont_command(limits[j]));
+        timer_us = INT64_MAX - 100;
+        run_control_idle = true;
+        assert(!cont_start(&c, 4, buffer, 256));
+        assert(c.cancelled && !dump_starts);
+        cont_stop(&c);
+        assert(analog_restores == 1 && !dump_halts);
+    }
+    /* The final representable slot may capture once; its successor cannot. */
+    reset();
+    assert(cont_command("CGRID 9223372036854775607 200"));
+    timer_us = INT64_MAX - 300;
+    run_control_idle = true;
+    assert(cont_start(&c, 4, buffer, 256));
+    assert(c.grid_next == INT64_MAX);
+    assert(cont_next(&c) && c.cancelled && c.blocks == 1);
+    cont_stop(&c);
+    assert(dump_starts == 1 && dump_halts == 1 && analog_restores == 1);
+    assert(cont_command("CGRID 0 0"));
+}
+
 int main(void) {
     test_invalid_dimensions();
     test_valid_dimensions();
@@ -459,6 +571,9 @@ int main(void) {
     test_cgrid_argument_bounds();
     test_cgrid_scheduling();
     test_cgrid_adjustment_bounds();
+    test_cgrid_wait_cancellation();
+    test_cgrid_completed_copy_on_rearm_stop();
+    test_cgrid_wait_adjustment_and_limits();
     puts("PASS C5 command bounds, sweep steps and CIC wrap");
     return 0;
 }

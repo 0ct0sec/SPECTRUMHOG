@@ -72,7 +72,7 @@ typedef struct {
     unsigned div, n, cps;
     uint32_t *buf;                       /* heap copy of the last finished block */
     uint32_t owner; unsigned analog[2];
-    uint32_t cyc_go, cyc_prev; int64_t t_go; bool have_prev;
+    uint32_t cyc_go, cyc_prev; int64_t t_go; bool have_prev, armed, cancelled;
     int64_t grid_next; uint32_t grid_period;
     int64_t blk_t0; uint32_t blk_gap;    /* block in buf: time of sample 0, input samples missing before it */
     uint32_t blocks, slips, late, maxgap;
@@ -102,14 +102,32 @@ static bool grid_unsigned(const char **cursor, uint64_t limit, uint64_t *value) 
     return true;
 }
 
-static void IRAM_ATTR cont_go(cont_t *c) {
+static bool cont_poll(cont_t *c);
+static bool IRAM_ATTR cont_go(cont_t *c) {
+    if (c->cancelled) return false;
     if (c->grid_period) {
+replan:
+        /* Leave room for the following slot before touching clock arithmetic. */
+        if (c->grid_next < 0 || c->grid_next > INT64_MAX - c->grid_period) goto cancelled;
         int64_t now = esp_timer_get_time();
-        if (now > c->grid_next + c->grid_period / 4) {       /* hopelessly late: skip slots */
+        if (now > c->grid_next && now - c->grid_next > c->grid_period / 4) {  /* skip late slots */
             int64_t k = (now - c->grid_next) / c->grid_period + 1;
+            if (k > (INT64_MAX - c->grid_next - c->grid_period) / c->grid_period) goto cancelled;
             c->grid_next += k * c->grid_period; c->slips += (uint32_t)k;
         } else if (now > c->grid_next) c->late++;
-        while (esp_timer_get_time() < c->grid_next) {}
+        int64_t last_poll = now;
+        bool first_poll = true;
+        while ((now = esp_timer_get_time()) < c->grid_next) {
+            /* Poll long waits at most 1 ms apart; leave the final 200 us
+             * spin alone so normal short-period grids retain their timing. */
+            if (c->grid_next - now > 200 && (first_poll || now - last_poll >= 1000)) {
+                int64_t previous = c->grid_next;
+                first_poll = false; last_poll = now;
+                ring_pump();
+                if (cont_poll(c)) goto cancelled;
+                if (c->grid_next != previous) goto replan;
+            }
+        }
         c->grid_next += c->grid_period;
     }
     dump_arm(c->div, c->n, false, &c->owner);
@@ -117,27 +135,40 @@ static void IRAM_ATTR cont_go(cont_t *c) {
     c->t_go = esp_timer_get_time(); c->cyc_go = esp_cpu_get_cycle_count();
     dump_go();
     portCLEAR_INTERRUPT_MASK_FROM_ISR(irq);
+    c->armed = true;
+    return true;
+cancelled:
+    c->cancelled = true;
+    return false;
 }
-static void cont_start(cont_t *c, unsigned div, uint32_t *buf, unsigned words) {
+static bool cont_start(cont_t *c, unsigned div, uint32_t *buf, unsigned words) {
     memset(c, 0, sizeof(*c));
     /* CSTAT describes this run, including when it follows a CSPEC run. */
     memset(cs_cyc, 0, sizeof(cs_cyc));
     c->div = div; c->n = words; c->cps = hw_cps[div]; c->buf = buf;
     c->grid_period = cgrid_period;
-    c->grid_next = cgrid_t0 ? cgrid_t0 : esp_timer_get_time() + 2000;
+    c->grid_next = cgrid_t0;
+    if (c->grid_period && !c->grid_next) {
+        int64_t now = esp_timer_get_time();
+        if (now > INT64_MAX - 2000) c->cancelled = true;
+        else c->grid_next = now + 2000;
+    }
     prepare_rx(); rx_analog_apply(c->analog);
-    cont_go(c);
+    return cont_go(c);
 }
 /* Wait for the running dump, copy it to c->buf and start the next one. */
 static bool cont_next(cont_t *c) {
+    if (!c->armed || c->cancelled) return false;
     uint32_t w0 = esp_cpu_get_cycle_count();
-    int64_t lim = esp_timer_get_time() + 100000;
-    while (!(REG_READ(DUMP_CTRL) & (1u << 18))) { ring_pump(); if (esp_timer_get_time() > lim) return false; }
+    int64_t began = esp_timer_get_time();
+    while (!(REG_READ(DUMP_CTRL) & (1u << 18))) { ring_pump(); if (esp_timer_get_time() - began >= 100000) return false; }
     uint32_t w1 = esp_cpu_get_cycle_count();
     dump_halt(c->owner);
+    c->armed = false;
     memcpy(c->buf, DUMP_BUF, c->n * 4);
     uint32_t cg = c->cyc_go; int64_t tg = c->t_go;
-    cont_go(c);
+    /* This block is complete even if STOP cancels the next scheduled start. */
+    (void)cont_go(c);
     c->wait_cyc += w1 - w0; c->copy_cyc += esp_cpu_get_cycle_count() - w1;
     c->blk_t0 = tg; c->blk_gap = 0;
     if (c->have_prev) {
@@ -150,14 +181,18 @@ static bool cont_next(cont_t *c) {
     return true;
 }
 static void cont_stop(cont_t *c) {
-    int64_t lim = esp_timer_get_time() + 100000;
-    while (!(REG_READ(DUMP_CTRL) & (1u << 18)) && esp_timer_get_time() < lim) {}
-    dump_halt(c->owner);
+    if (c->armed) {
+        int64_t began = esp_timer_get_time();
+        while (!(REG_READ(DUMP_CTRL) & (1u << 18)) && esp_timer_get_time() - began < 100000) {}
+        dump_halt(c->owner);
+        c->armed = false;
+    }
     rx_analog_restore(c->analog);
     cont_last = *c;
 }
 /* Lines during a run: "CADJ <+-us>" shifts the grid, anything else stops. */
 static bool cont_poll(cont_t *c) {
+    if (c->cancelled) return true;
     char l[48];
     while (burst_serial_poll_run_line(l, sizeof(l))) {
         if (!strncmp(l, "CADJ", 4) && (l[4] == ' ' || l[4] == '\t')) {
@@ -223,9 +258,9 @@ static bool stream_run(unsigned bits, unsigned div, unsigned R1, unsigned R2, in
     memset(&cic, 0, sizeof(cic)); cic.R = R1; cic.sh = gbits + 9 > 14 ? gbits + 9 - 14 : 0;
     memset(fd, 0, sizeof(*fd)); fd->R = R2;
     static cont_t c;
-    cont_start(&c, div, cbuf, words);
+    bool started = cont_start(&c, div, cbuf, words);
     uint64_t out_idx = 0, produced = 0; uint32_t seq = 0, overruns = 0, pending_gap = 0;
-    bool stop = false; const char *why = "stop";
+    bool stop = !started; const char *why = "stop";
     int64_t last_progress = esp_timer_get_time(); unsigned last_tail = 0;
     while (!stop) {
         /* keep the ring from overflowing: a late halt only lengthens the reported gap */
@@ -293,10 +328,13 @@ static bool stream_run(unsigned bits, unsigned div, unsigned R1, unsigned R2, in
             frame_first += nout; nout = 0;
             st_cyc[3] += esp_cpu_get_cycle_count() - e0;
             if (limit && out_idx >= limit) { why = "limit"; stop = true; }
-            if (cont_poll(&c)) stop = true;
+            /* A STOP received while rearming belongs after this completed
+             * input block; finish its remaining frames before terminating. */
+            if (!c.cancelled && cont_poll(&c)) stop = true;
         }
         uint32_t c2 = esp_cpu_get_cycle_count();
         st_cyc[4] += c2 - c1; c.work_cyc += c2 - c1; st_blocks++;
+        if (c.cancelled) stop = true;
         if (st_tail != last_tail || !ring_used()) { last_tail = st_tail; last_progress = esp_timer_get_time(); }
         if (esp_timer_get_time() - last_progress > 2000000) { why = "stalled"; break; }
     }
@@ -368,8 +406,8 @@ static bool cspec_run(unsigned div, unsigned nfft, unsigned navg, unsigned mode,
     snprintf(h, sizeof(h), "OK CSPEC %u %u %u %u %u %u\n", hw_rates[div], nfft, navg, mode, words, lines);
     reply(h);
     static cont_t c;
-    cont_start(&c, div, cbuf, words);
-    uint32_t seq = 0, overruns = 0; bool stop = false; const char *why = "stop";
+    bool started = cont_start(&c, div, cbuf, words);
+    uint32_t seq = 0, overruns = 0; bool stop = !started; const char *why = "stop";
     int64_t last_progress = esp_timer_get_time(); unsigned last_tail = 0;
     while (!stop) {
         while (!stop && ring_used() > STREAM_RING / 2) {
@@ -447,8 +485,8 @@ static bool cpkt_run(unsigned div, unsigned dec, unsigned thr, unsigned pre, uns
     snprintf(h, sizeof(h), "OK CPKT %u %u %u %u %u %u\n", fin, dec, thr, pre, len, words);
     reply(h);
     static cont_t c;
-    cont_start(&c, div, cbuf, words);
-    uint32_t seq = 0, overruns = 0, floor = 0; uint64_t pk_total = 0; bool stop = false; const char *why = "stop";
+    bool started = cont_start(&c, div, cbuf, words);
+    uint32_t seq = 0, overruns = 0, floor = 0; uint64_t pk_total = 0; bool stop = !started; const char *why = "stop";
     int64_t last_progress = esp_timer_get_time(); unsigned last_tail = 0;
     while (!stop) {
         while (!stop && ring_used() > STREAM_RING / 2) {

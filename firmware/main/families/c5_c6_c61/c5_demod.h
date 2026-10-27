@@ -66,8 +66,8 @@ static bool vfm_run(unsigned div, vf_t *s) {
     snprintf(h, sizeof(h), "OK VFM %u %u %u %u %u %u %u %u\n", s->fin, s->D, s->px, s->std_force, s->pol_force, s->sel, s->rate_Bps, words);
     reply(h);
     static cont_t c;
-    cont_start(&c, div, cbuf, words);
-    uint32_t seq = 0, overruns = 0, pend_gap = 0, idle = 0; bool stop = false; const char *why = "stop";
+    bool started = cont_start(&c, div, cbuf, words);
+    uint32_t seq = 0, overruns = 0, pend_gap = 0, idle = 0; bool stop = !started; const char *why = "stop";
     int64_t last_progress = esp_timer_get_time(); unsigned last_tail = 0;
     while (!stop) {
         while (!stop && ring_used() > st_ring_size / 2) {
@@ -130,8 +130,8 @@ static bool gfsk_run(unsigned div, gf_t *g) {
              g->len, g->chan, words);
     reply(h);
     static cont_t c;
-    cont_start(&c, div, cbuf, words);
-    uint32_t seq = 0, overruns = 0; bool stop = false; const char *why = "stop";
+    bool started = cont_start(&c, div, cbuf, words);
+    uint32_t seq = 0, overruns = 0; bool stop = !started; const char *why = "stop";
     int64_t last_progress = esp_timer_get_time(); unsigned last_tail = 0;
     while (!stop) {
         while (!stop && ring_used() > STREAM_RING / 2) {

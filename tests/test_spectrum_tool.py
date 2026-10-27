@@ -9,9 +9,9 @@ import zlib
 from firmware.tools import check_spectrum as checker
 
 
-def spectrum_frame(index, detector):
+def spectrum_frame(index, detector, snapshot=True):
     body = struct.pack("<4sIQIHBBHBB", b"SPC1", index, index * 256, 256,
-                       1, 8 | detector, 0, 0, 8, 2) + bytes(256)
+                       1, (8 if snapshot else 0) | detector, 0, 0, 8, 2) + bytes(256)
     return body + struct.pack("<I", zlib.crc32(body))
 
 
@@ -25,6 +25,9 @@ class ProfilePort:
         self.frames = 0
         self.clock = 0.0
         self.writes = []
+        self.profiles = [[80000000, 0, 256, 1, 1, 0]]
+        self.make_frame = spectrum_frame
+        self.report = "SPECEND 0 0 1 256 100000 0 0 1 0 0 1 0"
 
     def write(self, data):
         self.writes.append(data)
@@ -36,13 +39,13 @@ class ProfilePort:
             self.pending.extend(b"CAPS SPECCAPS\n")
         elif data == b"SPECINFO?\n":
             self.pending.extend(b"SPECINFO " + json.dumps({
-                "profiles": [[80000000, 0, 256, 1, 1, 0]]}).encode() + b"\n")
+                "profiles": self.profiles}).encode() + b"\n")
         elif data.startswith(b"SPEC "):
             self.detector = int(data.split()[4])
             self.pending.extend(b"SPEC 256 80000000 256 2412\n")
             if not self.endless:
-                self.pending.extend(spectrum_frame(0, self.detector))
-                self.pending.extend(b"SPECEND 0 0 1 256 100000 0 0 1 0 0 1 0")
+                self.pending.extend(self.make_frame(0, self.detector))
+                self.pending.extend(self.report.encode())
                 if not self.partial_end:
                     self.pending.extend(b"\n")
         else:
@@ -55,7 +58,7 @@ class ProfilePort:
             if self.frames > 100:
                 raise AssertionError("checker ignored its capture duration")
             self.clock += 1.0
-            self.pending.extend(spectrum_frame(self.frames, self.detector))
+            self.pending.extend(self.make_frame(self.frames, self.detector))
         result = bytes(self.pending[:count])
         del self.pending[:count]
         return result
@@ -81,6 +84,41 @@ class SpectrumDeadlineTests(unittest.TestCase):
         self.assertEqual([run["frames"] for run in result["runs"]], [1, 1])
         self.assertEqual(result["after"], result["identity"])
         self.assertEqual(port.writes[-1], b"RELEASE\n")
+
+    def test_mean_frames_do_not_pass_the_maximum_detector_check(self):
+        port = ProfilePort()
+        port.make_frame = lambda index, detector: spectrum_frame(index, 0)
+        with self.assertRaisesRegex(RuntimeError, "detector"):
+            checker.check(port, 100)
+        self.assertEqual(port.detector, 1)
+        self.assertTrue(port.writes[-1].startswith(b"SPEC "))
+
+    def test_no_profiles_is_not_a_successful_profile_check(self):
+        port = ProfilePort()
+        port.profiles = []
+        with self.assertRaisesRegex(RuntimeError, "profiles"):
+            checker.check(port, 100)
+
+    def test_end_report_must_cover_the_requested_run_and_received_work(self):
+        # Report positions: elapsed_us, frames, drops, ffts, stopped_by_host.
+        for field, value in ((4, 99999), (7, 0), (8, -1), (10, 0), (11, 1)):
+            with self.subTest(field=field, value=value):
+                port = ProfilePort()
+                fields = port.report.split()[1:]
+                fields[field] = str(value)
+                port.report = "SPECEND " + " ".join(fields)
+                with self.assertRaisesRegex(RuntimeError, "report|completion"):
+                    checker.check(port, 100)
+                self.assertTrue(port.writes[-1].startswith(b"SPEC "))
+
+    def test_additional_processed_but_dropped_work_is_not_a_false_failure(self):
+        port = ProfilePort()
+        port.profiles[0][-1] = 1
+        port.make_frame = lambda index, detector: spectrum_frame(index, detector, snapshot=False)
+        port.report = "SPECEND 0 0 3 768 100000 0 0 3 2 0 3 0"
+        result = checker.check(port, 100)
+        self.assertEqual([run["ffts"] for run in result["runs"]], [1, 1])
+        self.assertEqual([run["report"][10] for run in result["runs"]], [3, 3])
 
     def test_nonterminating_stream_has_an_overall_deadline(self):
         port = ProfilePort(endless=True)

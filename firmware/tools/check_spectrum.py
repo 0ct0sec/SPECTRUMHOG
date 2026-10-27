@@ -75,7 +75,11 @@ def check(port, milliseconds, stats=False):
     if not line.startswith('SPECINFO '):
         raise RuntimeError(line)
     result['capabilities']=json.loads(line[9:])
-    for profile in result['capabilities']['profiles']:
+    capabilities=result['capabilities']
+    profiles=capabilities.get('profiles') if isinstance(capabilities,dict) else None
+    if not isinstance(profiles,list) or not profiles:
+        raise RuntimeError('Firmware advertised no spectrum profiles')
+    for profile in profiles:
         fs,rate,n,stride,units=profile[:5]
         for detector in (0,1):
             header=command(port,f'SPEC {milliseconds} {stride} {units} {detector} {rate} {n}'+(' 1' if stats else '')).split()
@@ -93,6 +97,13 @@ def check(port, milliseconds, stats=False):
                     if len(report)!=13 or report[0]!='SPECEND' or int(report[1])!=0:
                         raise RuntimeError(f'Capture failed for {profile}, detector {detector}: {report}')
                     run['report']=[int(v) for v in report[1:]]
+                    summary=run['report']
+                    # A successful timed run was not stopped by another host,
+                    # and cannot report less work than its received frames.
+                    # Continuous backends may process additional dropped work.
+                    if (min(summary)<0 or summary[11]!=0 or summary[4]<milliseconds*1000
+                            or summary[7]<run['frames'] or summary[10]<run['ffts']):
+                        raise RuntimeError(f'Invalid completion report for {profile}: {report}')
                     break
                 if magic==b'SPS1':
                     frame=magic+exact(port,36,capture_deadline)
@@ -110,6 +121,8 @@ def check(port, milliseconds, stats=False):
                     raise RuntimeError('Frame CRC mismatch')
                 if 1<<frame[26]!=n or frame[27]!=2:
                     raise RuntimeError('Unexpected FFT shape or power encoding')
+                if frame[22]&1!=detector:
+                    raise RuntimeError('Spectrum frame uses the wrong detector')
                 index=int.from_bytes(frame[8:16],'little')
                 ffts=int.from_bytes(frame[20:22],'little')
                 if index<=previous or not ffts:

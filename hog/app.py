@@ -142,6 +142,7 @@ class App:
         self.demo = demo
         self.overlay: Optional[widgets.Overlay] = None
         self.overlay_kind = ""
+        self._help_width = 0
         self.wf = widgets.Waterfall(10)
         self.wf_mode = ""
         self._wf_pending = None
@@ -391,6 +392,7 @@ class App:
     def open_overlay(self, kind: str):
         s = self.state
         if kind == "help":
+            self._help_width = self.scr.w
             self.overlay = widgets.Overlay("SPECTRUMHOG %s  HELP" % VERSION, help_lines(self.scr.w), footer="Esc close")
         elif kind == "log":
             with self.lock:
@@ -614,6 +616,7 @@ class App:
             self.open_overlay("capture")
         elif key == "z":
             self.auto_range = True
+            self._range_snap = 3
         elif key in ("[", "]", "{", "}"):
             self.auto_range = False
             if key == "[":
@@ -635,21 +638,31 @@ class App:
         self.scr.flush()
         return True
 
-    def _range(self, data: Optional[np.ndarray]):
+    def _range(self, data: Optional[np.ndarray], peak: Optional[np.ndarray] = None):
         if not self.auto_range or data is None or len(data) == 0:
             return self.lo_db, self.hi_db
         finite = data[np.isfinite(data)]
         if len(finite) == 0:
             return self.lo_db, self.hi_db
-        lo = float(np.percentile(finite, 8)) - 6.0
-        hi = float(finite.max()) + 8.0
-        hi = max(hi, lo + 30.0)
+        floor = float(np.percentile(finite, 8))
+        top = float(finite.max())
+        if peak is not None:
+            held = peak[np.isfinite(peak)]
+            if len(held):
+                # The peak-hold line is part of the picture: off the top of
+                # the plot it would sit in the label row.
+                top = max(top, float(held.max()))
+        lo = floor - 6.0
+        hi = max(top + 8.0, lo + 30.0)
         # smooth so the plot does not jump; snap after a band or mode change
-        snap = self._range_snap > 0
-        if snap:
+        if self._range_snap > 0:
             self._range_snap -= 1
-        self.lo_db = lo if snap else 0.85 * self.lo_db + 0.15 * lo
-        self.hi_db = hi if snap else 0.85 * self.hi_db + 0.15 * hi
+            self.lo_db, self.hi_db = lo, hi
+        else:
+            # Easing must not lag the data: a burst above the eased ceiling
+            # clipped at the top row for several frames, which hid its level.
+            self.lo_db = min(0.85 * self.lo_db + 0.15 * lo, floor - 1.0)
+            self.hi_db = max(0.85 * self.hi_db + 0.15 * hi, top + 1.0)
         return self.lo_db, self.hi_db
 
     def draw(self):
@@ -780,12 +793,18 @@ class App:
         widgets.draw_menu_bar(scr, scr.h - 1, keys, theme.MENU_BG, theme.MENU_FG, theme.CYAN)
         if self.tune_entry is not None:
             t = " tune %s_ MHz " % self.tune_entry
-            scr.put(max(2, scr.w - 2 - len(t)), 2, t, theme.BLACK, theme.YELLOW, True)
+            scr.put(max(2, scr.w - 2 - len(t)), 2, t, theme.BLACK, theme.YELLOW, True, maxw=scr.w - 4)
         elif self.toast and time.monotonic() < self.toast_until:
+            # A long message is cut inside the frame, not drawn over its border.
             t = " %s " % self.toast
-            scr.put(scr.w - 2 - len(t), 2, t, theme.BLACK, theme.YELLOW, True)
+            scr.put(max(2, scr.w - 2 - len(t)), 2, t, theme.BLACK, theme.YELLOW, True, maxw=scr.w - 4)
         if self.overlay:
-            if self.overlay_kind == "radio":
+            if self.overlay_kind == "help" and self._help_width != scr.w:
+                # Two columns were chosen for the width at opening time; a
+                # narrower terminal clipped the right column.
+                self._help_width = scr.w
+                self.overlay.lines = help_lines(scr.w)
+            elif self.overlay_kind == "radio":
                 self.overlay.lines = self._radio_lines()
             elif self.overlay_kind == "survey":
                 self.overlay.lines = self._survey_lines()
@@ -845,7 +864,7 @@ class App:
         else:
             cols = widgets.resample_max(data, plot_w)
             pk = widgets.resample_max(peak, plot_w) if peak is not None and peak_hold else None
-            lo, hi = self._range(cols)
+            lo, hi = self._range(cols, pk)
             markers = []
             if self.show_labels:
                 if f0 < 3000:
@@ -1046,9 +1065,10 @@ class App:
                             if up:
                                 break
                 period = 1.0 / fps
+                next_frame = time.monotonic()
                 while not self.quit:
                     if not self.headless:
-                        key = self._read_key(period)
+                        key = self._read_key(max(0.0, next_frame - time.monotonic()))
                         while key is not None and not self.quit:
                             if isinstance(key, tuple) and key[0] == "mouse":
                                 self._handle_mouse(*key[1:])
@@ -1064,8 +1084,17 @@ class App:
                             if abs(mhz - self.state.centre_mhz) >= 0.5:
                                 self.engine.post("centre", mhz)
                     else:
-                        time.sleep(period)
+                        time.sleep(max(0.0, next_frame - time.monotonic()))
                     now = time.monotonic()
+                    # The wait ends at the frame deadline, not a whole period
+                    # after the previous draw finished, so drawing time does
+                    # not lower the frame rate. A frame drawn early for a key,
+                    # or more than a period late after a stall, starts a new
+                    # cadence instead of a run of catch-up frames.
+                    if now - period <= next_frame <= now:
+                        next_frame += period
+                    else:
+                        next_frame = now + period
                     self.fps = 0.9 * self.fps + 0.1 / max(1e-3, now - self._last_frame) if self.fps else fps
                     self._last_frame = now
                     self.draw()

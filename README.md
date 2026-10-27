@@ -117,6 +117,14 @@ Changing receiver settings while paused hides data from the old settings
 until acquisition resumes. Delayed drawing does not make a spectrum or
 waterfall row younger.
 
+The automatic dB range follows a burst and the peak-hold line at once, so
+neither clips at the top of the plot, and eases back slowly afterwards; `z`
+settles on the current data immediately. `--fps` is the drawing cadence:
+drawing time counts towards each frame, and a frame drawn early for a key or
+late after a stall starts a fresh cadence. The help panel re-chooses one or
+two columns when the terminal is resized, and a long notice is cut inside the
+frame.
+
 The capture panel refreshes its frequency and sample rate as queued controls
 take effect. Enter saves the settings last shown for that request; later
 controls do not change it. Multiple confirmed captures remain queued, and

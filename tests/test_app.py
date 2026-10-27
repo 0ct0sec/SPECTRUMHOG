@@ -556,6 +556,116 @@ class AppTests(unittest.TestCase):
             self.assertIsNone(app._pop_key(0.03))
         self.assertEqual(app._keybuf, b"")
 
+    def test_auto_range_keeps_a_burst_and_the_peak_hold_inside_the_plot(self):
+        app = self.app()
+        app.state.pano = np.full(600, -60.0)
+        app.state.pano_peak = np.full(600, -60.0)
+        app.state.pano_rows = 1
+        app.state.pano_measurement = app.engine._measure_spectrum(
+            app.state.pano, app.state.pano_f0, app.state.pano_f1, "pano", time.monotonic())
+        for _ in range(6):
+            app.draw()
+        self.assertLess(app.hi_db, -30.0)
+        app.state.pano[300:320] = -5.0
+        app.draw()
+        self.assertGreater(app.hi_db, -5.0)
+        self.assertNotIn("█", app.scr.dump_text().split("\n")[2])
+        app.state.pano[300:320] = -60.0
+        app.state.pano_peak[300:320] = -5.0
+        app.draw()
+        self.assertGreater(app.hi_db, -5.0)
+        self.assertNotIn("▔", app.scr.dump_text().split("\n")[2])
+        for _ in range(40):
+            app.draw()
+        self.assertGreater(app.hi_db, -5.0)
+        app.state.pano_peak[300:320] = -60.0
+        for _ in range(40):
+            app.draw()
+        self.assertLess(app.hi_db, -30.0)
+
+    def test_auto_range_key_settles_at_once(self):
+        app = self.measured_app()
+        app.state.paused = False
+        app.handle_key("{")
+        app.handle_key("{")
+        manual_hi = app.hi_db
+        app.handle_key("z")
+        app.draw()
+        self.assertTrue(app.auto_range)
+        self.assertNotAlmostEqual(app.hi_db, 0.85 * manual_hi + 0.15 * -12.0, places=1)
+        self.assertAlmostEqual(app.hi_db, -12.0)
+
+    def test_help_overlay_relayouts_for_the_new_width(self):
+        app = self.app()
+        app.scr.resize((124, 27))
+        app.handle_key("h")
+        app.draw()
+        self.assertIn("MODES                                     RECEIVER", app.scr.dump_text())
+        app.scr.resize((80, 24))
+        app.draw()
+        text = app.scr.dump_text()
+        self.assertNotIn("MODES                                     RECEIVER", text)
+        self.assertIn("panorama 2.4 GHz / 5 GHz", text)
+        app.scr.resize((124, 27))
+        app.draw()
+        self.assertIn("MODES                                     RECEIVER", app.scr.dump_text())
+
+    def test_long_toast_and_entry_stay_inside_the_frame(self):
+        app = self.app()
+        app.say("x" * 300)
+        app.draw()
+        row = app.scr.dump_text().split("\n")[2]
+        self.assertEqual(row[0], "║")
+        self.assertEqual(row[-1], "║")
+        self.assertIn("xxx", row)
+        app.toast = ""
+        app.handle_key("f")
+        app.draw()
+        row = app.scr.dump_text().split("\n")[2]
+        self.assertEqual(row[0], "║")
+        self.assertIn("tune _ MHz", row)
+
+    def test_frame_deadline_discounts_drawing_time(self):
+        app = self.interactive_app()
+        app.state.connected = True
+        clock = [100.0]
+        waits = []
+
+        def read_key(timeout):
+            waits.append(round(timeout, 3))
+            clock[0] += timeout
+            return None
+
+        def draw():
+            clock[0] += 0.03
+
+        app._read_key = read_key
+        app.draw = draw
+        with patch("hog.app.time.monotonic", side_effect=lambda: clock[0]):
+            app.run(frames=4, fps=10.0)
+        self.assertEqual(waits[-3:], [0.07, 0.07, 0.07])
+
+    def test_frame_deadline_does_not_pile_up_after_a_stall(self):
+        app = self.interactive_app()
+        app.state.connected = True
+        clock = [100.0]
+        waits = []
+        draws = iter((0.5, 0.01, 0.01))
+
+        def read_key(timeout):
+            waits.append(round(timeout, 3))
+            clock[0] += timeout
+            return None
+
+        def draw():
+            clock[0] += next(draws)
+
+        app._read_key = read_key
+        app.draw = draw
+        with patch("hog.app.time.monotonic", side_effect=lambda: clock[0]):
+            app.run(frames=3, fps=10.0)
+        self.assertEqual(waits[-2:], [0.0, 0.09])
+
 
 if __name__ == "__main__":
     unittest.main()

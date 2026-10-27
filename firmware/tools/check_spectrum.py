@@ -11,19 +11,44 @@ import time
 import zlib
 
 
-def exact(port, count):
-    data=bytearray()
-    while len(data)<count:
-        chunk=port.read(count-len(data))
-        if not chunk:
-            raise TimeoutError(f'Short response: {len(data)}/{count} bytes')
-        data.extend(chunk)
-    return bytes(data)
+def read_deadline(port):
+    return time.monotonic() + (5 if port.timeout is None else port.timeout)
+
+
+def exact(port, count, deadline=None):
+    if deadline is None:
+        deadline = read_deadline(port)
+    previous_timeout = port.timeout
+    data = bytearray()
+    try:
+        while len(data) < count:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f'Response deadline exceeded: {len(data)}/{count} bytes')
+            port.timeout = remaining if previous_timeout is None else min(previous_timeout, remaining)
+            chunk = port.read(count - len(data))
+            if not chunk:
+                raise TimeoutError(f'Short response: {len(data)}/{count} bytes')
+            data.extend(chunk)
+        return bytes(data)
+    finally:
+        port.timeout = previous_timeout
+
+
+def read_line(port, deadline=None):
+    if deadline is None:
+        deadline = read_deadline(port)
+    data = bytearray()
+    while len(data) < 16384:
+        data.extend(exact(port, 1, deadline))
+        if data.endswith(b'\n'):
+            return bytes(data)
+    raise RuntimeError('Response line exceeds 16384 bytes')
 
 
 def command(port, text):
     port.write((text+'\n').encode('ascii'))
-    return port.readline().decode('ascii').strip()
+    return read_line(port).decode('ascii').strip()
 
 
 def check(port, milliseconds, stats=False):
@@ -31,7 +56,11 @@ def check(port, milliseconds, stats=False):
     port.timeout=.2
     while time.monotonic()<deadline:
         port.write(b'\nRELEASE\n')
-        if port.readline().strip()==b'OK':
+        try:
+            reply=read_line(port,min(deadline,read_deadline(port)))
+        except TimeoutError:
+            continue
+        if reply.strip()==b'OK':
             break
     else:
         raise TimeoutError('Could not synchronize the serial lease')
@@ -54,16 +83,19 @@ def check(port, milliseconds, stats=False):
                 raise RuntimeError(f'Unexpected start: {header}')
             run={'profile':profile,'detector':detector,'frames':0,'ffts':0,'stats':[]}
             previous=-1
+            # A responsive but broken device can keep sending frames forever.
+            # Bound the whole capture as well as each individual serial read.
+            capture_deadline=time.monotonic()+milliseconds/1000.0+5.0
             while True:
-                magic=exact(port,4)
+                magic=exact(port,4,capture_deadline)
                 if magic==b'SPEC':
-                    report=(magic+port.readline()).decode('ascii').strip().split()
+                    report=(magic+read_line(port,capture_deadline)).decode('ascii').strip().split()
                     if len(report)!=13 or report[0]!='SPECEND' or int(report[1])!=0:
                         raise RuntimeError(f'Capture failed for {profile}, detector {detector}: {report}')
                     run['report']=[int(v) for v in report[1:]]
                     break
                 if magic==b'SPS1':
-                    frame=magic+exact(port,36)
+                    frame=magic+exact(port,36,capture_deadline)
                     if zlib.crc32(frame[:-4])!=int.from_bytes(frame[-4:],'little'):raise RuntimeError('Statistics CRC mismatch')
                     def u16(at):return int.from_bytes(frame[at:at+2],'little')
                     def u32(at):return int.from_bytes(frame[at:at+4],'little')
@@ -73,7 +105,7 @@ def check(port, milliseconds, stats=False):
                     continue
                 if magic!=b'SPC1':
                     raise RuntimeError(f'Lost framing: {magic!r}')
-                frame=magic+exact(port,n+28)
+                frame=magic+exact(port,n+28,capture_deadline)
                 if zlib.crc32(frame[:-4])!=int.from_bytes(frame[-4:],'little'):
                     raise RuntimeError('Frame CRC mismatch')
                 if 1<<frame[26]!=n or frame[27]!=2:
@@ -110,7 +142,7 @@ def main():
     import serial
     # Match C5Radio's line states. Lowering DTR/RTS here can pulse the USB
     # Serial/JTAG reset when handing the running radio from one tool to another.
-    port=serial.Serial(args.port,baudrate=args.baud,timeout=5)
+    port=serial.Serial(args.port,baudrate=args.baud,timeout=5,write_timeout=5)
     try:
         print(json.dumps(check(port,args.milliseconds,args.stats),indent=2))
     finally:

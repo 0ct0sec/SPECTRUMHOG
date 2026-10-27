@@ -82,6 +82,26 @@ static int64_t cgrid_t0; static uint32_t cgrid_period;   /* CGRID: schedule of t
 static cont_t cont_last;                                  /* CSTAT? */
 static uint64_t cs_cyc[3];   /* cumulative FFT, line processing and framing cycles */
 
+/* scanf's unsigned conversions accept negative values and can wrap large
+ * inputs. Grid timestamps and periods must stay within their clock types. */
+static bool grid_unsigned(const char **cursor, uint64_t limit, uint64_t *value) {
+    const char *p = *cursor;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p == '+') p++;
+    if (*p < '0' || *p > '9') return false;
+    uint64_t result = 0;
+    do {
+        unsigned digit = (unsigned)(*p++ - '0');
+        if (result > (limit - digit) / 10) return false;
+        result = result * 10 + digit;
+    } while (*p >= '0' && *p <= '9');
+    if (*p && *p != ' ' && *p != '\t') return false;
+    while (*p == ' ' || *p == '\t') p++;
+    *cursor = p;
+    *value = result;
+    return true;
+}
+
 static void IRAM_ATTR cont_go(cont_t *c) {
     if (c->grid_period) {
         int64_t now = esp_timer_get_time();
@@ -138,9 +158,27 @@ static void cont_stop(cont_t *c) {
 }
 /* Lines during a run: "CADJ <+-us>" shifts the grid, anything else stops. */
 static bool cont_poll(cont_t *c) {
-    char l[48]; int32_t d; char x;
+    char l[48];
     while (burst_serial_poll_run_line(l, sizeof(l))) {
-        if (sscanf(l, "CADJ %" SCNd32 " %c", &d, &x) == 1) { if (c->grid_period) c->grid_next += d; continue; }
+        if (!strncmp(l, "CADJ", 4) && (l[4] == ' ' || l[4] == '\t')) {
+            const char *args = l + 4;
+            while (*args == ' ' || *args == '\t') args++;
+            bool negative = *args == '-';
+            if (negative && (*++args < '0' || *args > '9')) return true;
+            uint64_t magnitude;
+            if (!grid_unsigned(&args, (uint64_t)INT32_MAX + negative, &magnitude) || *args) return true;
+            int64_t delta = negative ? -(int64_t)magnitude : (int64_t)magnitude;
+            if (c->grid_period) {
+                /* An invalid adjustment stops the run like other invalid
+                 * controls; never wrap the scheduled clock or its next step. */
+                if ((delta < 0 && c->grid_next < -delta) ||
+                    (delta >= 0 && c->grid_next > INT64_MAX - c->grid_period - delta)) return true;
+                int64_t next = c->grid_next + delta;
+                if (next > INT64_MAX - c->grid_period) return true;
+                c->grid_next = next;
+            }
+            continue;
+        }
         return true;
     }
     return false;
@@ -474,10 +512,14 @@ static bool cont_command(const char *line) {
     unsigned rate, bits = 0; char extra; int32_t off = 0; int m;
     /* CGRID <t0_us> <period_us>: block starts of the next continuous run at
      * t0 + k*period (board clock, TIME?); CGRID 0 0 = free-running. */
-    uint32_t per; int64_t t0g;
-    if (sscanf(line, "CGRID %" SCNd64 " %" SCNu32 " %c", &t0g, &per, &extra) == 2) {
-        if (per && per < 200) { reply("ERR cgrid_args\n"); return true; }
-        cgrid_t0 = per ? t0g : 0; cgrid_period = per; reply("OK\n"); return true;
+    if (!strncmp(line, "CGRID", 5) && (!line[5] || line[5] == ' ' || line[5] == '\t')) {
+        const char *args = line + 5;
+        uint64_t t0g, per;
+        if (!grid_unsigned(&args, INT64_MAX, &t0g) || !grid_unsigned(&args, UINT32_MAX, &per) || *args ||
+            (per && (per < 200 || t0g > (uint64_t)INT64_MAX - per))) {
+            reply("ERR cgrid_args\n"); return true;
+        }
+        cgrid_t0 = per ? (int64_t)t0g : 0; cgrid_period = (uint32_t)per; reply("OK\n"); return true;
     }
     if (!strcmp(line, "CSTAT?")) {
         const cont_t *c = &cont_last; char h[288]; unsigned b = c->blocks ? c->blocks : 1;

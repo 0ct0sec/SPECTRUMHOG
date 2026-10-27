@@ -29,6 +29,9 @@ static bool rx_ready, stop_sweep, preserve_capture;
 static int64_t opt_last_t0;
 static char output[65536];
 static size_t output_len;
+static int64_t timer_us;
+static const char *run_control;
+static bool run_control_idle;
 
 static bool send_bytes(const void *p, size_t n) {
     assert(output_len + n < sizeof(output));
@@ -46,7 +49,7 @@ static void *heap_caps_malloc(size_t n, unsigned caps) {
 }
 static size_t heap_caps_get_largest_free_block(unsigned caps) { (void)caps; return sizeof(dump); }
 static uint32_t esp_cpu_get_cycle_count(void) { static uint32_t t; return ++t; }
-static int64_t esp_timer_get_time(void) { static int64_t t; return ++t; }
+static int64_t esp_timer_get_time(void) { return ++timer_us; }
 static uint32_t esp_rom_crc32_le(uint32_t c, const uint8_t *p, size_t n) { (void)p; (void)n; return c; }
 static bool frequency_valid(unsigned f) { return rx_frequency_valid(f); }
 static void prepare_rx(void) { assert(frequency_valid(frequency_mhz)); tune_calls++; }
@@ -71,7 +74,15 @@ static bool burst_serial_ring_start(uint8_t *p, unsigned n, volatile unsigned *h
     (void)p; (void)n; (void)head; (void)tail; return false;
 }
 static void burst_serial_ring_stop(void) {}
-static int burst_serial_poll_run_line(char *line, size_t n) { assert(n >= 5); strcpy(line, "STOP"); return 1; }
+static int burst_serial_poll_run_line(char *line, size_t n) {
+    const char *control = run_control;
+    if (!control && run_control_idle) return 0;
+    if (!control) control = "STOP";
+    assert(strlen(control) < n);
+    strcpy(line, control);
+    run_control = NULL;
+    return 1;
+}
 static void rx_analog_apply(unsigned *p) { p[0] = p[1] = 0; }
 static void rx_analog_restore(const unsigned *p) { (void)p; }
 static void dump_arm(unsigned div, unsigned n, bool upper, uint32_t *owner) {
@@ -109,6 +120,9 @@ static void reset(void) {
     frequency_mhz = 2412;
     stop_sweep = false;
     preserve_capture = false;
+    timer_us = 0;
+    run_control = NULL;
+    run_control_idle = false;
 }
 
 static void test_invalid_dimensions(void) {
@@ -338,6 +352,97 @@ static void test_continuous_stats_output_bounds(void) {
     }
 }
 
+static void test_cgrid_argument_bounds(void) {
+    reset();
+    assert(cont_command("CGRID 1000 200"));
+    const char *invalid[] = {
+        "CGRID", "CGRID 0", "CGRID 0 200 extra", "CGRID 1000x 200",
+        "CGRID -1 200", "CGRID -9223372036854775808 200", "CGRID -18446744073709551615 200",
+        "CGRID 9223372036854775808 200", "CGRID 18446744073709551616 200",
+        "CGRID 9223372036854775807 200", "CGRID 9223372036854775608 200",
+        "CGRID 0 -200", "CGRID 0 4294967296", "CGRID 0 18446744073709551616",
+        "CGRID 0 1", "CGRID 0 199", "CGRID 0 200x",
+    };
+    for (unsigned j = 0; j < sizeof(invalid) / sizeof(invalid[0]); j++) {
+        reset();
+        assert(cont_command(invalid[j]));
+        assert(!strcmp(output, "ERR cgrid_args\n"));
+        assert(cgrid_t0 == 1000 && cgrid_period == 200);
+        assert(!capture_calls && !tune_calls);
+    }
+    struct { const char *line; int64_t start; uint32_t period; } valid[] = {
+        {"CGRID 0 0", 0, 0}, {"CGRID 1000 0", 0, 0}, {"CGRID 0 200", 0, 200},
+        {"CGRID\t+1000\t+200  ", 1000, 200},
+        {"CGRID 9223372036854775607 200", INT64_MAX - 200, 200},
+        {"CGRID 9223372032559808512 4294967295", INT64_MAX - UINT32_MAX, UINT32_MAX},
+    };
+    for (unsigned j = 0; j < sizeof(valid) / sizeof(valid[0]); j++) {
+        reset();
+        assert(cont_command(valid[j].line));
+        assert(!strcmp(output, "OK\n"));
+        assert(cgrid_t0 == valid[j].start && cgrid_period == valid[j].period);
+    }
+    assert(cont_command("CGRID 0 0"));
+}
+
+static void test_cgrid_scheduling(void) {
+    struct { const char *line; int64_t now, next, earliest; unsigned slips, late; } cases[] = {
+        {"CGRID 0 200", 1000, 3201, 3001, 0, 0},
+        {"CGRID 2000 200", 1000, 2200, 2000, 0, 0},
+        {"CGRID 100 200", 1000, 1300, 1100, 5, 0},
+        {"CGRID 1000 200", 1009, 1200, 1010, 0, 1},
+    };
+    uint32_t buffer[256];
+    cont_t c;
+    for (unsigned j = 0; j < sizeof(cases) / sizeof(cases[0]); j++) {
+        reset();
+        assert(cont_command(cases[j].line));
+        timer_us = cases[j].now;
+        cont_start(&c, 4, buffer, 256);
+        assert(c.grid_next == cases[j].next);
+        assert(c.t_go >= cases[j].earliest && c.t_go < cases[j].earliest + 10);
+        assert(c.slips == cases[j].slips && c.late == cases[j].late);
+        cont_stop(&c);
+    }
+    reset();
+    assert(cont_command("CGRID 0 0"));
+    timer_us = 1000;
+    cont_start(&c, 4, buffer, 256);
+    assert(c.grid_period == 0 && c.t_go < 1010);
+    cont_stop(&c);
+}
+
+static void test_cgrid_adjustment_bounds(void) {
+    struct { const char *line; int64_t start, expected; bool stop; } cases[] = {
+        {"CADJ +50", 1000, 1050, false}, {"CADJ -1000", 1000, 0, false},
+        {"CADJ -1001", 1000, 1000, true},
+        {"CADJ 2147483647", 0, INT32_MAX, false},
+        {"CADJ -2147483648", 2147483648LL, 0, false},
+        {"CADJ 1", INT64_MAX - 201, INT64_MAX - 200, false},
+        {"CADJ 0", INT64_MAX - 200, INT64_MAX - 200, false},
+        {"CADJ 1", INT64_MAX - 200, INT64_MAX - 200, true},
+        {"CADJ 2147483647", INT64_MAX - 200, INT64_MAX - 200, true},
+        {"CADJ 2147483648", 1000, 1000, true},
+        {"CADJ -2147483649", 1000, 1000, true},
+        {"CADJ 4294967296", 1000, 1000, true},
+        {"CADJ 18446744073709551616", 1000, 1000, true},
+        {"CADJ -+1", 1000, 1000, true}, {"CADJ 1 extra", 1000, 1000, true},
+    };
+    for (unsigned j = 0; j < sizeof(cases) / sizeof(cases[0]); j++) {
+        reset();
+        cont_t c = {.grid_next = cases[j].start, .grid_period = 200};
+        run_control = cases[j].line;
+        run_control_idle = true;
+        assert(cont_poll(&c) == cases[j].stop);
+        assert(c.grid_next == cases[j].expected);
+    }
+    reset();
+    cont_t c = {.grid_next = 1000, .grid_period = 0};
+    run_control = "CADJ -2147483648";
+    run_control_idle = true;
+    assert(!cont_poll(&c) && c.grid_next == 1000);
+}
+
 int main(void) {
     test_invalid_dimensions();
     test_valid_dimensions();
@@ -351,6 +456,9 @@ int main(void) {
     test_continuous_stats_totals();
     test_continuous_stats_follow_latest_run();
     test_continuous_stats_output_bounds();
+    test_cgrid_argument_bounds();
+    test_cgrid_scheduling();
+    test_cgrid_adjustment_bounds();
     puts("PASS C5 command bounds, sweep steps and CIC wrap");
     return 0;
 }

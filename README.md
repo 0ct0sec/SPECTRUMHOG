@@ -151,6 +151,9 @@ python3 -m hog --demo --frames 12 --size 124x27 --dump /tmp/hog-frame.txt
 `--frames` takes a positive count; `--fps` takes a finite, positive frame rate
 (12 by default). `--size` needs at least 40 columns and 12 rows. Interactive
 runs need a terminal on both input and output; use `--frames` in scripts.
+If an interactive terminal shrinks below 40x12, hog shows a resize prompt
+and keeps the current view and open panel. Resize it to resume the display,
+or press `q` or Ctrl-C to quit. Other keys are ignored while the panel is hidden.
 
 ## Status (2026-10-22, on the bench)
 

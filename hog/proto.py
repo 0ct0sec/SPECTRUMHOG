@@ -587,12 +587,10 @@ class C5Radio:
                         raise HogProtocolError("unexpected %s completion: %s" % (end_token, line))
                     self._finish_stream(end_token, line)
                     return line
-                try:
-                    frame_reader(p)
-                except HogProtocolError:
-                    raise
-                except HogError:
-                    pass
+                # Once a frame header has declared a binary payload, a
+                # timeout leaves us inside that payload. Its remaining bytes
+                # cannot be searched for an END line; the link needs resync.
+                frame_reader(p)
             raise HogTimeout("no END %s after STOP" % end_token)
         except HogCancelled:
             self._cancel_stream()

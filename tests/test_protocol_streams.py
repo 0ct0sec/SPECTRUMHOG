@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 0ct0 <0ct0sec@users.noreply.github.com>
 """Stream boundaries and quiet BLE receivers must remain controllable."""
+import binascii
 import threading
 import unittest
 from unittest.mock import Mock, patch
@@ -190,6 +191,32 @@ class ProtocolStreamTests(unittest.TestCase):
         radio._payload = Mock(return_value=b"xx")
         self.assertEqual(radio.gfsk_stop(), "END GFSK done")
         radio._payload.assert_called_once_with(2, "12345678")
+
+    def test_stop_payload_timeout_cannot_promote_binary_bytes_to_an_end_reply(self):
+        for kind in ("CSPEC", "GFSK"):
+            with self.subTest(kind=kind):
+                radio = C5Radio(port="fake", timeout=0)
+                radio.write_line = Mock()
+                size = 256 if kind == "CSPEC" else 64
+                partial = ("END " + kind + (" 1 1 0 0 stop\n" if kind == "CSPEC"
+                                           else " 1 1 0 0 1 1 1 stop\n")).encode()
+                complete = partial.ljust(size, b"\x00")
+                crc = "%08x" % binascii.crc32(complete)
+                if kind == "CSPEC":
+                    header = "OK CSPEC 10000000 256 16 1 4096 1\nSPL 1 100 1 256 1 0 %s\n" % crc
+                else:
+                    header = "OK GFSK 8000000 2 4000000 4 0\nGPK 1 100 64 1 -400 0 250000 0 %s\n" % crc
+                radio._buf.extend(header.encode() + partial)
+                if kind == "CSPEC":
+                    radio.cspec_start(3, 256, 16)
+                else:
+                    radio.gfsk_start()
+                with self.assertRaisesRegex(HogTimeout, "payload bytes"):
+                    getattr(radio, kind.lower() + "_stop")()
+                self.assertEqual(radio._buf, partial)
+                self.assertIsNone(radio._stream_end)
+                self.assertIsNone(radio._stream_kind)
+                self.assertTrue(radio.tickle)
 
     def test_quiet_receiver_can_be_polled_without_a_link_error(self):
         radio = self.radio("GFSK")

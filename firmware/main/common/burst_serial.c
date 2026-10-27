@@ -32,6 +32,11 @@ static struct {
     bool overflow;
     int64_t last_byte;
 } input[BURST_SERIAL_COUNT];
+static struct {
+    char line[COMMAND_SIZE];
+    size_t used;
+    bool overflow;
+} run_input;
 
 /* Transport commands are consumed here for every receiver backend. The ACK
  * is completely transmitted at the old rate before changing UART0. The rate
@@ -223,17 +228,23 @@ void burst_serial_ring_stop(void) {
 /* Non-blocking line reader for long-running commands: true once a complete
  * line is in buf (NUL-terminated, carriage returns dropped). */
 bool burst_serial_poll_run_line(char *buf, size_t capacity) {
-    static char acc[COMMAND_SIZE];
-    static size_t used;
+    if (!capacity) return false;
     char ch;
     for (unsigned k = 0; k < 64; ++k) {
         if (read_port(active_port, &ch, 1) != 1) return false;
         if (ch == '\r') continue;
-        if (ch != '\n') { if (used < sizeof(acc) - 1) acc[used++] = ch; continue; }
-        size_t n = used < capacity - 1 ? used : capacity - 1;
-        memcpy(buf, acc, n);
+        if (ch != '\n') {
+            if (run_input.used < sizeof(run_input.line) - 1)
+                run_input.line[run_input.used++] = ch;
+            else run_input.overflow = true;
+            continue;
+        }
+        /* An invalid control must stop the run, never become a valid CADJ
+         * after its trailing bytes are silently truncated. */
+        size_t n = run_input.overflow || run_input.used >= capacity ? 0 : run_input.used;
+        memcpy(buf, run_input.line, n);
         buf[n] = '\0';
-        used = 0;
+        memset(&run_input, 0, sizeof(run_input));
         return true;
     }
     return false;
@@ -248,6 +259,7 @@ void burst_serial_drain_stop(void) {
         else break;
     }
     memset(&input[active_port], 0, sizeof(input[active_port]));
+    memset(&run_input, 0, sizeof(run_input));
 }
 
 int burst_serial_poll_line(char *line, size_t capacity) {

@@ -20,7 +20,8 @@ bool burst_serial_stop_requested(void);
 
 /* Helpers for long-running commands (active port only):
  * try_send: non-blocking, returns the bytes accepted by the hardware FIFO.
- * poll_run_line: non-blocking line reader, true once a complete line is in buf.
+ * poll_run_line: non-blocking line reader, true once a complete line is in buf;
+ * an overlong line becomes an empty stop request, never a truncated control.
  * drain_stop: discard the rest of a stop request and any partial line.
  * ring_*: native USB only, an ISR drains a caller-owned byte ring (head/tail
  * are free-running byte counters); start returns false on other ports. */

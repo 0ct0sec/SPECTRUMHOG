@@ -184,6 +184,7 @@ class C5Radio:
         self._quiet_since = None
         self._stream_kind: Optional[str] = None
         self._stream_end: Optional[tuple[str, str]] = None
+        self._cspec_shape: Optional[tuple[int, int, int]] = None
         self.log: Callable[[str], None] = lambda s: None
 
     # ------------------------------------------------------------ transport
@@ -278,6 +279,7 @@ class C5Radio:
         same nonce is reused for every attempt so a late echo still matches."""
         self._stream_kind = None
         self._stream_end = None
+        self._cspec_shape = None
         # Attaching to a running board does not reset its tuning. The next
         # frequency command must establish it even when it matches boot's
         # default or this client's last cached value.
@@ -492,6 +494,7 @@ class C5Radio:
         self._quiet_since = None
         self._stream_kind = kind
         self._stream_end = None
+        self._cspec_shape = None
         self.write_line(line)
         head = self.read_line()
         self.log("< " + head)
@@ -504,11 +507,11 @@ class C5Radio:
             raise HogError("%s -> %s" % (line, head))
         p = head.split()
         if p[:2] != ["OK", kind] or len(p) < len(fields) + 2:
-            raise HogError("unexpected %s reply: %s" % (kind, head))
+            raise HogProtocolError("unexpected %s reply: %s" % (kind, head))
         try:
             header = {key: int(value) for key, value in zip(fields, p[2:])}
         except ValueError:
-            raise HogError("unexpected %s reply: %s" % (kind, head)) from None
+            raise HogProtocolError("unexpected %s reply: %s" % (kind, head)) from None
         return dict(header, mhz=self.mhz)
 
     def _finish_stream(self, kind: str, line: str):
@@ -536,7 +539,9 @@ class C5Radio:
                 p = line.split()
                 if not p:
                     continue
-                if p[0] == "END" and (len(p) < 2 or p[1] == end_token):
+                if p[0] == "END":
+                    if len(p) < 2 or p[1] != end_token:
+                        raise HogProtocolError("unexpected %s completion: %s" % (end_token, line))
                     self._finish_stream(end_token, line)
                     return line
                 try:
@@ -552,8 +557,15 @@ class C5Radio:
             self._quiet_since = None
 
     def cspec_start(self, rate: int, nfft: int, navg: int, mode: int = 1, stride: int = 1) -> dict:
-        return self._start_stream("CSPEC %d %d %d %d %d" % (rate, nfft, navg, mode, stride),
-                                  "CSPEC", ("fs", "nfft", "navg", "mode", "words", "lines"))
+        header = self._start_stream("CSPEC %d %d %d %d %d" % (rate, nfft, navg, mode, stride),
+                                    "CSPEC", ("fs", "nfft", "navg", "mode", "words", "lines"))
+        if (min(nfft, navg, stride, header["words"], header["lines"]) <= 0
+                or header["fs"] != RATE_HZ.get(rate)
+                or (header["nfft"], header["navg"], header["mode"]) != (nfft, navg, mode)
+                or header["lines"] != header["words"] // (nfft * navg * stride)):
+            raise HogProtocolError("unexpected CSPEC configuration: %s" % header)
+        self._cspec_shape = (header["lines"], nfft, mode)
+        return header
 
     def _cspec_frame(self, p: list) -> Optional[CspecBlock]:
         if p[0] != "SPL":
@@ -563,6 +575,8 @@ class C5Radio:
                 raise ValueError
             seq, t_us, lines, nfft, mode, gap = (int(x) for x in p[1:7])
             if min(seq, t_us, gap) < 0 or lines <= 0 or nfft <= 0 or mode not in (0, 1, 2):
+                raise ValueError
+            if self._cspec_shape is not None and (lines, nfft, mode) != self._cspec_shape:
                 raise ValueError
         except ValueError:
             raise HogProtocolError("unexpected CSPEC frame: " + " ".join(p)) from None
@@ -578,15 +592,16 @@ class C5Radio:
             if not p:
                 continue
             if p[0] == "END":
-                if len(p) > 1 and p[1] != "CSPEC":
-                    raise HogError("unexpected line during CSPEC: " + line)
+                if len(p) < 2 or p[1] != "CSPEC":
+                    raise HogProtocolError("unexpected line during CSPEC: " + line)
                 self._finish_stream("CSPEC", line)
                 return
             if p[0] == "ERR":
                 raise HogError("CSPEC -> " + line)
             blk = self._cspec_frame(p)
-            if blk:
-                yield blk
+            if blk is None:
+                raise HogProtocolError("unexpected line during CSPEC: " + line)
+            yield blk
 
     def cspec_stop(self) -> str:
         return self._stop_stream("CSPEC", self._cspec_frame)
@@ -634,15 +649,16 @@ class C5Radio:
             if not p:
                 continue
             if p[0] == "END":
-                if len(p) > 1 and p[1] != "GFSK":
-                    raise HogError("unexpected line during GFSK: " + line)
+                if len(p) < 2 or p[1] != "GFSK":
+                    raise HogProtocolError("unexpected line during GFSK: " + line)
                 self._finish_stream("GFSK", line)
                 return
             if p[0] == "ERR":
                 raise HogError("GFSK -> " + line)
             pkt = self._gfsk_frame(p)
-            if pkt:
-                yield pkt
+            if pkt is None:
+                raise HogProtocolError("unexpected line during GFSK: " + line)
+            yield pkt
 
     def gfsk_stop(self) -> str:
         return self._stop_stream("GFSK", self._gfsk_frame)

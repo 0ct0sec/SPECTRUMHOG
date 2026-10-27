@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 from hog.ble import parse_advertisement
 from hog.engine import Engine, State
-from hog.proto import C5Radio, HogError, HogTimeout
+from hog.proto import C5Radio, HogError, HogProtocolError, HogTimeout
 
 
 class ProtocolStreamTests(unittest.TestCase):
@@ -124,6 +124,65 @@ class ProtocolStreamTests(unittest.TestCase):
         self.assertEqual(radio._stream_kind, "GFSK")
         self.assertFalse(radio.tickle)
         radio.write_line.assert_not_called()
+
+    def test_unexpected_stream_lines_trigger_recovery_without_reading_forever(self):
+        for kind in ("CSPEC", "GFSK"):
+            for line in ("boot: restarting", "OK", "END", "END OTHER 0 0"):
+                with self.subTest(kind=kind, line=line):
+                    radio = self.radio(kind)
+                    radio.read_line = Mock(side_effect=[line, "END " + kind + " done"])
+                    with self.assertRaises(HogProtocolError):
+                        next(getattr(radio, kind.lower() + "_iter")())
+                    radio.read_line.assert_called_once()
+                    self.assertEqual(radio._stream_kind, kind)
+                    self.assertFalse(radio.tickle)
+
+    def test_stop_requires_the_matching_end_token(self):
+        for kind in ("CSPEC", "GFSK"):
+            for line in ("END", "END OTHER 0 0"):
+                with self.subTest(kind=kind, line=line):
+                    radio = self.radio(kind)
+                    radio.read_line = Mock(side_effect=[line, "END " + kind + " done"])
+                    with self.assertRaises(HogProtocolError):
+                        getattr(radio, kind.lower() + "_stop")()
+                    radio.read_line.assert_called_once()
+                    self.assertIsNone(radio._stream_end)
+
+    def test_cspec_start_requires_the_requested_sample_rate_and_shape(self):
+        headers = ("OK CSPEC 0 256 16 1 4096 1", "OK CSPEC 8000000 256 16 1 4096 1",
+                   "OK CSPEC 10000000 64 16 1 4096 4", "OK CSPEC 10000000 256 8 1 4096 2",
+                   "OK CSPEC 10000000 256 16 2 4096 1", "OK CSPEC 10000000 256 16 1 0 0",
+                   "OK CSPEC 10000000 256 16 1 4096 2")
+        for header in headers:
+            with self.subTest(header=header):
+                radio = C5Radio(port="fake")
+                radio.write_line = Mock()
+                radio.read_line = Mock(return_value=header)
+                with self.assertRaises(HogProtocolError):
+                    radio.cspec_start(3, 256, 16)
+                self.assertEqual(radio._stream_kind, "CSPEC")
+                self.assertFalse(radio.tickle)
+
+    def test_cspec_frames_must_match_the_acknowledged_shape(self):
+        for shape in ("1 64 1", "1 256 0", "1 256 2", "2 256 1"):
+            with self.subTest(shape=shape):
+                radio = self.radio("CSPEC")
+                radio.read_line = Mock(return_value="SPL 1 100 %s 0 00000000" % shape)
+                radio._payload = Mock(return_value=bytes(512))
+                with self.assertRaises(HogProtocolError):
+                    next(radio.cspec_iter())
+                radio._payload.assert_not_called()
+
+    def test_cspec_both_spectra_and_stride_keep_the_full_payload(self):
+        radio = C5Radio(port="fake")
+        radio.write_line = Mock()
+        radio.read_line = Mock(side_effect=["OK CSPEC 8000000 256 4 2 4096 2",
+                                            "SPL 1 100 2 256 2 0 12345678"])
+        radio._payload = Mock(return_value=bytes(1024))
+        radio.cspec_start(4, 256, 4, mode=2, stride=2)
+        block = next(radio.cspec_iter())
+        self.assertEqual((block.lines, block.nfft, block.mode, len(block.data)), (2, 256, 2, 1024))
+        radio._payload.assert_called_once_with(1024, "12345678")
 
     def test_stop_consumes_queued_payload_before_end(self):
         radio = self.radio("GFSK")

@@ -267,6 +267,59 @@ class AppTests(unittest.TestCase):
         self.assertIn("ERR ?[2J??", app.scr.dump_text())
         self.assertFalse(any(ord(c[0]) < 32 for row in app.scr.cells for c in row))
 
+    def test_small_terminal_warning_preserves_state_until_layout_fits(self):
+        app = self.measured_app()
+        app.open_overlay("signals")
+        overlay = app.overlay
+        pending = np.full(600, -50.0)
+        app.state.wf_acc = pending
+        app.scr.resize((25, 8))
+        app.draw()
+        text = app.scr.dump_text()
+        self.assertIn("Resize to at least 40x12", text)
+        self.assertIn("q quit", text)
+        self.assertIsNone(app._plot)
+        self.assertIs(app.state.wf_acc, pending)
+        self.assertIs(app.overlay, overlay)
+        app.scr.resize((100, 32))
+        app.draw()
+        self.assertIn("SIGNALS", app.scr.dump_text())
+        self.assertIsNotNone(app._plot)
+        self.assertIsNone(app.state.wf_acc)
+
+    def test_tiny_terminal_splash_and_modes_remain_clipped(self):
+        app = self.app()
+        for size in ((1, 1), (25, 8), (100, 5)):
+            with self.subTest(size=size):
+                app.scr.resize(size)
+                app.splash()
+                for mode in ("PANO", "LIVE", "BLE", "WIFI"):
+                    app.state.mode = mode
+                    app.draw()
+                    self.assertEqual(len(app.scr.cells), size[1])
+                    self.assertTrue(all(len(row) == size[0] for row in app.scr.cells))
+                app.handle_key("CTRL-C")
+                self.assertTrue(app.quit)
+
+    def test_small_terminal_quit_overrides_hidden_modal_input(self):
+        for modal in ("overlay", "frequency"):
+            with self.subTest(modal=modal):
+                app = self.app()
+                if modal == "overlay":
+                    app.open_overlay("survey")
+                else:
+                    app.tune_entry = "2412"
+                overlay, entry = app.overlay, app.tune_entry
+                app.scr.resize((25, 8))
+                app.draw()
+                for key in ("ENTER", "G", "2", "ESC"):
+                    app.handle_key(key)
+                self.assertTrue(app.engine.cmds.empty())
+                self.assertIs(app.overlay, overlay)
+                self.assertEqual(app.tune_entry, entry)
+                app.handle_key("q")
+                self.assertTrue(app.quit)
+
     def test_channel_menu_expires_occupancy_when_acquisition_is_paused(self):
         app = self.measured_app()
         app.open_overlay("channels")

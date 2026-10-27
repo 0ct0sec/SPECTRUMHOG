@@ -60,8 +60,17 @@ class Screen:
             try:
                 size = os.get_terminal_size(self.out.fileno())
             except (OSError, ValueError):
-                size = (int(os.environ.get("COLUMNS", 100)), int(os.environ.get("LINES", 32)))
-        self.w, self.h = max(40, size[0]), max(12, size[1])
+                def dimension(name, default):
+                    try:
+                        value = int(os.environ.get(name, default))
+                    except ValueError:
+                        return default
+                    return value if value > 0 else default
+
+                size = (dimension("COLUMNS", 100), dimension("LINES", 32))
+        # The app handles its minimum layout size. Rendering a larger canvas
+        # than the physical terminal wraps rows and scrolls the entire view.
+        self.w, self.h = max(1, size[0]), max(1, size[1])
         blank = (" ", theme.TEXT, theme.BG, False)
         self.cells = [[blank] * self.w for _ in range(self.h)]
         self.prev = []   # forces a full redraw

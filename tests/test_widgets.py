@@ -3,6 +3,7 @@
 """Widget clipping and frequency-axis boundaries."""
 import io
 import unittest
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -21,6 +22,29 @@ class WidgetTests(unittest.TestCase):
         scr = self.screen()
         scr.put(5, 2, "visible", maxw=-1)
         self.assertEqual(scr.dump_text().strip(), "")
+
+    def test_resize_honours_a_terminal_smaller_than_the_app_layout(self):
+        scr = self.screen()
+        scr.out = Mock()
+        scr.out.fileno.return_value = 7
+        with patch("hog.screen.os.get_terminal_size", return_value=(25, 8)):
+            scr.resize()
+        self.assertEqual((scr.w, scr.h), (25, 8))
+        self.assertEqual(len(scr.cells), 8)
+        self.assertTrue(all(len(row) == 25 for row in scr.cells))
+
+    def test_invalid_environment_dimensions_use_defaults(self):
+        for value in ("", "not-a-number", "0", "-10"):
+            with self.subTest(value=value), patch.dict("os.environ", {"COLUMNS": value, "LINES": value}):
+                scr = Screen(out=io.StringIO())
+                self.assertEqual((scr.w, scr.h), (100, 32))
+                scr.resize((124, 27))
+                self.assertEqual((scr.w, scr.h), (124, 27))
+
+    def test_valid_environment_dimensions_remain_independent(self):
+        with patch.dict("os.environ", {"COLUMNS": "invalid", "LINES": "18"}):
+            scr = Screen(out=io.StringIO())
+        self.assertEqual((scr.w, scr.h), (100, 18))
 
     def test_external_text_cannot_emit_terminal_controls_or_change_cell_width(self):
         scr = self.screen()

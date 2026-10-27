@@ -451,6 +451,10 @@ class App:
         if key == "CTRL-C":
             self.quit = True
             return
+        if self.scr.w < 40 or self.scr.h < 12:
+            if key in ("q", "F10"):
+                self.quit = True
+            return
         if self.tune_entry is not None and self.overlay is None:
             if key == "ESC":
                 self.tune_entry = None
@@ -568,6 +572,16 @@ class App:
                 self.hi_db += 5
 
     # ------------------------------------------------------------ drawing
+    def _draw_size_warning(self):
+        if self.scr.w >= 40 and self.scr.h >= 12:
+            return False
+        self.scr.put(0, 0, "SPECTRUMHOG", theme.TITLE, bold=True)
+        self.scr.put(0, 2, "Resize to at least 40x12", theme.TEXT)
+        self.scr.put(0, 4, "q quit", theme.DIM)
+        self.scr.flush(force=self.resized)
+        self.resized = False
+        return True
+
     def _range(self, data: Optional[np.ndarray]):
         if not self.auto_range or data is None or len(data) == 0:
             return self.lo_db, self.hi_db
@@ -589,6 +603,8 @@ class App:
         scr, s = self.scr, self.state
         scr.clear()
         self._plot = None
+        if self._draw_size_warning():
+            return
         with self.lock:
             mode, band = s.mode, s.band
             pano, pano_peak = s.pano, s.pano_peak
@@ -921,6 +937,8 @@ class App:
     def splash(self):
         scr = self.scr
         scr.clear()
+        if self._draw_size_warning():
+            return
         logo_h = len(theme.LOGO)
         widgets.draw_logo(scr, max(1, scr.h // 2 - logo_h), small=False)
         sub = "spectrum hog for the uConsole  ·  XIAO ESP32-C5 radio  ·  v%s" % VERSION

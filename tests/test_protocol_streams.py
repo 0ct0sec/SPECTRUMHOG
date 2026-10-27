@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 from hog.ble import parse_advertisement
 from hog.engine import Engine, State
-from hog.proto import C5Radio, HogError, HogProtocolError, HogTimeout
+from hog.proto import C5Radio, GfskPacket, HogError, HogProtocolError, HogTimeout
 
 
 class ProtocolStreamTests(unittest.TestCase):
@@ -318,6 +318,28 @@ class QuietBleEngineTests(unittest.TestCase):
         engine.radio.cspec_stop.assert_called_once()
         self.assertFalse(engine._streaming)
 
+    def test_ble_names_keep_complete_names_but_accept_actual_renames(self):
+        cases = [([("Hog Sensor", True), ("Hog", False)], "Hog Sensor", True),
+                 ([("Hog", False), ("Hog Sensor", True)], "Hog Sensor", True),
+                 ([("Hog Sensor", True), ("New", False)], "New", False),
+                 ([("Hog Sensor", True), ("New", True)], "New", True)]
+        for names, expected, complete in cases:
+            with self.subTest(names=names):
+                clock = [0.0]
+                engine = self.engine(clock)
+                packets = []
+                for name, is_complete in names:
+                    value = name.encode()
+                    body = bytes.fromhex("112233445566") + bytes([len(value) + 1, 9 if is_complete else 8]) + value
+                    data = bytes([4 if is_complete else 0, len(body)]) + body
+                    packets.append(GfskPacket(1, 1, 1, -40, 0, 250000, 0, data))
+                engine.radio.gfsk_iter = Mock(return_value=iter(packets))
+                with patch("hog.engine.time.monotonic", side_effect=lambda: clock[0]):
+                    engine._ble_round()
+                device = engine.state.ble_devices["66:55:44:33:22:11"]
+                self.assertEqual(device["name"], expected)
+                self.assertEqual(device["name_complete"], complete)
+
 
 class BleAdvertisementTests(unittest.TestCase):
     address = bytes.fromhex("112233445566")
@@ -355,6 +377,20 @@ class BleAdvertisementTests(unittest.TestCase):
     def test_complete_legacy_advertisement_ignores_trailing_crc(self):
         result = parse_advertisement(self.pdu(0, self.address + b"\x05\x09Hog!\x03\xff\x4c\x00") + b"\x00\x00\x00")
         self.assertEqual((result["name"], result["vendor"]), ("Hog!", "Apple"))
+
+    def test_complete_name_wins_over_shortened_name_in_either_record_order(self):
+        short = b"\x04\x08Hog"
+        complete = b"\x0b\x09Hog Sensor"
+        for records in (short + complete, complete + short):
+            with self.subTest(records=records):
+                result = parse_advertisement(self.pdu(0, self.address + records))
+                self.assertEqual(result["name"], "Hog Sensor")
+                self.assertTrue(result["name_complete"])
+
+    def test_shortened_name_is_marked_and_empty_complete_name_does_not_replace_it(self):
+        result = parse_advertisement(self.pdu(0, self.address + b"\x04\x08Hog\x01\x09"))
+        self.assertEqual(result["name"], "Hog")
+        self.assertFalse(result["name_complete"])
 
 
 if __name__ == "__main__":

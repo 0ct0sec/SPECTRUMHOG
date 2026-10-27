@@ -51,7 +51,8 @@ def parse_advertisement(pdu: bytes) -> Optional[dict]:
         if ptype in (0, 2, 4, 6):
             data = body[6:]
     addr = ":".join("%02x" % b for b in address[::-1])
-    out = {"addr": addr, "type": PDU_TYPES.get(ptype, "PDU%d" % ptype), "random": tx_random, "name": "", "vendor": ""}
+    out = {"addr": addr, "type": PDU_TYPES.get(ptype, "PDU%d" % ptype), "random": tx_random,
+           "name": "", "name_complete": False, "vendor": ""}
     i = 0
     while i + 1 < len(data):
         ln, t = data[i], data[i + 1]
@@ -61,7 +62,10 @@ def parse_advertisement(pdu: bytes) -> Optional[dict]:
             break
         val = data[i + 2:i + 1 + ln]
         if t in (0x08, 0x09):
-            out["name"] = val.decode("utf-8", "replace").strip() or out["name"]
+            name = val.decode("utf-8", "replace").strip()
+            if name and (t == 0x09 or not out["name_complete"]):
+                out["name"] = name
+                out["name_complete"] = t == 0x09
         elif t == 0xFF and len(val) >= 2:
             cid = val[0] | (val[1] << 8)
             out["vendor"] = COMPANIES.get(cid, "mfr %04x" % cid)

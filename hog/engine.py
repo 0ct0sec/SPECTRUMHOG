@@ -855,8 +855,14 @@ class Engine(threading.Thread):
                         d["last"] = time.time()
                         d["chan"] = chan
                         d["crc_ok"] = d.get("crc_ok", 0) + (1 if pkt.crc_ok else 0)
-                        if dev.get("name"):
+                        # Advertising often carries a short prefix while the
+                        # scan response carries the full name. Keep that full
+                        # name, but allow a different prefix or complete name
+                        # to identify an actual device rename.
+                        if dev.get("name") and (dev["name_complete"] or not d.get("name_complete")
+                                                or not d["name"].startswith(dev["name"])):
                             d["name"] = dev["name"]
+                            d["name_complete"] = dev["name_complete"]
                         if dev.get("vendor"):
                             d["vendor"] = dev["vendor"]
                         d["type"] = dev["type"]

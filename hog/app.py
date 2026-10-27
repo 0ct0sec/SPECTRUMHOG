@@ -34,11 +34,6 @@ KEYMAP = {
     "\x1b[20~": "F9", "\x1b[21~": "F10", "\x1b": "ESC", "\r": "ENTER", "\n": "ENTER", "\t": "TAB", "\x7f": "BACKSPACE",
     "\x03": "CTRL-C", " ": "SPACE",
 }
-# Longest first so a complete F-key or arrow is not consumed as a bare Esc.
-_SEQUENCES = tuple(sorted(
-    ((k.encode("ascii"), v) for k, v in KEYMAP.items() if k[:1] == "\x1b"),
-    key=lambda kv: len(kv[0]), reverse=True))
-
 HELP = [
     ("MODES", theme.OVERLAY_TITLE),
     "  1 / 2       panorama 2.4 GHz / 5 GHz (device sweep, stitched)",
@@ -224,7 +219,9 @@ class App:
             return None
         if buf.startswith(b"\x1b[<"):
             return self._pop_mouse(wait)
-        if buf[:1] == b"\x1b" and any(len(seq) > len(buf) and seq.startswith(buf) for seq, _ in _SEQUENCES):
+        if buf.startswith((b"\x1b[", b"\x1bO")):
+            return self._pop_control_sequence(wait)
+        if buf == b"\x1b":
             fd = getattr(self, "fd", None)
             if wait > 0 and fd is not None:
                 ready, _, _ = select.select([fd], [], [], wait)
@@ -235,26 +232,47 @@ class App:
                         return self._pop_key(0.0)
                     self._keybuf = b""
                     return "CTRL-C"
-                if buf == b"\x1b":
-                    self._keybuf = b""
-                    return "ESC"
-                # waited out a sequence that never finished: keep the rest
-                self._keybuf = buf[1:]
-                return "ESC"
-            if buf == b"\x1b" and fd is None:
-                self._keybuf = b""
-                return "ESC"
-            return None
+            elif fd is not None:
+                return None
         if buf[:1] == b"\x1b":
-            for seq, name in _SEQUENCES:
-                if buf.startswith(seq):
-                    self._keybuf = buf[len(seq):]
-                    return name
             self._keybuf = buf[1:]
             return "ESC"
         self._keybuf = buf[1:]
         ch = bytes([buf[0]]).decode("latin1")
         return KEYMAP.get(ch, ch)
+
+    def _pop_control_sequence(self, wait: float):
+        """Consume CSI/SS3 keys atomically, including unsupported keys.
+
+        Delete and modified arrows contain digits and punctuation that are
+        also app commands. Their parameters must never become keystrokes.
+        """
+        buf = self._keybuf
+        for i in range(2, len(buf)):
+            if 0x40 <= buf[i] <= 0x7e:
+                self._keybuf = buf[i + 1:]
+                key = KEYMAP.get(buf[:i + 1].decode("ascii"))
+                return key if key is not None else self._pop_key(0)
+            if not 0x20 <= buf[i] <= 0x3f:
+                # Keep a real control key or new escape sequence that arrived
+                # after a truncated terminal report, especially Ctrl-C.
+                self._keybuf = buf[i:]
+                return self._pop_key(0)
+        if len(buf) > 48:
+            self._keybuf = b""
+            return None
+        fd = getattr(self, "fd", None)
+        if wait > 0 and fd is not None:
+            ready, _, _ = select.select([fd], [], [], wait)
+            if ready:
+                chunk = os.read(fd, 64)
+                if chunk:
+                    self._keybuf += chunk
+                    return self._pop_key(0)
+                self._keybuf = b""
+                return "CTRL-C"
+            self._keybuf = b""
+        return None
 
     def _pop_mouse(self, wait: float):
         """SGR mouse: Esc [ < btn ; x ; y M/m. One event, or None if it is still arriving."""

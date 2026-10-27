@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from hog.app import App
+from hog.app import App, KEYMAP
 
 
 class AppTests(unittest.TestCase):
@@ -382,6 +382,63 @@ class AppTests(unittest.TestCase):
                 self.assertEqual(app._keybuf, b"")
                 app.handle_key(key)
                 self.assertTrue(app.quit)
+
+    def test_unsupported_terminal_keys_do_not_become_app_commands(self):
+        sequences = (b"\x1b[3~", b"\x1b[1;2C", b"\x1b[1;5D", b"\x1b[32;100R", b"\x1bO1;2P")
+        for sequence in sequences:
+            with self.subTest(sequence=sequence):
+                app = self.app()
+                app._keybuf = sequence + b"q"
+                key = app._pop_key(0)
+                self.assertEqual(key, "q")
+                app.handle_key(key)
+                self.assertTrue(app.quit)
+                self.assertTrue(app.engine.cmds.empty())
+                self.assertTrue(app.auto_range)
+                self.assertEqual(app.lo_db, -70)
+
+    def test_known_terminal_keys_survive_every_input_split(self):
+        app = self.app()
+        for sequence, expected in KEYMAP.items():
+            if not sequence.startswith("\x1b") or len(sequence) == 1:
+                continue
+            raw = sequence.encode("ascii")
+            for cut in range(1, len(raw)):
+                with self.subTest(sequence=sequence, cut=cut):
+                    app.fd = 42
+                    app._keybuf = raw[:cut]
+                    self.assertIsNone(app._pop_key(0))
+                    app._keybuf += raw[cut:] + b"q"
+                    self.assertEqual(app._pop_key(0), expected)
+                    self.assertEqual(app._pop_key(0), "q")
+
+    def test_unknown_terminal_key_can_complete_in_the_next_read(self):
+        app = self.app()
+        read_fd, write_fd = os.pipe()
+        self.addCleanup(os.close, read_fd)
+        self.addCleanup(os.close, write_fd)
+        app.fd = read_fd
+        os.write(write_fd, b"\x1b[1;5")
+        self.assertIsNone(app._read_key(0))
+        os.write(write_fd, b"Cq")
+        self.assertEqual(app._read_key(0.1), "q")
+        self.assertEqual(app._keybuf, b"")
+
+    def test_truncated_terminal_sequence_expires_without_executing_parameters(self):
+        app = self.app()
+        app.fd = 42
+        app._keybuf = b"\x1b[1;5"
+        with patch("hog.app.select.select", return_value=([], [], [])):
+            self.assertIsNone(app._pop_key(0.03))
+        self.assertEqual(app._keybuf, b"")
+
+    def test_truncated_terminal_sequence_preserves_interrupt_and_new_escape(self):
+        for suffix, expected in ((b"\x03", "CTRL-C"), (b"\x1b[A", "UP")):
+            with self.subTest(suffix=suffix):
+                app = self.app()
+                app._keybuf = b"\x1b[1;5" + suffix
+                self.assertEqual(app._pop_key(0), expected)
+                self.assertEqual(app._keybuf, b"")
 
     def test_incomplete_mouse_packet_does_not_swallow_quit_or_new_escape(self):
         for suffix, expected in ((b"q", "q"), (b"\x03", "CTRL-C"),

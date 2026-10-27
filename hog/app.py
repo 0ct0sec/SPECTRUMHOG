@@ -212,7 +212,7 @@ class App:
                 return None
             chunk = os.read(self.fd, 64)
             if not chunk:
-                return None
+                return "CTRL-C"
             self._keybuf += chunk
             if len(self._keybuf) > 512:
                 self._keybuf = self._keybuf[-64:]
@@ -233,6 +233,8 @@ class App:
                     if chunk:
                         self._keybuf += chunk
                         return self._pop_key(0.0)
+                    self._keybuf = b""
+                    return "CTRL-C"
                 if buf == b"\x1b":
                     self._keybuf = b""
                     return "ESC"
@@ -282,6 +284,8 @@ class App:
                 if chunk:
                     self._keybuf += chunk
                     return self._pop_key(0)
+                self._keybuf = b""
+                return "CTRL-C"
             # Match the keyboard escape timeout. Keep partial packets during
             # a nonblocking drain, but do not let a lost suffix trap input.
             self._keybuf = b""

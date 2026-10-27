@@ -288,6 +288,21 @@ class AppTests(unittest.TestCase):
         self.assertEqual(app._read_key(0.1), ("mouse", 0, 10, 5, True))
         self.assertEqual(app._read_key(0), "q")
 
+    def test_input_eof_requests_quit_even_during_an_escape_sequence(self):
+        for pending in (b"", b"\x1b[", b"\x1b[<0;10;"):
+            with self.subTest(pending=pending):
+                app = self.app()
+                read_fd, write_fd = os.pipe()
+                self.addCleanup(os.close, read_fd)
+                app.fd = read_fd
+                app._keybuf = pending
+                os.close(write_fd)
+                key = app._read_key(0.1)
+                self.assertEqual(key, "CTRL-C")
+                self.assertEqual(app._keybuf, b"")
+                app.handle_key(key)
+                self.assertTrue(app.quit)
+
     def test_incomplete_mouse_packet_does_not_swallow_quit_or_new_escape(self):
         for suffix, expected in ((b"q", "q"), (b"\x03", "CTRL-C"),
                                  (b"\x1b[A", "UP")):

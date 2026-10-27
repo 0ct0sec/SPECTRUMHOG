@@ -78,12 +78,30 @@ static void heap_caps_walk(unsigned caps, bool (*walk)(walker_heap_into_t, walke
 typedef void *temperature_sensor_handle_t;
 typedef struct { int minimum, maximum; } temperature_sensor_config_t;
 #define TEMPERATURE_SENSOR_CONFIG_DEFAULT(lo, hi) ((temperature_sensor_config_t){lo, hi})
+static unsigned temp_installs, temp_enables, temp_reads;
+static unsigned temp_install_failures, temp_enable_failures, temp_read_failures;
+static bool temp_enabled;
 static int temperature_sensor_install(const temperature_sensor_config_t *config, temperature_sensor_handle_t *handle) {
-    (void)config; *handle = dump; return ESP_OK;
+    assert(config->minimum == -10 && config->maximum == 80);
+    temp_installs++;
+    if (temp_install_failures) { temp_install_failures--; return 1; }
+    *handle = &temp_enabled;
+    return ESP_OK;
 }
-static int temperature_sensor_enable(temperature_sensor_handle_t handle) { (void)handle; return ESP_OK; }
+static int temperature_sensor_enable(temperature_sensor_handle_t handle) {
+    assert(handle == &temp_enabled && !temp_enabled);
+    temp_enables++;
+    if (temp_enable_failures) { temp_enable_failures--; return 1; }
+    temp_enabled = true;
+    return ESP_OK;
+}
 static int temperature_sensor_get_celsius(temperature_sensor_handle_t handle, float *value) {
-    (void)handle; *value = 25; return ESP_OK;
+    assert(handle == &temp_enabled);
+    temp_reads++;
+    if (!temp_enabled) return 1;
+    if (temp_read_failures) { temp_read_failures--; return 1; }
+    *value = 25;
+    return ESP_OK;
 }
 static void *checked_move(void *dest, const void *source, size_t bytes) {
     assert(bytes <= sizeof(dump));
@@ -137,8 +155,34 @@ static void test_capture_failures_restore_radio(void) {
     assert(restores == 1 && owner == 0x12345678u && ctrl == 0);
 }
 
+static void test_temperature_retry(void) {
+    float temperature;
+    /* Installation, enabling and reading can fail independently. A retry
+     * must resume the unfinished step and preserve a working sensor. */
+    for (unsigned stage = 0; stage < 3; stage++) {
+        opt_tsens = NULL;
+        opt_tsens_enabled = temp_enabled = false;
+        temp_installs = temp_enables = temp_reads = 0;
+        temp_install_failures = stage == 0 ? 1 : 0;
+        temp_enable_failures = stage == 1 ? 2 : 0;
+        temp_read_failures = stage == 2 ? 1 : 0;
+        assert(!opt_temp(&temperature));
+        if (stage == 1) {
+            assert(!opt_temp(&temperature));
+            assert(temp_installs == 1 && temp_enables == 2 && temp_reads == 0);
+        }
+        assert(opt_temp(&temperature) && temperature == 25);
+        unsigned installs = temp_installs, enables = temp_enables, reads = temp_reads;
+        assert(installs == (stage == 0 ? 2u : 1u));
+        assert(enables == (stage == 1 ? 3u : 1u));
+        assert(opt_temp(&temperature) && temperature == 25);
+        assert(temp_installs == installs && temp_enables == enables && temp_reads == reads + 1);
+    }
+}
+
 int main(void) {
     test_capture_sizes();
     test_capture_failures_restore_radio();
-    puts("PASS C5 capture boundaries and cleanup");
+    test_temperature_retry();
+    puts("PASS C5 capture boundaries, cleanup and temperature recovery");
 }

@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @unittest.skipUnless(shutil.which("cc"), "Host C compiler unavailable")
 class C5Engine(unittest.TestCase):
-    def test_capture_boundaries(self):
+    def test_capture_boundaries_and_sensor_recovery(self):
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)
             (tmp / "driver").mkdir()

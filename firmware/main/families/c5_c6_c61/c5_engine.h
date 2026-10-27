@@ -185,11 +185,17 @@ static bool opt_capture(unsigned n, unsigned div, unsigned format, bool stamped)
 
 /* ---------------------------------------------------------- temperature */
 static temperature_sensor_handle_t opt_tsens;
+static bool opt_tsens_enabled;
 static bool opt_temp(float *c) {
     if (!opt_tsens) {
         temperature_sensor_config_t cfg = TEMPERATURE_SENSOR_CONFIG_DEFAULT(-10, 80);
         if (temperature_sensor_install(&cfg, &opt_tsens) != ESP_OK) { opt_tsens = NULL; return false; }
+    }
+    if (!opt_tsens_enabled) {
+        /* A failed clock enable leaves the installed sensor disabled. Retry
+         * that step on the next request instead of reading it forever. */
         if (temperature_sensor_enable(opt_tsens) != ESP_OK) return false;
+        opt_tsens_enabled = true;
     }
     return temperature_sensor_get_celsius(opt_tsens, c) == ESP_OK;
 }

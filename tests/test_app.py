@@ -38,6 +38,31 @@ class AppTests(unittest.TestCase):
         app.engine.join.assert_called_once_with(timeout=3.0)
         app._restore_tty.assert_called_once_with()
 
+    def test_capture_preview_refreshes_after_buffered_band_and_rate_controls(self):
+        app = self.app()
+        app.state.connected = True
+        app.handle_key("2")
+        app.handle_key("r")
+        app.handle_key("c")
+        self.assertIn("2437 MHz, rate 80 MS/s", app.overlay.lines[0])
+        app.engine._drain_cmds()
+        app.draw()
+        self.assertIn("5530 MHz, rate 40 MS/s", app.overlay.lines[0])
+        app.handle_key("ENTER")
+        self.assertEqual(app.engine.cmds.get_nowait(), ("capture", (16384, 5530, 1)))
+
+    def test_capture_uses_the_settings_last_shown_even_if_the_engine_advances(self):
+        app = self.app()
+        app.state.connected = True
+        app.state.centre_mhz = 2412.4
+        app.handle_key("c")
+        app.draw()
+        self.assertIn("2412 MHz, rate 80 MS/s", app.overlay.lines[0])
+        app.engine._apply("centre", (5180,))
+        app.engine._apply("rate", (4,))
+        app.handle_key("ENTER")
+        self.assertEqual(app.engine.cmds.get_nowait(), ("capture", (16384, 2412, 0)))
+
     def test_quit_keys_work_during_the_splash(self):
         for key in ("q", "CTRL-C", "F10"):
             with self.subTest(key=key):

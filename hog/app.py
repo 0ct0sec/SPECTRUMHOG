@@ -169,6 +169,7 @@ class App:
         self._menu_signals: list = []
         self._menu_channels: list = []
         self._menu_aps: list = []
+        self._capture_settings = (int(round(self.state.centre_mhz)), self.state.rate)
         self._occ = self.state.occupancy
         self._visible_meas_key = None
         self._menu_meas_key = None
@@ -380,6 +381,13 @@ class App:
             lines += [clean_text(error, 100)]
         return lines
 
+    def _capture_lines(self):
+        with self.lock:
+            self._capture_settings = (int(round(self.state.centre_mhz)), self.state.rate)
+        centre, rate = self._capture_settings
+        return ["Snapshot at %d MHz, rate %d MS/s" % (centre, RATE_HZ[rate] // 1_000_000),
+                "16384 samples -> captures/*.cs8 + .sigmf-meta", "", "Enter capture   Esc cancel"]
+
     def open_overlay(self, kind: str):
         s = self.state
         if kind == "help":
@@ -405,9 +413,7 @@ class App:
             self.overlay = widgets.Overlay("WI-FI NETWORKS (%d)" % len(aps), lines, width=min(self.scr.w - 4, 80),
                                            footer="Enter tune  Esc close", selectable=bool(aps), select_min=1 if aps else 0)
         elif kind == "capture":
-            self.overlay = widgets.Overlay("CAPTURE I/Q", [
-                "Snapshot at %.0f MHz, rate %d MS/s" % (s.centre_mhz, RATE_HZ[s.rate] // 1_000_000),
-                "16384 samples -> captures/*.cs8 + .sigmf-meta", "", "Enter capture   Esc cancel"],
+            self.overlay = widgets.Overlay("CAPTURE I/Q", self._capture_lines(),
                 footer="Enter / Esc")
         elif kind == "signals":
             sigs = list(self.signals)
@@ -543,7 +549,7 @@ class App:
                     self.say("Wi-Fi survey running...")
                 elif self.overlay_kind == "capture":
                     if s.connected:
-                        e.post("capture", 16384)
+                        e.post("capture", 16384, *self._capture_settings)
                         self.say("capturing...")
                     else:
                         self.say("no radio to capture from")
@@ -783,6 +789,8 @@ class App:
                 self.overlay.lines = self._radio_lines()
             elif self.overlay_kind == "survey":
                 self.overlay.lines = self._survey_lines()
+            elif self.overlay_kind == "capture":
+                self.overlay.lines = self._capture_lines()
             elif self.overlay_kind == "channels":
                 self._refresh_channel_overlay()
             self.overlay.draw(scr)

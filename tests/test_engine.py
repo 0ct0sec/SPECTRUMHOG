@@ -16,7 +16,7 @@ from unittest.mock import Mock, patch
 
 from hog.app import App
 from hog.engine import Engine, State, band_default_mhz, configure_start, continuous_params, rx_clamp, rx_window
-from hog.proto import C5Radio, Capture, DeviceInfo, HogError, HogTimeout, clean_text
+from hog.proto import C5Radio, Capture, DeviceInfo, HogCancelled, HogError, HogProtocolError, HogTimeout, clean_text
 
 
 class FakeRadio:
@@ -103,9 +103,51 @@ class DeferredCommandTests(unittest.TestCase):
         eng = engine_with(FakeRadio())
         eng._streaming = True
         self.assertTrue(eng._apply("capture", (512,)))
-        self.assertEqual(eng._capture_pending, 512)
+        self.assertEqual(list(eng._capture_pending), [(512, 2437, 0)])
         eng = engine_with(None)
         self.assertFalse(eng._apply("capture", (512,)))
+
+    def test_deferred_captures_preserve_each_requests_settings_and_order(self):
+        eng = engine_with(FakeRadio())
+        eng._capture = Mock()
+        eng._streaming = True
+        eng.post("capture", 512)
+        eng.post("centre", 5180)
+        eng.post("rate", 4)
+        eng.post("capture", 1024)
+        eng.post("capture", 2048, 2420, 2)
+        eng.post("rate", 5)
+        eng._drain_cmds()
+        eng._capture.assert_not_called()
+        eng._streaming = False
+        eng._apply_deferred()
+        self.assertEqual([call.args for call in eng._capture.call_args_list],
+                         [(512, 2437, 0), (1024, 5180, 4), (2048, 2420, 2)])
+        eng._apply_deferred()
+        self.assertEqual(eng._capture.call_count, 3)
+
+    def test_quit_does_not_execute_queued_captures(self):
+        eng = engine_with(FakeRadio())
+        eng._capture = Mock()
+        eng._streaming = True
+        eng._apply("capture", (512,))
+        eng.post("quit")
+        eng._streaming = False
+        eng._apply_deferred()
+        eng._capture.assert_not_called()
+
+    def test_failed_deferred_capture_does_not_discard_later_requests(self):
+        eng = engine_with(FakeRadio())
+        eng._capture = Mock(side_effect=[HogError("refused"), None])
+        eng._streaming = True
+        eng._apply("capture", (512, 2412, 0))
+        eng._apply("capture", (1024, 5180, 1))
+        eng._streaming = False
+        with self.assertRaisesRegex(HogError, "refused"):
+            eng._apply_deferred()
+        eng._apply_deferred()
+        self.assertEqual([call.args for call in eng._capture.call_args_list],
+                         [(512, 2412, 0), (1024, 5180, 1)])
 
     def test_continuous_engine_parameters(self):
         self.assertEqual(continuous_params(0, 1024), (3, 256, 16))
@@ -432,6 +474,66 @@ class CaptureFileTests(unittest.TestCase):
                                               Capture(1, 8000000, 2437, b"\x03\x04")])
         return eng
 
+    def test_frozen_capture_settings_restore_the_selected_receiver_frequency(self):
+        for mode, centre, channel, restored in (("LIVE", 5180, 37, 5180),
+                                               ("PANO", 5530, 37, 5530),
+                                               ("BLE", 5530, 39, 2480)):
+            with self.subTest(mode=mode):
+                eng = self.engine()
+                eng.state.mode = mode
+                eng.state.centre_mhz = centre
+                eng.state.ble_channel = channel
+                eng.state.rate = 5
+                eng._save_capture = Mock()
+                eng._capture(1, 2412, 2)
+                eng.radio.capture.assert_called_once_with(1, 2)
+                self.assertEqual([call.args for call in eng.radio.set_freq.call_args_list],
+                                 [(2412,), (restored,)])
+                self.assertEqual((eng.state.centre_mhz, eng.state.rate), (centre, 5))
+                eng._save_capture.assert_called_once()
+
+    def test_save_failure_still_restores_selected_frequency(self):
+        eng = self.engine()
+        eng.state.centre_mhz = 5180
+        eng._save_capture = Mock(side_effect=OSError("disk full"))
+        with self.assertRaisesRegex(HogError, "cannot save capture: disk full"):
+            eng._capture(1, 2412, 2)
+        self.assertEqual([call.args for call in eng.radio.set_freq.call_args_list], [(2412,), (5180,)])
+
+    def test_frequency_restore_failure_preserves_saved_capture(self):
+        eng = self.engine()
+        eng.state.centre_mhz = 5180
+        eng.radio.set_freq.side_effect = [None, HogTimeout("restore timeout")]
+        with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory):
+            eng._apply("capture", (1, 2412, 2))
+            self.assertEqual(Path(eng.state.last_capture).read_bytes(), b"\x01\x02")
+        self.assertTrue(eng._needs_sync)
+        self.assertIn("restore timeout", eng.state.error)
+
+    def test_frequency_restore_failure_preserves_primary_save_error_and_requires_sync(self):
+        eng = self.engine()
+        eng.state.centre_mhz = 5180
+        eng._save_capture = Mock(side_effect=OSError("disk full"))
+        eng.radio.set_freq.side_effect = [None, HogTimeout("restore timeout")]
+        eng._apply("capture", (1, 2412, 2))
+        self.assertTrue(eng._needs_sync)
+        self.assertIn("cannot save capture: disk full", eng.state.error)
+        self.assertTrue(any("restore timeout" in line for line in eng.state.log))
+
+    def test_failed_capture_only_restores_after_a_complete_reply(self):
+        for failure in (HogError("refused"), HogTimeout("timeout"),
+                        HogProtocolError("damaged"), OSError("disconnected"), HogCancelled()):
+            with self.subTest(failure=type(failure).__name__):
+                eng = self.engine()
+                eng.state.centre_mhz = 5180
+                eng.radio.capture.side_effect = failure
+                eng._save_capture = Mock()
+                with self.assertRaises(type(failure)):
+                    eng._capture(1, 2412, 2)
+                expected = [(2412,), (5180,)] if type(failure) is HogError else [(2412,)]
+                self.assertEqual([call.args for call in eng.radio.set_freq.call_args_list], expected)
+                eng._save_capture.assert_not_called()
+
     def test_same_timestamp_captures_keep_both_datasets_and_link_valid_utc_metadata(self):
         eng = self.engine()
         when = datetime(2026, 10, 26, 12, 34, 56, 123456, tzinfo=timezone.utc)
@@ -710,7 +812,7 @@ class TuningKeyTests(unittest.TestCase):
         app.state.connected = True
         app.open_overlay("capture")
         app.handle_key("ENTER")
-        self.assertEqual(app.engine.cmds.get_nowait(), ("capture", (16384,)))
+        self.assertEqual(app.engine.cmds.get_nowait(), ("capture", (16384, 2437, 0)))
 
     def test_tune_rounds_and_refuses_the_gap(self):
         app = self._app()

@@ -191,7 +191,7 @@ class Engine(threading.Thread):
         # stream has ended and are sent from the serve loop.
         self._streaming = False
         self._rx_dirty = False
-        self._capture_pending: Optional[int] = None
+        self._capture_pending = collections.deque()
         self._status_pending = False
         self._led_pending: Optional[bool] = None
         self._needs_sync = False
@@ -423,13 +423,16 @@ class Engine(threading.Thread):
                 return False
             if cmd == "capture":
                 n = int(args[0]) if args else 16384
+                with self.lock:
+                    centre = int(round(args[1] if len(args) > 1 else s.centre_mhz))
+                    rate = int(args[2]) if len(args) > 2 else s.rate
                 if self._streaming:
-                    self._capture_pending = n
+                    self._capture_pending.append((n, centre, rate))
                     return True
                 if r is None:
                     self.log("no radio to capture from")
                     return False
-                self._capture(n)
+                self._capture(n, centre, rate)
                 return True
             if cmd == "quit":
                 self.stop_flag = True
@@ -492,9 +495,8 @@ class Engine(threading.Thread):
                 gain, bandwidth = self.state.gain, self.state.bandwidth
             self._restore_receiver(gain, bandwidth)
             self.log("gain %s, bw %s" % ("AGC" if gain is None else gain, bandwidth or "auto"))
-        if self._capture_pending is not None:
-            n, self._capture_pending = self._capture_pending, None
-            self._capture(n)
+        while self._capture_pending and not self.stop_flag:
+            self._capture(*self._capture_pending.popleft())
         if self._led_pending is not None:
             on, self._led_pending = self._led_pending, None
             self._set_led(on)
@@ -962,17 +964,42 @@ class Engine(threading.Thread):
                 "channel %d" % channel if channel else "all channels", dwell)
         self.log("survey: %d access points in %.1f s" % (len(aps), time.monotonic() - t))
 
-    def _capture(self, n: int):
+    def _capture(self, n: int, centre_mhz=None, rate=None):
         s = self.state
-        self.radio.set_freq(int(round(s.centre_mhz)))
-        captured_at = datetime.now(timezone.utc)
-        cap = self.radio.capture(n, s.rate)
+        with self.lock:
+            centre = int(round(s.centre_mhz if centre_mhz is None else centre_mhz))
+            rate = s.rate if rate is None else rate
+            resume_mode = self._prev_mode if s.mode == "WIFI" else s.mode
+            resume_centre = BLE_ADV[s.ble_channel] if resume_mode == "BLE" else int(round(s.centre_mhz))
+        restore = centre != resume_centre
+        failure = None
         try:
-            self._save_capture(cap, captured_at)
-        except OSError as exc:
-            # The serial exchange has completed. A full disk or unwritable
-            # directory does not require resetting a healthy radio link.
-            raise HogError("cannot save capture: %s" % exc) from exc
+            self.radio.set_freq(centre)
+            captured_at = datetime.now(timezone.utc)
+            cap = self.radio.capture(n, rate)
+            try:
+                self._save_capture(cap, captured_at)
+            except OSError as exc:
+                # The serial exchange has completed. Storage failures do not
+                # require resetting a healthy radio link.
+                raise HogError("cannot save capture: %s" % exc) from exc
+        except (HogCancelled, HogTimeout, HogProtocolError, OSError):
+            # Do not send a tune into an unfinished reply or during shutdown.
+            restore = False
+            raise
+        except HogError as exc:
+            failure = exc
+            raise
+        finally:
+            if restore and not self.stop_flag:
+                try:
+                    self.radio.set_freq(resume_centre)
+                except (HogError, OSError) as exc:
+                    if failure is None:
+                        raise
+                    if isinstance(exc, (HogTimeout, HogProtocolError, OSError)):
+                        self._needs_sync = True
+                    self.log("capture frequency restore failed: %s" % exc)
 
     def _save_capture(self, cap, captured_at):
         s = self.state

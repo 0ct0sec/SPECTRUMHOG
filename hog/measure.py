@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import collections
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Optional, Sequence
 
 import numpy as np
@@ -50,6 +51,14 @@ class ChannelPower:
     power_db: float
     peak_db: float
     floor_db: float
+
+
+@dataclass(frozen=True)
+class SpectrumMeasurement:
+    key: tuple
+    acquired_at: float
+    floor_db: float
+    channels: tuple
 
 
 def bin_mhz(n: int, f0: float, f1: float) -> np.ndarray:
@@ -256,6 +265,20 @@ def band_channels(f0: float, f1: float) -> Sequence:
     return ()
 
 
+@lru_cache(maxsize=32)
+def _channel_slices(n, f0, f1, channels):
+    freqs = bin_mhz(n, f0, f1)
+    bin_w = (f1 - f0) / n
+    slices = []
+    for number, centre, width in channels:
+        a = int(np.searchsorted(freqs, centre - width / 2.0, side="left"))
+        b = int(np.searchsorted(freqs, centre + width / 2.0, side="right"))
+        minimum = max(3, 0.5 * width / bin_w)
+        if b - a >= minimum:
+            slices.append((number, centre, width, a, b, minimum))
+    return tuple(slices)
+
+
 def channel_powers(db, f0: float, f1: float, channels: Sequence, floor_db: Optional[float] = None) -> list:
     """Linear-mean power and peak per channel, for channels mostly inside the span."""
     work = np.asarray(db, dtype=float)
@@ -264,18 +287,20 @@ def channel_powers(db, f0: float, f1: float, channels: Sequence, floor_db: Optio
         return []
     if floor_db is None or not np.isfinite(floor_db):
         floor_db = noise_floor_db(work)
-    freqs = bin_mhz(n, f0, f1)
-    bin_w = (f1 - f0) / n
+    slices = _channel_slices(n, float(f0), float(f1), tuple(tuple(c) for c in channels))
+    if not slices:
+        return []
+    finite = np.isfinite(work)
+    linear = 10.0 ** (np.clip(work, -300.0, 100.0) / 10.0)
     out = []
-    for number, centre, width in channels:
-        mask = np.abs(freqs - centre) <= width / 2.0
-        seg = work[mask]
-        seg = seg[np.isfinite(seg)]
+    for number, centre, width, a, b, minimum in slices:
+        valid = finite[a:b]
+        seg = work[a:b][valid]
         # Missing bins are not measured bandwidth. A handful of surviving
         # bins cannot stand in for a whole channel, even inside a wide span.
-        if seg.size < max(3, 0.5 * width / bin_w):
+        if seg.size < minimum:
             continue
-        lin = float(np.mean(10.0 ** (np.clip(seg, -300.0, 100.0) / 10.0)))
+        lin = float(np.mean(linear[a:b][valid]))
         power = float(np.log10(lin) * 10.0) if lin > 0 else float("nan")
         out.append(ChannelPower(
             number=int(number), mhz=float(centre), width_mhz=float(width),
@@ -283,24 +308,71 @@ def channel_powers(db, f0: float, f1: float, channels: Sequence, floor_db: Optio
     return out
 
 
-class Occupancy:
-    """Fraction of recent sweeps in which a channel was busy. Keyed by span,
-    so a retune does not keep the previous channel's history."""
+def channel_busy_counts(rows, f0: float, f1: float, channels: Sequence, floor_db: float) -> list:
+    """Classify every retained spectrum, vectorized across a continuous block."""
+    work = np.asarray(rows, dtype=float)
+    n = work.shape[-1]
+    if n < 4 or not (f1 > f0) or not np.isfinite(floor_db):
+        return []
+    slices = _channel_slices(n, float(f0), float(f1), tuple(tuple(c) for c in channels))
+    if not slices:
+        return []
+    finite = np.isfinite(work)
+    linear = np.where(finite, 10.0 ** (np.clip(work, -300.0, 100.0) / 10.0), 0.0)
+    out = []
+    for number, _, _, a, b, minimum in slices:
+        counts = finite[:, a:b].sum(axis=1)
+        valid = counts >= minimum
+        if not valid.any():
+            continue
+        powers = 10.0 * np.log10(linear[:, a:b].sum(axis=1)[valid] / counts[valid])
+        out.append((int(number), int((powers >= floor_db + SNR_DB).sum()), int(valid.sum())))
+    return out
 
-    def __init__(self, window_s: float = OCC_WINDOW_S):
+
+class Occupancy:
+    """Fraction of recently acquired spectra in which a channel was busy.
+
+    Acquisition settings scope the history. Entries may aggregate rows from
+    one continuous block; their sample counts remain weighted separately.
+    Dropping unexpired entries marks the result incomplete until they age out.
+    """
+
+    def __init__(self, window_s: float = OCC_WINDOW_S, max_entries: int = 8192):
+        if max_entries <= 0:
+            raise ValueError("max_entries must be positive")
         self.window_s = window_s
+        self.max_entries = max_entries
         self._key = None
         self._hist = {}
+        self._incomplete_until = {}
+        self._busy_counts = {}
+        self._sample_counts = {}
 
     def update(self, key, readings, now: float):
         """readings: (channel number, busy) pairs at time `now`."""
+        self.update_counts(key, ((number, int(bool(busy)), 1) for number, busy in readings), now)
+
+    def update_counts(self, key, readings, now: float):
+        """Store (channel, busy count, sample count), e.g. one CSPEC block."""
         if key != self._key:
             self._hist.clear()
+            self._incomplete_until.clear()
+            self._busy_counts.clear()
+            self._sample_counts.clear()
             self._key = key
-        for number, busy in readings:
-            hist = self._hist.setdefault(int(number), collections.deque())
-            hist.append((now, 1.0 if busy else 0.0))
         self._prune(now)
+        for number, busy, total in readings:
+            number = int(number)
+            hist = self._hist.setdefault(number, collections.deque())
+            if len(hist) >= self.max_entries:
+                dropped_at, dropped_busy, dropped_total = hist.popleft()
+                self._busy_counts[number] -= dropped_busy
+                self._sample_counts[number] -= dropped_total
+                self._incomplete_until[number] = dropped_at + self.window_s
+            hist.append((now, busy, total))
+            self._busy_counts[number] = self._busy_counts.get(number, 0) + busy
+            self._sample_counts[number] = self._sample_counts.get(number, 0) + total
 
     def fraction(self, number: int, now: Optional[float] = None) -> Optional[float]:
         hist = self._hist.get(int(number))
@@ -310,24 +382,39 @@ class Occupancy:
             now = hist[-1][0]
         self._prune(now)
         hist = self._hist.get(int(number))
-        if not hist:
+        if not hist or int(number) in self._incomplete_until:
             return None
-        return sum(flag for _, flag in hist) / len(hist)
+        return self._busy_counts[int(number)] / self._sample_counts[int(number)]
 
     def count(self, now: Optional[float] = None) -> int:
         if now is not None:
             self._prune(now)
         if not self._hist:
             return 0
-        return max(len(hist) for hist in self._hist.values())
+        return max(self._sample_counts.values())
+
+    def snapshot(self, key, numbers, now: float):
+        """Return one coherent view; a different acquisition never shares it."""
+        self._prune(now)
+        if key is None or key != self._key:
+            return 0, {}, False
+        return (self.count(), {number: self.fraction(number, now) for number in numbers},
+                bool(self._incomplete_until))
 
     def _prune(self, now: float):
         cutoff = now - self.window_s
+        for number, until in list(self._incomplete_until.items()):
+            if now > until:
+                del self._incomplete_until[number]
         for number, hist in list(self._hist.items()):
             while hist and hist[0][0] < cutoff:
-                hist.popleft()
+                _, busy, total = hist.popleft()
+                self._busy_counts[number] -= busy
+                self._sample_counts[number] -= total
             if not hist:
                 del self._hist[number]
+                del self._busy_counts[number]
+                del self._sample_counts[number]
 
 
 def fmt_mhz_col(mhz: float) -> str:

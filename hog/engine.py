@@ -26,7 +26,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import ble
+from . import ble, measure
 from .proto import HogCancelled, HogError, HogProtocolError, HogTimeout, RATE_HZ, SURVEY_CHANNELS
 
 # Panorama plans: (first centre, last centre, step) so that +-step/2 windows tile the band.
@@ -128,6 +128,7 @@ class State:
     pano: Optional[np.ndarray] = None
     pano_peak: Optional[np.ndarray] = None
     pano_rows: int = 0
+    pano_measurement: Optional[measure.SpectrumMeasurement] = None
     sweeps_per_s: float = 0.0
     # live
     live_f0: float = 0.0
@@ -135,6 +136,7 @@ class State:
     live: Optional[np.ndarray] = None
     live_peak: Optional[np.ndarray] = None
     live_rows: int = 0
+    live_measurement: Optional[measure.SpectrumMeasurement] = None
     frames_per_s: float = 0.0
     cspec_gap: int = 0
     # BLE
@@ -164,6 +166,8 @@ class State:
     peak_hold: bool = True
     paused: bool = False
     wf_acc: Optional[np.ndarray] = None   # max-hold waterfall row since the UI last took it
+    wf_acquired_at: Optional[float] = None
+    occupancy: measure.Occupancy = field(default_factory=measure.Occupancy)
 
 
 class Engine(threading.Thread):
@@ -180,6 +184,8 @@ class Engine(threading.Thread):
         self._bytes_mark = (time.monotonic(), 0)
         self._prev_mode = "PANO"
         self._shapes = {}
+        self._floor = measure.NoiseFloor()
+        self._floor_rx = None
         # While a stream (CSPEC, GFSK) runs, any line the host sends is the
         # stop line and is not executed, so receiver commands wait until the
         # stream has ended and are sent from the serve loop.
@@ -713,7 +719,8 @@ class Engine(threading.Thread):
         keep = int(round(nfft * step / fs))          # bins inside +-step/2 of each centre
         t = time.monotonic()
         steps = self.radio.sweep(c0, c1, step, rate, nfft, plan["navg"])
-        dt = time.monotonic() - t
+        acquired_at = time.monotonic()
+        dt = acquired_at - t
         if not steps:
             return
         parts = []
@@ -746,17 +753,19 @@ class Engine(threading.Thread):
             s.pano = pano
             s.pano_f0, s.pano_f1 = f0, f1
             s.pano_rows += 1
+            s.pano_measurement = self._measure_spectrum(pano, f0, f1, "pano", acquired_at)
             s.sweeps_per_s = 0.8 * s.sweeps_per_s + 0.2 / max(dt, 1e-3) if s.sweeps_per_s else 1.0 / max(dt, 1e-3)
             if s.peak_hold:
                 s.pano_peak = pano.copy() if s.pano_peak is None or len(s.pano_peak) != len(pano) else np.maximum(s.pano_peak, pano)
-            self._push_row(pano)
+            self._push_row(pano, acquired_at)
 
     def _live_once(self):
         s = self.state
         self.radio.set_freq(int(round(s.centre_mhz)))
         t = time.monotonic()
         sp = self.radio.spec(s.rate, s.nfft, s.navg)
-        dt = time.monotonic() - t
+        acquired_at = time.monotonic()
+        dt = acquired_at - t
         db = np.frombuffer(sp.bins, dtype="<i2").astype(float) / 100.0
         m = len(db) // 2
         db[m - 1:m + 2] = np.minimum(db[m - 1:m + 2], (db[m - 3] + db[m + 3]) / 2.0)
@@ -765,12 +774,41 @@ class Engine(threading.Thread):
             s.live = db
             s.live_f0, s.live_f1 = sp.mhz - fs / 2.0, sp.mhz + fs / 2.0
             s.live_rows += 1
+            s.live_measurement = self._measure_spectrum(db, s.live_f0, s.live_f1, "snap", acquired_at)
             s.frames_per_s = 0.9 * s.frames_per_s + 0.1 / max(dt, 1e-3) if s.frames_per_s else 1.0 / max(dt, 1e-3)
             if s.peak_hold:
                 s.live_peak = db.copy() if s.live_peak is None or len(s.live_peak) != len(db) else np.maximum(s.live_peak, db)
-            self._push_row(db)
+            self._push_row(db, acquired_at)
 
-    def _push_row(self, db: np.ndarray):
+    def _measure_spectrum(self, db, f0, f1, kind, acquired_at, rows=None):
+        """Record acquired spectra, independently of the UI clock. Lock held.
+
+        Continuous blocks contain several retained spectra. Their pooled
+        bins estimate one noise floor, but each row contributes its own busy
+        sample; the max-held display must not turn quiet rows into busy ones.
+        """
+        s = self.state
+        rx = (s.gain, s.bandwidth)
+        if rx != self._floor_rx:
+            self._floor_rx = rx
+            self._floor.clear()
+        n = len(db)
+        sample = db if rows is None else rows
+        if kind != "pano" and f1 - f0 > 40:
+            sample = sample[..., n // 4:n - n // 4]
+        floor = self._floor.estimate(sample, f0, f1, kind)
+        plan = measure.band_channels(f0, f1)
+        channels = tuple(measure.channel_powers(db, f0, f1, plan, floor_db=floor))
+        navg = (BANDS[s.band]["navg"] if kind == "pano" else
+                continuous_params(s.rate, s.nfft)[2] if kind == "cont" else s.navg)
+        key = (float(f0), float(f1), kind, *rx, n, navg)
+        if rows is None:
+            s.occupancy.update(key, [(c.number, c.power_db >= floor + measure.SNR_DB) for c in channels], acquired_at)
+        else:
+            s.occupancy.update_counts(key, measure.channel_busy_counts(rows, f0, f1, plan, floor), acquired_at)
+        return measure.SpectrumMeasurement(key, acquired_at, floor, channels)
+
+    def _push_row(self, db: np.ndarray, acquired_at: Optional[float] = None):
         """Max-hold one waterfall row until the UI takes it. The lock is held."""
         s = self.state
         row = np.asarray(db, dtype=float)
@@ -778,6 +816,7 @@ class Engine(threading.Thread):
             s.wf_acc = row.copy()
         else:
             np.maximum(s.wf_acc, row, out=s.wf_acc)
+        s.wf_acquired_at = time.monotonic() if acquired_at is None else acquired_at
 
     def _live_continuous(self):
         """CSPEC: continuous max-hold spectra; one waterfall row per block."""
@@ -792,22 +831,24 @@ class Engine(threading.Thread):
             started = time.monotonic()
             lines = 0
             for blk in self.radio.cspec_iter():
+                acquired_at = time.monotonic()
                 arr = np.frombuffer(blk.data, dtype=np.uint8).reshape(blk.lines, blk.nfft).astype(float)
                 arr = (arr - 12 * sh) / 2.0                     # 0.5 dB steps, minus the nfft offset
-                db = arr.max(axis=0)
                 m = nfft // 2
-                db[m - 1:m + 2] = np.minimum(db[m - 1:m + 2], (db[m - 3] + db[m + 3]) / 2.0)
+                arr[:, m - 1:m + 2] = np.minimum(arr[:, m - 1:m + 2], ((arr[:, m - 3] + arr[:, m + 3]) / 2.0)[:, None])
+                db = arr.max(axis=0)
                 lines += blk.lines
                 with self.lock:
                     s.live = db
                     s.live_f0, s.live_f1 = hdr["mhz"] - fs / 2.0, hdr["mhz"] + fs / 2.0
                     s.live_rows += 1
+                    s.live_measurement = self._measure_spectrum(db, s.live_f0, s.live_f1, "cont", acquired_at, rows=arr)
                     s.cspec_gap = blk.gap
                     el = time.monotonic() - started
                     s.frames_per_s = lines / el if el > 0 else 0.0
                     if s.peak_hold:
                         s.live_peak = db.copy() if s.live_peak is None or len(s.live_peak) != len(db) else np.maximum(s.live_peak, db)
-                    self._push_row(db)
+                    self._push_row(db, acquired_at)
                 self._bytes_rate()
                 if self._drain_cmds(0.0) or self.stop_flag or s.paused:
                     break

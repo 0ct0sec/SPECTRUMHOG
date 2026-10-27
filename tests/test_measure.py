@@ -289,6 +289,8 @@ class OverlayTests(unittest.TestCase):
         app.state.pano_f0 = f0
         app.state.pano_f1 = f1
         app.state.pano_rows = 1
+        app.state.pano_measurement = app.engine._measure_spectrum(
+            app.state.pano, f0, f1, "pano", time.monotonic())
         app.state.centre_mhz = 2412
         app.state.aps = [("aa:bb:cc:dd:ee:ff", 2437, -40, 20, "Cafe")]
         self.addCleanup(app.scr.out.close)
@@ -329,6 +331,8 @@ class OverlayTests(unittest.TestCase):
         self.assertIn("1/8s", app.scr.dump_text())
         app.handle_key("ESC")
         app.state.pano_rows = 2
+        app.state.pano_measurement = app.engine._measure_spectrum(
+            app.state.pano, app.state.pano_f0, app.state.pano_f1, "pano", time.monotonic())
         app.draw()
         app.handle_key("o")
         app.draw()

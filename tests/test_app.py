@@ -158,6 +158,8 @@ class AppTests(unittest.TestCase):
         app.state.pano = np.full(600, -60.0)
         app.state.pano[140:230] = -20.0
         app.state.pano_rows = 1
+        app.state.pano_measurement = app.engine._measure_spectrum(
+            app.state.pano, app.state.pano_f0, app.state.pano_f1, "pano", time.monotonic())
         app.state.paused = True
         app.state.aps = [("aa:bb:cc:dd:ee:ff", 2437, -40, 20, "Cafe")]
         app.draw()

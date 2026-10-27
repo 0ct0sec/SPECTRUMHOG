@@ -320,6 +320,33 @@ class AppTests(unittest.TestCase):
                 app.handle_key("q")
                 self.assertTrue(app.quit)
 
+    def test_resize_during_input_wait_applies_before_the_next_draw(self):
+        app = self.interactive_app()
+        app.draw = App.draw.__get__(app)
+        keys = iter(("h", None))
+
+        def read_key(timeout):
+            key = next(keys)
+            if key is None:
+                app.resized = True
+            return key
+
+        app._read_key = read_key
+        with patch("hog.screen.os.get_terminal_size", return_value=(25, 8)):
+            app.run(frames=1)
+        self.assertEqual((app.scr.w, app.scr.h), (25, 8))
+        self.assertIn("Resize to at least 40x12", app.scr.dump_text())
+        self.assertFalse(app.resized)
+
+    def test_resize_during_flush_remains_pending(self):
+        for size in ((25, 8), (100, 32)):
+            with self.subTest(size=size):
+                app = self.app()
+                app.scr.resize(size)
+                with patch.object(app.scr, "flush", side_effect=lambda: setattr(app, "resized", True)):
+                    app.draw()
+                self.assertTrue(app.resized)
+
     def test_channel_menu_expires_occupancy_when_acquisition_is_paused(self):
         app = self.measured_app()
         app.open_overlay("channels")

@@ -578,8 +578,7 @@ class App:
         self.scr.put(0, 0, "SPECTRUMHOG", theme.TITLE, bold=True)
         self.scr.put(0, 2, "Resize to at least 40x12", theme.TEXT)
         self.scr.put(0, 4, "q quit", theme.DIM)
-        self.scr.flush(force=self.resized)
-        self.resized = False
+        self.scr.flush()
         return True
 
     def _range(self, data: Optional[np.ndarray]):
@@ -600,6 +599,12 @@ class App:
         return self.lo_db, self.hi_db
 
     def draw(self):
+        if self.resized:
+            # Consume the request just before drawing, including a SIGWINCH
+            # delivered while waiting for input. A later signal stays pending
+            # for the next frame instead of being erased after flush().
+            self.resized = False
+            self.scr.resize()
         scr, s = self.scr, self.state
         scr.clear()
         self._plot = None
@@ -715,8 +720,7 @@ class App:
             elif self.overlay_kind == "survey":
                 self.overlay.lines = self._survey_lines()
             self.overlay.draw(scr)
-        scr.flush(force=self.resized)
-        self.resized = False
+        scr.flush()
 
     def _draw_spectrum_area(self, x, y, w, h, mode, band, pano, pano_peak, live, live_peak,
                             pano_f0, pano_f1, live_f0, live_f1, wf_row, aps,
@@ -979,8 +983,6 @@ class App:
                                 break
                 period = 1.0 / fps
                 while not self.quit:
-                    if self.resized:
-                        self.scr.resize()
                     if not self.headless:
                         key = self._read_key(period)
                         while key is not None and not self.quit:

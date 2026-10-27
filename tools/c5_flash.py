@@ -73,6 +73,24 @@ class WakeSerial(serial.Serial):
             self.timeout = total
 
 
+def load_build(build):
+    """Check local artifacts before resetting a running board into its loader."""
+    with open(os.path.join(build, "flasher_args.json")) as stream:
+        manifest = json.load(stream)
+    settings = {key: manifest["flash_settings"][key] for key in ("flash_freq", "flash_mode")}
+    files = sorted((int(addr, 16), os.path.join(build, rel))
+                   for addr, rel in manifest["flash_files"].items())
+    if not files:
+        raise ValueError("build contains no firmware images")
+    for address, path in files:
+        if address < 0:
+            raise ValueError("negative flash address for " + path)
+        with open(path, "rb") as stream:
+            if not stream.read(1):
+                raise ValueError("empty firmware image: " + path)
+    return files, settings
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", default="/dev/ttyACM0")
@@ -82,14 +100,20 @@ def main():
     ap.add_argument("--baud", type=int, default=115200)
     a = ap.parse_args()
 
+    try:
+        images = None if a.info else load_build(a.build)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        ap.error("cannot load firmware build: %s" % exc)
     port = WakeSerial(a.port, a.baud, timeout=3, write_timeout=1)
     try:
-        return flash(port, a)
+        return flash(port, a, images)
     finally:
         port.close()
 
 
-def flash(port, a):
+def flash(port, a, images=None):
+    if not a.info and images is None:
+        images = load_build(a.build)
     t0 = time.time()
     esp = ESP32C5ROM(port, a.baud)
     esp.connect("usb-reset", attempts=10)
@@ -111,12 +135,10 @@ def flash(port, a):
         reset_chip(esp, "hard-reset")
         return 0
 
-    with open(os.path.join(a.build, "flasher_args.json")) as f:
-        fa = json.load(f)
-    files = sorted(((int(addr, 16), os.path.join(a.build, rel)) for addr, rel in fa["flash_files"].items()))
+    files, settings = images
     for addr, path in files:
         print("  0x%06x  %7d bytes  %s" % (addr, os.path.getsize(path), os.path.relpath(path, a.build)))
-    write_flash(esp, files, flash_freq=fa["flash_settings"]["flash_freq"], flash_mode=fa["flash_settings"]["flash_mode"],
+    write_flash(esp, files, flash_freq=settings["flash_freq"], flash_mode=settings["flash_mode"],
                 flash_size="detect", compress=esp.IS_STUB, no_progress=True)
     print("flashed in %.0f s, wakes %d (stalled reads %d)" % (time.time() - t0, port.wakes, port.stalls))
     reset_chip(esp, "hard-reset")

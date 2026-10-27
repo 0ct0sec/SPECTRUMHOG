@@ -155,6 +155,39 @@ class WakeSerialTests(unittest.TestCase):
 
 
 class FlashLifecycleTests(unittest.TestCase):
+    def test_invalid_build_is_rejected_before_opening_the_port(self):
+        cases = ("missing_manifest", "invalid_json", "missing_image", "empty_image",
+                 "no_images", "missing_settings", "negative_address")
+        for case in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                flash = load_flash_tool()
+                build = Path(directory)
+                manifest = {
+                    "flash_files": {"0x10000": "app.bin"},
+                    "flash_settings": {"flash_freq": "80m", "flash_mode": "dio"},
+                }
+                if case != "missing_image":
+                    (build / "app.bin").write_bytes(b"" if case == "empty_image" else b"firmware")
+                if case == "no_images":
+                    manifest["flash_files"] = {}
+                elif case == "missing_settings":
+                    del manifest["flash_settings"]["flash_mode"]
+                elif case == "negative_address":
+                    manifest["flash_files"] = {"-0x10000": "app.bin"}
+                if case != "missing_manifest":
+                    (build / "flasher_args.json").write_text(
+                        "{" if case == "invalid_json" else json.dumps(manifest))
+                error = io.StringIO()
+                with patch.object(flash, "WakeSerial") as serial_port, \
+                        patch.object(flash.sys, "argv", ["c5_flash.py", "--build", directory]), \
+                        patch("sys.stderr", error):
+                    with self.assertRaises(SystemExit) as raised:
+                        flash.main()
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn("cannot load firmware build", error.getvalue())
+                serial_port.assert_not_called()
+                flash.ESP32C5ROM.assert_not_called()
+
     def test_info_and_connect_failure_both_close_the_port(self):
         for fail in (False, True):
             with self.subTest(fail=fail):
@@ -201,6 +234,28 @@ class FlashLifecycleTests(unittest.TestCase):
         self.assertIs(flash.write_flash.call_args.args[0], new_rom)
         self.assertFalse(flash.write_flash.call_args.kwargs["compress"])
         flash.reset_chip.assert_called_once_with(new_rom, "hard-reset")
+
+    def test_valid_build_is_loaded_before_opening_and_flashes_once(self):
+        flash = load_flash_tool()
+        port = Mock(wakes=0, stalls=0)
+        loader = Mock(IS_STUB=False)
+        loader.read_mac.return_value = b"\x00" * 6
+        flash.ESP32C5ROM.return_value = loader
+        images = ([(0x10000, __file__)], {"flash_freq": "80m", "flash_mode": "dio"})
+
+        def open_port(*args, **kwargs):
+            load.assert_called_once()
+            return port
+
+        with patch.object(flash, "load_build", return_value=images) as load, \
+                patch.object(flash, "WakeSerial", side_effect=open_port), \
+                patch.object(flash.sys, "argv", ["c5_flash.py", "--no-stub"]), \
+                patch("sys.stdout", io.StringIO()):
+            self.assertEqual(flash.main(), 0)
+        load.assert_called_once()
+        flash.write_flash.assert_called_once_with(loader, images[0], flash_freq="80m", flash_mode="dio",
+                                                  flash_size="detect", compress=False, no_progress=True)
+        port.close.assert_called_once()
 
 
 if __name__ == "__main__":

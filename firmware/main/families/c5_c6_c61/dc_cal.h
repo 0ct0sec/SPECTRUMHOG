@@ -119,6 +119,11 @@ static bool dccal_command(const char *line) {
     if (sscanf(line, "DCAUTO %u %c", &n, &extra) == 1 && n <= 1) { dc_auto = n; reply("OK\n"); return true; }
     /* a gain change drops the correction: PBUS back to work mode, then gain_command applies the gain */
     if (dc_forced && !strncmp(line, "GAIN ", 5)) { phy_pbus_workmode(); dc_forced = false; }
-    if (dc_auto && (!strncmp(line, "VFM ", 4) || !strncmp(line, "STREAM", 6) || !strncmp(line, "GFSK ", 5) || !strncmp(line, "CSPEC ", 6))) dc_calibrate();
+    /* STREAMSTAT? is a query, not a stream start. Keep its counters and the
+     * current correction intact when automatic calibration is enabled. */
+    const char *args = !strncmp(line, "STREAM8", 7) ? line + 7 :
+                       !strncmp(line, "STREAM16", 8) ? line + 8 : NULL;
+    bool stream = args && (*args == ' ' || *args == '\t');
+    if (dc_auto && (!strncmp(line, "VFM ", 4) || stream || !strncmp(line, "GFSK ", 5) || !strncmp(line, "CSPEC ", 6))) dc_calibrate();
     return false;
 }

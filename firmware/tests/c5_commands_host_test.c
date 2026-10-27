@@ -90,6 +90,18 @@ static void dump_halt(uint32_t owner) { (void)owner; }
 #undef __asm__
 #include "c5_demod.h"
 
+enum { GAIN_HARDWARE, GAIN_MANUAL };
+static int gain_mode = GAIN_MANUAL;
+static void phy_pbus_debugmode(void) {}
+static void phy_pbus_workmode(void) {}
+static void phy_pbus_force_test(unsigned block, unsigned bank, unsigned value) {
+    (void)block; (void)bank; (void)value;
+}
+static unsigned phy_pbus_rd(unsigned block, unsigned bank) { (void)block; (void)bank; return 256; }
+static void vTaskDelay(unsigned ticks) { (void)ticks; }
+#define pdMS_TO_TICKS(ms) (ms)
+#include "dc_cal.h"
+
 static void reset(void) {
     output_len = 0;
     output[0] = 0;
@@ -248,6 +260,29 @@ static void test_demod_stats_length(void) {
     vf_have = vc_have = gf_have = false;
 }
 
+static void test_dc_auto_only_on_stream_starts(void) {
+    const char *queries[] = {"STREAMSTAT?", "STREAM", "STREAM8", "STREAM16", "STREAM8X 500000", "STREAM160 500000"};
+    dc_auto = true;
+    for (unsigned j = 0; j < sizeof(queries) / sizeof(queries[0]); j++) {
+        reset();
+        unsigned runs = dc_runs;
+        assert(!dccal_command(queries[j]));
+        assert(!capture_calls && !tune_calls && dc_runs == runs);
+    }
+    const char *starts[] = {"STREAM8 500000", "STREAM16 500000", "STREAM8\t500000", "STREAM16\t500000",
+                            "VFM 2", "GFSK 4 2 1000 0", "CSPEC 4 256 16"};
+    for (unsigned j = 0; j < sizeof(starts) / sizeof(starts[0]); j++) {
+        reset();
+        unsigned runs = dc_runs;
+        assert(!dccal_command(starts[j]));
+        assert(capture_calls == 1 && tune_calls == 1 && dc_runs == runs + 1);
+    }
+    dc_auto = false;
+    reset();
+    assert(!dccal_command("STREAM16 500000"));
+    assert(!capture_calls && !tune_calls);
+}
+
 int main(void) {
     test_invalid_dimensions();
     test_valid_dimensions();
@@ -257,6 +292,7 @@ int main(void) {
     test_gfsk_rate_overflow();
     test_ddc_saturates();
     test_demod_stats_length();
+    test_dc_auto_only_on_stream_starts();
     puts("PASS C5 command bounds, sweep steps and CIC wrap");
     return 0;
 }

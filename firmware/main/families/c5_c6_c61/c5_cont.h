@@ -9,6 +9,9 @@
  * demodulators (c5_demod.h).  Every gap is measured and reported exactly.
  * See docs/espsoup-c5.md for the protocol and measurements. */
 
+/* Defined in dc_cal.h; only validated runs request automatic calibration. */
+static void dc_auto_calibrate(void);
+
 /* ------------------------------------------------- USB/UART output ring */
 #define STREAM_RING 16384u
 static uint8_t *st_ring; static unsigned st_ring_size = STREAM_RING;
@@ -253,6 +256,7 @@ static bool stream_run(unsigned bits, unsigned div, unsigned R1, unsigned R2, in
     uint32_t ph = 0, dph = (uint32_t)(int32_t)llroundf((float)offset_hz / fm * 4294967296.0f);
     int32_t dci = 0, dcq = 0;
     char h[160];
+    dc_auto_calibrate();
     snprintf(h, sizeof(h), "OK STREAM %u %u %u %u %u %u %u\n", out_rate, bits, fin, R1, R2, taps, words);
     reply(h);
     memset(&cic, 0, sizeof(cic)); cic.R = R1; cic.sh = gbits + 9 > 14 ? gbits + 9 - 14 : 0;
@@ -403,6 +407,7 @@ static bool cspec_run(unsigned div, unsigned nfft, unsigned navg, unsigned mode,
     mx = (uint32_t *)(acc + nfft); a32 = mx + nfft;
     unsigned lines = words / per_line, fbytes = lines * nfft * bpp;
     char h[128];
+    dc_auto_calibrate();
     snprintf(h, sizeof(h), "OK CSPEC %u %u %u %u %u %u\n", hw_rates[div], nfft, navg, mode, words, lines);
     reply(h);
     static cont_t c;

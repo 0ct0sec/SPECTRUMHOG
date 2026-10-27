@@ -102,6 +102,9 @@ static void dc_calibrate(void) {
     dc_apply(best[0], best[1]);      /* the last trial may be worse: latch the best measured codes */
     dc_best[0] = best[0]; dc_best[1] = best[1];
 }
+static void dc_auto_calibrate(void) {
+    if (dc_auto) dc_calibrate();
+}
 static void dc_report(void) {
     char h[200];
     snprintf(h, sizeof(h), "DCCAL before %.2f %.2f after %.2f %.2f base %d %d best %d %d steps %u jac %.3f %.3f %.3f %.3f auto %d\n", dc_before[0], dc_before[1], dc_after[0],
@@ -113,19 +116,16 @@ static void dc_report(void) {
  * upstream spectrum DC-tracker query, see spectrum.c).  DCAUTO 0/1: calibrate
  * before every VFM / STREAM / GFSK / CSPEC run. */
 static bool dccal_command(const char *line) {
-    unsigned n; char extra;
+    unsigned n;
     if (!strcmp(line, "DCCAL")) { dc_calibrate(); dc_report(); return true; }
     if (!strcmp(line, "DCCAL?")) { dc_report(); return true; }
-    if (sscanf(line, "DCAUTO %u %c", &n, &extra) == 1 && n <= 1) { dc_auto = n; reply("OK\n"); return true; }
+    if (!strncmp(line, "DCAUTO", 6) && (line[6] == ' ' || line[6] == '\t')) {
+        const char *args = line + 6; uint64_t enabled;
+        if (grid_unsigned(&args, UINT32_MAX, &enabled) && !*args && enabled <= 1) { dc_auto = enabled != 0; reply("OK\n"); return true; }
+    }
     /* a gain change drops the correction: PBUS back to work mode, then gain_command applies the gain */
     if (dc_forced && (!strcmp(line, "GAIN HARDWARE") || gain_parse_manual(line, &n))) {
         phy_pbus_workmode(); dc_forced = false;
     }
-    /* STREAMSTAT? is a query, not a stream start. Keep its counters and the
-     * current correction intact when automatic calibration is enabled. */
-    const char *args = !strncmp(line, "STREAM8", 7) ? line + 7 :
-                       !strncmp(line, "STREAM16", 8) ? line + 8 : NULL;
-    bool stream = args && (*args == ' ' || *args == '\t');
-    if (dc_auto && (!strncmp(line, "VFM ", 4) || stream || !strncmp(line, "GFSK ", 5) || !strncmp(line, "CSPEC ", 6))) dc_calibrate();
     return false;
 }

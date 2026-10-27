@@ -26,7 +26,7 @@ static uint32_t dump[2 * HALF_WORDS];
 #define DUMP_BUF dump
 static unsigned frequency_mhz, capture_calls, allocation_calls, tune_calls;
 static int c5_khz_offset;
-static bool rx_ready, stop_sweep, preserve_capture;
+static bool rx_ready, stop_sweep, preserve_capture, fail_allocations;
 static int64_t opt_last_t0;
 static char output[65536];
 static size_t output_len;
@@ -51,6 +51,7 @@ static void *heap_caps_malloc(size_t n, unsigned caps) {
     (void)caps;
     allocation_calls++;
     assert(n > 0 && n <= sizeof(dump));
+    if (fail_allocations) return NULL;
     void *p = calloc(1, n);
     if (p) live_allocations++;
     return p;
@@ -144,6 +145,7 @@ static void reset(void) {
     frequency_mhz = 2412;
     stop_sweep = false;
     preserve_capture = false;
+    fail_allocations = false;
     timer_us = 0;
     run_control = NULL;
     run_control_idle = false;
@@ -305,27 +307,119 @@ static void test_demod_stats_length(void) {
     vf_have = vc_have = gf_have = false;
 }
 
+/* Preserve the production dispatch order: calibration commands run before
+ * the continuous and demodulator handlers validate their start requests. */
+static bool dc_run_command(const char *line) {
+    return dccal_command(line) || cont_command(line) || demod_command(line);
+}
+
+static void test_dc_auto_flag_bounds(void) {
+    const char *invalid[] = {
+        "DCAUTO", "DCAUTO ", "DCAUTO1", "DCAUTO 2", "DCAUTO 9", "DCAUTO -1", "DCAUTO -0",
+        "DCAUTO 4294967295", "DCAUTO 4294967296", "DCAUTO 4294967297", "DCAUTO -4294967295",
+        "DCAUTO 18446744073709551616", "DCAUTO 1junk", "DCAUTO 1 0", "DCAUTO +", "DCAUTO ++1",
+    };
+    for (unsigned enabled = 0; enabled <= 1; enabled++) {
+        for (unsigned j = 0; j < sizeof(invalid) / sizeof(invalid[0]); j++) {
+            reset();
+            dc_auto = enabled; dc_forced = true;
+            unsigned runs = dc_runs;
+            assert(!dc_run_command(invalid[j]));
+            assert(dc_auto == (enabled != 0) && dc_forced && dc_runs == runs);
+            assert(!capture_calls && !tune_calls && !allocation_calls && !workmode_calls && !output_len);
+        }
+    }
+    struct { const char *line; bool enabled; } valid[] = {
+        {"DCAUTO 0", false}, {"DCAUTO 1", true}, {"DCAUTO\t+1  ", true}, {"DCAUTO 000", false},
+    };
+    for (unsigned j = 0; j < sizeof(valid) / sizeof(valid[0]); j++) {
+        reset();
+        dc_auto = !valid[j].enabled; dc_forced = true;
+        unsigned runs = dc_runs;
+        assert(dc_run_command(valid[j].line));
+        assert(dc_auto == valid[j].enabled && dc_forced && dc_runs == runs);
+        assert(!capture_calls && !tune_calls && !allocation_calls && !workmode_calls);
+        assert(!strcmp(output, "OK\n"));
+    }
+    dc_auto = false;
+}
+
 static void test_dc_auto_only_on_stream_starts(void) {
-    const char *queries[] = {"STREAMSTAT?", "STREAM", "STREAM8", "STREAM16", "STREAM8X 500000", "STREAM160 500000"};
+    const char *queries[] = {"DCCAL?", "STREAMSTAT?", "CSTAT?", "DSTAT?"};
     dc_auto = true;
     for (unsigned j = 0; j < sizeof(queries) / sizeof(queries[0]); j++) {
         reset();
+        dc_forced = true;
         unsigned runs = dc_runs;
-        assert(!dccal_command(queries[j]));
-        assert(!capture_calls && !tune_calls && dc_runs == runs);
+        assert(dc_run_command(queries[j]));
+        assert(!capture_calls && !tune_calls && !allocation_calls && dc_runs == runs && dc_forced);
     }
-    const char *starts[] = {"STREAM8 500000", "STREAM16 500000", "STREAM8\t500000", "STREAM16\t500000",
-                            "VFM 2", "GFSK 4 2 1000 0", "CSPEC 4 256 16"};
-    for (unsigned j = 0; j < sizeof(starts) / sizeof(starts[0]); j++) {
+    const char *unknown[] = {"STREAM", "STREAM8X 500000", "STREAM160 500000"};
+    for (unsigned j = 0; j < sizeof(unknown) / sizeof(unknown[0]); j++) {
         reset();
         unsigned runs = dc_runs;
-        assert(!dccal_command(starts[j]));
-        assert(capture_calls == 1 && tune_calls == 1 && dc_runs == runs + 1);
+        assert(!dc_run_command(unknown[j]));
+        assert(!capture_calls && !tune_calls && !allocation_calls && dc_runs == runs);
     }
+    struct { const char *line, *error; } invalid[] = {
+        {"STREAM8", "ERR stream_args\n"}, {"STREAM16", "ERR stream_args\n"},
+        {"STREAM8 4 junk", "ERR stream_args\n"}, {"STREAM8 500000 junk", "ERR stream_args\n"},
+        {"STREAM16 500000 0 4294967296", "ERR stream_args\n"}, {"STREAM8 999", "ERR stream_args\n"},
+        {"CSPEC 4 256 16 junk", "ERR cspec_args\n"}, {"CSPEC 4 256 16 99", "ERR cspec_args\n"},
+        {"VFM 1", "ERR vfm_args\n"}, {"VFM 2 3", "ERR vfm_args\n"}, {"VFM 2 2 8", "ERR vfm_args\n"},
+        {"VFM 2 2 128 0 0 1 850 4 16 2", "ERR vfm_color_needs_parlio\n"},
+        {"GFSK 6 2 1000 0", "ERR gfsk_args\n"}, {"GFSK 4 2 1000 3", "ERR gfsk_args\n"},
+        {"GFSK 4 2 1000 0 0", "ERR gfsk_args\n"},
+    };
+    for (unsigned j = 0; j < sizeof(invalid) / sizeof(invalid[0]); j++) {
+        reset();
+        dc_forced = true;
+        unsigned runs = dc_runs;
+        assert(dc_run_command(invalid[j].line));
+        assert(!strcmp(output, invalid[j].error));
+        assert(!capture_calls && !tune_calls && !allocation_calls && !dump_starts && dc_runs == runs && dc_forced);
+    }
+    memset(&vc_cfg, 0, sizeof(vc_cfg));
+    struct { const char *line, *mode; } starts[] = {
+        {"STREAM8 500000", "STREAM"}, {"STREAM16 500000", "STREAM"},
+        {"STREAM8\t500000", "STREAM"}, {"STREAM16\t500000", "STREAM"},
+        {"CSPEC 4 256 16", "CSPEC"}, {"CSPEC\t4\t256\t16", "CSPEC"},
+        {"VFM 2", "VFM"}, {"GFSK 4 2 1000 0", "GFSK"},
+    };
+    for (unsigned enabled = 0; enabled <= 1; enabled++) {
+        dc_auto = enabled;
+        for (unsigned j = 0; j < sizeof(starts) / sizeof(starts[0]); j++) {
+            reset();
+            unsigned runs = dc_runs;
+            assert(dc_run_command(starts[j].line));
+            char ack[32], end[32];
+            snprintf(ack, sizeof(ack), "OK %s ", starts[j].mode);
+            snprintf(end, sizeof(end), "END %s ", starts[j].mode);
+            assert(!strncmp(output, ack, strlen(ack)) && strstr(output, end) && dump_starts);
+            assert(capture_calls == enabled && tune_calls == 1 + enabled && dc_runs == runs + enabled);
+
+            reset();
+            fail_allocations = true; dc_forced = true;
+            runs = dc_runs;
+            assert(dc_run_command(starts[j].line));
+            assert(!strncmp(output, "ERR ", 4) && strstr(output, "_memory"));
+            assert(allocation_calls && !capture_calls && !tune_calls && !dump_starts && dc_runs == runs && dc_forced);
+        }
+    }
+    reset();
+    unsigned runs = dc_runs;
+    assert(dc_run_command("CPKT 4 4 40 16 256"));
+    assert(strstr(output, "END CPKT ") && dump_starts && !capture_calls && dc_runs == runs);
+
     dc_auto = false;
     reset();
-    assert(!dccal_command("STREAM16 500000"));
-    assert(!capture_calls && !tune_calls);
+    runs = dc_runs;
+    assert(dc_run_command("DCCAL"));
+    assert(capture_calls == 1 && tune_calls == 1 && dc_runs == runs + 1);
+    assert(!strncmp(output, "DCCAL before ", 13));
+    reset();
+    assert(dc_run_command("DCCAL?"));
+    assert(!capture_calls && !tune_calls && dc_runs == runs + 1);
 }
 
 static void test_continuous_stats_totals(void) {
@@ -705,6 +799,7 @@ int main(void) {
     test_gfsk_rate_overflow();
     test_ddc_saturates();
     test_demod_stats_length();
+    test_dc_auto_flag_bounds();
     test_dc_auto_only_on_stream_starts();
     test_continuous_stats_totals();
     test_continuous_stats_follow_latest_run();

@@ -491,6 +491,7 @@ static bool stream_run_p8(unsigned bits, unsigned R1, unsigned R2, int32_t offse
     memset(&cic, 0, sizeof(cic)); cic.R = R1; cic.sh = gbits + 9 > 14 ? gbits + 9 - 14 : 0;
     memset(fd, 0, sizeof(*fd)); fd->R = R2;
     char h[160];
+    if (!pc_dccal) dc_auto_calibrate();  /* PDC already calibrates once inside pe_start. */
     if (pe_start(&pe)) { ring_close(); free(cbuf); free(mid); free(outb); free(pl); free(fd); reply("ERR stream_parlio\n"); return false; }
     snprintf(h, sizeof(h), "OK STREAM %u %u %u %u %u %u %u\n", out_rate, bits, fin, R1, R2, taps, words);
     reply(h);
@@ -613,6 +614,7 @@ static bool vfm_run_p8(vf_t *s) {
     uint32_t c_drop_seen = 0; unsigned quiet = 0; int32_t w_ema = 0;
     static pe_t e;
     char h[160];
+    if (!pc_dccal) dc_auto_calibrate();  /* PDC already calibrates once inside pe_start. */
     pc_level_robust = true;
     esp_err_t pe_err = pe_start(&e);
     pc_level_robust = false;

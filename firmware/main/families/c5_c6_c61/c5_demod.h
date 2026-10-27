@@ -63,6 +63,7 @@ static bool vfm_run(unsigned div, vf_t *s) {
     vf_bins_lp = (uintptr_t)bins >= 0x50000000u || (uintptr_t)tab >= 0x50000000u;   /* LP SRAM (slow) */
     s->tab = tab; s->bins = bins; s->runs = runs; s->maxruns = 384;
     char h[160];
+    dc_auto_calibrate();
     snprintf(h, sizeof(h), "OK VFM %u %u %u %u %u %u %u %u\n", s->fin, s->D, s->px, s->std_force, s->pol_force, s->sel, s->rate_Bps, words);
     reply(h);
     static cont_t c;
@@ -126,6 +127,7 @@ static bool gfsk_run(unsigned div, gf_t *g) {
     if (!cbuf) { char e[64]; snprintf(e, sizeof(e), "ERR gfsk_memory %u\n", (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)); reply(e); return false; }
     g->bits = bits; g->sbuf = sb;
     char h[160];
+    dc_auto_calibrate();
     snprintf(h, sizeof(h), "OK GFSK %u %u %u %u %u %08" PRIx32 " %u %u %u %d %u\n", g->fin, g->R, g->fin / g->R, g->sps, g->mode, g->sync, g->nbits, g->maxerr,
              g->len, g->chan, words);
     reply(h);

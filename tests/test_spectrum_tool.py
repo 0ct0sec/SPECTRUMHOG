@@ -10,8 +10,9 @@ import zlib
 from firmware.tools import check_spectrum as checker
 
 
-def spectrum_frame(index, detector, snapshot=True):
-    body = struct.pack("<4sIQIHBBHBB", b"SPC1", index, index * 256, 256,
+def spectrum_frame(index, detector, snapshot=True, *, sequence=None, samples=256):
+    body = struct.pack("<4sIQIHBBHBB", b"SPC1", index if sequence is None else sequence,
+                       index * 256, samples,
                        1, (8 if snapshot else 0) | detector, 0, 0, 8, 2) + bytes(256)
     return body + struct.pack("<I", zlib.crc32(body))
 
@@ -96,6 +97,36 @@ class SpectrumDeadlineTests(unittest.TestCase):
             checker.check(port, 100)
         self.assertEqual(port.detector, 1)
         self.assertTrue(port.writes[-1].startswith(b"SPEC "))
+
+    def test_frame_sequences_cannot_repeat_or_go_backwards(self):
+        for next_sequence in (1, 0):
+            with self.subTest(next_sequence=next_sequence):
+                port = ProfilePort()
+                port.make_frame = lambda index, detector: (
+                    spectrum_frame(0, detector, sequence=1)
+                    + spectrum_frame(1, detector, sequence=next_sequence))
+                port.report = "SPECEND 0 0 2 512 100000 0 0 2 0 0 2 0"
+                with self.assertRaisesRegex(RuntimeError, "sequence"):
+                    checker.check(port, 100)
+                self.assertTrue(port.writes[-1].startswith(b"SPEC "))
+
+    def test_frame_sequence_gaps_are_allowed(self):
+        port = ProfilePort()
+        port.make_frame = lambda index, detector: (
+            spectrum_frame(1, detector, snapshot=False, sequence=1)
+            + spectrum_frame(3, detector, snapshot=False, sequence=3))
+        port.report = "SPECEND 0 0 4 1024 100000 0 0 4 2 0 4 0"
+        result = checker.check(port, 100)
+        self.assertEqual([run["frames"] for run in result["runs"]], [2, 2])
+
+    def test_frame_sample_span_must_cover_a_transform(self):
+        for samples in (0, 255):
+            with self.subTest(samples=samples):
+                port = ProfilePort()
+                port.make_frame = lambda index, detector: spectrum_frame(index, detector, samples=samples)
+                with self.assertRaisesRegex(RuntimeError, "sample span"):
+                    checker.check(port, 100)
+                self.assertTrue(port.writes[-1].startswith(b"SPEC "))
 
     def test_no_profiles_is_not_a_successful_profile_check(self):
         port = ProfilePort()

@@ -87,6 +87,7 @@ def check(port, milliseconds, stats=False):
                 raise RuntimeError(f'Unexpected start: {header}')
             run={'profile':profile,'detector':detector,'frames':0,'ffts':0,'stats':[]}
             previous=-1
+            previous_sequence=-1
             # A responsive but broken device can keep sending frames forever.
             # Bound the whole capture as well as each individual serial read.
             capture_deadline=time.monotonic()+milliseconds/1000.0+5.0
@@ -123,11 +124,20 @@ def check(port, milliseconds, stats=False):
                     raise RuntimeError('Unexpected FFT shape or power encoding')
                 if frame[22]&1!=detector:
                     raise RuntimeError('Spectrum frame uses the wrong detector')
+                sequence=int.from_bytes(frame[4:8],'little')
                 index=int.from_bytes(frame[8:16],'little')
+                samples=int.from_bytes(frame[16:20],'little')
                 ffts=int.from_bytes(frame[20:22],'little')
                 if index<=previous or not ffts:
                     raise RuntimeError('Empty FFT frame or non-monotonic sample index')
+                # Dropped frames may leave gaps, but a bounded capture cannot
+                # repeat or wrap the 32-bit sequence counter.
+                if sequence<=previous_sequence:
+                    raise RuntimeError('Non-monotonic frame sequence')
+                if samples<n:
+                    raise RuntimeError('Frame sample span is shorter than one FFT')
                 previous=index
+                previous_sequence=sequence
                 run['frames']+=1
                 run['ffts']+=ffts
             if not run['frames']:

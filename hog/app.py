@@ -668,7 +668,7 @@ class App:
             wf_acquired_at = s.wf_acquired_at
             pano_measurement, live_measurement = s.pano_measurement, s.live_measurement
             aps = list(s.aps)
-            devices = dict(s.ble_devices)
+            devices = {key: dict(device) for key, device in s.ble_devices.items()}
             err, survey_time = s.error, s.survey_time
             last_capture = s.last_capture
             ble_channel, ble_hop = s.ble_channel, s.ble_hop

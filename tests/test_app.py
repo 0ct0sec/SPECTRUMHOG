@@ -5,6 +5,7 @@ import os
 import signal
 import tempfile
 import termios
+import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -197,6 +198,45 @@ class AppTests(unittest.TestCase):
         app.state.temperature = 0.0
         app.draw()
         self.assertIn("0.0°C", app.scr.dump_text())
+
+    def test_ble_frame_keeps_a_coherent_snapshot_during_packet_updates(self):
+        app = self.app()
+        app.state.mode = "BLE"
+        app.state.ble_packets = 1
+        key = ("aa:bb:cc:dd:ee:ff", False)
+        device = {"addr": key[0], "type": "ADV_IND", "rssi": -40, "count": 1,
+                  "crc_ok": 1, "name": "first", "vendor": "", "last": time.time()}
+        app.state.ble_devices = {key: device}
+        snapshot_taken, updated = threading.Event(), threading.Event()
+
+        def receive_packet():
+            if snapshot_taken.wait(1):
+                with app.lock:
+                    device.update(rssi=-80, count=2, crc_ok=2, name="second")
+                    app.state.ble_packets = 2
+                updated.set()
+
+        render = app._draw_ble
+
+        def render_after_update(*args):
+            snapshot_taken.set()
+            self.assertTrue(updated.wait(1), "receiver could not update between snapshot and rendering")
+            render(*args)
+
+        worker = threading.Thread(target=receive_packet)
+        worker.start()
+        try:
+            with patch.object(app, "_draw_ble", side_effect=render_after_update) as draw_ble:
+                app.draw()
+            captured = draw_ble.call_args.args[4][key]
+            self.assertEqual((captured["count"], captured["crc_ok"], captured["rssi"]), (1, 1, -40))
+            self.assertEqual(device["count"], 2)
+            self.assertIn("first", app.scr.dump_text())
+            self.assertNotIn("second", app.scr.dump_text())
+            self.assertIn("packets 1", app.scr.dump_text())
+        finally:
+            snapshot_taken.set()
+            worker.join(timeout=1)
 
     def test_paused_waterfall_ages_instead_of_claiming_its_newest_row_is_current(self):
         app = self.measured_app()

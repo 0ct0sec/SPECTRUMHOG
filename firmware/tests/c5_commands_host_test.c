@@ -790,6 +790,8 @@ static void test_cspec_optional_argument_rejections(void) {
     }
 }
 
+#include "c5_demod_parse_test.h"
+
 int main(void) {
     test_invalid_dimensions();
     test_valid_dimensions();
@@ -814,6 +816,7 @@ int main(void) {
     test_stream_optional_argument_rejections();
     test_stream_optional_defaults_and_limits();
     test_cspec_optional_argument_rejections();
+    test_demod_parsing();
     puts("PASS C5 command bounds, sweep steps and CIC wrap");
     return 0;
 }

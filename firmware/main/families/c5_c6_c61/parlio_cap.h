@@ -749,8 +749,8 @@ static bool parlio_command(char *line) {
     if (!strcmp(line, "VFMSRC?")) { reply(vfm_src ? "VFMSRC 1 PARLIO\n" : "VFMSRC 0 DUMP\n"); return true; }
     if (!strncmp(line, "VCDATA", 6) && (line[6] == ' ' || !line[6])) { vc_data(line + 6); return true; }
     if (vfm_src && !strncmp(line, "VFM ", 4)) {
-        unsigned div; int nn = 0; static vf_t vs;
-        if (sscanf(line + 4, "%u%n", &div, &nn) != 1 || (div != 2 && div != 3) || !vf_parse(line + 4 + nn, &vs)) { reply("ERR vfm_args\n"); return true; }
+        unsigned div; const char *args = line + 4; static vf_t vs;
+        if (!dm_unsigned(&args, &div) || (div != 2 && div != 3) || !vf_parse(args, &vs)) { reply("ERR vfm_args\n"); return true; }
         vfm_run_p8(&vs);
         return true;
     }

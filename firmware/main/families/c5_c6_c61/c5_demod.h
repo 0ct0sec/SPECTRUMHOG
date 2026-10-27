@@ -179,42 +179,93 @@ static int ble_chan_of(unsigned mhz) {
     if (mhz >= 2428 && mhz <= 2478 && !(mhz & 1)) return (int)(mhz - 2428) / 2 + 11;
     return 37;
 }
-/* GFSK argument parser shared by GFSK and GFDATA (after the leading fields) */
+/* Consume complete bounded tokens before narrowing; scanf accepts partial
+ * optional fields and wraps values wider than the destination type. */
+static bool dm_unsigned(const char **args, unsigned *out) {
+    uint64_t value;
+    if (!grid_unsigned(args, UINT32_MAX, &value)) return false;
+    *out = (unsigned)value;
+    return true;
+}
+static bool dm_signed(const char **args, uint64_t positive_limit, int64_t *out) {
+    const char *p = *args;
+    while (*p == ' ' || *p == '\t') p++;
+    bool negative = *p == '-';
+    if (negative && (*++p < '0' || *p > '9')) return false;
+    uint64_t value;
+    if (!grid_unsigned(&p, positive_limit + negative, &value)) return false;
+    *out = negative && value ? -1 - (int64_t)(value - 1) : (int64_t)value;
+    *args = p;
+    return true;
+}
+static bool dm_hex32(const char **args, uint32_t *out) {
+    const char *p = *args;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p == '+') p++;
+    if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) p += 2;
+    const char *first = p;
+    uint32_t value = 0;
+    for (;;) {
+        unsigned digit;
+        if (*p >= '0' && *p <= '9') digit = (unsigned)(*p - '0');
+        else if (*p >= 'a' && *p <= 'f') digit = (unsigned)(*p - 'a') + 10;
+        else if (*p >= 'A' && *p <= 'F') digit = (unsigned)(*p - 'A') + 10;
+        else break;
+        if (value > (UINT32_MAX - digit) / 16) return false;
+        value = value * 16 + digit; p++;
+    }
+    if (p == first || (*p && *p != ' ' && *p != '\t')) return false;
+    while (*p == ' ' || *p == '\t') p++;
+    *out = value; *args = p;
+    return true;
+}
+
+/* GFSK argument parser shared by live, snapshot and vector commands. */
 static bool gf_parse(const char *args, unsigned div, gf_t *g) {
-    unsigned R = 0, kbps = 0, mode = 0, len = 0, nb = 0, me = 1, ok = 0; uint32_t sync = 0; int ch = -1; char x;
-    int m = sscanf(args, "%u %u %u %u %" SCNx32 " %u %u %d %u %c", &R, &kbps, &mode, &len, &sync, &nb, &me, &ch, &ok, &x);
-    if (m < 3 || m > 9) return false;
-    memset(g, 0, sizeof(*g));
+    unsigned values[9] = {0}, m = 0; uint32_t sync = 0; int64_t channel = -1;
+    while (*args == ' ' || *args == '\t') args++;
+    for (; m < 9 && *args; m++) {
+        if (m == 4) { if (!dm_hex32(&args, &sync)) return false; }
+        else if (m == 7) { if (!dm_signed(&args, INT32_MAX, &channel)) return false; }
+        else if (!dm_unsigned(&args, &values[m])) return false;
+    }
+    if (m < 3 || *args || div > 5) return false;
+    unsigned R = values[0], kbps = values[1], mode = values[2];
     if (!R || !kbps) return false;
     unsigned fin = hw_rates[div];
     /* Reject rates above the source before converting kbit/s to bit/s;
      * overflowing that product can otherwise turn the divisor into zero. */
     if (kbps > fin / 1000) return false;
     if (fin % R || (fin / R) % (kbps * 1000)) return false;
-    g->R = R; g->sps = fin / R / (kbps * 1000); g->mode = mode;
-    g->len = m >= 4 ? len : (mode == 0 ? 37 : 32);
-    g->sync = m >= 5 ? sync : (mode == 0 ? 0x8e89bed6u : 0);
-    g->nbits = m >= 6 ? nb : (mode == 2 ? 16 : 32);
-    g->maxerr = m >= 7 ? me : 1;
-    g->chan = (m >= 8 && ch >= 0) ? ch : ble_chan_of(frequency_mhz);
-    g->okonly = m >= 9 ? ok : 0;
     if (mode == 1 && m < 5) return false;          /* sync word required */
-    if (div == 2) return R >= 4;                   /* 20 MS/s: CPU only with R >= 4 */
-    return div >= 3 && div <= 5;
+    if (div == 2 ? R < 4 : div < 3) return false;  /* 20 MS/s: CPU only with R >= 4 */
+    memset(g, 0, sizeof(*g));
+    g->R = R; g->sps = fin / R / (kbps * 1000); g->mode = mode;
+    g->len = m >= 4 ? values[3] : (mode == 0 ? 37 : 32);
+    g->sync = m >= 5 ? sync : (mode == 0 ? 0x8e89bed6u : 0);
+    g->nbits = m >= 6 ? values[5] : (mode == 2 ? 16 : 32);
+    g->maxerr = m >= 7 ? values[6] : 1;
+    g->chan = (m >= 8 && channel >= 0) ? (int)channel : ble_chan_of(frequency_mhz);
+    g->okonly = m >= 9 ? values[8] : 0;
+    return true;
 }
 /* VFM argument parser: <D> <px> <std> <pol(host: 1 tip lowest, 2 tip highest)> <sel> <kBps> [<cseg> [<every> [<step>]]]
  * cseg > 0 requests colour (VFMCOLOR, vc_cfg): cseg U/V pairs per line, every n-th line (0 = automatic), phase of
  * every step-th byte (1, 2, 4; default 2).  Without cseg the run is exactly the old one. */
-static bool vf_parse(const char *args, vf_t *s) {
-    unsigned D = 0, px = 128, st = 0, pol = 0, sel = 1, kb = 850, cs = 0, ce = 0, cst = 2; char x;
-    int m = sscanf(args, "%u %u %u %u %u %u %u %u %u %c", &D, &px, &st, &pol, &sel, &kb, &cs, &ce, &cst, &x);
-    if (m > 9 || st > 2 || pol > 2 || sel > 3) return false;
+static bool vf_parse_config(const char *args, vf_t *s, vc_t *color) {
+    unsigned values[9] = {0, 128, 0, 0, 1, 850, 0, 0, 2}, m = 0;
+    while (*args == ' ' || *args == '\t') args++;
+    for (; m < 9 && *args; m++) if (!dm_unsigned(&args, &values[m])) return false;
+    unsigned D = values[0], px = values[1], st = values[2], pol = values[3], sel = values[4];
+    unsigned kb = values[5], cs = values[6], ce = values[7], cst = values[8];
+    if (*args || st > 2 || pol > 2 || sel > 3 || kb > UINT32_MAX / 1000) return false;
     if (cs && (cs < 4 || cs > 64 || ce > 625 || (cst != 1 && cst != 2 && cst != 4))) return false;
     memset(s, 0, sizeof(*s));
     s->D = D; s->px = px; s->std_force = st; s->pol_force = pol == 1 ? 2 : pol == 2 ? 1 : 0; s->sel = sel; s->rate_Bps = kb * 1000;
-    memset(&vc_cfg, 0, sizeof(vc_cfg)); vc_cfg.nseg = cs; vc_cfg.every = ce; vc_cfg.step = cst;
+    memset(color, 0, sizeof(*color)); color->nseg = cs; color->every = ce; color->step = cst;
     return true;
 }
+static bool vf_parse(const char *args, vf_t *s) { return vf_parse_config(args, s, &vc_cfg); }
 static void dm_stat(void) {
     /* Each statistics group fits this buffer; the combined line need not.
      * Send the groups separately so long-lived counters cannot make a
@@ -254,23 +305,23 @@ static bool demod_command(const char *line) {
     if (sscanf(line, "DMPOL %u %c", &n, &extra) == 1) { dm_pol = n; reply("OK\n"); return true; }
     /* VFM <rate_idx 2|3> [<D> [<px> [<std> [<pol> [<sel> [<kBps>]]]]]]: FM video line stream (DEMODFM) */
     if (!strncmp(line, "VFM ", 4)) {
-        unsigned div; int nn = 0; static vf_t vs;
-        if (sscanf(line + 4, "%u%n", &div, &nn) != 1 || (div != 2 && div != 3) || !vf_parse(line + 4 + nn, &vs)) { reply("ERR vfm_args\n"); return true; }
+        unsigned div; const char *args = line + 4; static vf_t vs;
+        if (!dm_unsigned(&args, &div) || (div != 2 && div != 3) || !vf_parse(args, &vs)) { reply("ERR vfm_args\n"); return true; }
         vfm_run(div, &vs);
         return true;
     }
     /* GFSK <rate_idx 2..5> <R> <kbps> <mode> [<len> [<sync_hex> [<nbits> [<maxerr> [<chan> [<okonly>]]]]]] (GFSKPKT) */
     if (!strncmp(line, "GFSK ", 5)) {
-        unsigned div; int nn = 0; static gf_t gs;
-        if (sscanf(line + 5, "%u%n", &div, &nn) != 1 || div > 5 || !gf_parse(line + 5 + nn, div, &gs)) { reply("ERR gfsk_args\n"); return true; }
+        unsigned div; const char *args = line + 5; static gf_t gs;
+        if (!dm_unsigned(&args, &div) || div > 5 || !gf_parse(args, div, &gs)) { reply("ERR gfsk_args\n"); return true; }
         gfsk_run(div, &gs); return true;
     }
     if (!strcmp(line, "DSTAT?")) { dm_stat(); return true; }
     /* VFMDATA <rate_idx> <n> [VFM args]: snapshot (DATAT, CAPT20 payload) + "VFX nlines px crc" + the line
      * records vf_block computes from exactly these samples (one block, no rate limit) - bit-exact check */
     if (!strncmp(line, "VFMDATA ", 8)) {
-        unsigned div; int nn = 0; static vf_t vs;
-        if (sscanf(line + 8, "%u %u%n", &div, &n, &nn) != 2 || (div != 2 && div != 3) || n < 2048 || n > 16380 || !vf_parse(line + 8 + nn, &vs)) { reply("ERR vfmdata_args\n"); return true; }
+        unsigned div; const char *args = line + 8; static vf_t vs;
+        if (!dm_unsigned(&args, &div) || !dm_unsigned(&args, &n) || (div != 2 && div != 3) || n < 2048 || n > 16380 || !vf_parse(args, &vs)) { reply("ERR vfmdata_args\n"); return true; }
         vs.rate_Bps = 0; vs.fin = hw_rates[div];
         if (!vf_init(&vs)) { reply("ERR vfmdata_args\n"); return true; }
         n -= n % vs.B;
@@ -295,8 +346,8 @@ static bool demod_command(const char *line) {
     /* GFDATA <rate_idx> <n> <GFSK args>: snapshot + "GFX npk bytes crc" + records
      * [u32 pos][u16 n][u8 flags][u8 errs][i16 rssi10][i32 cfo][i32 dev] + n bytes */
     if (!strncmp(line, "GFDATA ", 7)) {
-        unsigned div; int nn = 0; static gf_t gs;
-        if (sscanf(line + 7, "%u %u%n", &div, &n, &nn) != 2 || div > 5 || n < 1024 || n > 16380 || !gf_parse(line + 7 + nn, div, &gs)) { reply("ERR gfdata_args\n"); return true; }
+        unsigned div; const char *args = line + 7; static gf_t gs;
+        if (!dm_unsigned(&args, &div) || !dm_unsigned(&args, &n) || div > 5 || n < 1024 || n > 16380 || !gf_parse(args, div, &gs)) { reply("ERR gfdata_args\n"); return true; }
         gs.fin = hw_rates[div];
         if (!gf_init(&gs)) { reply("ERR gfdata_args\n"); return true; }
         n -= n % gs.R;
@@ -341,10 +392,17 @@ static bool demod_command(const char *line) {
         char h[32]; snprintf(h, sizeof(h), "OK %u\n", k); reply(h); return true;
     }
     if (!strncmp(line, "DMVFM ", 6)) {
-        unsigned div, rst; uint32_t gap; int64_t t0; int nn = 0;
-        if (!dm_up || sscanf(line + 6, "%u %u %" SCNu32 " %" SCNd64 " %u%n", &div, &n, &gap, &t0, &rst, &nn) != 5 || (div != 2 && div != 3) || n > 8192 || n < 512) { reply("ERR dmvfm_args\n"); return true; }
+        unsigned div, rst, gap; int64_t t0; const char *args = line + 6;
+        if (!dm_up || !dm_unsigned(&args, &div) || !dm_unsigned(&args, &n) || !dm_unsigned(&args, &gap) || !dm_signed(&args, INT64_MAX, &t0) ||
+            !dm_unsigned(&args, &rst) || (div != 2 && div != 3) || n > 8192 || n < 512) { reply("ERR dmvfm_args\n"); return true; }
+        if (!rst && *args) {
+            vf_t ignored; vc_t color;
+            if (!vf_parse_config(args, &ignored, &color)) { reply("ERR dmvfm_args\n"); return true; }
+            ignored.fin = hw_rates[div];
+            if (!vf_init(&ignored)) { reply("ERR dmvfm_args\n"); return true; }
+        }
         if (rst) {
-            if (!vf_parse(line + 6 + nn, &dm_vs)) { reply("ERR dmvfm_args\n"); return true; }
+            if (!vf_parse(args, &dm_vs)) { reply("ERR dmvfm_args\n"); return true; }
             dm_vs.fin = hw_rates[div];
             if (!vf_init(&dm_vs)) { reply("ERR dmvfm_args\n"); return true; }
             free(dm_bins); free(dm_runs);
@@ -366,10 +424,15 @@ static bool demod_command(const char *line) {
         free(out); return true;
     }
     if (!strncmp(line, "DMGF ", 5)) {
-        unsigned div, rst; int nn = 0;
-        if (!dm_up || sscanf(line + 5, "%u %u %u%n", &div, &n, &rst, &nn) != 3 || div > 5 || n > 8192 || n < 512) { reply("ERR dmgf_args\n"); return true; }
+        unsigned div, rst; const char *args = line + 5;
+        if (!dm_up || !dm_unsigned(&args, &div) || !dm_unsigned(&args, &n) || !dm_unsigned(&args, &rst) ||
+            div > 5 || n > 8192 || n < 512) { reply("ERR dmgf_args\n"); return true; }
+        if (!rst && *args) {
+            gf_t ignored;
+            if (!gf_parse(args, div, &ignored) || !gf_init(&ignored)) { reply("ERR dmgf_args\n"); return true; }
+        }
         if (rst) {
-            if (!gf_parse(line + 5 + nn, div, &dm_gs)) { reply("ERR dmgf_args\n"); return true; }
+            if (!gf_parse(args, div, &dm_gs)) { reply("ERR dmgf_args\n"); return true; }
             dm_gs.fin = hw_rates[div];
             if (!gf_init(&dm_gs)) { reply("ERR dmgf_args\n"); return true; }
         }

@@ -90,6 +90,33 @@ class SmokeTests(unittest.TestCase):
         self.run_smoke()
         self.radio.survey.assert_called_once_with(100, 2)
 
+    def test_cleanup_errors_preserve_the_original_failed_check(self):
+        for primary in ("cspec_iter", "gfsk_iter", "gfsk_stop"):
+            with self.subTest(primary=primary):
+                self.setUp()
+                failure = HogError("original check failure")
+                if primary == "cspec_iter":
+                    self.radio.cspec_stop.side_effect = HogError("missing CSPEC end")
+                else:
+                    self.radio.gfsk_stop.side_effect = HogError("missing GFSK end")
+                    self.radio.gain_hardware.side_effect = HogError("bad gain acknowledgement")
+                getattr(self.radio, primary).side_effect = failure
+                errors = io.StringIO()
+                with patch("sys.stderr", errors), self.assertRaises(HogError) as raised:
+                    self.run_smoke()
+                self.assertIs(raised.exception, failure)
+                self.assertIn("cleanup:", errors.getvalue())
+                if primary != "cspec_iter":
+                    self.assertIn("hardware gain restore failed", errors.getvalue())
+                    self.radio.gain_hardware.assert_called_once()
+                self.radio.close.assert_called_once()
+
+    def test_gain_restore_failure_alone_still_fails_the_check(self):
+        self.radio.gain_hardware.side_effect = HogError("bad gain acknowledgement")
+        with self.assertRaisesRegex(HogError, "bad gain acknowledgement"):
+            self.run_smoke()
+        self.radio.close.assert_called_once()
+
 
 def load_flash_tool():
     # The serial timeout shim itself has no esptool dependency. Supply only

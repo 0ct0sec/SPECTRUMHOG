@@ -14,6 +14,17 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from hog.proto import C5Radio, HogError  # noqa: E402
 
 
+def cleanup(action, label):
+    """Report cleanup failures without hiding the check that already failed."""
+    primary_error = sys.exc_info()[1]
+    try:
+        return action()
+    except (HogError, OSError) as exc:
+        if primary_error is None:
+            raise
+        print("cleanup: %s failed: %s" % (label, exc), file=sys.stderr)
+
+
 def main():
     port = sys.argv[1] if len(sys.argv) > 1 else None
     r = C5Radio(port)
@@ -63,7 +74,7 @@ def check(r):
             if time.monotonic() - t > 1.0:
                 break
     finally:
-        end = r.cspec_stop()
+        end = cleanup(r.cspec_stop, "CSPEC stop")
     print("CSPEC 3 256 16: %s -> %d lines in 1 s (%s)" % (hdr, n, end))
 
     r.set_freq(2426)
@@ -79,9 +90,9 @@ def check(r):
                 break
     finally:
         try:
-            end = r.gfsk_stop()
+            end = cleanup(r.gfsk_stop, "GFSK stop")
         finally:
-            r.gain_hardware()
+            cleanup(r.gain_hardware, "hardware gain restore")
     print("GFSK BLE ch38 2 s: %d packets, %d CRC ok (%s)" % (pk, ok, end))
     print("tickles so far:", r.tickles)
 

@@ -71,6 +71,19 @@ class SmokeTests(unittest.TestCase):
             self.run_smoke()
         self.radio.close.assert_called_once()
 
+    def test_ble_failure_restores_hardware_gain_before_closing(self):
+        for method in ("gfsk_start", "gfsk_iter", "gfsk_stop"):
+            with self.subTest(method=method):
+                self.setUp()
+                getattr(self.radio, method).side_effect = HogError("bad BLE stream")
+                with self.assertRaisesRegex(HogError, "bad BLE stream"):
+                    self.run_smoke()
+                self.radio.gfsk_stop.assert_called_once()
+                self.radio.gain_hardware.assert_called_once()
+                self.radio.close.assert_called_once()
+                calls = [call[0] for call in self.radio.mock_calls]
+                self.assertLess(calls.index("gain_hardware"), calls.index("close"))
+
     def test_survey_is_selected_by_its_own_capability(self):
         self.radio.open.return_value.caps = {"SURVEY"}
         self.radio.survey.return_value = {"channels": [], "aps": []}

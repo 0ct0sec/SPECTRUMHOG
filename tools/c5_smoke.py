@@ -78,8 +78,10 @@ def check(r):
             if time.monotonic() >= deadline:
                 break
     finally:
-        end = r.gfsk_stop()
-    r.gain_hardware()
+        try:
+            end = r.gfsk_stop()
+        finally:
+            r.gain_hardware()
     print("GFSK BLE ch38 2 s: %d packets, %d CRC ok (%s)" % (pk, ok, end))
     print("tickles so far:", r.tickles)
 

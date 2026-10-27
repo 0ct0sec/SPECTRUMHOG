@@ -10,7 +10,7 @@ import time
 
 import numpy as np
 
-from .proto import Capture, CspecBlock, DeviceInfo, GfskPacket, HogError, RATE_HZ, Spectrum, validate_survey
+from .proto import Capture, CspecBlock, DeviceInfo, GfskPacket, HogError, RATE_HZ, Spectrum, VfmBlock, VfmLine, validate_survey
 
 
 class DemoRadio:
@@ -31,17 +31,19 @@ class DemoRadio:
             (2402, 1, 24, 0.3, "ble"), (2426, 1, 24, 0.3, "ble"), (2480, 1, 24, 0.3, "ble"),
             (2441, 1, 42, 1.0, "cw"), (2470, 2, 20, 0.6, "hop"),
             (5180, 80, 34, 0.6, "wifi"), (5500, 40, 28, 0.5, "wifi"), (5745, 80, 40, 0.8, "wifi"),
-            (5805, 20, 44, 0.9, "wifi"), (5650, 8, 36, 1.0, "video"),
+            (5805, 20, 44, 0.9, "wifi"), (5880, 16, 36, 1.0, "video"),
         ]
         self._cspec_hdr = None
         self._gfsk = None
+        self._vfm = None
+        self._vfm_source = 0
         self._stop_at = 0.0
 
     # ------------------------------------------------------------ transport-ish
     def open(self):
         self.info = DeviceInfo(family="DEMO", protocol=6, mode="burst", max_samples=32704,
                                caps={"SWEEP", "SPECDB", "CSPEC", "GFSKPKT", "CAPT", "TEMP", "FWOPT",
-                                     "HOG", "SURVEY", "SURVEYCHAN", "HOGSTAT", "LED"},
+                                     "HOG", "SURVEY", "SURVEYCHAN", "HOGSTAT", "LED", "DEMODFM", "PARLIO"},
                                limits={"gain": [0, 127, 1], "rates": list(RATE_HZ.values()), "lockMHz": [[2130, 2730], [4790, 5990]]},
                                fwopt="FWOPT demo", hog="HOG demo xiao-esp32c5")
         return self.info
@@ -191,6 +193,54 @@ class DemoRadio:
 
     def gfsk_stop(self):
         return "END GFSK demo"
+
+    def vfm_source(self, source):
+        if source not in (0, 1):
+            raise HogError("VFM source must be 0 or 1")
+        self._vfm_source = source
+
+    def vfm_start(self, rate=2, px=96, std=0, pol=0, *, D=0, sel=1, kbps=800):
+        self._vfm = dict(fin=RATE_HZ[rate], D=D or (2 if rate == 2 else 1),
+                         px=px, std=std, pol={0: 0, 1: 2, 2: 1}[pol], sel=sel,
+                         rate_Bps=kbps * 1000, words=8192, mhz=self.mhz)
+        return dict(self._vfm)
+
+    def vfm_iter(self, timeout=0.5, on_idle=None):
+        """A moving synthetic PAL scene at F8 (5880 MHz), clearly marked by UI."""
+        h = self._vfm
+        seq, field = 0, 0
+        while self._vfm is h:
+            if h["mhz"] not in (5878, 5880):
+                time.sleep(min(timeout, 0.05))
+                if on_idle is not None and on_idle():
+                    return
+                continue
+            time.sleep(0.02)
+            seq += 1
+            rows = []
+            phase = field * 0.04
+            x = np.linspace(0, 1, h["px"])
+            # Both fields cover the same field-height raster. A moving bright
+            # square and horizon make a stopped or stale preview conspicuous.
+            for row in range(field % 2, 288, 2):
+                y = row / 288
+                luma = np.full(h["px"], 90 if y < 0.5 else 135, dtype=float)
+                luma += x * 40
+                square = (abs(x - (0.5 + 0.3 * math.sin(phase))) < 0.09) & (abs(y - 0.4) < 0.12)
+                luma[square] = 213
+                line_number = (336 if field % 2 else 23) + row
+                flags = 1 | 8 | (2 if field % 2 else 0)
+                t16 = int(field * 20000 * 16 + row * 64 * 16) & 0xFFFFFFFF
+                rows.append(VfmLine(line_number, flags, field & 255, t16,
+                                    np.clip(luma, 64, 213).astype(np.uint8).tobytes()))
+            field += 1
+            self.bytes_in += len(rows) * (8 + h["px"])
+            yield VfmBlock(seq, int((time.monotonic() - self.t0) * 1e6), h["px"],
+                           0, -900, 200, 3, tuple(rows))
+
+    def vfm_stop(self):
+        self._vfm = None
+        return "END VFM demo"
 
     def survey(self, dwell_ms=120, band=0, on_line=None, *, channel=0):
         try:

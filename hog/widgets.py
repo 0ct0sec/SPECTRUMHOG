@@ -329,6 +329,132 @@ class Overlay:
         self.scroll = max(0, self.scroll + delta)
 
 
+def draw_video_image(scr: Screen, x: int, y: int, w: int, h: int, pixels: np.ndarray):
+    """Fit a 4:3 grayscale picture using two square pixels per terminal cell.
+
+    The decoder's rows are a field-height raster. Display aspect follows the
+    analog picture, not its deliberately small horizontal sample count.
+    """
+    if w <= 0 or h <= 0 or pixels.ndim != 2 or not pixels.size:
+        return
+    cols = max(1, min(w, int(h * 2 * 4 / 3)))
+    rows = max(2, min(h * 2, int(cols * 3 / 4)))
+    rows -= rows % 2
+    x += (w - cols) // 2
+    y += (h - rows // 2) // 2
+    # Area means keep thin received lines visible when reducing a field to
+    # terminal height, instead of selecting one arbitrary source row.
+    ye = np.linspace(0, pixels.shape[0], rows + 1).astype(int)
+    xe = np.linspace(0, pixels.shape[1], cols + 1).astype(int)
+    vertical = np.array([pixels[a:max(a + 1, b)].mean(axis=0)
+                         for a, b in zip(ye[:-1], ye[1:])])
+    raster = np.array([vertical[:, a:max(a + 1, b)].mean(axis=1)
+                       for a, b in zip(xe[:-1], xe[1:])]).T
+    raster = np.clip(raster, 0, 255).astype(np.uint8)
+    for row in range(rows // 2):
+        for col in range(cols):
+            top, bottom = int(raster[row * 2, col]), int(raster[row * 2 + 1, col])
+            scr.cell(x + col, y + row, "▀", (top,) * 3, (bottom,) * 3)
+
+
+class VideoOverlay(Overlay):
+    """Live analog-video preview with receiver and decoder evidence alongside."""
+
+    def __init__(self):
+        super().__init__("ANALOG VTX", [])
+        self.view = {}
+
+    def draw(self, scr: Screen):
+        from .video import STALE_SECONDS
+
+        v = self.view
+        now = time.monotonic()
+        snap = v.get("snapshot")
+        connected, paused = v.get("connected", False), v.get("paused", False)
+        fresh = snap is not None and snap.locked and now - snap.last_sync_at < STALE_SECONDS
+        live = connected and not paused and fresh
+        picture = snap.image if live else None
+        status = v.get("status") or "waiting for video sync"
+        if not connected:
+            status = "DISCONNECTED - waiting for radio"
+        elif paused:
+            status = "PAUSED - Space resumes video"
+        elif live:
+            status = "ANALOG VIDEO DETECTED - %s H+V sync" % snap.standard
+        elif v.get("scanning"):
+            status = "SCANNING - " + (v.get("status") or "waiting for H+V sync")
+        elif snap is not None and snap.locked:
+            status = "NO RECENT VIDEO SYNC"
+        if connected and not paused and not live and v.get("error"):
+            status = v["error"]
+        w, h = min(scr.w - 4, 116), scr.h - 4
+        if w < 20 or h < 8:
+            return
+        x, y = (scr.w - w) // 2, (scr.h - h) // 2
+        if live and w < 80:
+            status = "DETECTED %s / H+V sync" % snap.standard
+        title = "ANALOG VTX - DEMO / SYNTHETIC" if v.get("demo") else "ANALOG VTX - GRAYSCALE"
+        scr.box(x, y, w, h, theme.OVERLAY_BORDER, theme.OVERLAY_BG, theme.DOUBLE,
+                title, theme.OVERLAY_TITLE, shadow=True)
+
+        def line(col, row, text, width, color=theme.OVERLAY_FG):
+            scr.put(col, row, text, color, theme.OVERLAY_BG, maxw=width)
+
+        mhz = v.get("mhz", 0.0)
+        label = v.get("channel") or "custom frequency"
+        line(x + 2, y + 1, "%s  %s" % (fmt_mhz(mhz), label), w - 4, theme.VALUE)
+        line(x + 2, y + 2, status, w - 4, theme.LIME if live else theme.WARN)
+        level, snr, measured = v.get("level"), v.get("snr"), v.get("measured_at", 0.0)
+        if level is None or snr is None or not measured:
+            rf = "RF before stream: --"
+        else:
+            rf = "RF before stream: %+.1f dB / est SNR %.1f dB" % (level, snr)
+        age = "age %.1fs; relative dB, not dBm" % max(0.0, now - measured) if measured else "relative dB, not dBm"
+        gain = v.get("gain")
+        telemetry = [
+            "DECODER TELEMETRY",
+            "%s / sync %s" % (snap.standard if snap and snap.standard else "PAL/NTSC auto", "locked" if live else "searching"),
+            "Rows received: %.0f%%" % (100 * snap.coverage if live else 0),
+            "Lines/s: %.0f" % (snap.lines_per_s if live else 0),
+            "Preview field pairs/s: %.1f" % (snap.frames_per_s if live else 0),
+            "Stream gaps: %d" % (snap.seq_drops if snap else 0),
+            "Input lost samples: %d" % (snap.input_gaps if snap else 0),
+            "Tip / blank: %s kHz" % ("%+d / %+d" % (snap.tip_khz, snap.blank_khz) if live else "-- / --"),
+            "", rf, age,
+            "Gain %s / BW wide / 20 MS/s" % ("--" if gain is None else gain),
+            "LO %s / dump source" % fmt_mhz(v.get("lo", mhz)),
+            "Grayscale; no audio",
+        ]
+        if w >= 80:
+            image_w = min((w - 6) // 2, int((h - 6) * 8 / 3))
+            image_h = h - 6
+            image_x, image_y = x + 2, y + 4
+            text_x = image_x + image_w + 3
+            text_w = x + w - 2 - text_x
+            for i, text in enumerate(telemetry[:h - 5]):
+                line(text_x, y + 4 + i, text, text_w,
+                     theme.OVERLAY_TITLE if i == 0 else theme.OVERLAY_FG)
+            footer = "s scan/stop  Left/Right channel  g/G gain  Space pause  Esc close"
+        else:
+            summary = "%s  rows %.0f%%  gaps %d" % (
+                snap.standard if snap and snap.standard else "PAL/NTSC",
+                100 * snap.coverage if live else 0, snap.seq_drops if snap else 0)
+            line(x + 2, y + 3, summary, w - 4)
+            image_x, image_y, image_w, image_h = x + 2, y + 4, w - 4, h - 7
+            compact_rf = "RF -- (before stream)" if level is None else "RF snap %+.0fdB SNR%.0f %.1fs old" % (
+                level, snr or 0.0, max(0.0, now - measured))
+            line(x + 2, y + h - 2, compact_rf, w - 4)
+            footer = "s scan  <-/-> ch  Esc close"
+        scr.fill(image_x, image_y, image_w, image_h, " ", theme.DIM, theme.BLACK)
+        if picture is not None:
+            draw_video_image(scr, image_x, image_y, image_w, image_h, picture)
+        elif image_h > 0:
+            message = "PAUSED" if paused else "NO VIDEO"
+            scr.put(image_x + max(0, (image_w - len(message)) // 2), image_y + image_h // 2,
+                    message, theme.DIM, theme.BLACK, maxw=image_w)
+        line(x + 2, y + h - 1, " " + footer + " ", w - 4, theme.OVERLAY_TITLE)
+
+
 def draw_logo(scr: Screen, y: int, color=theme.MAGENTA, small: bool = False):
     rows = theme.LOGO_SMALL if small or scr.w < len(theme.LOGO[0]) + 2 else theme.LOGO
     lut = theme.TRACE_LUT

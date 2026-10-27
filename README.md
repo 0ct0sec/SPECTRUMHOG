@@ -32,6 +32,9 @@ uConsole, draws the 2.4 and 5 GHz bands in DOS-overlay style with neon colours.
 * **Signals**: peaks above the noise floor, marked on the axis and listed
   with level and width. Wi-Fi channel power, and how often each channel was
   busy over the last 8 seconds.
+* **Analog VTX**: PAL/NTSC sync detection, a grayscale video overlay, and
+  decoder telemetry. Watch the cursor frequency or scan common 5.8 GHz
+  A/B/E/F/R channels, stopping when video sync is detected.
 * **I/Q capture** to file for offline analysis.
 
 ## What the radio can and cannot do
@@ -82,6 +85,7 @@ reconnect. Keys inside the app:
 | `3` / Enter | live spectrum and waterfall at the cursor frequency |
 | `4` | BLE advertising catcher; Left/Right locks a channel, `t` resumes hopping |
 | `5` / `S` | run a passive Wi-Fi survey / configure its band, channel and dwell; `w` toggles labels, `W` opens the list (Enter tunes) |
+| `6` | analog VTX video at the cursor; inside, `s` scans/stops, Left/Right selects a VTX channel, Esc returns to the previous view |
 | `i` | radio diagnostics; inside the panel, `r` refreshes and `l` toggles the board LED |
 | Left/Right, PgUp/PgDn, Home/End | tune 1 MHz, 20 MHz, band edges (the live view steps across the gap between the two receiver windows) |
 | `f` | type a frequency in MHz (Enter tunes, Esc cancels) |
@@ -176,6 +180,45 @@ runs need a terminal on both input and output; use `--frames` in scripts.
 If an interactive terminal shrinks below 40x12, hog shows a resize prompt
 and keeps the current view and open panel. Resize it to resume the display,
 or press `q` or Ctrl-C to quit. Other keys are ignored while the panel is hidden.
+
+## Analog VTX video
+
+Tune the video carrier with `f`, then press `6`. From the signal list (`s`),
+select a signal and press `6` to inspect it. In the video overlay, `s` makes
+one pass over 39 distinct common 5.8 GHz channel frequencies; the scan stops
+on measured horizontal and vertical video sync. A matching channel frequency
+or a strong spectrum peak alone does not identify an analog VTX. Each probe
+allows about 0.8 seconds for sync after setup, so a full pass takes at least
+32 seconds. A weak or intermittent transmitter may need a longer manual watch.
+Left/Right selects the next preset; `g`/`G` adjusts gain, Space pauses, and
+Esc closes the overlay and returns to the previous mode and cursor.
+
+The receiver tunes its LO 2 MHz below the selected carrier to avoid the DC
+notch. Video uses 20 MS/s, wide bandwidth, and fixed gain (index 60, limited
+to the device's range, when the normal view uses AGC). The app restores the
+selected gain and bandwidth after video stops. Firmware must advertise
+`DEMODFM`; the bundled firmware already includes it. The app selects the dump
+capture source (`VFMSRC 0`) when source selection is available. It does not
+enable the PARLIO path, which drives board GPIOs.
+
+The preview uses 96 luminance samples per line, displayed as terminal half
+blocks. PAL/NTSC fields are merged into a field-height image; missing rows
+are filled from nearby received rows. The telemetry reports actual fresh
+row coverage, line rate, observed field pairs per second, serial sequence
+gaps, input samples lost, and sync-tip/back-porch frequency offsets. It is a
+sparse grayscale preview with no audio; it is not a full-resolution video
+recording. Picture and detection expire after 0.6 seconds without enough
+fresh sync evidence.
+
+RF level and estimated SNR come from a spectrum taken **before** the video
+stream. Their age is shown beside them; these are relative dB, not calibrated
+dBm or continuously sampled RSSI. Spectrum acquisition pauses during video.
+PAL/NTSC assembly has offline signal-vector tests. Stream handling, controls,
+and a complete 39-channel scan were also checked on the connected C5; no
+transmitter was powered and no video sync was detected. Picture quality and
+scan sensitivity still need validation with a physical analog VTX.
+For a synthetic moving picture, run `python3 -m hog --demo`, tune `5880` with
+`f`, and press `6`. The overlay labels this as demo video.
 
 ## Status (2026-10-22, on the bench)
 

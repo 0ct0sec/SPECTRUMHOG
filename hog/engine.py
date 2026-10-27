@@ -7,6 +7,7 @@ Modes
   LIVE   snapshot spectra at one centre frequency (SPEC), or the continuous
          engine (CSPEC) when `continuous` is set
   BLE    GFSK packet catcher cycling the three advertising channels
+  VTX    PAL/NTSC video line preview, with optional 5.8 GHz preset scan
   WIFI   one Wi-Fi survey of both bands (SPECTRUMHOG firmware), then back to the previous mode
 
 Commands from the UI arrive through a queue; results are written under a lock.
@@ -17,6 +18,7 @@ import collections
 import json
 import os
 import queue
+import sys
 import threading
 import time
 import traceback
@@ -26,7 +28,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import ble, measure
+from . import ble, measure, video
 from .proto import HogCancelled, HogError, HogProtocolError, HogTimeout, RATE_HZ, SURVEY_CHANNELS
 
 # Panorama plans: (first centre, last centre, step) so that +-step/2 windows tile the band.
@@ -158,6 +160,18 @@ class State:
     radio_status_time: float = 0.0
     radio_status_error: str = ""
     led_on: Optional[bool] = None
+    # Analog VTX: sync evidence and a sparse grayscale line preview. RF level
+    # is sampled before the stream; VFL has no live RSSI measurement.
+    vtx_snapshot: Optional[video.VideoSnapshot] = None
+    vtx_status: str = ""
+    vtx_scanning: bool = False
+    vtx_frequency: float = 0.0
+    vtx_lo_mhz: float = 0.0
+    vtx_level_db: Optional[float] = None
+    vtx_snr_db: Optional[float] = None
+    vtx_measured_at: float = 0.0
+    vtx_started_at: float = 0.0
+    vtx_gain: Optional[int] = None
     # misc
     temperature: Optional[float] = None
     bytes_per_s: float = 0.0
@@ -195,6 +209,8 @@ class Engine(threading.Thread):
         self._status_pending = False
         self._led_pending: Optional[bool] = None
         self._needs_sync = False
+        self._vtx_return = None
+        self._vtx_scan_index = 0
 
     # ------------------------------------------------------------ helpers
     def log(self, msg: str):
@@ -295,10 +311,52 @@ class Engine(threading.Thread):
         if self._needs_sync:
             self._rx_dirty = True
         try:
+            if cmd == "vtx_open":
+                with self.lock:
+                    if s.mode != "VTX":
+                        previous = self._prev_mode if s.mode == "WIFI" else s.mode
+                        self._vtx_return = (previous, s.centre_mhz)
+                    s.mode = "VTX"
+                    s.error = ""
+                    if args and rx_tunable(float(args[0])):
+                        s.centre_mhz = float(round(args[0]))
+                    s.vtx_scanning = False
+                    self._vtx_scan_index = 0
+                    self._clear_video()
+                    s.wf_acc = None
+                return True
+            if cmd == "vtx_close":
+                with self.lock:
+                    if s.mode != "VTX":
+                        return False
+                    s.mode, s.centre_mhz = self._vtx_return or ("LIVE", s.centre_mhz)
+                    self._vtx_return = None
+                    s.vtx_scanning = False
+                    self._clear_video()
+                    s.wf_acc = None
+                return True
+            if cmd == "vtx_scan" and s.mode == "VTX":
+                with self.lock:
+                    s.vtx_scanning = not s.vtx_scanning
+                    if s.vtx_scanning:
+                        self._vtx_scan_index = 0
+                        s.centre_mhz = float(video.CHANNELS[0][0])
+                    self._clear_video()
+                return True
+            if cmd == "vtx_channel" and s.mode == "VTX":
+                with self.lock:
+                    s.centre_mhz = float(video.next_channel(s.centre_mhz, int(args[0])))
+                    s.vtx_scanning = False
+                    self._vtx_scan_index = 0
+                    self._clear_video()
+                return True
             if cmd == "mode":
                 with self.lock:
                     if s.mode == args[0]:
                         return False
+                    if s.mode == "VTX":
+                        s.vtx_scanning = False
+                        self._clear_video()
                     self._prev_mode = s.mode if s.mode != "WIFI" else self._prev_mode
                     s.mode = args[0]
                     s.wf_acc = None
@@ -330,10 +388,13 @@ class Engine(threading.Thread):
                     if s.centre_mhz != float(args[0]) and s.mode == "LIVE":
                         s.wf_acc = None
                     s.centre_mhz = float(args[0])
+                    if s.mode == "VTX":
+                        s.vtx_scanning = False
+                        self._clear_video()
                     s.live_peak = None
                     if s.band in BANDS and BANDS[s.band]["f0"] <= s.centre_mhz <= BANDS[s.band]["f1"]:
                         s.band_mhz[s.band] = float(s.centre_mhz)
-                return s.mode == "LIVE"
+                return s.mode in ("LIVE", "VTX")
             if cmd == "gain":
                 value = args[0]
                 if value is not None and (type(value) is not int or _clamp_gain(value, s.gain_range) != value):
@@ -562,6 +623,7 @@ class Engine(threading.Thread):
             s.radio_status_time = 0.0
             s.radio_status_error = ""
             s.led_on = None
+            self._clear_video()
             gain_range = info.limits.get("gain") if isinstance(info.limits, dict) else None
             if (isinstance(gain_range, (list, tuple)) and len(gain_range) == 3
                     and all(type(value) is int for value in gain_range)
@@ -641,6 +703,8 @@ class Engine(threading.Thread):
                         self._live_once()
                 elif mode == "BLE":
                     self._ble_round()
+                elif mode == "VTX":
+                    self._vtx_round()
                 elif mode == "WIFI":
                     try:
                         self._survey()
@@ -857,6 +921,121 @@ class Engine(threading.Thread):
         finally:
             self._streaming = False
             self.radio.cspec_stop()
+
+    def _clear_video(self):
+        """Caller owns the state lock. Never carry evidence across a retune."""
+        s = self.state
+        s.vtx_snapshot = None
+        s.vtx_frequency = s.centre_mhz
+        s.vtx_lo_mhz = float(max(rx_window(s.centre_mhz)[0], s.centre_mhz - 2))
+        s.vtx_level_db = s.vtx_snr_db = None
+        s.vtx_measured_at = s.vtx_started_at = 0.0
+        s.vtx_status = "waiting for video sync"
+
+    def _vtx_round(self):
+        """Decode one carrier until a control, or probe it during a preset scan.
+
+        The dump source uses the existing receiver path. PARLIO drives board
+        pins, so this UI deliberately selects VFMSRC 0 on capable firmware.
+        """
+        s, r = self.state, self.radio
+        if "DEMODFM" not in s.radio_caps:
+            with self.lock:
+                s.vtx_snapshot = None
+                s.vtx_scanning = False
+                s.vtx_status = "firmware has no DEMODFM video decoder"
+            self._wait(0.2)
+            return
+        carrier = int(round(s.centre_mhz))
+        lo = max(rx_window(carrier)[0], carrier - 2)
+        gain = s.gain if s.gain is not None else _clamp_gain(60, s.gain_range)
+        with self.lock:
+            self._clear_video()
+            s.vtx_gain = gain
+            if s.vtx_scanning:
+                s.vtx_status = "scanning %d/%d - waiting for sync" % (self._vtx_scan_index + 1, len(video.CHANNELS))
+            elif self._vtx_scan_index >= len(video.CHANNELS):
+                s.vtx_status = "scan complete - no video sync detected"
+        # Mark temporary receiver settings for recovery even if setup or STOP
+        # fails. The serve loop restores them only after regaining framing.
+        self._rx_dirty = True
+        streaming = False
+        advance = False
+        try:
+            r.set_freq(lo)
+            r.gain_manual(gain)
+            r.bandwidth(0)
+            if "PARLIO" in s.radio_caps:
+                r.vfm_source(0)
+            spectrum = r.spec(0, 512, 4)
+            db = np.asarray(spectrum.as_db(), dtype=float)
+            freq = measure.bin_mhz(len(db), lo - 40, lo + 40)
+            valid = np.isfinite(db) & (np.abs(freq - carrier) <= 10)
+            # Ignore the DC bins just as the live spectrum does.
+            valid[len(db) // 2 - 1:len(db) // 2 + 2] = False
+            # The outer 80 MS/s bins include the receiver filter rolloff;
+            # counting them as noise would inflate the estimated SNR.
+            usable = np.isfinite(db) & (np.abs(freq - lo) <= 20)
+            floor = measure.noise_floor_db(db[usable])
+            with self.lock:
+                if valid.any() and np.isfinite(floor):
+                    s.vtx_level_db = float(np.max(db[valid]))
+                    s.vtx_snr_db = s.vtx_level_db - floor
+                    s.vtx_measured_at = time.monotonic()
+            # A control queued during the snapshot must win before startup.
+            self._streaming = True
+            if self._drain_cmds() or self.stop_flag or s.paused:
+                return
+            decoder = video.VideoDecoder()
+            self._streaming = streaming = True
+            r.vfm_start(rate=2, px=96)
+            started = time.monotonic()
+            with self.lock:
+                s.vtx_started_at = started
+
+            def should_stop():
+                nonlocal advance
+                changed = self._drain_cmds()
+                if changed or self.stop_flag or s.paused or s.mode != "VTX":
+                    return True
+                now = time.monotonic()
+                snapshot = decoder.snapshot(now)
+                with self.lock:
+                    s.vtx_snapshot = snapshot
+                    if snapshot.locked:
+                        s.vtx_status = "%s video sync detected" % snapshot.standard
+                        s.vtx_scanning = False
+                        s.error = ""
+                    elif not s.vtx_scanning and self._vtx_scan_index < len(video.CHANNELS):
+                        s.vtx_status = "waiting for video sync"
+                self._bytes_rate()
+                advance = s.vtx_scanning and now - started >= 0.8
+                return advance
+
+            for block in r.vfm_iter(timeout=0.1, on_idle=should_stop):
+                decoder.update(block, time.monotonic())
+                if should_stop():
+                    break
+        finally:
+            self._streaming = False
+            if streaming:
+                r.vfm_stop()
+            # If any setup/read failed, let _serve resynchronize first. A
+            # successful end can restore immediately, including after close.
+            if sys.exc_info()[0] is None:
+                self._rx_dirty = False
+                self._restore_receiver(s.gain, s.bandwidth)
+        if advance and s.mode == "VTX" and s.vtx_scanning:
+            with self.lock:
+                self._vtx_scan_index += 1
+                if self._vtx_scan_index < len(video.CHANNELS):
+                    s.centre_mhz = float(video.CHANNELS[self._vtx_scan_index][0])
+                    self._clear_video()
+                else:
+                    s.vtx_scanning = False
+                    s.vtx_status = "scan complete - no video sync detected"
+            if not s.vtx_scanning:
+                self.log("VTX scan complete: no video sync detected on %d presets" % len(video.CHANNELS))
 
     def _ble_round(self):
         """One advertising channel for ~1.2 s with a fixed gain (the AGC breaks GFSK)."""

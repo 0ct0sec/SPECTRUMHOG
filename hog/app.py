@@ -16,7 +16,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import measure, theme, widgets
+from . import measure, theme, video, widgets
 from .engine import BANDS, BLE_ADV, CONTROL_KEYS, Engine, State, WIFI24, continuous_params, rx_tunable
 from .proto import RATE_HZ, clean_text
 from .screen import Screen
@@ -41,6 +41,8 @@ HELP = [
     "  3 / Enter   live spectrum at the cursor frequency",
     "  4           BLE advertising catcher (channels 37/38/39)",
     "  5           passive Wi-Fi survey with the selected settings",
+    "  6           analog VTX video at cursor; s scans 5.8 GHz presets",
+    "               video: Left/Right channel, g/G gain, Space pause, Esc close",
     "  S           survey settings: band, channel and dwell time",
     "  Tab         next mode        Space  pause",
     ("TUNING", theme.OVERLAY_TITLE),
@@ -58,7 +60,7 @@ HELP = [
     "  [ / ]  dB floor down / up   { / }  dB ceiling   z  auto range",
     ("TOOLS", theme.OVERLAY_TITLE),
     "  i  radio diagnostics (r refresh, l LED)   S  survey settings",
-    "  s  signal list (Enter tunes)   o  channel power and 8 s occupancy",
+    "  s  signal list (Enter tunes, 6 checks video)   o  channel power / occupancy",
     "  c  capture I/Q to captures/ (SigMF)   l  log   h or F1  this help   q  quit",
 ]
 # Two columns for a wide, short terminal. The long form above is one column
@@ -71,6 +73,8 @@ _HELP_LEFT = [
     "  3 / Enter  live spectrum at the cursor",
     "  4          BLE catcher, channels 37-39",
     "  5          Wi-Fi survey    S settings",
+    "  6          analog VTX video; s scans",
+    "  VTX        arrows channel, Esc close",
     "  Tab        next mode       Space pause",
     ("TUNING", theme.OVERLAY_TITLE),
     "  Left/Right 1 MHz     PgUp/PgDn 20 MHz",
@@ -93,7 +97,7 @@ _HELP_RIGHT = [
     "  [ ]        dB floor     { } ceiling",
     "  z          auto range",
     ("TOOLS", theme.OVERLAY_TITLE),
-    "  s / o      signals / channels",
+    "  s / o      signals (6 video) / channels",
     "  c          capture I/Q     l  log",
     "  i          radio: status and LED",
     "  h / F1     this help       q  quit",
@@ -389,9 +393,12 @@ class App:
         return ["Snapshot at %d MHz, rate %d MS/s" % (centre, RATE_HZ[rate] // 1_000_000),
                 "16384 samples -> captures/*.cs8 + .sigmf-meta", "", "Enter capture   Esc cancel"]
 
-    def open_overlay(self, kind: str):
+    def open_overlay(self, kind: str, mhz: Optional[float] = None):
         s = self.state
-        if kind == "help":
+        if kind == "vtx":
+            self.overlay = widgets.VideoOverlay()
+            self.engine.post("vtx_open", *(() if mhz is None else (mhz,)))
+        elif kind == "help":
             self._help_width = self.scr.w
             self.overlay = widgets.Overlay("SPECTRUMHOG %s  HELP" % VERSION, help_lines(self.scr.w), footer="Esc close")
         elif kind == "log":
@@ -434,7 +441,7 @@ class App:
                 select_min = 1
             self.overlay = widgets.Overlay("SIGNALS (%d)" % len(sigs), lines,
                                            width=min(self.scr.w - 4, 72),
-                                           footer="relative dB, not dBm   Enter tune  Esc close",
+                                           footer="relative dB, not dBm  Enter tune  6 video  Esc",
                                            selectable=selectable, select_min=select_min)
         elif kind == "channels":
             chans = list(self.channels)
@@ -445,6 +452,19 @@ class App:
                                            footer="8 dB over the floor is busy   Enter tune  Esc",
                                            selectable=bool(chans), select_min=1 if chans else 0)
         self.overlay_kind = kind
+
+    def _refresh_vtx_overlay(self):
+        s = self.state
+        with self.lock:
+            snap = s.vtx_snapshot
+            mhz = s.vtx_frequency
+            view = dict(snapshot=snap, mhz=mhz, lo=s.vtx_lo_mhz, channel=video.channel_label(mhz),
+                        status=s.vtx_status, scanning=s.vtx_scanning,
+                        connected=s.connected, paused=s.paused, gain=s.vtx_gain,
+                        level=s.vtx_level_db, snr=s.vtx_snr_db,
+                        measured_at=s.vtx_measured_at, demo=self.demo,
+                        error=s.error)
+        self.overlay.view = view
 
     def _channel_lines(self):
         chans = self._menu_channels
@@ -530,8 +550,26 @@ class App:
                     self.tune_entry += key
             return
         if self.overlay:
+            if self.overlay_kind == "vtx":
+                if key in ("ESC", "q", "ENTER"):
+                    e.post("vtx_close")
+                    self.overlay = None
+                    self.overlay_kind = ""
+                elif key == "s":
+                    e.post("vtx_scan")
+                elif key in ("LEFT", "RIGHT"):
+                    e.post("vtx_channel", -1 if key == "LEFT" else 1)
+                elif key in ("g", "G", "SPACE"):
+                    e.post("control", key)
+                elif key == "a":
+                    e.post("gain", None)
+                return
             if key in ("ESC", "q"):
                 self.overlay = None
+            elif self.overlay_kind == "signals" and key == "6":
+                idx = self.overlay.selected - 1
+                if self.overlay.selectable and 0 <= idx < len(self._menu_signals):
+                    self.open_overlay("vtx", self._menu_signals[idx].mhz)
             elif self.overlay_kind == "radio" and key in ("r", "l", "S"):
                 if key == "S":
                     self.open_overlay("survey")
@@ -594,6 +632,8 @@ class App:
         elif key == "5":
             e.post("mode", "WIFI")
             self.say("Wi-Fi survey running...")
+        elif key == "6":
+            self.open_overlay("vtx")
         elif key == "w":
             self.show_labels = not self.show_labels
             self.say("labels %s" % ("on" if self.show_labels else "off"))
@@ -692,6 +732,7 @@ class App:
             last_capture = s.last_capture
             ble_channel, ble_hop = s.ble_channel, s.ble_hop
             centre, paused, gain = s.centre_mhz, s.paused, s.gain
+            vtx_gain = s.vtx_gain
             peak_hold, connected = s.peak_hold, s.connected
             device, fw = s.device, s.fw
             rate, nfft, navg = s.rate, s.nfft, s.navg
@@ -734,15 +775,17 @@ class App:
         if last_capture and last_capture != getattr(self, "_seen_capture", ""):
             self._seen_capture = last_capture
             self.say("saved %s" % os.path.basename(last_capture), 3.0)
-        mode_items = [("1", "2.4G"), ("2", "5G"), ("3", "LIVE"), ("4", "BLE"), ("5", "WIFI"), ("i", "Radio"), ("H", "Help"), ("Q", "Quit")]
+        mode_items = [("1", "2.4G"), ("2", "5G"), ("3", "LIVE"), ("4", "BLE"), ("5", "WIFI"), ("6", "VTX"), ("i", "Radio"), ("H", "Help"), ("Q", "Quit")]
         cursor_txt = widgets.fmt_mhz(centre)
         if mode in ("PANO", "WIFI") and not (pano_f0 <= centre <= pano_f1):
             cursor_txt += " off"
         widgets.draw_menu_bar(scr, 0, mode_items, right=cursor_txt, right_fg=theme.VALUE)
         title = {"PANO": "%s PANORAMA" % BANDS[band]["name"], "LIVE": "LIVE %.0f MHz" % centre,
-                 "BLE": "BLE ADVERTISING CATCHER", "WIFI": "WI-FI SURVEY"}.get(mode, mode)
+                 "BLE": "BLE ADVERTISING CATCHER", "WIFI": "WI-FI SURVEY", "VTX": "ANALOG VIDEO"}.get(mode, mode)
         right = "PAUSED" if paused else ("AGC" if gain is None else "gain %d" % gain)
-        if peak_hold and not paused:
+        if mode == "VTX" and not paused:
+            right = "video gain %s" % ("--" if vtx_gain is None else vtx_gain)
+        if peak_hold and not paused and mode != "VTX":
             right += "  peak"
         if self.signals and mode in ("PANO", "LIVE", "WIFI"):
             right += "  %d sig" % len(self.signals)
@@ -752,6 +795,12 @@ class App:
             self._wf_pending = None
             self._wf_pending_time = None
             self._draw_ble(ix, iy, iw, ih, devices, ble_channel, ble_packets, ble_hop, gain)
+        elif mode == "VTX":
+            self._wf_pending = None
+            self._wf_pending_time = None
+            if self.overlay is None or self.overlay_kind != "vtx":
+                scr.put(ix + 2, iy + 2, "Analog video owns the receiver; spectrum resumes on close.",
+                        theme.DIM, maxw=iw - 4)
         else:
             acquisition = (gain, bandwidth)
             if mode == "LIVE":
@@ -776,16 +825,21 @@ class App:
         elif mode == "BLE":
             rates = "%d pkts" % ble_packets
             extra = " │ ch %d %s" % (ble_channel, "hop" if ble_hop else "lock")
+        elif mode == "VTX":
+            rates = "analog video"
+            extra = " │ 20 MS/s grayscale"
         else:
             rates = "survey"
             extra = ""
-        extra += " │ bw %s" % ("wide" if not bandwidth else "%d MHz" % bandwidth)
+        extra += " │ bw %s" % ("wide" if mode == "VTX" or not bandwidth else "%d MHz" % bandwidth)
         rightbar = "%s%s │ %.0f kB/s │ %s │ ui %.0f fps" % (rates, extra, bytes_per_s / 1000.0,
                                                            "%.1f°C" % temperature if temperature is not None else "--°C", self.fps)
         widgets.draw_status_bar(scr, scr.h - 2, left, rightbar)
         if mode == "BLE":
             keys = [("←→", "chan"), ("T", "hop"), ("F", "mhz"), ("G", "gain"), ("A", "agc"), ("P", "peak"),
                     ("X", "clr"), ("C", "cap"), ("L", "log")]
+        elif mode == "VTX":
+            keys = [("s", "scan"), ("←→", "channel"), ("g/G", "gain"), ("Space", "pause"), ("Esc", "close")]
         else:
             keys = [("←→", "tune"), ("F", "mhz"), ("s", "sig"), ("S", "scan"), ("O", "ch"), ("Pg", "±20"), ("G", "gain"), ("A", "agc"),
                     ("B", "bw"), ("R", "rate"), ("N", "fft"), ("T", "cont"), ("P", "peak"), ("X", "clr"), ("C", "cap"),
@@ -812,6 +866,8 @@ class App:
                 self.overlay.lines = self._capture_lines()
             elif self.overlay_kind == "channels":
                 self._refresh_channel_overlay()
+            elif self.overlay_kind == "vtx":
+                self._refresh_vtx_overlay()
             self.overlay.draw(scr)
         scr.flush()
 

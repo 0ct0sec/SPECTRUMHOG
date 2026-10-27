@@ -5,7 +5,7 @@
 The firmware speaks ASCII command lines over the XIAO ESP32-C5's native USB
 Serial/JTAG port. Every command gets exactly one text reply line; some replies
 are followed by a binary payload (CRC32, zlib polynomial). Long-running
-commands (SWEEP, CSPEC, GFSK, STREAM) emit framed blocks until the host sends
+commands (SWEEP, CSPEC, GFSK, VFM, STREAM) emit framed blocks until the host sends
 any line, then finish with an "END ..." line.
 
 Wire formats (little endian) implemented here:
@@ -19,6 +19,8 @@ Wire formats (little endian) implemented here:
                                     ..., "END CSPEC seq blocks lost overruns why"
   GFSK rate R kbps mode ...      -> "OK GFSK ...", "GPK seq t_us n flags rssi10 cfo dev errs crc" + n bytes,
                                     ..., "END GFSK ..."
+  VFM rate D px std pol sel kbps -> "OK VFM ...", "VFL seq t_us n px gap crc tip blank st"
+                                    + n x (8-byte line header + px luminance bytes), ..., "END VFM ..."
   CAPT16 n rate                  -> "DATAT n crc us t0 seq lag" + 2n x int8 (I, Q)
   SURVEY ms band [channel]       -> SPECTRUMHOG addition, see firmware/main/hog/README.md
 
@@ -148,6 +150,27 @@ class GfskPacket:
         return bool(self.flags & 1)
 
 
+@dataclass(frozen=True)
+class VfmLine:
+    line: int              # ITU line number; zero before vertical lock
+    flags: int             # SYNC, FIELD2, VBI, VLOCK, VSYNC, NTSC, FULL
+    field: int             # wrapping 8-bit field counter
+    t16: int               # sync edge in 1/16 us, wrapping at 32 bits
+    pixels: bytes          # sync tip 0, blanking 64, white 213
+
+
+@dataclass(frozen=True)
+class VfmBlock:
+    seq: int
+    t_us: int
+    px: int
+    gap: int               # lost input samples (bytes on the PARLIO source)
+    tip_khz: int
+    blank_khz: int
+    status: int            # H-lock, V-lock, NTSC, sync tip highest
+    lines: tuple[VfmLine, ...]
+
+
 @dataclass
 class Capture:
     n: int
@@ -189,6 +212,8 @@ class C5Radio:
         self._stream_kind: Optional[str] = None
         self._stream_end: Optional[tuple[str, str]] = None
         self._cspec_shape: Optional[tuple[int, int, int]] = None
+        self._vfm_shape: Optional[tuple[int, int, int]] = None
+        self._vfm_source: Optional[int] = None
         self.log: Callable[[str], None] = lambda s: None
         self.cancelled: Callable[[], bool] = lambda: False
 
@@ -315,6 +340,8 @@ class C5Radio:
         self._stream_kind = None
         self._stream_end = None
         self._cspec_shape = None
+        self._vfm_shape = None
+        self._vfm_source = None
         # Attaching to a running board does not reset its tuning. The next
         # frequency command must establish it even when it matches boot's
         # default or this client's last cached value.
@@ -538,6 +565,7 @@ class C5Radio:
         self._stream_kind = kind
         self._stream_end = None
         self._cspec_shape = None
+        self._vfm_shape = None
         self.write_line(line)
         head = self.read_line()
         self.log("< " + head)
@@ -706,6 +734,111 @@ class C5Radio:
 
     def gfsk_stop(self) -> str:
         return self._stop_stream("GFSK", self._gfsk_frame)
+
+    def vfm_source(self, source: int) -> None:
+        """Select dump (0) or PARLIO (1); PARLIO also drives the capture pads."""
+        if type(source) is not int or source not in (0, 1):
+            raise HogError("VFM source must be 0 (dump) or 1 (PARLIO)")
+        if "PARLIO" not in self.info.caps:
+            raise HogError("firmware has no PARLIO source selection")
+        self._vfm_source = None
+        self._expect_ok("VFMSRC %d" % source)
+        self._vfm_source = source
+
+    def vfm_start(self, rate: int = 2, px: int = 96, std: int = 0, pol: int = 0,
+                  *, D: int = 0, sel: int = 1, kbps: int = 800) -> dict:
+        """Start monochrome PAL/NTSC lines; zero standard/polarity is automatic.
+
+        Pixels cover the active picture unless sel bit 1 requests whole lines.
+        The caller owns tuning, gain, bandwidth and the source selection.
+        """
+        values = (rate, px, std, pol, D, sel, kbps)
+        if (any(type(value) is not int for value in values) or rate not in (2, 3)
+                or not 16 <= px <= 256 or std not in (0, 1, 2) or pol not in (0, 1, 2)
+                or D not in (0, 1, 2, 4) or D > RATE_HZ[rate] // 5_000_000
+                or sel not in (0, 1, 2, 3) or not 0 <= kbps <= 850):
+            raise HogError("invalid VFM rate, pixels, standard, polarity or USB budget")
+        header = self._start_stream("VFM %d %d %d %d %d %d %d" % (rate, D, px, std, pol, sel, kbps),
+                                    "VFM", ("fin", "D", "px", "std", "pol", "sel", "rate_Bps", "words"))
+        # PARLIO always reports the 20 MS/s discriminator scale, even when
+        # rate=3 was requested. Source zero uses the requested dump rate.
+        valid_fin = {RATE_HZ[rate]}
+        if self._vfm_source == 1:
+            valid_fin = {20_000_000}
+        elif self._vfm_source is None and "PARLIO" in self.info.caps:
+            valid_fin.add(20_000_000)
+        expected_d = D or (2 if header["fin"] == 20_000_000 else 1)
+        if (header["fin"] not in valid_fin or header["D"] != expected_d
+                or (header["px"], header["std"], header["pol"], header["sel"], header["rate_Bps"])
+                != (px, std, {0: 0, 1: 2, 2: 1}[pol], sel, kbps * 1000)
+                or not 1 <= header["words"] <= 65536):
+            raise HogProtocolError("unexpected VFM configuration: %s" % header)
+        self._vfm_shape = (px, std, sel)
+        return header
+
+    def _vfm_frame(self, p: list) -> VfmBlock:
+        try:
+            if len(p) != 10 or p[0] != "VFL":
+                raise ValueError
+            seq, t_us, n, px, gap = (int(x) for x in p[1:6])
+            tip, blank, status = (int(x) for x in p[7:10])
+            if (not 0 <= seq <= 0xFFFFFFFF or not 0 <= t_us <= 0x7FFFFFFFFFFFFFFF
+                    or not 0 <= gap <= 0xFFFFFFFF or not 0 <= n <= 256
+                    or not 16 <= px <= 256 or not 0 <= status <= 15
+                    or any(not -0x80000000 <= x <= 0x7FFFFFFF for x in (tip, blank))):
+                raise ValueError
+            if self._vfm_shape is not None and px != self._vfm_shape[0]:
+                raise ValueError
+        except ValueError:
+            raise HogProtocolError("unexpected VFM frame: " + " ".join(p)) from None
+        data = self._payload(n * (8 + px), p[6])
+        lines = []
+        for offset in range(0, len(data), 8 + px):
+            number, flags, field_count, t16 = struct.unpack_from("<HBBI", data, offset)
+            ntsc = bool(flags & 32)
+            if (flags & ~127 or not 0 <= number <= (525 if ntsc else 625)
+                    or bool(number) != bool(flags & 8)
+                    or (not flags & 8 and flags & (2 | 4 | 16))):
+                raise HogProtocolError("invalid VFM line header")
+            if self._vfm_shape is not None:
+                _, standard, selection = self._vfm_shape
+                if ((standard and ntsc != (standard == 2))
+                        or bool(flags & 64) != bool(selection & 2)
+                        or (selection & 1 and flags & 4)):
+                    raise HogProtocolError("VFM line does not match the requested format")
+            lines.append(VfmLine(number, flags, field_count, t16, data[offset + 8:offset + 8 + px]))
+        return VfmBlock(seq, t_us, px, gap, tip, blank, status, tuple(lines))
+
+    def vfm_iter(self, timeout: float = 0.5,
+                 on_idle: Optional[Callable[[], bool]] = None) -> Iterator[VfmBlock]:
+        """Yield CRC-checked line blocks, including zero-line lock telemetry.
+
+        Only a wholly empty timeout may yield to on_idle. A partial header
+        or payload must recover the link before another command can run.
+        """
+        while True:
+            try:
+                line = self.read_line(timeout)
+            except HogTimeout:
+                if on_idle is None or self._buf:
+                    raise
+                if on_idle():
+                    return
+                continue
+            p = line.split()
+            if not p:
+                continue
+            if p[0] == "END":
+                if len(p) < 2 or p[1] != "VFM":
+                    raise HogProtocolError("unexpected line during VFM: " + line)
+                self._finish_stream("VFM", line)
+                return
+            if p[0] == "ERR":
+                raise HogError("VFM -> " + line)
+            yield self._vfm_frame(p)
+
+    def vfm_stop(self) -> str:
+        return self._stop_stream("VFM", self._vfm_frame)
 
     # ------------------------------------------------------------ SPECTRUMHOG additions
     def hog_status(self) -> dict:

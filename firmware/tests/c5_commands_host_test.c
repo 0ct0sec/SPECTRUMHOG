@@ -11,6 +11,7 @@
 #include "rx_tuning.h"
 
 #define IRAM_ATTR
+#define CONFIG_IDF_TARGET_ESP32C5 1
 #define HALF_WORDS 16384u
 #define BIG_MAX 32704u
 #define MALLOC_CAP_8BIT 1
@@ -18,7 +19,7 @@
 #define MALLOC_CAP_DMA 4
 #define MALLOC_CAP_RTCRAM 8
 #define DUMP_CTRL 0
-#define REG_READ(reg) (1u << 18)
+#define REG_READ(reg) ((reg) == DUMP_CTRL ? (1u << 18) : (60u << 8))
 #define portSET_INTERRUPT_MASK_FROM_ISR() 0
 #define portCLEAR_INTERRUPT_MASK_FROM_ISR(irq) ((void)(irq))
 static uint32_t dump[2 * HALF_WORDS];
@@ -35,6 +36,8 @@ static bool run_control_idle;
 static int64_t control_at_us;
 static unsigned control_polls, dump_starts, dump_halts, analog_applies, analog_restores, live_allocations;
 static bool hardware_armed;
+static unsigned gain_calls, forced_gain, workmode_calls;
+static bool forced_manual;
 
 static bool send_bytes(const void *p, size_t n) {
     assert(output_len + n < sizeof(output));
@@ -115,10 +118,15 @@ static void dump_halt(uint32_t owner) { assert(hardware_armed && owner == 0xface
 #undef __asm__
 #include "c5_demod.h"
 
-enum { GAIN_HARDWARE, GAIN_MANUAL };
-static int gain_mode = GAIN_MANUAL;
+static void force_rx_gain(unsigned manual, unsigned code, unsigned unused) {
+    assert(!unused);
+    gain_calls++;
+    forced_manual = manual != 0;
+    forced_gain = code;
+}
+#include "burst_gain.h"
 static void phy_pbus_debugmode(void) {}
-static void phy_pbus_workmode(void) {}
+static void phy_pbus_workmode(void) { workmode_calls++; }
 static void phy_pbus_force_test(unsigned block, unsigned bank, unsigned value) {
     (void)block; (void)bank; (void)value;
 }
@@ -141,6 +149,11 @@ static void reset(void) {
     run_control_idle = false;
     control_at_us = 0;
     control_polls = dump_starts = dump_halts = analog_applies = analog_restores = 0;
+    gain_mode = GAIN_MANUAL;
+    gain_code = 40;
+    gain_calls = forced_gain = workmode_calls = 0;
+    forced_manual = false;
+    dc_forced = false;
 }
 
 static void test_invalid_dimensions(void) {
@@ -555,6 +568,45 @@ static void test_cgrid_wait_adjustment_and_limits(void) {
     assert(cont_command("CGRID 0 0"));
 }
 
+static void test_gain_requests_validate_before_state_changes(void) {
+    const char *invalid[] = {
+        "GAIN MANUAL", "GAIN MANUAL -1", "GAIN MANUAL -0", "GAIN MANUAL 61", "GAIN MANUAL 999",
+        "GAIN MANUAL 4294967296", "GAIN MANUAL 4294967356", "GAIN MANUAL -4294967296",
+        "GAIN MANUAL 18446744073709551616", "GAIN MANUAL 999999999999999999999999999999",
+        "GAIN MANUAL 40junk", "GAIN MANUAL 40 extra", "GAIN HARDWARE extra", "GAIN OTHER",
+    };
+    for (unsigned j = 0; j < sizeof(invalid) / sizeof(invalid[0]); j++) {
+        reset();
+        dc_forced = true;
+        assert(!dccal_command(invalid[j]));
+        assert(!gain_command(invalid[j]));
+        assert(gain_mode == GAIN_MANUAL && gain_code == 40 && dc_forced);
+        assert(!gain_calls && !workmode_calls && !output_len);
+    }
+    struct { const char *line; unsigned code; bool manual; } valid[] = {
+        {"GAIN MANUAL 0", 0, true}, {"GAIN MANUAL 60", 60, true},
+        {"GAIN\tMANUAL\t+060  ", 60, true},
+        {"GAIN MANUAL 00000000000000000000000000000000000000000000000000000000060", 60, true},
+        {"GAIN HARDWARE", 40, false},
+    };
+    for (unsigned j = 0; j < sizeof(valid) / sizeof(valid[0]); j++) {
+        reset();
+        dc_forced = true;
+        assert(!dccal_command(valid[j].line));
+        assert(gain_command(valid[j].line));
+        assert(!strcmp(output, "OK\n"));
+        assert(!dc_forced && workmode_calls == 1 && gain_calls == 1);
+        assert(forced_gain == valid[j].code && forced_manual == valid[j].manual);
+        assert(gain_mode == (valid[j].manual ? GAIN_MANUAL : GAIN_HARDWARE));
+    }
+    reset();
+    dc_forced = true;
+    assert(!dccal_command("GAIN?"));
+    assert(gain_command("GAIN?"));
+    assert(!strcmp(output, "GAIN MANUAL 40 0 60 0\n"));
+    assert(dc_forced && !gain_calls && !workmode_calls);
+}
+
 int main(void) {
     test_invalid_dimensions();
     test_valid_dimensions();
@@ -574,6 +626,7 @@ int main(void) {
     test_cgrid_wait_cancellation();
     test_cgrid_completed_copy_on_rearm_stop();
     test_cgrid_wait_adjustment_and_limits();
+    test_gain_requests_validate_before_state_changes();
     puts("PASS C5 command bounds, sweep steps and CIC wrap");
     return 0;
 }

@@ -2,6 +2,8 @@
  * Hardware AGC controls gain unless a manual index is selected.
  * AGCPWR_CTRL7 bits 8..14 hold the maximum calibrated low-table index.
  * The pinned PHY implementations populate this field when tuning. */
+#include <errno.h>
+#include <stdlib.h>
 #if CONFIG_IDF_TARGET_ESP32H2
 extern void force_rx_gain(unsigned,unsigned);
 extern void bt_rx_force(unsigned);
@@ -64,13 +66,29 @@ static void gain_apply(void) {
     force_rx_gain(manual,gain_code,0);
 #endif
 }
+/* Validate before either changing the gain or dropping a DC correction.
+ * scanf's %u can turn a large input into an apparently valid small index. */
+static bool gain_parse_manual(const char *line, unsigned *code) {
+    int offset = 0;
+    (void)sscanf(line, "GAIN MANUAL %n", &offset);
+    if (!offset || line[offset] == '-') return false;
+    const char *number = line + offset;
+    char *end;
+    errno = 0;
+    unsigned long parsed = strtoul(number, &end, 10);
+    if (end == number || errno || parsed > gain_max()) return false;
+    while (*end == ' ' || *end == '\t') end++;
+    if (*end) return false;
+    *code = (unsigned)parsed;
+    return true;
+}
 static bool gain_command(const char *line) {
-    unsigned code;char extra;
+    unsigned code;
     if(!strcmp(line,"GAIN?")) {
         char h[64];snprintf(h,sizeof(h),"GAIN %s %d 0 %u %u\n",gain_mode==GAIN_HARDWARE?"HARDWARE":"MANUAL",gain_mode==GAIN_HARDWARE?-1:(int)gain_code,gain_max(),(unsigned)((REG_READ(BURST_GAIN_REG)>>23)&1));reply(h);return true;
     }
     if(!strcmp(line,"GAIN HARDWARE")) {gain_mode=GAIN_HARDWARE;}
-    else if(sscanf(line,"GAIN MANUAL %u %c",&code,&extra)==1 && code<=gain_max()) {
+    else if(gain_parse_manual(line,&code)) {
         gain_mode=GAIN_MANUAL;gain_code=code;
     } else return false;
     gain_apply();reply("OK\n");return true;

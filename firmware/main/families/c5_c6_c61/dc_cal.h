@@ -118,7 +118,9 @@ static bool dccal_command(const char *line) {
     if (!strcmp(line, "DCCAL?")) { dc_report(); return true; }
     if (sscanf(line, "DCAUTO %u %c", &n, &extra) == 1 && n <= 1) { dc_auto = n; reply("OK\n"); return true; }
     /* a gain change drops the correction: PBUS back to work mode, then gain_command applies the gain */
-    if (dc_forced && !strncmp(line, "GAIN ", 5)) { phy_pbus_workmode(); dc_forced = false; }
+    if (dc_forced && (!strcmp(line, "GAIN HARDWARE") || gain_parse_manual(line, &n))) {
+        phy_pbus_workmode(); dc_forced = false;
+    }
     /* STREAMSTAT? is a query, not a stream start. Keep its counters and the
      * current correction intact when automatic calibration is enabled. */
     const char *args = !strncmp(line, "STREAM8", 7) ? line + 7 :

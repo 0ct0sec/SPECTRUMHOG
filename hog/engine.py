@@ -45,6 +45,7 @@ RATES = [0, 1, 2, 3, 4, 5]
 NFFTS = [256, 512, 1024]
 BANDWIDTHS = [0, 11, 16, 24, 32, 40]
 SURVEY_DWELLS = (20, 60, 120, 250, 500, 1000, 1500)
+VTX_DWELLS = (0.8, 1.6, 3.2)
 CONTROL_KEYS = frozenset(("TAB", "SPACE", "LEFT", "RIGHT", "PGUP", "PGDN", "HOME", "END",
                           "g", "G", "b", "r", "n", "v", "t", "p"))
 RX_WINDOWS = ((2130, 2730), (4790, 5990))   # where the C5 receiver locks, MHz
@@ -165,6 +166,9 @@ class State:
     vtx_snapshot: Optional[video.VideoSnapshot] = None
     vtx_status: str = ""
     vtx_scanning: bool = False
+    vtx_dwell_s: float = VTX_DWELLS[0]
+    vtx_scan_position: int = 0
+    vtx_scan_total: int = 0
     vtx_frequency: float = 0.0
     vtx_lo_mhz: float = 0.0
     vtx_level_db: Optional[float] = None
@@ -211,6 +215,8 @@ class Engine(threading.Thread):
         self._needs_sync = False
         self._vtx_return = None
         self._vtx_scan_index = 0
+        self._vtx_scan_plan = video.CHANNELS
+        self._vtx_scan_complete = False
 
     # ------------------------------------------------------------ helpers
     def log(self, msg: str):
@@ -302,7 +308,7 @@ class Engine(threading.Thread):
                     name = next((name for name in ("2.4", "5")
                                  if BANDS[name]["f0"] <= mhz <= BANDS[name]["f1"]), None)
                     changed = self._apply("band", (name,)) if name else self._apply("mode", ("LIVE",))
-            elif s.mode != "LIVE":
+            elif s.mode not in ("LIVE", "VTX"):
                 changed = self._apply("mode", ("LIVE",))
             return self._apply("centre", (mhz,)) or changed
         # A radio that is still being opened, or has stopped answering, takes
@@ -320,8 +326,7 @@ class Engine(threading.Thread):
                     s.error = ""
                     if args and rx_tunable(float(args[0])):
                         s.centre_mhz = float(round(args[0]))
-                    s.vtx_scanning = False
-                    self._vtx_scan_index = 0
+                    self._reset_video_scan()
                     self._clear_video()
                     s.wf_acc = None
                 return True
@@ -331,23 +336,40 @@ class Engine(threading.Thread):
                         return False
                     s.mode, s.centre_mhz = self._vtx_return or ("LIVE", s.centre_mhz)
                     self._vtx_return = None
-                    s.vtx_scanning = False
+                    self._reset_video_scan()
                     self._clear_video()
                     s.wf_acc = None
                 return True
-            if cmd == "vtx_scan" and s.mode == "VTX":
+            if cmd in ("vtx_scan", "vtx_seek") and s.mode == "VTX":
                 with self.lock:
-                    s.vtx_scanning = not s.vtx_scanning
-                    if s.vtx_scanning:
+                    if cmd == "vtx_scan" and s.vtx_scanning:
+                        s.vtx_scanning = False
+                    else:
+                        self._vtx_scan_plan = video.CHANNELS
+                        if cmd == "vtx_seek":
+                            first = video.next_channel(s.centre_mhz)
+                            offset = next(i for i, (mhz, _) in enumerate(video.CHANNELS) if mhz == first)
+                            self._vtx_scan_plan = video.CHANNELS[offset:] + video.CHANNELS[:offset]
                         self._vtx_scan_index = 0
-                        s.centre_mhz = float(video.CHANNELS[0][0])
+                        self._vtx_scan_complete = False
+                        s.vtx_scanning = True
+                        s.vtx_scan_position = 1
+                        s.vtx_scan_total = len(self._vtx_scan_plan)
+                        s.centre_mhz = float(self._vtx_scan_plan[0][0])
                     self._clear_video()
                 return True
+            if cmd == "vtx_dwell" and s.mode == "VTX":
+                with self.lock:
+                    index = VTX_DWELLS.index(s.vtx_dwell_s) if s.vtx_dwell_s in VTX_DWELLS else -1
+                    s.vtx_dwell_s = VTX_DWELLS[(index + 1) % len(VTX_DWELLS)]
+                return False
+            if cmd == "vtx_step" and s.mode == "VTX":
+                delta = int(args[0])
+                return self._apply("centre", (rx_clamp(s.centre_mhz + delta, delta),))
             if cmd == "vtx_channel" and s.mode == "VTX":
                 with self.lock:
                     s.centre_mhz = float(video.next_channel(s.centre_mhz, int(args[0])))
-                    s.vtx_scanning = False
-                    self._vtx_scan_index = 0
+                    self._reset_video_scan()
                     self._clear_video()
                 return True
             if cmd == "mode":
@@ -355,7 +377,7 @@ class Engine(threading.Thread):
                     if s.mode == args[0]:
                         return False
                     if s.mode == "VTX":
-                        s.vtx_scanning = False
+                        self._reset_video_scan()
                         self._clear_video()
                     self._prev_mode = s.mode if s.mode != "WIFI" else self._prev_mode
                     s.mode = args[0]
@@ -389,7 +411,7 @@ class Engine(threading.Thread):
                         s.wf_acc = None
                     s.centre_mhz = float(args[0])
                     if s.mode == "VTX":
-                        s.vtx_scanning = False
+                        self._reset_video_scan()
                         self._clear_video()
                     s.live_peak = None
                     if s.band in BANDS and BANDS[s.band]["f0"] <= s.centre_mhz <= BANDS[s.band]["f1"]:
@@ -922,6 +944,14 @@ class Engine(threading.Thread):
             self._streaming = False
             self.radio.cspec_stop()
 
+    def _reset_video_scan(self):
+        """Caller owns the state lock. Clear progress after manual tuning."""
+        self.state.vtx_scanning = False
+        self.state.vtx_scan_position = self.state.vtx_scan_total = 0
+        self._vtx_scan_index = 0
+        self._vtx_scan_plan = video.CHANNELS
+        self._vtx_scan_complete = False
+
     def _clear_video(self):
         """Caller owns the state lock. Never carry evidence across a retune."""
         s = self.state
@@ -953,8 +983,8 @@ class Engine(threading.Thread):
             self._clear_video()
             s.vtx_gain = gain
             if s.vtx_scanning:
-                s.vtx_status = "scanning %d/%d - waiting for sync" % (self._vtx_scan_index + 1, len(video.CHANNELS))
-            elif self._vtx_scan_index >= len(video.CHANNELS):
+                s.vtx_status = "scanning %d/%d - waiting for sync" % (s.vtx_scan_position, s.vtx_scan_total)
+            elif self._vtx_scan_complete:
                 s.vtx_status = "scan complete - no video sync detected"
         # Mark temporary receiver settings for recovery even if setup or STOP
         # fails. The serve loop restores them only after regaining framing.
@@ -1005,11 +1035,12 @@ class Engine(threading.Thread):
                     if snapshot.locked:
                         s.vtx_status = "%s video sync detected" % snapshot.standard
                         s.vtx_scanning = False
+                        self._vtx_scan_complete = False
                         s.error = ""
-                    elif not s.vtx_scanning and self._vtx_scan_index < len(video.CHANNELS):
+                    elif not s.vtx_scanning and not self._vtx_scan_complete:
                         s.vtx_status = "waiting for video sync"
                 self._bytes_rate()
-                advance = s.vtx_scanning and now - started >= 0.8
+                advance = s.vtx_scanning and now - started >= s.vtx_dwell_s
                 return advance
 
             for block in r.vfm_iter(timeout=0.1, on_idle=should_stop):
@@ -1028,14 +1059,16 @@ class Engine(threading.Thread):
         if advance and s.mode == "VTX" and s.vtx_scanning:
             with self.lock:
                 self._vtx_scan_index += 1
-                if self._vtx_scan_index < len(video.CHANNELS):
-                    s.centre_mhz = float(video.CHANNELS[self._vtx_scan_index][0])
+                if self._vtx_scan_index < len(self._vtx_scan_plan):
+                    s.centre_mhz = float(self._vtx_scan_plan[self._vtx_scan_index][0])
+                    s.vtx_scan_position = self._vtx_scan_index + 1
                     self._clear_video()
                 else:
                     s.vtx_scanning = False
+                    self._vtx_scan_complete = True
                     s.vtx_status = "scan complete - no video sync detected"
             if not s.vtx_scanning:
-                self.log("VTX scan complete: no video sync detected on %d presets" % len(video.CHANNELS))
+                self.log("VTX scan complete: no video sync detected on %d presets" % len(self._vtx_scan_plan))
 
     def _ble_round(self):
         """One advertising channel for ~1.2 s with a fixed gain (the AGC breaks GFSK)."""

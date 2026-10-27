@@ -18,6 +18,11 @@ import numpy as np
 STALE_SECONDS = 0.6
 MIN_SYNC_ROWS = 8
 
+# Composite codes: blanking/black = 64, white = 213. The receiver can emit
+# thousands of lines per second; map each byte without per-line float arrays.
+_LUMA_TO_GRAY = np.clip((np.arange(256, dtype=np.int32) - 64) * 255 / 149, 0, 255).astype(np.uint8)
+_LUMA_TO_GRAY.flags.writeable = False
+
 # Receive tuning presets, not identification evidence. Common A/B/E/F/R plan:
 # https://betaflight.com/docs/wiki/guides/current/VTX
 _BANDS = {
@@ -63,6 +68,7 @@ class VideoSnapshot:
     blank_khz: int = 0
     updated_at: float = 0.0
     last_sync_at: float = 0.0
+    sync_rows: int = 0
 
 
 class VideoDecoder:
@@ -146,22 +152,27 @@ class VideoDecoder:
             # firmware emits apparently valid earlier lines in this block.
             self._clear_picture(standard, block.px)
         else:
+            block_time = block.t_us * 16
             for line in block.lines:
                 row = self._row(line, standard)
                 if row is None or len(line.pixels) != block.px:
                     continue
                 if not 0 <= line.field <= 255 or not 0 <= line.t16 <= 0xffffffff:
                     continue
-                if self._t16 is not None:
-                    elapsed = (line.t16 - self._t16) & 0xffffffff
-                    if elapsed == 0 or elapsed > 0x7fffffff:
-                        continue
-                self._t16 = line.t16
+                # The block carries the full capture clock; line timestamps
+                # retain only its low 32 bits. Use that anchor rather than
+                # treating a silence longer than half a wrap (134 s) as a
+                # backward line. Dump and PARLIO capture windows are far
+                # shorter than one second, including their carried tails.
+                offset = ((line.t16 - block_time + 0x80000000) & 0xffffffff) - 0x80000000
+                stamp = block_time + offset
+                if abs(offset) > 16_000_000 or (self._t16 is not None and stamp <= self._t16):
+                    continue
+                self._t16 = stamp
                 if self._field != line.field:
                     self._field = line.field
                     field_count += 1
-                values = np.frombuffer(line.pixels, dtype=np.uint8).astype(np.int32)
-                self._image[row] = np.clip((values - 64) * 255 / 149, 0, 255).astype(np.uint8)
+                self._image[row] = _LUMA_TO_GRAY[np.frombuffer(line.pixels, dtype=np.uint8)]
                 self._row_times[row] = now
                 line_count += 1
                 if line.flags & 1:
@@ -184,7 +195,8 @@ class VideoDecoder:
             self._rate_fields -= fields
         fresh = (now - self._row_times) < STALE_SECONDS
         sync = (now - self._sync_times) < STALE_SECONDS
-        locked = bool(self._status & 3 == 3 and sync.sum() >= MIN_SYNC_ROWS)
+        sync_rows = int(sync.sum())
+        locked = bool(self._status & 3 == 3 and sync_rows >= MIN_SYNC_ROWS)
         coverage = float(fresh.mean()) if fresh.size and locked else 0.0
         image = None
         if locked and fresh.any():
@@ -206,6 +218,7 @@ class VideoDecoder:
         duration = min(1.0, max(0.1, now - self._started_at)) if self._started_at is not None else 1.0
         return VideoSnapshot(
             image=image, locked=locked, standard=self._standard if self._status & 3 == 3 else "", coverage=coverage,
+            sync_rows=sync_rows,
             lines=self._lines, fields=self._fields, frames=self._fields // 2,
             lines_per_s=self._rate_lines / duration,
             frames_per_s=self._rate_fields / (2 * duration),

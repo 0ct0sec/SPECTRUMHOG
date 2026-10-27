@@ -42,7 +42,9 @@ HELP = [
     "  4           BLE advertising catcher (channels 37/38/39)",
     "  5           passive Wi-Fi survey with the selected settings",
     "  6           analog VTX video at cursor; s scans 5.8 GHz presets",
-    "               video: Left/Right channel, g/G gain, Space pause, Esc close",
+    "               video: Left/Right channel, Up/Down +/-1 MHz, f frequency",
+    "               s scan/stop, n find next, d dwell, g/G gain, Space pause",
+    "               Esc returns to the previous view and cursor",
     "  S           survey settings: band, channel and dwell time",
     "  Tab         next mode        Space  pause",
     ("TUNING", theme.OVERLAY_TITLE),
@@ -74,7 +76,8 @@ _HELP_LEFT = [
     "  4          BLE catcher, channels 37-39",
     "  5          Wi-Fi survey    S settings",
     "  6          analog VTX video; s scans",
-    "  VTX        arrows channel, Esc close",
+    "  VTX        Left/Right ch; Up/Down MHz",
+    "             n next, d dwell, f MHz",
     "  Tab        next mode       Space pause",
     ("TUNING", theme.OVERLAY_TITLE),
     "  Left/Right 1 MHz     PgUp/PgDn 20 MHz",
@@ -460,10 +463,13 @@ class App:
             mhz = s.vtx_frequency
             view = dict(snapshot=snap, mhz=mhz, lo=s.vtx_lo_mhz, channel=video.channel_label(mhz),
                         status=s.vtx_status, scanning=s.vtx_scanning,
+                        dwell_s=s.vtx_dwell_s, scan_position=s.vtx_scan_position,
+                        scan_total=s.vtx_scan_total,
                         connected=s.connected, paused=s.paused, gain=s.vtx_gain,
                         level=s.vtx_level_db, snr=s.vtx_snr_db,
                         measured_at=s.vtx_measured_at, demo=self.demo,
-                        error=s.error)
+                        error=s.error, tune_entry=self.tune_entry,
+                        notice=self.toast if time.monotonic() < self.toast_until else "")
         self.overlay.view = view
 
     def _channel_lines(self):
@@ -511,8 +517,8 @@ class App:
 
     def _tune_mhz(self, mhz: float):
         """Move the cursor. Stay on the panorama when the frequency is inside
-        one; otherwise open the live view. The receiver locks in two windows
-        and tunes whole megahertz."""
+        one, or stay in the video overlay; otherwise open the live view.
+        The receiver locks in two windows and tunes whole megahertz."""
         mhz = float(round(mhz))
         if not rx_tunable(mhz):
             self.say("%.0f MHz is outside the receiver" % mhz)
@@ -531,7 +537,7 @@ class App:
             if key in ("q", "F10"):
                 self.quit = True
             return
-        if self.tune_entry is not None and self.overlay is None:
+        if self.tune_entry is not None and (self.overlay is None or self.overlay_kind == "vtx"):
             if key == "ESC":
                 self.tune_entry = None
             elif key == "ENTER":
@@ -557,8 +563,16 @@ class App:
                     self.overlay_kind = ""
                 elif key == "s":
                     e.post("vtx_scan")
+                elif key == "n":
+                    e.post("vtx_seek")
+                elif key == "d":
+                    e.post("vtx_dwell")
                 elif key in ("LEFT", "RIGHT"):
                     e.post("vtx_channel", -1 if key == "LEFT" else 1)
+                elif key in ("UP", "DOWN"):
+                    e.post("vtx_step", 1 if key == "UP" else -1)
+                elif key == "f":
+                    self.tune_entry = ""
                 elif key in ("g", "G", "SPACE"):
                     e.post("control", key)
                 elif key == "a":
@@ -839,7 +853,8 @@ class App:
             keys = [("←→", "chan"), ("T", "hop"), ("F", "mhz"), ("G", "gain"), ("A", "agc"), ("P", "peak"),
                     ("X", "clr"), ("C", "cap"), ("L", "log")]
         elif mode == "VTX":
-            keys = [("s", "scan"), ("←→", "channel"), ("g/G", "gain"), ("Space", "pause"), ("Esc", "close")]
+            keys = [("s", "scan/stop"), ("n", "next"), ("d", "dwell"), ("←→", "channel"),
+                    ("↑↓", "MHz"), ("f", "tune"), ("g/G", "gain"), ("Space", "pause"), ("Esc", "close")]
         else:
             keys = [("←→", "tune"), ("F", "mhz"), ("s", "sig"), ("S", "scan"), ("O", "ch"), ("Pg", "±20"), ("G", "gain"), ("A", "agc"),
                     ("B", "bw"), ("R", "rate"), ("N", "fft"), ("T", "cont"), ("P", "peak"), ("X", "clr"), ("C", "cap"),

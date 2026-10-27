@@ -3,6 +3,7 @@
 """Host video assembly: sync evidence, sparse pictures and wire-clock wraps."""
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 
@@ -15,8 +16,8 @@ def line(number, value=139, flags=9, field=0, t16=None, px=16):
                            pixels=bytes([value]) * px)
 
 
-def block(seq=0, lines=None, status=3, gap=0, px=16):
-    return SimpleNamespace(seq=seq, t_us=1000, px=px, gap=gap,
+def block(seq=0, lines=None, status=3, gap=0, px=16, t_us=1000):
+    return SimpleNamespace(seq=seq, t_us=t_us, px=px, gap=gap,
                            tip_khz=-1000, blank_khz=1500, status=status,
                            lines=tuple(line(n) for n in range(23, 39)) if lines is None else tuple(lines))
 
@@ -45,6 +46,32 @@ class VideoTests(unittest.TestCase):
         snap = VideoDecoder().update(block(lines=rows), 1)
         self.assertEqual(snap.image[:4, 0].tolist(), [0, 255, 0, 255])
         self.assertFalse(snap.image.flags.writeable)
+
+    def test_all_composite_codes_preserve_grayscale_levels(self):
+        rows = [line(n, px=256) for n in range(23, 31)]
+        for row in rows:
+            row.pixels = bytes(range(256))
+        snap = VideoDecoder().update(block(lines=rows, px=256), 1)
+        expected = np.array([max(0, min(255, int((value - 64) * 255 / 149)))
+                             for value in range(256)], dtype=np.uint8)
+        np.testing.assert_array_equal(snap.image[0], expected)
+
+    def test_sync_progress_counts_fresh_distinct_measured_rows_before_lock(self):
+        decoder = VideoDecoder()
+        rows = [line(23), line(23, t16=25000), line(24, t16=26000),
+                line(25, flags=8, t16=27000)]
+        snap = decoder.update(block(lines=rows), 1)
+        self.assertEqual(snap.sync_rows, 2)
+        self.assertFalse(snap.locked)
+        self.assertEqual(snap.coverage, 0)
+        fresh = [line(n, t16=100000 + n * 1024) for n in range(25, 31)]
+        snap = decoder.update(block(1, fresh), 1.4)
+        self.assertEqual(snap.sync_rows, 8)
+        self.assertTrue(snap.locked)
+        snap = decoder.snapshot(1.7)
+        self.assertEqual(snap.sync_rows, 6)
+        self.assertFalse(snap.locked)
+        self.assertEqual(decoder.snapshot(2.1).sync_rows, 0)
 
     def test_ntsc_second_field_and_pal_second_field_map_to_bob_rows(self):
         for status, first, second, height, ntsc in ((3, 23, 336, 288, 0), (7, 22, 285, 240, 32)):
@@ -123,6 +150,48 @@ class VideoTests(unittest.TestCase):
         snap = decoder.update(block(1), 2)
         self.assertFalse(snap.locked)
         self.assertEqual(snap.lines, 16)
+
+    def test_block_clock_recovers_after_long_signal_gaps_and_multiple_wraps(self):
+        decoder = VideoDecoder()
+        for seq, seconds in enumerate((1, 151, 301, 901)):
+            with self.subTest(seconds=seconds):
+                rows = [line(23 + i, field=seq, t16=(seconds * 16_000_000 + i * 1024) & 0xffffffff)
+                        for i in range(8)]
+                snap = decoder.update(block(seq, rows, t_us=seconds * 1_000_000), seconds)
+                self.assertTrue(snap.locked)
+                self.assertEqual(snap.lines, (seq + 1) * 8)
+
+    def test_stale_line_clocks_cannot_renew_sync_after_a_long_gap(self):
+        for seconds in (151, 267, 301):
+            with self.subTest(seconds=seconds):
+                decoder = VideoDecoder()
+                rows = [line(23 + i, t16=16_000_000 + i * 1024) for i in range(8)]
+                decoder.update(block(lines=rows, t_us=1_000_000), 1)
+                duplicate = decoder.update(block(1, rows, t_us=seconds * 1_000_000), seconds)
+                self.assertFalse(duplicate.locked)
+                self.assertEqual(duplicate.lines, 8)
+                backward = [line(23 + i, t16=15_900_000 + i * 1024) for i in range(8)]
+                snap = decoder.update(block(2, backward, t_us=seconds * 1_000_000), seconds)
+                self.assertFalse(snap.locked)
+                self.assertEqual(snap.lines, 8)
+
+    def test_demo_line_clock_matches_block_clock_after_app_has_been_idle(self):
+        from hog.demo import DemoRadio
+
+        radio = DemoRadio()
+        radio.t0 = 0
+        radio.set_freq(5878)
+        radio.vfm_start()
+        decoder = VideoDecoder()
+        with patch("hog.demo.time.monotonic", return_value=300), patch("hog.demo.time.sleep"):
+            stream = radio.vfm_iter()
+            for i in range(2):
+                incoming = next(stream)
+                self.assertEqual(incoming.t_us, 300_000_000 + i * 20000)
+                snap = decoder.update(incoming, 300 + i * .02)
+                self.assertTrue(snap.locked)
+            radio.vfm_stop()
+            stream.close()
 
     def test_packet_sequence_wrap_gaps_duplicates_and_restart(self):
         decoder = VideoDecoder()

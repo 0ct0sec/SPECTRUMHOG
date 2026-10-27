@@ -365,12 +365,14 @@ class VideoOverlay(Overlay):
         self.view = {}
 
     def draw(self, scr: Screen):
-        from .video import STALE_SECONDS
+        from .video import MIN_SYNC_ROWS, STALE_SECONDS
 
         v = self.view
         now = time.monotonic()
         snap = v.get("snapshot")
         connected, paused = v.get("connected", False), v.get("paused", False)
+        receiving = connected and not paused and snap is not None and now - snap.updated_at < STALE_SECONDS
+        sync_rows = snap.sync_rows if receiving else 0
         fresh = snap is not None and snap.locked and now - snap.last_sync_at < STALE_SECONDS
         live = connected and not paused and fresh
         picture = snap.image if live else None
@@ -404,6 +406,10 @@ class VideoOverlay(Overlay):
         label = v.get("channel") or "custom frequency"
         line(x + 2, y + 1, "%s  %s" % (fmt_mhz(mhz), label), w - 4, theme.VALUE)
         line(x + 2, y + 2, status, w - 4, theme.LIME if live else theme.WARN)
+        dwell = "dwell %.1fs (d)" % v.get("dwell_s", 0.8)
+        scan_total = v.get("scan_total", 0)
+        scan = "Scan %d/%d / " % (v.get("scan_position", 0), scan_total) if scan_total else ""
+        acquisition = "%ssync rows %d/%d / %s" % (scan, sync_rows, MIN_SYNC_ROWS, dwell)
         level, snr, measured = v.get("level"), v.get("snr"), v.get("measured_at", 0.0)
         if level is None or snr is None or not measured:
             rf = "RF before stream: --"
@@ -414,6 +420,7 @@ class VideoOverlay(Overlay):
         telemetry = [
             "DECODER TELEMETRY",
             "%s / sync %s" % (snap.standard if snap and snap.standard else "PAL/NTSC auto", "locked" if live else "searching"),
+            "Measured sync rows: %d (need %d)" % (sync_rows, MIN_SYNC_ROWS),
             "Rows received: %.0f%%" % (100 * snap.coverage if live else 0),
             "Lines/s: %.0f" % (snap.lines_per_s if live else 0),
             "Preview field pairs/s: %.1f" % (snap.frames_per_s if live else 0),
@@ -426,6 +433,7 @@ class VideoOverlay(Overlay):
             "Grayscale; no audio",
         ]
         if w >= 80:
+            line(x + 2, y + 3, acquisition + "  n find next  f tune  Up/Down +/-1 MHz", w - 4)
             image_w = min((w - 6) // 2, int((h - 6) * 8 / 3))
             image_h = h - 6
             image_x, image_y = x + 2, y + 4
@@ -434,17 +442,21 @@ class VideoOverlay(Overlay):
             for i, text in enumerate(telemetry[:h - 5]):
                 line(text_x, y + 4 + i, text, text_w,
                      theme.OVERLAY_TITLE if i == 0 else theme.OVERLAY_FG)
-            footer = "s scan/stop  Left/Right channel  g/G gain  Space pause  Esc close"
+            footer = "s scan/stop  n next  d dwell  Left/Right channel  f tune  g/G gain  Space pause  Esc close"
         else:
-            summary = "%s  rows %.0f%%  gaps %d" % (
-                snap.standard if snap and snap.standard else "PAL/NTSC",
-                100 * snap.coverage if live else 0, snap.seq_drops if snap else 0)
+            summary = "rows %.0f%% / sync %d / %.1fs (d)" % (
+                100 * snap.coverage if live else 0, sync_rows, v.get("dwell_s", 0.8))
             line(x + 2, y + 3, summary, w - 4)
             image_x, image_y, image_w, image_h = x + 2, y + 4, w - 4, h - 7
             compact_rf = "RF -- (before stream)" if level is None else "RF snap %+.0fdB SNR%.0f %.1fs old" % (
                 level, snr or 0.0, max(0.0, now - measured))
             line(x + 2, y + h - 2, compact_rf, w - 4)
-            footer = "s scan  <-/-> ch  Esc close"
+            footer = "s scan n next f tune Esc close"
+        if v.get("tune_entry") is not None:
+            prompt = "Tune %s_ MHz / Enter OK / Esc cancel" % v["tune_entry"]
+            line(x + 2, y + 3, prompt.ljust(w - 4), w - 4, theme.VALUE)
+        elif v.get("notice"):
+            line(x + 2, y + 3, v["notice"].ljust(w - 4), w - 4, theme.WARN)
         scr.fill(image_x, image_y, image_w, image_h, " ", theme.DIM, theme.BLACK)
         if picture is not None:
             draw_video_image(scr, image_x, image_y, image_w, image_h, picture)

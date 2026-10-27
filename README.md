@@ -33,8 +33,8 @@ uConsole, draws the 2.4 and 5 GHz bands in DOS-overlay style with neon colours.
   with level and width. Wi-Fi channel power, and how often each channel was
   busy over the last 8 seconds.
 * **Analog VTX**: PAL/NTSC sync detection, a grayscale video overlay, and
-  decoder telemetry. Watch the cursor frequency or scan common 5.8 GHz
-  A/B/E/F/R channels, stopping when video sync is detected.
+  decoder telemetry. Tune inside the overlay, scan common 5.8 GHz A/B/E/F/R
+  channels with adjustable dwell, or find the next signal after a detection.
 * **I/Q capture** to file for offline analysis.
 
 ## What the radio can and cannot do
@@ -85,7 +85,7 @@ reconnect. Keys inside the app:
 | `3` / Enter | live spectrum and waterfall at the cursor frequency |
 | `4` | BLE advertising catcher; Left/Right locks a channel, `t` resumes hopping |
 | `5` / `S` | run a passive Wi-Fi survey / configure its band, channel and dwell; `w` toggles labels, `W` opens the list (Enter tunes) |
-| `6` | analog VTX video at the cursor; inside, `s` scans/stops, Left/Right selects a VTX channel, Esc returns to the previous view |
+| `6` | analog VTX video; inside, `s` scans/stops, `n` finds next, `d` changes dwell, Left/Right selects a channel, Up/Down tunes 1 MHz, `f` enters MHz, Esc returns |
 | `i` | radio diagnostics; inside the panel, `r` refreshes and `l` toggles the board LED |
 | Left/Right, PgUp/PgDn, Home/End | tune 1 MHz, 20 MHz, band edges (the live view steps across the gap between the two receiver windows) |
 | `f` | type a frequency in MHz (Enter tunes, Esc cancels) |
@@ -187,11 +187,22 @@ Tune the video carrier with `f`, then press `6`. From the signal list (`s`),
 select a signal and press `6` to inspect it. In the video overlay, `s` makes
 one pass over 39 distinct common 5.8 GHz channel frequencies; the scan stops
 on measured horizontal and vertical video sync. A matching channel frequency
-or a strong spectrum peak alone does not identify an analog VTX. Each probe
-allows about 0.8 seconds for sync after setup, so a full pass takes at least
-32 seconds. A weak or intermittent transmitter may need a longer manual watch.
-Left/Right selects the next preset; `g`/`G` adjusts gain, Space pauses, and
-Esc closes the overlay and returns to the previous mode and cursor.
+or a strong spectrum peak alone does not identify an analog VTX. Press `n`
+to find the next signal, starting at the preset above the current frequency
+and wrapping once through all 39 presets. Press `s` during either scan to
+stop and watch the current frequency.
+
+Each probe allows 0.8 seconds for sync after setup by default, so a full pass
+takes at least 32 seconds. Press `d` to cycle through 0.8, 1.6 and 3.2 seconds
+per preset; a longer dwell gives weak or intermittent video more acquisition
+time. The change applies to the current probe without restarting it. The
+overlay shows scan position and dwell; manual watching has no time limit.
+
+Left/Right selects the next preset, Up/Down tunes up/down 1 MHz, and `f`
+opens frequency entry inside the video overlay. Enter applies the frequency;
+Esc cancels entry. Manual tuning stops a scan and clears the old signal's
+evidence. `g`/`G` adjusts gain, Space pauses, and Esc closes the overlay and
+returns to the previous mode and cursor.
 
 The receiver tunes its LO 2 MHz below the selected carrier to avoid the DC
 notch. Video uses 20 MS/s, wide bandwidth, and fixed gain (index 60, limited
@@ -204,8 +215,10 @@ enable the PARLIO path, which drives board GPIOs.
 The preview uses 96 luminance samples per line, displayed as terminal half
 blocks. PAL/NTSC fields are merged into a field-height image; missing rows
 are filled from nearby received rows. The telemetry reports actual fresh
-row coverage, line rate, observed field pairs per second, serial sequence
-gaps, input samples lost, and sync-tip/back-porch frequency offsets. It is a
+row coverage, fresh measured sync rows (at least eight distinct rows are
+needed for detection), line rate, observed field pairs per second, serial
+sequence gaps, input samples lost, and sync-tip/back-porch frequency offsets.
+Partial sync progress is visible before detection. It is a
 sparse grayscale preview with no audio; it is not a full-resolution video
 recording. Picture and detection expire after 0.6 seconds without enough
 fresh sync evidence.

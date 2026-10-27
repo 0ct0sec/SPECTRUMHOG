@@ -209,6 +209,7 @@ class DemoRadio:
         """A moving synthetic PAL scene at F8 (5880 MHz), clearly marked by UI."""
         h = self._vfm
         seq, field = 0, 0
+        started_us = int((time.monotonic() - self.t0) * 1e6)
         while self._vfm is h:
             if h["mhz"] not in (5878, 5880):
                 time.sleep(min(timeout, 0.05))
@@ -219,6 +220,7 @@ class DemoRadio:
             seq += 1
             rows = []
             phase = field * 0.04
+            field_us = started_us + field * 20000
             x = np.linspace(0, 1, h["px"])
             # Both fields cover the same field-height raster. A moving bright
             # square and horizon make a stopped or stale preview conspicuous.
@@ -230,12 +232,12 @@ class DemoRadio:
                 luma[square] = 213
                 line_number = (336 if field % 2 else 23) + row
                 flags = 1 | 8 | (2 if field % 2 else 0)
-                t16 = int(field * 20000 * 16 + row * 64 * 16) & 0xFFFFFFFF
+                t16 = (field_us * 16 + row * 64 * 16) & 0xFFFFFFFF
                 rows.append(VfmLine(line_number, flags, field & 255, t16,
                                     np.clip(luma, 64, 213).astype(np.uint8).tobytes()))
             field += 1
             self.bytes_in += len(rows) * (8 + h["px"])
-            yield VfmBlock(seq, int((time.monotonic() - self.t0) * 1e6), h["px"],
+            yield VfmBlock(seq, field_us, h["px"],
                            0, -900, 200, 3, tuple(rows))
 
     def vfm_stop(self):

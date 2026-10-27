@@ -31,7 +31,7 @@ class VtxUiTests(unittest.TestCase):
         s.vtx_measured_at = 99
         s.vtx_snapshot = VideoSnapshot(
             image=np.tile(np.arange(96, dtype=np.uint8), (288, 1)), locked=True,
-            standard="PAL", coverage=0.75, lines_per_s=7200,
+            standard="PAL", sync_rows=216, coverage=0.75, lines_per_s=7200,
             frames_per_s=25, seq_drops=3, input_gaps=15,
             tip_khz=-900, blank_khz=200, updated_at=100, last_sync_at=100)
         return app
@@ -74,6 +74,72 @@ class VtxUiTests(unittest.TestCase):
                                     ("control", ("SPACE",))])
         app.handle_key("CTRL-C")
         self.assertTrue(app.quit)
+
+    def test_scan_and_fine_tune_controls_queue_intent(self):
+        app = self.app()
+        app.open_overlay("vtx")
+        app.engine.cmds.get_nowait()
+        for key in ("n", "d", "UP", "UP", "DOWN"):
+            app.handle_key(key)
+        commands = []
+        while not app.engine.cmds.empty():
+            commands.append(app.engine.cmds.get_nowait())
+        self.assertEqual(commands, [("vtx_seek", ()), ("vtx_dwell", ()),
+                                    ("vtx_step", (1,)), ("vtx_step", (1,)),
+                                    ("vtx_step", (-1,))])
+
+    def test_frequency_entry_retunes_video_and_close_restores_original_cursor(self):
+        app = self.app()
+        original = (app.state.mode, app.state.centre_mhz)
+        # The engine has not consumed the opening command yet: input still
+        # belongs to the video overlay and must preserve command order.
+        for key in ("6", "f", "5", "8", "8", "5"):
+            app.handle_key(key)
+        app.draw()
+        self.assertIn("Tune 5885_ MHz", app.scr.dump_text())
+        app.handle_key("ENTER")
+        app.engine._drain_cmds()
+        self.assertEqual(app.overlay_kind, "vtx")
+        self.assertIsNone(app.tune_entry)
+        self.assertEqual((app.state.mode, app.state.centre_mhz), ("VTX", 5885))
+        app.handle_key("UP")
+        app.handle_key("ESC")
+        app.engine._drain_cmds()
+        self.assertEqual((app.state.mode, app.state.centre_mhz), original)
+
+    def test_invalid_video_frequency_is_visible_and_cancel_keeps_video_open(self):
+        app = self.video_app((40, 12))
+        app.engine.cmds.get_nowait()
+        for key in ("f", "4", "3", "3", "ENTER"):
+            app.handle_key(key)
+        app.draw()
+        self.assertIn("433 MHz is outside the receiver", app.scr.dump_text())
+        self.assertTrue(app.engine.cmds.empty())
+        app.handle_key("f")
+        app.handle_key("5")
+        app.handle_key("ESC")
+        self.assertIsNone(app.tune_entry)
+        self.assertEqual(app.overlay_kind, "vtx")
+        self.assertTrue(app.engine.cmds.empty())
+
+    def test_partial_sync_and_scan_settings_are_visible_before_lock(self):
+        app = self.video_app()
+        app.state.vtx_snapshot = VideoSnapshot(sync_rows=5, standard="PAL", updated_at=100)
+        app.state.vtx_scanning = True
+        app.state.vtx_scan_position, app.state.vtx_scan_total = 4, 39
+        app.state.vtx_dwell_s = 3.2
+        with patch("hog.widgets.time.monotonic", return_value=100.2):
+            app.draw()
+        text = app.scr.dump_text()
+        self.assertIn("Scan 4/39", text)
+        self.assertIn("sync rows 5/8", text)
+        self.assertIn("dwell 3.2s (d)", text)
+        self.assertIn("Measured sync rows: 5 (need 8)", text)
+        self.assertIn("NO VIDEO", text)
+        self.assertNotIn("VIDEO DETECTED", text)
+        with patch("hog.widgets.time.monotonic", return_value=100.7):
+            app.draw()
+        self.assertIn("sync rows 0/8", app.scr.dump_text())
 
     def test_live_video_and_telemetry_render_together(self):
         app = self.video_app()

@@ -147,6 +147,130 @@ class VtxEngineTests(unittest.TestCase):
         self.assertIsNone(e.state.vtx_snapshot)
         self.assertIsNone(e.state.vtx_level_db)
 
+    def test_seek_wraps_once_visits_each_preset_and_preserves_completion(self):
+        e = self.engine(mode="VTX", centre_mhz=5880)
+        e._apply("vtx_seek", ())
+        self.assertEqual(e.state.centre_mhz, 5885)
+
+        def quiet(timeout, on_idle):
+            with patch("hog.engine.time.monotonic", return_value=e.state.vtx_started_at + 0.9):
+                self.assertTrue(on_idle())
+            return iter(())
+
+        e.radio.vfm_iter.side_effect = quiet
+        visited = []
+        for position in range(1, len(video.CHANNELS) + 1):
+            self.assertTrue(e.state.vtx_scanning)
+            self.assertEqual((e.state.vtx_scan_position, e.state.vtx_scan_total), (position, 39))
+            visited.append(e.state.centre_mhz)
+            e._vtx_round()
+        frequencies = [mhz for mhz, _ in video.CHANNELS]
+        self.assertEqual(visited, [f for f in frequencies if f > 5880] + [f for f in frequencies if f <= 5880])
+        self.assertFalse(e.state.vtx_scanning)
+        self.assertEqual(e.state.centre_mhz, 5880)
+        self.assertIn("scan complete", e.state.vtx_status)
+        self.assertEqual((e.state.vtx_scan_position, e.state.vtx_scan_total), (39, 39))
+        e.radio.vfm_iter.side_effect = None
+        e.radio.vfm_iter.return_value = iter(())
+        e._vtx_round()
+        self.assertEqual(e.state.centre_mhz, 5880)
+        self.assertIn("scan complete", e.state.vtx_status)
+        e._apply("tune", (5890,))
+        e._vtx_round()
+        self.assertEqual((e.state.mode, e.state.centre_mhz), ("VTX", 5890))
+        self.assertEqual((e.state.vtx_scan_position, e.state.vtx_scan_total), (0, 0))
+        self.assertEqual(e.state.vtx_status, "waiting for video sync")
+
+    def test_seek_from_last_or_custom_frequency_uses_next_distinct_preset(self):
+        for frequency, expected in ((5990, 5645), (5881, 5885), (2437, 5645)):
+            with self.subTest(frequency=frequency):
+                e = self.engine(mode="VTX", centre_mhz=frequency)
+                e._apply("vtx_seek", ())
+                self.assertEqual(e.state.centre_mhz, expected)
+                self.assertEqual((e.state.vtx_scan_position, e.state.vtx_scan_total), (1, 39))
+
+    def test_full_scan_after_seek_still_starts_at_first_preset(self):
+        e = self.engine(mode="VTX")
+        e._apply("vtx_seek", ())
+        e._apply("vtx_scan", ())
+        self.assertFalse(e.state.vtx_scanning)
+        e._apply("vtx_scan", ())
+        self.assertTrue(e.state.vtx_scanning)
+        self.assertEqual(e.state.centre_mhz, video.CHANNELS[0][0])
+
+    def test_dwell_changes_apply_to_current_probe_without_restarting(self):
+        e = self.engine(mode="VTX")
+        e._apply("vtx_scan", ())
+
+        def quiet(timeout, on_idle):
+            started = e.state.vtx_started_at
+            e.post("vtx_dwell")
+            with patch("hog.engine.time.monotonic", return_value=started + 0.9):
+                self.assertFalse(on_idle())
+            self.assertEqual(e.state.vtx_dwell_s, 1.6)
+            e.post("vtx_dwell")
+            with patch("hog.engine.time.monotonic", return_value=started + 1.7):
+                self.assertFalse(on_idle())
+            self.assertEqual(e.state.vtx_dwell_s, 3.2)
+            with patch("hog.engine.time.monotonic", return_value=started + 3.3):
+                self.assertTrue(on_idle())
+            return iter(())
+
+        e.radio.vfm_iter.side_effect = quiet
+        e._vtx_round()
+        e.radio.vfm_start.assert_called_once()
+        e.radio.vfm_stop.assert_called_once()
+        self.assertEqual(e.state.vtx_scan_position, 2)
+        self.assertFalse(e._apply("vtx_dwell", ()))
+        self.assertEqual(e.state.vtx_dwell_s, 0.8)
+
+    def test_manual_tuning_stays_in_video_and_restores_original_cursor_on_close(self):
+        e = self.engine(mode="PANO", centre_mhz=5500)
+        e.post("vtx_open", 5880)
+        e.post("vtx_seek")
+        e.post("vtx_step", 1)
+        e.post("vtx_step", 1)
+        e._drain_cmds()
+        self.assertEqual((e.state.mode, e.state.centre_mhz), ("VTX", 5887))
+        self.assertFalse(e.state.vtx_scanning)
+        self.assertEqual((e.state.vtx_scan_position, e.state.vtx_scan_total), (0, 0))
+        e.post("tune", 5900)
+        e.post("vtx_step", -1)
+        e._drain_cmds()
+        self.assertEqual((e.state.mode, e.state.centre_mhz), ("VTX", 5899))
+        e.post("vtx_close")
+        e._drain_cmds()
+        self.assertEqual((e.state.mode, e.state.centre_mhz), ("PANO", 5500))
+        self.assertEqual(e.radio.method_calls, [])
+
+    def test_video_fine_tune_respects_receiver_windows(self):
+        for frequency, delta, expected in ((5990, 1, 5990), (2130, -1, 2130),
+                                           (2730, 1, 4790), (4790, -1, 2730)):
+            with self.subTest(frequency=frequency, delta=delta):
+                e = self.engine(mode="VTX", centre_mhz=frequency)
+                e._apply("vtx_step", (delta,))
+                self.assertEqual(e.state.centre_mhz, expected)
+
+    def test_tune_while_streaming_clears_evidence_before_new_probe(self):
+        e = self.engine(mode="VTX")
+        e._apply("vtx_scan", ())
+
+        def quiet(timeout, on_idle):
+            e.state.vtx_snapshot = video.VideoSnapshot(locked=True)
+            e.post("tune", 5890)
+            self.assertTrue(on_idle())
+            self.assertIsNone(e.state.vtx_snapshot)
+            self.assertIsNone(e.state.vtx_level_db)
+            return iter(())
+
+        e.radio.vfm_iter.side_effect = quiet
+        e._vtx_round()
+        self.assertEqual((e.state.mode, e.state.centre_mhz), ("VTX", 5890))
+        self.assertFalse(e.state.vtx_scanning)
+        self.assertEqual((e.state.vtx_scan_position, e.state.vtx_scan_total), (0, 0))
+        e.radio.vfm_stop.assert_called_once()
+        e.radio.set_freq.assert_called_once_with(video.CHANNELS[0][0] - 2)
+
     def test_confirmed_sync_stops_scanning_and_keeps_the_same_stream(self):
         e = self.engine(mode="VTX")
         e._apply("vtx_scan", ())
@@ -159,6 +283,11 @@ class VtxEngineTests(unittest.TestCase):
         self.assertEqual(e.state.centre_mhz, current)
         self.assertTrue(e.state.vtx_snapshot.locked)
         self.assertIn("detected", e.state.vtx_status)
+        self.assertEqual((e.state.vtx_scan_position, e.state.vtx_scan_total), (1, 39))
+        e._apply("vtx_seek", ())
+        self.assertTrue(e.state.vtx_scanning)
+        self.assertEqual(e.state.centre_mhz, video.next_channel(current))
+        self.assertIsNone(e.state.vtx_snapshot)
 
 
 if __name__ == "__main__":

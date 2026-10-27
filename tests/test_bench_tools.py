@@ -126,7 +126,7 @@ def load_flash_tool():
     for name in ("attach_flash", "flash_id", "reset_chip", "run_stub", "write_flash"):
         setattr(commands, name, Mock())
     targets = types.ModuleType("esptool.targets")
-    targets.ESP32C5ROM = Mock()
+    targets.ESP32C5ROM = Mock(FLASH_SECTOR_SIZE=4096)
     path = Path(__file__).resolve().parents[1] / "tools/c5_flash.py"
     spec = importlib.util.spec_from_file_location("bench_flash_test", path)
     module = importlib.util.module_from_spec(spec)
@@ -239,6 +239,53 @@ class WakeSerialTests(unittest.TestCase):
 
 
 class FlashLifecycleTests(unittest.TestCase):
+    def test_overlapping_erase_sectors_are_rejected_before_opening_the_port(self):
+        cases = (
+            ("0x10000", 32, "0x10010", 16),  # overlapping bytes
+            ("0x10000", 16, "0x10020", 16),  # separate bytes, shared erase sector
+            ("0x10000", 16, "0x010000", 16),  # duplicate numeric address
+            ("0x10fff", 1, "0x11000", 16),  # four-byte write padding crosses a sector
+        )
+        for first, first_size, second, second_size in cases:
+            with self.subTest(first=first, second=second), tempfile.TemporaryDirectory() as directory:
+                flash = load_flash_tool()
+                build = Path(directory)
+                (build / "first.bin").write_bytes(b"a" * first_size)
+                (build / "second.bin").write_bytes(b"b" * second_size)
+                (build / "flasher_args.json").write_text(json.dumps({
+                    "flash_files": {first: "first.bin", second: "second.bin"},
+                    "flash_settings": {"flash_freq": "80m", "flash_mode": "dio"},
+                }))
+                error = io.StringIO()
+                with patch.object(flash, "WakeSerial") as serial_port, \
+                        patch.object(flash, "flash", return_value=0) as write_images, \
+                        patch.object(flash.sys, "argv", ["c5_flash.py", "--build", directory]), \
+                        patch("sys.stderr", error):
+                    with self.assertRaises(SystemExit) as raised:
+                        flash.main()
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn("overlap", error.getvalue())
+                serial_port.assert_not_called()
+                write_images.assert_not_called()
+                flash.ESP32C5ROM.assert_not_called()
+
+    def test_adjacent_flash_sectors_and_single_unaligned_image_remain_valid(self):
+        with tempfile.TemporaryDirectory() as directory:
+            flash = load_flash_tool()
+            build = Path(directory)
+            (build / "first.bin").write_bytes(b"a" * 4096)
+            (build / "second.bin").write_bytes(b"b" * 16)
+            settings = {"flash_freq": "80m", "flash_mode": "dio"}
+            for files in ({"0x11000": "second.bin", "0x10000": "first.bin"},
+                          {"0x10fff": "second.bin"}):
+                (build / "flasher_args.json").write_text(json.dumps({
+                    "flash_files": files, "flash_settings": settings,
+                }))
+                images, actual_settings = flash.load_build(directory)
+                self.assertEqual(images, sorted((int(address, 16), str(build / name))
+                                                for address, name in files.items()))
+                self.assertEqual(actual_settings, settings)
+
     def test_invalid_build_is_rejected_before_opening_the_port(self):
         cases = ("missing_manifest", "invalid_json", "missing_image", "empty_image",
                  "no_images", "missing_settings", "negative_address")

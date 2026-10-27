@@ -82,12 +82,23 @@ def load_build(build):
                    for addr, rel in manifest["flash_files"].items())
     if not files:
         raise ValueError("build contains no firmware images")
+    sector_size = ESP32C5ROM.FLASH_SECTOR_SIZE
+    previous_end, previous_path = 0, None
     for address, path in files:
         if address < 0:
             raise ValueError("negative flash address for " + path)
         with open(path, "rb") as stream:
             if not stream.read(1):
                 raise ValueError("empty firmware image: " + path)
+            size = stream.seek(0, os.SEEK_END)
+        # Calling write_flash directly bypasses esptool's CLI overlap check.
+        # Each image erases whole sectors and its payload is padded to 4 bytes.
+        padded_size = (size + 3) // 4 * 4
+        sector_start = address // sector_size * sector_size
+        sector_end = (address + padded_size + sector_size - 1) // sector_size * sector_size
+        if sector_start < previous_end:
+            raise ValueError("flash erase sectors overlap: %s and %s" % (previous_path, path))
+        previous_end, previous_path = sector_end, path
     return files, settings
 
 

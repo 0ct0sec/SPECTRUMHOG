@@ -74,6 +74,37 @@ class ReplyIntegrityTests(unittest.TestCase):
         with self.assertRaises(HogProtocolError):
             radio.identify()
 
+    def test_damaged_limits_stop_identification_before_more_commands_are_sent(self):
+        for line in ("OK", "", "LIMITS {", "LIMITS []", "LIMITS null", "LIMITS 84",
+                     "LIMITS " + "[" * 1100 + "]" * 1100):
+            with self.subTest(line=line[:40]):
+                radio = self.radio("C5SDR 6 burst 32704", "CAPS FWOPT HOG", line,
+                                   "FWOPT 0.7.1 espsoup", "HOG 0.2.0 xiao-esp32c5")
+                with self.assertRaisesRegex(HogProtocolError, "LIMITS reply"):
+                    radio.identify()
+                self.assertEqual([call.args[0] for call in radio.write_line.call_args_list],
+                                 ["INFO", "CAPS", "LIMITS?"])
+
+    def test_firmware_identity_requires_its_own_reply_tag_and_a_version(self):
+        for cap in ("FWOPT", "HOG"):
+            for reply in ("OK", "TEMP 40", "", cap):
+                with self.subTest(cap=cap, reply=reply):
+                    radio = self.radio("C5SDR 6 burst 32704", "CAPS " + cap,
+                                       'LIMITS {"gain":[0,84,1]}', reply)
+                    with self.assertRaisesRegex(HogProtocolError, cap + " reply"):
+                        radio.identify()
+
+    def test_complete_identity_preserves_advertised_ranges_and_firmware_versions(self):
+        radio = self.radio("C5SDR 6 burst 32704", "CAPS FWOPT HOG",
+                           'LIMITS {"gain":[0,84,1],"bandwidth":null}',
+                           "FWOPT 0.7.1-dev espsoup rx-only C5",
+                           "HOG 0.2.0 xiao-esp32c5 heap 80000 largest 64000")
+        info = radio.identify()
+        self.assertEqual(info.limits, {"gain": [0, 84, 1], "bandwidth": None})
+        self.assertEqual(info.fwopt, "FWOPT 0.7.1-dev espsoup rx-only C5")
+        self.assertEqual(info.hog, "HOG 0.2.0 xiao-esp32c5 heap 80000 largest 64000")
+        self.assertIs(radio.info, info)
+
     def test_bad_temperature_is_not_an_unhandled_conversion_or_nonfinite_value(self):
         for line in ("", "TEMP", "TEMP bad", "TEMP nan", "TEMP inf", "OTHER 40"):
             with self.subTest(line=line):

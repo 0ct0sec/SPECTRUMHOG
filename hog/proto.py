@@ -387,16 +387,22 @@ class C5Radio:
             raise HogProtocolError("unexpected CAPS reply: " + line)
         info.caps = set(parts[1:])
         lim = self.cmd("LIMITS?")
-        if lim.startswith("LIMITS "):
-            import json
-            try:
-                info.limits = json.loads(lim[7:])
-            except ValueError:
-                info.limits = {}
-        if "FWOPT" in info.caps:
-            info.fwopt = self.cmd("FWOPT?")
-        if "HOG" in info.caps:
-            info.hog = self.cmd("HOG?")
+        import json
+        try:
+            if not lim.startswith("LIMITS "):
+                raise ValueError
+            info.limits = json.loads(lim[7:])
+            if not isinstance(info.limits, dict):
+                raise ValueError
+        except (ValueError, RecursionError):
+            raise HogProtocolError("unexpected LIMITS reply: " + lim) from None
+        for capability, field in (("FWOPT", "fwopt"), ("HOG", "hog")):
+            if capability in info.caps:
+                line = self.cmd(capability + "?")
+                parts = line.split()
+                if len(parts) < 2 or parts[0] != capability:
+                    raise HogProtocolError("unexpected %s reply: %s" % (capability, line))
+                setattr(info, field, line)
         self.info = info
         return info
 

@@ -139,7 +139,9 @@ def check(port, milliseconds, stats=False):
     result['after']=command(port,'INFO')
     if result['after']!=result['identity']:
         raise RuntimeError('Command access failed after capture')
-    command(port,'RELEASE')
+    release=command(port,'RELEASE')
+    if release!='OK':
+        raise RuntimeError(f'Unexpected RELEASE reply: {release}')
     return result
 
 

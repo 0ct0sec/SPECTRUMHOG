@@ -2,8 +2,9 @@
 """Bound the profile checker without connecting a radio."""
 import json
 import struct
+import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zlib
 
 from firmware.tools import check_spectrum as checker
@@ -28,6 +29,7 @@ class ProfilePort:
         self.profiles = [[80000000, 0, 256, 1, 1, 0]]
         self.make_frame = spectrum_frame
         self.report = "SPECEND 0 0 1 256 100000 0 0 1 0 0 1 0"
+        self.release_reply = b"OK\n"
 
     def write(self, data):
         self.writes.append(data)
@@ -48,6 +50,8 @@ class ProfilePort:
                 self.pending.extend(self.report.encode())
                 if not self.partial_end:
                     self.pending.extend(b"\n")
+        elif data == b"RELEASE\n":
+            self.pending.extend(self.release_reply)
         else:
             self.pending.extend(b"OK\n")
         return len(data)
@@ -98,6 +102,15 @@ class SpectrumDeadlineTests(unittest.TestCase):
         port.profiles = []
         with self.assertRaisesRegex(RuntimeError, "profiles"):
             checker.check(port, 100)
+
+    def test_final_release_requires_an_acknowledgement(self):
+        for reply in (b"ERR lease\n", b"INFO stale\n", b"\n"):
+            with self.subTest(reply=reply):
+                port = ProfilePort()
+                port.release_reply = reply
+                with self.assertRaisesRegex(RuntimeError, "RELEASE"):
+                    checker.check(port, 100)
+                self.assertEqual(port.writes[-1], b"RELEASE\n")
 
     def test_end_report_must_cover_the_requested_run_and_received_work(self):
         # Report positions: elapsed_us, frames, drops, ffts, stopped_by_host.
@@ -150,6 +163,33 @@ class SpectrumDeadlineTests(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             checker.check(port, 100)
         self.assertTrue(port.writes[-1].startswith(b"SPEC "))
+
+
+class SpectrumCliLifecycleTests(unittest.TestCase):
+    def test_main_closes_the_port_after_protocol_and_output_failures(self):
+        for stage in ("check", "output"):
+            with self.subTest(stage=stage):
+                port = Mock()
+                failure = RuntimeError("capture failed") if stage == "check" else BrokenPipeError("output closed")
+                with patch.object(sys, "argv", ["check_spectrum.py", "--port", "fake"]), \
+                        patch("serial.Serial", return_value=port), \
+                        patch.object(checker, "check", return_value={},
+                                     side_effect=failure if stage == "check" else None), \
+                        patch("builtins.print", side_effect=failure if stage == "output" else None):
+                    with self.assertRaises(type(failure)):
+                        checker.main()
+                port.close.assert_called_once()
+
+    def test_main_closes_the_port_after_success(self):
+        port = Mock()
+        with patch.object(sys, "argv", ["check_spectrum.py", "--port", "fake"]), \
+                patch("serial.Serial", return_value=port), \
+                patch.object(checker, "check", return_value={"runs": []}) as check, \
+                patch("builtins.print") as output:
+            checker.main()
+        check.assert_called_once_with(port, 300, False)
+        output.assert_called_once()
+        port.close.assert_called_once()
 
 
 if __name__ == "__main__":

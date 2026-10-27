@@ -357,6 +357,14 @@ def draw_video_image(scr: Screen, x: int, y: int, w: int, h: int, pixels: np.nda
             scr.cell(x + col, y + row, "▀", (top,) * 3, (bottom,) * 3)
 
 
+def fit_hints(hints, width: int, gap: str = "  ") -> str:
+    """Join key hints in order, dropping the least important until they fit."""
+    hints = list(hints)
+    while len(hints) > 1 and len(gap.join(text for text, _ in hints)) > width:
+        hints.remove(max(hints, key=lambda hint: hint[1]))
+    return gap.join(text for text, _ in hints)
+
+
 class VideoOverlay(Overlay):
     """Live analog-video preview with receiver and decoder evidence alongside."""
 
@@ -384,7 +392,8 @@ class VideoOverlay(Overlay):
         elif live:
             status = "ANALOG VIDEO DETECTED - %s H+V sync" % snap.standard
         elif v.get("scanning"):
-            status = "SCANNING - " + (v.get("status") or "waiting for H+V sync")
+            progress = "%d/%d " % (v.get("scan_position", 0), v["scan_total"]) if v.get("scan_total") else ""
+            status = "SCANNING %s- waiting for H+V sync" % progress
         elif snap is not None and snap.locked:
             status = "NO RECENT VIDEO SYNC"
         if connected and not paused and not live and v.get("error"):
@@ -433,7 +442,7 @@ class VideoOverlay(Overlay):
             "Grayscale; no audio",
         ]
         if w >= 80:
-            line(x + 2, y + 3, acquisition + "  n find next  f tune  Up/Down +/-1 MHz", w - 4)
+            line(x + 2, y + 3, acquisition, w - 4)
             image_w = min((w - 6) // 2, int((h - 6) * 8 / 3))
             image_h = h - 6
             image_x, image_y = x + 2, y + 4
@@ -442,7 +451,9 @@ class VideoOverlay(Overlay):
             for i, text in enumerate(telemetry[:h - 5]):
                 line(text_x, y + 4 + i, text, text_w,
                      theme.OVERLAY_TITLE if i == 0 else theme.OVERLAY_FG)
-            footer = "s scan/stop  n next  d dwell  Left/Right channel  f tune  g/G gain  Space pause  Esc close"
+            footer = fit_hints((("s scan/stop", 0), ("n next", 1), ("d dwell", 3), ("←→ channel", 2),
+                                ("↑↓ MHz", 4), ("f tune", 3), ("g/G gain", 5), ("Space pause", 6),
+                                ("Esc close", 0)), w - 6)
         else:
             summary = "rows %.0f%% / sync %d / %.1fs (d)" % (
                 100 * snap.coverage if live else 0, sync_rows, v.get("dwell_s", 0.8))
@@ -451,7 +462,8 @@ class VideoOverlay(Overlay):
             compact_rf = "RF -- (before stream)" if level is None else "RF snap %+.0fdB SNR%.0f %.1fs old" % (
                 level, snr or 0.0, max(0.0, now - measured))
             line(x + 2, y + h - 2, compact_rf, w - 4)
-            footer = "s scan n next f tune Esc close"
+            footer = fit_hints((("s scan", 0), ("n next", 1), ("d dwell", 3), ("←→ ch", 2), ("↑↓ MHz", 4),
+                                ("f tune", 3), ("Esc close", 0)), w - 6, "  " if w >= 60 else " ")
         if v.get("tune_entry") is not None:
             prompt = "Tune %s_ MHz / Enter OK / Esc cancel" % v["tune_entry"]
             line(x + 2, y + 3, prompt.ljust(w - 4), w - 4, theme.VALUE)

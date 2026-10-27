@@ -51,6 +51,12 @@ def next_channel(mhz: float, direction: int = 1) -> int:
     return next((frequency for frequency, _ in reversed(CHANNELS) if frequency < mhz), CHANNELS[-1][0])
 
 
+def scan_order(mhz: float) -> tuple:
+    """Every preset once, starting above the given frequency and wrapping."""
+    start = sum(1 for frequency, _ in CHANNELS if frequency <= mhz) % len(CHANNELS)
+    return CHANNELS[start:] + CHANNELS[:start]
+
+
 @dataclass(frozen=True)
 class VideoSnapshot:
     image: Optional[np.ndarray] = None

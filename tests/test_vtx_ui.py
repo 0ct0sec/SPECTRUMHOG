@@ -10,6 +10,7 @@ import numpy as np
 from hog.app import App
 from hog.demo import DemoRadio
 from hog.video import VideoDecoder, VideoSnapshot
+from hog.widgets import fit_hints
 
 
 class VtxUiTests(unittest.TestCase):
@@ -131,6 +132,8 @@ class VtxUiTests(unittest.TestCase):
         with patch("hog.widgets.time.monotonic", return_value=100.2):
             app.draw()
         text = app.scr.dump_text()
+        self.assertIn("SCANNING 4/39 - waiting for H+V sync", text)
+        self.assertNotIn("scanning 4/39", text)
         self.assertIn("Scan 4/39", text)
         self.assertIn("sync rows 5/8", text)
         self.assertIn("dwell 3.2s (d)", text)
@@ -140,6 +143,21 @@ class VtxUiTests(unittest.TestCase):
         with patch("hog.widgets.time.monotonic", return_value=100.7):
             app.draw()
         self.assertIn("sync rows 0/8", app.scr.dump_text())
+
+    def test_footer_keeps_the_essential_keys_at_every_overlay_width(self):
+        hints = (("s scan/stop", 0), ("n next", 1), ("d dwell", 3), ("Esc close", 0))
+        self.assertEqual(fit_hints(hints, 80), "s scan/stop  n next  d dwell  Esc close")
+        self.assertEqual(fit_hints(hints, 30), "s scan/stop  n next  Esc close")
+        self.assertEqual(fit_hints(hints, 22), "s scan/stop  Esc close")
+        for width in (50, 60, 84, 88, 96, 124):
+            with self.subTest(width=width):
+                app = self.video_app((width, 24))
+                with patch("hog.widgets.time.monotonic", return_value=100.2):
+                    app.draw()
+                footer = app.scr.dump_text().splitlines()[-3]
+                self.assertIn("s scan", footer)
+                self.assertIn("n next", footer)
+                self.assertIn("Esc close ═", footer)
 
     def test_live_video_and_telemetry_render_together(self):
         app = self.video_app()

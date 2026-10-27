@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from hog.video import CHANNELS, STALE_SECONDS, VideoDecoder, channel_label, next_channel
+from hog.video import CHANNELS, STALE_SECONDS, VideoDecoder, channel_label, next_channel, scan_order
 
 
 def line(number, value=139, flags=9, field=0, t16=None, px=16):
@@ -245,6 +245,17 @@ class VideoTests(unittest.TestCase):
         self.assertEqual(next_channel(5880, -1), 5866)
         self.assertEqual(next_channel(CHANNELS[-1][0]), CHANNELS[0][0])
         self.assertEqual(next_channel(CHANNELS[0][0], -1), CHANNELS[-1][0])
+
+    def test_scan_order_starts_above_the_frequency_and_visits_each_preset_once(self):
+        frequencies = [mhz for mhz, _ in CHANNELS]
+        for start, first in ((5880, 5885), (5881, 5885), (5644, 5645), (5990, 5645), (2437, 5645)):
+            with self.subTest(start=start):
+                order = scan_order(start)
+                self.assertEqual(order[0][0], first)
+                self.assertEqual(sorted(order), sorted(CHANNELS))
+                self.assertEqual([mhz for mhz, _ in order],
+                                 [f for f in frequencies if f > start] + [f for f in frequencies if f <= start])
+        self.assertEqual(scan_order(CHANNELS[-1][0]), CHANNELS)
 
 
 if __name__ == "__main__":

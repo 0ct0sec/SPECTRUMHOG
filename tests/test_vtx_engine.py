@@ -96,8 +96,11 @@ class VtxEngineTests(unittest.TestCase):
     def test_unsupported_firmware_waits_for_controls_without_radio_commands(self):
         e = self.engine(mode="VTX", radio_caps=frozenset())
         e._wait = Mock()
+        e._apply("vtx_scan", ())
         e._vtx_round()
         self.assertIn("no DEMODFM", e.state.vtx_status)
+        self.assertFalse(e.state.vtx_scanning)
+        self.assertEqual((e.state.vtx_scan_position, e.state.vtx_scan_total), (0, 0))
         self.assertEqual(e.radio.method_calls, [])
         e._wait.assert_called_once()
 

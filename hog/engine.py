@@ -345,11 +345,7 @@ class Engine(threading.Thread):
                     if cmd == "vtx_scan" and s.vtx_scanning:
                         s.vtx_scanning = False
                     else:
-                        self._vtx_scan_plan = video.CHANNELS
-                        if cmd == "vtx_seek":
-                            first = video.next_channel(s.centre_mhz)
-                            offset = next(i for i, (mhz, _) in enumerate(video.CHANNELS) if mhz == first)
-                            self._vtx_scan_plan = video.CHANNELS[offset:] + video.CHANNELS[:offset]
+                        self._vtx_scan_plan = video.scan_order(s.centre_mhz) if cmd == "vtx_seek" else video.CHANNELS
                         self._vtx_scan_index = 0
                         self._vtx_scan_complete = False
                         s.vtx_scanning = True
@@ -972,7 +968,7 @@ class Engine(threading.Thread):
         if "DEMODFM" not in s.radio_caps:
             with self.lock:
                 s.vtx_snapshot = None
-                s.vtx_scanning = False
+                self._reset_video_scan()
                 s.vtx_status = "firmware has no DEMODFM video decoder"
             self._wait(0.2)
             return

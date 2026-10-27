@@ -305,12 +305,19 @@ class C5Radio:
 
     def cmd(self, line: str, timeout: Optional[float] = None) -> str:
         """Send one command, return its reply line; ERR replies raise."""
+        if self._stream_kind is not None:
+            raise HogError("stop %s before sending a command" % self._stream_kind)
         self.write_line(line)
         reply = self.read_line(timeout)
         self.log("< " + reply)
         if reply.startswith("ERR"):
             raise HogError("%s -> %s" % (line, reply))
         return reply
+
+    def _expect_ok(self, line: str):
+        reply = self.cmd(line)
+        if reply != "OK":
+            raise HogProtocolError("unexpected %s reply: %s" % (line.split()[0], reply))
 
     def _payload(self, size: int, crc_hex: str, timeout: Optional[float] = None) -> bytes:
         try:
@@ -360,21 +367,25 @@ class C5Radio:
     def set_freq(self, mhz: int):
         mhz = int(mhz)
         if mhz != self.mhz:
-            self.cmd("FREQ %d" % mhz)
+            # The radio may retune before an acknowledgement is lost. Neither
+            # the old frequency nor the request is certain until OK arrives.
+            self.mhz = -1
+            self._expect_ok("FREQ %d" % mhz)
             self.mhz = mhz
 
     def set_freq_khz(self, khz: int):
-        self.cmd("FREQK %d" % khz)
+        self.mhz = -1
+        self._expect_ok("FREQK %d" % khz)
         self.mhz = khz / 1000.0
 
     def gain_hardware(self):
-        self.cmd("GAIN HARDWARE")
+        self._expect_ok("GAIN HARDWARE")
 
     def gain_manual(self, index: int):
-        self.cmd("GAIN MANUAL %d" % index)
+        self._expect_ok("GAIN MANUAL %d" % index)
 
     def bandwidth(self, mhz: int):
-        self.cmd("BANDWIDTH %d" % mhz)
+        self._expect_ok("BANDWIDTH %d" % mhz)
 
     def temperature(self) -> Optional[float]:
         if "TEMP" not in self.info.caps:
@@ -658,7 +669,7 @@ class C5Radio:
             if status["led"] not in (0, 1):
                 raise ValueError
         except ValueError:
-            raise HogError("unexpected HOGSTAT reply: " + line) from None
+            raise HogProtocolError("unexpected HOGSTAT reply: " + line) from None
         return status
 
     def led(self, on: bool) -> None:
@@ -671,7 +682,7 @@ class C5Radio:
             raise HogError("stop %s before setting the LED" % self._stream_kind)
         reply = self.cmd("LED %d" % on)
         if reply != "OK":
-            raise HogError("unexpected LED reply: " + reply)
+            raise HogProtocolError("unexpected LED reply: " + reply)
 
     def survey(self, dwell_ms: int = 120, band: int = 0, on_line: Optional[Callable[[str], None]] = None,
                *, channel: int = 0) -> dict:
@@ -730,7 +741,7 @@ class C5Radio:
                         if count != len(res["aps"]) or elapsed_us < 0:
                             raise ValueError
                     except ValueError:
-                        raise HogError("unexpected SURVEY completion: " + line) from None
+                        raise HogProtocolError("unexpected SURVEY completion: " + line) from None
                     return res
                 if p[0] == "ERR":
                     raise HogError("SURVEY -> " + line)

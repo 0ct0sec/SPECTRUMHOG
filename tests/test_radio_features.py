@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from hog.demo import DemoRadio
-from hog.proto import C5Radio, HogError, HogTimeout, SURVEY_CHANNELS, validate_survey
+from hog.proto import C5Radio, HogError, HogProtocolError, HogTimeout, SURVEY_CHANNELS, validate_survey
 
 
 class SurveyProtocolTests(unittest.TestCase):
@@ -137,7 +137,7 @@ class RadioDiagnosticsTests(unittest.TestCase):
             with self.subTest(reply=reply):
                 radio = self.radio()
                 radio.cmd.return_value = reply
-                with self.assertRaisesRegex(HogError, "HOGSTAT reply"):
+                with self.assertRaisesRegex(HogProtocolError, "HOGSTAT reply"):
                     radio.hog_status()
 
     def test_led_requires_acknowledgement_and_a_boolean_state(self):
@@ -151,7 +151,7 @@ class RadioDiagnosticsTests(unittest.TestCase):
                 radio.led(bad)
         radio.cmd.assert_not_called()
         radio.cmd.return_value = "HOGSTAT led 0"
-        with self.assertRaisesRegex(HogError, "LED reply"):
+        with self.assertRaisesRegex(HogProtocolError, "LED reply"):
             radio.led(False)
 
     def test_unavailable_features_or_active_stream_do_not_send_commands(self):

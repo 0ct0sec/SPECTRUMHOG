@@ -82,6 +82,34 @@ class ReplyIntegrityTests(unittest.TestCase):
                 with self.assertRaises(HogProtocolError):
                     radio.temperature()
 
+    def test_receiver_settings_require_an_ok_acknowledgement(self):
+        commands = (("set_freq", (2437,)), ("set_freq_khz", (2437500,)),
+                    ("gain_hardware", ()), ("gain_manual", (60,)),
+                    ("bandwidth", (16,)))
+        for method, args in commands:
+            for reply in ("", "TEMP 40", "END SWEEP 3 100", "OK extra"):
+                with self.subTest(method=method, reply=reply):
+                    radio = self.radio(reply)
+                    with self.assertRaises(HogProtocolError):
+                        getattr(radio, method)(*args)
+
+    def test_uncertain_tune_does_not_leave_the_previous_frequency_cached(self):
+        for method, args in (("set_freq", (2437,)), ("set_freq_khz", (2437500,))):
+            with self.subTest(method=method):
+                radio = self.radio(HogTimeout("late tuning acknowledgement"), "OK")
+                with self.assertRaises(HogTimeout):
+                    getattr(radio, method)(*args)
+                radio.set_freq(2412)
+                self.assertEqual(radio.write_line.call_args.args, ("FREQ 2412",))
+                self.assertEqual(radio.mhz, 2412)
+
+    def test_request_reply_command_cannot_consume_a_running_stream(self):
+        radio = self.radio("SPL 1 2 1 64 1 0 00000000")
+        radio._stream_kind = "CSPEC"
+        with self.assertRaisesRegex(HogError, "stop CSPEC"):
+            radio.gain_manual(60)
+        radio.write_line.assert_not_called()
+
     def test_snapshot_header_must_match_request_before_payload_read(self):
         for line in ("", "SPEC", "SPEC bad 00000000 10", "SPEC 128 00000000 10",
                      "SPEC 64 00000000 bad", "SPEC 64 00000000 10 bad"):
@@ -183,6 +211,19 @@ class EngineIntegrityTests(unittest.TestCase):
         engine._wait = lambda _: setattr(engine, "stop_flag", True)
         self.assertFalse(engine._serve())
         engine.radio.sync.assert_not_called()
+
+    def test_malformed_survey_completion_resynchronizes_before_receiver_restore(self):
+        radio = C5Radio(port="fake")
+        radio.info.caps = {"HOG"}
+        events = []
+        radio.write_line = lambda line: events.append(line)
+        radio.read_line = Mock(side_effect=["END CSPEC 0 0", "OK", "OK"])
+        engine = Engine(lambda: radio, State(connected=True, mode="WIFI"), threading.Lock())
+        engine.radio = radio
+        radio.sync = lambda: events.append("SYNC")
+        engine._pano_once = lambda: setattr(engine, "stop_flag", True)
+        self.assertFalse(engine._serve())
+        self.assertEqual(events, ["SURVEY 120 0", "SYNC", "GAIN HARDWARE", "BANDWIDTH 0"])
 
     def test_corrupt_identity_follows_connection_retry_instead_of_ending_thread(self):
         radio = C5Radio(port="fake")

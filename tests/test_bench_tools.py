@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 import serial
 
 from hog.proto import DeviceInfo, HogError
-from tools import c5_smoke
+from tools import c5_radio_check, c5_smoke
 
 
 class SmokeTests(unittest.TestCase):
@@ -134,6 +134,63 @@ def load_flash_tool():
                                     "esptool.targets": targets}):
         spec.loader.exec_module(module)
     return module
+
+
+class RadioCheckTests(unittest.TestCase):
+    def setUp(self):
+        self.radio = Mock()
+        self.radio.open.return_value = DeviceInfo(caps={"SURVEYCHAN", "HOGSTAT", "LED"})
+        self.led = False
+        self.led_calls = 0
+        self.restore_error = None
+
+        def set_led(on):
+            self.led_calls += 1
+            if self.led_calls == 3 and self.restore_error is not None:
+                raise self.restore_error
+            self.led = on
+
+        self.radio.led.side_effect = set_led
+        self.radio.hog_status.side_effect = lambda: {
+            "heap": 80000, "min_heap": 70000, "largest": 64000,
+            "led": int(self.led), "uptime_ms": 100,
+        }
+        self.radio.survey.return_value = {"aps": []}
+        self.radio.spec.return_value.as_db.return_value = [0] * 256
+        self.radio.cmd.side_effect = HogError("command -> ERR args")
+
+    def run_check(self, output, errors):
+        with patch.object(c5_radio_check, "C5Radio", return_value=self.radio), \
+                patch.object(c5_radio_check.sys, "argv", ["c5_radio_check.py", "--port", "fake"]), \
+                patch("sys.stdout", output), patch("sys.stderr", errors):
+            c5_radio_check.main()
+
+    def test_success_restores_the_led_and_closes_the_port(self):
+        output = io.StringIO()
+        self.run_check(output, io.StringIO())
+        self.assertIn("PASS:", output.getvalue())
+        self.assertFalse(self.led)
+        self.radio.close.assert_called_once()
+
+    def test_failed_led_restoration_never_reports_pass(self):
+        self.restore_error = HogError("LED restore failed")
+        output = io.StringIO()
+        with self.assertRaisesRegex(HogError, "LED restore failed"):
+            self.run_check(output, io.StringIO())
+        self.assertNotIn("PASS:", output.getvalue())
+        self.radio.close.assert_called_once()
+
+    def test_failed_restoration_does_not_hide_the_original_check_failure(self):
+        original = HogError("spectrum failed after survey")
+        self.radio.spec.side_effect = original
+        self.restore_error = HogError("LED restore failed")
+        output, errors = io.StringIO(), io.StringIO()
+        with self.assertRaises(HogError) as raised:
+            self.run_check(output, errors)
+        self.assertIs(raised.exception, original)
+        self.assertIn("LED restore failed", errors.getvalue())
+        self.assertNotIn("PASS:", output.getvalue())
+        self.radio.close.assert_called_once()
 
 
 class WakeSerialTests(unittest.TestCase):

@@ -62,13 +62,18 @@ def main():
         after = radio.hog_status()
         require(after["uptime_ms"] >= before["uptime_ms"], "board restarted during checks")
         print("final status:", after)
-        print("PASS: diagnostics, LED, passive surveys, argument checks and spectrum recovery")
     finally:
+        primary_error = sys.exc_info()[1]
         try:
             if original_led is not None:
                 radio.led(original_led)
+        except (HogError, OSError) as exc:
+            if primary_error is None:
+                raise
+            print("cleanup: LED restore failed: %s" % exc, file=sys.stderr)
         finally:
             radio.close()
+    print("PASS: diagnostics, LED, passive surveys, argument checks and spectrum recovery")
 
 
 if __name__ == "__main__":

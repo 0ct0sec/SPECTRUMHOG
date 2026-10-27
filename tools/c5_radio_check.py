@@ -82,3 +82,5 @@ if __name__ == "__main__":
     except (HogError, OSError, RuntimeError) as exc:
         print("FAIL:", exc, file=sys.stderr)
         sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(130)

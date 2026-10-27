@@ -6,6 +6,7 @@ Prints identity, runs one snapshot spectrum, a short 2.4 GHz sweep, a
 continuous-spectrum burst and (if the firmware has it) a Wi-Fi survey, with
 timings. Usage: tools/c5_smoke.py [/dev/ttyACM0]
 """
+import argparse
 import os
 import sys
 import time
@@ -26,8 +27,10 @@ def cleanup(action, label):
 
 
 def main():
-    port = sys.argv[1] if len(sys.argv) > 1 else None
-    r = C5Radio(port)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("port", nargs="?", help="C5 serial port (default: auto-detect)")
+    args = parser.parse_args()
+    r = C5Radio(args.port)
     try:
         check(r)
     finally:
@@ -107,6 +110,8 @@ def check(r):
 if __name__ == "__main__":
     try:
         main()
-    except HogError as e:
-        print("ERROR:", e)
+    except (HogError, OSError) as e:
+        print("ERROR:", e, file=sys.stderr)
         sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(130)

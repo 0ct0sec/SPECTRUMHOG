@@ -791,6 +791,7 @@ static void test_cspec_optional_argument_rejections(void) {
 }
 
 #include "c5_demod_parse_test.h"
+#include "c5_demod_time_test.h"
 
 int main(void) {
     test_invalid_dimensions();
@@ -817,6 +818,7 @@ int main(void) {
     test_stream_optional_defaults_and_limits();
     test_cspec_optional_argument_rejections();
     test_demod_parsing();
+    test_demod_timestamp_bounds();
     puts("PASS C5 command bounds, sweep steps and CIC wrap");
     return 0;
 }

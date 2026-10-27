@@ -117,6 +117,11 @@ Changing receiver settings while paused hides data from the old settings
 until acquisition resumes. Delayed drawing does not make a spectrum or
 waterfall row younger.
 
+The capture panel refreshes its frequency and sample rate as queued controls
+take effect. Enter saves the settings last shown for that request; later
+controls do not change it. Multiple confirmed captures remain queued, and
+the receiver returns to the selected frequency after each completed capture.
+
 Survey settings apply to key `5` and to `--survey` at startup. Open `S` to
 cycle the band with `b`, the dwell with `d`, and the channel with Left/Right;
 Enter starts the scan. Channel `0` means all channels. A single channel needs

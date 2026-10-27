@@ -469,7 +469,7 @@ static int8_t vc_q(int64_t x, int64_t inv, int64_t lim) {   /* round(x * inv / 2
     return (int8_t)(v > 127 ? 127 : v < -127 ? -127 : v);
 }
 /* Colour of one line (called by vf_lines for every line in order; e = sync edge, Q16 bins of the window) */
-static void DM_ATTR vc_line(vf_t *s, int64_t e, unsigned flags, int64_t t0_16) {
+static void DM_ATTR vc_line(vf_t *s, int64_t e, unsigned flags, uint32_t t0_16) {
     vc_t *c = s->vc;
     const uint32_t lc = (uint32_t)s->line_ctr;
     const int col = lc % c->every == 0 && !(flags & VF_F_VBI), pre = (lc + 1) % c->every == 0;
@@ -515,7 +515,7 @@ static void DM_ATTR vc_line(vf_t *s, int64_t e, unsigned flags, int64_t t0_16) {
         const int64_t D = (int64_t)c->P * c->sgr * c->P * c->step * den, inv = ((1ll << 46) / D) * c->gc / 4096, lim = 128 * D;
         uint8_t *o = c->out + c->n * rec;
         const unsigned ln = (flags & VF_F_VLOCK) ? s->lineno : 0;
-        const uint32_t t16 = (uint32_t)(t0_16 + ((e * 209715) >> 32));
+        const uint32_t t16 = t0_16 + (uint32_t)((e * 209715) >> 32);
         o[0] = (uint8_t)ln; o[1] = (uint8_t)(ln >> 8); o[2] = (uint8_t)fl; o[3] = (uint8_t)ba;
         o[4] = (uint8_t)t16; o[5] = (uint8_t)(t16 >> 8); o[6] = (uint8_t)(t16 >> 16); o[7] = (uint8_t)(t16 >> 24);
         o[8] = (uint8_t)ab; o[9] = (uint8_t)ar;
@@ -537,7 +537,7 @@ out:
  * since the previous block (exact, from the engine), t0_us = time of sample 0.
  * Appends line records (VF_REC + px bytes each) to out; returns the number
  * of lines written. */
-static unsigned DM_ATTR vf_lines(vf_t *s, unsigned nb, int64_t t0_16, uint8_t *out, unsigned max_lines, int64_t defer, uint32_t c1);
+static unsigned DM_ATTR vf_lines(vf_t *s, unsigned nb, uint32_t t0_16, uint8_t *out, unsigned max_lines, int64_t defer, uint32_t c1);
 static unsigned DM_ATTR vf_block(vf_t *s, const uint32_t *w, unsigned n, uint32_t gap_in, int64_t t0_us, uint8_t *out, unsigned max_lines) {
     const unsigned nb = n / s->B;
     uint32_t c0 = DM_CYC();
@@ -553,13 +553,15 @@ static unsigned DM_ATTR vf_block(vf_t *s, const uint32_t *w, unsigned n, uint32_
     vf_disc(s, w, nb, s->bins);
     s->bins[nb] = 0;                                     /* padding read by vf_slice at the block end */
     uint32_t c1 = DM_CYC(); s->cyc_disc += c1 - c0;
-    return vf_lines(s, nb, t0_us * 16, out, max_lines, 3 << 16, c1);
+    /* Record timestamps wrap at 32 bits; reduce before scaling so all
+     * signed diagnostic timestamps have defined wire arithmetic. */
+    return vf_lines(s, nb, (uint32_t)t0_us * 16u, out, max_lines, 3 << 16, c1);
 }
 
 /* Line logic on the bins of one window (nb bins, bin 0 at s->blk0, t0_16 = its time in 1/16 us).  Lines whose
  * edge search would need bins beyond nb16 - defer are left for the next window (engine blocks: lost in the gap;
  * PARLIO windows: the next window starts with the tail of this one).  c1 = cycle stamp after the discriminator. */
-static unsigned DM_ATTR vf_lines(vf_t *s, unsigned nb, int64_t t0_16, uint8_t *out, unsigned max_lines, int64_t defer, uint32_t c1) {
+static unsigned DM_ATTR vf_lines(vf_t *s, unsigned nb, uint32_t t0_16, uint8_t *out, unsigned max_lines, int64_t defer, uint32_t c1) {
     const int64_t nb16 = (int64_t)nb << 16;
     unsigned nl = 0; uint32_t slice_cyc = 0; const uint64_t col0 = s->cyc_color;
     if (!s->locked) {
@@ -637,7 +639,7 @@ static unsigned DM_ATTR vf_lines(vf_t *s, unsigned nb, int64_t t0_16, uint8_t *o
             if (s->rate_Bps) s->bucket -= (int32_t)(VF_REC + s->px);
             uint8_t *o = out + nl * (VF_REC + s->px);
             /* bins are 0.2 us: 1/16 us = 3.2 bins/65536 per Q16 unit -> multiply by round(3.2 * 2^16) / 2^32 */
-            uint32_t t16 = (uint32_t)(t0_16 + ((e * 209715) >> 32));
+            uint32_t t16 = t0_16 + (uint32_t)((e * 209715) >> 32);
             o[0] = (uint8_t)(s->vlocked ? s->lineno : 0); o[1] = (uint8_t)((s->vlocked ? s->lineno : 0) >> 8);
             o[2] = (uint8_t)flags; o[3] = s->fieldcnt;
             o[4] = (uint8_t)t16; o[5] = (uint8_t)(t16 >> 8); o[6] = (uint8_t)(t16 >> 16); o[7] = (uint8_t)(t16 >> 24);
@@ -716,7 +718,7 @@ static unsigned DM_ATTR vf_block_p8(vf_t *s, const uint8_t *x, unsigned n, uint3
     s->cx_n = keep * 8 + n; s->cx_abs0 = s->sabs - (int64_t)keep * 8;
     s->prev_n = nb; s->sabs += n;
     uint32_t c1 = DM_CYC(); s->cyc_disc += c1 - c0;
-    unsigned nl = vf_lines(s, nb, t0_16 - (int64_t)keep * 16 / 5, out, max_lines, (int64_t)s->T16 + (3 << 16), c1);
+    unsigned nl = vf_lines(s, nb, (uint32_t)t0_16 - keep * 16u / 5, out, max_lines, (int64_t)s->T16 + (3 << 16), c1);
     s->px_prev = x; s->px_prev_n = n;
     return nl;
 }

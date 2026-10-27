@@ -607,6 +607,95 @@ static void test_gain_requests_validate_before_state_changes(void) {
     assert(dc_forced && !gain_calls && !workmode_calls);
 }
 
+static void test_stream_optional_argument_rejections(void) {
+    const char *suffixes[] = {
+        "junk", "0 junk", "0 0 junk", "0 0 1 junk", "0 0 1 5 junk",
+        "0junk", "0 0junk", "0 0 1junk", "0 0 1 5junk",
+        "+", "-+1", "--1", "2147483648", "-2147483649", "4294967296",
+        "0 4294967296", "0 -1", "0 0 4294967296", "0 0 -1",
+        "0 0 1 4294967296", "0 0 1 -1", "0 0 1 18446744073709551616",
+    };
+    dc_auto = false;  /* Calibration dispatch is covered separately. */
+    for (unsigned bits = 8; bits <= 16; bits += 8) {
+        for (unsigned j = 0; j < sizeof(suffixes) / sizeof(suffixes[0]); j++) {
+            reset();
+            char command[128];
+            snprintf(command, sizeof(command), "STREAM%u 500000 %s", bits, suffixes[j]);
+            assert(cont_command(command));
+            assert(!strcmp(output, "ERR stream_args\n"));
+            assert(!capture_calls && !dump_starts && !tune_calls && !allocation_calls);
+        }
+        reset();
+        char command[64];
+        snprintf(command, sizeof(command), "STREAM%u 4295467296", bits);
+        assert(cont_command(command));
+        assert(!strcmp(output, "ERR stream_args\n"));
+        assert(!dump_starts && !allocation_calls);
+    }
+    stream_args_t stream;
+    assert(!stream_parse("STREAMSTAT?", &stream));
+    assert(!stream_parse("STREAM160 500000", &stream));
+    assert(stream_parse("STREAM16", &stream) == -1);
+}
+
+static void test_stream_optional_defaults_and_limits(void) {
+    struct { const char *args; int32_t offset; uint32_t samples; unsigned dcblock, hw_rate; } cases[] = {
+        {"500000", 0, 0, 1, 99}, {"500000 -1000", -1000, 0, 1, 99},
+        {"500000 +1000 4294967295", 1000, UINT32_MAX, 1, 99},
+        {"500000 0 0 0", 0, 0, 0, 99}, {"500000 0 0 1 5", 0, 0, 1, 5},
+        {"+0500000\t-01000\t0\t1\t5  ", -1000, 0, 1, 5},
+    };
+    for (unsigned bits = 8; bits <= 16; bits += 8) {
+        for (unsigned j = 0; j < sizeof(cases) / sizeof(cases[0]); j++) {
+            reset();
+            char command[128], ack[48];
+            snprintf(command, sizeof(command), "STREAM%u %s", bits, cases[j].args);
+            stream_args_t stream;
+            assert(stream_parse(command, &stream) == 1);
+            assert(stream.bits == bits && stream.rate == 500000 && stream.offset == cases[j].offset);
+            assert(stream.samples == cases[j].samples && stream.dcblock == cases[j].dcblock && stream.hw_rate == cases[j].hw_rate);
+            assert(cont_command(command));
+            snprintf(ack, sizeof(ack), "OK STREAM 500000 %u ", bits);
+            assert(!strncmp(output, ack, strlen(ack)) && dump_starts > 0);
+        }
+    }
+    /* Offset syntax accepts both int32 boundaries; profile range validation
+     * remains responsible for whether an offset fits the selected rate. */
+    stream_args_t stream;
+    assert(stream_parse("STREAM8 500000 -2147483648", &stream) == 1 && stream.offset == INT32_MIN);
+    assert(stream_parse("STREAM8 500000 +2147483647", &stream) == 1 && stream.offset == INT32_MAX);
+    assert(stream_parse("STREAM8 500000 0 0 4294967295 4294967295", &stream) == 1);
+    assert(stream.dcblock == UINT32_MAX && stream.hw_rate == UINT32_MAX);
+}
+
+static void test_cspec_optional_argument_rejections(void) {
+    const char *invalid[] = {
+        "CSPEC", "CSPEC 4 256", "CSPEC 4 256 4 junk", "CSPEC 4 256 4 1 junk",
+        "CSPEC 4 256 4 1 1 junk", "CSPEC 4 256 4 1junk", "CSPEC 4 256 4 1 1junk",
+        "CSPEC 4294967300 256 4", "CSPEC 4 4294967552 4", "CSPEC 4 256 4294967300",
+        "CSPEC 4 256 4 4294967297", "CSPEC 4 256 4 1 4294967297",
+        "CSPEC 4 256 4 -4294967295", "CSPEC 4 256 4 1 -4294967295",
+        "CSPEC 4 256 4 +", "CSPEC 4 256 4 1 18446744073709551616",
+    };
+    for (unsigned j = 0; j < sizeof(invalid) / sizeof(invalid[0]); j++) {
+        reset();
+        assert(cont_command(invalid[j]));
+        assert(!strcmp(output, "ERR cspec_args\n"));
+        assert(!capture_calls && !dump_starts && !tune_calls && !allocation_calls);
+    }
+    struct { const char *line; unsigned mode, lines; } valid[] = {
+        {"CSPEC 4 256 4", 1, 8}, {"CSPEC 4 256 4 0", 0, 8},
+        {"CSPEC 4 256 4 2 2", 2, 4}, {"CSPEC\t+4\t0256\t4\t1\t1  ", 1, 8},
+    };
+    for (unsigned j = 0; j < sizeof(valid) / sizeof(valid[0]); j++) {
+        reset();
+        assert(cont_command(valid[j].line));
+        char ack[80];
+        snprintf(ack, sizeof(ack), "OK CSPEC 8000000 256 4 %u 8192 %u\n", valid[j].mode, valid[j].lines);
+        assert(!strncmp(output, ack, strlen(ack)) && dump_starts > 0);
+    }
+}
+
 int main(void) {
     test_invalid_dimensions();
     test_valid_dimensions();
@@ -627,6 +716,9 @@ int main(void) {
     test_cgrid_completed_copy_on_rearm_stop();
     test_cgrid_wait_adjustment_and_limits();
     test_gain_requests_validate_before_state_changes();
+    test_stream_optional_argument_rejections();
+    test_stream_optional_defaults_and_limits();
+    test_cspec_optional_argument_rejections();
     puts("PASS C5 command bounds, sweep steps and CIC wrap");
     return 0;
 }

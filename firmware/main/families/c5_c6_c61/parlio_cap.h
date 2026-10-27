@@ -737,7 +737,7 @@ static bool stream_plan_p8(unsigned out, unsigned *R1, unsigned *R2) {
 /* Runs before demod_command / cont_command: with VFMSRC 1 (default) VFM runs on the PARLIO ring, with STRSRC 1
  * (and no explicit hardware rate) STREAM8/16 does; everything else falls through to the dump-engine handlers. */
 static bool parlio_command(char *line) {
-    unsigned n, rate, bits = 0; char extra; int32_t off = 0; int m;
+    unsigned n; char extra;
     if (line[0] == 'P' && pc_command(line)) return true;
     if (sscanf(line, "VFMSRC %u %c", &n, &extra) == 1 && n <= 1) { vfm_src = n; reply("OK\n"); return true; }
     if (sscanf(line, "STRSRC %u %c", &n, &extra) == 1 && n <= 1) { st_src = n; reply("OK\n"); return true; }
@@ -750,17 +750,16 @@ static bool parlio_command(char *line) {
         vfm_run_p8(&vs);
         return true;
     }
-    uint32_t lim32 = 0; unsigned dcb = 1, hwi = 99;
-    if (st_src && (((m = sscanf(line, "STREAM8 %u %" SCNd32 " %" SCNu32 " %u %u %c", &rate, &off, &lim32, &dcb, &hwi, &extra)) >= 1 && m <= 5 && (bits = 8)) ||
-                   ((m = sscanf(line, "STREAM16 %u %" SCNd32 " %" SCNu32 " %u %u %c", &rate, &off, &lim32, &dcb, &hwi, &extra)) >= 1 && m <= 5 && (bits = 16)))) {
-        if (hwi != 99) return false;             /* explicit hardware rate: dump engine (cont_command) */
-        if (m < 2) off = 0;
-        if (m < 3) lim32 = 0;
-        if (m < 4) dcb = 1;
+    stream_args_t stream;
+    int parsed = st_src ? stream_parse(line, &stream) : 0;
+    if (parsed) {
+        if (parsed < 0) { reply("ERR stream_args\n"); return true; }
+        if (stream.hw_rate != 99) return false;   /* explicit hardware rate: dump engine (cont_command) */
         unsigned R1, R2;   /* gap-free PARLIO source, 2.5 MS/s after the boxcar-16 */
-        bool ok = rate >= 1000 && rate <= 500000 && stream_plan_p8(rate, &R1, &R2) && off <= (int32_t)(2500000 / R1 / 4) && off >= -(int32_t)(2500000 / R1 / 4);
+        bool ok = stream.rate >= 1000 && stream.rate <= 500000 && stream_plan_p8(stream.rate, &R1, &R2) &&
+                  stream.offset <= (int32_t)(2500000 / R1 / 4) && stream.offset >= -(int32_t)(2500000 / R1 / 4);
         if (!ok) { reply("ERR stream_args\n"); return true; }
-        stream_run_p8(bits, R1, R2, off, lim32, dcb != 0);
+        stream_run_p8(stream.bits, R1, R2, stream.offset, stream.samples, stream.dcblock != 0);
         return true;
     }
     if (!strcmp(line, "PBENCH")) {   /* diagnostic: vf_disc_p8 cycles per byte, data in bank 1 (live GDMA ring or idle) vs heap */

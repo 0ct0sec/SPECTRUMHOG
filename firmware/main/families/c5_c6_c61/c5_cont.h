@@ -83,7 +83,7 @@ static cont_t cont_last;                                  /* CSTAT? */
 static uint64_t cs_cyc[3];   /* cumulative FFT, line processing and framing cycles */
 
 /* scanf's unsigned conversions accept negative values and can wrap large
- * inputs. Grid timestamps and periods must stay within their clock types. */
+ * inputs. Bound each decimal field before narrowing to its protocol type. */
 static bool grid_unsigned(const char **cursor, uint64_t limit, uint64_t *value) {
     const char *p = *cursor;
     while (*p == ' ' || *p == '\t') p++;
@@ -546,8 +546,39 @@ static bool stream_plan(unsigned out, unsigned hwi, unsigned *div, unsigned *R1,
     return false;
 }
 
+typedef struct {
+    unsigned bits, rate, dcblock, hw_rate;
+    int32_t offset;
+    uint32_t samples;
+} stream_args_t;
+/* Shared by the dump and PARLIO paths: optional means absent, never an
+ * unparseable suffix. Return 0 for another verb, -1 for invalid arguments. */
+static int stream_parse(const char *line, stream_args_t *out) {
+    const char *args;
+    unsigned bits;
+    if (!strncmp(line, "STREAM8", 7) && (!line[7] || line[7] == ' ' || line[7] == '\t')) { args = line + 7; bits = 8; }
+    else if (!strncmp(line, "STREAM16", 8) && (!line[8] || line[8] == ' ' || line[8] == '\t')) { args = line + 8; bits = 16; }
+    else return 0;
+    uint64_t values[5] = {0, 0, 0, 1, 99};
+    int32_t offset = 0;
+    unsigned fields = 0;
+    for (; fields < 5 && *args; fields++) {
+        if (fields == 1) {
+            while (*args == ' ' || *args == '\t') args++;
+            bool negative = *args == '-';
+            if (negative && (*++args < '0' || *args > '9')) return -1;
+            if (!grid_unsigned(&args, (uint64_t)INT32_MAX + negative, &values[1])) return -1;
+            offset = (int32_t)(negative ? -(int64_t)values[1] : (int64_t)values[1]);
+        } else if (!grid_unsigned(&args, UINT32_MAX, &values[fields])) return -1;
+    }
+    if (!fields || *args) return -1;
+    *out = (stream_args_t){.bits = bits, .rate = (unsigned)values[0], .offset = offset,
+                           .samples = (uint32_t)values[2], .dcblock = (unsigned)values[3], .hw_rate = (unsigned)values[4]};
+    return 1;
+}
+
 static bool cont_command(const char *line) {
-    unsigned rate, bits = 0; char extra; int32_t off = 0; int m;
+    unsigned rate; char extra;
     /* CGRID <t0_us> <period_us>: block starts of the next continuous run at
      * t0 + k*period (board clock, TIME?); CGRID 0 0 = free-running. */
     if (!strncmp(line, "CGRID", 5) && (!line[5] || line[5] == ' ' || line[5] == '\t')) {
@@ -569,9 +600,14 @@ static bool cont_command(const char *line) {
         reply(h); return true;
     }
     /* CSPEC <rate_idx> <nfft> <navg> [<mode> [<stride>]]: continuous spectrogram, mode 0 mean, 1 max, 2 both */
-    unsigned cn, ca, cm = 1, cst = 1; int cmn;
-    if ((cmn = sscanf(line, "CSPEC %u %u %u %u %u %c", &rate, &cn, &ca, &cm, &cst, &extra)) >= 3 && cmn <= 5) {
-        if (rate > 5 || cn < 16 || cn > CS_NMAX || (cn & (cn - 1)) || !ca || (ca & (ca - 1)) || !cst || (cst & (cst - 1)) ||
+    if (!strncmp(line, "CSPEC", 5) && (!line[5] || line[5] == ' ' || line[5] == '\t')) {
+        const char *args = line + 5;
+        uint64_t values[5] = {0, 0, 0, 1, 1};
+        unsigned fields = 0;
+        for (; fields < 5 && *args; fields++) if (!grid_unsigned(&args, UINT32_MAX, &values[fields])) break;
+        rate = (unsigned)values[0];
+        unsigned cn = (unsigned)values[1], ca = (unsigned)values[2], cm = (unsigned)values[3], cst = (unsigned)values[4];
+        if (fields < 3 || *args || rate > 5 || cn < 16 || cn > CS_NMAX || (cn & (cn - 1)) || !ca || (ca & (ca - 1)) || !cst || (cst & (cst - 1)) ||
             ca > CONT_WORDS / 2 / cn || cst > CONT_WORDS / 2 / cn / ca || cm > 2 ||
             (CONT_WORDS / (cn * ca)) * cn * (cm == 2 ? 2 : 1) > 8192) { reply("ERR cspec_args\n"); return true; }
         cspec_run(rate, cn, ca, cm, cst); return true;
@@ -583,18 +619,16 @@ static bool cont_command(const char *line) {
         cpkt_run(rate, pd, pt, pp, pl); return true;
     }
     /* STREAM8/STREAM16 <out_rate_hz> [<offset_hz> [<samples> [<dcblock> [<hw_rate_idx>]]]] */
-    uint32_t lim32 = 0; unsigned dcb = 1, hwi = 99;
-    if (((m = sscanf(line, "STREAM8 %u %" SCNd32 " %" SCNu32 " %u %u %c", &rate, &off, &lim32, &dcb, &hwi, &extra)) >= 1 && m <= 5 && (bits = 8)) ||
-        ((m = sscanf(line, "STREAM16 %u %" SCNd32 " %" SCNu32 " %u %u %c", &rate, &off, &lim32, &dcb, &hwi, &extra)) >= 1 && m <= 5 && (bits = 16))) {
-        if (m < 2) off = 0;
-        if (m < 3) lim32 = 0;
-        if (m < 4) dcb = 1;
+    stream_args_t stream;
+    int parsed = stream_parse(line, &stream);
+    if (parsed) {
+        if (parsed < 0) { reply("ERR stream_args\n"); return true; }
         unsigned div, R1, R2;
-        bool ok = rate >= 1000 && rate <= 500000 && stream_plan(rate, hwi, &div, &R1, &R2);
-        if (!ok || off > (int32_t)(hw_rates[div] / R1 / 4) || off < -(int32_t)(hw_rates[div] / R1 / 4)) {
+        bool ok = stream.rate >= 1000 && stream.rate <= 500000 && stream_plan(stream.rate, stream.hw_rate, &div, &R1, &R2);
+        if (!ok || stream.offset > (int32_t)(hw_rates[div] / R1 / 4) || stream.offset < -(int32_t)(hw_rates[div] / R1 / 4)) {
             reply("ERR stream_args\n"); return true;
         }
-        stream_run(bits, div, R1, R2, off, lim32, dcb != 0);
+        stream_run(stream.bits, div, R1, R2, stream.offset, stream.samples, stream.dcblock != 0);
         return true;
     }
     if (!strcmp(line, "STREAMSTAT?")) {

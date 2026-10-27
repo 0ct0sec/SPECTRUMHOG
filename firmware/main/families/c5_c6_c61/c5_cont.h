@@ -80,6 +80,7 @@ typedef struct {
 } cont_t;
 static int64_t cgrid_t0; static uint32_t cgrid_period;   /* CGRID: schedule of the next run */
 static cont_t cont_last;                                  /* CSTAT? */
+static uint64_t cs_cyc[3];   /* cumulative FFT, line processing and framing cycles */
 
 static void IRAM_ATTR cont_go(cont_t *c) {
     if (c->grid_period) {
@@ -99,6 +100,8 @@ static void IRAM_ATTR cont_go(cont_t *c) {
 }
 static void cont_start(cont_t *c, unsigned div, uint32_t *buf, unsigned words) {
     memset(c, 0, sizeof(*c));
+    /* CSTAT describes this run, including when it follows a CSPEC run. */
+    memset(cs_cyc, 0, sizeof(cs_cyc));
     c->div = div; c->n = words; c->cps = hw_cps[div]; c->buf = buf;
     c->grid_period = cgrid_period;
     c->grid_next = cgrid_t0 ? cgrid_t0 : esp_timer_get_time() + 2000;
@@ -143,7 +146,8 @@ static bool cont_poll(cont_t *c) {
     return false;
 }
 
-static uint32_t st_cyc[5], st_blocks;   /* per block: wait, cic, fir, frame, work total */
+static uint64_t st_cyc[5];   /* cumulative wait, CIC, FIR, frame and total work cycles */
+static uint32_t st_blocks;
 /* Continuous block stream: every block (8192 samples at the hardware rate)
  * goes through CIC3 + half-band/Kaiser FIR with filter and NCO state kept
  * across blocks.  Frames: "BLK seq idx n crc t_us gap_in"; gap_in = input
@@ -279,7 +283,6 @@ static bool stream_run(unsigned bits, unsigned div, unsigned R1, unsigned R2, in
  * block copy + 16 KB ring (-> 4096-word blocks, longer relative gaps). */
 #define CS_ATTR
 #include "cspec_dsp.h"
-static uint32_t cs_cyc[3];   /* per block: fft, lines, frame */
 /* One line: navg segments (stride*nfft apart) -> nfft u8 bins (mode 0 mean,
  * 1 max) or mean then max (mode 2) at o.  acc: u64 sums (only when navg >
  * CS_FOLD), a32: u32 partial sums, mx: max; all in FFT output order. */
@@ -326,7 +329,6 @@ static bool cspec_run(unsigned div, unsigned nfft, unsigned navg, unsigned mode,
     char h[128];
     snprintf(h, sizeof(h), "OK CSPEC %u %u %u %u %u %u\n", hw_rates[div], nfft, navg, mode, words, lines);
     reply(h);
-    memset(cs_cyc, 0, sizeof(cs_cyc));
     static cont_t c;
     cont_start(&c, div, cbuf, words);
     uint32_t seq = 0, overruns = 0; bool stop = false; const char *why = "stop";
@@ -478,10 +480,10 @@ static bool cont_command(const char *line) {
         cgrid_t0 = per ? t0g : 0; cgrid_period = per; reply("OK\n"); return true;
     }
     if (!strcmp(line, "CSTAT?")) {
-        const cont_t *c = &cont_last; char h[220]; unsigned b = c->blocks ? c->blocks : 1;
+        const cont_t *c = &cont_last; char h[288]; unsigned b = c->blocks ? c->blocks : 1;
         double duty = c->blocks ? (double)c->blocks * c->n / ((double)c->blocks * c->n + (double)c->lost) : 0;
         snprintf(h, sizeof(h), "CSTAT blocks %" PRIu32 " words %u lost %" PRIu64 " maxgap %" PRIu32 " duty %.4f slips %" PRIu32 " late %" PRIu32
-                 " copy %" PRIu64 " wait %" PRIu64 " work %" PRIu64 " fft %" PRIu32 " lines %" PRIu32 "\n",
+                 " copy %" PRIu64 " wait %" PRIu64 " work %" PRIu64 " fft %" PRIu64 " lines %" PRIu64 "\n",
                  c->blocks, c->n, c->lost, c->maxgap, duty, c->slips, c->late, c->copy_cyc / b, c->wait_cyc / b, c->work_cyc / b,
                  cs_cyc[0] / b, cs_cyc[1] / b);
         reply(h); return true;
@@ -517,7 +519,7 @@ static bool cont_command(const char *line) {
     }
     if (!strcmp(line, "STREAMSTAT?")) {
         char h[160]; unsigned d = st_blocks ? st_blocks : 1;
-        snprintf(h, sizeof(h), "STREAMSTAT %" PRIu32 " capture %" PRIu32 " cic %" PRIu32 " fir %" PRIu32 " frame %" PRIu32 " total %" PRIu32 "\n",
+        snprintf(h, sizeof(h), "STREAMSTAT %" PRIu32 " capture %" PRIu64 " cic %" PRIu64 " fir %" PRIu64 " frame %" PRIu64 " total %" PRIu64 "\n",
                  st_blocks, st_cyc[0] / d, st_cyc[1] / d, st_cyc[2] / d, st_cyc[3] / d, st_cyc[4] / d);
         reply(h); return true;
     }

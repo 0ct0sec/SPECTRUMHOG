@@ -283,6 +283,61 @@ static void test_dc_auto_only_on_stream_starts(void) {
     assert(!capture_calls && !tune_calls);
 }
 
+static void test_continuous_stats_totals(void) {
+    reset();
+    memset(st_cyc, 0, sizeof(st_cyc));
+    memset(cs_cyc, 0, sizeof(cs_cyc));
+    memset(&cont_last, 0, sizeof(cont_last));
+    st_blocks = cont_last.blocks = 5;
+    cont_last.n = CONT_WORDS;
+    /* Individual block timings fit the 32-bit hardware counter, but their
+     * sum must survive longer than 2^32 cycles (about 18 seconds at 240 MHz). */
+    for (unsigned block = 0; block < 5; block++) {
+        for (unsigned stage = 0; stage < 5; stage++) st_cyc[stage] += 1000000000u;
+        for (unsigned stage = 0; stage < 3; stage++) cs_cyc[stage] += 1000000000u;
+    }
+    assert(cont_command("STREAMSTAT?"));
+    assert(!strcmp(output, "STREAMSTAT 5 capture 1000000000 cic 1000000000 fir 1000000000 frame 1000000000 total 1000000000\n"));
+    reset();
+    assert(cont_command("CSTAT?"));
+    assert(strstr(output, " fft 1000000000 lines 1000000000\n"));
+}
+
+static void test_continuous_stats_follow_latest_run(void) {
+    reset();
+    assert(cont_command("CSPEC 4 256 16 1 1"));
+    assert(cs_cyc[0] > 0);
+    reset();
+    assert(cont_command("STREAM16 500000"));
+    reset();
+    assert(cont_command("CSTAT?"));
+    assert(strstr(output, "CSTAT blocks 1 "));
+    assert(strstr(output, " fft 0 lines 0\n"));
+}
+
+static void test_continuous_stats_output_bounds(void) {
+    const uint32_t counts[] = {0, 1, UINT32_MAX};
+    for (unsigned j = 0; j < sizeof(counts) / sizeof(counts[0]); j++) {
+        reset();
+        for (unsigned stage = 0; stage < 5; stage++) st_cyc[stage] = UINT64_MAX;
+        for (unsigned stage = 0; stage < 3; stage++) cs_cyc[stage] = UINT64_MAX;
+        st_blocks = cont_last.blocks = counts[j];
+        cont_last.n = cont_last.maxgap = cont_last.slips = cont_last.late = UINT32_MAX;
+        cont_last.lost = cont_last.copy_cyc = cont_last.wait_cyc = cont_last.work_cyc = UINT64_MAX;
+        uint64_t average = UINT64_MAX / (counts[j] ? counts[j] : 1);
+        char tail[80];
+        assert(cont_command("STREAMSTAT?"));
+        snprintf(tail, sizeof(tail), " total %" PRIu64 "\n", average);
+        assert(strstr(output, tail));
+        assert(strchr(output, '\n') == output + output_len - 1);
+        reset();
+        assert(cont_command("CSTAT?"));
+        snprintf(tail, sizeof(tail), " fft %" PRIu64 " lines %" PRIu64 "\n", average, average);
+        assert(strstr(output, tail));
+        assert(strchr(output, '\n') == output + output_len - 1);
+    }
+}
+
 int main(void) {
     test_invalid_dimensions();
     test_valid_dimensions();
@@ -293,6 +348,9 @@ int main(void) {
     test_ddc_saturates();
     test_demod_stats_length();
     test_dc_auto_only_on_stream_starts();
+    test_continuous_stats_totals();
+    test_continuous_stats_follow_latest_run();
+    test_continuous_stats_output_bounds();
     puts("PASS C5 command bounds, sweep steps and CIC wrap");
     return 0;
 }

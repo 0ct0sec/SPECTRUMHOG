@@ -327,6 +327,66 @@ class CaptureFileTests(unittest.TestCase):
         self.assertIn("cannot save capture", eng.state.error)
         self.assertEqual(eng.state.last_capture, "")
 
+    def test_partial_data_write_does_not_leave_a_truncated_capture(self):
+        eng = self.engine()
+        real_open = open
+
+        def failing_open(path, mode, *args, **kwargs):
+            stream = real_open(path, mode, *args, **kwargs)
+            if mode == "xb":
+                original_write = stream.write
+
+                def fail_after_one_byte(data):
+                    original_write(data[:1])
+                    raise OSError("disk full")
+
+                stream.write = fail_after_one_byte
+            return stream
+
+        with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory), \
+                patch("hog.engine.open", side_effect=failing_open):
+            eng._apply("capture", (1,))
+            self.assertEqual(list(Path("captures").iterdir()), [])
+        self.assertIn("cannot save capture: disk full", eng.state.error)
+        self.assertFalse(eng._needs_sync)
+        self.assertEqual(eng.state.last_capture, "")
+
+    def test_partial_metadata_write_preserves_only_the_previous_successful_capture(self):
+        eng = self.engine()
+
+        def fail_after_header(meta, stream, **kwargs):
+            stream.write('{"global":')
+            raise OSError("disk full")
+
+        with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory):
+            eng._capture(1)
+            previous = eng.state.last_capture
+            original_files = {path: path.read_bytes() for path in Path("captures").iterdir()}
+            with patch("hog.engine.json.dump", side_effect=fail_after_header):
+                eng._apply("capture", (1,))
+            self.assertEqual({path: path.read_bytes() for path in Path("captures").iterdir()}, original_files)
+            self.assertEqual(eng.state.last_capture, previous)
+        self.assertIn("cannot save capture: disk full", eng.state.error)
+        self.assertFalse(eng._needs_sync)
+
+    def test_metadata_created_by_another_writer_is_not_removed_on_failure(self):
+        eng = self.engine()
+        real_open = open
+
+        def competing_open(path, mode, *args, **kwargs):
+            if mode == "x":
+                Path(path).write_text("another capture writer")
+            return real_open(path, mode, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory), \
+                patch("hog.engine.open", side_effect=competing_open):
+            eng._apply("capture", (1,))
+            files = list(Path("captures").iterdir())
+            self.assertEqual(len(files), 1)
+            self.assertEqual(files[0].suffix, ".sigmf-meta")
+            self.assertEqual(files[0].read_text(), "another capture writer")
+        self.assertFalse(eng._needs_sync)
+
 
 class CliHelpTests(unittest.TestCase):
     def test_help_names_the_bands_and_the_frame_rate(self):

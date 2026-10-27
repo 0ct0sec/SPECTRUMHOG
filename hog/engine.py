@@ -925,17 +925,34 @@ class Engine(threading.Thread):
                 break
             except FileExistsError:
                 continue
-        with data_file as f:
-            f.write(cap.iq)
-        meta = {"global": {"core:datatype": "ci8", "core:sample_rate": cap.rate_hz, "core:version": "1.0.0",
-                           "core:dataset": os.path.basename(base + ".cs8"),
-                           "core:description": "SPECTRUMHOG capture from XIAO ESP32-C5 (device I/Q orientation: negate Q)",
-                           "core:hw": s.device},
-                "captures": [{"core:sample_start": 0, "core:frequency": cap.mhz * 1e6,
-                              "core:datetime": captured_at.strftime("%Y-%m-%dT%H:%M:%S.%fZ")}],
-                "annotations": []}
-        with open(base + ".sigmf-meta", "x") as f:
-            json.dump(meta, f, indent=1)
+        created = [base + ".cs8"]
+        saved = False
+        try:
+            with data_file as f:
+                f.write(cap.iq)
+            meta = {"global": {"core:datatype": "ci8", "core:sample_rate": cap.rate_hz, "core:version": "1.0.0",
+                               "core:dataset": os.path.basename(base + ".cs8"),
+                               "core:description": "SPECTRUMHOG capture from XIAO ESP32-C5 (device I/Q orientation: negate Q)",
+                               "core:hw": s.device},
+                    "captures": [{"core:sample_start": 0, "core:frequency": cap.mhz * 1e6,
+                                  "core:datetime": captured_at.strftime("%Y-%m-%dT%H:%M:%S.%fZ")}],
+                    "annotations": []}
+            with open(base + ".sigmf-meta", "x") as f:
+                created.append(base + ".sigmf-meta")
+                json.dump(meta, f, indent=1)
+            saved = True
+        finally:
+            if not saved:
+                # A partial dataset or JSON file is not a usable capture.
+                # Only remove files this attempt created; another writer may
+                # have claimed the metadata name after the initial check.
+                for path in reversed(created):
+                    try:
+                        os.unlink(path)
+                    except FileNotFoundError:
+                        pass
+                    except OSError as exc:
+                        self.log("cannot remove incomplete capture %s: %s" % (path, exc))
         with self.lock:
             s.last_capture = base + ".cs8"
         self.log("captured %d samples to %s" % (cap.n, base + ".cs8"))

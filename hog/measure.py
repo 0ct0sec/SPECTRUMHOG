@@ -269,12 +269,11 @@ def channel_powers(db, f0: float, f1: float, channels: Sequence, floor_db: Optio
     out = []
     for number, centre, width in channels:
         mask = np.abs(freqs - centre) <= width / 2.0
-        count = int(mask.sum())
-        if count < max(3, 0.5 * width / bin_w):
-            continue
         seg = work[mask]
         seg = seg[np.isfinite(seg)]
-        if seg.size == 0:
+        # Missing bins are not measured bandwidth. A handful of surviving
+        # bins cannot stand in for a whole channel, even inside a wide span.
+        if seg.size < max(3, 0.5 * width / bin_w):
             continue
         lin = float(np.mean(10.0 ** (np.clip(seg, -300.0, 100.0) / 10.0)))
         power = float(np.log10(lin) * 10.0) if lin > 0 else float("nan")

@@ -250,6 +250,17 @@ class ChannelTests(unittest.TestCase):
         self.assertIn(36, [c.number for c in chans])
         self.assertNotIn(149, [c.number for c in chans])
 
+    def test_channel_coverage_counts_only_finite_samples(self):
+        for missing in (np.nan, np.inf, -np.inf):
+            with self.subTest(missing=missing):
+                db = np.full(20, missing)
+                db[:9] = -30
+                self.assertEqual(channel_powers(db, 2402, 2422, WIFI_24, floor_db=-60), [])
+                db[9] = -30
+                readings = channel_powers(db, 2402, 2422, WIFI_24, floor_db=-60)
+                self.assertEqual([c.number for c in readings], [1])
+                self.assertAlmostEqual(readings[0].power_db, -30)
+
 
 class OccupancyTests(unittest.TestCase):
     def test_window_and_retune(self):

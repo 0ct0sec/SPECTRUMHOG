@@ -280,6 +280,150 @@ class RecoveryBoundaryTests(unittest.TestCase):
         self.assertFalse(eng.state.connected)
 
 
+class EngineShutdownTests(unittest.TestCase):
+    def quiet_serial(self, started, release):
+        pending = bytearray()
+        port = Mock(in_waiting=0)
+
+        def write(data):
+            if data.startswith((b"SURVEY ", b"SYNC ")):
+                started.set()
+            else:
+                pending.extend(b"OK\n")
+            return len(data)
+
+        def read(size):
+            if pending:
+                data = bytes(pending[:size])
+                del pending[:size]
+                return data
+            if release.wait(0.05):
+                raise OSError("test transport closed")
+            return b""
+
+        port.write.side_effect = write
+        port.read.side_effect = read
+        return port
+
+    def test_quit_cancels_a_quiet_survey_and_releases_the_port(self):
+        started, release = threading.Event(), threading.Event()
+        port = self.quiet_serial(started, release)
+        radio = C5Radio(port="fake")
+        radio._ser = port
+        radio.info = DeviceInfo(caps={"HOG"})
+        radio.open = Mock(return_value=radio.info)
+        radio.sync = Mock()
+        eng = Engine(lambda: radio, State(mode="WIFI"), threading.Lock())
+        try:
+            eng.start()
+            self.assertTrue(started.wait(1.0), "survey never started")
+            eng.post("quit")
+            eng.join(timeout=1.0)
+            self.assertFalse(eng.is_alive(), "quit left the survey worker running")
+            port.close.assert_called_once()
+            radio.sync.assert_not_called()
+            self.assertEqual(eng.state.error, "")
+            self.assertFalse(eng.state.connected)
+            self.assertEqual([call.args[0] for call in port.write.call_args_list],
+                             [b"GAIN HARDWARE\n", b"BANDWIDTH 0\n", b"SURVEY 120 0\n"])
+        finally:
+            eng.stop_flag = True
+            release.set()
+            eng.join(timeout=1.0)
+
+    def test_quit_during_initial_sync_does_not_reset_or_retry(self):
+        started, release = threading.Event(), threading.Event()
+        port = self.quiet_serial(started, release)
+        radio = C5Radio(port="fake")
+        radio.reset = Mock()
+        factory = Mock(return_value=radio)
+        eng = Engine(factory, State(), threading.Lock())
+        try:
+            with patch("hog.proto.serial.Serial", return_value=port):
+                eng.start()
+                self.assertTrue(started.wait(1.0), "initial sync never started")
+                eng.post("quit")
+                eng.join(timeout=1.0)
+                self.assertFalse(eng.is_alive(), "quit left the opening worker running")
+            radio.reset.assert_not_called()
+            factory.assert_called_once()
+            port.close.assert_called_once()
+            self.assertEqual(eng.state.error, "")
+        finally:
+            eng.stop_flag = True
+            release.set()
+            eng.join(timeout=1.0)
+
+    def test_quit_does_not_apply_earlier_queued_receiver_commands(self):
+        eng = engine_with(FakeRadio())
+        eng.post("gain", 60)
+        eng.post("quit")
+        eng._drain_cmds()
+        self.assertTrue(eng.stop_flag)
+        self.assertEqual(eng.radio.calls, [])
+
+    def test_quit_stops_active_streams_without_waiting_for_their_end_reply(self):
+        for kind in ("CSPEC", "GFSK"):
+            for stop_fails in (False, True):
+                with self.subTest(kind=kind, stop_fails=stop_fails):
+                    started, release = threading.Event(), threading.Event()
+                    pending = bytearray()
+                    streaming = [False]
+                    port = Mock(in_waiting=0, write_timeout=2.0)
+
+                    def write(data):
+                        if data.startswith((b"CSPEC ", b"GFSK ")):
+                            header = {"CSPEC": b"OK CSPEC 10000000 256 16 1 4096 1\n",
+                                      "GFSK": b"OK GFSK 8000000 2 4000000 4 0\n"}[kind]
+                            pending.extend(header)
+                            streaming[0] = True
+                        elif data == b"STOP\n":
+                            self.assertEqual(port.write_timeout, 0.1)
+                            if stop_fails:
+                                raise OSError("port removed")
+                        else:
+                            pending.extend(b"OK\n")
+                        return len(data)
+
+                    def read(size):
+                        if pending:
+                            data = bytes(pending[:size])
+                            del pending[:size]
+                            return data
+                        if streaming[0]:
+                            started.set()
+                        if release.wait(0.05):
+                            raise OSError("test transport closed")
+                        return b""
+
+                    port.write.side_effect = write
+                    port.read.side_effect = read
+                    radio = C5Radio(port="fake")
+                    radio._ser = port
+                    radio.open = Mock(return_value=radio.info)
+                    radio.sync = Mock()
+                    state = State(mode="LIVE" if kind == "CSPEC" else "BLE", continuous=True)
+                    eng = Engine(lambda: radio, state, threading.Lock())
+                    try:
+                        eng.start()
+                        self.assertTrue(started.wait(1.0), "stream never started")
+                        flushes = port.flush.call_count
+                        eng.post("quit")
+                        eng.join(timeout=1.0)
+                        self.assertFalse(eng.is_alive())
+                        self.assertEqual(port.write.call_args.args, (b"STOP\n",))
+                        self.assertEqual(port.flush.call_count, flushes)
+                        self.assertEqual(port.write_timeout, 2.0)
+                        port.close.assert_called_once()
+                        radio.sync.assert_not_called()
+                        self.assertFalse(eng.state.connected)
+                        self.assertEqual(eng.state.error, "")
+                    finally:
+                        eng.stop_flag = True
+                        release.set()
+                        eng.join(timeout=1.0)
+
+
 class CaptureFileTests(unittest.TestCase):
     def engine(self):
         eng = engine_with(FakeRadio())

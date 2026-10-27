@@ -27,7 +27,7 @@ from typing import Optional
 import numpy as np
 
 from . import ble
-from .proto import HogError, HogProtocolError, HogTimeout, RATE_HZ, SURVEY_CHANNELS
+from .proto import HogCancelled, HogError, HogProtocolError, HogTimeout, RATE_HZ, SURVEY_CHANNELS
 
 # Panorama plans: (first centre, last centre, step) so that +-step/2 windows tile the band.
 BANDS = {
@@ -196,14 +196,20 @@ class Engine(threading.Thread):
             self.state.log.append("%s %s" % (time.strftime("%H:%M:%S"), msg))
 
     def post(self, cmd: str, *args):
+        if cmd == "quit":
+            # Reads poll this flag even while a synchronous scan is waiting
+            # for its first reply. The queue wakes a disconnected/paused wait.
+            self.stop_flag = True
         self.cmds.put((cmd, args))
 
     def _drain_cmds(self, block: float = 0.0) -> bool:
         """Apply queued UI commands; returns True if the mode changed."""
         changed = False
         try:
-            while True:
+            while not self.stop_flag:
                 cmd, args = self.cmds.get(block=block > 0, timeout=block if block > 0 else None)
+                if self.stop_flag:
+                    break
                 block = 0.0
                 changed |= self._apply(cmd, args)
         except queue.Empty:
@@ -528,6 +534,7 @@ class Engine(threading.Thread):
             except Exception:  # noqa: BLE001
                 pass
         self.radio = self.radio_factory()
+        self.radio.cancelled = lambda: self.stop_flag
         info = self.radio.open()
         try:
             temp = self.radio.temperature()
@@ -584,12 +591,16 @@ class Engine(threading.Thread):
                     break
                 if not self._wait(0.5):
                     break
+        except HogCancelled:
+            pass
         finally:
             try:
                 if self.radio:
                     self.radio.close()
             except Exception:  # noqa: BLE001
                 pass
+            with self.lock:
+                s.connected = False
 
     def _serve(self) -> bool:
         """Run the current mode until quit or the link is given up.
@@ -644,6 +655,8 @@ class Engine(threading.Thread):
                     last_temp = time.monotonic()
                 self._bytes_rate()
                 self._drain_cmds(0.0)
+            except HogCancelled:
+                return False
             except (HogTimeout, HogProtocolError) as e:
                 self._needs_sync = True
                 msg = "%s: %s" % ("timeout" if isinstance(e, HogTimeout) else "protocol", e)
@@ -874,6 +887,9 @@ class Engine(threading.Thread):
             # Keep the legacy call shape for older radios and test doubles.
             res = (self.radio.survey(dwell, band, channel=channel) if channel
                    else self.radio.survey(dwell, band))
+        except HogCancelled:
+            restore_now = False
+            raise
         except (HogTimeout, HogProtocolError, OSError):
             # The scan may still be sending. Let the serve loop resync (or
             # reconnect) before writing any receiver settings into that reply.

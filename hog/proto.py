@@ -87,6 +87,10 @@ class HogProtocolError(HogError):
     """A damaged exchange whose remaining replies must be resynchronised."""
 
 
+class HogCancelled(Exception):
+    """Cooperative shutdown, separate from failures that need radio recovery."""
+
+
 @dataclass
 class DeviceInfo:
     family: str = ""
@@ -186,12 +190,14 @@ class C5Radio:
         self._stream_end: Optional[tuple[str, str]] = None
         self._cspec_shape: Optional[tuple[int, int, int]] = None
         self.log: Callable[[str], None] = lambda s: None
+        self.cancelled: Callable[[], bool] = lambda: False
 
     # ------------------------------------------------------------ transport
     def open(self) -> DeviceInfo:
         """Open without touching DTR/RTS (a change can reset the chip through
         the USB Serial/JTAG peripheral). If the firmware does not answer, pulse
         a reset and try again."""
+        self._check_cancelled()
         self._ser = serial.Serial(self.port_name, 115200, timeout=0.05, write_timeout=2.0)
         self._buf.clear()
         try:
@@ -203,6 +209,7 @@ class C5Radio:
 
     def reset(self):
         """Hard reset through the USB Serial/JTAG DTR/RTS logic, then wait for boot."""
+        self._check_cancelled()
         assert self._ser is not None
         self._ser.dtr = False
         self._ser.rts = True
@@ -223,13 +230,38 @@ class C5Radio:
     def close(self):
         if self._ser:
             try:
+                if self.cancelled() and self._stream_kind is not None:
+                    self._cancel_stream()
                 self._ser.close()
             finally:
                 self._ser = None
 
+    def _check_cancelled(self):
+        if self.cancelled():
+            raise HogCancelled()
+
+    def _cancel_stream(self):
+        """Best-effort STOP during shutdown, without a flush or END wait."""
+        self._stream_kind = None
+        if self._ser is None:
+            return
+        previous_timeout = self._ser.write_timeout
+        try:
+            self._ser.write_timeout = 0.1
+            self._ser.write(b"STOP\n")
+        except OSError:
+            pass
+        finally:
+            try:
+                self._ser.write_timeout = previous_timeout
+            except OSError:
+                pass
+
     def _fill(self, deadline: float) -> bool:
+        self._check_cancelled()
         assert self._ser is not None
         chunk = self._ser.read(max(1, self._ser.in_waiting or 1))
+        self._check_cancelled()
         if chunk:
             self._buf += chunk
             self.bytes_in += len(chunk)
@@ -251,6 +283,7 @@ class C5Radio:
     def read_line(self, timeout: Optional[float] = None) -> str:
         deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
         while True:
+            self._check_cancelled()
             nl = self._buf.find(b"\n")
             if nl >= 0:
                 line = bytes(self._buf[:nl])
@@ -260,6 +293,7 @@ class C5Radio:
                 raise HogTimeout("timeout waiting for a reply line (buffer %d bytes)" % len(self._buf))
 
     def read_exact(self, n: int, timeout: Optional[float] = None) -> bytes:
+        self._check_cancelled()
         deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
         while len(self._buf) < n:
             if time.monotonic() >= deadline or not self._fill(deadline):
@@ -269,6 +303,7 @@ class C5Radio:
         return data
 
     def write_line(self, line: str):
+        self._check_cancelled()
         assert self._ser is not None
         self.log("> " + line)
         self._ser.write((line + "\n").encode("ascii"))
@@ -551,6 +586,9 @@ class C5Radio:
                 except HogError:
                     pass
             raise HogTimeout("no END %s after STOP" % end_token)
+        except HogCancelled:
+            self._cancel_stream()
+            raise
         finally:
             self._stream_kind = None
             self.tickle = True

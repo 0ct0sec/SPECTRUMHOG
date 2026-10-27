@@ -281,8 +281,10 @@ static wifi_promiscuous_filter_t pe_filter_saved; static bool pe_filter_have;
 static void pe_quiet_wifi(bool on) {
     if (on) {
         pe_filter_have = esp_wifi_get_promiscuous_filter(&pe_filter_saved) == ESP_OK;
-        wifi_promiscuous_filter_t f = { .filter_mask = 0 };
-        (void)esp_wifi_set_promiscuous_filter(&f);
+        if (pe_filter_have) {
+            wifi_promiscuous_filter_t f = { .filter_mask = 0 };
+            (void)esp_wifi_set_promiscuous_filter(&f);
+        }
     } else if (pe_filter_have) { (void)esp_wifi_set_promiscuous_filter(&pe_filter_saved); pe_filter_have = false; }
 }
 static esp_err_t pe_start(pe_t *e) {
@@ -292,7 +294,7 @@ static esp_err_t pe_start(pe_t *e) {
     e->lsb = pc_lsb >= 0 ? (unsigned)pc_lsb : pc_level(&e->peak);
     if (pc_lsb < 0) { pc_last_lsb = e->lsb; pc_last_peak = e->peak; }
     e->ring = pc_use_bank1() ? PC_BANK1 : heap_caps_aligned_alloc(64, PE_RING, MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
-    if (!e->ring) return ESP_ERR_NO_MEM;
+    if (!e->ring) { pe_quiet_wifi(false); return ESP_ERR_NO_MEM; }
     uint8_t m[8]; pc_map_window(m, e->lsb);
     pc_modem_start(0);
     pc_route(m);

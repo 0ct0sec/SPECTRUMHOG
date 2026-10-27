@@ -336,9 +336,36 @@ class QuietBleEngineTests(unittest.TestCase):
                 engine.radio.gfsk_iter = Mock(return_value=iter(packets))
                 with patch("hog.engine.time.monotonic", side_effect=lambda: clock[0]):
                     engine._ble_round()
-                device = engine.state.ble_devices["66:55:44:33:22:11"]
+                device = engine.state.ble_devices[("66:55:44:33:22:11", False)]
                 self.assertEqual(device["name"], expected)
                 self.assertEqual(device["name_complete"], complete)
+
+    def test_public_and_random_ble_addresses_keep_independent_devices(self):
+        clock = [0.0]
+        engine = self.engine(clock)
+        address = bytes.fromhex("1122334455c6")
+        packets = []
+        for random_address, kind, name, company, rssi in (
+                (False, 0, b"Public", 0x004C, -40),
+                (True, 0, b"Private", 0x0006, -80),
+                (False, 4, b"Public Sensor", 0x004C, -50)):
+            body = address + bytes([len(name) + 1, 9]) + name + bytes([3, 0xFF, company, 0])
+            data = bytes([kind | (0x40 if random_address else 0), len(body)]) + body
+            packets.append(GfskPacket(1, 1, 1, rssi, 0, 250000, 0, data))
+        engine.radio.gfsk_iter = Mock(return_value=iter(packets))
+        with patch("hog.engine.time.monotonic", side_effect=lambda: clock[0]):
+            engine._ble_round()
+        self.assertEqual(engine.state.ble_packets, 3)
+        self.assertEqual(len(engine.state.ble_devices), 2)
+        devices = {device["random"]: device for device in engine.state.ble_devices.values()}
+        public, private = devices[False], devices[True]
+        self.assertEqual(public["addr"], private["addr"])
+        self.assertEqual((public["name"], public["vendor"], public["count"], public["crc_ok"]),
+                         ("Public Sensor", "Apple", 2, 2))
+        self.assertAlmostEqual(public["rssi"], -43)
+        self.assertEqual((private["name"], private["vendor"], private["count"], private["crc_ok"]),
+                         ("Private", "Microsoft", 1, 1))
+        self.assertEqual(private["rssi"], -80)
 
 
 class BleAdvertisementTests(unittest.TestCase):

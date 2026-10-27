@@ -886,7 +886,9 @@ class Engine(threading.Thread):
                 with self.lock:
                     s.ble_packets += 1
                     if dev:
-                        key = dev["addr"]
+                        # Public and random addresses are separate identities,
+                        # even when their 48 address bits happen to match.
+                        key = (dev["addr"], dev["random"])
                         d = s.ble_devices.get(key)
                         if d is None:
                             d = dict(dev, count=0, rssi=pkt.rssi_dbfs, first=time.time())

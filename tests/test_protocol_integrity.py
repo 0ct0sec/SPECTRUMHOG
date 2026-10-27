@@ -172,6 +172,23 @@ class ReplyIntegrityTests(unittest.TestCase):
                     radio.sweep(2420, 2500, 40, 0, 64, 1)
                 radio.read_exact.assert_not_called()
 
+    def test_sweep_cannot_consume_or_stop_an_active_stream(self):
+        for kind in ("CSPEC", "GFSK"):
+            with self.subTest(kind=kind):
+                radio = self.radio("END SWEEP 0 0")
+                radio._stream_kind = kind
+                radio.tickle = False
+                radio.mhz = 2426
+                callback = Mock()
+                with self.assertRaisesRegex(HogError, "stop " + kind):
+                    radio.sweep(2420, 2500, 40, 0, 64, 1, callback)
+                radio.write_line.assert_not_called()
+                radio.read_line.assert_not_called()
+                callback.assert_not_called()
+                self.assertEqual(radio._stream_kind, kind)
+                self.assertFalse(radio.tickle)
+                self.assertEqual(radio.mhz, 2426)
+
     def test_stream_frame_damage_is_a_protocol_error(self):
         cases = [("_cspec_frame", "SPL 1 2 1 64 1 0"),
                  ("_cspec_frame", "SPL 1 2 0 64 1 0 00000000"),

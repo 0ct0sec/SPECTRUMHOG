@@ -464,6 +464,8 @@ class C5Radio:
     def sweep(self, f0: int, f1: int, step: int, rate: int, nfft: int, navg: int,
               on_step: Optional[Callable[[Spectrum], None]] = None) -> list:
         """Device-side panorama: one spectrum per step from f0 to f1 (MHz)."""
+        if self._stream_kind is not None:
+            raise HogError("stop %s before starting a sweep" % self._stream_kind)
         self.write_line("SWEEP %d %d %d %d %d %d" % (f0, f1, step, rate, nfft, navg))
         out = []
         completed = False

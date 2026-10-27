@@ -736,7 +736,8 @@ class App:
         else:
             acquisition = (gain, bandwidth)
             if mode == "LIVE":
-                acquisition += (continuous, rate, nfft, navg)
+                actual = continuous_params(rate, nfft) if continuous else (rate, nfft, navg)
+                acquisition += (continuous, *actual)
             self._draw_spectrum_area(ix, iy, iw, ih, mode, band, pano, pano_peak, live, live_peak,
                                      pano_f0, pano_f1, live_f0, live_f1, wf_row, aps,
                                      centre, peak_hold, connected, err, acquisition, wf_acquired_at, waiting)

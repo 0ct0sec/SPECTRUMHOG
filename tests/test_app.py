@@ -262,6 +262,38 @@ class AppTests(unittest.TestCase):
                     app.draw()
                 np.testing.assert_array_equal(app.wf.row_at(0), np.full(app.wf.width, -60.0))
 
+    def test_continuous_waterfall_uses_effective_receiver_settings(self):
+        for field, value, keys in (("rate", 1, "r"), ("nfft", 512, "nn"), ("navg", 8, "v")):
+            with self.subTest(field=field):
+                app = self.app()
+                s = app.state
+                s.mode, s.continuous = "LIVE", True
+                s.live = np.full(256, -60.0)
+                s.live_f0, s.live_f1 = 2432.0, 2442.0
+                s.live_measurement = app.engine._measure_spectrum(s.live, s.live_f0, s.live_f1, "cont", 100)
+                with patch("hog.app.time.monotonic", return_value=100):
+                    app.draw()
+                app.wf.push(np.full(app.wf.width, -50.0), timestamp=99)
+                app._wf_pending = np.full(app.wf.width, -40.0)
+                app._wf_pending_time, app._wf_last = 100, 100
+                for key in keys:
+                    app.handle_key(key)
+                app.engine._drain_cmds()
+                self.assertEqual(getattr(s, field), value)
+                with patch("hog.app.time.monotonic", return_value=100.1):
+                    app.draw()
+                self.assertEqual(app.wf.count, 1)
+                self.assertAlmostEqual(app.wf.age_at(0, 100.1), 1.1)
+                np.testing.assert_array_equal(app._wf_pending, np.full(app.wf.width, -40.0))
+
+                # An actually different continuous sample rate still clears
+                # both history and the pending row from the previous span.
+                s.rate = 4
+                with patch("hog.app.time.monotonic", return_value=100.15):
+                    app.draw()
+                self.assertEqual(app.wf.count, 0)
+                self.assertIsNone(app._wf_pending)
+
     def test_device_errors_are_rendered_as_text(self):
         app = self.app()
         app.state.error = "ERR \x1b[2J\n\x07"

@@ -159,8 +159,37 @@ static void test_demod_vector_parse_continuation(void) {
     assert(demod_command("GFDATA +4 01024 +2 01000 0 37 +0X8E89BED6 32 1 -1 0")); assert(capture_calls == 1);
 }
 
+static void test_demod_vector_reset_validation(void) {
+    struct { const char *line; bool gf; } invalid[] = {
+        {"DMVFM 2 512 0 0 1 3", false}, {"DMVFM 2 512 0 0 1 2 8", false},
+        {"DMGF 4 512 1 8 1000 0", true}, {"DMGF 4 512 1 2 1000 3", true},
+        {"DMGF 4 512 1 2 1000 0 0", true}, {"DMGF 4 512 1 2 1000 0 37 8e89bed6 32 3", true},
+    };
+    for (unsigned j = 0; j < sizeof(invalid) / sizeof(invalid[0]); j++) {
+        reset();
+        assert(demod_command("DMLOAD 0 0"));
+        assert(demod_command(invalid[j].gf ? "DMGF 4 512 1 2 1000 0" : "DMVFM 2 512 0 0 1"));
+        output_len = 0; output[0] = 0;
+        vf_t saved_vf = dm_vs; gf_t saved_gf = dm_gs; vc_t saved_color = vc_cfg;
+        unsigned allocations = allocation_calls, live = live_allocations;
+        assert(demod_command(invalid[j].line));
+        assert(!strcmp(output, invalid[j].gf ? "ERR dmgf_args\n" : "ERR dmvfm_args\n"));
+        assert(allocation_calls == allocations && live_allocations == live);
+        assert(!memcmp(&dm_vs, &saved_vf, sizeof(dm_vs)) && !memcmp(&dm_gs, &saved_gf, sizeof(dm_gs)) && !memcmp(&vc_cfg, &saved_color, sizeof(vc_cfg)));
+        output_len = 0; output[0] = 0;
+        assert(demod_command(invalid[j].gf ? "DMGF 4 512 0" : "DMVFM 2 512 0 100 0"));
+        assert(!strncmp(output, invalid[j].gf ? "DMG " : "DMV ", 4));
+        assert(invalid[j].gf ? dm_gs.blocks == saved_gf.blocks + 1 : dm_vs.blocks == saved_vf.blocks + 1);
+        /* A later valid reset still replaces the old settings and restarts statistics. */
+        assert(demod_command(invalid[j].gf ? "DMGF 4 512 1 2 1000 2" : "DMVFM 2 512 0 200 1 2 192"));
+        assert(invalid[j].gf ? dm_gs.mode == 2 && dm_gs.blocks == 1 : dm_vs.px == 192 && dm_vs.blocks == 1);
+        dm_release();
+    }
+}
+
 static void test_demod_parsing(void) {
     test_demod_parser_tokens();
     test_demod_command_parse_rejections();
     test_demod_vector_parse_continuation();
+    test_demod_vector_reset_validation();
 }

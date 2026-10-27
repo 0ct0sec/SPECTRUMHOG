@@ -402,9 +402,13 @@ static bool demod_command(const char *line) {
             if (!vf_init(&ignored)) { reply("ERR dmvfm_args\n"); return true; }
         }
         if (rst) {
-            if (!vf_parse(args, &dm_vs)) { reply("ERR dmvfm_args\n"); return true; }
-            dm_vs.fin = hw_rates[div];
-            if (!vf_init(&dm_vs)) { reply("ERR dmvfm_args\n"); return true; }
+            vf_t next; vc_t color;
+            if (!vf_parse_config(args, &next, &color)) { reply("ERR dmvfm_args\n"); return true; }
+            next.fin = hw_rates[div];
+            if (!vf_init(&next)) { reply("ERR dmvfm_args\n"); return true; }
+            /* A rejected reset must leave the active state and its scratch
+             * pointers intact for the next continuation command. */
+            dm_vs = next; vc_cfg = color;
             free(dm_bins); free(dm_runs);
             free(dm_tab); dm_tab = NULL;
             if (dm_pol & 1) { dm_tab = heap_caps_malloc(4096, MALLOC_CAP_DMA | MALLOC_CAP_8BIT); if (dm_tab) memcpy(dm_tab, vf_atan_tab, 4096); }
@@ -432,9 +436,11 @@ static bool demod_command(const char *line) {
             if (!gf_parse(args, div, &ignored) || !gf_init(&ignored)) { reply("ERR dmgf_args\n"); return true; }
         }
         if (rst) {
-            if (!gf_parse(args, div, &dm_gs)) { reply("ERR dmgf_args\n"); return true; }
-            dm_gs.fin = hw_rates[div];
-            if (!gf_init(&dm_gs)) { reply("ERR dmgf_args\n"); return true; }
+            gf_t next;
+            if (!gf_parse(args, div, &next)) { reply("ERR dmgf_args\n"); return true; }
+            next.fin = hw_rates[div];
+            if (!gf_init(&next)) { reply("ERR dmgf_args\n"); return true; }
+            dm_gs = next;
         }
         if (!dm_gs.fin) { reply("ERR dmgf_state\n"); return true; }
         uint32_t *hits = heap_caps_malloc(256 * 4, MALLOC_CAP_8BIT); gf_pkt_t *pk = heap_caps_malloc(48 * sizeof(gf_pkt_t), MALLOC_CAP_8BIT);

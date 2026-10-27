@@ -7,6 +7,7 @@ Example: python tools/check_spectrum.py --port /dev/ttyACM2 --milliseconds 1000
 """
 import argparse
 import json
+import sys
 import time
 import zlib
 
@@ -162,6 +163,8 @@ def main():
     parser.add_argument('--milliseconds',type=int,default=300)
     parser.add_argument('--stats',action='store_true',help='Request and validate SPS1 telemetry')
     args=parser.parse_args()
+    if args.baud<=0:
+        parser.error('--baud must be positive')
     if not 100<=args.milliseconds<=60000:
         parser.error('--milliseconds must be between 100 and 60000')
     import serial
@@ -175,4 +178,10 @@ def main():
 
 
 if __name__=='__main__':
-    main()
+    try:
+        main()
+    except (OSError, RuntimeError, ValueError) as exc:
+        print('FAIL:',exc,file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(130)

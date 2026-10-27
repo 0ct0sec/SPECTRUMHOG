@@ -108,6 +108,15 @@ was busy over the last 8 seconds. The gutter marks the middle of the
 waterfall and the oldest row, once those rows exist. Levels are relative,
 not dBm.
 
+Channel occupancy is the fraction of acquired spectra that were busy in
+the trailing 8 seconds, independent of the UI frame rate. Every retained
+row in a continuous-spectrum block counts separately. The channel panel
+refreshes levels and percentages while preserving the selected channel;
+`--` means no recent applicable samples, or incomplete retained history.
+Changing receiver settings while paused hides data from the old settings
+until acquisition resumes. Delayed drawing does not make a spectrum or
+waterfall row younger.
+
 Survey settings apply to key `5` and to `--survey` at startup. Open `S` to
 cycle the band with `b`, the dwell with `d`, and the channel with Left/Right;
 Enter starts the scan. Channel `0` means all channels. A single channel needs

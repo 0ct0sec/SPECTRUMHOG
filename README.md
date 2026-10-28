@@ -1,7 +1,9 @@
 # SPECTRUMHOG
 
-A software-defined-radio spectrum analyser for the ClockworkPi uConsole, with a
-Seeed Studio XIAO ESP32-C5 as the radio. The C5 plugs into the uConsole's
+A software-defined-radio spectrum analyser for the ClockworkPi uConsole, using a
+Seeed Studio XIAO ESP32-C5 or the HackerGadgets AIO v2's built-in RTL-SDR.
+Both provide live spectra, panoramas, waterfalls, peak hold and I/Q capture.
+The C5 plugs into the uConsole's
 USB-C port; firmware on it captures raw I/Q samples from the chip's own Wi-Fi
 receiver through an undocumented debug path, and `hog`, a terminal UI on the
 uConsole, draws the 2.4 and 5 GHz bands in DOS-overlay style with neon colours.
@@ -15,6 +17,8 @@ uConsole, draws the 2.4 and 5 GHz bands in DOS-overlay style with neon colours.
 ```
 
 ## What it does
+
+With the C5 receiver:
 
 * **Panorama** of 2400 to 2520 MHz and 5150 to 5910 MHz from on-device
   snapshot FFTs (`SWEEP`), stitched on the uConsole, with peak hold and a
@@ -46,12 +50,74 @@ about 90 to 96 % of the signal. It is receive only. Gain is an uncalibrated
 PHY table index, so levels are relative, not dBm. The stock XIAO antenna is a
 2.4 GHz part; use a dual-band antenna on the U.FL connector for 5 GHz work.
 
+## AIO v2 RTL-SDR
+
+The AIO v2 uses the installed `librtlsdr` driver; it needs no SPECTRUMHOG
+firmware. At startup, `hog` chooses a connected C5 first, then an RTL-SDR.
+Use `--radio aiov2` to select the internal receiver explicitly, including
+when it is temporarily powered off. `--radio c5` or `--port` selects the C5.
+Receiver selection stays fixed for that run; reconnects reopen the same type.
+
+```
+/usr/bin/python3 -m hog                          # auto-select; AIO starts with FM panorama
+/usr/bin/python3 -m hog --radio aiov2
+/usr/bin/python3 -m hog --radio aiov2 --band air
+/usr/bin/python3 -m hog --radio aiov2 --frequency 145.525
+/usr/bin/python3 -m hog --radio aiov2 --device 1 --band 70cm
+```
+
+`--frequency` accepts MHz with decimals and starts the live view unless an
+explicit `--mode PANO` is given. In a panorama, the starting frequency must
+be inside the selected preset. The AIO presets are `fm` (88–108 MHz),
+`air` (118–138 MHz), `2m` (144–148 MHz), `70cm` (430–440 MHz), and
+`ism` (863–870 MHz). Key `1` returns to FM, `2` cycles the presets, and
+`3` or Enter opens the live view. Tab cycles panorama and live. Left/Right
+and the wheel step 0.01 MHz; PgUp/PgDn step 20 MHz. Press `f` to enter a
+frequency directly.
+
+The [manufacturer specifies 0.1–1740 MHz reception](https://hackergadgets.com/products/uconsole-aio-v2),
+with HF direct sampling below 28.8 MHz. The backend selects the Q input for
+that HF path and restores the tuner above it. Live sample rates are 2.4,
+2.048 and 1.024 MS/s (`r` cycles them); panoramas use 2.4 MS/s and retain the
+middle 1 MHz of each step. FFT size, averaging, peak hold, waterfall, signal
+list and SigMF capture work with this receiver. `g`/`G` selects the tuner's
+reported gain settings, shown in dB; `a` enables tuner AGC. Tuner gain has no
+effect in the HF direct-sampling path. Displayed signal levels remain relative,
+not calibrated dBm. Saved samples are signed 8-bit
+I/Q in standard orientation.
+
+BLE decoding, Wi-Fi surveys, analog VTX video, the C5 continuous engine, and
+its temperature/LED controls require the C5. AIO mode keeps automatic tuner
+bandwidth; it does not provide the C5 bandwidth presets. This integration
+uses the RTL-SDR receiver; it does not control LoRa, GPS or the RTC, and
+does not enable the SDR bias tee.
+
+The examples use the system Python so Debian's `python3-numpy` and
+`python3-serial` packages are available even when a shell virtual environment
+is active. AIO support additionally needs `librtlsdr0`; the native library is
+loaded only when selecting or detecting RTL-SDR. If the receiver is absent,
+check its power with the installed `aiov2_ctl` helper and enable it with
+`aiov2_ctl SDR on`. See the [AIO setup guide](https://hackergadgets.com/pages/hackergadgets-uconsole-rtl-sdr-lora-gps-rtc-usb-hub-all-in-one-extension-board-setup-guide).
+If opening it reports busy, close SDR++, `readsb`, or another program using
+the RTL-SDR before retrying.
+
+Verified on the installed AIO v2 on 2026-10-28: all five panorama presets,
+all three sample rates, fractional tuning, HF/tuner transitions, gain
+restoration after reconnect, and 16,384-sample SigMF capture. The FM sweep
+took about 1.3 seconds on this CM5. These checks verify acquisition and
+controls; they do not calibrate RF levels or receiver sensitivity.
+
+The first hardware check returned repeating data with a constant Q channel
+in both hog and the installed `rtl_sdr` utility. Cycling the SDR rail with
+`aiov2_ctl SDR off`, then `aiov2_ctl SDR on`, restored changing I/Q samples.
+If that symptom recurs, close SDR clients before cycling the SDR rail.
+
 ## Layout
 
 | Path | Contents |
 | --- | --- |
 | `firmware/` | ESP-IDF project for the ESP32-C5, derived from [ESPsoup firmware](https://github.com/pit711/espsoup-firmware) and [ESP-SDR](https://github.com/ESPARGOS/esp-sdr) (GPL-3.0), reduced to the C5 target, plus SPECTRUMHOG additions in `firmware/main/hog/`. |
-| `hog/` | The uConsole terminal UI and the serial protocol client (Python 3, pyserial, numpy). |
+| `hog/` | The uConsole terminal UI, C5 serial protocol client and AIO v2 RTL-SDR backend (Python 3, pyserial, numpy). |
 | `tools/` | Bench scripts: flashing, protocol smoke test, capture helpers. |
 | `docs/` | Research notes (`research.md`), hardware notes, protocol notes. |
 
@@ -64,12 +130,12 @@ ESPsoup pin for the C5). See `firmware/README.md`.
 ## Running the UI
 
 ```
-python3 -m hog                 # auto-detects the C5 on /dev/ttyACM*
-python3 -m hog --survey        # also run a Wi-Fi survey at start (network labels)
-python3 -m hog --survey --survey-band 5 --survey-channel 36 --survey-dwell 250
-python3 -m hog --band 5        # 5150 to 5910 MHz, cursor in that span
-python3 -m hog --band 5lo      # 5150 to 5350 MHz
-python3 -m hog --band 5hi      # 5470 to 5910 MHz
+python3 -m hog                          # auto-detects C5, then AIO v2 RTL-SDR
+python3 -m hog --radio c5 --survey       # Wi-Fi survey at start (network labels)
+python3 -m hog --radio c5 --survey --survey-band 5 --survey-channel 36 --survey-dwell 250
+python3 -m hog --radio c5 --band 5       # 5150 to 5910 MHz, cursor in that span
+python3 -m hog --radio c5 --band 5lo     # 5150 to 5350 MHz
+python3 -m hog --radio c5 --band 5hi     # 5470 to 5910 MHz
 python3 -m hog --demo          # synthetic signals, no hardware
 ```
 
@@ -77,7 +143,7 @@ Needs Python 3.11 with `pyserial` and `numpy` (both in Debian) and a
 truecolor terminal (falls back to 256 colours). If the radio is absent or
 the port stops answering, hog waits and opens it again, then puts the gain
 and bandwidth back. A command the firmware rejects is shown and does not
-reconnect. Keys inside the app:
+reconnect. C5 keys inside the app (AIO differences are listed above):
 
 | Key | Action |
 | --- | --- |

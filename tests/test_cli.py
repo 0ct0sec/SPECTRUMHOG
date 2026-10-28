@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -21,6 +22,8 @@ class LaunchTests(unittest.TestCase):
             ("--size", "80"), ("--size", "80x"), ("--size", "80x24x2"),
             ("--size", "widex24"), ("--size", "0x24"), ("--size", "80x-1"),
             ("--size", "39x12"), ("--size", "40x11"),
+            ("--device", "-1"), ("--device", "1.5"),
+            ("--frequency", "nan"), ("--frequency", "inf"), ("--frequency", "station"),
         ]
         for option, value in cases:
             with self.subTest(option=option, value=value):
@@ -75,6 +78,125 @@ class LaunchTests(unittest.TestCase):
         self.assertIn("hog:", result.stderr)
         self.assertIn(directory, result.stderr)
         self.assertNotIn("Traceback", result.stderr)
+
+
+class RadioSelectionTests(unittest.TestCase):
+    def launch(self, args, port=None, count=1, detection_error=None):
+        from hog.engine import State
+        app = mock.Mock(state=State())
+        with mock.patch("hog.app.App", return_value=app) as make_app, \
+             mock.patch("hog.proto.find_port", return_value=port) as find_port, \
+             mock.patch("hog.aiov2.device_count", return_value=count, side_effect=detection_error) as devices, \
+             mock.patch("hog.aiov2.AIOV2Radio") as aio, \
+             mock.patch("hog.proto.C5Radio") as c5:
+            result = main(["--frames", "1", *args])
+            factory = make_app.call_args.args[0]
+            radio = factory()
+        self.assertEqual(result, 0)
+        app.run.assert_called_once()
+        return app, radio, aio, c5, find_port, devices
+
+    def test_auto_prefers_c5_without_querying_rtl_devices(self):
+        app, radio, aio, c5, find_port, devices = self.launch([], port="/dev/ttyACM0")
+        self.assertEqual(app.state.profile.key, "c5")
+        self.assertEqual((app.state.band, app.state.mode), ("2.4", "PANO"))
+        self.assertIs(radio, c5.return_value)
+        c5.assert_called_once_with(None)
+        find_port.assert_called_once_with(espressif_only=True)
+        devices.assert_not_called()
+        aio.assert_not_called()
+
+    def test_auto_selects_installed_aio_with_fm_panorama(self):
+        app, radio, aio, c5, find_port, devices = self.launch([])
+        self.assertEqual(app.state.profile.key, "aiov2")
+        self.assertEqual((app.state.band, app.state.mode), ("fm", "PANO"))
+        self.assertTrue(88 <= app.state.centre_mhz <= 108)
+        self.assertIs(radio, aio.return_value)
+        aio.assert_called_once_with(device=0)
+        c5.assert_not_called()
+
+    def test_auto_checks_usb_identity_before_rtl_and_retains_c5_fallback(self):
+        from hog.engine import State
+        from hog.proto import C5Radio
+        unrelated = SimpleNamespace(device="/dev/ttyACM0", vid=0x1234, pid=0x5678)
+        c5_port = SimpleNamespace(device="/dev/ttyACM1", vid=0x303A, pid=0x1001)
+        for ports, count, selected, device in (
+                ([unrelated], 1, "aiov2", None),
+                ([unrelated, c5_port], 1, "c5", "/dev/ttyACM1"),
+                ([unrelated], 0, "c5", "/dev/ttyACM0")):
+            with self.subTest(ports=ports, count=count):
+                app = mock.Mock(state=State())
+                with mock.patch("hog.proto.serial.tools.list_ports.comports", return_value=ports), \
+                     mock.patch("hog.aiov2.device_count", return_value=count) as devices, \
+                     mock.patch("hog.aiov2.AIOV2Radio") as aio, \
+                     mock.patch("hog.app.App", return_value=app) as make_app:
+                    self.assertEqual(main(["--frames", "1"]), 0)
+                    radio = make_app.call_args.args[0]()
+                self.assertEqual(app.state.profile.key, selected)
+                if device:
+                    self.assertIsInstance(radio, C5Radio)
+                    self.assertEqual(radio.port_name, device)
+                    aio.assert_not_called()
+                else:
+                    self.assertIs(radio, aio.return_value)
+                if c5_port in ports:
+                    devices.assert_not_called()
+                else:
+                    devices.assert_called_once_with()
+
+    def test_missing_rtl_library_or_device_keeps_c5_retry_path(self):
+        from hog.proto import HogError
+        for error in (None, HogError("library absent"), OSError("loader failed")):
+            with self.subTest(error=error):
+                app, radio, aio, c5, find_port, devices = self.launch([], count=0, detection_error=error)
+                self.assertEqual(app.state.profile.key, "c5")
+                self.assertIs(radio, c5.return_value)
+                aio.assert_not_called()
+
+    def test_explicit_serial_port_selects_c5_without_rtl_probe(self):
+        app, radio, aio, c5, find_port, devices = self.launch(["--port", "/dev/ttyACM9"])
+        c5.assert_called_once_with("/dev/ttyACM9")
+        find_port.assert_not_called()
+        devices.assert_not_called()
+
+    def test_explicit_aio_preserves_device_and_fractional_frequency(self):
+        app, radio, aio, c5, find_port, devices = self.launch(
+            ["--radio", "aiov2", "--device", "2", "--frequency", "145.525"])
+        aio.assert_called_once_with(device=2)
+        find_port.assert_not_called()
+        devices.assert_not_called()
+        self.assertEqual((app.state.mode, app.state.centre_mhz), ("LIVE", 145.525))
+
+    def test_aio_band_and_explicit_panorama_frequency_are_applied(self):
+        app, *_ = self.launch(["--radio", "aiov2", "--band", "air", "--mode", "PANO", "--frequency", "125.125"])
+        self.assertEqual((app.state.band, app.state.mode, app.state.centre_mhz), ("air", "PANO", 125.125))
+        self.assertEqual((app.state.pano_f0, app.state.pano_f1), (118.0, 138.0))
+
+    def test_incompatible_options_fail_before_the_app_starts(self):
+        cases = [
+            (["--radio", "aiov2", "--port", "fake"], "--port"),
+            (["--radio", "aiov2", "--demo"], "--demo"),
+            (["--radio", "c5", "--device", "0"], "--device"),
+            (["--demo", "--device", "0"], "--device"),
+            (["--radio", "aiov2", "--band", "5"], "--band"),
+            (["--radio", "c5", "--band", "fm"], "--band"),
+            (["--radio", "aiov2", "--mode", "BLE"], "--mode"),
+            (["--radio", "aiov2", "--survey"], "--survey"),
+            (["--radio", "aiov2", "--frequency", "2400"], "--frequency"),
+            (["--radio", "aiov2", "--frequency", "0.099"], "--frequency"),
+            (["--radio", "c5", "--frequency", "4000"], "--frequency"),
+            (["--radio", "aiov2", "--mode", "PANO", "--frequency", "145"], "--frequency"),
+            (["--radio", "c5", "--mode", "BLE", "--frequency", "2412"], "--frequency"),
+        ]
+        for args, option in cases:
+            with self.subTest(args=args):
+                err = io.StringIO()
+                with mock.patch("hog.app.App") as app, contextlib.redirect_stderr(err):
+                    with self.assertRaises(SystemExit) as raised:
+                        main(["--frames", "1", *args])
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn(option, err.getvalue())
+                app.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -1,0 +1,439 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""AIO v2 RTL-SDR snapshots through the system librtlsdr.
+
+The USB handle lives in a separate process. librtlsdr's synchronous USB reads
+have no timeout; terminating that process bounds a stalled read without closing
+a handle another thread is still using. Native driver messages also stay out of
+the terminal UI. No GPIO power rails or bias tee are enabled here.
+"""
+from __future__ import annotations
+
+import ctypes as ct
+import ctypes.util
+import math
+import multiprocessing
+import os
+import time
+
+import numpy as np
+
+from .proto import Capture, DeviceInfo, HogCancelled, HogError, Spectrum, clean_text
+from .radios import AIOV2_PROFILE
+
+MAX_SAMPLES = 262144
+
+
+def _library():
+    path = ctypes.util.find_library("rtlsdr")
+    try:
+        lib = ct.CDLL(path or "librtlsdr.so.0")
+        signatures = {
+            "get_device_count": (ct.c_uint32, []),
+            "get_device_usb_strings": (ct.c_int, [ct.c_uint32, ct.c_void_p, ct.c_void_p, ct.c_void_p]),
+            "open": (ct.c_int, [ct.POINTER(ct.c_void_p), ct.c_uint32]),
+            "close": (ct.c_int, [ct.c_void_p]),
+            "get_tuner_type": (ct.c_int, [ct.c_void_p]),
+            "get_tuner_gains": (ct.c_int, [ct.c_void_p, ct.POINTER(ct.c_int)]),
+            "set_tuner_gain_mode": (ct.c_int, [ct.c_void_p, ct.c_int]),
+            "set_tuner_gain": (ct.c_int, [ct.c_void_p, ct.c_int]),
+            "set_agc_mode": (ct.c_int, [ct.c_void_p, ct.c_int]),
+            "set_testmode": (ct.c_int, [ct.c_void_p, ct.c_int]),
+            "set_direct_sampling": (ct.c_int, [ct.c_void_p, ct.c_int]),
+            "get_direct_sampling": (ct.c_int, [ct.c_void_p]),
+            "set_center_freq": (ct.c_int, [ct.c_void_p, ct.c_uint32]),
+            "set_sample_rate": (ct.c_int, [ct.c_void_p, ct.c_uint32]),
+            "get_sample_rate": (ct.c_uint32, [ct.c_void_p]),
+            "reset_buffer": (ct.c_int, [ct.c_void_p]),
+            "read_sync": (ct.c_int, [ct.c_void_p, ct.c_void_p, ct.c_int, ct.POINTER(ct.c_int)]),
+        }
+        for name, (result, args) in signatures.items():
+            fn = getattr(lib, "rtlsdr_" + name)
+            fn.restype, fn.argtypes = result, args
+        if hasattr(lib, "rtlsdr_set_tuner_bandwidth"):
+            lib.rtlsdr_set_tuner_bandwidth.restype = ct.c_int
+            lib.rtlsdr_set_tuner_bandwidth.argtypes = [ct.c_void_p, ct.c_uint32]
+        return lib
+    except (OSError, AttributeError) as exc:
+        raise HogError("AIO v2 needs librtlsdr; install rtl-sdr and librtlsdr0 (%s)" % exc) from exc
+
+
+def device_count() -> int:
+    """Enumerate RTL USB devices without claiming one."""
+    return int(_library().rtlsdr_get_device_count())
+
+
+class _RTLDevice:
+    """Worker-only native handle; never shared between processes or threads."""
+
+    def __init__(self, device=0, lib=None):
+        self.lib = _library() if lib is None else lib
+        self.index = device
+        self.dev = ct.c_void_p()
+        self.bytes_in = 0
+        self.mhz = -1.0
+        self.rate_hz = 0
+        self.rate = None
+        self.direct = 0
+        self.blog_v4 = False
+        self.gains = ()
+        self.gain = None
+        self.settle = True
+        self.t0 = time.monotonic()
+
+    def _call(self, name, *args):
+        result = getattr(self.lib, "rtlsdr_" + name)(self.dev, *args)
+        if result < 0:
+            raise OSError("RTL-SDR %s failed (%d); check USB power and device access" % (name, result))
+        return result
+
+    def open(self):
+        count = int(self.lib.rtlsdr_get_device_count())
+        if not 0 <= self.index < count:
+            raise HogError("no RTL-SDR at index %d; enable the AIO v2 SDR with aiov2_ctl SDR on" % self.index)
+        manufacturer, product, serial = (ct.create_string_buffer(256) for _ in range(3))
+        self.lib.rtlsdr_get_device_usb_strings(self.index, manufacturer, product, serial)
+        identity = (manufacturer.value.decode("utf-8", "replace"), product.value.decode("utf-8", "replace"))
+        self.blog_v4 = identity[0] == "RTLSDRBlog" and identity[1] in ("Blog V4", "Blog V4L")
+        result = self.lib.rtlsdr_open(ct.byref(self.dev), self.index)
+        if result < 0:
+            raise OSError("cannot open RTL-SDR %d (%d); close SDR++/readsb/other SDR clients and check USB permissions" %
+                          (self.index, result))
+        try:
+            tuner = self._call("get_tuner_type")
+            if tuner not in (5, 6):
+                raise HogError("AIO v2 needs an R820T/R860 or R828D tuner (reported type %d)" % tuner)
+            count = self._call("get_tuner_gains", None)
+            if not 0 < count <= 256:
+                raise OSError("RTL-SDR returned no usable tuner gain table")
+            gains = (ct.c_int * count)()
+            actual = self._call("get_tuner_gains", gains)
+            if actual != count:
+                raise OSError("RTL-SDR tuner gain table changed while opening")
+            self.gains = tuple(sorted(set(gains)))
+            self._call("set_testmode", 0)
+            self.direct = self._call("get_direct_sampling")
+            if self.direct not in (0, 1, 2):
+                raise OSError("RTL-SDR returned an invalid direct-sampling mode")
+            # Establish a valid frequency before other driver calls that may
+            # internally re-tune the previous frequency during initialization.
+            self.set_freq(98.0)
+            self.gain_hardware()
+            self._set_rate(0)
+            name = "R828D" if tuner == 6 else "R820T/R860"
+            info = DeviceInfo(family="AIO v2 RTL-SDR " + name, mode="snapshot", max_samples=MAX_SAMPLES,
+                              caps={"SPEC", "SPECDB", "SWEEP", "CAPT", "CAPT16"} |
+                                   ({"HF_DIRECT"} if not self.blog_v4 else set()),
+                              limits={"gain": (0, len(self.gains) - 1, 1), "gain_values": self.gains,
+                                      "rates": list(AIOV2_PROFILE.rates.values()), "lockMHz": [[0.1, 1740]]},
+                              fwopt="librtlsdr")
+            port_name = "USB %d%s" % (self.index, " / " + clean_text(serial.value.decode("utf-8", "replace"))
+                                      if serial.value else "")
+            return info, port_name
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        if self.dev.value:
+            dev, self.dev = self.dev, ct.c_void_p()
+            self.lib.rtlsdr_close(dev)
+
+    def sync(self):
+        self._call("reset_buffer")
+        self.settle = True
+
+    def set_freq(self, mhz):
+        if not math.isfinite(mhz) or not 0.1 <= mhz <= 1740:
+            raise HogError("AIO v2 frequency must be 0.1 to 1740 MHz")
+        hz = int(round(mhz * 1e6))
+        if hz == round(self.mhz * 1e6):
+            return
+        # AIO's R860 HF path uses the Q ADC. Blog V4/V4L uses an upconverter,
+        # which the Blog driver selects automatically from the USB identity.
+        direct = 2 if hz < 28_800_000 and not self.blog_v4 else 0
+        if direct != self.direct:
+            if direct == 0:
+                # The mode setter re-tunes the previous frequency. Stage the
+                # new frequency in the direct DDC first, so reinitializing the
+                # tuner does not ask it to lock at an unsupported HF frequency.
+                self._call("set_center_freq", hz)
+            self._call("set_direct_sampling", direct)
+            self.direct = direct
+            if direct == 0:
+                self._apply_gain()
+                self.bandwidth(0)
+        self._call("set_center_freq", hz)
+        self.mhz = hz / 1e6
+        self.settle = True
+
+    def gain_hardware(self):
+        self.gain = None
+        self._apply_gain()
+
+    def gain_manual(self, index):
+        if type(index) is not int or not 0 <= index < len(self.gains):
+            raise HogError("RTL-SDR gain index must be 0 to %d" % (len(self.gains) - 1))
+        self.gain = index
+        self._apply_gain()
+
+    def _apply_gain(self):
+        self._call("set_agc_mode", int(self.gain is None))
+        # The tuner is bypassed/powered down in HF direct sampling. Retain its
+        # requested gain and restore it when returning to the tuner path.
+        if self.direct == 0:
+            self._call("set_tuner_gain_mode", int(self.gain is not None))
+            if self.gain is not None:
+                self._call("set_tuner_gain", self.gains[self.gain])
+        self.settle = True
+
+    def bandwidth(self, value):
+        if value != 0:
+            raise HogError("AIO v2 bandwidth follows its sample rate; use bandwidth 0")
+        # Older ABI-compatible librtlsdr builds choose bandwidth during the
+        # sample-rate call and have no explicit tuner-bandwidth function.
+        if self.direct == 0 and hasattr(self.lib, "rtlsdr_set_tuner_bandwidth"):
+            self._call("set_tuner_bandwidth", 0)
+            self.settle = True
+
+    def _set_rate(self, rate):
+        if type(rate) is not int or rate not in AIOV2_PROFILE.rates:
+            raise HogError("unsupported AIO v2 sample rate")
+        if self.rate != rate:
+            self._call("set_sample_rate", AIOV2_PROFILE.rates[rate])
+            actual = self._call("get_sample_rate")
+            if actual <= 0:
+                raise OSError("RTL-SDR returned an invalid sample rate")
+            self.rate_hz, self.rate = actual, rate
+            self.settle = True
+
+    def _read(self, size):
+        data = bytearray()
+        while len(data) < size:
+            # RTL2832 bulk transfers must be multiples of a 512-byte packet.
+            length = ((size - len(data) + 511) // 512) * 512
+            buf, received = ct.create_string_buffer(length), ct.c_int()
+            self._call("read_sync", buf, length, ct.byref(received))
+            if received.value <= 0 or received.value > length or received.value % 2:
+                raise OSError("RTL-SDR returned an empty or malformed I/Q transfer")
+            self.bytes_in += received.value
+            data.extend(buf.raw[:received.value])
+        return bytes(data[:size])
+
+    def capture(self, n, rate):
+        if type(n) is not int or not 1 <= n <= MAX_SAMPLES:
+            raise HogError("RTL-SDR capture needs 1 to %d samples" % MAX_SAMPLES)
+        self._set_rate(rate)
+        started = time.monotonic()
+        self._call("reset_buffer")
+        if self.settle:
+            # Discard the first 16384 complex samples after a tuning/settings
+            # change, including the tuner/filter settling interval.
+            self._read(32768)
+            self.settle = False
+        raw = self._read(n * 2)
+        iq = (np.frombuffer(raw, dtype=np.uint8).astype(np.int16) - 128).astype(np.int8).tobytes()
+        return Capture(n, self.rate_hz, self.mhz, iq, int((time.monotonic() - started) * 1e6),
+                       int((started - self.t0) * 1e6))
+
+
+def _worker(connection, device):
+    # librtlsdr writes tuner and USB diagnostics directly to C stderr.
+    # Redirect only this child, never the process drawing the terminal.
+    with open(os.devnull, "wb", buffering=0) as sink:
+        os.dup2(sink.fileno(), 1)
+        os.dup2(sink.fileno(), 2)
+    radio = None
+    try:
+        radio = _RTLDevice(device)
+        connection.send(("ok", radio.open(), radio.bytes_in))
+        while True:
+            operation, args = connection.recv()
+            if operation == "close":
+                radio.close()
+                connection.send(("ok", None, radio.bytes_in))
+                return
+            try:
+                if operation not in ("sync", "set_freq", "gain_hardware", "gain_manual", "bandwidth", "capture"):
+                    raise HogError("unknown RTL-SDR operation")
+                result = getattr(radio, operation)(*args)
+                connection.send(("ok", result, radio.bytes_in))
+            except HogError as exc:
+                connection.send(("hog", str(exc), radio.bytes_in))
+    except (EOFError, BrokenPipeError):
+        pass
+    except Exception as exc:
+        try:
+            connection.send(("hog" if isinstance(exc, HogError) else "os", str(exc),
+                             radio.bytes_in if radio else 0))
+        except (OSError, EOFError):
+            pass
+    finally:
+        if radio is not None:
+            radio.close()
+        connection.close()
+
+
+class AIOV2Radio:
+    """Synchronous spectrum interface with interruptible native USB requests."""
+
+    profile = AIOV2_PROFILE
+
+    def __init__(self, device=0, timeout=3.0):
+        if type(device) is not int or device < 0:
+            raise HogError("RTL-SDR device index must be a non-negative whole number")
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("RTL-SDR timeout must be finite and positive")
+        self.device = device
+        self.timeout = timeout
+        self.port_name = "USB %d" % device
+        self.info = DeviceInfo()
+        self.mhz = 98.0
+        self.bytes_in = 0
+        self.log = lambda text: None
+        self.cancelled = lambda: False
+        self._process = None
+        self._connection = None
+
+    def _check_cancelled(self):
+        if self.cancelled():
+            self._abort()
+            raise HogCancelled()
+
+    def _abort(self):
+        connection, self._connection = self._connection, None
+        process, self._process = self._process, None
+        if connection is not None:
+            connection.close()
+        if process is not None:
+            if process.is_alive():
+                process.terminate()
+            process.join(0.25)
+            if process.is_alive():
+                process.kill()
+                process.join(0.25)
+            if not process.is_alive():
+                process.close()
+
+    def _reply(self, timeout=None, cancellable=True):
+        deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
+        try:
+            while True:
+                if cancellable:
+                    self._check_cancelled()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise OSError("RTL-SDR did not answer before the USB timeout")
+                if self._connection.poll(min(0.05, remaining)):
+                    kind, result, count = self._connection.recv()
+                    self.bytes_in = count
+                    if kind == "hog":
+                        raise HogError(result)
+                    if kind != "ok":
+                        raise OSError(result)
+                    return result
+                if not self._process.is_alive():
+                    raise OSError("RTL-SDR worker exited; check USB power and device access")
+        except (EOFError, BrokenPipeError, OSError) as exc:
+            self._abort()
+            raise OSError("RTL-SDR disconnected: %s" % exc) from exc
+
+    def _request(self, operation, *args):
+        self._check_cancelled()
+        if self._connection is None:
+            raise OSError("RTL-SDR is not open")
+        try:
+            self._connection.send((operation, args))
+        except (OSError, EOFError) as exc:
+            self._abort()
+            raise OSError("RTL-SDR disconnected: %s" % exc) from exc
+        return self._reply()
+
+    def open(self):
+        self.close()
+        self._check_cancelled()
+        context = multiprocessing.get_context("spawn")
+        connection, child = context.Pipe()
+        process = context.Process(target=_worker, args=(child, self.device), name="hog-rtl-sdr", daemon=True)
+        self._connection, self._process = connection, process
+        try:
+            process.start()
+        except BaseException:
+            self._connection, self._process = None, None
+            connection.close()
+            process.close()
+            raise
+        finally:
+            child.close()
+        try:
+            self.info, self.port_name = self._reply(timeout=max(8.0, self.timeout))
+        except BaseException:
+            self._abort()
+            raise
+        self.mhz = 98.0
+        return self.info
+
+    def close(self):
+        try:
+            if self._connection is not None and self._process is not None and self._process.is_alive():
+                self._connection.send(("close", ()))
+                self._reply(timeout=0.3, cancellable=False)
+        except (HogError, OSError, EOFError):
+            pass
+        finally:
+            self._abort()
+
+    def sync(self):
+        self._request("sync")
+
+    def temperature(self):
+        return None
+
+    def set_freq(self, mhz):
+        if not math.isfinite(mhz) or not 0.1 <= mhz <= 1740:
+            raise HogError("AIO v2 frequency must be 0.1 to 1740 MHz")
+        self._request("set_freq", float(mhz))
+        self.mhz = round(mhz * 1e6) / 1e6
+
+    def gain_hardware(self):
+        self._request("gain_hardware")
+
+    def gain_manual(self, index):
+        self._request("gain_manual", index)
+
+    def bandwidth(self, value):
+        self._request("bandwidth", value)
+
+    def capture(self, n, rate):
+        return self._request("capture", n, rate)
+
+    def spec(self, rate, nfft, navg):
+        if type(nfft) is not int or nfft not in (256, 512, 1024):
+            raise HogError("RTL-SDR FFT size must be 256, 512 or 1024")
+        if type(navg) is not int or not 1 <= navg <= 16:
+            raise HogError("RTL-SDR averages must be 1 to 16")
+        cap = self.capture(nfft * navg, rate)
+        iq = np.frombuffer(cap.iq, dtype=np.int8).astype(np.float64).reshape(-1, 2)
+        samples = (iq[:, 0] + 1j * iq[:, 1]).reshape(navg, nfft) / 128.0
+        samples -= samples.mean(axis=1, keepdims=True)
+        window = np.hanning(nfft)
+        fft = np.fft.fftshift(np.fft.fft(samples * window, axis=1), axes=1)
+        power = np.mean(np.abs(fft) ** 2, axis=0) / window.sum() ** 2
+        db = 10.0 * np.log10(np.maximum(power, 1e-32))
+        bins = np.clip(np.rint(db * 100), -32768, 32767).astype("<i2").tobytes()
+        return Spectrum(cap.mhz, nfft, cap.rate_hz, bins, cap.elapsed_us, cap.t0_us)
+
+    def sweep(self, f0, f1, step, rate, nfft, navg, on_step=None):
+        if not all(math.isfinite(value) for value in (f0, f1, step)) or step <= 0 or f1 < f0:
+            raise HogError("invalid RTL-SDR sweep span")
+        count = int(math.floor((f1 - f0) / step + 1e-9)) + 1
+        if count > 4096:
+            raise HogError("RTL-SDR sweep has too many steps")
+        out = []
+        for index in range(count):
+            self._check_cancelled()
+            self.set_freq(f0 + index * step)
+            spectrum = self.spec(rate, nfft, navg)
+            out.append(spectrum)
+            if on_step:
+                on_step(spectrum)
+        return out

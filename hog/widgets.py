@@ -14,12 +14,10 @@ from . import theme
 from .screen import Screen
 
 
-def fmt_mhz(mhz: float) -> str:
+def fmt_mhz(mhz: float, digits: int = 1) -> str:
     """Frequency for a readout. Whole megahertz stay whole; the axis is still MHz."""
-    rounded = round(mhz)
-    if abs(mhz - rounded) < 0.05:
-        return "%.0f MHz" % rounded
-    return "%.1f MHz" % mhz
+    value = "%.*f" % (digits, mhz)
+    return (value.rstrip("0").rstrip(".") if digits else value) + " MHz"
 
 
 def resample_max(values: np.ndarray, width: int) -> np.ndarray:
@@ -42,7 +40,7 @@ def resample_max(values: np.ndarray, width: int) -> np.ndarray:
 def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarray,
                   lo_db: float, hi_db: float, f0: float, f1: float,
                   peak: Optional[np.ndarray] = None, cursor_mhz: Optional[float] = None,
-                  markers: Iterable = (), label_fg=theme.LABEL, marks: Iterable = ()):
+                  markers: Iterable = (), label_fg=theme.LABEL, marks: Iterable = (), frequency_digits: int = 0):
     """Bar spectrum inside the rectangle; values are per-column dB (len == w).
 
     Layout: 5-column dB axis on the left, one row of frequency labels at the
@@ -93,7 +91,7 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
             for row in range(y, y + plot_h):
                 ch = scr.cells[row][cx][0]
                 scr.cell(cx, row, "┆" if ch in " ·" else ch, theme.CURSOR, None, True)
-            cursor_label = (cx, "▲%.0f" % cursor_mhz)
+            cursor_label = (cx, "▲" + fmt_mhz(cursor_mhz, frequency_digits).removesuffix(" MHz"))
     # Flags sit above the trace. A short plot keeps two rows of them; a flag
     # that would still collide is dropped rather than drawn over another one.
     nmark = 1 if plot_h < 8 else 2 if plot_h < 12 else 3

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import collections
 import json
+import math
 import os
 import queue
 import sys
@@ -30,14 +31,10 @@ import numpy as np
 
 from . import ble, measure, video
 from .proto import HogCancelled, HogError, HogProtocolError, HogTimeout, RATE_HZ, SURVEY_CHANNELS
+from .radios import C5_PROFILE, RadioProfile
 
-# Panorama plans: (first centre, last centre, step) so that +-step/2 windows tile the band.
-BANDS = {
-    "2.4": {"name": "2.4 GHz", "f0": 2400, "f1": 2520, "centres": (2420, 2500, 40), "rate": 0, "nfft": 512, "navg": 4},
-    "5":   {"name": "5 GHz",   "f0": 5150, "f1": 5910, "centres": (5170, 5890, 40), "rate": 0, "nfft": 512, "navg": 4},
-    "5lo": {"name": "5 GHz low", "f0": 5150, "f1": 5350, "centres": (5170, 5330, 40), "rate": 0, "nfft": 512, "navg": 4},
-    "5hi": {"name": "5 GHz high", "f0": 5470, "f1": 5910, "centres": (5490, 5890, 40), "rate": 0, "nfft": 512, "navg": 4},
-}
+# Compatibility aliases for C5 callers and existing integrations.
+BANDS = C5_PROFILE.bands
 WIFI24 = {ch: 2407 + 5 * ch for ch in range(1, 14)}
 WIFI24[14] = 2484
 BLE_ADV = {37: 2402, 38: 2426, 39: 2480}
@@ -48,50 +45,52 @@ SURVEY_DWELLS = (20, 60, 120, 250, 500, 1000, 1500)
 VTX_DWELLS = (0.8, 1.6, 3.2)
 CONTROL_KEYS = frozenset(("TAB", "SPACE", "LEFT", "RIGHT", "PGUP", "PGDN", "HOME", "END",
                           "g", "G", "b", "r", "n", "v", "t", "p"))
-RX_WINDOWS = ((2130, 2730), (4790, 5990))   # where the C5 receiver locks, MHz
+RX_WINDOWS = C5_PROFILE.rx_windows   # where the C5 receiver locks, MHz
 
 
-def band_default_mhz(name: str) -> float:
+def band_default_mhz(name: str, bands=BANDS) -> float:
     """A cursor that sits on that panorama. 2.4 GHz keeps channel 6; the other
     bands use the middle of the span, so opening 5 GHz is not still 2437."""
     if name == "2.4":
         return 2437.0
-    plan = BANDS[name]
-    return float(round((plan["f0"] + plan["f1"]) / 2.0))
+    plan = bands[name]
+    return (float(plan["f0"]) + float(plan["f1"])) / 2.0
 
 
 def configure_start(state, band: str, mode: str) -> None:
     """Apply --band and --mode. The cursor moves into the band when it is outside."""
-    plan = BANDS[band]
+    plan = state.profile.bands[band]
     state.mode = mode
     state.band = band
     state.pano_f0 = float(plan["f0"])
     state.pano_f1 = float(plan["f1"])
     if not (plan["f0"] <= state.centre_mhz <= plan["f1"]):
-        state.centre_mhz = band_default_mhz(band)
+        state.centre_mhz = band_default_mhz(band, state.profile.bands)
+    state.band_mhz.setdefault(band, state.centre_mhz)
 
 
-def rx_tunable(mhz: float) -> bool:
-    return any(lo <= mhz <= hi for lo, hi in RX_WINDOWS)
+def rx_tunable(mhz: float, windows=RX_WINDOWS) -> bool:
+    return math.isfinite(mhz) and any(lo <= mhz <= hi for lo, hi in windows)
 
 
-def rx_window(mhz: float):
-    """The lock window holding mhz, else the nearer one."""
-    for lo, hi in RX_WINDOWS:
-        if lo <= mhz <= hi:
-            return lo, hi
-    gap_mid = (RX_WINDOWS[0][1] + RX_WINDOWS[1][0]) / 2.0
-    return RX_WINDOWS[0] if mhz < gap_mid else RX_WINDOWS[1]
+def rx_window(mhz: float, windows=RX_WINDOWS):
+    """The receiver window holding mhz, else the nearest one."""
+    return min(windows, key=lambda window: max(window[0] - mhz, 0, mhz - window[1]))
 
 
-def rx_clamp(mhz: float, direction: float = 0) -> float:
-    """Nearest tunable frequency. A step into the gap between the windows
-    lands on the far side, so the arrow keys walk from one band to the other."""
-    mhz = max(RX_WINDOWS[0][0], min(RX_WINDOWS[-1][1], mhz))
-    for (_, a1), (b0, _) in zip(RX_WINDOWS, RX_WINDOWS[1:]):
+def rx_clamp(mhz: float, direction: float = 0, windows=RX_WINDOWS) -> float:
+    """Clamp to the receiver, stepping across any gap in its tuning range."""
+    mhz = max(windows[0][0], min(windows[-1][1], mhz))
+    for (_, a1), (b0, _) in zip(windows, windows[1:]):
         if a1 < mhz < b0:
             return b0 if direction > 0 else a1
     return mhz
+
+
+def tuned_mhz(mhz: float, profile=C5_PROFILE):
+    """Use the receiver's frequency precision without binary float drift."""
+    value = round(float(mhz), profile.frequency_digits)
+    return int(value) if not profile.frequency_digits else value
 
 
 def continuous_params(rate: int, nfft: int):
@@ -110,6 +109,7 @@ def _clamp_gain(index: int, limits: tuple[int, int, int]) -> int:
 
 @dataclass
 class State:
+    profile: RadioProfile = field(default_factory=lambda: C5_PROFILE)
     mode: str = "PANO"
     band: str = "2.4"
     connected: bool = False
@@ -120,6 +120,7 @@ class State:
     centre_mhz: float = 2437.0
     gain: Optional[int] = None          # None = hardware AGC
     gain_range: tuple[int, int, int] = (0, 127, 1)
+    gain_values: tuple[int, ...] = ()   # optional actual tuner gains, tenths of a dB
     bandwidth: int = 0
     rate: int = 0
     nfft: int = 1024
@@ -257,23 +258,25 @@ class Engine(threading.Thread):
                 order = (37, 38, 39)
                 index = order.index(s.ble_channel) if s.ble_channel in order else 0
                 return "ble_channel", order[(index + (-1 if key == "LEFT" else 1)) % len(order)]
-            step = {"LEFT": -1, "RIGHT": 1, "PGUP": -20, "PGDN": 20}.get(key, 0)
+            step = {"LEFT": -s.profile.tune_step, "RIGHT": s.profile.tune_step,
+                    "PGUP": -20, "PGDN": 20}.get(key, 0)
             if s.mode == "PANO":
-                lo, hi = BANDS[s.band]["f0"], BANDS[s.band]["f1"]
+                lo, hi = s.profile.bands[s.band]["f0"], s.profile.bands[s.band]["f1"]
                 value = max(lo, min(hi, s.centre_mhz + step))
             else:
-                lo, hi = rx_window(s.centre_mhz)
-                value = rx_clamp(s.centre_mhz + step, step)
-            return "centre", lo if key == "HOME" else hi if key == "END" else value
+                lo, hi = rx_window(s.centre_mhz, s.profile.rx_windows)
+                value = rx_clamp(s.centre_mhz + step, step, s.profile.rx_windows)
+            return "centre", tuned_mhz(lo if key == "HOME" else hi if key == "END" else value, s.profile)
         if key in ("g", "G"):
-            gain = _clamp_gain(s.gain if s.gain is not None else 60, s.gain_range)
+            default_gain = min(range(len(s.gain_values)), key=lambda i: abs(s.gain_values[i] - 300)) if s.gain_values else 60
+            gain = _clamp_gain(s.gain if s.gain is not None else default_gain, s.gain_range)
             step = s.gain_range[2]
-            delta = max(1, 2 // step) * step
+            delta = step if s.gain_values else max(1, 2 // step) * step
             return "gain", _clamp_gain(gain + (-delta if key == "g" else delta), s.gain_range)
         cycles = {
-            "TAB": ("mode", ("PANO", "LIVE", "BLE"), "PANO"),
-            "b": ("bandwidth", BANDWIDTHS, 0),
-            "r": ("rate", RATES, 0),
+            "TAB": ("mode", tuple(mode for mode in ("PANO", "LIVE", "BLE") if mode in s.profile.modes), "PANO"),
+            "b": ("bandwidth", s.profile.bandwidths, 0),
+            "r": ("rate", tuple(s.profile.rates), 0),
             "n": ("nfft", NFFTS, 1024),
             "v": ("navg", (1, 2, 4, 8, 16), 4),
         }
@@ -297,16 +300,20 @@ class Engine(threading.Thread):
             cmd, value = resolved
             args = (value,)
         s = self.state
+        if cmd == "band_next":
+            names = tuple(s.profile.bands)
+            index = names.index(s.band) if s.band in names else -1
+            return self._apply("band", (names[(index + 1) % len(names)],))
         if cmd == "tune":
-            mhz = float(round(args[0]))
-            if not rx_tunable(mhz):
+            if not rx_tunable(float(args[0]), s.profile.rx_windows):
                 return False
+            mhz = tuned_mhz(args[0], s.profile)
             changed = False
             if s.mode == "PANO":
-                plan = BANDS[s.band]
+                plan = s.profile.bands[s.band]
                 if not (plan["f0"] <= mhz <= plan["f1"]):
-                    name = next((name for name in ("2.4", "5")
-                                 if BANDS[name]["f0"] <= mhz <= BANDS[name]["f1"]), None)
+                    name = next((name for name, band in s.profile.bands.items()
+                                 if band["f0"] <= mhz <= band["f1"]), None)
                     changed = self._apply("band", (name,)) if name else self._apply("mode", ("LIVE",))
             elif s.mode not in ("LIVE", "VTX"):
                 changed = self._apply("mode", ("LIVE",))
@@ -317,6 +324,19 @@ class Engine(threading.Thread):
         if self._needs_sync:
             self._rx_dirty = True
         try:
+            requested_mode = args[0] if cmd == "mode" else "VTX" if cmd.startswith("vtx_") and cmd != "vtx_close" else None
+            if requested_mode and requested_mode not in s.profile.modes:
+                raise HogError("%s does not support %s mode" % (s.profile.key, requested_mode))
+            if cmd == "survey_control" and "WIFI" not in s.profile.modes:
+                raise HogError("%s does not support Wi-Fi surveys" % s.profile.key)
+            if cmd in ("ble_channel", "ble_hop") and "BLE" not in s.profile.modes:
+                raise HogError("%s does not support BLE" % s.profile.key)
+            if cmd == "continuous" and args[0] and not s.profile.continuous:
+                raise HogError("%s does not support continuous spectrum mode" % s.profile.key)
+            if cmd == "rate" and args[0] not in s.profile.rates:
+                raise HogError("unsupported sample rate for %s" % s.profile.key)
+            if cmd == "bandwidth" and args[0] not in s.profile.bandwidths:
+                raise HogError("unsupported bandwidth for %s" % s.profile.key)
             if cmd == "vtx_open":
                 with self.lock:
                     if s.mode != "VTX":
@@ -324,8 +344,8 @@ class Engine(threading.Thread):
                         self._vtx_return = (previous, s.centre_mhz)
                     s.mode = "VTX"
                     s.error = ""
-                    if args and rx_tunable(float(args[0])):
-                        s.centre_mhz = float(round(args[0]))
+                    if args and rx_tunable(float(args[0]), s.profile.rx_windows):
+                        s.centre_mhz = tuned_mhz(args[0], s.profile)
                     self._reset_video_scan()
                     self._clear_video()
                     s.wf_acc = None
@@ -361,7 +381,7 @@ class Engine(threading.Thread):
                 return False
             if cmd == "vtx_step" and s.mode == "VTX":
                 delta = int(args[0])
-                return self._apply("centre", (rx_clamp(s.centre_mhz + delta, delta),))
+                return self._apply("centre", (rx_clamp(s.centre_mhz + delta, delta, s.profile.rx_windows),))
             if cmd == "vtx_channel" and s.mode == "VTX":
                 with self.lock:
                     s.centre_mhz = float(video.next_channel(s.centre_mhz, int(args[0])))
@@ -381,16 +401,16 @@ class Engine(threading.Thread):
                 return True
             if cmd == "band":
                 name = args[0]
-                if name not in BANDS:
-                    return False
+                if name not in s.profile.bands:
+                    raise HogError("unsupported band for %s: %s" % (s.profile.key, name))
                 with self.lock:
                     if name == s.band:
                         return False
                     old = s.band
-                    if old in BANDS and BANDS[old]["f0"] <= s.centre_mhz <= BANDS[old]["f1"]:
+                    if old in s.profile.bands and s.profile.bands[old]["f0"] <= s.centre_mhz <= s.profile.bands[old]["f1"]:
                         s.band_mhz[old] = float(s.centre_mhz)
                     s.band = name
-                    plan = BANDS[name]
+                    plan = s.profile.bands[name]
                     s.pano = s.pano_peak = None
                     s.pano_rows = 0
                     s.pano_f0, s.pano_f1 = float(plan["f0"]), float(plan["f1"])
@@ -398,19 +418,21 @@ class Engine(threading.Thread):
                     if plan["f0"] <= s.centre_mhz <= plan["f1"]:
                         s.band_mhz[name] = float(s.centre_mhz)
                     else:
-                        s.centre_mhz = float(s.band_mhz.get(name, band_default_mhz(name)))
+                        s.centre_mhz = float(s.band_mhz.get(name, band_default_mhz(name, s.profile.bands)))
                         s.live_peak = None
                 return True
             if cmd == "centre":
+                if not rx_tunable(float(args[0]), s.profile.rx_windows):
+                    raise HogError("frequency is outside the receiver")
                 with self.lock:
                     if s.centre_mhz != float(args[0]) and s.mode == "LIVE":
                         s.wf_acc = None
-                    s.centre_mhz = float(args[0])
+                    s.centre_mhz = tuned_mhz(args[0], s.profile)
                     if s.mode == "VTX":
                         self._reset_video_scan()
                         self._clear_video()
                     s.live_peak = None
-                    if s.band in BANDS and BANDS[s.band]["f0"] <= s.centre_mhz <= BANDS[s.band]["f1"]:
+                    if s.band in s.profile.bands and s.profile.bands[s.band]["f0"] <= s.centre_mhz <= s.profile.bands[s.band]["f1"]:
                         s.band_mhz[s.band] = float(s.centre_mhz)
                 return s.mode in ("LIVE", "VTX")
             if cmd == "gain":
@@ -503,7 +525,7 @@ class Engine(threading.Thread):
             if cmd == "capture":
                 n = int(args[0]) if args else 16384
                 with self.lock:
-                    centre = int(round(args[1] if len(args) > 1 else s.centre_mhz))
+                    centre = tuned_mhz(args[1] if len(args) > 1 else s.centre_mhz, s.profile)
                     rate = int(args[2]) if len(args) > 2 else s.rate
                 if self._streaming:
                     self._capture_pending.append((n, centre, rate))
@@ -631,6 +653,21 @@ class Engine(threading.Thread):
             temp = None
         with self.lock:
             s = self.state
+            profile = getattr(self.radio, "profile", C5_PROFILE)
+            if isinstance(profile, RadioProfile) and profile != s.profile:
+                s.profile = profile
+                band = s.band if s.band in profile.bands else profile.default_band
+                mode = s.mode if s.mode in profile.modes else "PANO"
+                configure_start(s, band, mode)
+                s.rate = s.rate if s.rate in profile.rates else next(iter(profile.rates))
+                s.bandwidth = s.bandwidth if s.bandwidth in profile.bandwidths else 0
+                s.continuous = s.continuous and profile.continuous
+                s.pano = s.pano_peak = s.live = s.live_peak = s.wf_acc = None
+                s.pano_measurement = s.live_measurement = None
+                s.pano_rows = s.live_rows = 0
+                s.occupancy.update(None, (), time.monotonic())
+                self._shapes.clear()
+                self._floor.clear()
             s.connected = True
             s.error = ""
             s.device = "%s on %s" % (info.family, getattr(self.radio, "port_name", "demo"))
@@ -649,6 +686,9 @@ class Engine(threading.Thread):
                 s.gain_range = tuple(gain_range)
             else:
                 s.gain_range = (0, 127, 1)
+            gains = info.limits.get("gain_values", ()) if isinstance(info.limits, dict) else ()
+            s.gain_values = (tuple(gains) if isinstance(gains, (list, tuple))
+                             and all(type(gain) is int for gain in gains) else ())
             if s.gain is not None:
                 s.gain = _clamp_gain(s.gain, s.gain_range)
             gain, bandwidth = s.gain, s.bandwidth
@@ -796,10 +836,10 @@ class Engine(threading.Thread):
     # ------------------------------------------------------------ modes
     def _pano_once(self):
         s = self.state
-        plan = BANDS[s.band]
+        plan = s.profile.bands[s.band]
         c0, c1, step = plan["centres"]
         nfft, rate = plan["nfft"], plan["rate"]
-        fs = RATE_HZ[rate] / 1e6
+        fs = s.profile.rates[rate] / 1e6
         keep = int(round(nfft * step / fs))          # bins inside +-step/2 of each centre
         t = time.monotonic()
         steps = self.radio.sweep(c0, c1, step, rate, nfft, plan["navg"])
@@ -810,13 +850,19 @@ class Engine(threading.Thread):
         parts = []
         for st in steps:
             db = np.frombuffer(st.bins, dtype="<i2").astype(float) / 100.0
-            lo = (nfft - keep) // 2
-            seg = db[lo:lo + keep].copy()
             # the residual LO spur sits in the centre bin of every step
-            m = keep // 2
-            seg[m - 1:m + 2] = np.minimum(seg[m - 1:m + 2], (seg[m - 3] + seg[m + 3]) / 2.0)
+            m = nfft // 2
+            db[m - 1:m + 2] = np.minimum(db[m - 1:m + 2], (db[m - 3] + db[m + 3]) / 2.0)
+            # Keep exactly one tile in MHz even when its width is not an
+            # integer number of FFT bins (e.g. 1 MHz at 2.4 MS/s).
+            offsets = (np.arange(nfft) - nfft / 2) * (st.rate_hz / 1e6) / nfft
+            # AIO tiles are sampled at the centres of their displayed bins;
+            # retain the existing C5 grid and passband correction unchanged.
+            bin_offset = 0.5 if s.profile.key == "aiov2" else 0.0
+            tile = ((np.arange(keep) + bin_offset) / keep - 0.5) * step
+            seg = np.interp(tile, offsets, db)
             parts.append(seg)
-        if len(parts) >= 8:
+        if len(parts) >= 8 and s.profile.key == "c5":
             # The receiver passband is not flat across each +-20 MHz window and the
             # shape repeats in every step. Estimate it as the per-position median
             # across steps (robust to signals), smooth it, track it slowly, and
@@ -845,7 +891,7 @@ class Engine(threading.Thread):
 
     def _live_once(self):
         s = self.state
-        self.radio.set_freq(int(round(s.centre_mhz)))
+        self.radio.set_freq(tuned_mhz(s.centre_mhz, s.profile))
         t = time.monotonic()
         sp = self.radio.spec(s.rate, s.nfft, s.navg)
         acquired_at = time.monotonic()
@@ -853,10 +899,13 @@ class Engine(threading.Thread):
         db = np.frombuffer(sp.bins, dtype="<i2").astype(float) / 100.0
         m = len(db) // 2
         db[m - 1:m + 2] = np.minimum(db[m - 1:m + 2], (db[m - 3] + db[m + 3]) / 2.0)
-        fs = RATE_HZ[s.rate] / 1e6
+        fs = sp.rate_hz / 1e6
+        # Host FFT bin zero is at -fs/2, while display/measurement bounds
+        # describe bin edges. Align their centres without resampling the FFT.
+        half_bin = fs / (2 * sp.nfft) if s.profile.key == "aiov2" else 0.0
         with self.lock:
             s.live = db
-            s.live_f0, s.live_f1 = sp.mhz - fs / 2.0, sp.mhz + fs / 2.0
+            s.live_f0, s.live_f1 = sp.mhz - fs / 2.0 - half_bin, sp.mhz + fs / 2.0 - half_bin
             s.live_rows += 1
             s.live_measurement = self._measure_spectrum(db, s.live_f0, s.live_f1, "snap", acquired_at)
             s.frames_per_s = 0.9 * s.frames_per_s + 0.1 / max(dt, 1e-3) if s.frames_per_s else 1.0 / max(dt, 1e-3)
@@ -873,18 +922,22 @@ class Engine(threading.Thread):
         """
         s = self.state
         rx = (s.gain, s.bandwidth)
-        if rx != self._floor_rx:
-            self._floor_rx = rx
-            self._floor.clear()
         n = len(db)
+        navg = (s.profile.bands[s.band]["navg"] if kind == "pano" else
+                continuous_params(s.rate, s.nfft)[2] if kind == "cont" else s.navg)
+        # The wideband tuner spans unrelated HF/VHF/UHF noise environments;
+        # a baseline acquired elsewhere must not turn a new span into a signal.
+        # Host FFT noise per bin also changes with FFT size and averaging.
+        floor_rx = rx if s.profile.key == "c5" else (*rx, f0, f1, kind, n, navg)
+        if floor_rx != self._floor_rx:
+            self._floor_rx = floor_rx
+            self._floor.clear()
         sample = db if rows is None else rows
         if kind != "pano" and f1 - f0 > 40:
             sample = sample[..., n // 4:n - n // 4]
         floor = self._floor.estimate(sample, f0, f1, kind)
         plan = measure.band_channels(f0, f1)
         channels = tuple(measure.channel_powers(db, f0, f1, plan, floor_db=floor))
-        navg = (BANDS[s.band]["navg"] if kind == "pano" else
-                continuous_params(s.rate, s.nfft)[2] if kind == "cont" else s.navg)
         key = (float(f0), float(f1), kind, *rx, n, navg)
         if rows is None:
             s.occupancy.update(key, [(c.number, c.power_db >= floor + measure.SNR_DB) for c in channels], acquired_at)
@@ -905,7 +958,9 @@ class Engine(threading.Thread):
     def _live_continuous(self):
         """CSPEC: continuous max-hold spectra; one waterfall row per block."""
         s = self.state
-        self.radio.set_freq(int(round(s.centre_mhz)))
+        if not s.profile.continuous:
+            raise HogError("%s does not support continuous spectrum mode" % s.profile.key)
+        self.radio.set_freq(tuned_mhz(s.centre_mhz, s.profile))
         rate, nfft, navg = continuous_params(s.rate, s.nfft)
         self._streaming = True
         try:
@@ -953,7 +1008,7 @@ class Engine(threading.Thread):
         s = self.state
         s.vtx_snapshot = None
         s.vtx_frequency = s.centre_mhz
-        s.vtx_lo_mhz = float(max(rx_window(s.centre_mhz)[0], s.centre_mhz - 2))
+        s.vtx_lo_mhz = float(max(rx_window(s.centre_mhz, s.profile.rx_windows)[0], s.centre_mhz - 2))
         s.vtx_level_db = s.vtx_snr_db = None
         s.vtx_measured_at = s.vtx_started_at = 0.0
         s.vtx_status = "waiting for video sync"
@@ -973,7 +1028,7 @@ class Engine(threading.Thread):
             self._wait(0.2)
             return
         carrier = int(round(s.centre_mhz))
-        lo = max(rx_window(carrier)[0], carrier - 2)
+        lo = max(rx_window(carrier, s.profile.rx_windows)[0], carrier - 2)
         gain = s.gain if s.gain is not None else _clamp_gain(60, s.gain_range)
         with self.lock:
             self._clear_video()
@@ -1069,6 +1124,8 @@ class Engine(threading.Thread):
     def _ble_round(self):
         """One advertising channel for ~1.2 s with a fixed gain (the AGC breaks GFSK)."""
         s = self.state
+        if "BLE" not in s.profile.modes:
+            raise HogError("%s does not support BLE" % s.profile.key)
         now = time.time()
         with self.lock:
             dead = [k for k, d in s.ble_devices.items() if now - d.get("last", now) > 60]
@@ -1175,10 +1232,10 @@ class Engine(threading.Thread):
     def _capture(self, n: int, centre_mhz=None, rate=None):
         s = self.state
         with self.lock:
-            centre = int(round(s.centre_mhz if centre_mhz is None else centre_mhz))
+            centre = tuned_mhz(s.centre_mhz if centre_mhz is None else centre_mhz, s.profile)
             rate = s.rate if rate is None else rate
             resume_mode = self._prev_mode if s.mode == "WIFI" else s.mode
-            resume_centre = BLE_ADV[s.ble_channel] if resume_mode == "BLE" else int(round(s.centre_mhz))
+            resume_centre = BLE_ADV[s.ble_channel] if resume_mode == "BLE" else tuned_mhz(s.centre_mhz, s.profile)
         restore = centre != resume_centre
         failure = None
         try:
@@ -1213,7 +1270,7 @@ class Engine(threading.Thread):
         s = self.state
         os.makedirs("captures", exist_ok=True)
         stamp = captured_at.strftime("%Y%m%d-%H%M%S")
-        stem = os.path.join("captures", "hog_%dMHz_%dMSps_%s" % (cap.mhz, cap.rate_hz // 1_000_000, stamp))
+        stem = os.path.join("captures", "hog_%sMHz_%sMSps_%s" % (format(cap.mhz, ".9g"), format(cap.rate_hz / 1_000_000, "g"), stamp))
         suffix = 0
         while True:
             base = stem + ("_%d" % suffix if suffix else "")
@@ -1232,7 +1289,7 @@ class Engine(threading.Thread):
                 f.write(cap.iq)
             meta = {"global": {"core:datatype": "ci8", "core:sample_rate": cap.rate_hz, "core:version": "1.0.0",
                                "core:dataset": os.path.basename(base + ".cs8"),
-                               "core:description": "SPECTRUMHOG capture from XIAO ESP32-C5 (device I/Q orientation: negate Q)",
+                               "core:description": s.profile.capture_description,
                                "core:hw": s.device},
                     "captures": [{"core:sample_start": 0, "core:frequency": cap.mhz * 1e6,
                                   "core:datetime": captured_at.strftime("%Y-%m-%dT%H:%M:%S.%fZ")}],

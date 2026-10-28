@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from contextlib import ExitStack
+import math
 import os
 import select
 import signal
@@ -17,8 +18,8 @@ from typing import Optional
 import numpy as np
 
 from . import measure, theme, video, widgets
-from .engine import BANDS, BLE_ADV, CONTROL_KEYS, Engine, State, WIFI24, continuous_params, rx_tunable
-from .proto import RATE_HZ, clean_text
+from .engine import BLE_ADV, CONTROL_KEYS, Engine, State, WIFI24, continuous_params, rx_tunable
+from .proto import clean_text
 from .screen import Screen
 
 VERSION = "0.2.0"
@@ -107,8 +108,28 @@ _HELP_RIGHT = [
 ]
 
 
-def help_lines(width: int):
+def help_lines(width: int, aiov2: bool = False):
     """Help body. Two columns when they fit; otherwise the single long form."""
+    if aiov2:
+        return [
+            ("AIO V2 / RTL-SDR", theme.OVERLAY_TITLE),
+            "1  FM panorama   2  next preset   3 / Enter  live",
+            "Presets: FM, airband, 2m, 70cm, 863-870 MHz",
+            "Tab  panorama / live   Space  pause",
+            "f  enter MHz (decimals accepted)",
+            "Left/Right or wheel  -/+ 10 kHz",
+            "PgUp/PgDn  -/+ 20 MHz   Home/End  band edges",
+            "Trackball  click or drag the plot to tune",
+            "g/G  tuner gain down/up   a  tuner AGC",
+            "r  sample rate   n  FFT size   v  averages",
+            "p  peak hold   x  clear peaks and waterfall",
+            "[ / ]  dB floor   { / }  dB ceiling   z  auto range",
+            "s  signals (Enter tunes)   c  capture I/Q (SigMF)",
+            "i  radio details   l  log   h  help   q  quit",
+            "0.1-1740 MHz; HF uses direct sampling below 28.8 MHz.",
+            "Levels are relative dB, not calibrated dBm.",
+            "Wi-Fi survey, BLE and VTX decoding need the C5.",
+        ]
     def plain(ln):
         return ln[0] if isinstance(ln, tuple) else str(ln)
 
@@ -338,7 +359,7 @@ class App:
             return
         mhz = self._mhz_at(x - 1, y - 1)
         if mhz is not None:
-            self._pointer_mhz = int(round(mhz))
+            self._pointer_mhz = round(mhz, self.state.profile.frequency_digits)
 
     # ------------------------------------------------------------ actions
     def say(self, text: str, seconds: float = 2.0):
@@ -370,6 +391,19 @@ class App:
             connected, device, fw, temperature = s.connected, s.device, s.fw, s.temperature
             caps, status = s.radio_caps, dict(s.radio_status)
             updated, error, led = s.radio_status_time, s.radio_status_error, s.led_on
+            profile, gain_values = s.profile, s.gain_values
+        if profile.key == "aiov2":
+            direct = not connected or "HF_DIRECT" in caps
+            lines = [device if connected else "No radio connected", "Driver: %s" % (fw or "librtlsdr"),
+                     "Receiver: 0.1-1740 MHz; " + ("HF direct sampling below 28.8 MHz" if direct else "HF through tuner/upconverter"),
+                     "Sample rates: 2.4 / 2.048 / 1.024 MS/s",
+                     "Spectrum, waterfall, peaks and signed 8-bit I/Q capture.",
+                     "Tuner gain has %d steps%s." % (len(gain_values), "; HF bypasses tuner gain" if direct else ""),
+                     "Levels are relative dB, not calibrated dBm.",
+                     "", "r refresh   Esc close"]
+            if error:
+                lines += [clean_text(error, 100)]
+            return lines
         lines = [device if connected else "No radio connected", "Firmware: %s" % (fw or "--"),
                  "Temperature: %s" % ("%.1f C" % temperature if temperature is not None else "--")]
         if status:
@@ -391,19 +425,25 @@ class App:
 
     def _capture_lines(self):
         with self.lock:
-            self._capture_settings = (int(round(self.state.centre_mhz)), self.state.rate)
+            profile = self.state.profile
+            self._capture_settings = (round(self.state.centre_mhz, profile.frequency_digits), self.state.rate)
         centre, rate = self._capture_settings
-        return ["Snapshot at %d MHz, rate %d MS/s" % (centre, RATE_HZ[rate] // 1_000_000),
+        return ["Snapshot at %s, rate %g MS/s" % (widgets.fmt_mhz(centre, profile.frequency_digits), profile.rates[rate] / 1_000_000),
                 "16384 samples -> captures/*.cs8 + .sigmf-meta", "", "Enter capture   Esc cancel"]
 
     def open_overlay(self, kind: str, mhz: Optional[float] = None):
         s = self.state
+        if s.profile.key == "aiov2" and kind in ("vtx", "survey", "aps", "channels"):
+            self.say("%s is unavailable on AIO v2" % {
+                "vtx": "VTX video", "survey": "Wi-Fi survey", "aps": "Wi-Fi survey", "channels": "Wi-Fi channel occupancy",
+            }[kind])
+            return
         if kind == "vtx":
             self.overlay = widgets.VideoOverlay()
             self.engine.post("vtx_open", *(() if mhz is None else (mhz,)))
         elif kind == "help":
             self._help_width = self.scr.w
-            self.overlay = widgets.Overlay("SPECTRUMHOG %s  HELP" % VERSION, help_lines(self.scr.w), footer="Esc close")
+            self.overlay = widgets.Overlay("SPECTRUMHOG %s  HELP" % VERSION, help_lines(self.scr.w, s.profile.key == "aiov2"), footer="Esc close")
         elif kind == "log":
             with self.lock:
                 lines = list(s.log)[-60:]
@@ -415,7 +455,8 @@ class App:
         elif kind == "radio":
             self.engine.post("radio_status")
             self.overlay = widgets.Overlay("RADIO DIAGNOSTICS", self._radio_lines(),
-                                           width=min(self.scr.w - 4, 66), footer="r refresh  l LED  Esc close")
+                                           width=min(self.scr.w - 4, 66),
+                                           footer="r refresh  Esc close" if s.profile.key == "aiov2" else "r refresh  l LED  Esc close")
         elif kind == "aps":
             with self.lock:
                 aps = list(s.aps)
@@ -438,13 +479,13 @@ class App:
                 lines = ["%2s %8s %6s %4s %5s  %s" % ("#", "MHz", "dB", "snr", "width", "near")]
                 for i, p in enumerate(sigs, 1):
                     lines.append("%2d %s %+6.0f %4.0f %s  %s" % (
-                        i, measure.fmt_mhz_col(p.mhz), p.level_db, p.snr_db,
-                        measure.fmt_width(p.width_mhz), p.near or "--"))
+                        i, "%8.3f" % p.mhz if s.profile.key == "aiov2" else measure.fmt_mhz_col(p.mhz), p.level_db, p.snr_db,
+                        "%5.3f" % p.width_mhz if s.profile.key == "aiov2" else measure.fmt_width(p.width_mhz), p.near or "--"))
                 selectable = True
                 select_min = 1
             self.overlay = widgets.Overlay("SIGNALS (%d)" % len(sigs), lines,
                                            width=min(self.scr.w - 4, 72),
-                                           footer="relative dB, not dBm  Enter tune  6 video  Esc",
+                                           footer="relative dB, not dBm  Enter tune  Esc" if s.profile.key == "aiov2" else "relative dB, not dBm  Enter tune  6 video  Esc",
                                            selectable=selectable, select_min=select_min)
         elif kind == "channels":
             chans = list(self.channels)
@@ -505,27 +546,33 @@ class App:
         if measurement is None:
             return True  # A supplied spectrum without source metadata has no occupancy history.
         if mode in ("PANO", "WIFI"):
-            plan = BANDS[band]
+            plan = self.state.profile.bands[band]
             return measurement.key[:5] == (float(plan["f0"]), float(plan["f1"]), "pano", gain, bandwidth)
         if mode == "LIVE":
             kind = "cont" if continuous else "snap"
             if continuous:
                 rate, nfft, navg = continuous_params(rate, nfft)
-            fs = RATE_HZ[rate] / 1e6
-            return measurement.key == (centre - fs / 2, centre + fs / 2, kind, gain, bandwidth, nfft, navg)
+            fs = self.state.profile.rates[rate] / 1e6
+            half_bin = fs / (2 * nfft) if self.state.profile.key == "aiov2" else 0.0
+            return measurement.key == (centre - fs / 2 - half_bin, centre + fs / 2 - half_bin,
+                                       kind, gain, bandwidth, nfft, navg)
         return False
 
     def _tune_mhz(self, mhz: float):
         """Move the cursor. Stay on the panorama when the frequency is inside
         one, or stay in the video overlay; otherwise open the live view.
-        The receiver locks in two windows and tunes whole megahertz."""
-        mhz = float(round(mhz))
-        if not rx_tunable(mhz):
-            self.say("%.0f MHz is outside the receiver" % mhz)
+        Tuning precision and receiver windows follow the selected radio."""
+        profile = self.state.profile
+        if not math.isfinite(mhz):
+            self.say("need a finite frequency in MHz")
+            return
+        mhz = round(mhz, profile.frequency_digits)
+        if not rx_tunable(mhz, profile.rx_windows):
+            self.say("%s is outside the receiver" % widgets.fmt_mhz(mhz, profile.frequency_digits))
             return
         # Resolve the mode and band after earlier input queued this frame.
         self.engine.post("tune", mhz)
-        self.say("tune %.0f MHz" % mhz)
+        self.say("tune %s" % widgets.fmt_mhz(mhz, profile.frequency_digits))
 
     def handle_key(self, key: str):
         s = self.state
@@ -634,18 +681,27 @@ class App:
         elif key == "S":
             self.open_overlay("survey")
         elif key == "1":
-            e.post("band", "2.4")
+            e.post("band", s.profile.default_band)
             e.post("mode", "PANO")
         elif key == "2":
-            e.post("band", "5")
+            if s.profile.key == "aiov2":
+                e.post("band_next")
+            else:
+                e.post("band", "5")
             e.post("mode", "PANO")
         elif key in ("3", "ENTER"):
             e.post("mode", "LIVE")
         elif key == "4":
-            e.post("mode", "BLE")
+            if "BLE" in s.profile.modes:
+                e.post("mode", "BLE")
+            else:
+                self.say("BLE decoding is unavailable on AIO v2")
         elif key == "5":
-            e.post("mode", "WIFI")
-            self.say("Wi-Fi survey running...")
+            if "WIFI" in s.profile.modes:
+                e.post("mode", "WIFI")
+                self.say("Wi-Fi survey running...")
+            else:
+                self.say("Wi-Fi survey is unavailable on AIO v2")
         elif key == "6":
             self.open_overlay("vtx")
         elif key == "w":
@@ -732,6 +788,7 @@ class App:
         if self._draw_size_warning():
             return
         with self.lock:
+            profile, gain_values, radio_caps = s.profile, s.gain_values, s.radio_caps
             mode, band = s.mode, s.band
             pano, pano_peak = s.pano, s.pano_peak
             live, live_peak = s.live, s.live_peak
@@ -790,13 +847,19 @@ class App:
             self._seen_capture = last_capture
             self.say("saved %s" % os.path.basename(last_capture), 3.0)
         mode_items = [("1", "2.4G"), ("2", "5G"), ("3", "LIVE"), ("4", "BLE"), ("5", "WIFI"), ("6", "VTX"), ("i", "Radio"), ("H", "Help"), ("Q", "Quit")]
-        cursor_txt = widgets.fmt_mhz(centre)
+        if profile.key == "aiov2":
+            mode_items = [("1", "FM"), ("2", "Band"), ("3", "LIVE"), ("i", "Radio"), ("H", "Help"), ("Q", "Quit")]
+        cursor_txt = widgets.fmt_mhz(centre, max(1, profile.frequency_digits))
         if mode in ("PANO", "WIFI") and not (pano_f0 <= centre <= pano_f1):
             cursor_txt += " off"
         widgets.draw_menu_bar(scr, 0, mode_items, right=cursor_txt, right_fg=theme.VALUE)
-        title = {"PANO": "%s PANORAMA" % BANDS[band]["name"], "LIVE": "LIVE %.0f MHz" % centre,
+        title = {"PANO": "%s PANORAMA" % profile.bands[band]["name"], "LIVE": "LIVE %s" % widgets.fmt_mhz(centre, max(1, profile.frequency_digits)),
                  "BLE": "BLE ADVERTISING CATCHER", "WIFI": "WI-FI SURVEY", "VTX": "ANALOG VIDEO"}.get(mode, mode)
         right = "PAUSED" if paused else ("AGC" if gain is None else "gain %d" % gain)
+        if not paused and gain is not None and 0 <= gain < len(gain_values):
+            right = "gain %.1f dB" % (gain_values[gain] / 10)
+        if "HF_DIRECT" in radio_caps and mode == "LIVE" and centre < 28.8 and not paused:
+            right = "HF direct"
         if mode == "VTX" and not paused:
             right = "video gain %s" % ("--" if vtx_gain is None else vtx_gain)
         if peak_hold and not paused and mode != "VTX":
@@ -829,13 +892,13 @@ class App:
         # not a packet count, and the catcher is not the live FFT.
         if mode == "PANO":
             rates = "%.1f sweeps/s" % sweeps_per_s
-            plan = BANDS[band]
+            plan = profile.bands[band]
             extra = " │ step %d MHz %d-pt x%d" % (plan["centres"][2], plan["nfft"], plan["navg"])
         elif mode == "LIVE":
             rates = "%.0f fps" % frames_per_s
             if continuous:
                 rate, nfft, navg = continuous_params(rate, nfft)   # what the engine really runs
-            extra = " │ %d MS/s %d-pt x%d%s" % (RATE_HZ[rate] // 1_000_000, nfft, navg, " cont" if continuous else "")
+            extra = " │ %g MS/s %d-pt x%d%s" % (profile.rates[rate] / 1_000_000, nfft, navg, " cont" if continuous else "")
         elif mode == "BLE":
             rates = "%d pkts" % ble_packets
             extra = " │ ch %d %s" % (ble_channel, "hop" if ble_hop else "lock")
@@ -859,6 +922,9 @@ class App:
             keys = [("←→", "tune"), ("F", "mhz"), ("s", "sig"), ("S", "scan"), ("O", "ch"), ("Pg", "±20"), ("G", "gain"), ("A", "agc"),
                     ("B", "bw"), ("R", "rate"), ("N", "fft"), ("T", "cont"), ("P", "peak"), ("X", "clr"), ("C", "cap"),
                     ("W", "list"), ("L", "log")]
+        if profile.key == "aiov2":
+            keys = [("←→", "10kHz"), ("F", "MHz"), ("s", "sig"), ("G", "gain"), ("A", "agc"),
+                    ("R", "rate"), ("N", "fft"), ("V", "avg"), ("P", "peak"), ("X", "clr"), ("C", "cap"), ("L", "log")]
         widgets.draw_menu_bar(scr, scr.h - 1, keys, theme.MENU_BG, theme.MENU_FG, theme.CYAN)
         if self.tune_entry is not None:
             t = " tune %s_ MHz " % self.tune_entry
@@ -872,7 +938,7 @@ class App:
                 # Two columns were chosen for the width at opening time; a
                 # narrower terminal clipped the right column.
                 self._help_width = scr.w
-                self.overlay.lines = help_lines(scr.w)
+                self.overlay.lines = help_lines(scr.w, s.profile.key == "aiov2")
             elif self.overlay_kind == "radio":
                 self.overlay.lines = self._radio_lines()
             elif self.overlay_kind == "survey":
@@ -903,7 +969,7 @@ class App:
         plot_w = w - 6
         self._plot = (x + 6, y, plot_w, h, f0, f1)
         kind = "PANO" if mode in ("PANO", "WIFI") else mode
-        wf_key = (kind, band if kind == "PANO" else "", round(f0, 1), round(f1, 1), plot_w, acquisition)
+        wf_key = (kind, band if kind == "PANO" else "", round(f0, 6), round(f1, 6), plot_w, acquisition)
         if self.wf_mode != wf_key:
             if self.wf.width != plot_w:
                 self.wf.resize(plot_w)
@@ -929,7 +995,7 @@ class App:
             self._wf_last = now
         readout = ""
         if data is None:
-            msg = waiting or ("waiting for the radio..." if connected else (err or "connecting to the C5..."))
+            msg = waiting or ("waiting for the radio..." if connected else (err or "connecting to the radio..."))
             scr.put(x + (w - len(msg)) // 2, y + spec_h // 2, msg, theme.DIM)
             lo, hi = self.lo_db, self.hi_db
         else:
@@ -952,20 +1018,21 @@ class App:
                     name = a[4][:max(0, 12 - len(rssi) - 1)]
                     markers.append(("%s %s" % (name, rssi) if name else rssi, a[1], _BW_COLOR.get(a[3], theme.LIME)))
             widgets.draw_spectrum(scr, x, y, w, spec_h, cols, lo, hi, f0, f1, pk, cursor, markers,
-                                  marks=[p.mhz for p in self.signals[:measure.AXIS_MARKS]])
+                                  marks=[p.mhz for p in self.signals[:measure.AXIS_MARKS]],
+                                  frequency_digits=self.state.profile.frequency_digits)
             if f1 > f0 and plot_w > 1 and f0 <= cursor <= f1:
                 i = max(0, min(plot_w - 1, int((cursor - f0) / (f1 - f0) * (plot_w - 1))))
                 if np.isfinite(cols[i]):
-                    readout = "%s %+.0f dB" % (widgets.fmt_mhz(cursor), cols[i])
+                    readout = "%s %+.0f dB" % (widgets.fmt_mhz(cursor, max(1, self.state.profile.frequency_digits)), cols[i])
                     if pk is not None and np.isfinite(pk[i]):
                         readout += "  pk %+.0f" % pk[i]
             elif f1 > f0 and not (f0 <= cursor <= f1):
-                readout = "%s outside" % widgets.fmt_mhz(cursor)
+                readout = "%s outside" % widgets.fmt_mhz(cursor, max(1, self.state.profile.frequency_digits))
         # waterfall separator: span on the left, level at the cursor on the right
         scr.hline(x, wf_y - 1, w, theme.DOUBLE["h"], theme.BORDER)
         scr.cell(x - 1, wf_y - 1, theme.DOUBLE["lt"], theme.BORDER, None, True)
         scr.cell(x + w, wf_y - 1, theme.DOUBLE["rt"], theme.BORDER, None, True)
-        label = " WATERFALL  %s " % ("%.0f-%.0f MHz" % (f0, f1) if data is not None else "")
+        label = " WATERFALL  %s " % ("%g-%g MHz" % (f0, f1) if data is not None else "")
         scr.put(x + 2, wf_y - 1, label, theme.TITLE, None, True)
         if readout and x + 2 + len(label) + 2 < x + w - len(readout) - 1:
             scr.put(x + w - len(readout) - 1, wf_y - 1, readout, theme.VALUE, None, True)
@@ -1034,7 +1101,10 @@ class App:
         # edges; those bins would drag the floor below the real noise level.
         sample = db[n // 4:n - n // 4] if kind != "pano" and f1 - f0 > 40 else db
         floor = measurement.floor_db if measurement is not None else measure.noise_floor_db(sample)
-        peaks = measure.find_peaks(db, f0, f1, floor_db=floor)
+        # RTL views contain narrow voice/data channels. A Wi-Fi-sized median
+        # window would erase them before the signal list sees the peaks.
+        smooth = 3 * (f1 - f0) / n if self.state.profile.key == "aiov2" and n else measure.SMOOTH_MHZ
+        peaks = measure.find_peaks(db, f0, f1, floor_db=floor, smooth_mhz=smooth)
         self.signals = [measure.Peak(p.mhz, p.level_db, p.width_mhz, p.snr_db, p.floor_db,
                                       self._near_ap(p.mhz, aps)) for p in peaks]
         chans = list(measurement.channels) if measurement is not None else measure.channel_powers(
@@ -1044,7 +1114,7 @@ class App:
 
     def _draw_bw_key(self, x, y, w, label, readout):
         """20/40/80/160 colour key, centred in whatever the separator has spare."""
-        if not self.show_labels:
+        if not self.show_labels or self.state.profile.key == "aiov2":
             return
         parts = (("20", theme.LIME), ("40", theme.YELLOW), ("80", theme.ORANGE), ("160", theme.PINK))
         prefix = "bw "
@@ -1099,7 +1169,8 @@ class App:
             return
         logo_h = len(theme.LOGO)
         widgets.draw_logo(scr, max(1, scr.h // 2 - logo_h), small=False)
-        sub = "spectrum hog for the uConsole  ·  XIAO ESP32-C5 radio  ·  v%s" % VERSION
+        sub = "spectrum hog for the uConsole  ·  %s  ·  v%s" % (
+            "AIO v2 RTL-SDR" if self.state.profile.key == "aiov2" else "XIAO ESP32-C5 radio", VERSION)
         scr.put((scr.w - len(sub)) // 2, scr.h // 2 + 2, sub, theme.CYAN)
         tip = "connecting to the radio..." if not self.demo else "demo radio, no hardware"
         scr.put((scr.w - len(tip)) // 2, scr.h // 2 + 4, tip, theme.DIM)
@@ -1152,7 +1223,7 @@ class App:
                         if self._pointer_mhz is not None:
                             mhz = self._pointer_mhz
                             self._pointer_mhz = None
-                            if abs(mhz - self.state.centre_mhz) >= 0.5:
+                            if mhz != round(self.state.centre_mhz, self.state.profile.frequency_digits):
                                 self.engine.post("centre", mhz)
                     else:
                         time.sleep(max(0.0, next_frame - time.monotonic()))

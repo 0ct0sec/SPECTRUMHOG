@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""python3 -m hog [--port /dev/ttyACM0] [--demo] [--band 2.4|5|5lo|5hi] [--survey]"""
+"""python3 -m hog [--radio auto|c5|aiov2] [--frequency MHz] [--demo]"""
 import argparse
 import math
 import sys
@@ -13,6 +13,26 @@ def positive_int(text):
         raise argparse.ArgumentTypeError("use a positive whole number") from None
     if value <= 0:
         raise argparse.ArgumentTypeError("use a positive whole number")
+    return value
+
+
+def device_index(text):
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("use a non-negative whole-number device index") from None
+    if value < 0:
+        raise argparse.ArgumentTypeError("use a non-negative whole-number device index")
+    return value
+
+
+def frequency_mhz(text):
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("use a finite frequency in MHz") from None
+    if not math.isfinite(value):
+        raise argparse.ArgumentTypeError("use a finite frequency in MHz")
     return value
 
 
@@ -46,16 +66,22 @@ def survey_dwell(text):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="hog", description="SPECTRUMHOG: SDR spectrum display for the uConsole + XIAO ESP32-C5")
+    ap = argparse.ArgumentParser(prog="hog", description="SPECTRUMHOG: uConsole spectrum display for XIAO ESP32-C5 and AIO v2 RTL-SDR")
+    ap.add_argument("--radio", choices=["auto", "c5", "aiov2"], default="auto",
+                    help="receiver (default: auto; prefer C5, then AIO v2 RTL-SDR)")
     ap.add_argument("--port", help="serial port of the C5 (default: auto-detect)")
+    ap.add_argument("--device", type=device_index, metavar="N", help="RTL-SDR device index, starting at 0 (AIO v2 only)")
+    ap.add_argument("--frequency", type=frequency_mhz, metavar="MHz",
+                    help="initial frequency in MHz; selects LIVE unless --mode is given")
     ap.add_argument("--demo", action="store_true", help="synthetic radio, no hardware")
     ap.add_argument("--frames", type=positive_int, metavar="N", help="draw N frames without a terminal, then exit (N > 0)")
     ap.add_argument("--dump", help="write the last frame as text")
     ap.add_argument("--size", type=terminal_size, metavar="WxH", help="terminal size WxH, for a headless run (minimum: 40x12)")
     ap.add_argument("--fps", type=frame_rate, default=12.0, help="UI frames per second (default: %(default)s)")
-    ap.add_argument("--mode", default="PANO", choices=["PANO", "LIVE", "BLE"], help="initial mode (default: %(default)s)")
-    ap.add_argument("--band", default="2.4", choices=["2.4", "5", "5lo", "5hi"],
-                    help="panorama: 2.4 (2400-2520), 5 (5150-5910), 5lo (5150-5350), 5hi (5470-5910)")
+    ap.add_argument("--mode", choices=["PANO", "LIVE", "BLE"], help="initial mode (default: PANO, or LIVE with --frequency)")
+    ap.add_argument("--band", choices=["2.4", "5", "5lo", "5hi", "fm", "air", "2m", "70cm", "ism"],
+                    help="panorama MHz: C5 2.4 (2400-2520), 5 (5150-5910), 5lo (5150-5350), 5hi (5470-5910); "
+                         "AIO v2 fm/air/2m/70cm/ism (default: 2.4 or fm)")
     ap.add_argument("--survey", action="store_true", help="Wi-Fi survey at start, then label the panorama")
     ap.add_argument("--survey-band", choices=["all", "2.4", "5"], default="all",
                     help="passive survey band (default: %(default)s)")
@@ -64,7 +90,8 @@ def main(argv=None):
     ap.add_argument("--survey-channel", type=int, default=0, metavar="N",
                     help="one Wi-Fi channel; requires --survey-band 2.4 or 5 and SURVEYCHAN firmware (0: all)")
     a = ap.parse_args(argv)
-    from .proto import validate_survey
+    from .proto import C5Radio, HogError, find_port, validate_survey
+    from .radios import AIOV2_PROFILE, C5_PROFILE
     survey_band = {"all": 0, "2.4": 2, "5": 5}[a.survey_band]
     try:
         validate_survey(a.survey_dwell, survey_band, a.survey_channel)
@@ -74,16 +101,59 @@ def main(argv=None):
     if not headless and not (sys.stdin.isatty() and sys.stdout.isatty()):
         ap.error("interactive mode needs a terminal; use --frames N for a headless run")
 
+    if a.radio == "aiov2" and a.port:
+        ap.error("--port selects a C5 serial receiver; it cannot be used with --radio aiov2")
+    if a.demo and a.radio == "aiov2":
+        ap.error("--demo simulates the C5; it cannot be used with --radio aiov2")
+    selected = a.radio
+    if a.demo or a.port:
+        selected = "c5"
+    elif selected == "auto":
+        selected = "c5"
+        if not find_port(espressif_only=True):
+            from .aiov2 import device_count
+            try:
+                if device_count() > 0:
+                    selected = "aiov2"
+            except (HogError, OSError):
+                pass  # C5 operation does not require the RTL-SDR library.
+    profile = AIOV2_PROFILE if selected == "aiov2" else C5_PROFILE
+    if a.device is not None and (selected != "aiov2" or a.demo):
+        ap.error("--device requires an AIO v2 RTL-SDR receiver; use --radio aiov2")
+    band = a.band or profile.default_band
+    if band not in profile.bands:
+        ap.error("--band %s is unavailable on %s; choose %s" % (band, selected, ", ".join(profile.bands)))
+    mode = a.mode or ("LIVE" if a.frequency is not None else "PANO")
+    if mode not in profile.modes:
+        ap.error("--mode %s is unavailable on %s; choose %s" % (mode, selected, ", ".join(profile.modes)))
+    if a.survey and selected == "aiov2":
+        ap.error("--survey needs the C5 Wi-Fi receiver")
+    if a.frequency is not None:
+        if not any(lo <= a.frequency <= hi for lo, hi in profile.rx_windows):
+            ranges = ", ".join("%g-%g" % window for window in profile.rx_windows)
+            ap.error("--frequency is outside the %s receiver (%s MHz)" % (selected, ranges))
+        if mode == "BLE":
+            ap.error("--frequency needs --mode LIVE or PANO; BLE uses advertising channels")
+        a.frequency = round(a.frequency, profile.frequency_digits)
+        plan = profile.bands[band]
+        if mode == "PANO" and not plan["f0"] <= a.frequency <= plan["f1"]:
+            ap.error("--frequency is outside --band %s; use --mode LIVE or select another band" % band)
+
     from .app import App
     from .engine import configure_start
     if a.demo:
         from .demo import DemoRadio
         factory = DemoRadio
+    elif selected == "aiov2":
+        from .aiov2 import AIOV2Radio
+        factory = lambda: AIOV2Radio(device=a.device if a.device is not None else 0)  # noqa: E731
     else:
-        from .proto import C5Radio
         factory = lambda: C5Radio(a.port)  # noqa: E731
     app = App(factory, demo=a.demo, size=a.size, headless=headless)
-    configure_start(app.state, a.band, a.mode)
+    app.state.profile = profile
+    configure_start(app.state, band, mode)
+    if a.frequency is not None:
+        app.state.centre_mhz = a.frequency
     app.state.survey_dwell_ms = a.survey_dwell
     app.state.survey_band = survey_band
     app.state.survey_channel = a.survey_channel

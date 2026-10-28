@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Receiver-specific tuning plans shared by the engine and terminal UI."""
+from dataclasses import dataclass
+
+from .proto import RATE_HZ
+
+
+@dataclass(frozen=True)
+class RadioProfile:
+    key: str
+    bands: dict
+    rates: dict
+    rx_windows: tuple
+    bandwidths: tuple
+    default_band: str
+    tune_step: float
+    frequency_digits: int
+    modes: tuple
+    continuous: bool
+    capture_description: str
+
+
+C5_BANDS = {
+    "2.4": {"name": "2.4 GHz", "f0": 2400, "f1": 2520, "centres": (2420, 2500, 40), "rate": 0, "nfft": 512, "navg": 4},
+    "5":   {"name": "5 GHz", "f0": 5150, "f1": 5910, "centres": (5170, 5890, 40), "rate": 0, "nfft": 512, "navg": 4},
+    "5lo": {"name": "5 GHz low", "f0": 5150, "f1": 5350, "centres": (5170, 5330, 40), "rate": 0, "nfft": 512, "navg": 4},
+    "5hi": {"name": "5 GHz high", "f0": 5470, "f1": 5910, "centres": (5490, 5890, 40), "rate": 0, "nfft": 512, "navg": 4},
+}
+C5_PROFILE = RadioProfile(
+    key="c5", bands=C5_BANDS, rates=RATE_HZ,
+    rx_windows=((2130, 2730), (4790, 5990)), bandwidths=(0, 11, 16, 24, 32, 40),
+    default_band="2.4", tune_step=1.0, frequency_digits=0,
+    modes=("PANO", "LIVE", "BLE", "WIFI", "VTX"), continuous=True,
+    capture_description="SPECTRUMHOG capture from XIAO ESP32-C5 (device I/Q orientation: negate Q)",
+)
+
+
+def _rtl_band(name, low, high):
+    return {"name": name, "f0": low, "f1": high, "centres": (low + 0.5, high - 0.5, 1),
+            "rate": 0, "nfft": 512, "navg": 4}
+
+
+AIOV2_PROFILE = RadioProfile(
+    key="aiov2",
+    bands={"fm": _rtl_band("FM broadcast", 88, 108),
+           "air": _rtl_band("Airband", 118, 138),
+           "2m": _rtl_band("2 m", 144, 148),
+           "70cm": _rtl_band("70 cm", 430, 440),
+           "ism": _rtl_band("ISM 868 MHz", 863, 870)},
+    rates={0: 2_400_000, 1: 2_048_000, 2: 1_024_000},
+    rx_windows=((0.1, 1740),), bandwidths=(0,), default_band="fm",
+    tune_step=0.01, frequency_digits=3, modes=("PANO", "LIVE"), continuous=False,
+    capture_description="SPECTRUMHOG capture from AIO v2 RTL-SDR (signed I/Q, standard orientation)",
+)

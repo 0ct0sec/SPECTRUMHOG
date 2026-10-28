@@ -138,7 +138,8 @@ def _median_smooth(work: np.ndarray, f0: float, f1: float, width_mhz: float = SM
 
 def find_peaks(db, f0: float, f1: float, *, floor_db: Optional[float] = None,
                snr_db: float = SNR_DB, valley_db: float = VALLEY_DB,
-               skirt_db: float = SKIRT_DB, limit: int = PEAK_LIMIT) -> list:
+               skirt_db: float = SKIRT_DB, limit: int = PEAK_LIMIT,
+               smooth_mhz: float = SMOOTH_MHZ) -> list:
     """Signals above the floor, one per hump.
 
     Detection runs on a short median smooth, so a ripply Wi-Fi top is one
@@ -160,7 +161,7 @@ def find_peaks(db, f0: float, f1: float, *, floor_db: Optional[float] = None,
         return []
     work[bad] = -300.0
     thr = floor_db + snr_db
-    smooth = _median_smooth(work, f0, f1)
+    smooth = _median_smooth(work, f0, f1, smooth_mhz)
     # Compare both ends of a flat run with its outside neighbours. Checking
     # only the last bin mistakes every descending flat shoulder for another
     # maximum and shifts the reported centre when the spectrum is reversed.

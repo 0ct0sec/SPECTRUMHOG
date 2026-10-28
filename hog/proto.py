@@ -181,15 +181,21 @@ class Capture:
     t0_us: int = 0
 
 
-def find_port() -> Optional[str]:
-    """The first Espressif USB Serial/JTAG port, else the first ttyACM."""
+def find_port(*, espressif_only: bool = False) -> Optional[str]:
+    """Find Espressif USB Serial/JTAG, optionally falling back to any ttyACM.
+
+    Receiver auto-selection uses the strict match so another serial device
+    cannot take priority over a connected RTL-SDR. Explicit C5 operation keeps
+    the legacy fallback for boards whose USB identity is unavailable.
+    """
     ports = list(serial.tools.list_ports.comports())
     for p in ports:
         if (p.vid, p.pid) == ESPRESSIF_USB:
             return p.device
-    for p in ports:
-        if "ttyACM" in p.device:
-            return p.device
+    if not espressif_only:
+        for p in ports:
+            if "ttyACM" in p.device:
+                return p.device
     return None
 
 

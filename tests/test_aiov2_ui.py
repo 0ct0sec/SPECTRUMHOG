@@ -1,0 +1,142 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""AIO controls, source metadata and decimal tuning agree on the screen."""
+import unittest
+from unittest.mock import Mock, patch
+
+import numpy as np
+
+from hog.aiov2 import AIOV2Radio
+from hog.app import App
+from hog.engine import configure_start
+from hog.proto import Capture, Spectrum
+from hog.radios import AIOV2_PROFILE
+
+
+class AIOV2UITests(unittest.TestCase):
+    def setUp(self):
+        self.app = App(lambda: None, headless=True, size=(124, 27))
+        self.addCleanup(self.app.scr.out.close)
+        self.app.state.profile = AIOV2_PROFILE
+        configure_start(self.app.state, "fm", "PANO")
+
+    def press(self, *keys):
+        for key in keys:
+            self.app.handle_key(key)
+        self.app.engine._drain_cmds()
+
+    def test_decimal_entry_arrow_keys_and_capture_keep_the_frequency(self):
+        self.press("f", *"125.125", "ENTER", "3", "RIGHT", "RIGHT", "LEFT")
+        self.assertEqual(self.app.state.centre_mhz, 125.135)
+        self.app.state.rate = 1
+        self.app.open_overlay("capture")
+        self.assertEqual(self.app._capture_settings, (125.135, 1))
+        self.assertIn("125.135 MHz, rate 2.048 MS/s", self.app.overlay.lines[0])
+
+    def test_tuning_and_capture_prompts_keep_khz_precision_above_one_ghz(self):
+        self.press("f", *"1090.125", "ENTER")
+        self.assertEqual(self.app.state.centre_mhz, 1090.125)
+        self.assertEqual(self.app.toast, "tune 1090.125 MHz")
+        self.app.state.connected = True
+        self.app.open_overlay("capture")
+        self.assertIn("1090.125 MHz", self.app.overlay.lines[0])
+        self.app.handle_key("ENTER")
+        self.assertEqual(self.app.engine.cmds.get_nowait(), ("capture", (16384, 1090.125, 0)))
+
+    def test_buffered_preset_changes_cycle_every_band_and_restore_fm_cursor(self):
+        self.press("RIGHT", "2", "2", "2", "2")
+        self.assertEqual(self.app.state.band, "ism")
+        self.press("1")
+        self.assertEqual(self.app.state.band, "fm")
+        self.assertEqual(self.app.state.centre_mhz, 98.01)
+
+    def test_unavailable_modes_and_panels_keep_the_current_view(self):
+        self.press("3")
+        for key in ("4", "5", "6", "S", "W", "o"):
+            with self.subTest(key=key):
+                self.press(key)
+                self.assertEqual(self.app.state.mode, "LIVE")
+                self.assertIsNone(self.app.overlay)
+                self.assertIn("unavailable", self.app.toast)
+        self.press("t")
+        self.assertFalse(self.app.state.continuous)
+        self.assertIn("does not support", self.app.state.error)
+
+    def test_live_spectrum_with_rtl_rate_is_visible_and_describes_its_gain(self):
+        app, s = self.app, self.app.state
+        s.mode, s.centre_mhz, s.rate = "LIVE", 125.125, 1
+        s.connected, s.device, s.fw = True, "AIO v2 RTL-SDR", "librtlsdr"
+        s.gain_values, s.gain = (0, 90, 140), 1
+        db = np.full(s.nfft, -70, dtype=float)
+        db[700:710] = -20
+        app.engine.radio = Mock()
+        app.engine.radio.spec.return_value = Spectrum(
+            s.centre_mhz, s.nfft, 2_048_000, (db * 100).astype("<i2").tobytes())
+        app.engine._live_once()
+        app.draw()
+        text = app.scr.dump_text()
+        self.assertTrue(app.signals)
+        self.assertIn("LIVE 125.125 MHz", text)
+        self.assertIn("gain 9.0 dB", text)
+        self.assertIn("2.048 MS/s", text)
+        self.assertNotIn("waiting for a spectrum", text)
+        # A later tune must clear the old waterfall even within 0.1 MHz.
+        old_key = app.wf_mode
+        s.centre_mhz += 0.01
+        app.engine.radio.spec.return_value.mhz = s.centre_mhz
+        app.engine._live_once()
+        app.draw()
+        self.assertNotEqual(app.wf_mode, old_key)
+
+    def test_trackball_keeps_sub_megahertz_tuning(self):
+        self.app._plot = (10, 4, 101, 10, 124, 126.5)
+        self.app._handle_mouse(0, 56, 6, True)
+        self.assertEqual(self.app._pointer_mhz, 125.125)
+
+    def test_fft_tone_frequency_and_signal_selection_share_bin_centres(self):
+        app, s = self.app, self.app.state
+        s.mode, s.centre_mhz, s.nfft, s.navg = "LIVE", 100.125, 512, 4
+        offset = 37
+        expected_mhz = s.centre_mhz + offset * 2.4 / s.nfft
+        tone = 64 * np.exp(2j * np.pi * offset * np.arange(s.nfft * s.navg) / s.nfft)
+        iq = np.column_stack((tone.real, tone.imag)).round().astype(np.int8).tobytes()
+        radio = AIOV2Radio()
+        radio.set_freq = Mock()
+        radio.capture = Mock(return_value=Capture(s.nfft * s.navg, 2_400_000, s.centre_mhz, iq))
+        app.engine.radio = radio
+        app.engine._live_once()
+        app.draw()
+        self.assertTrue(app.signals)
+        self.assertAlmostEqual(app.signals[0].mhz, expected_mhz, places=8)
+        app.open_overlay("signals")
+        app.handle_key("ENTER")
+        app.engine._drain_cmds()
+        self.assertAlmostEqual(s.centre_mhz, expected_mhz, delta=0.001)
+
+    def test_interactive_loop_applies_a_small_trackball_retune(self):
+        app = self.app
+        app.headless = False
+        app.state.mode, app.state.centre_mhz, app.state.rate = "LIVE", 125.125, 2
+        app._plot = (10, 4, 101, 10, 124.613, 125.637)
+        # One column right of centre is about 10 kHz at this sample rate.
+        with patch.object(app.engine, "start"), patch.object(app.engine, "join"), \
+                patch.object(app.engine, "post") as post, \
+                patch.object(app, "_setup_tty"), patch.object(app, "_restore_tty"), \
+                patch.object(app.scr, "enter"), patch.object(app.scr, "leave"), \
+                patch.object(app, "splash"), patch.object(app, "draw"), \
+                patch.object(app, "_read_key", side_effect=[("mouse", 0, 62, 6, True), None]):
+            app.run(frames=1)
+        post.assert_any_call("centre", 125.135)
+
+    def test_help_and_diagnostics_describe_the_selected_radio(self):
+        self.press("h")
+        self.app.draw()
+        text = self.app.scr.dump_text()
+        self.assertIn("AIO V2 / RTL-SDR", text)
+        self.assertIn("10 kHz", text)
+        self.press("ESC", "i")
+        self.assertTrue(any("HF direct sampling" in line for line in self.app.overlay.lines))
+        self.assertFalse(any("HOGSTAT" in line for line in self.app.overlay.lines))
+
+
+if __name__ == "__main__":
+    unittest.main()

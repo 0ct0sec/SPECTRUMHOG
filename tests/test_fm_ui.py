@@ -117,6 +117,18 @@ class FMUITests(unittest.TestCase):
         for expected in ("FM audio", "aplay", "j/k", "-/+", "100 kHz", "Esc stop"):
             self.assertIn(expected, text)
 
+    def test_seek_progress_from_engine_is_shown_once(self):
+        self.app.handle_key("4")
+        self.app.handle_key("k")
+        self.app.engine._drain_cmds()
+        progress = self.app.state.fm_status
+        self.assertTrue(progress.startswith("Seeking 1/"))
+        for size in ((124, 27), (40, 12)):
+            with self.subTest(size=size):
+                self.app.scr.resize(size)
+                self.app.draw()
+                self.assertEqual(self.app.scr.dump_text().count(progress), 1)
+
 
 class FMLaunchTests(unittest.TestCase):
     def test_launch_defaults_to_broadcast_centre_even_with_another_panorama_band(self):

@@ -600,6 +600,10 @@ class Engine(threading.Thread):
                 value = args[0]
                 if value is not None and (type(value) is not int or _clamp_gain(value, s.gain_range) != value):
                     raise HogError("gain must be %d to %d in steps of %d" % s.gain_range)
+                if s.mode in (*AUDIO_MODES, "ADSB") and value == s.gain:
+                    # Repeated AGC or a step at the gain limit must not drop
+                    # audio or erase the aircraft decoder's tracked messages.
+                    return False
                 self._stop_streams()
                 with self.lock:
                     if s.gain != value:
@@ -617,6 +621,8 @@ class Engine(threading.Thread):
                 self.log("gain %s" % ("AGC" if args[0] is None else args[0]))
                 return False
             if cmd == "bandwidth":
+                if s.mode in (*AUDIO_MODES, "ADSB") and int(args[0]) == s.bandwidth:
+                    return False
                 self._stop_streams()
                 with self.lock:
                     if s.bandwidth != int(args[0]):

@@ -9,6 +9,10 @@ from .aircraft import SOURCE_TTL
 
 
 MAX_AGE_S = 60.0
+_COMPACT_HEADER = "%-7s %-8s %8s %5s" % ("ICAO", "CALLSIGN", "ALT ft", "AGE s")
+_TELEMETRY_HEADER = "%-7s %-8s %8s %7s %7s %9s %6s %5s" % (
+    "ICAO", "CALLSIGN", "ALT ft", "GS kt", "TRK deg", "V/S fpm", "SQUAWK", "AGE s")
+_POSITION_HEADER = _TELEMETRY_HEADER + " %10s %11s" % ("LAT deg", "LON deg")
 
 
 def source_is_fresh(snapshot, now=None):
@@ -56,24 +60,22 @@ def rows(snapshot, now=None):
 
 
 def table_header(width):
-    if width >= 105:
-        return "%-7s %-8s %8s %7s %7s %9s %6s %5s %10s %11s" % (
-            "ICAO", "CALLSIGN", "ALT ft", "GS kt", "TRK deg", "V/S fpm", "SQUAWK", "AGE s", "LAT deg", "LON deg")
-    if width >= 75:
-        return "%-7s %-8s %8s %7s %7s %9s %6s %5s" % (
-            "ICAO", "CALLSIGN", "ALT ft", "GS kt", "TRK deg", "V/S fpm", "SQUAWK", "AGE s")
-    return "%-7s %-8s %8s %5s" % ("ICAO", "CALLSIGN", "ALT ft", "AGE s")
+    if width >= len(_POSITION_HEADER):
+        return _POSITION_HEADER
+    if width >= len(_TELEMETRY_HEADER):
+        return _TELEMETRY_HEADER
+    return _COMPACT_HEADER
 
 
 def table_row(row, width):
     base = (value(row, "hex").upper()[:7], value(row, "flight")[:8], value(row, "alt_baro", "%.0f"))
     age = value(row, "_age", "%.1f")
-    if width >= 75:
+    if width >= len(_TELEMETRY_HEADER):
         vertical = value(row, "baro_rate", "%+.0f")
         line = "%-7s %-8s %8s %7s %7s %9s %6s %5s" % (
             *base, value(row, "gs", "%.1f"), value(row, "track", "%.0f"),
             vertical, value(row, "squawk"), age)
-        if width >= 105:
+        if width >= len(_POSITION_HEADER):
             line += " %10s %11s" % (value(row, "lat", "%.5f"), value(row, "lon", "%.5f"))
         return line
     return "%-7s %-8s %8s %5s" % (*base, age)

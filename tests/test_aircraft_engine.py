@@ -118,6 +118,24 @@ class AircraftEngineTests(unittest.TestCase):
                 self.decoder.feed.assert_not_called()
                 self.assertIsNone(e._aircraft_decoder)
 
+    def test_unchanged_receiver_settings_preserve_aircraft_decoder(self):
+        for gain, command, args in ((None, "gain", (None,)),
+                                    (0, "control", ("g",)),
+                                    (127, "control", ("G",)),
+                                    (None, "bandwidth", (0,))):
+            with self.subTest(command=command, args=args, gain=gain):
+                e = self.engine(gain=gain)
+                e._aircraft_once()
+                e._apply(command, args)
+                e._aircraft_once()
+                self.decoder.start.assert_called_once()
+                self.decoder.close.assert_not_called()
+                e.radio.stop_stream.assert_not_called()
+                e.radio.gain_hardware.assert_not_called()
+                e.radio.gain_manual.assert_not_called()
+                e.radio.bandwidth.assert_not_called()
+                self.assertEqual(self.decoder.feed.call_count, 2)
+
     def test_panorama_exit_restores_saved_band_cursor(self):
         e = self.engine()
         e.state.band_mhz["fm"] = 99.4

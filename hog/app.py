@@ -468,8 +468,9 @@ class App:
             rate = 0 if self.state.mode in (*AUDIO_MODES, "ADSB") else self.state.rate
             self._capture_settings = (round(self.state.centre_mhz, profile.frequency_digits), rate)
         centre, rate = self._capture_settings
-        return ["Snapshot at %s, rate %g MS/s" % (widgets.fmt_mhz(centre, profile.frequency_digits), profile.rates[rate] / 1_000_000),
-                "16384 samples -> captures/*.cs8 + .sigmf-meta", "", "Enter capture   Esc cancel"]
+        lines = ["Snapshot at %s, rate %g MS/s" % (widgets.fmt_mhz(centre, profile.frequency_digits), profile.rates[rate] / 1_000_000),
+                 "16384 samples -> captures/*.cs8 + .sigmf-meta", "", "Enter capture   Esc cancel"]
+        return wrap_lines(lines, max(20, self.scr.w - 10))
 
     def open_overlay(self, kind: str, mhz: Optional[float] = None):
         s = self.state
@@ -1069,11 +1070,18 @@ class App:
                 if mode in VOICE_MODES:
                     status = "SQL %g dB %s | %s" % (squelch_db, "OPEN" if squelch_open else "closed", status)
                 if fm_seeking:
-                    status = "Seeking %d/%d - %s" % (fm_scan_position, fm_scan_total, status)
+                    progress = "Seeking %d/%d" % (fm_scan_position, fm_scan_total)
+                    if status != progress:
+                        status = "%s - %s" % (progress, status)
                 elif fm_snr is not None:
                     status += " | estimated SNR %.1f dB" % fm_snr
-                scr.put(ix + 1, iy, status, theme.YELLOW if fm_seeking else theme.CYAN, maxw=iw - 2)
-                iy, ih = iy + 1, ih - 1
+                # Compact audio has no plot; use its spare rows for status so
+                # squelch and seek prefixes do not hide playback errors.
+                status_lines = wrap_lines([status], iw - 2) if ih < 10 else [status]
+                status_lines = status_lines[:max(1, ih - 2)]
+                for offset, line in enumerate(status_lines):
+                    scr.put(ix + 1, iy + offset, line, theme.YELLOW if fm_seeking else theme.CYAN, maxw=iw - 2)
+                iy, ih = iy + len(status_lines), ih - len(status_lines)
             if mode not in AUDIO_MODES or ih >= 9:
                 self._draw_spectrum_area(ix, iy, iw, ih, mode, band, pano, pano_peak, live, live_peak,
                                          pano_f0, pano_f1, live_f0, live_f1, wf_row, aps,

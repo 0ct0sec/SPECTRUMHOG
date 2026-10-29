@@ -138,6 +138,24 @@ class FMEngineTests(unittest.TestCase):
         self.assertTrue(e._needs_sync)
         self.assertIsNone(e._fm_output)
 
+    def test_unchanged_receiver_controls_preserve_audio_stream(self):
+        for gain, command, args in ((None, "gain", (None,)),
+                                    (0, "control", ("g",)),
+                                    (127, "control", ("G",)),
+                                    (None, "control", ("b",))):
+            with self.subTest(command=command, args=args, gain=gain):
+                e = self.engine(gain=gain)
+                e._fm_once()
+                e._apply(command, args)
+                e._fm_once()
+                self.output.close.assert_not_called()
+                e.radio.stop_stream.assert_not_called()
+                e.radio.gain_hardware.assert_not_called()
+                e.radio.gain_manual.assert_not_called()
+                e.radio.bandwidth.assert_not_called()
+                self.assertEqual(self.output.write.call_count, 2)
+                e.radio.set_freq.assert_called_once_with(97.75)
+
     def test_failed_stream_stop_defers_gain_until_resync(self):
         e = self.engine()
         e._fm_once()

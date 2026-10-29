@@ -74,6 +74,22 @@ class VoiceDemodulatorTests(unittest.TestCase):
                 self.assertTrue(decoder.squelch_open)
                 self.assertGreater(np.std(monitored), 0.01)
 
+    def test_noise_does_not_open_squelch_during_stream_startup(self):
+        for mode in ("AM", "NFM"):
+            with self.subTest(mode=mode):
+                raw = np.random.default_rng(3).normal(0, 20, fm.BLOCK_SAMPLES * 2)
+                raw = raw.round().clip(-128, 127).astype(np.int8).tobytes()
+                decoder = voice.Demodulator(mode)
+                audio = decoder.process(raw)
+                self.assertFalse(decoder.squelch_open)
+                np.testing.assert_array_equal(audio, np.zeros(len(audio)))
+
+                # Explicit monitoring should not wait for a signal estimate.
+                monitor = voice.Demodulator(mode, squelch_db=0)
+                monitored = monitor.process(raw)
+                self.assertTrue(monitor.squelch_open)
+                self.assertGreater(np.std(monitored[:voice.AUDIO_RATE // 50]), 0.01)
+
     def test_gate_closes_after_a_transmission_ends(self):
         decoder = voice.Demodulator("NFM")
         decoder.process(iq_bytes(transmission("NFM", fm.BLOCK_SAMPLES * 2)))

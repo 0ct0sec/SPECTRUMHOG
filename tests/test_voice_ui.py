@@ -105,6 +105,34 @@ class VoiceUITests(unittest.TestCase):
         for expected in ("5  NFM", "6  AM", "6.25 kHz", "squelch", "encrypted"):
             self.assertIn(expected, help_text)
 
+    def test_compact_audio_status_keeps_playback_error_and_controls_readable(self):
+        self.app.scr.resize((40, 12))
+        s = self.app.state
+        for mode in ("FM", "NFM", "AM"):
+            with self.subTest(mode=mode):
+                s.mode = mode
+                s.fm_status = "Audio playback needs aplay (install alsa-utils)"
+                self.app.draw()
+                text = self.app.scr.dump_text()
+                for expected in ("aplay", "alsa-utils", "-/+ volume", "m mute"):
+                    self.assertIn(expected, text)
+                if mode != "FM":
+                    self.assertIn("SQL 8 dB closed", text)
+
+    def test_capture_details_survive_terminal_resize(self):
+        s = self.app.state
+        s.mode, s.centre_mhz, s.rate = "NFM", 145.50625, 2
+        self.app.open_overlay("capture")
+        self.app.scr.resize((40, 12))
+        self.app.draw()
+        text = self.app.scr.dump_text()
+        for expected in ("145.50625 MHz", "rate 2.4 MS/s", "captures/*.cs8", ".sigmf-meta"):
+            self.assertIn(expected, text)
+        self.assertEqual(self.app._capture_settings, (145.50625, 0))
+        self.app.scr.resize((124, 27))
+        self.app.draw()
+        self.assertIn("145.50625 MHz, rate 2.4 MS/s", self.app.scr.dump_text())
+
 
 if __name__ == "__main__":
     unittest.main()

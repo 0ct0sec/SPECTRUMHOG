@@ -26,8 +26,9 @@ class Demodulator:
     NFM uses 2.5 kHz nominal deviation and 530 us de-emphasis. AM uses envelope
     detection with carrier tracking. Both have a 300 Hz to 3 kHz speech
     filter. ``squelch_db <= 0`` monitors the channel continuously; the gate
-    has up to 3 dB hysteresis, a 100 ms
-    hold and a short fade. ``snr_db`` and ``squelch_open`` describe the latest
+    has up to 3 dB hysteresis, a 100 ms hold and a short fade. Allow 20 ms
+    for the power estimates to settle before opening on a new stream.
+    ``snr_db`` and ``squelch_open`` describe the latest
     sample. They cannot identify an agency or distinguish voice from data.
     """
 
@@ -65,6 +66,7 @@ class Demodulator:
         self._dc_input = self._dc_output = 0.0
         self._hold = 0
         self._gate = 1.0 if self.squelch_open else 0.0
+        self._settle = AUDIO_RATE // 50
 
     @staticmethod
     def _threshold(value):
@@ -115,6 +117,7 @@ class Demodulator:
         carrier, last = self._carrier, self._deemphasis
         xlast, ylast = self._dc_input, self._dc_output
         opened, hold, gate = self.squelch_open, self._hold, self._gate
+        settle = self._settle
         gains = np.empty(len(audio), dtype=np.float32)
         for index, value in enumerate(audio):
             power = smoothing * power + (1 - smoothing) * float(signal_power[index])
@@ -122,6 +125,11 @@ class Demodulator:
             reference = max(background, 1e-12)
             above_open = power > reference * threshold
             above_close = power > reference * close_threshold
+            if settle:
+                # The first FIR transients can have a large power ratio even
+                # on noise, otherwise opening a full 100 ms squelch hold.
+                settle -= 1
+                above_open = above_close = False
             if monitor or above_open:
                 opened, hold = True, AUDIO_RATE // 10
             else:
@@ -153,6 +161,7 @@ class Demodulator:
         self._carrier, self._deemphasis = carrier, last
         self._dc_input, self._dc_output = xlast, ylast
         self._hold, self._gate, self.squelch_open = hold, gate, opened
+        self._settle = settle
         self.snr_db = max(-60.0, min(60.0, 10 * math.log10(max(power, 1e-18) / max(background, 1e-12))))
         audio = self._audio.process(audio)
         return (np.clip(audio, -1, 1) * gains).astype(np.float32)

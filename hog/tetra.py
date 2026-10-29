@@ -8,7 +8,7 @@ Start a new decoder after any discontinuity (retuning, gain, pause, reconnect).
 from __future__ import annotations
 
 import collections
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import math
 import os
@@ -47,6 +47,9 @@ class Snapshot:
     encrypted: bool | None = None
     slot_encryption: tuple[bool | None, ...] = (None, None, None, None)
     received_at: float = 0.0
+    frequency_error_hz: float | None = None
+    sync_bursts: int | None = None
+    input_clipped_percent: float | None = None
 
     @property
     def status(self):
@@ -86,9 +89,19 @@ def normalize_snapshot(data, now=None):
         encrypted, slots = None, [None] * 4
     if values["slot"] is None:
         encrypted = None
+    # Older protocol-1 helpers omit these diagnostics. Unknown is preferable
+    # to displaying a zero offset or an invented successful sync count.
+    offset = data.get("frequency_error_hz")
+    if offset is not None and (type(offset) not in (int, float) or
+                              abs(offset) > 18000 or not math.isfinite(offset)):
+        raise HogError("TETRA bridge returned invalid frequency_error_hz")
+    bursts = data.get("sync_bursts")
+    if bursts is not None and (type(bursts) is not int or not 0 <= bursts <= 2**63 - 1):
+        raise HogError("TETRA bridge returned invalid sync_bursts")
     return Snapshot(data["sync"], data["frames"], data["crc_errors"],
                     **values, encrypted=encrypted, slot_encryption=tuple(slots),
-                    received_at=time.monotonic() if now is None else now)
+                    received_at=time.monotonic() if now is None else now,
+                    frequency_error_hz=offset if data["sync"] else None, sync_bursts=bursts)
 
 
 class _AudioInterpolator:
@@ -173,6 +186,7 @@ class Decoder:
         self._failure = ""
         self._started_at = 0.0
         self._interpolator = _AudioInterpolator()
+        self._input_clipped_percent = None
 
     def _check_cancelled(self):
         if self.cancelled():
@@ -203,6 +217,7 @@ class Decoder:
         self._snapshot = Snapshot()
         self._failure = ""
         self._interpolator = _AudioInterpolator()
+        self._input_clipped_percent = None
         self._started_at = time.monotonic()
         try:
             self._process = subprocess.Popen(
@@ -304,6 +319,13 @@ class Decoder:
                 payload = payload[count:]
         except OSError as exc:
             raise self._error("TETRA decoder input failed (%s)" % exc) from exc
+        if iq:
+            samples = np.frombuffer(iq, dtype=np.int8)
+            # ADC rails across the entire sampled span, not channel strength
+            # or a TETRA detection. Include both signed endpoints without abs
+            # overflowing on -128.
+            self._input_clipped_percent = 100.0 * np.count_nonzero(
+                (samples == -128) | (samples == 127)) / samples.size
 
     def snapshot(self):
         self._check_running()
@@ -312,7 +334,7 @@ class Decoder:
         age = time.monotonic() - (result.received_at or self._started_at)
         if age > SOURCE_TTL:
             raise self._error("TETRA decoder stopped publishing status")
-        return result
+        return replace(result, input_clipped_percent=self._input_clipped_percent)
 
     def read_audio(self):
         self._check_running()

@@ -276,8 +276,12 @@ def allocated_frames(hello, granted_usage=4, traffic_usage=4, delay=0, prior_usa
     return np.asarray(out, dtype=np.uint8)
 
 
-def iq(bits, offset=250000):
-    """RRC at 16 samples/symbol, interpolated to the AIO's 2.4 MS/s CS8 stream."""
+def iq(bits, offset=250000, noise=0, clock_ppm=0, dc=0j):
+    """RRC to 2.4 MS/s CS8, with reproducible receiver-clock/RF impairments.
+
+    Noise is standard deviation per I/Q component in signed-byte units. Clock
+    error changes the symbol timing independently of the RF carrier offset.
+    """
     L = 16
     b = 0.35
     t = (np.arange(8 * L + 1) - 4 * L) / L
@@ -303,9 +307,12 @@ def iq(bits, offset=250000):
     impulses[::L] = np.exp(1j * phase)
     base = np.convolve(impulses, h).astype(np.complex64)
     sample_positions = np.arange(len(base))
-    for start in range(0, int(len(base) * 2400000 / 288000), 131072):
-        n = np.arange(start, min(start + 131072, int(len(base) * 2400000 / 288000)))
-        x = n * (288000 / 2400000)
+    step = (288000 / 2400000) * (1 + clock_ppm / 1e6)
+    sample_count = int(len(base) / step)
+    rng = np.random.default_rng(867)
+    for start in range(0, sample_count, 131072):
+        n = np.arange(start, min(start + 131072, sample_count))
+        x = n * step
         z = (
             (
                 np.interp(x, sample_positions, base.real)
@@ -314,6 +321,9 @@ def iq(bits, offset=250000):
             * np.exp(2j * math.pi * offset * n / 2400000)
             * 65
         )
+        if noise:
+            z += noise * (rng.standard_normal(len(n)) + 1j * rng.standard_normal(len(n)))
+        z += dc
         r = np.empty(len(n) * 2, dtype=np.int8)
         r[::2] = np.clip(z.real, -127, 127).astype(np.int8)
         r[1::2] = np.clip(z.imag, -127, 127).astype(np.int8)
@@ -397,7 +407,30 @@ def main(argv=None):
         states[-1]["frames"] == 30 and states[-1]["slot"] == 2,
         "expected 30 clear voice frames on slot 2",
     )
+    reference_pcm = pcm
     print("PASS: Hello Tetra I/Q -> 14,400 PCM samples, bit-exact ETSI reference")
+    require(states[-1].get("sync_bursts", 0) > 0,
+            "CRC-valid sync bursts were not counted; rebuild tools/build_tetra.py")
+    for error in (-4000, 4000):
+        states, pcm = decode(helper, iq(clear_bits, offset=250000 + error))
+        require(
+            hashlib.sha256(pcm).hexdigest() == PCM_SHA256 and states[-1]["frames"] == 30,
+            "%+d Hz carrier error did not recover the reference speech" % error,
+        )
+        require(
+            states[-1]["frequency_error_hz"] is not None
+            and abs(states[-1]["frequency_error_hz"] - error) < 800,
+            "FLL diagnostic does not represent the injected frequency error",
+        )
+        print("PASS: %+d Hz mistuning -> bit-exact reference speech" % error)
+    for clock_error in (-75, 75):
+        states, pcm = decode(helper, iq(clear_bits, offset=252500, noise=12,
+                                        clock_ppm=clock_error, dc=10 + 8j))
+        require(
+            hashlib.sha256(pcm).hexdigest() == PCM_SHA256 and states[-1]["frames"] == 30,
+            "noise/DC/clock impairment changed reference speech at %+d ppm" % clock_error,
+        )
+        print("PASS: noise, DC, +2500 Hz mistuning and %+d ppm clock -> reference speech" % clock_error)
     for label, kwargs in (
         ("idle slot", {}),
         ("new usage on an active slot", dict(granted_usage=5, traffic_usage=5, prior_usage=4)),
@@ -455,6 +488,16 @@ def main(argv=None):
         "unknown call inherited classification on reacquisition",
     )
     print("PASS: sync loss expires identity and clear classification before reacquisition")
+    states, pcm = decode(helper, clear + [gap] + list(iq(clear_bits, offset=246000)))
+    require(
+        pcm == reference_pcm * 2 and states[-1]["frames"] == 60,
+        "FLL did not reopen acquisition after sync loss and -4000 Hz frequency change",
+    )
+    require(
+        all(s["frequency_error_hz"] is None for s in states if not s["sync"]),
+        "unsynchronized FLL state was reported as a measured carrier offset",
+    )
+    print("PASS: sync loss reopens FLL acquisition for a mistuned clear carrier")
     states, pcm = decode(helper, [gap])
     require(
         not pcm and (not any((s["sync"] for s in states))), "no-signal input produced a detection"

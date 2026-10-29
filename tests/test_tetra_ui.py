@@ -72,6 +72,28 @@ class TetraUITests(unittest.TestCase):
         self.assertNotIn("MCC 260", text)
         self.assertNotIn("encryption: clear", text)
 
+    def test_reception_feedback_distinguishes_adc_clipping_from_sync(self):
+        self.tetra(frequency_error_hz=-2490.5, sync_bursts=23, input_clipped_percent=1.25)
+        self.app.draw()
+        text = self.app.scr.dump_text()
+        for expected in ("FLL offset: -2490 Hz", "Sync bursts 23", "ADC clip: 1.25%", "lower gain with g"):
+            self.assertIn(expected, text)
+        self.tetra(sync=False, frequency_error_hz=-2490.5, input_clipped_percent=0)
+        self.app.draw()
+        text = self.app.scr.dump_text()
+        self.assertNotIn("-2490", text)
+        for expected in ("FLL offset: -- (needs sync)", "ADC clip: 0.00%", "--ppm and antenna"):
+            self.assertIn(expected, text)
+
+    def test_clipping_warning_remains_visible_on_smallest_screen(self):
+        s = self.tetra(input_clipped_percent=12.34)
+        s.tetra_status = s.tetra_snapshot.status
+        self.app.scr.resize((40, 12))
+        self.app.draw()
+        text = self.app.scr.dump_text()
+        for expected in ("ADC clip 12.34%", "g lowers gain", "Air encryption:", "Audio slot --"):
+            self.assertIn(expected, text)
+
     def test_paused_disconnected_and_decoder_failure_hide_stale_metadata(self):
         s = self.tetra(encrypted=True)
         cases = [(False, False, "", "USB read timed out"),

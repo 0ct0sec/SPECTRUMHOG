@@ -62,6 +62,22 @@ class SnapshotTests(unittest.TestCase):
             with self.subTest(fields=fields), self.assertRaises(HogError):
                 tetra.normalize_snapshot(document(**fields))
 
+    def test_frequency_evidence_needs_sync_and_older_helpers_stay_unknown(self):
+        result = tetra.normalize_snapshot(document(frequency_error_hz=-2480.5, sync_bursts=42))
+        self.assertEqual((result.frequency_error_hz, result.sync_bursts), (-2480.5, 42))
+        lost = tetra.normalize_snapshot(document(sync=False, frequency_error_hz=-2480.5, sync_bursts=42))
+        self.assertIsNone(lost.frequency_error_hz)
+        self.assertEqual(lost.sync_bursts, 42)
+        old = tetra.normalize_snapshot(document())
+        self.assertIsNone(old.frequency_error_hz)
+        self.assertIsNone(old.sync_bursts)
+        for offset in (True, "10", float("nan"), float("inf"), -18001, 10**1000):
+            with self.subTest(offset=offset), self.assertRaisesRegex(HogError, "frequency_error_hz"):
+                tetra.normalize_snapshot(document(frequency_error_hz=offset))
+        for bursts in (True, -1, 1.5, 2**63):
+            with self.subTest(bursts=bursts), self.assertRaisesRegex(HogError, "sync_bursts"):
+                tetra.normalize_snapshot(document(sync_bursts=bursts))
+
 
 class DecoderTests(unittest.TestCase):
     def test_optional_dependency_and_frequency_validation(self):
@@ -91,6 +107,12 @@ class DecoderTests(unittest.TestCase):
                 patch("hog.tetra.os.write", side_effect=write):
             decoder.feed(original)
         self.assertEqual(written, original)
+        self.assertEqual(decoder._input_clipped_percent, 50.0)
+        decoder._snapshot = tetra.normalize_snapshot(document())
+        self.assertEqual(decoder.snapshot().input_clipped_percent, 50.0)
+        # An empty feed must not replace the last actual ADC measurement.
+        decoder.feed(b"")
+        self.assertEqual(decoder.snapshot().input_clipped_percent, 50.0)
         with self.assertRaisesRegex(HogError, "complete signed I/Q"):
             decoder.feed(b"x")
 

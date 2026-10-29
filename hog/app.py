@@ -124,6 +124,7 @@ def help_lines(width: int, aiov2: bool = False):
             "8  TETRA: experimental single carrier, clear voice",
             "TETRA: tune a downlink; no trunk following or decryption",
             "TETRA: 8 retries a stopped decoder",
+            "TETRA: FLL offset after sync; ADC clip helps set g/G gain",
             "Aircraft: Up/Down select; Enter telemetry; 3/Esc live",
             "Aircraft: fixed 1090 MHz / 2.4 MS/s; Space pause",
             "Presets: FM, airband, 2m, 70cm, 863-870 MHz",
@@ -995,8 +996,11 @@ class App:
                 return "--" if value is None else str(value)
             sync = getattr(snapshot, "sync", False)
             compact = width < 70
+            clipped = getattr(snapshot, "input_clipped_percent", None)
+            clip_warning = compact and clipped is not None and clipped >= 1
             counts = "Sync: %s | Voice frames %s" % ("locked" if sync else "searching", field("frames"))
-            details.append(counts if compact else counts + " | CRC errors " + field("crc_errors"))
+            details.append("ADC clip %.2f%% - g lowers gain" % clipped if clip_warning else
+                           counts if compact else counts + " | CRC errors " + field("crc_errors"))
             if sync:
                 if not compact:
                     details.append("MCC %s | MNC %s | colour %s" % (
@@ -1014,6 +1018,16 @@ class App:
                         field("mcc"), field("mnc"), field("colour_code"), field("crc_errors")))
                 else:
                     details.append("Air encryption: Y indicated / N not indicated / ? unknown")
+            offset = getattr(snapshot, "frequency_error_hz", None) if sync else None
+            bursts = getattr(snapshot, "sync_bursts", None)
+            details.append("FLL offset: %s" % ("%+.0f Hz" % offset if offset is not None else "-- (needs sync)"))
+            if bursts is not None:
+                details[-1] += " | Sync bursts %d" % bursts
+            if clipped is not None and not clip_warning:
+                details.append("ADC clip: %.2f%%%s" % (clipped,
+                    " - lower gain with g" if clipped >= 1 else " | g/G gain"))
+            if not sync:
+                details.append("Check downlink, --ppm and antenna; 3 shows spectrum.")
         elif connected and decoder_error:
             details.append("Resolve the error; press 8 to retry.")
         details.append("Clear voice only; no trunk following.")

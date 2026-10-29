@@ -29,6 +29,26 @@ namespace {
 constexpr double RATE = 2400000;
 constexpr int BLOCK = 32768;
 constexpr double SYNC_AGE = 3.0;
+// SQ5BPF's receiver uses pi/100 for band-edge acquisition. Keeping that
+// bandwidth after lock introduces symbol jitter in this DSP chain, so narrow
+// it after CRC-valid synchronization, and reopen it on loss of that evidence.
+constexpr double ACQUIRE_FLL_BW = M_PI / 100;
+constexpr double TRACK_FLL_BW = 0.006;
+
+// Read protected state through pointers to its real base-class members. The
+// upstream FllProbe instead downcasts an FLL object to a nonexistent derived
+// reader, which is undefined behavior even though its layout happens to match.
+struct FllStateAccess : dsp::loop::FLL {
+    static float frequency(const dsp::loop::FLL& loop) {
+        return (loop.*&FllStateAccess::pcl).freq;
+    }
+};
+struct DemodStateAccess : dsp::demod::PI4DQPSK {
+    static double error_hz(const dsp::demod::PI4DQPSK& demod) {
+        return FllStateAccess::frequency(demod.*&DemodStateAccess::fll) * VFO_RATE / (2 * M_PI);
+    }
+};
+
 struct PendingGrant {
     bool valid = false;
     int usage = -1, encr = -1, speech = -1, e2ee = -1;
@@ -45,7 +65,8 @@ struct Monitor {
     std::array<uint32_t, 4> grant_ssi{};
     std::array<int, 4> grant_usage{{-1, -1, -1, -1}}, grant_encr{{-1, -1, -1, -1}};
     std::array<PendingGrant, 4> pending_grants{};
-    uint64_t frames = 0, crc_errors = 0;
+    uint64_t frames = 0, crc_errors = 0, sync_bursts = 0;
+    double frequency_error_hz = 0;
     int selected = 0;
     bool good_voice = false;
     bool reset_codec = true;
@@ -122,11 +143,16 @@ void status() {
     if (slot) snprintf(selected, sizeof selected, "%d", slot);
     const char* encr = slot && m.display.slot_encr[slot - 1] >= 0
         ? (m.display.slot_encr[slot - 1] ? "true" : "false") : "null";
+    char frequency_error[32] = "null";
+    if (sync && std::isfinite(m.frequency_error_hz) && fabs(m.frequency_error_hz) <= 18000)
+        snprintf(frequency_error, sizeof frequency_error, "%.1f", m.frequency_error_hz);
     int n = snprintf(json, sizeof json,
         "{\"version\":1,\"sync\":%s,\"frames\":%llu,\"crc_errors\":%llu,%s,"
-        "\"slot\":%s,\"encrypted\":%s,\"slot_encryption\":[%s]}",
+        "\"slot\":%s,\"encrypted\":%s,\"slot_encryption\":[%s],"
+        "\"frequency_error_hz\":%s,\"sync_bursts\":%llu}",
         sync ? "true" : "false", (unsigned long long)m.frames,
-        (unsigned long long)m.crc_errors, cells, selected, encr, slots.c_str());
+        (unsigned long long)m.crc_errors, cells, selected, encr, slots.c_str(),
+        frequency_error, (unsigned long long)m.sync_bursts);
     packet('J', json, n);
 }
 
@@ -260,6 +286,7 @@ extern "C" int upper_mac_prim_recv(struct osmo_prim_hdr* op, void* priv) {
         if (!u.crc_ok) ++monitor.crc_errors;
         else if (u.lchan == TETRA_LC_BSCH) {
             auto& m = monitor;
+            ++m.sync_bursts;
             if (!m.classified || m.mcc != m.mac.cell_mcc || m.mnc != m.mac.cell_mnc ||
                 m.cc != m.mac.cell_cc || m.seconds - m.last_sync > SYNC_AGE)
                 clear_classification();
@@ -331,6 +358,7 @@ int main(int argc, char** argv) {
         quiet_end(saved);
         DemodChain chain;
         chain.init();
+        chain.demod.setFllBandwidth(ACQUIRE_FLL_BW);
         auto* in = dsp::buffer::alloc<dsp::complex_t>(BLOCK);
         auto* channel = dsp::buffer::alloc<dsp::complex_t>(BLOCK);
         auto* syms = dsp::buffer::alloc<dsp::complex_t>(BLOCK);
@@ -340,11 +368,14 @@ int main(int argc, char** argv) {
         status();
         uint64_t total = 0, reported = 0;
         bool silent = false;
+        bool tracking = false;
         double last_locked = 0, last_dsp_reset = 0;
         auto reset_dsp = [&]() {
             clear_classification();
             vfo.reset();
             chain.demod.reset();
+            chain.demod.setFllBandwidth(ACQUIRE_FLL_BW);
+            tracking = false;
             monitor.rx = {};
             monitor.rx.burst_cb_priv = &monitor.mac;
             last_dsp_reset = monitor.seconds;
@@ -395,6 +426,11 @@ int main(int argc, char** argv) {
                 if (monitor.classified && !synced()) clear_classification();
             }
             if (synced()) last_locked = monitor.seconds;
+            monitor.frequency_error_hz = DemodStateAccess::error_hz(chain.demod);
+            if (synced() != tracking) {
+                tracking = synced();
+                chain.demod.setFllBandwidth(tracking ? TRACK_FLL_BW : ACQUIRE_FLL_BW);
+            }
             if (total - reported >= RATE / 10) {
                 status();
                 reported = total;

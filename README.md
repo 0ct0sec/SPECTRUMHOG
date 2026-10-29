@@ -171,9 +171,15 @@ source provenance, testing and limitations. Analog modes and aircraft reception
 remain usable without the helper.
 
 The TETRA view reports synchronization, decoded cell identifiers, voice-frame
-counts and CRC errors when available. Encryption status applies to the
-selected audio slot; missing information stays unknown. Signal strength or a
-decoder lock does not establish intelligible speech or identify an agency.
+counts and CRC errors when available. The decoder acquires with a wider
+frequency loop, then narrows it after CRC-valid sync for stable speech. Rebuild
+the helper to pick up this change. `FLL offset` shows the tracked carrier error
+only after sync; `Sync bursts` counts valid synchronization bursts. `ADC clip`
+shows the percentage of I/Q components at the receiver's sample limits across
+the sampled span; lower gain with `g` if clipping persists. These readings help
+check tuning and gain; they do not measure channel SNR. Encryption status
+applies to the selected audio slot; missing information stays unknown. Signal
+strength or a decoder lock does not establish intelligible speech or identify an agency.
 Left/Right and the wheel tune by 6.25 kHz; PgUp/PgDn step 1 MHz. `f` enters
 MHz, `-`/`+` changes volume, `m` mutes, and Space pauses reception. Press `3`
 for live spectrum, or `8` to retry a failed decoder. TETRA has no analog

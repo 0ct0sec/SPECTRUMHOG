@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -173,6 +174,29 @@ class RadioSelectionTests(unittest.TestCase):
         app, *_ = self.launch(["--radio", "aiov2", "--band", "air", "--mode", "PANO", "--frequency", "125.125"])
         self.assertEqual((app.state.band, app.state.mode, app.state.centre_mhz), ("air", "PANO", 125.125))
         self.assertEqual((app.state.pano_f0, app.state.pano_f1), (118.0, 138.0))
+
+    def test_explicit_start_frequency_survives_aircraft_mode_round_trip(self):
+        from hog.engine import Engine
+        for mode in ("PANO", "LIVE", "AM"):
+            with self.subTest(mode=mode):
+                app, *_ = self.launch(["--radio", "aiov2", "--band", "air",
+                                       "--mode", mode, "--frequency", "125.125"])
+                engine = Engine(lambda: None, app.state, threading.Lock())
+                engine._apply("mode", ("ADSB",))
+                self.assertEqual(app.state.centre_mhz, 1090.0)
+                engine._apply("mode", ("PANO",))
+                self.assertEqual(app.state.centre_mhz, 125.125)
+
+    def test_out_of_band_start_frequency_keeps_a_valid_panorama_cursor(self):
+        from hog.engine import Engine
+        for mode, frequency in (("LIVE", "149.9"), ("FM", "99.4"), ("NFM", "149.9"),
+                                ("AM", "149.9"), ("ADSB", "1090")):
+            with self.subTest(mode=mode):
+                app, *_ = self.launch(["--radio", "aiov2", "--band", "air",
+                                       "--mode", mode, "--frequency", frequency])
+                engine = Engine(lambda: None, app.state, threading.Lock())
+                engine._apply("mode", ("PANO",))
+                self.assertEqual(app.state.centre_mhz, 128.0)
 
     def test_exact_serial_and_ppm_reach_every_factory_instance(self):
         from hog.engine import State

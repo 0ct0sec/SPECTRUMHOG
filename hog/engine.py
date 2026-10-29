@@ -412,6 +412,8 @@ class Engine(threading.Thread):
                 return True
             if cmd == "fm_seek_stop" and s.mode == "FM":
                 with self.lock:
+                    if s.fm_seeking:
+                        s.band_mhz["fm"] = s.centre_mhz
                     self._cancel_fm_seek()
                     s.fm_status = "Seek stopped"
                 return True

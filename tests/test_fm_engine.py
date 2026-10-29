@@ -115,6 +115,17 @@ class FMEngineTests(unittest.TestCase):
         self.assertIsNone(e.state.fm_snr_db)
         self.assertIsNone(e.state.wf_acc)
 
+    def test_stopped_seek_frequency_survives_aircraft_round_trip(self):
+        e = self.engine()
+        e.state.band_mhz["fm"] = 98.0
+        e._apply("fm_seek", (1,))
+        self.assertEqual(e.state.centre_mhz, 98.2)
+        e._apply("fm_seek_stop", ())
+        self.assertFalse(e.state.fm_seeking)
+        e._apply("mode", ("ADSB",))
+        e._apply("mode", ("PANO",))
+        self.assertEqual(e.state.centre_mhz, 98.2)
+
     def test_audio_stops_on_pause_tune_mode_change_and_capture(self):
         for command, args in (("paused", (True,)), ("centre", (101.1,)), ("mode", ("LIVE",)),
                               ("capture", (16384,)), ("gain", (12,))):

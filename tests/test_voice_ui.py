@@ -93,6 +93,7 @@ class VoiceUITests(unittest.TestCase):
 
     def test_compact_voice_screen_and_help_show_squelch_and_limits(self):
         s = self.app.state
+        s.connected = True
         s.mode, s.fm_muted = "NFM", True
         s.voice_squelch_db, s.voice_squelch_open = 9, False
         self.app.scr.resize((40, 12))
@@ -108,6 +109,7 @@ class VoiceUITests(unittest.TestCase):
     def test_compact_audio_status_keeps_playback_error_and_controls_readable(self):
         self.app.scr.resize((40, 12))
         s = self.app.state
+        s.connected = True
         for mode in ("FM", "NFM", "AM"):
             with self.subTest(mode=mode):
                 s.mode = mode
@@ -118,6 +120,24 @@ class VoiceUITests(unittest.TestCase):
                     self.assertIn(expected, text)
                 if mode != "FM":
                     self.assertIn("SQL 8 dB closed", text)
+
+    def test_compact_audio_shows_receiver_failure_instead_of_stale_playback(self):
+        self.app.scr.resize((40, 12))
+        s = self.app.state
+        for mode in ("FM", "NFM", "AM"):
+            for error in ("radio failed: RTL-SDR read timed out while receiving samples", ""):
+                with self.subTest(mode=mode, error=error):
+                    s.mode, s.connected, s.error = mode, False, error
+                    s.fm_status, s.fm_snr_db = "Playing", 25.0
+                    s.fm_seeking, s.fm_scan_position, s.fm_scan_total = mode == "FM", 7, 201
+                    s.voice_squelch_open = True
+                    self.app.draw()
+                    text = self.app.scr.dump_text()
+                    for stale in ("Playing", "OPEN", "estimated SNR", "Seeking 7/201"):
+                        self.assertNotIn(stale, text)
+                    for expected in (("radio failed", "RTL-SDR", "timed out", "receiving samples")
+                                     if error else ("connecting...",)):
+                        self.assertIn(expected, text)
 
     def test_capture_details_survive_terminal_resize(self):
         s = self.app.state

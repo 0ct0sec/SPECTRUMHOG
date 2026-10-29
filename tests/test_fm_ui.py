@@ -100,6 +100,7 @@ class FMUITests(unittest.TestCase):
 
     def test_seek_progress_and_mute_are_visible_without_a_spectrum(self):
         s = self.app.state
+        s.connected = True
         s.mode, s.fm_seeking, s.fm_muted = "FM", True, True
         s.fm_scan_position, s.fm_scan_total = 7, 201
         s.fm_status = "Testing 98.7 MHz"
@@ -118,6 +119,7 @@ class FMUITests(unittest.TestCase):
             self.assertIn(expected, text)
 
     def test_seek_progress_from_engine_is_shown_once(self):
+        self.app.state.connected = True
         self.app.handle_key("4")
         self.app.handle_key("k")
         self.app.engine._drain_cmds()

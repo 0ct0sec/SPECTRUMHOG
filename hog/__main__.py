@@ -244,6 +244,9 @@ def main(argv=None):
     configure_start(app.state, band, mode)
     if a.frequency is not None:
         app.state.centre_mhz = a.frequency
+        plan = profile.bands[band]
+        if plan["f0"] <= a.frequency <= plan["f1"]:
+            app.state.band_mhz[band] = a.frequency
     if a.squelch is not None:
         app.state.voice_squelch_db = a.squelch
     app.state.survey_dwell_ms = a.survey_dwell

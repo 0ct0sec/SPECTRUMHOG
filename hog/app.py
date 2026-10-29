@@ -1066,15 +1066,18 @@ class App:
                 acquisition += (continuous, *actual)
             elif mode in AUDIO_MODES:
                 acquisition += (False, 0, nfft, navg)
-                status = "PAUSED" if paused else fm_status or "Starting %s audio..." % mode
-                if mode in VOICE_MODES:
-                    status = "SQL %g dB %s | %s" % (squelch_db, "OPEN" if squelch_open else "closed", status)
-                if fm_seeking:
-                    progress = "Seeking %d/%d" % (fm_scan_position, fm_scan_total)
-                    if status != progress:
-                        status = "%s - %s" % (progress, status)
-                elif fm_snr is not None:
-                    status += " | estimated SNR %.1f dB" % fm_snr
+                if not connected:
+                    status = err or "connecting..."
+                else:
+                    status = "PAUSED" if paused else fm_status or "Starting %s audio..." % mode
+                    if mode in VOICE_MODES:
+                        status = "SQL %g dB %s | %s" % (squelch_db, "OPEN" if squelch_open else "closed", status)
+                    if fm_seeking:
+                        progress = "Seeking %d/%d" % (fm_scan_position, fm_scan_total)
+                        if status != progress:
+                            status = "%s - %s" % (progress, status)
+                    elif fm_snr is not None:
+                        status += " | estimated SNR %.1f dB" % fm_snr
                 # Compact audio has no plot; use its spare rows for status so
                 # squelch and seek prefixes do not hide playback errors.
                 status_lines = wrap_lines([status], iw - 2) if ih < 10 else [status]

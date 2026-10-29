@@ -63,6 +63,7 @@ Receiver selection stays fixed for that run; reconnects reopen the same type.
 /usr/bin/python3 -m hog --radio aiov2
 /usr/bin/python3 -m hog --radio aiov2 --band air
 /usr/bin/python3 -m hog --radio aiov2 --frequency 145.525
+/usr/bin/python3 -m hog --radio aiov2 --mode FM --frequency 98.0
 /usr/bin/python3 -m hog --radio aiov2 --device 1 --band 70cm
 /usr/bin/python3 -m hog --list-devices          # USB indices, identities and serials; no TUI
 ```
@@ -97,6 +98,28 @@ be inside the selected preset. The AIO presets are `fm` (88–108 MHz),
 `3` or Enter opens the live view. Tab cycles panorama and live. Left/Right
 and the wheel step 0.01 MHz; PgUp/PgDn step 20 MHz. Press `f` to enter a
 frequency directly.
+
+Press `4` for FM broadcast audio at the cursor (88–108 MHz); from another
+band it starts at 98 MHz. `--mode FM --frequency 98.0` starts listening
+directly. Audio uses the default ALSA output through `aplay`, supplied by
+Debian's `alsa-utils` package. Install it with `sudo apt install alsa-utils`
+if needed. The spectrum and waterfall continue from the same I/Q stream.
+
+In FM audio mode, `j` seeks the previous station and `k` seeks the next,
+wrapping through the broadcast band once. `Esc` stops seeking; manual tuning
+also stops a seek. Left/Right and the wheel tune by 100 kHz, Home/End select
+88/108 MHz, and `f` enters a frequency. `-`/`+` adjusts volume, `m` toggles
+mute, and Space pauses audio and acquisition. Press `3` for live spectrum
+or `1` for the FM panorama. Seeking mutes audio while probing frequencies;
+the display reports progress and the result. Detection uses signal strength
+and occupied bandwidth, so it can miss weak or quiet stations and does not
+identify station names.
+
+FM playback is mono at 48 kHz with 50 microsecond de-emphasis, using continuous
+2.4 MS/s I/Q reads and an offset receiver frequency to keep the station away
+from the DC notch. It does not decode stereo or RDS. Audio output failures
+appear on screen; the receiver remains connected. The C5 cannot tune the
+broadcast FM band and does not provide this mode.
 
 The [manufacturer specifies 0.1–1740 MHz reception](https://hackergadgets.com/products/uconsole-aio-v2),
 with HF direct sampling below 28.8 MHz. The backend selects the Q input for
@@ -134,6 +157,13 @@ Checked on the installed AIO v2 on 2026-10-29: device listing, serial selection,
 -2/+2/0 ppm application and readback, reopening with the same settings,
 HF/tuner transitions, and correction recorded in SigMF descriptions. These
 checks verify driver settings and acquisition, not RF frequency accuracy.
+
+FM audio checked on the installed AIO v2 on 2026-10-29: automatic seek from
+98.2 to 99.4 MHz and back, audible broadcast reception confirmed by the
+operator, and real-time mono playback through the default ALSA output.
+Pause/resume, I/Q capture during listening, gain changes, and returning to
+the saved live-spectrum sample rate passed. This checks those received
+signals and controls; it does not establish sensitivity across the band.
 
 The first hardware check returned repeating data with a constant Q channel
 in both hog and the installed `rtl_sdr` utility. Cycling the SDR rail with

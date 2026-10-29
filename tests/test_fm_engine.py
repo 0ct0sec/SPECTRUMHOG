@@ -1,0 +1,188 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""FM station seek and audio lifecycle without USB or a sound device."""
+import threading
+import unittest
+from unittest.mock import Mock, patch
+
+import numpy as np
+
+from hog import fm
+from hog.engine import Engine, State
+from hog.proto import Capture, HogError
+from hog.radios import AIOV2_PROFILE
+
+
+class FMEngineTests(unittest.TestCase):
+    def engine(self, **overrides):
+        settings = dict(profile=AIOV2_PROFILE, mode="FM", band="fm", centre_mhz=98.0, connected=True)
+        settings.update(overrides)
+        engine = Engine(lambda: None, State(**settings), threading.Lock())
+        radio = Mock(bytes_in=0)
+        raw = np.random.default_rng(4).integers(-40, 40, fm.BLOCK_SAMPLES * 2, dtype=np.int8).tobytes()
+        radio.read_stream.side_effect = lambda *args: Capture(
+            fm.BLOCK_SAMPLES, fm.SAMPLE_RATE, engine.state.centre_mhz + fm.LO_OFFSET_MHZ, raw)
+        engine.radio = radio
+        self.output = Mock()
+        output_class = patch("hog.engine.fm.AudioOutput", return_value=self.output)
+        output_class.start()
+        self.addCleanup(output_class.stop)
+        demod_class = patch("hog.engine.fm.Demodulator")
+        self.demod = demod_class.start().return_value
+        self.demod.process.return_value = np.zeros(4800, dtype=np.float32)
+        self.addCleanup(demod_class.stop)
+        quality = patch("hog.engine.fm.station_quality", return_value=(False, 0.0))
+        self.quality = quality.start()
+        self.addCleanup(quality.stop)
+        self.addCleanup(engine._stop_fm)
+        return engine
+
+    def test_entry_from_another_band_and_tune_validation(self):
+        e = self.engine(mode="LIVE", band="air", centre_mhz=125.5)
+        e._apply("mode", ("FM",))
+        self.assertEqual(e.state.centre_mhz, 98)
+        e._apply("tune", (101.7,))
+        self.assertEqual((e.state.mode, e.state.centre_mhz), ("FM", 101.7))
+        e._apply("tune", (125.5,))
+        self.assertEqual((e.state.mode, e.state.centre_mhz), ("FM", 101.7))
+        self.assertIn("88 to 108", e.state.error)
+
+    def test_c5_rejects_audio_and_seek_without_radio_commands(self):
+        e = Engine(lambda: None, State(), threading.Lock())
+        e._apply("mode", ("FM",))
+        self.assertEqual(e.state.mode, "PANO")
+        e._apply("fm_seek", (1,))
+        self.assertEqual(e.state.mode, "PANO")
+        self.assertIn("AIO", e.state.error)
+
+    def test_contiguous_blocks_feed_audio_and_spectrum_without_snapshots(self):
+        e = self.engine(rate=2)
+        e._fm_once()
+        e._fm_once()
+        e.radio.set_freq.assert_called_once_with(97.75)
+        e.radio.sync.assert_called_once()
+        e.radio.spec.assert_not_called()
+        e.radio.capture.assert_not_called()
+        self.assertEqual(e.radio.read_stream.call_args.args, (fm.BLOCK_SAMPLES, 0))
+        self.assertEqual(self.output.write.call_count, 2)
+        e.radio.stop_stream.assert_not_called()
+        self.assertEqual(e.state.live_rows, 2)
+        self.assertEqual(e.state.live_measurement.key[2], "fm")
+        self.assertAlmostEqual(e.state.live_f0, 97.75 - 1.2 - 2.4 / 2048)
+
+    def test_seek_requires_two_fresh_matching_blocks_without_playing_probes(self):
+        e = self.engine()
+        e._apply("fm_seek", (1,))
+        self.assertEqual(e.state.centre_mhz, 98.2)
+        self.quality.return_value = (True, 25)
+        e._fm_once()
+        self.assertTrue(e.state.fm_seeking)
+        self.output.start.assert_not_called()
+        e._fm_once()
+        self.assertFalse(e.state.fm_seeking)
+        self.assertEqual(e.state.centre_mhz, 98.2)
+        self.assertIn("Station found", e.state.fm_status)
+        self.output.write.assert_called_once()
+
+    def test_seek_wraps_once_and_restores_off_grid_cursor_when_empty(self):
+        for direction in (-1, 1):
+            with self.subTest(direction=direction):
+                e = self.engine(centre_mhz=107.975)
+                e._apply("fm_seek", (direction,))
+                visited = []
+                while e.state.fm_seeking:
+                    visited.append(e.state.centre_mhz)
+                    # Spectrum detection is tested independently; advance the
+                    # same no-hit branch without processing 20 s of fake I/Q.
+                    with e.lock:
+                        e._fm_next_candidate()
+                self.assertEqual(len(visited), len(set(visited)))
+                self.assertEqual(len(visited), e.state.fm_scan_total)
+                self.assertTrue(all(88 <= f <= 108 and abs(f - 107.975) >= .15 for f in visited))
+                self.assertEqual(visited[0], 107.8 if direction < 0 else 88)
+                self.assertEqual(e.state.centre_mhz, 107.975)
+                self.assertIn("No station found", e.state.fm_status)
+                e._fm_once()
+                self.assertIn("No station found", e.state.fm_status)
+
+    def test_manual_tune_cancels_seek_and_erases_candidate_evidence(self):
+        e = self.engine()
+        e._apply("fm_seek", (1,))
+        self.quality.return_value = (True, 25)
+        e._fm_once()
+        e._apply("centre", (100.1,))
+        self.assertFalse(e.state.fm_seeking)
+        self.assertFalse(e._fm_candidate)
+        self.assertIsNone(e.state.fm_snr_db)
+        self.assertIsNone(e.state.wf_acc)
+
+    def test_audio_stops_on_pause_tune_mode_change_and_capture(self):
+        for command, args in (("paused", (True,)), ("centre", (101.1,)), ("mode", ("LIVE",)),
+                              ("capture", (16384,)), ("gain", (12,))):
+            with self.subTest(command=command):
+                e = self.engine()
+                e._capture = Mock()
+                e._fm_once()
+                self.output.reset_mock()
+                e._apply(command, args)
+                self.output.close.assert_called_once()
+                e.radio.stop_stream.assert_called_once()
+                self.assertIsNone(e._fm_demod)
+                self.assertIsNone(e._fm_key)
+
+    def test_failed_stream_stop_preserves_new_mode_and_requests_resync(self):
+        e = self.engine()
+        e._fm_once()
+        e.radio.stop_stream.side_effect = OSError("USB failed during stop")
+        e._apply("mode", ("LIVE",))
+        self.assertEqual(e.state.mode, "LIVE")
+        self.assertTrue(e._needs_sync)
+        self.assertIsNone(e._fm_output)
+
+    def test_queued_retune_does_not_play_old_samples(self):
+        e = self.engine()
+        original_read = e.radio.read_stream.side_effect
+
+        def read(*args):
+            cap = original_read(*args)
+            e.post("centre", 104.5)
+            return cap
+
+        e.radio.read_stream.side_effect = read
+        e._fm_once()
+        self.output.write.assert_not_called()
+        self.assertEqual(e.state.centre_mhz, 104.5)
+
+    def test_audio_failure_does_not_retry_or_disconnect_radio(self):
+        e = self.engine()
+        self.output.start.side_effect = HogError("install alsa-utils for aplay")
+        e._fm_once()
+        e._fm_once()
+        self.assertTrue(e.state.connected)
+        self.assertIn("alsa-utils", e.state.error)
+        self.output.start.assert_called_once()
+        self.assertEqual(len(e.state.log), 1)
+        e._apply("mode", ("LIVE",))
+        e._apply("mode", ("FM",))
+        e._fm_once()
+        self.assertEqual(self.output.start.call_count, 2)
+
+    def test_radio_failure_closes_audio_before_reconnect(self):
+        e = self.engine()
+        e._fm_once()
+        e.radio.read_stream.side_effect = OSError("USB unplugged")
+        self.assertTrue(e._serve())
+        self.output.close.assert_called_once()
+        self.assertFalse(e.state.connected)
+
+    def test_seek_and_mode_commands_resolve_in_queue_order(self):
+        e = self.engine(mode="PANO", centre_mhz=98)
+        e.post("mode", "FM")
+        e.post("fm_seek", -1)
+        e.post("fm_seek_stop")
+        e._drain_cmds()
+        self.assertEqual((e.state.mode, e.state.centre_mhz), ("FM", 97.8))
+        self.assertFalse(e.state.fm_seeking)
+
+
+if __name__ == "__main__":
+    unittest.main()

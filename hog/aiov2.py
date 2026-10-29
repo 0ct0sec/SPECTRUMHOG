@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""AIO v2 RTL-SDR snapshots through the system librtlsdr.
+"""AIO v2 RTL-SDR snapshots and continuous I/Q through system librtlsdr.
 
 The USB handle lives in a separate process. librtlsdr's synchronous USB reads
 have no timeout; terminating that process bounds a stalled read without closing
-a handle another thread is still using. Native driver messages also stay out of
-the terminal UI. No GPIO power rails or bias tee are enabled here.
+a handle another thread is still using. FM uses native asynchronous USB reads
+with a bounded callback queue, stopped before changing the handle's settings.
+Native driver messages stay out of the terminal UI. No GPIO power rails or
+bias tee are enabled here.
 """
 from __future__ import annotations
 
@@ -14,6 +16,8 @@ from dataclasses import dataclass
 import math
 import multiprocessing
 import os
+import queue
+import threading
 import time
 
 import numpy as np
@@ -22,6 +26,10 @@ from .proto import Capture, DeviceInfo, HogCancelled, HogError, Spectrum, clean_
 from .radios import AIOV2_PROFILE
 
 MAX_SAMPLES = 262144
+STREAM_BUFFER_BYTES = 32768
+STREAM_USB_BUFFERS = 12
+STREAM_QUEUE_BLOCKS = 32
+_RTLReadCallback = ct.CFUNCTYPE(None, ct.POINTER(ct.c_ubyte), ct.c_uint32, ct.c_void_p)
 
 
 def _library():
@@ -49,6 +57,8 @@ def _library():
             "get_sample_rate": (ct.c_uint32, [ct.c_void_p]),
             "reset_buffer": (ct.c_int, [ct.c_void_p]),
             "read_sync": (ct.c_int, [ct.c_void_p, ct.c_void_p, ct.c_int, ct.POINTER(ct.c_int)]),
+            "read_async": (ct.c_int, [ct.c_void_p, _RTLReadCallback, ct.c_void_p, ct.c_uint32, ct.c_uint32]),
+            "cancel_async": (ct.c_int, [ct.c_void_p]),
         }
         for name, (result, args) in signatures.items():
             fn = getattr(lib, "rtlsdr_" + name)
@@ -123,6 +133,14 @@ class _RTLDevice:
         self.gains = ()
         self.gain = None
         self.settle = True
+        self._stream_active = False
+        self._read_tail = b""
+        self._async_thread = None
+        self._async_callback = None
+        self._async_queue = None
+        self._async_error = None
+        self._async_done = threading.Event()
+        self._async_stopping = False
         self.t0 = time.monotonic()
 
     def _call(self, name, *args):
@@ -205,12 +223,16 @@ class _RTLDevice:
 
     def close(self):
         if self.dev.value:
+            self._stop_stream()
             dev, self.dev = self.dev, ct.c_void_p()
             self.lib.rtlsdr_close(dev)
 
     def sync(self):
+        self._stop_stream()
         self._call("reset_buffer")
         self.settle = True
+        self._stream_active = False
+        self._read_tail = b""
 
     def set_freq(self, mhz):
         if not math.isfinite(mhz) or not 0.1 <= mhz <= 1740:
@@ -218,6 +240,7 @@ class _RTLDevice:
         hz = int(round(mhz * 1e6))
         if hz == round(self.mhz * 1e6):
             return
+        self._stop_stream()
         # AIO's R860 HF path uses the Q ADC. Blog V4/V4L uses an upconverter,
         # which the Blog driver selects automatically from the USB identity.
         direct = 2 if hz < 28_800_000 and not self.blog_v4 else 0
@@ -247,6 +270,7 @@ class _RTLDevice:
         self._apply_gain()
 
     def _apply_gain(self):
+        self._stop_stream()
         self._call("set_agc_mode", int(self.gain is None))
         # The tuner is bypassed/powered down in HF direct sampling. Retain its
         # requested gain and restore it when returning to the tuner path.
@@ -259,6 +283,7 @@ class _RTLDevice:
     def bandwidth(self, value):
         if value != 0:
             raise HogError("AIO v2 bandwidth follows its sample rate; use bandwidth 0")
+        self._stop_stream()
         # Older ABI-compatible librtlsdr builds choose bandwidth during the
         # sample-rate call and have no explicit tuner-bandwidth function.
         if self.direct == 0 and hasattr(self.lib, "rtlsdr_set_tuner_bandwidth"):
@@ -269,12 +294,93 @@ class _RTLDevice:
         if type(rate) is not int or rate not in AIOV2_PROFILE.rates:
             raise HogError("unsupported AIO v2 sample rate")
         if self.rate != rate:
+            self._stop_stream()
             self._call("set_sample_rate", AIOV2_PROFILE.rates[rate])
             actual = self._call("get_sample_rate")
             if actual <= 0:
                 raise OSError("RTL-SDR returned an invalid sample rate")
             self.rate_hz, self.rate = actual, rate
             self.settle = True
+
+    def _start_stream(self):
+        """Keep USB transfers queued while the parent demodulates/plays a block."""
+        self._async_queue = queue.Queue(maxsize=STREAM_QUEUE_BLOCKS)
+        self._async_done.clear()
+        self._async_error = None
+        self._async_stopping = False
+        self._read_tail = b""
+
+        def receive(buffer, length, context):
+            if self._async_stopping or self._async_error is not None:
+                return
+            if length <= 0 or length > STREAM_BUFFER_BYTES or length % 2:
+                self._async_error = OSError("RTL-SDR returned a malformed asynchronous I/Q block")
+            else:
+                self.bytes_in += length
+                try:
+                    self._async_queue.put_nowait(ct.string_at(buffer, length))
+                except queue.Full:
+                    self._async_error = OSError("RTL-SDR FM I/Q queue overflowed; acquisition could not keep up")
+            if self._async_error is not None:
+                # This API is designed to be called from a read callback.
+                self.lib.rtlsdr_cancel_async(self.dev)
+
+        self._async_callback = _RTLReadCallback(receive)
+
+        def acquire():
+            try:
+                result = self.lib.rtlsdr_read_async(self.dev, self._async_callback, None,
+                                                   STREAM_USB_BUFFERS, STREAM_BUFFER_BYTES)
+                if result < 0 and not self._async_stopping and self._async_error is None:
+                    self._async_error = OSError("RTL-SDR asynchronous USB read failed (%d)" % result)
+            except Exception as exc:
+                self._async_error = OSError("RTL-SDR asynchronous USB read failed: %s" % exc)
+            finally:
+                self._async_done.set()
+
+        self._async_thread = threading.Thread(target=acquire, name="hog-rtl-iq", daemon=True)
+        self._stream_active = True
+        self._async_thread.start()
+
+    def _stop_stream(self):
+        """Cancel/join before touching the handle; a stuck owner must be killed."""
+        thread = self._async_thread
+        if thread is not None:
+            self._async_stopping = True
+            deadline = time.monotonic() + 0.4
+            while thread.is_alive() and time.monotonic() < deadline:
+                # Repeat to cover cancellation racing the native reader's
+                # startup (cancel_async can report not-running at that point).
+                self.lib.rtlsdr_cancel_async(self.dev)
+                thread.join(0.02)
+            if thread.is_alive():
+                # Do not close a handle still used by the native reader. The
+                # parent transport aborts this worker process on OSError.
+                raise OSError("RTL-SDR asynchronous reader did not stop")
+        self._async_thread = self._async_callback = self._async_queue = None
+        self._stream_active = False
+        self._read_tail = b""
+
+    def _read_async(self, size):
+        # Keep the unused end of a USB buffer for the next audio block.
+        data = bytearray(self._read_tail)
+        self._read_tail = b""
+        deadline = time.monotonic() + max(1.0, 2 * size / self.rate_hz)
+        while len(data) < size:
+            if self._async_error is not None:
+                raise self._async_error
+            if self._async_done.is_set():
+                raise OSError("RTL-SDR asynchronous reader stopped")
+            if time.monotonic() >= deadline:
+                raise OSError("RTL-SDR asynchronous reader returned no I/Q data")
+            try:
+                data.extend(self._async_queue.get(timeout=0.05))
+            except queue.Empty:
+                continue
+        if self._async_error is not None:
+            raise self._async_error
+        self._read_tail = bytes(data[size:])
+        return bytes(data[:size])
 
     def _read(self, size):
         data = bytearray()
@@ -290,17 +396,34 @@ class _RTLDevice:
         return bytes(data[:size])
 
     def capture(self, n, rate):
+        return self._capture(n, rate, stream=False)
+
+    def read_stream(self, n, rate):
+        """Read contiguous I/Q, resetting only after configuration or a snapshot."""
+        return self._capture(n, rate, stream=True)
+
+    def stop_stream(self):
+        self._stop_stream()
+
+    def _capture(self, n, rate, stream):
         if type(n) is not int or not 1 <= n <= MAX_SAMPLES:
             raise HogError("RTL-SDR capture needs 1 to %d samples" % MAX_SAMPLES)
         self._set_rate(rate)
         started = time.monotonic()
-        self._call("reset_buffer")
+        if not stream or not self._stream_active or self.settle:
+            self._stop_stream()
+            self._call("reset_buffer")
+            self._read_tail = b""
+            if stream:
+                self._start_stream()
+        reader = self._read_async if stream else self._read
         if self.settle:
             # Discard the first 16384 complex samples after a tuning/settings
             # change, including the tuner/filter settling interval.
-            self._read(32768)
+            reader(32768)
             self.settle = False
-        raw = self._read(n * 2)
+        raw = reader(n * 2)
+        self._stream_active = stream
         iq = (np.frombuffer(raw, dtype=np.uint8).astype(np.int16) - 128).astype(np.int8).tobytes()
         return Capture(n, self.rate_hz, self.mhz, iq, int((time.monotonic() - started) * 1e6),
                        int((started - self.t0) * 1e6))
@@ -323,7 +446,8 @@ def _worker(connection, device, serial, ppm):
                 connection.send(("ok", None, radio.bytes_in))
                 return
             try:
-                if operation not in ("sync", "set_freq", "gain_hardware", "gain_manual", "bandwidth", "capture"):
+                if operation not in ("sync", "set_freq", "gain_hardware", "gain_manual", "bandwidth", "capture",
+                                     "read_stream", "stop_stream"):
                     raise HogError("unknown RTL-SDR operation")
                 result = getattr(radio, operation)(*args)
                 connection.send(("ok", result, radio.bytes_in))
@@ -366,6 +490,7 @@ class AIOV2Radio:
         self.cancelled = lambda: False
         self._process = None
         self._connection = None
+        self._stream_pending = None
 
     def _check_cancelled(self):
         if self.cancelled():
@@ -373,6 +498,7 @@ class AIOV2Radio:
             raise HogCancelled()
 
     def _abort(self):
+        self._stream_pending = None
         connection, self._connection = self._connection, None
         process, self._process = self._process, None
         if connection is not None:
@@ -410,7 +536,7 @@ class AIOV2Radio:
             self._abort()
             raise OSError("RTL-SDR disconnected: %s" % exc) from exc
 
-    def _request(self, operation, *args):
+    def _send(self, operation, *args):
         self._check_cancelled()
         if self._connection is None:
             raise OSError("RTL-SDR is not open")
@@ -419,6 +545,17 @@ class AIOV2Radio:
         except (OSError, EOFError) as exc:
             self._abort()
             raise OSError("RTL-SDR disconnected: %s" % exc) from exc
+
+    def _drain_stream(self, **kwargs):
+        """Consume a prefetched block before another command can own its reply."""
+        self._stream_pending = None
+        return self._reply(**kwargs)
+
+    def _request(self, operation, *args):
+        self._check_cancelled()
+        if self._stream_pending is not None:
+            self._drain_stream()
+        self._send(operation, *args)
         return self._reply()
 
     def open(self):
@@ -449,8 +586,11 @@ class AIOV2Radio:
     def close(self):
         try:
             if self._connection is not None and self._process is not None and self._process.is_alive():
+                deadline = time.monotonic() + 0.3
+                if self._stream_pending is not None:
+                    self._drain_stream(timeout=0.3, cancellable=False)
                 self._connection.send(("close", ()))
-                self._reply(timeout=0.3, cancellable=False)
+                self._reply(timeout=max(0.001, deadline - time.monotonic()), cancellable=False)
         except (HogError, OSError, EOFError):
             pass
         finally:
@@ -479,6 +619,21 @@ class AIOV2Radio:
 
     def capture(self, n, rate):
         return self._request("capture", n, rate)
+
+    def read_stream(self, n, rate):
+        # Prepare the following block while the parent demodulates this one.
+        # Native asynchronous USB acquisition also continues between requests.
+        self._check_cancelled()
+        if self._stream_pending == (n, rate):
+            result = self._drain_stream()
+        else:
+            result = self._request("read_stream", n, rate)
+        self._send("read_stream", n, rate)
+        self._stream_pending = (n, rate)
+        return result
+
+    def stop_stream(self):
+        self._request("stop_stream")
 
     def spec(self, rate, nfft, navg):
         if type(nfft) is not int or nfft not in (256, 512, 1024):

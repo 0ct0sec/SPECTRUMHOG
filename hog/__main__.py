@@ -100,7 +100,8 @@ def main(argv=None):
     ap.add_argument("--dump", help="write the last frame as text")
     ap.add_argument("--size", type=terminal_size, metavar="WxH", help="terminal size WxH, for a headless run (minimum: 40x12)")
     ap.add_argument("--fps", type=frame_rate, default=12.0, help="UI frames per second (default: %(default)s)")
-    ap.add_argument("--mode", choices=["PANO", "LIVE", "BLE"], help="initial mode (default: PANO, or LIVE with --frequency)")
+    ap.add_argument("--mode", choices=["PANO", "LIVE", "BLE", "FM"],
+                    help="initial mode; FM plays broadcast audio on AIO v2 (default: PANO, or LIVE with --frequency)")
     ap.add_argument("--band", choices=["2.4", "5", "5lo", "5hi", "fm", "air", "2m", "70cm", "ism"],
                     help="panorama MHz: C5 2.4 (2400-2520), 5 (5150-5910), 5lo (5150-5350), 5hi (5470-5910); "
                          "AIO v2 fm/air/2m/70cm/ism (default: 2.4 or fm)")
@@ -181,6 +182,11 @@ def main(argv=None):
     mode = a.mode or ("LIVE" if a.frequency is not None else "PANO")
     if mode not in profile.modes:
         ap.error("--mode %s is unavailable on %s; choose %s" % (mode, selected, ", ".join(profile.modes)))
+    if mode == "FM":
+        if a.frequency is not None and not 88 <= a.frequency <= 108:
+            ap.error("--frequency must be 88-108 MHz with --mode FM")
+        if a.frequency is None:
+            a.frequency = 98.0
     if a.survey and selected == "aiov2":
         ap.error("--survey needs the C5 Wi-Fi receiver")
     if a.frequency is not None:

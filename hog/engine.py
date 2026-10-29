@@ -8,6 +8,7 @@ Modes
          engine (CSPEC) when `continuous` is set
   BLE    GFSK packet catcher cycling the three advertising channels
   VTX    PAL/NTSC video line preview, with optional 5.8 GHz preset scan
+  FM     AIO v2 broadcast FM mono audio and station seek
   WIFI   one Wi-Fi survey of both bands (SPECTRUMHOG firmware), then back to the previous mode
 
 Commands from the UI arrive through a queue; results are written under a lock.
@@ -29,7 +30,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import ble, measure, video
+from . import ble, fm, measure, video
 from .proto import HogCancelled, HogError, HogProtocolError, HogTimeout, RATE_HZ, SURVEY_CHANNELS
 from .radios import C5_PROFILE, RadioProfile
 
@@ -178,6 +179,15 @@ class State:
     vtx_measured_at: float = 0.0
     vtx_started_at: float = 0.0
     vtx_gain: Optional[int] = None
+    # Broadcast FM audio uses the AIO's continuous I/Q, also used for the plot.
+    fm_status: str = ""
+    fm_seeking: bool = False
+    fm_direction: int = 1
+    fm_scan_position: int = 0
+    fm_scan_total: int = 0
+    fm_snr_db: Optional[float] = None
+    fm_volume: float = 0.5
+    fm_muted: bool = False
     # misc
     temperature: Optional[float] = None
     bytes_per_s: float = 0.0
@@ -219,6 +229,13 @@ class Engine(threading.Thread):
         self._vtx_scan_index = 0
         self._vtx_scan_plan = video.CHANNELS
         self._vtx_scan_complete = False
+        self._fm_output = None
+        self._fm_demod = None
+        self._fm_key = None
+        self._fm_audio_error = ""
+        self._fm_scan_plan = collections.deque()
+        self._fm_seek_origin = None
+        self._fm_candidate = False
 
     # ------------------------------------------------------------ helpers
     def log(self, msg: str):
@@ -255,6 +272,10 @@ class Engine(threading.Thread):
         """
         s = self.state
         if key in ("LEFT", "RIGHT", "PGUP", "PGDN", "HOME", "END"):
+            if s.mode == "FM":
+                step = {"LEFT": -0.1, "RIGHT": 0.1, "PGUP": -1, "PGDN": 1}.get(key, 0)
+                value = max(88.0, min(108.0, s.centre_mhz + step))
+                return "centre", round(88.0 if key == "HOME" else 108.0 if key == "END" else value, 3)
             if s.mode == "BLE" and key in ("LEFT", "RIGHT"):
                 order = (37, 38, 39)
                 index = order.index(s.ble_channel) if s.ble_channel in order else 0
@@ -316,7 +337,7 @@ class Engine(threading.Thread):
                     name = next((name for name, band in s.profile.bands.items()
                                  if band["f0"] <= mhz <= band["f1"]), None)
                     changed = self._apply("band", (name,)) if name else self._apply("mode", ("LIVE",))
-            elif s.mode not in ("LIVE", "VTX"):
+            elif s.mode not in ("LIVE", "VTX", "FM"):
                 changed = self._apply("mode", ("LIVE",))
             return self._apply("centre", (mhz,)) or changed
         # A radio that is still being opened, or has stopped answering, takes
@@ -328,6 +349,45 @@ class Engine(threading.Thread):
             requested_mode = args[0] if cmd == "mode" else "VTX" if cmd.startswith("vtx_") and cmd != "vtx_close" else None
             if requested_mode and requested_mode not in s.profile.modes:
                 raise HogError("%s does not support %s mode" % (s.profile.key, requested_mode))
+            if cmd.startswith("fm_") and "FM" not in s.profile.modes:
+                raise HogError("FM audio needs the AIO v2 RTL-SDR")
+            if cmd == "fm_seek":
+                if s.mode != "FM":
+                    self._apply("mode", ("FM",))
+                direction = -1 if args and args[0] < 0 else 1
+                self._stop_fm()
+                origin = s.centre_mhz
+                channels = [n / 10 for n in range(880, 1081)]
+                # Skip the current channel and its immediate shoulder. Seeking
+                # should find another station rather than re-detect this one.
+                channels = [f for f in channels if abs(f - origin) >= 0.15]
+                channels.sort(key=lambda f: ((f - origin) * direction) % 20.1)
+                self._fm_scan_plan = collections.deque(channels)
+                self._fm_seek_origin = origin
+                self._fm_candidate = False
+                with self.lock:
+                    s.fm_seeking = True
+                    s.fm_direction = direction
+                    s.fm_scan_position = 0
+                    s.fm_scan_total = len(channels)
+                    self._fm_next_candidate()
+                return True
+            if cmd == "fm_seek_stop" and s.mode == "FM":
+                with self.lock:
+                    self._cancel_fm_seek()
+                    s.fm_status = "Seek stopped"
+                return True
+            if cmd == "fm_volume":
+                delta = float(args[0])
+                if not math.isfinite(delta):
+                    raise HogError("FM volume change must be finite")
+                with self.lock:
+                    s.fm_volume = round(max(0.0, min(1.0, s.fm_volume + delta)), 2)
+                return False
+            if cmd == "fm_mute":
+                with self.lock:
+                    s.fm_muted = not s.fm_muted
+                return False
             if cmd == "survey_control" and "WIFI" not in s.profile.modes:
                 raise HogError("%s does not support Wi-Fi surveys" % s.profile.key)
             if cmd in ("ble_channel", "ble_hop") and "BLE" not in s.profile.modes:
@@ -390,6 +450,8 @@ class Engine(threading.Thread):
                     self._clear_video()
                 return True
             if cmd == "mode":
+                if s.mode != args[0]:
+                    self._stop_fm()
                 with self.lock:
                     if s.mode == args[0]:
                         return False
@@ -398,12 +460,22 @@ class Engine(threading.Thread):
                         self._clear_video()
                     self._prev_mode = s.mode if s.mode != "WIFI" else self._prev_mode
                     s.mode = args[0]
+                    self._cancel_fm_seek()
+                    self._fm_audio_error = ""
+                    if s.mode == "FM":
+                        if not 88 <= s.centre_mhz <= 108:
+                            s.centre_mhz = 98.0
+                        s.fm_status = "Starting FM audio"
+                        s.error = ""
+                        s.live = s.live_peak = s.live_measurement = None
                     s.wf_acc = None
                 return True
             if cmd == "band":
                 name = args[0]
                 if name not in s.profile.bands:
                     raise HogError("unsupported band for %s: %s" % (s.profile.key, name))
+                if s.mode == "FM":
+                    self._apply("mode", ("PANO",))
                 with self.lock:
                     if name == s.band:
                         return False
@@ -425,21 +497,30 @@ class Engine(threading.Thread):
             if cmd == "centre":
                 if not rx_tunable(float(args[0]), s.profile.rx_windows):
                     raise HogError("frequency is outside the receiver")
+                if s.mode == "FM":
+                    if not 88 <= float(args[0]) <= 108:
+                        raise HogError("FM audio tunes 88 to 108 MHz")
+                    self._stop_fm()
                 with self.lock:
-                    if s.centre_mhz != float(args[0]) and s.mode == "LIVE":
+                    if s.centre_mhz != float(args[0]) and s.mode in ("LIVE", "FM"):
                         s.wf_acc = None
                     s.centre_mhz = tuned_mhz(args[0], s.profile)
                     if s.mode == "VTX":
                         self._reset_video_scan()
                         self._clear_video()
+                    if s.mode == "FM":
+                        self._cancel_fm_seek()
+                        s.fm_status = "Tuning %.3f MHz" % s.centre_mhz
+                        s.fm_snr_db = None
                     s.live_peak = None
                     if s.band in s.profile.bands and s.profile.bands[s.band]["f0"] <= s.centre_mhz <= s.profile.bands[s.band]["f1"]:
                         s.band_mhz[s.band] = float(s.centre_mhz)
-                return s.mode in ("LIVE", "VTX")
+                return s.mode in ("LIVE", "VTX", "FM")
             if cmd == "gain":
                 value = args[0]
                 if value is not None and (type(value) is not int or _clamp_gain(value, s.gain_range) != value):
                     raise HogError("gain must be %d to %d in steps of %d" % s.gain_range)
+                self._stop_fm()
                 with self.lock:
                     if s.gain != value:
                         s.wf_acc = None
@@ -456,6 +537,7 @@ class Engine(threading.Thread):
                 self.log("gain %s" % ("AGC" if args[0] is None else args[0]))
                 return False
             if cmd == "bandwidth":
+                self._stop_fm()
                 with self.lock:
                     if s.bandwidth != int(args[0]):
                         s.wf_acc = None
@@ -468,6 +550,10 @@ class Engine(threading.Thread):
                     r.bandwidth(int(args[0]))
                 return False
             if cmd in ("rate", "nfft", "navg", "continuous", "peak_hold", "paused"):
+                if s.mode == "FM" and cmd in ("rate", "nfft", "navg", "continuous"):
+                    return False
+                if cmd == "paused":
+                    self._stop_fm()
                 with self.lock:
                     if cmd in ("rate", "nfft", "navg", "continuous") and getattr(s, cmd) != args[0] and s.mode == "LIVE":
                         s.wf_acc = None
@@ -524,6 +610,7 @@ class Engine(threading.Thread):
                     s.wf_acc = None
                 return False
             if cmd == "capture":
+                self._stop_fm()
                 n = int(args[0]) if args else 16384
                 with self.lock:
                     centre = tuned_mhz(args[1] if len(args) > 1 else s.centre_mhz, s.profile)
@@ -636,6 +723,7 @@ class Engine(threading.Thread):
 
     def _connect(self):
         """Open a radio, replacing one that has stopped answering."""
+        self._stop_fm()
         old = self.radio
         self.radio = None
         if old is not None:
@@ -725,6 +813,7 @@ class Engine(threading.Thread):
         except HogCancelled:
             pass
         finally:
+            self._stop_fm()
             try:
                 if self.radio:
                     self.radio.close()
@@ -752,6 +841,7 @@ class Engine(threading.Thread):
                 # operator just asked for, so it still runs and then returns
                 # to whatever was on screen.
                 if s.paused and s.mode != "WIFI":
+                    self._stop_fm()
                     self._drain_cmds(0.1)
                     continue
                 mode = s.mode
@@ -766,6 +856,8 @@ class Engine(threading.Thread):
                     self._ble_round()
                 elif mode == "VTX":
                     self._vtx_round()
+                elif mode == "FM":
+                    self._fm_once()
                 elif mode == "WIFI":
                     try:
                         self._survey()
@@ -789,8 +881,10 @@ class Engine(threading.Thread):
                 self._bytes_rate()
                 self._drain_cmds(0.0)
             except HogCancelled:
+                self._stop_fm()
                 return False
             except (HogTimeout, HogProtocolError) as e:
+                self._stop_fm()
                 self._needs_sync = True
                 msg = "%s: %s" % ("timeout" if isinstance(e, HogTimeout) else "protocol", e)
                 self.log(msg)
@@ -816,17 +910,20 @@ class Engine(threading.Thread):
                         return True
                     self._wait(0.5)
             except HogError as e:
+                self._stop_fm()
                 self.log("error: %s" % e)
                 with self.lock:
                     s.error = str(e)
                 self._wait(0.2)
             except OSError as e:
+                self._stop_fm()
                 self.log("radio failed: %s" % e)
                 with self.lock:
                     s.connected = False
                     s.error = "radio failed: %s" % e
                 return True
             except Exception as e:  # noqa: BLE001 - a bug must not end the engine thread silently
+                self._stop_fm()
                 self.log("internal error: %s: %s" % (type(e).__name__, e))
                 for line in traceback.format_exc().rstrip().splitlines()[-4:]:
                     self.log("  " + line.strip())
@@ -834,9 +931,145 @@ class Engine(threading.Thread):
                     s.connected = False
                     s.error = "internal error: %s" % type(e).__name__
                 return True
+        self._stop_fm()
         return False
 
     # ------------------------------------------------------------ modes
+    def _stop_fm(self):
+        """Drop queued sound and DSP history before any acquisition gap."""
+        active = self._fm_key is not None
+        output, self._fm_output = self._fm_output, None
+        self._fm_demod = self._fm_key = None
+        self._fm_candidate = False
+        if output is not None:
+            output.close()
+        if active and self.radio is not None:
+            try:
+                self.radio.stop_stream()
+            except HogCancelled:
+                pass  # Shutdown aborts the USB worker as well.
+            except (HogError, OSError) as exc:
+                # Cleanup must preserve queued UI intent and any original
+                # failure. The serve loop will resync/reopen before more I/O.
+                self._needs_sync = True
+                self.log("FM stream stop failed: %s" % exc)
+
+    def _cancel_fm_seek(self):
+        """Caller holds the state lock."""
+        self.state.fm_seeking = False
+        self.state.fm_scan_position = self.state.fm_scan_total = 0
+        self._fm_scan_plan.clear()
+        self._fm_seek_origin = None
+        self._fm_candidate = False
+
+    def _fm_next_candidate(self):
+        """Advance one channel, or restore the cursor after a full pass. Lock held."""
+        s = self.state
+        self._fm_candidate = False
+        s.fm_snr_db = None
+        s.live = s.live_peak = s.live_measurement = s.wf_acc = None
+        if self._fm_scan_plan:
+            s.centre_mhz = self._fm_scan_plan.popleft()
+            s.fm_scan_position += 1
+            s.fm_status = "Seeking %d/%d" % (s.fm_scan_position, s.fm_scan_total)
+        else:
+            s.fm_seeking = False
+            if self._fm_seek_origin is not None:
+                s.centre_mhz = self._fm_seek_origin
+            self._fm_seek_origin = None
+            s.fm_status = "No station found - returned to %.3f MHz" % s.centre_mhz
+
+    def _fm_once(self):
+        """Consume one contiguous I/Q block; seek, audio and plot share it."""
+        s = self.state
+        if "FM" not in s.profile.modes or not 88 <= s.centre_mhz <= 108:
+            raise HogError("FM audio needs AIO v2 tuned from 88 to 108 MHz")
+        key = (s.centre_mhz, s.gain, s.bandwidth)
+        lo = round(s.centre_mhz + fm.LO_OFFSET_MHZ, 6)
+        if key != self._fm_key:
+            self._stop_fm()
+            self.radio.set_freq(lo)
+            self.radio.sync()
+            self._fm_key = key
+        started = time.monotonic()
+        cap = self.radio.read_stream(fm.BLOCK_SAMPLES, 0)
+        acquired_at = time.monotonic()
+        if cap.rate_hz != fm.SAMPLE_RATE or abs(cap.mhz - lo) > 1e-6:
+            raise HogError("FM stream returned unexpected frequency or sample rate")
+        # Apply queued intent before playing the block. A retune or pause must
+        # not send another tenth of a second of the old station to the speaker.
+        self._drain_cmds()
+        if self.stop_flag or s.mode != "FM" or s.paused or self._fm_key != key:
+            self._stop_fm()
+            return
+        found, snr = fm.station_quality(cap.iq, cap.rate_hz, -fm.LO_OFFSET_MHZ * 1e6)
+        with self.lock:
+            s.fm_snr_db = snr
+        self._fm_spectrum(cap, acquired_at, acquired_at - started)
+        if s.fm_seeking:
+            if not found:
+                with self.lock:
+                    self._fm_next_candidate()
+                return
+            if not self._fm_candidate:
+                self._fm_candidate = True
+                with self.lock:
+                    s.fm_status = "Checking %.3f MHz" % s.centre_mhz
+                return
+            with self.lock:
+                s.fm_seeking = False
+                self._fm_scan_plan.clear()
+                self._fm_seek_origin = None
+                s.fm_status = "Station found at %.3f MHz" % s.centre_mhz
+                s.band_mhz["fm"] = s.centre_mhz
+        if self._fm_audio_error:
+            with self.lock:
+                s.fm_status = self._fm_audio_error
+            return
+        try:
+            if self._fm_output is None:
+                self._fm_output = fm.AudioOutput()
+                self._fm_output.start()
+            if self._fm_demod is None:
+                self._fm_demod = fm.Demodulator(cap.rate_hz, -fm.LO_OFFSET_MHZ * 1e6)
+            audio = self._fm_demod.process(cap.iq)
+            self._fm_output.write(audio, s.fm_volume, s.fm_muted)
+            with self.lock:
+                if s.fm_status.startswith(("Starting", "Tuning")) or not s.fm_status:
+                    s.fm_status = "Listening - mono, 50 us de-emphasis"
+        except HogError as exc:
+            # Sound-device errors do not imply a broken radio. Report once,
+            # preserve tuning/seek, and retry audio on the next FM mode entry.
+            self._fm_audio_error = str(exc)
+            self._stop_fm()
+            self.log("FM audio: %s" % exc)
+            with self.lock:
+                s.error = str(exc)
+                s.fm_status = str(exc)
+
+    def _fm_spectrum(self, cap, acquired_at, elapsed):
+        """Use the last FFT averages in the audio block; never reset USB for a plot."""
+        s = self.state
+        nfft, navg = s.nfft, s.navg
+        raw = np.frombuffer(cap.iq, dtype=np.int8)[-2 * nfft * navg:].astype(float).reshape(-1, 2)
+        samples = ((raw[:, 0] + 1j * raw[:, 1]) / 128.0).reshape(navg, nfft)
+        samples -= samples.mean(axis=1, keepdims=True)
+        window = np.hanning(nfft)
+        bins = np.fft.fftshift(np.fft.fft(samples * window, axis=1), axes=1)
+        power = np.mean(np.abs(bins) ** 2, axis=0) / window.sum() ** 2
+        db = 10 * np.log10(np.maximum(power, 1e-32))
+        fs = cap.rate_hz / 1e6
+        half_bin = fs / (2 * nfft)
+        with self.lock:
+            s.live = db
+            s.live_f0, s.live_f1 = cap.mhz - fs / 2 - half_bin, cap.mhz + fs / 2 - half_bin
+            s.live_rows += 1
+            s.live_measurement = self._measure_spectrum(db, s.live_f0, s.live_f1, "fm", acquired_at)
+            s.frames_per_s = 1.0 / max(elapsed, 1e-3)
+            if s.peak_hold:
+                s.live_peak = db.copy() if s.live_peak is None or len(s.live_peak) != len(db) else np.maximum(s.live_peak, db)
+            self._push_row(db, acquired_at)
+
     def _pano_once(self):
         s = self.state
         plan = s.profile.bands[s.band]

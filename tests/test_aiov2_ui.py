@@ -51,7 +51,7 @@ class AIOV2UITests(unittest.TestCase):
 
     def test_unavailable_modes_and_panels_keep_the_current_view(self):
         self.press("3")
-        for key in ("4", "5", "6", "S", "W", "o"):
+        for key in ("5", "6", "S", "W", "o"):
             with self.subTest(key=key):
                 self.press(key)
                 self.assertEqual(self.app.state.mode, "LIVE")

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """RTL-SDR binding, spectral orientation and bounded transport without USB."""
 import ctypes as ct
+import threading
 import unittest
 from unittest.mock import Mock, patch
 
@@ -24,6 +25,9 @@ class FakeRTL:
         self.ppm = 0
         self.payload = bytes(range(256)) * 128
         self.short = None
+        self.async_cancel = threading.Event()
+        self.async_burst = False
+        self.async_length = None
 
     def rtlsdr_get_device_count(self):
         return 1 if self.identities is None else len(self.identities)
@@ -86,6 +90,24 @@ class FakeRTL:
             ct.memmove(buf, raw, size)
         ct.cast(nread, ct.POINTER(ct.c_int))[0] = size
         return self.fail.get("read_sync", 0)
+
+    def rtlsdr_read_async(self, dev, callback, context, buffers, length):
+        self.calls.append(("read_async", buffers, length))
+        self.async_cancel.clear()
+        if "read_async" in self.fail:
+            return self.fail["read_async"]
+        size = length if self.async_length is None else self.async_length
+        raw = (self.payload * ((size + len(self.payload) - 1) // len(self.payload)))[:size]
+        buffer = (ct.c_ubyte * len(raw)).from_buffer_copy(raw)
+        while not self.async_cancel.wait(0 if self.async_burst else 0.001):
+            callback(buffer, size, context)
+        self.calls.append(("async_end",))
+        return 0
+
+    def rtlsdr_cancel_async(self, dev):
+        self.calls.append(("cancel_async",))
+        self.async_cancel.set()
+        return 0
 
     def __getattr__(self, name):
         if not name.startswith("rtlsdr_"):
@@ -356,6 +378,89 @@ class NativeBindingTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaisesRegex(OSError, "malformed"):
                 radio.capture(256, 0)
 
+    def test_stream_retains_usb_packet_tail_and_does_not_reset_between_blocks(self):
+        radio, lib = self.driver()
+        first = radio.read_stream(129, 0)
+        second = radio.read_stream(129, 0)
+        expected = (np.arange(516, dtype=np.int16) % 256 - 128).astype(np.int8)
+        np.testing.assert_array_equal(np.frombuffer(first.iq + second.iq, dtype=np.int8), expected)
+        self.assertEqual([c for c in lib.calls if c[0] == "reset_buffer"], [("reset_buffer",)])
+        self.assertEqual([c for c in lib.calls if c[0] == "read_async"], [("read_async", 12, 32768)])
+        self.assertEqual([c for c in lib.calls if c[0] == "read_sync"], [])
+
+    def test_settings_snapshot_and_sync_end_previous_stream_continuity(self):
+        radio, lib = self.driver()
+        for operation in (lambda: radio.set_freq(100.1), lambda: radio.gain_manual(2),
+                          lambda: radio.bandwidth(0), lambda: radio.capture(256, 0), radio.sync):
+            with self.subTest(operation=operation):
+                radio.read_stream(129, 0)
+                operation()
+                lib.calls.clear()
+                cap = radio.read_stream(129, 0)
+                self.assertEqual(lib.calls[0], ("reset_buffer",))
+                self.assertEqual(cap.iq[:4], bytes((128, 129, 130, 131)))
+        lib.calls.clear()
+        radio.read_stream(129, 1)
+        self.assertIn(("reset_buffer",), lib.calls)
+        self.assertIn(("read_async", 12, 32768), lib.calls)
+
+    def test_async_reader_joins_before_native_mutation_and_close(self):
+        operations = (("set_center_freq", lambda r: r.set_freq(100.1)),
+                      ("set_agc_mode", lambda r: r.gain_manual(2)),
+                      ("set_tuner_bandwidth", lambda r: r.bandwidth(0)),
+                      ("set_sample_rate", lambda r: r.read_stream(129, 1)),
+                      ("reset_buffer", lambda r: r.sync()),
+                      ("read_sync", lambda r: r.capture(256, 0)),
+                      ("close", lambda r: r.close()))
+        for command, operation in operations:
+            with self.subTest(command=command):
+                radio, lib = self.driver()
+                radio.read_stream(129, 0)
+                lib.calls.clear()
+                operation(radio)
+                names = [call[0] for call in lib.calls]
+                self.assertLess(names.index("cancel_async"), names.index("async_end"))
+                self.assertLess(names.index("async_end"), names.index(command))
+
+    def test_async_overflow_and_native_failure_are_reported_without_silent_sample_loss(self):
+        radio, lib = self.driver()
+        lib.async_burst = True
+        radio._start_stream()
+        self.assertTrue(radio._async_done.wait(1))
+        with self.assertRaisesRegex(OSError, "overflowed"):
+            radio._read_async(2)
+        radio._stop_stream()
+        lib.fail["read_async"] = -7
+        radio._start_stream()
+        self.assertTrue(radio._async_done.wait(1))
+        with self.assertRaisesRegex(OSError, "failed.*-7"):
+            radio._read_async(2)
+
+    def test_async_malformed_callback_is_rejected(self):
+        radio, lib = self.driver()
+        lib.async_length = 3
+        radio._start_stream()
+        self.assertTrue(radio._async_done.wait(1))
+        with self.assertRaisesRegex(OSError, "malformed"):
+            radio._read_async(2)
+
+    def test_stuck_async_reader_prevents_closing_its_native_handle(self):
+        radio, lib = self.driver()
+        thread = Mock()
+        thread.is_alive.return_value = True
+        radio._async_thread = thread
+        radio._async_callback = object()
+        try:
+            with patch("hog.aiov2.time.monotonic", side_effect=[0, 0, 1]):
+                with self.assertRaisesRegex(OSError, "did not stop"):
+                    radio.close()
+            self.assertEqual(radio.dev.value, 123)
+            self.assertNotIn(("close",), lib.calls)
+            self.assertIs(radio._async_thread, thread)
+            self.assertIsNotNone(radio._async_callback)
+        finally:
+            radio._async_thread = None
+
     def test_failed_open_configuration_closes_native_handle(self):
         lib = FakeRTL()
         lib.fail["set_sample_rate"] = -1
@@ -426,6 +531,91 @@ class WorkerTransportTests(unittest.TestCase):
         connection.send.assert_not_called()
         self.assertIsNone(radio._process)
         self.assertIsNone(radio._connection)
+
+    def test_stream_reads_use_bounded_worker_transport(self):
+        radio = self.radio()
+        radio._connection.poll.return_value = True
+        capture = Capture(129, 2400000, 97.75, bytes(258))
+        radio._connection.recv.return_value = ("ok", capture, 512)
+        self.assertIs(radio.read_stream(129, 0), capture)
+        self.assertEqual([call.args[0] for call in radio._connection.send.call_args_list],
+                         [("read_stream", (129, 0)), ("read_stream", (129, 0))])
+        self.assertEqual(radio._stream_pending, (129, 0))
+        radio._connection.send.reset_mock()
+        self.assertIs(radio.read_stream(129, 0), capture)
+        radio._connection.send.assert_called_once_with(("read_stream", (129, 0)))
+
+    def test_prefetched_audio_reply_is_drained_before_control_or_snapshot(self):
+        for operation in ("set_freq", "capture", "sync", "stop_stream"):
+            with self.subTest(operation=operation):
+                radio = self.radio()
+                connection = radio._connection
+                connection.poll.return_value = True
+                stream = Capture(129, 2400000, 97.75, bytes(258))
+                snapshot = Capture(256, 2048000, 98.0, bytes(512))
+                connection.recv.side_effect = [("ok", stream, 512), ("ok", stream, 1024),
+                                               ("ok", snapshot if operation == "capture" else None, 2048)]
+                radio.read_stream(129, 0)
+                if operation == "capture":
+                    self.assertIs(radio.capture(256, 1), snapshot)
+                elif operation == "set_freq":
+                    radio.set_freq(98.0)
+                    self.assertEqual(radio.mhz, 98.0)
+                else:
+                    getattr(radio, operation)()
+                self.assertEqual(connection.recv.call_count, 3)
+                self.assertEqual(connection.send.call_args_list[-1].args[0][0], operation)
+                self.assertIsNone(radio._stream_pending)
+
+    def test_explicit_stream_stop_releases_native_producer_and_restart_resets(self):
+        lib = FakeRTL()
+        radio = _RTLDevice(lib=lib)
+        radio.open()
+        self.addCleanup(radio.close)
+        radio.read_stream(129, 0)
+        radio.stop_stream()
+        self.assertIsNone(radio._async_thread)
+        self.assertIsNone(radio._async_callback)
+        self.assertEqual(radio._read_tail, b"")
+        self.assertFalse(radio._stream_active)
+        lib.calls.clear()
+        radio.read_stream(129, 0)
+        self.assertEqual(lib.calls[0], ("reset_buffer",))
+
+    def test_stream_parameter_change_discards_old_prefetch_before_new_read(self):
+        radio = self.radio()
+        connection = radio._connection
+        connection.poll.return_value = True
+        old = Capture(129, 2400000, 97.75, bytes(258))
+        new = Capture(256, 2048000, 97.75, bytes(512))
+        connection.recv.side_effect = [("ok", old, 512), ("ok", old, 1024), ("ok", new, 2048)]
+        radio.read_stream(129, 0)
+        self.assertIs(radio.read_stream(256, 1), new)
+        self.assertEqual(radio._stream_pending, (256, 1))
+
+    def test_cancellation_discards_prefetch_and_closes_owner(self):
+        radio = self.radio()
+        radio._stream_pending = (129, 0)
+        radio.cancelled = lambda: True
+        radio._process.is_alive.side_effect = [True, False, False]
+        with self.assertRaises(HogCancelled):
+            radio.read_stream(129, 0)
+        self.assertIsNone(radio._stream_pending)
+        self.assertIsNone(radio._connection)
+
+    def test_close_consumes_pending_stream_reply_before_close_reply(self):
+        radio = self.radio()
+        connection, process = radio._connection, radio._process
+        radio._stream_pending = (129, 0)
+        radio.cancelled = lambda: True
+        connection.poll.return_value = True
+        connection.recv.side_effect = [("ok", Capture(129, 2400000, 97.75, bytes(258)), 512),
+                                       ("ok", None, 512)]
+        process.is_alive.side_effect = [True, False, False, False]
+        radio.close()
+        self.assertEqual(connection.recv.call_count, 2)
+        connection.send.assert_called_once_with(("close", ()))
+        self.assertIsNone(radio._stream_pending)
 
     def test_each_open_passes_serial_and_correction_into_new_worker(self):
         radio = AIOV2Radio(serial="00123", ppm=-17)

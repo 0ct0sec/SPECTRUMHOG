@@ -110,8 +110,8 @@ def main(argv=None):
     ap.add_argument("--dump", help="write the last frame as text")
     ap.add_argument("--size", type=terminal_size, metavar="WxH", help="terminal size WxH, for a headless run (minimum: 40x12)")
     ap.add_argument("--fps", type=frame_rate, default=12.0, help="UI frames per second (default: %(default)s)")
-    ap.add_argument("--mode", choices=["PANO", "LIVE", "BLE", "FM", "NFM", "AM", "ADSB"],
-                    help="initial mode; AIO v2: FM broadcast, NFM/AM voice, ADSB aircraft at 1090 MHz (needs readsb); default: PANO, or LIVE with --frequency")
+    ap.add_argument("--mode", choices=["PANO", "LIVE", "BLE", "FM", "NFM", "AM", "ADSB", "TETRA"],
+                    help="initial mode; AIO v2: FM broadcast, NFM/AM voice, ADSB aircraft (needs readsb), experimental single-carrier TETRA clear voice; default: PANO, or LIVE with --frequency")
     ap.add_argument("--squelch", type=squelch_db, metavar="DB",
                     help="AM/NFM squelch threshold, 0-40 dB; 0 opens audio (default: 8)")
     ap.add_argument("--band", choices=["2.4", "5", "5lo", "5hi", "fm", "air", "2m", "70cm", "ism"],
@@ -204,12 +204,12 @@ def main(argv=None):
             ap.error("--frequency must be 88-108 MHz with --mode FM")
         if a.frequency is None:
             a.frequency = 98.0
-    if mode in ("NFM", "AM"):
+    if mode in ("NFM", "AM", "TETRA"):
         if a.frequency is None:
             ap.error("--mode %s requires --frequency for the channel to listen to" % mode)
         if not 29.05 <= a.frequency <= 1740:
             ap.error("--frequency must be 29.05-1740 MHz with --mode %s" % mode)
-    elif a.squelch is not None:
+    if a.squelch is not None and mode not in ("NFM", "AM"):
         ap.error("--squelch requires --mode NFM or AM")
     if a.survey and selected == "aiov2":
         ap.error("--survey needs the C5 Wi-Fi receiver")

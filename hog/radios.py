@@ -49,6 +49,6 @@ AIOV2_PROFILE = RadioProfile(
            "ism": _rtl_band("ISM 868 MHz", 863, 870)},
     rates={0: 2_400_000, 1: 2_048_000, 2: 1_024_000},
     rx_windows=((0.1, 1740),), bandwidths=(0,), default_band="fm",
-    tune_step=0.01, frequency_digits=6, modes=("PANO", "LIVE", "FM", "NFM", "AM", "ADSB"), continuous=False,
+    tune_step=0.01, frequency_digits=6, modes=("PANO", "LIVE", "FM", "NFM", "AM", "ADSB", "TETRA"), continuous=False,
     capture_description="SPECTRUMHOG capture from AIO v2 RTL-SDR (signed I/Q, standard orientation)",
 )

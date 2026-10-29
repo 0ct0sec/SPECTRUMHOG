@@ -150,6 +150,38 @@ audio and acquisition. `j`/`k` station seek is available in broadcast FM only.
 Press `3` to return to live spectrum. Audio uses the same `aplay` output and
 continuous 2.4 MS/s stream as broadcast FM, with mono playback at 48 kHz.
 
+For **digital TETRA downlinks**, press `8` at the selected frequency, or start
+with `--radio aiov2 --mode TETRA --frequency CHANNEL_MHZ`, replacing
+`CHANNEL_MHZ` with the channel you have identified. This experimental mode
+receives one carrier and plays clear speech. It does not follow calls to other
+carriers, receive direct-mode/uplink traffic, or decrypt encrypted speech.
+There is no police frequency preset.
+
+Build the optional decoder helper once from the repository root:
+
+```
+/usr/bin/python3 tools/build_tetra.py
+```
+
+The helper uses pinned community TETRA decoder sources and the ETSI speech
+codec. The [TETRA integration notes](docs/tetra.md) describe dependencies,
+source provenance, testing and limitations. Analog modes and aircraft reception
+remain usable without the helper.
+
+The TETRA view reports synchronization, decoded cell identifiers, voice-frame
+counts and CRC errors when available. Encryption status applies to the
+selected audio slot; missing information stays unknown. Signal strength or a
+decoder lock does not establish intelligible speech or identify an agency.
+Left/Right and the wheel tune by 6.25 kHz; PgUp/PgDn step 1 MHz. `f` enters
+MHz, `-`/`+` changes volume, `m` mutes, and Space pauses reception. Press `3`
+for live spectrum, or `8` to retry a failed decoder. TETRA has no analog
+squelch or broadcast station seek.
+
+Hog supplies its continuous 2.4 MS/s I/Q to a private decoder process and
+plays the returned audio through `aplay`. Pausing, retuning or capturing I/Q
+resets decoding so samples from separate acquisitions cannot become one call.
+The mode does not save voice recordings.
+
 For **aircraft transponders**, press `7` or start with
 `--radio aiov2 --mode ADSB`. The receiver stays at 1090 MHz and decodes
 Mode S / ADS-B messages through `readsb`. Up/Down selects an aircraft;
@@ -194,7 +226,10 @@ documents these analog channels:
 Documented channel assignments do not establish current traffic or reception
 at the antenna. The [Polish Police's TETRA deployment announcement](https://www.policja.pl/pol/aktualnosci/178885%2CWdrozenie-systemu-TETRA-historyczne-wydarzenie-dla-polskiej-Policji.html)
 includes Kraków. TETRA is digital and cannot be heard with these AM/NFM
-demodulators; this does not establish whether any particular channel is encrypted.
+demodulators. KWP Kraków's [October 2026 procurement, 142/AŁI/2026](https://malopolska-policja.ezamawiajacy.pl/pn/MLP-POLI/demand/notice/lowcost/during/list?USER_MENU_HOVER=lowcostDuringNoticePublicList)
+specifies TETRA TEA2 radios. This supports expecting encrypted traffic, but
+does not establish every channel's current configuration. The experimental
+TETRA mode cannot make encrypted police speech audible.
 
 The [manufacturer specifies 0.1–1740 MHz reception](https://hackergadgets.com/products/uconsole-aio-v2),
 with HF direct sampling below 28.8 MHz. The backend selects the Q input for

@@ -2,8 +2,10 @@ SPECTRUMHOG
 ===========
 
 SPECTRUMHOG is an SDR spectrum analyser for the ClockworkPi uConsole that uses
-a Seeed Studio XIAO ESP32-C5 as its radio front end. The whole project is
-licensed under the GNU General Public License, version 3 (see LICENSE).
+a Seeed Studio XIAO ESP32-C5 or AIO v2 RTL-SDR as its radio front end. Original
+SPECTRUMHOG code is licensed under the GNU General Public License, version 3
+(see LICENSE); components and adapted test tooling identified below retain
+their stated licences.
 
   SPECTRUMHOG (host UI "hog/", tools, docs, firmware additions under
   firmware/main/hog/):            Copyright (C) 2026 0ct0 <0ct0sec@users.noreply.github.com>
@@ -41,3 +43,36 @@ firmware/README.md.
 
 ESP32 is a trademark of Espressif Systems. SPECTRUMHOG is not affiliated with
 Espressif Systems, ESPARGOS, ESPsoup or ClockworkPi.
+
+Optional TETRA helper
+---------------------
+
+tools/tetra_bridge.cpp is SPECTRUMHOG glue around separately downloaded,
+pinned community decoder sources. The resulting helper includes components
+with different licence notices; it is not described as solely original
+SPECTRUMHOG GPL code.
+
+  * sdr-tetra-analyzer and its sdrpp-tetra-demodulator fork, by martinezpl and
+    contributors: https://github.com/martinezpl/sdr-tetra-analyzer
+    https://github.com/martinezpl/sdrpp-tetra-demodulator
+    The TETRA PHY/MAC lineage is Osmocom TETRA, Harald Welte and contributors,
+    AGPL-3.0-or-later. Existing upstream copyright headers are retained in the
+    fetched checkout.
+
+  * SDR++ DSP headers, Alexandre Rouma and contributors:
+    https://github.com/AlexandreRouma/SDRPlusPlus (GPL-3.0).
+
+  * ETSI EN 300 395-2 reference speech codec: downloaded from ETSI directly
+    during an explicit helper build, under the terms accompanying that source.
+    The repository contains neither that source nor a compiled helper binary.
+
+tools/tetra_smoke.py adapts TETRA FEC and burst-construction methods from
+Osmocom TETRA, Copyright (C) 2011 Harald Welte and contributors, and is marked
+AGPL-3.0-or-later (see licenses/AGPL-3.0.txt). Its explicit offline check
+downloads telive's public "Hello Tetra" speech fixture by Jacek Lipkowski
+SQ5BPF and contributors
+(https://github.com/sq5bpf/telive, GPL-3.0); the fixture is not bundled here.
+
+See docs/tetra.md and tools/build_tetra.py for exact revisions and download
+hashes. Consult all component licence notices when distributing a combined
+helper, including the AGPL/GPL source requirements and the ETSI codec terms.

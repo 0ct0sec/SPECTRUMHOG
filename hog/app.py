@@ -118,18 +118,21 @@ def help_lines(width: int, aiov2: bool = False):
             "4  FM audio (88-108 MHz, mono; needs aplay)",
             "5  NFM voice   6  AM voice (29.05-1740 MHz)",
             "7  aircraft: 1090 MHz Mode S / ADS-B (needs readsb)",
+            "8  TETRA: experimental single carrier, clear voice",
+            "TETRA: tune a downlink; no trunk following or decryption",
+            "TETRA: 8 retries a stopped decoder",
             "Aircraft: Up/Down select; Enter telemetry; 3/Esc live",
             "Aircraft: fixed 1090 MHz / 2.4 MS/s; Space pause",
             "Presets: FM, airband, 2m, 70cm, 863-870 MHz",
+            "Spectrum: Left/Right or wheel -/+ 10 kHz",
             "Tab  panorama / live   Space  pause",
             "FM: j/k seek previous/next   Esc stop seek",
             "Audio: -/+ volume   m mute (all modes need aplay)",
-            "FM: Left/Right 100 kHz; voice: 6.25 kHz",
-            "Voice: PgUp/PgDn -/+ 1 MHz",
-            "Voice: ,/. squelch down/up; 0 dB opens audio",
-            "Analog voice only; no digital or encrypted decoding.",
+            "FM: Left/Right 100 kHz; NFM/AM/TETRA: 6.25 kHz",
+            "NFM/AM/TETRA: PgUp/PgDn -/+ 1 MHz",
+            "Analog voice: ,/. squelch down/up; 0 dB opens audio",
+            "TETRA: encrypted voice unavailable; sync is not speech.",
             "f  enter MHz (decimals accepted)",
-            "Spectrum: Left/Right or wheel -/+ 10 kHz",
             "Spectrum: PgUp/PgDn -/+ 20 MHz; Home/End edges",
             "Trackball  click or drag the plot to tune",
             "g/G  tuner gain down/up   a  tuner AGC",
@@ -436,7 +439,8 @@ class App:
                      "FM audio: 88-108 MHz mono; j/k seeks stations; needs aplay.",
                      "NFM / AM: analog voice, 29.05-1740 MHz; adjustable squelch.",
                      "Aircraft: 1090 MHz Mode S / ADS-B telemetry; needs readsb.",
-                     "No digital or encrypted voice decoder.",
+                     "TETRA: experimental single-carrier clear voice.",
+                     "No trunk following or encrypted voice decoding.",
                      "Tuner gain has %d steps%s." % (len(gain_values), "; HF bypasses tuner gain" if direct else ""),
                      "Levels are relative dB, not calibrated dBm.",
                      "", "r refresh   Esc close"]
@@ -465,7 +469,7 @@ class App:
     def _capture_lines(self):
         with self.lock:
             profile = self.state.profile
-            rate = 0 if self.state.mode in (*AUDIO_MODES, "ADSB") else self.state.rate
+            rate = 0 if self.state.mode in (*AUDIO_MODES, "ADSB", "TETRA") else self.state.rate
             self._capture_settings = (round(self.state.centre_mhz, profile.frequency_digits), rate)
         centre, rate = self._capture_settings
         lines = ["Snapshot at %s, rate %g MS/s" % (widgets.fmt_mhz(centre, profile.frequency_digits), profile.rates[rate] / 1_000_000),
@@ -795,6 +799,12 @@ class App:
                 e.post("mode", "ADSB")
             else:
                 self.say("Aircraft reception needs AIO v2 RTL-SDR")
+        elif key == "8":
+            if "TETRA" in s.profile.modes:
+                self._pointer_mhz = None
+                e.post("mode", "TETRA")
+            else:
+                self.say("TETRA reception needs AIO v2 RTL-SDR")
         elif key == "w":
             self.show_labels = not self.show_labels
             self.say("labels %s" % ("on" if self.show_labels else "off"))
@@ -903,6 +913,58 @@ class App:
             footer = "%d/%d | %s" % (index + 1, len(rows), footer)
         self.scr.put(x + 1, y + h - 1, footer, theme.DIM, maxw=w - 2)
 
+    def _draw_tetra(self, x, y, w, h, snapshot, status, paused, connected, error, decoder_error):
+        width = w - 2
+        self.scr.put(x + 1, y, "Experimental single-carrier TETRA", theme.CYAN, maxw=width)
+        available = connected and not paused and not decoder_error
+        if not connected:
+            status = error or "Connecting to receiver..."
+        elif paused:
+            status = "PAUSED - Space resumes reception."
+        elif decoder_error:
+            status = decoder_error
+        else:
+            status = status or "Waiting for TETRA decoder..."
+        status_lines = wrap_lines([clean_text(status, 240)], width)[:max(1, h - 3)]
+        for index, line in enumerate(status_lines):
+            self.scr.put(x + 1, y + 1 + index, line, theme.YELLOW, maxw=width)
+        details = []
+        if available and snapshot is not None:
+            def field(name):
+                value = getattr(snapshot, name, None)
+                return "--" if value is None else str(value)
+            sync = getattr(snapshot, "sync", False)
+            compact = width < 70
+            counts = "Sync: %s | Voice frames %s" % ("locked" if sync else "searching", field("frames"))
+            details.append(counts if compact else counts + " | CRC errors " + field("crc_errors"))
+            if sync:
+                if not compact:
+                    details.append("MCC %s | MNC %s | colour %s" % (
+                        field("mcc"), field("mnc"), field("colour_code")))
+                slots = getattr(snapshot, "slot_encryption", (None,) * 4)
+                details.append("Air encryption: " + " ".join(
+                    "%d:%s" % (index + 1, "Y" if value is True else "N" if value is False else "?")
+                    for index, value in enumerate(slots)))
+                encrypted = getattr(snapshot, "encrypted", None)
+                details.append("Audio slot %s | encryption: %s" % (field("slot"),
+                    "indicated - voice unavailable" if encrypted is True else
+                    "clear" if encrypted is False else "unknown"))
+                if compact:
+                    details.append("MCC %s MNC %s CC %s | CRC %s" % (
+                        field("mcc"), field("mnc"), field("colour_code"), field("crc_errors")))
+                else:
+                    details.append("Air encryption: Y indicated / N not indicated / ? unknown")
+        elif connected and decoder_error:
+            details.append("Resolve the error; press 8 to retry.")
+        details.append("Clear voice only; no trunk following.")
+        row = y + 1 + len(status_lines)
+        for line in wrap_lines(details, width):
+            if row >= y + h - 1:
+                break
+            self.scr.put(x + 1, row, line, theme.DIM, maxw=width)
+            row += 1
+        self.scr.put(x + 1, y + h - 1, "f tune  -/+ volume  m mute  3 live", theme.DIM, maxw=width)
+
     # ------------------------------------------------------------ drawing
     def _draw_size_warning(self):
         if self.scr.w >= 40 and self.scr.h >= 12:
@@ -975,6 +1037,8 @@ class App:
             squelch_db, squelch_open = s.voice_squelch_db, s.voice_squelch_open
             aircraft_snapshot, aircraft_status = s.aircraft_snapshot, s.aircraft_status
             aircraft_error = s.aircraft_error
+            tetra_snapshot = getattr(s, "tetra_snapshot", None)
+            tetra_status, tetra_error = getattr(s, "tetra_status", ""), getattr(s, "tetra_error", "")
             peak_hold, connected = s.peak_hold, s.connected
             device, fw = s.device, s.fw
             rate, nfft, navg = s.rate, s.nfft, s.navg
@@ -1019,13 +1083,14 @@ class App:
             self.say("saved %s" % os.path.basename(last_capture), 3.0)
         mode_items = [("1", "2.4G"), ("2", "5G"), ("3", "LIVE"), ("4", "BLE"), ("5", "WIFI"), ("6", "VTX"), ("i", "Radio"), ("H", "Help"), ("Q", "Quit")]
         if profile.key == "aiov2":
-            mode_items = [("1", "FM"), ("2", "Band"), ("3", "LIVE"), ("4", "FM audio"), ("5", "NFM"), ("6", "AM"), ("7", "Aircraft"), ("i", "Radio"), ("H", "Help"), ("Q", "Quit")]
+            mode_items = [("1", "FM"), ("2", "Band"), ("3", "LIVE"), ("4", "FM audio"), ("5", "NFM"), ("6", "AM"), ("7", "Aircraft"), ("8", "TETRA"), ("i", "Radio"), ("H", "Help"), ("Q", "Quit")]
         cursor_txt = widgets.fmt_mhz(centre, max(1, profile.frequency_digits))
         if mode in ("PANO", "WIFI") and not (pano_f0 <= centre <= pano_f1):
             cursor_txt += " off"
         widgets.draw_menu_bar(scr, 0, mode_items, right=cursor_txt, right_fg=theme.VALUE)
         title = {"PANO": "%s PANORAMA" % profile.bands[band]["name"], "LIVE": "LIVE %s" % widgets.fmt_mhz(centre, max(1, profile.frequency_digits)),
                  "BLE": "BLE ADVERTISING CATCHER", "WIFI": "WI-FI SURVEY", "VTX": "ANALOG VIDEO", "ADSB": "ADS-B 1090 MHz",
+                 "TETRA": "TETRA %s" % widgets.fmt_mhz(centre, profile.frequency_digits),
                  "FM": "FM AUDIO %s" % widgets.fmt_mhz(centre, profile.frequency_digits)}.get(mode, mode)
         if mode in VOICE_MODES:
             title = "%s VOICE %s" % (mode, widgets.fmt_mhz(centre, profile.frequency_digits))
@@ -1036,9 +1101,9 @@ class App:
             right = "HF direct"
         if mode == "VTX" and not paused:
             right = "video gain %s" % ("--" if vtx_gain is None else vtx_gain)
-        if mode in AUDIO_MODES and not paused:
+        if mode in (*AUDIO_MODES, "TETRA") and not paused:
             right = "MUTED" if fm_muted else "volume %d%%" % round(fm_volume * 100)
-        if peak_hold and not paused and mode not in ("VTX", "ADSB", *AUDIO_MODES):
+        if peak_hold and not paused and mode not in ("VTX", "ADSB", "TETRA", *AUDIO_MODES):
             right += "  peak"
         if self.signals and mode in ("PANO", "LIVE", "WIFI"):
             right += "  %d sig" % len(self.signals)
@@ -1053,6 +1118,11 @@ class App:
             self._wf_pending_time = None
             self._draw_aircraft(ix, iy, iw, ih, aircraft_snapshot, aircraft_status, paused, connected, err,
                                 aircraft_error)
+        elif mode == "TETRA":
+            self._wf_pending = None
+            self._wf_pending_time = None
+            self._draw_tetra(ix, iy, iw, ih, tetra_snapshot, tetra_status, paused, connected, err,
+                             tetra_error)
         elif mode == "VTX":
             self._wf_pending = None
             self._wf_pending_time = None
@@ -1117,6 +1187,9 @@ class App:
         elif mode == "ADSB":
             rates = "Mode S / ADS-B"
             extra = " │ 2.4 MS/s readsb"
+        elif mode == "TETRA":
+            rates = "TETRA downlink"
+            extra = " │ 2.4 MS/s single carrier"
         else:
             rates = "survey"
             extra = ""
@@ -1140,6 +1213,9 @@ class App:
         elif mode in VOICE_MODES:
             keys = [("-/+", "vol"), (",/.", "sql"), ("m", "mute"), ("←→", "6.25kHz"),
                     ("f", "MHz"), ("g/G", "gain"), ("Space", "pause"), ("3", "live")]
+        elif mode == "TETRA":
+            keys = [("-/+", "vol"), ("m", "mute"), ("←→", "6.25kHz"), ("f", "MHz"),
+                    ("g/G", "gain"), ("Space", "pause"), ("8", "retry"), ("3", "live")]
         elif mode == "ADSB":
             keys = [("Up/Dn", "select"), ("Enter", "info"), ("3", "live"), ("g/G", "gain"),
                     ("a", "agc"), ("Space", "pause"), ("c", "cap"), ("l", "log")]

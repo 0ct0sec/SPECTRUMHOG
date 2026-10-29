@@ -236,11 +236,12 @@ def frames(hello, encr=0, e2ee=0, speech=True, ssi=1001, service=True):
 
 
 def allocated_frames(hello, granted_usage=4, traffic_usage=4, delay=0, prior_usage=0,
-                     idle_transition=False):
+                     idle_transition=False, extended_carrier=True):
     """Setup on TN3 allocates the same carrier's TN2 before its first traffic.
 
     Unlike frames(), the destination carries no local setup. Its first AACH
     must associate the fresh allocation with the advertised usage marker.
+    Without extended carrier fields, its band and offset come from SYSINFO.
     """
     b = (
         bits_of(0, 2) + [0, 0] + bits_of(0, 2) + [0] + bits_of(31, 6)
@@ -249,9 +250,11 @@ def allocated_frames(hello, granted_usage=4, traffic_usage=4, delay=0, prior_usa
     # Replace allocation, TN2 bitmap, downlink, 145.5 MHz (band 1 + 1820*25k).
     b += (
         bits_of(0, 2) + bits_of(4, 4) + bits_of(1, 2) + [0, 0]
-        + bits_of(1820, 12) + [1] + bits_of(1, 4) + bits_of(0, 2)
-        + bits_of(0, 3) + [0] + bits_of(1, 2)
+        + bits_of(1820, 12) + [int(extended_carrier)]
     )
+    if extended_carrier:
+        b += bits_of(1, 4) + bits_of(0, 2) + bits_of(0, 3) + [0]
+    b += bits_of(1, 2)
     # LLC BL-UDATA, CMCE D-SETUP: clear speech without E2EE.
     b += (
         bits_of(2, 4) + bits_of(2, 3) + bits_of(7, 5) + bits_of(1, 14)
@@ -280,16 +283,17 @@ def allocated_frames(hello, granted_usage=4, traffic_usage=4, delay=0, prior_usa
     return np.asarray(out, dtype=np.uint8)
 
 
-def diagnostic_frames(count=60, corrupt_crc=False, subtype=0):
-    """Repeat two addressed resources and SYSINFO inside one shared-CRC block."""
+def diagnostic_frames(count=60, corrupt_crc=False, subtype=0, band=1, truncated=False):
+    """Repeat packed addressed resources and a broadcast sharing one CRC."""
     # Six-byte RESOURCE, SSI 1001, no allocation, unknown LLC service.
     resource = (bits_of(0, 2) + [0, 0] + bits_of(0, 2) + [0] + bits_of(6, 6)
                 + bits_of(1, 3) + bits_of(1001, 24) + [0, 0, 0] + bits_of(15, 4) + [0])
     assert len(resource) == 48
-    # SYSINFO for 145.5 MHz (band 1, carrier 1820, offset 0), other fields zero.
-    system = bits_of(2, 2) + bits_of(subtype, 2) + bits_of(1820, 12) + bits_of(1, 4)
+    # Default SYSINFO: 145.5 MHz (band 1, carrier 1820, offset 0), other fields zero.
+    system = bits_of(2, 2) + bits_of(subtype, 2) + bits_of(1820, 12) + bits_of(band, 4)
     system += [0] * (124 - len(system))
-    payload = resource * 2 + system + [0] * 48
+    # Four preceding resources leave only 76 bits for a truncated broadcast.
+    payload = resource * 4 + system[:76] if truncated else resource * 2 + system + [0] * 48
     assert len(payload) == 268
     burst = normal(encode_block(payload, 432, 103, SCRAMBLER_STATE, corrupt_crc))
     return np.asarray([
@@ -470,6 +474,29 @@ def main(argv=None):
             and states[-1]["sysinfo_pdus"] == 0 and states[-1]["sysinfo_downlink_hz"] is None,
             "a different broadcast subtype was reported as SYSINFO")
     print("PASS: non-SYSINFO broadcast subtype does not report system information")
+    implicit_allocation = allocated_frames(hello, extended_carrier=False)
+    system_prefix = diagnostic_frames(count=30)
+    states, pcm = decode(helper, iq(np.concatenate((system_prefix, implicit_allocation))))
+    require(pcm == reference_pcm and states[-1]["frames"] == 30,
+            "allocation without extended carrier fields did not use valid SYSINFO")
+    valid_sysinfo_pdus = states[-1]["sysinfo_pdus"]
+    print("PASS: allocation without extended carrier fields uses valid SYSINFO")
+    for label, kwargs in (
+        ("unsupported broadcast subtype 1", dict(subtype=1)),
+        ("unsupported broadcast subtype 2", dict(subtype=2)),
+        ("unsupported broadcast subtype 3", dict(subtype=3)),
+        ("truncated SYSINFO", dict(truncated=True)),
+    ):
+        # The invalid broadcast resembles a different band's SYSINFO. Passing
+        # it upstream used to overwrite last_sid and misroute later grants,
+        # even though the exported SYSINFO counter correctly ignored it.
+        invalid_system = diagnostic_frames(count=2, band=2, **kwargs)
+        sequence = np.concatenate((system_prefix, invalid_system, implicit_allocation))
+        states, pcm = decode(helper, iq(sequence))
+        require(pcm == reference_pcm and states[-1]["frames"] == 30
+                and states[-1]["sysinfo_pdus"] == valid_sysinfo_pdus,
+                label + " changed the valid SYSINFO used by a later allocation")
+        print("PASS: " + label + " preserves valid SYSINFO and bit-exact clear speech")
     for error in (-4000, 4000):
         states, pcm = decode(helper, iq(clear_bits, offset=250000 + error))
         require(

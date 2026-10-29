@@ -1132,8 +1132,10 @@ class Engine(threading.Thread):
         decoder = self._tetra_decoder
         self._tetra_streaming = True
         cap = self.radio.read_stream(tetra.BLOCK_SAMPLES, 0)
-        if cap.rate_hz != tetra.SAMPLE_RATE or abs(cap.mhz - lo) > 1e-6:
-            raise HogError("TETRA stream returned unexpected frequency or sample rate")
+        if (cap.rate_hz != tetra.SAMPLE_RATE or not math.isfinite(cap.mhz) or
+                abs(cap.mhz - lo) > 1e-6 or cap.n != tetra.BLOCK_SAMPLES or
+                not isinstance(cap.iq, bytes) or len(cap.iq) != 2 * cap.n):
+            raise HogError("TETRA stream returned unexpected frequency, sample rate or sample count")
         self._drain_cmds()
         if self.stop_flag or s.mode != "TETRA" or s.paused or self._tetra_decoder is not decoder:
             return

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Digital stream boundaries, decoder failure isolation and audio routing."""
+from dataclasses import replace
 import threading
 import unittest
 from unittest.mock import Mock, patch
@@ -8,7 +9,7 @@ import numpy as np
 
 from hog import tetra
 from hog.engine import Engine, State
-from hog.proto import Capture, HogError, HogTimeout
+from hog.proto import Capture, HogCancelled, HogError, HogTimeout
 from hog.radios import AIOV2_PROFILE
 
 
@@ -173,11 +174,63 @@ class TetraEngineTests(unittest.TestCase):
 
     def test_invalid_stream_settings_do_not_reach_decoder(self):
         e = self.engine()
+        valid = e.radio.read_stream(tetra.BLOCK_SAMPLES, 0)
         e.radio.read_stream.side_effect = None
-        e.radio.read_stream.return_value = Capture(1, 1024000, 435, b"\0\0")
-        with self.assertRaises(HogError):
-            e._tetra_once()
-        self.decoder.feed.assert_not_called()
+        cases = (
+            dict(mhz=435), dict(mhz=float("nan")), dict(mhz=float("inf")),
+            dict(rate_hz=1024000), dict(n=0), dict(n=tetra.BLOCK_SAMPLES - 1),
+            dict(iq=b"\0\0"), dict(iq=valid.iq[:-1]), dict(iq=valid.iq + b"\0\0"),
+            dict(iq=bytearray(valid.iq)),
+        )
+        for changes in cases:
+            with self.subTest(changes=list(changes)):
+                self.decoder.feed.reset_mock()
+                self.output.write.reset_mock()
+                e.radio.read_stream.return_value = replace(valid, **changes)
+                with self.assertRaisesRegex(HogError, "TETRA stream returned unexpected"):
+                    e._tetra_once()
+                self.decoder.feed.assert_not_called()
+                self.output.write.assert_not_called()
+
+    def test_incomplete_stream_discards_call_and_playback_before_restarting(self):
+        e = self.engine()
+        self.decoder.read_audio.return_value = np.ones(2880, dtype=np.float32) * .25
+        e._tetra_once()
+        previous_decoder, previous_output = self.decoder, self.output
+        previous_playback = e._tetra_playback
+        self.assertIsNotNone(previous_playback)
+        self.assertIsNotNone(e.state.tetra_snapshot)
+        previous_decoder.feed.reset_mock()
+        previous_output.write.reset_mock()
+        valid = e.radio.read_stream(tetra.BLOCK_SAMPLES, 0)
+        e.radio.read_stream.side_effect = [replace(valid, iq=valid.iq[:-2]), HogCancelled()]
+        e._wait = Mock(side_effect=lambda _: setattr(e, "stop_flag", True))
+
+        self.assertFalse(e._serve())
+
+        self.assertTrue(e.state.connected)
+        self.assertIn("TETRA stream returned unexpected", e.state.error)
+        previous_decoder.feed.assert_not_called()
+        previous_output.write.assert_not_called()
+        previous_decoder.close.assert_called_once()
+        previous_output.close.assert_called_once()
+        e.radio.stop_stream.assert_called_once()
+        self.assertIsNone(e._tetra_decoder)
+        self.assertIsNone(e._tetra_playback)
+        self.assertIsNone(e.state.tetra_snapshot)
+
+        fresh_decoder = Mock()
+        fresh_decoder.snapshot.return_value = tetra.Snapshot()
+        fresh_decoder.read_audio.return_value = np.empty(0, dtype=np.float32)
+        self.decoder_class.return_value = fresh_decoder
+        e.radio.read_stream.side_effect = None
+        e.radio.read_stream.return_value = valid
+        e.stop_flag = False
+        e._tetra_once()
+        fresh_decoder.start.assert_called_once_with(435.0)
+        fresh_decoder.feed.assert_called_once_with(valid.iq)
+        self.assertIsNot(e._tetra_playback, previous_playback)
+        previous_output.write.assert_not_called()
 
     def test_c5_rejects_tetra_and_panorama_restores_cursor(self):
         c5 = Engine(lambda: None, State(), threading.Lock())

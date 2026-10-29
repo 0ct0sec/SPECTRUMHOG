@@ -330,8 +330,10 @@ extern "C" int upper_mac_prim_recv(struct osmo_prim_hdr* op, void* priv) {
     // The pinned lower MAC advances l1h/head for each packed PDU but keeps
     // data at the original block start. A shared CRC is one block of evidence.
     bool first_pdu = msg->l1h == msg->data;
-    bool sysinfo = signalling && u.crc_ok && msgb_l1len(msg) >= 124 &&
-        bits_to_uint(msg->l1h, 2) == TETRA_PDU_T_BROADCAST &&
+    auto remaining = msgb_l1len(msg);
+    bool broadcast = signalling && u.crc_ok && remaining >= 2 &&
+        bits_to_uint(msg->l1h, 2) == TETRA_PDU_T_BROADCAST;
+    bool sysinfo = broadcast && remaining >= 124 &&
         bits_to_uint(msg->l1h + 2, 2) == TETRA_MAC_BC_SYSINFO;
     // AACH uses Reed-Muller rather than this CRC; do not count it as evidence.
     if (first_pdu && u.lchan != TETRA_LC_AACH) {
@@ -350,6 +352,11 @@ extern "C" int upper_mac_prim_recv(struct osmo_prim_hdr* op, void* priv) {
         }
         else if (signalling) ++monitor.signalling_blocks;
     }
+    // Upstream treats every broadcast as a complete SYSINFO, overwriting the
+    // frequency context used by later allocations. Unsupported subtypes and
+    // truncated PDUs must not reach it; the enclosing CRC block still counts.
+    if (signalling && u.crc_ok && (remaining < 2 || (broadcast && !sysinfo)))
+        return -1;
     int result = hog_original_upper_mac_prim_recv(op, priv);
     if (sysinfo) {
         // The upstream SYSINFO event only reports frequency changes. Count

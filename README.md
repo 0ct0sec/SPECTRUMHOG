@@ -190,6 +190,21 @@ plays the returned audio through `aplay`. Pausing, retuning or capturing I/Q
 resets decoding so samples from separate acquisitions cannot become one call.
 The mode does not save voice recordings.
 
+For a bounded reception check without audio playback, run:
+
+```sh
+/usr/bin/python3 tools/tetra_probe.py --frequency 392.4875 --seconds 10 --gain 28
+```
+
+Use a locally identified downlink; the frequency above is a previous session's
+observation. The command prints JSON measurements of sync, decoded identities,
+slot encryption, clipping and errors. It saves no I/Q or speech. See the
+[reception-check notes](docs/tetra.md#repeatable-reception-checks) for comparisons
+and receiver selection. The TETRA view now hides stale decoder evidence during
+stalls and keeps sync/error counters visible on small screens. Rebuild the
+helper after updating: an idle slot now revokes the previous call's speech
+classification, including when the next call reuses its usage marker.
+
 For **aircraft transponders**, press `7` or start with
 `--radio aiov2 --mode ADSB`. The receiver stays at 1090 MHz and decodes
 Mode S / ADS-B messages through `readsb`. Up/Down selects an aircraft;

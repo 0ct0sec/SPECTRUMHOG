@@ -19,7 +19,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import aircraft_view, carriers, measure, theme, video, widgets
+from . import aircraft_view, carriers, measure, tetra, theme, video, widgets
 from .engine import AUDIO_MODES, BLE_ADV, CONTROL_KEYS, Engine, State, VOICE_MODES, WIFI24, continuous_params, rx_tunable
 from .proto import clean_text
 from .screen import Screen
@@ -976,14 +976,28 @@ class App:
 
     def _draw_tetra(self, x, y, w, h, snapshot, status, paused, connected, error, decoder_error):
         width = w - 2
+        compact = width < 70
         self.scr.put(x + 1, y, "Experimental single-carrier TETRA", theme.CYAN, maxw=width)
-        available = connected and not paused and not decoder_error
+        # The UI keeps drawing while the engine waits for USB or the helper.
+        # A cached lock is not current reception evidence during that wait.
+        received_at = getattr(snapshot, "received_at", 0.0)
+        stale = bool(received_at and time.monotonic() - received_at > tetra.SOURCE_TTL)
+        available = connected and not paused and not decoder_error and not stale
         if not connected:
             status = error or "Connecting to receiver..."
         elif paused:
             status = "PAUSED - Space resumes reception."
         elif decoder_error:
             status = decoder_error
+        elif stale:
+            status = "TETRA status stale - waiting for decoder updates."
+        elif compact and snapshot is not None and snapshot.sync:
+            if snapshot.slot is not None and snapshot.encrypted is False:
+                status = "Listening - clear speech on slot %d" % snapshot.slot
+            elif any(value is True for value in snapshot.slot_encryption):
+                status = "Synced - encrypted slot observed"
+            else:
+                status = "Synced - clear speech unconfirmed"
         else:
             status = status or "Waiting for TETRA decoder..."
         status_lines = wrap_lines([clean_text(status, 240)], width)[:max(1, h - 3)]
@@ -995,12 +1009,17 @@ class App:
                 value = getattr(snapshot, name, None)
                 return "--" if value is None else str(value)
             sync = getattr(snapshot, "sync", False)
-            compact = width < 70
             clipped = getattr(snapshot, "input_clipped_percent", None)
+            bursts = getattr(snapshot, "sync_bursts", None)
             clip_warning = compact and clipped is not None and clipped >= 1
             counts = "Sync: %s | Voice frames %s" % ("locked" if sync else "searching", field("frames"))
-            details.append("ADC clip %.2f%% - g lowers gain" % clipped if clip_warning else
-                           counts if compact else counts + " | CRC errors " + field("crc_errors"))
+            if clip_warning:
+                details.append("ADC clip %.2f%% - g lowers gain" % clipped)
+            if compact:
+                details.append("Sync bursts %s | CRC %s" % (field("sync_bursts"), field("crc_errors"))
+                               if bursts is not None else counts)
+            else:
+                details.append(counts + " | CRC errors " + field("crc_errors"))
             if sync:
                 if not compact:
                     details.append("MCC %s | MNC %s | colour %s" % (
@@ -1019,10 +1038,11 @@ class App:
                 else:
                     details.append("Air encryption: Y indicated / N not indicated / ? unknown")
             offset = getattr(snapshot, "frequency_error_hz", None) if sync else None
-            bursts = getattr(snapshot, "sync_bursts", None)
             details.append("FLL offset: %s" % ("%+.0f Hz" % offset if offset is not None else "-- (needs sync)"))
-            if bursts is not None:
+            if bursts is not None and not compact:
                 details[-1] += " | Sync bursts %d" % bursts
+            if compact and bursts is not None:
+                details.append("Voice frames %s" % field("frames"))
             if clipped is not None and not clip_warning:
                 details.append("ADC clip: %.2f%%%s" % (clipped,
                     " - lower gain with g" if clipped >= 1 else " | g/G gain"))

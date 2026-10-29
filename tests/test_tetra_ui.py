@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """TETRA status distinguishes decoder failure, missing evidence and clear voice."""
 from dataclasses import replace
+import time
 import unittest
+from unittest.mock import patch
 
 from hog.app import App, help_lines
 from hog.engine import State, configure_start
 from hog.radios import AIOV2_PROFILE
-from hog.tetra import Snapshot
+from hog.tetra import Snapshot, SOURCE_TTL
 
 
 class TetraUITests(unittest.TestCase):
@@ -22,7 +24,8 @@ class TetraUITests(unittest.TestCase):
         s.mode, s.connected = "TETRA", True
         s.tetra_status, s.tetra_error = "Waiting for downlink", ""
         s.tetra_snapshot = replace(Snapshot(sync=True, frames=17, crc_errors=2,
-                                            mcc=260, mnc=0, colour_code=0), **fields)
+                                            mcc=260, mnc=0, colour_code=0,
+                                            received_at=time.monotonic()), **fields)
         return s
 
     def test_mode_key_posts_only_to_aio(self):
@@ -86,13 +89,46 @@ class TetraUITests(unittest.TestCase):
             self.assertIn(expected, text)
 
     def test_clipping_warning_remains_visible_on_smallest_screen(self):
-        s = self.tetra(input_clipped_percent=12.34)
+        s = self.tetra(input_clipped_percent=12.34, sync_bursts=23)
         s.tetra_status = s.tetra_snapshot.status
         self.app.scr.resize((40, 12))
         self.app.draw()
         text = self.app.scr.dump_text()
-        for expected in ("ADC clip 12.34%", "g lowers gain", "Air encryption:", "Audio slot --"):
+        for expected in ("ADC clip 12.34%", "g lowers gain", "Air encryption:", "Audio slot --",
+                         "Sync bursts 23 | CRC 2"):
             self.assertIn(expected, text)
+
+    def test_stale_status_hides_lock_identity_encryption_and_reception_measurements(self):
+        s = self.tetra(slot=2, encrypted=False, slot_encryption=(None, False, True, None),
+                       frequency_error_hz=-2480, sync_bursts=23, input_clipped_percent=1.2,
+                       received_at=10)
+        s.tetra_status = s.tetra_snapshot.status
+        with patch("hog.app.time.monotonic", return_value=10 + SOURCE_TTL):
+            self.app.draw()
+        self.assertIn("Sync: locked", self.app.scr.dump_text())
+        with patch("hog.app.time.monotonic", return_value=10 + SOURCE_TTL + .01):
+            self.app.draw()
+        text = self.app.scr.dump_text()
+        self.assertIn("TETRA status stale", text)
+        self.assertIn("waiting for decoder updates", text)
+        for absent in ("Listening", "Sync: locked", "MCC 260", "encryption:", "FLL offset",
+                       "Sync bursts", "ADC clip", "Voice frames"):
+            self.assertNotIn(absent, text)
+
+    def test_stale_status_does_not_override_pause_disconnect_or_decoder_error(self):
+        s = self.tetra(received_at=10)
+        cases = [(False, False, "", "USB read timed out"),
+                 (True, True, "", "PAUSED"),
+                 (True, False, "TETRA decoder stopped", "TETRA decoder stopped")]
+        for connected, paused, decoder_error, expected in cases:
+            with self.subTest(expected=expected), patch("hog.app.time.monotonic", return_value=20):
+                s.connected, s.paused = connected, paused
+                s.tetra_error, s.error = decoder_error, "USB read timed out" if not connected else ""
+                self.app.draw()
+                text = self.app.scr.dump_text()
+                self.assertIn(expected, text)
+                self.assertNotIn("status stale", text)
+                self.assertNotIn("MCC 260", text)
 
     def test_paused_disconnected_and_decoder_failure_hide_stale_metadata(self):
         s = self.tetra(encrypted=True)
@@ -137,7 +173,8 @@ class TetraUITests(unittest.TestCase):
         self.assertNotIn("network clear", text)
 
     def test_encrypted_slots_are_visible_without_an_audio_slot_even_on_compact_screen(self):
-        self.tetra(slot_encryption=(True, None, False, None))
+        s = self.tetra(slot_encryption=(True, None, False, None), sync_bursts=23)
+        s.tetra_status = s.tetra_snapshot.status
         for size in ((124, 27), (40, 12)):
             with self.subTest(size=size):
                 self.app.scr.resize(size)
@@ -145,6 +182,8 @@ class TetraUITests(unittest.TestCase):
                 text = self.app.scr.dump_text()
                 self.assertIn("Air encryption: 1:Y 2:? 3:N 4:?", text)
                 self.assertIn("Audio slot -- | encryption: unknown", text)
+                self.assertIn("Sync bursts 23", text)
+                self.assertIn("CRC 2" if size[0] < 70 else "CRC errors 2", text)
 
     def test_help_documents_scope_and_retry(self):
         text = "\n".join(line if isinstance(line, str) else line[0] for line in help_lines(124, True))

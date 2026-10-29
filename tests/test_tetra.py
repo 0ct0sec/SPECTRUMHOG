@@ -193,6 +193,78 @@ class DecoderTests(unittest.TestCase):
             self.assertIsNotNone(process.poll())
             self.assertEqual(list(Path(directory).iterdir()), [executable])
 
+    def eof_decoder(self, tail, timeout=.75):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        executable = Path(directory.name) / "decoder"
+        executable.write_text("#!/usr/bin/python3\nimport sys, time\n"
+                              "while sys.stdin.buffer.read(4096): pass\n" + tail)
+        executable.chmod(0o700)
+        decoder = tetra.Decoder(executable=str(executable), write_timeout=timeout)
+        self.addCleanup(decoder.close)
+        decoder.start(400)
+        return decoder
+
+    def test_finish_recovers_eof_only_status_and_trailing_audio(self):
+        pcm = np.arange(480, dtype="<i2").tobytes()
+        wire = packet(b"A", pcm) + packet(b"J", json.dumps(document(sync_bursts=42)).encode())
+        decoder = self.eof_decoder("sys.stdout.buffer.write(%r)\nsys.stdout.buffer.flush()\n" % wire)
+        decoder.feed(bytes((0, 127, 128, 255)) * 10_000)
+        self.assertEqual(decoder.snapshot().received_at, 0)
+        self.assertEqual(len(decoder.read_audio()), 0)
+        snapshot, audio = decoder.finish()
+        self.assertEqual((snapshot.sync_bursts, snapshot.mcc, snapshot.input_clipped_percent), (42, 260, 50))
+        self.assertEqual(len(audio), 2880)
+        np.testing.assert_array_equal(audio, tetra._AudioInterpolator().process(pcm))
+        self.assertEqual(decoder._audio_bytes, 0)
+        self.assertEqual(decoder._process.poll(), 0)
+        self.assertTrue(all(not thread.is_alive() for thread in decoder._threads))
+        for action in (decoder.snapshot, decoder.read_audio, lambda: decoder.feed(b"\0\0"), decoder.finish):
+            with self.subTest(action=action), self.assertRaisesRegex(HogError, "stopped"):
+                action()
+
+    def test_finish_rejects_missing_status_malformed_tail_and_failed_exit(self):
+        initial = packet(b"J", json.dumps(document()).encode())
+        cases = (("", "without publishing status"),
+                 ("sys.stdout.buffer.write(%r)\n" % (initial + b"HGT1"), "incomplete packet"),
+                 ("sys.stdout.buffer.write(%r)\nsys.stderr.write('tail failure')\nsys.exit(7)\n" % initial,
+                  "status 7.*tail failure"))
+        for tail, message in cases:
+            with self.subTest(message=message):
+                decoder = self.eof_decoder(tail)
+                decoder.feed(b"\0\0" * 100)
+                with self.assertRaisesRegex(HogError, message):
+                    decoder.finish()
+                decoder.close()
+
+    def test_finish_deadline_and_cancellation_leave_cleanup_to_close(self):
+        decoder = self.eof_decoder("time.sleep(5)\n")
+        decoder.feed(b"\0\0" * 100)
+        start = time.monotonic()
+        with self.assertRaisesRegex(HogError, "timed out finishing"):
+            decoder.finish(timeout=.1)
+        self.assertLess(time.monotonic() - start, .8)
+        process = decoder._process
+        decoder.close()
+        self.assertIsNotNone(process.poll())
+
+        decoder = self.eof_decoder("time.sleep(5)\n")
+        decoder.feed(b"\0\0" * 100)
+        cancelled_at = time.monotonic() + .05
+        decoder.cancelled = lambda: time.monotonic() >= cancelled_at
+        with self.assertRaises(HogCancelled):
+            decoder.finish(timeout=.75)
+        process = decoder._process
+        decoder.close()
+        self.assertIsNotNone(process.poll())
+
+    def test_finish_timeout_validation_does_not_close_input(self):
+        decoder = self.eof_decoder("")
+        for timeout in (0, -1, float("inf"), float("nan")):
+            with self.subTest(timeout=timeout), self.assertRaises(ValueError):
+                decoder.finish(timeout)
+            self.assertFalse(decoder._process.stdin.closed)
+
 
 class AudioTests(unittest.TestCase):
     def test_tone_recovery_and_exact_chunk_continuity(self):

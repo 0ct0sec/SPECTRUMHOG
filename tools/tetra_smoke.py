@@ -235,7 +235,8 @@ def frames(hello, encr=0, e2ee=0, speech=True, ssi=1001, service=True):
     return np.asarray(out, dtype=np.uint8)
 
 
-def allocated_frames(hello, granted_usage=4, traffic_usage=4, delay=0, prior_usage=0):
+def allocated_frames(hello, granted_usage=4, traffic_usage=4, delay=0, prior_usage=0,
+                     idle_transition=False):
     """Setup on TN3 allocates the same carrier's TN2 before its first traffic.
 
     Unlike frames(), the destination carries no local setup. Its first AACH
@@ -270,8 +271,11 @@ def allocated_frames(hello, granted_usage=4, traffic_usage=4, delay=0, prior_usa
     out = []
     for n in range(start + len(voice)):
         out += sync(n % 17 + 1, n // 17 + 1)
-        out += prior if n < start else normal(scramble(voice[n - start], SCRAMBLER_STATE), traffic_usage)
-        out += grant if n < 45 else idle
+        if idle_transition and n == 44:
+            out += idle
+        else:
+            out += prior if n < start else normal(scramble(voice[n - start], SCRAMBLER_STATE), traffic_usage)
+        out += grant if n < (44 if idle_transition else 45) else idle
         out += idle
     return np.asarray(out, dtype=np.uint8)
 
@@ -434,6 +438,8 @@ def main(argv=None):
     for label, kwargs in (
         ("idle slot", {}),
         ("new usage on an active slot", dict(granted_usage=5, traffic_usage=5, prior_usage=4)),
+        ("future usage after an idle transition",
+         dict(granted_usage=5, traffic_usage=5, prior_usage=4, idle_transition=True)),
     ):
         states, pcm = decode(helper, iq(allocated_frames(hello, **kwargs)))
         require(
@@ -472,6 +478,27 @@ def main(argv=None):
             label + " RESOURCE failed to revoke the earlier clear call",
         )
         print("PASS: " + label + " signalling revokes an earlier clear call")
+    idle = normal(encode_block([0] * 124, 216, 101, SCRAMBLER_STATE) * 2, 0, True)
+    for idle_count in (1, 60):
+        idle_bits = np.asarray([
+            bit
+            for n in range(idle_count)
+            for bit in sync(n % 17 + 1, n // 17 + 1) + idle * 3
+        ], dtype=np.uint8)
+        continuous = iq(np.concatenate((clear_bits, idle_bits, frames(hello, encr=None))))
+        states, pcm = decode(helper, continuous)
+        require(
+            pcm == reference_pcm and states[-1]["frames"] == 30 and states[-1]["sync"]
+            and states[-1]["slot_encryption"][1] is None,
+            "an unclassified call reused clear state after %d idle frames" % idle_count,
+        )
+        print("PASS: %d idle frames revoke clear state before reuse of the usage marker" % idle_count)
+    states, pcm = decode(helper, iq(np.concatenate((clear_bits, idle_bits, clear_bits))))
+    require(
+        pcm == reference_pcm * 2 and states[-1]["frames"] == 60,
+        "fresh clear setup after idle did not restart bit-exact speech",
+    )
+    print("PASS: fresh clear setup after idle restarts the reference speech")
     gap = np.random.default_rng(867).integers(-2, 3, 4 * 2400000 * 2, dtype=np.int8).tobytes()
     states, pcm = decode(helper, clear + [gap] + unknown)
     require(

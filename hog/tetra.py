@@ -338,11 +338,63 @@ class Decoder:
 
     def read_audio(self):
         self._check_running()
+        return self._take_audio()
+
+    def _take_audio(self):
         with self._lock:
             pcm = b"".join(self._audio)
             self._audio.clear()
             self._audio_bytes = 0
         return self._interpolator.process(pcm) if pcm else np.empty(0, dtype=np.float32)
+
+    def finish(self, timeout=None):
+        """End input and return terminal status plus remaining 48 kHz audio.
+
+        The bridge publishes a final status at EOF, including its last partial
+        reporting interval. Wait for both process exit and pipe readers within
+        one deadline; callers must still close the decoder in a finally block.
+        Streaming methods remain unavailable once the helper has exited.
+        """
+        timeout = self.write_timeout if timeout is None else timeout
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("TETRA finish timeout must be finite and positive")
+        self._check_running()
+        process = self._process
+        deadline = time.monotonic() + timeout
+
+        def remaining():
+            self._check_cancelled()
+            delay = deadline - time.monotonic()
+            if delay <= 0:
+                raise self._error("TETRA decoder timed out finishing I/Q")
+            return min(delay, 0.05)
+
+        try:
+            process.stdin.close()
+        except OSError as exc:
+            raise self._error("TETRA decoder input failed (%s)" % exc) from exc
+        while True:
+            try:
+                returncode = process.wait(timeout=remaining())
+                break
+            except subprocess.TimeoutExpired:
+                with self._lock:
+                    failure = self._failure
+                if failure:
+                    raise self._error(failure)
+        for thread in self._threads:
+            while thread.is_alive():
+                thread.join(timeout=remaining())
+        self._check_cancelled()
+        with self._lock:
+            result, failure = self._snapshot, self._failure
+        if failure:
+            raise self._error(failure)
+        if returncode != 0:
+            raise self._error("TETRA decoder exited with status %d while finishing" % returncode)
+        if not result.received_at:
+            raise self._error("TETRA decoder finished without publishing status")
+        return replace(result, input_clipped_percent=self._input_clipped_percent), self._take_audio()
 
     def close(self):
         process, self._process = self._process, None

@@ -160,6 +160,25 @@ void on_event(void*, const tetra_mac_event* ev) {
     auto& m = monitor;
     if (ev->tn < 1 || ev->tn > 4) return;
     int i = ev->tn - 1;
+    if (ev->kind == TETRA_EV_SLOT && ev->dl_usage <= 3) {
+        // An idle/control AACH ends the old traffic association even if the
+        // next call reuses its usage marker. Upstream remembers that marker
+        // across idle slots, which would otherwise retain clear-call state.
+        // A fresh grant for a different future usage may span this transition.
+        if (m.pending_grants[i].usage == m.mac.last_traffic_usage[i])
+            m.pending_grants[i] = {};
+        m.display.slot_encr[i] = m.display.slot_speech[i] = m.display.slot_e2ee[i] = -1;
+        m.display.slot_ssi[i] = m.display.slot_issi[i] = m.display.slot_control_hz[i] = 0;
+        m.mac.last_traffic_usage[i] = -1;
+        m.slot_seen[i] = -100;
+        m.grant_ssi[i] = 0;
+        m.grant_usage[i] = m.grant_encr[i] = -1;
+        if (m.selected == ev->tn) {
+            m.selected = m.mac.listen_timeslot = 0;
+            m.good_voice = false;
+            m.reset_codec = true;
+        }
+    }
     if (ev->kind == TETRA_EV_SLOT && ev->dl_usage > 3) {
         // AACH clears the old classification when a traffic usage starts. A
         // grant received on another slot before that AACH still describes the
@@ -175,6 +194,9 @@ void on_event(void*, const tetra_mac_event* ev) {
             m.display.slot_issi[i] = grant.issi;
             m.display.slot_control_hz[i] = m.carrier_hz;
             m.slot_seen[i] = grant.received;
+            m.grant_ssi[i] = grant.ssi;
+            m.grant_usage[i] = grant.usage;
+            m.grant_encr[i] = grant.encr;
         }
     }
     if (ev->kind == TETRA_EV_RESOURCE) {

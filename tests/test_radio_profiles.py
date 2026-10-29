@@ -163,6 +163,20 @@ class ProfileControlsTests(unittest.TestCase):
         eng._apply("control", ("g",))
         self.assertEqual(state.gain, 1)  # One gain-table step below the 28 dB default.
 
+    def test_connect_replaces_confirmed_frequency_correction(self):
+        radio = ProfileRadio()
+        eng = Engine(lambda: radio, State(), threading.Lock())
+        for correction in (-12, 0, 8, None, True, "12"):
+            with self.subTest(correction=correction):
+                radio.info.limits["ppm"] = correction
+                eng._connect()
+                self.assertEqual(eng.state.freq_correction_ppm,
+                                 correction if type(correction) is int else None)
+        radio.profile = C5_PROFILE
+        radio.info.limits["ppm"] = 12
+        eng._connect()
+        self.assertIsNone(eng.state.freq_correction_ppm)
+
 
 class ProfileAcquisitionTests(unittest.TestCase):
     def test_aio_fft_and_averaging_changes_start_a_new_noise_floor(self):
@@ -226,6 +240,7 @@ class ProfileAcquisitionTests(unittest.TestCase):
         eng.state.centre_mhz = 99.125
         eng.state.rate = 1
         eng.state.device = "AIO v2 RTL-SDR"
+        eng.state.freq_correction_ppm = -12
         eng.radio = Mock()
         eng.radio.capture.return_value = Capture(2, 2_048_000, 99.125, b"\x80\x00\x00\x7f")
         with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory):
@@ -241,6 +256,7 @@ class ProfileAcquisitionTests(unittest.TestCase):
         self.assertEqual(meta["global"]["core:datatype"], "ci8")
         self.assertIn("standard orientation", meta["global"]["core:description"])
         self.assertNotIn("negate Q", meta["global"]["core:description"])
+        self.assertIn("Frequency correction: -12 ppm (librtlsdr).", meta["global"]["core:description"])
 
 
 if __name__ == "__main__":

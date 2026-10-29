@@ -26,6 +26,22 @@ def device_index(text):
     return value
 
 
+def device_serial(text):
+    if not text:
+        raise argparse.ArgumentTypeError("use a non-empty USB serial number")
+    return text
+
+
+def frequency_correction(text):
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("use a whole-number correction from -1000 to 1000 ppm") from None
+    if not -1000 <= value <= 1000:
+        raise argparse.ArgumentTypeError("use a whole-number correction from -1000 to 1000 ppm")
+    return value
+
+
 def frequency_mhz(text):
     try:
         value = float(text)
@@ -70,7 +86,13 @@ def main(argv=None):
     ap.add_argument("--radio", choices=["auto", "c5", "aiov2"], default="auto",
                     help="receiver (default: auto; prefer C5, then AIO v2 RTL-SDR)")
     ap.add_argument("--port", help="serial port of the C5 (default: auto-detect)")
-    ap.add_argument("--device", type=device_index, metavar="N", help="RTL-SDR device index, starting at 0 (AIO v2 only)")
+    receiver = ap.add_mutually_exclusive_group()
+    receiver.add_argument("--device", type=device_index, metavar="N", help="RTL-SDR device index, starting at 0 (AIO v2 only)")
+    receiver.add_argument("--serial", type=device_serial, metavar="SERIAL",
+                          help="exact RTL-SDR USB serial number; resolved again on reconnect (AIO v2 only)")
+    ap.add_argument("--list-devices", action="store_true", help="list RTL-SDR USB indices and serial numbers, then exit")
+    ap.add_argument("--ppm", type=frequency_correction, metavar="N",
+                    help="RTL-SDR frequency correction, -1000 to 1000 ppm (AIO v2 only; default: 0)")
     ap.add_argument("--frequency", type=frequency_mhz, metavar="MHz",
                     help="initial frequency in MHz; selects LIVE unless --mode is given")
     ap.add_argument("--demo", action="store_true", help="synthetic radio, no hardware")
@@ -90,8 +112,40 @@ def main(argv=None):
     ap.add_argument("--survey-channel", type=int, default=0, metavar="N",
                     help="one Wi-Fi channel; requires --survey-band 2.4 or 5 and SURVEYCHAN firmware (0: all)")
     a = ap.parse_args(argv)
-    from .proto import C5Radio, HogError, find_port, validate_survey
+    from .proto import C5Radio, HogError, clean_text, find_port, validate_survey
     from .radios import AIOV2_PROFILE, C5_PROFILE
+    if a.list_devices:
+        conflicts = (("--radio c5", a.radio == "c5"), ("--port", a.port is not None),
+                     ("--demo", a.demo), ("--device", a.device is not None),
+                     ("--serial", a.serial is not None), ("--ppm", a.ppm is not None),
+                     ("--frequency", a.frequency is not None), ("--frames", a.frames is not None),
+                     ("--dump", a.dump is not None), ("--size", a.size is not None),
+                     ("--mode", a.mode is not None), ("--band", a.band is not None),
+                     ("--survey", a.survey), ("--survey-band", a.survey_band != "all"),
+                     ("--survey-dwell", a.survey_dwell != 120), ("--survey-channel", a.survey_channel != 0),
+                     ("--fps", a.fps != 12.0))
+        for option, supplied in conflicts:
+            if supplied:
+                ap.error("--list-devices cannot be used with %s" % option)
+        from .aiov2 import list_devices
+        try:
+            devices = list_devices()
+        except (HogError, OSError) as exc:
+            print("hog: %s" % clean_text(str(exc), 1000), file=sys.stderr)
+            return 1
+        if not devices:
+            print("No RTL-SDR devices found; check USB connection and AIO v2 SDR power.")
+        else:
+            print("RTL-SDR devices (USB index / manufacturer / product / serial (quoted)):")
+            for device in devices:
+                if device.error:
+                    print("%d / %s" % (device.index, clean_text(device.error, 256)))
+                    continue
+                print("%d / %s / %s / %s" % (device.index,
+                      clean_text(device.manufacturer, 256) or "--",
+                      clean_text(device.product, 256) or "--",
+                      ascii(device.serial) if device.serial else "--"))
+        return 0
     survey_band = {"all": 0, "2.4": 2, "5": 5}[a.survey_band]
     try:
         validate_survey(a.survey_dwell, survey_band, a.survey_channel)
@@ -118,8 +172,9 @@ def main(argv=None):
             except (HogError, OSError):
                 pass  # C5 operation does not require the RTL-SDR library.
     profile = AIOV2_PROFILE if selected == "aiov2" else C5_PROFILE
-    if a.device is not None and (selected != "aiov2" or a.demo):
-        ap.error("--device requires an AIO v2 RTL-SDR receiver; use --radio aiov2")
+    for option, value in (("--device", a.device), ("--serial", a.serial), ("--ppm", a.ppm)):
+        if value is not None and selected != "aiov2":
+            ap.error("%s requires an AIO v2 RTL-SDR receiver; use --radio aiov2" % option)
     band = a.band or profile.default_band
     if band not in profile.bands:
         ap.error("--band %s is unavailable on %s; choose %s" % (band, selected, ", ".join(profile.bands)))
@@ -146,7 +201,12 @@ def main(argv=None):
         factory = DemoRadio
     elif selected == "aiov2":
         from .aiov2 import AIOV2Radio
-        factory = lambda: AIOV2Radio(device=a.device if a.device is not None else 0)  # noqa: E731
+        receiver_options = {"device": a.device if a.device is not None else 0}
+        if a.serial is not None:
+            receiver_options["serial"] = a.serial
+        if a.ppm is not None:
+            receiver_options["ppm"] = a.ppm
+        factory = lambda: AIOV2Radio(**receiver_options)  # noqa: E731
     else:
         factory = lambda: C5Radio(a.port)  # noqa: E731
     app = App(factory, demo=a.demo, size=a.size, headless=headless)

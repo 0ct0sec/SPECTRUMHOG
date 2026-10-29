@@ -23,6 +23,8 @@ class LaunchTests(unittest.TestCase):
             ("--size", "widex24"), ("--size", "0x24"), ("--size", "80x-1"),
             ("--size", "39x12"), ("--size", "40x11"),
             ("--device", "-1"), ("--device", "1.5"),
+            ("--serial", ""), ("--ppm", "-1001"), ("--ppm", "1001"),
+            ("--ppm", "1.5"), ("--ppm", "nan"), ("--ppm", "auto"),
             ("--frequency", "nan"), ("--frequency", "inf"), ("--frequency", "station"),
         ]
         for option, value in cases:
@@ -172,12 +174,51 @@ class RadioSelectionTests(unittest.TestCase):
         self.assertEqual((app.state.band, app.state.mode, app.state.centre_mhz), ("air", "PANO", 125.125))
         self.assertEqual((app.state.pano_f0, app.state.pano_f1), (118.0, 138.0))
 
+    def test_exact_serial_and_ppm_reach_every_factory_instance(self):
+        from hog.engine import State
+        app = mock.Mock(state=State())
+        with mock.patch("hog.app.App", return_value=app) as make_app, \
+             mock.patch("hog.aiov2.AIOV2Radio") as aio:
+            self.assertEqual(main(["--frames", "1", "--radio", "aiov2", "--serial", " 001234 ",
+                                   "--ppm", "-27"]), 0)
+            factory = make_app.call_args.args[0]
+            factory()
+            factory()
+        self.assertEqual(aio.call_args_list,
+                         [mock.call(device=0, serial=" 001234 ", ppm=-27)] * 2)
+
+    def test_ppm_accepts_zero_and_both_limits(self):
+        for value in (-1000, 0, 1000):
+            with self.subTest(ppm=value):
+                _, _, aio, *_ = self.launch(["--radio", "aiov2", "--ppm", str(value)])
+                aio.assert_called_once_with(device=0, ppm=value)
+
+    def test_serial_and_ppm_follow_auto_selection_without_overriding_c5(self):
+        _, _, aio, *_ = self.launch(["--serial", "001234", "--ppm", "12"])
+        aio.assert_called_once_with(device=0, serial="001234", ppm=12)
+        for option, value in (("--serial", "001234"), ("--ppm", "0")):
+            with self.subTest(option=option), mock.patch("hog.app.App") as app, \
+                    mock.patch("hog.proto.find_port", return_value="/dev/ttyACM0"), \
+                    mock.patch("hog.aiov2.device_count") as devices, \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                with self.assertRaises(SystemExit) as raised:
+                    main(["--frames", "1", option, value])
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn(option, err.getvalue())
+                app.assert_not_called()
+                devices.assert_not_called()
+
     def test_incompatible_options_fail_before_the_app_starts(self):
         cases = [
             (["--radio", "aiov2", "--port", "fake"], "--port"),
             (["--radio", "aiov2", "--demo"], "--demo"),
             (["--radio", "c5", "--device", "0"], "--device"),
             (["--demo", "--device", "0"], "--device"),
+            (["--radio", "c5", "--serial", "123"], "--serial"),
+            (["--demo", "--serial", "123"], "--serial"),
+            (["--radio", "c5", "--ppm", "0"], "--ppm"),
+            (["--demo", "--ppm", "12"], "--ppm"),
+            (["--radio", "aiov2", "--device", "1", "--serial", "123"], "--serial"),
             (["--radio", "aiov2", "--band", "5"], "--band"),
             (["--radio", "c5", "--band", "fm"], "--band"),
             (["--radio", "aiov2", "--mode", "BLE"], "--mode"),
@@ -197,6 +238,65 @@ class RadioSelectionTests(unittest.TestCase):
                 self.assertEqual(raised.exception.code, 2)
                 self.assertIn(option, err.getvalue())
                 app.assert_not_called()
+
+
+class DeviceListingTests(unittest.TestCase):
+    def test_listing_without_tty_sanitizes_identity_and_does_not_open_a_radio(self):
+        from hog.aiov2 import RTLDeviceInfo
+        devices = [RTLDeviceInfo(0, "Vendor\x1b[2J", "AIO\nV2", " 001234\r\x1b\u00e9 "),
+                   RTLDeviceInfo(2, "", "", "", "USB identity unavailable (code -3)")]
+        with mock.patch("hog.aiov2.list_devices", return_value=devices) as listing, \
+             mock.patch("hog.aiov2.AIOV2Radio") as radio, mock.patch("hog.app.App") as app, \
+             mock.patch("hog.proto.find_port") as ports, \
+             mock.patch("sys.stdin.isatty", return_value=False), \
+             mock.patch("sys.stdout.isatty", return_value=False), \
+             contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(main(["--list-devices"]), 0)
+        listing.assert_called_once_with()
+        radio.assert_not_called()
+        app.assert_not_called()
+        ports.assert_not_called()
+        text = output.getvalue()
+        self.assertIn("serial (quoted)", text)
+        self.assertIn("0 / Vendor?[2J / AIO?V2 / ' 001234\\r\\x1b\\xe9 '", text)
+        self.assertIn("2 / USB identity unavailable (code -3)", text)
+        self.assertNotIn("\x1b", text)
+        self.assertNotIn("\r", text)
+        self.assertEqual(len(text.splitlines()), 3)
+
+    def test_listing_empty_usb_bus_reports_no_devices(self):
+        with mock.patch("hog.aiov2.list_devices", return_value=[]), \
+             contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(main(["--radio", "aiov2", "--list-devices"]), 0)
+        self.assertIn("No RTL-SDR devices", output.getvalue())
+
+    def test_listing_errors_return_failure_without_a_traceback(self):
+        from hog.proto import HogError
+        for error in (HogError("librtlsdr absent"), OSError("USB access\nfailed")):
+            with self.subTest(error=error), mock.patch("hog.aiov2.list_devices", side_effect=error), \
+                    mock.patch("hog.app.App") as app, \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(main(["--list-devices"]), 1)
+                self.assertIn("hog:", err.getvalue())
+                self.assertNotIn("Traceback", err.getvalue())
+                self.assertEqual(len(err.getvalue().splitlines()), 1)
+                app.assert_not_called()
+
+    def test_listing_rejects_receiver_and_acquisition_options_before_enumerating(self):
+        cases = [["--radio", "c5"], ["--demo"], ["--port", "fake"], ["--serial", "123"],
+                 ["--device", "0"], ["--ppm", "0"], ["--frequency", "100"], ["--frames", "1"],
+                 ["--dump", "/tmp/frame.txt"], ["--size", "80x24"], ["--mode", "LIVE"],
+                 ["--band", "fm"], ["--survey"], ["--survey-band", "5"],
+                 ["--survey-dwell", "100"], ["--survey-channel", "36"], ["--fps", "20"]]
+        for args in cases:
+            with self.subTest(args=args), mock.patch("hog.aiov2.list_devices") as listing, \
+                    mock.patch("hog.app.App") as app, contextlib.redirect_stderr(io.StringIO()) as err:
+                with self.assertRaises(SystemExit) as raised:
+                    main(["--list-devices", *args])
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn("--list-devices cannot be used with " + args[0], err.getvalue())
+                app.assert_not_called()
+                listing.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -137,6 +137,22 @@ class AIOV2UITests(unittest.TestCase):
         self.assertTrue(any("HF direct sampling" in line for line in self.app.overlay.lines))
         self.assertFalse(any("HOGSTAT" in line for line in self.app.overlay.lines))
 
+    def test_diagnostics_show_only_connected_receiver_correction(self):
+        s = self.app.state
+        for correction in (-12, 0, 8):
+            with self.subTest(correction=correction):
+                s.connected, s.freq_correction_ppm = True, correction
+                self.app.open_overlay("radio")
+                self.app.draw()
+                self.assertIn("Frequency correction: %+d ppm" % correction,
+                              self.app.scr.dump_text())
+        s.connected = False
+        self.app.open_overlay("radio")
+        self.assertIn("Frequency correction: -- (receiver not ready)", self.app.overlay.lines)
+        s.connected, s.freq_correction_ppm = True, None
+        self.app.open_overlay("radio")
+        self.assertIn("Frequency correction: -- (receiver not ready)", self.app.overlay.lines)
+
 
 if __name__ == "__main__":
     unittest.main()

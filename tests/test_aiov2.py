@@ -6,8 +6,8 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from hog.aiov2 import AIOV2Radio, _RTLDevice, device_count
-from hog.proto import Capture, HogCancelled, HogError
+from hog.aiov2 import AIOV2Radio, RTLDeviceInfo, _RTLDevice, device_count, list_devices
+from hog.proto import Capture, DeviceInfo, HogCancelled, HogError
 
 
 class FakeRTL:
@@ -18,19 +18,36 @@ class FakeRTL:
         self.rate = 2400000
         self.manufacturer = b"HackerGadgets"
         self.product = b"AIO_V2 Ext"
+        self.serial = b"25120901"
+        self.identities = None
+        self.opened_identity = None
+        self.ppm = 0
         self.payload = bytes(range(256)) * 128
         self.short = None
 
     def rtlsdr_get_device_count(self):
-        return 1
+        return 1 if self.identities is None else len(self.identities)
 
     def rtlsdr_get_device_usb_strings(self, index, manufacturer, product, serial):
-        manufacturer.value, product.value, serial.value = self.manufacturer, self.product, b"25120901"
+        identity = ((self.manufacturer, self.product, self.serial) if self.identities is None
+                    else self.identities[index])
+        if isinstance(identity, int):
+            return identity
+        manufacturer.value, product.value, serial.value = identity
         return 0
 
     def rtlsdr_open(self, pointer, index):
         ct.cast(pointer, ct.POINTER(ct.c_void_p))[0] = ct.c_void_p(123)
         self.calls.append(("open", index))
+        if self.opened_identity is None:
+            self.opened_identity = ((self.manufacturer, self.product, self.serial) if self.identities is None
+                                    else self.identities[index])
+        return 0
+
+    def rtlsdr_get_usb_strings(self, dev, manufacturer, product, serial):
+        if isinstance(self.opened_identity, int):
+            return self.opened_identity
+        manufacturer.value, product.value, serial.value = self.opened_identity
         return 0
 
     def rtlsdr_get_tuner_type(self, dev):
@@ -48,6 +65,18 @@ class FakeRTL:
 
     def rtlsdr_get_sample_rate(self, dev):
         return self.rate
+
+    def rtlsdr_set_freq_correction(self, dev, ppm):
+        self.calls.append(("set_freq_correction", ppm))
+        if "set_freq_correction" in self.fail:
+            return self.fail["set_freq_correction"]
+        if self.ppm == ppm:
+            return -2
+        self.ppm = ppm
+        return 0
+
+    def rtlsdr_get_freq_correction(self, dev):
+        return self.ppm
 
     def rtlsdr_read_sync(self, dev, buf, length, nread):
         self.calls.append(("read_sync", length))
@@ -67,6 +96,110 @@ class FakeRTL:
             self.calls.append((name, *args))
             return self.fail.get(name, 0)
         return call
+
+
+class DeviceSelectionTests(unittest.TestCase):
+    def test_list_devices_keeps_exact_identities_without_claiming_a_receiver(self):
+        lib = FakeRTL()
+        lib.identities = [(b"HackerGadgets", b"AIO_V2 Ext", b"00123"),
+                          (b"RTLSDRBlog", b"Blog V4", b"serial with spaces\n")]
+        with patch("hog.aiov2._library", return_value=lib):
+            entries = list_devices()
+        self.assertEqual(entries, [RTLDeviceInfo(0, "HackerGadgets", "AIO_V2 Ext", "00123"),
+                                   RTLDeviceInfo(1, "RTLSDRBlog", "Blog V4", "serial with spaces\n")])
+        self.assertEqual(lib.calls, [])
+
+    def test_list_devices_reports_unreadable_identity_without_fabricating_serial(self):
+        lib = FakeRTL()
+        lib.identities = [-3, (b"HackerGadgets", b"AIO", b"readable")]
+        with patch("hog.aiov2._library", return_value=lib):
+            entries = list_devices()
+        self.assertEqual((entries[0].manufacturer, entries[0].product, entries[0].serial), ("", "", ""))
+        self.assertIn("-3", entries[0].error)
+        self.assertEqual(entries[1].serial, "readable")
+        self.assertEqual(lib.calls, [])
+
+    def test_list_devices_handles_no_receivers(self):
+        lib = FakeRTL()
+        lib.identities = []
+        with patch("hog.aiov2._library", return_value=lib):
+            self.assertEqual(list_devices(), [])
+
+    def test_serial_is_resolved_again_when_usb_indices_change(self):
+        lib = FakeRTL()
+        other = (b"HackerGadgets", b"AIO", b"other")
+        selected = (b"RTLSDRBlog", b"Blog V4", b"00123")
+        for identities, expected_index in (([other, selected], 1), ([selected, other], 0)):
+            with self.subTest(expected_index=expected_index):
+                lib.identities = identities
+                lib.opened_identity = None
+                radio = _RTLDevice(device=99, lib=lib, serial="00123")
+                try:
+                    info, port = radio.open()
+                    self.assertEqual(radio.index, expected_index)
+                    self.assertIn(("open", expected_index), lib.calls)
+                    self.assertIn("00123", port)
+                    self.assertNotIn("HF_DIRECT", info.caps)
+                finally:
+                    radio.close()
+                lib.calls.clear()
+
+    def test_serial_rechecks_open_handle_before_configuring_after_usb_reorder(self):
+        lib = FakeRTL()
+        lib.identities = [(b"HackerGadgets", b"AIO", b"selected")]
+        lib.opened_identity = (b"RTLSDRBlog", b"Blog V4", b"unexpected")
+        with self.assertRaisesRegex(HogError, "devices changed"):
+            _RTLDevice(lib=lib, serial="selected", ppm=12).open()
+        self.assertEqual(lib.calls, [("open", 0), ("close",)])
+
+    def test_unreadable_open_handle_closes_before_any_configuration(self):
+        lib = FakeRTL()
+        lib.opened_identity = -3
+        with self.assertRaisesRegex(HogError, "identity unavailable"):
+            _RTLDevice(lib=lib).open()
+        self.assertEqual(lib.calls, [("open", 0), ("close",)])
+
+    def test_index_selection_uses_open_handle_identity_for_hf_path_and_label(self):
+        lib = FakeRTL()
+        lib.opened_identity = (b"RTLSDRBlog", b"Blog V4", b"actual-device")
+        radio = _RTLDevice(lib=lib)
+        try:
+            info, port = radio.open()
+            self.assertNotIn("HF_DIRECT", info.caps)
+            self.assertIn("actual-device", port)
+            self.assertNotIn("25120901", port)
+            lib.calls.clear()
+            radio.set_freq(7.1)
+            self.assertNotIn(("set_direct_sampling", 2), lib.calls)
+        finally:
+            radio.close()
+
+    def test_serial_rejects_missing_partial_and_duplicate_matches_before_open(self):
+        lib = FakeRTL()
+        for identities, serial, error in (([(b"M", b"P", b"00123")], "123", "no RTL-SDR"),
+                                          ([(b"M", b"P", b"same")] * 2, "same", "multiple"),
+                                          ([-1], "missing", "could not be read")):
+            with self.subTest(serial=serial):
+                lib.identities = identities
+                with self.assertRaisesRegex(HogError, error):
+                    _RTLDevice(lib=lib, serial=serial).open()
+                self.assertEqual(lib.calls, [])
+
+    def test_index_selection_rejects_unknown_identity_before_guessing_hf_path(self):
+        lib = FakeRTL()
+        lib.identities = [-3]
+        with self.assertRaisesRegex(HogError, "identity unavailable"):
+            _RTLDevice(lib=lib).open()
+        self.assertEqual(lib.calls, [])
+
+    def test_serial_and_ppm_validation_happens_before_loading_native_driver(self):
+        for options in ({"serial": ""}, {"serial": 1}, {"serial": b"123"},
+                        {"ppm": True}, {"ppm": 1.5}, {"ppm": -1001}, {"ppm": 1001}):
+            with self.subTest(options=options), patch("hog.aiov2._library") as library:
+                for cls in (AIOV2Radio, _RTLDevice):
+                    with self.assertRaises(HogError):
+                        cls(**options)
+                library.assert_not_called()
 
 
 class NativeBindingTests(unittest.TestCase):
@@ -152,6 +285,49 @@ class NativeBindingTests(unittest.TestCase):
             self.assertNotIn(("set_direct_sampling", 0), lib.calls)
         finally:
             radio.close()
+
+    def test_frequency_correction_applies_after_valid_tune_and_reports_effective_ppm(self):
+        for ppm in (-1000, -17, 23, 1000):
+            with self.subTest(ppm=ppm):
+                lib = FakeRTL()
+                radio = _RTLDevice(lib=lib, ppm=ppm)
+                try:
+                    info, _ = radio.open()
+                    self.assertEqual(info.limits["ppm"], ppm)
+                    self.assertEqual(lib.ppm, ppm)
+                    self.assertLess(lib.calls.index(("set_center_freq", 98_000_000)),
+                                    lib.calls.index(("set_freq_correction", ppm)))
+                    radio.set_freq(7.1)
+                    radio.set_freq(98.5)
+                    self.assertEqual(lib.ppm, ppm)
+                finally:
+                    radio.close()
+
+    def test_unchanged_positive_negative_and_zero_correction_skip_duplicate_set(self):
+        for ppm in (-12, 0, 12):
+            with self.subTest(ppm=ppm):
+                lib = FakeRTL()
+                lib.ppm = ppm
+                radio = _RTLDevice(lib=lib, ppm=ppm)
+                try:
+                    info, _ = radio.open()
+                    self.assertEqual(info.limits["ppm"], ppm)
+                    self.assertFalse(any(call[0] == "set_freq_correction" for call in lib.calls))
+                finally:
+                    radio.close()
+
+    def test_failed_correction_and_readback_mismatch_close_native_handle(self):
+        for mismatch in (False, True):
+            with self.subTest(mismatch=mismatch):
+                lib = FakeRTL()
+                if mismatch:
+                    lib.rtlsdr_get_freq_correction = lambda dev: 0
+                else:
+                    lib.fail["set_freq_correction"] = -1
+                radio = _RTLDevice(lib=lib, ppm=23)
+                with self.assertRaises(OSError):
+                    radio.open()
+                self.assertEqual([call for call in lib.calls if call[0] == "close"], [("close",)])
 
     def test_capture_is_signed_interleaved_iq_and_discards_settling_samples(self):
         radio, lib = self.driver()
@@ -250,6 +426,25 @@ class WorkerTransportTests(unittest.TestCase):
         connection.send.assert_not_called()
         self.assertIsNone(radio._process)
         self.assertIsNone(radio._connection)
+
+    def test_each_open_passes_serial_and_correction_into_new_worker(self):
+        radio = AIOV2Radio(serial="00123", ppm=-17)
+        context = Mock()
+        children = [Mock(), Mock()]
+        context.Pipe.side_effect = [(Mock(), child) for child in children]
+        context.Process.return_value.is_alive.return_value = False
+        with patch("hog.aiov2.multiprocessing.get_context", return_value=context), \
+                patch.object(radio, "_reply", return_value=(DeviceInfo(), "USB 1 / 00123")):
+            try:
+                radio.open()
+                radio.open()
+            finally:
+                radio.close()
+        self.assertEqual([call.kwargs["args"] for call in context.Process.call_args_list],
+                         [(children[0], 0, "00123", -17), (children[1], 0, "00123", -17)])
+        self.assertEqual(context.Process.return_value.start.call_count, 2)
+        for child in children:
+            child.close.assert_called_once()
 
     def test_deadline_aborts_worker_and_prevents_late_reply_reuse(self):
         radio = self.radio()

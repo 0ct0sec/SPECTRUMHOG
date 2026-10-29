@@ -121,6 +121,7 @@ class State:
     gain: Optional[int] = None          # None = hardware AGC
     gain_range: tuple[int, int, int] = (0, 127, 1)
     gain_values: tuple[int, ...] = ()   # optional actual tuner gains, tenths of a dB
+    freq_correction_ppm: Optional[int] = None  # correction confirmed by the receiver at open
     bandwidth: int = 0
     rate: int = 0
     nfft: int = 1024
@@ -689,6 +690,8 @@ class Engine(threading.Thread):
             gains = info.limits.get("gain_values", ()) if isinstance(info.limits, dict) else ()
             s.gain_values = (tuple(gains) if isinstance(gains, (list, tuple))
                              and all(type(gain) is int for gain in gains) else ())
+            ppm = info.limits.get("ppm") if isinstance(info.limits, dict) else None
+            s.freq_correction_ppm = ppm if profile.key == "aiov2" and type(ppm) is int else None
             if s.gain is not None:
                 s.gain = _clamp_gain(s.gain, s.gain_range)
             gain, bandwidth = s.gain, s.bandwidth
@@ -1287,9 +1290,12 @@ class Engine(threading.Thread):
         try:
             with data_file as f:
                 f.write(cap.iq)
+            description = s.profile.capture_description
+            if s.profile.key == "aiov2" and s.freq_correction_ppm is not None:
+                description += " Frequency correction: %+d ppm (librtlsdr)." % s.freq_correction_ppm
             meta = {"global": {"core:datatype": "ci8", "core:sample_rate": cap.rate_hz, "core:version": "1.0.0",
                                "core:dataset": os.path.basename(base + ".cs8"),
-                               "core:description": s.profile.capture_description,
+                               "core:description": description,
                                "core:hw": s.device},
                     "captures": [{"core:sample_start": 0, "core:frequency": cap.mhz * 1e6,
                                   "core:datetime": captured_at.strftime("%Y-%m-%dT%H:%M:%S.%fZ")}],

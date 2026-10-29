@@ -126,6 +126,7 @@ def help_lines(width: int, aiov2: bool = False):
             "[ / ]  dB floor   { / }  dB ceiling   z  auto range",
             "s  signals (Enter tunes)   c  capture I/Q (SigMF)",
             "i  radio details   l  log   h  help   q  quit",
+            "Startup: --serial SERIAL, --ppm N; --list-devices",
             "0.1-1740 MHz; HF uses direct sampling below 28.8 MHz.",
             "Levels are relative dB, not calibrated dBm.",
             "Wi-Fi survey, BLE and VTX decoding need the C5.",
@@ -392,11 +393,13 @@ class App:
             caps, status = s.radio_caps, dict(s.radio_status)
             updated, error, led = s.radio_status_time, s.radio_status_error, s.led_on
             profile, gain_values = s.profile, s.gain_values
+            ppm = s.freq_correction_ppm
         if profile.key == "aiov2":
             direct = not connected or "HF_DIRECT" in caps
             lines = [device if connected else "No radio connected", "Driver: %s" % (fw or "librtlsdr"),
                      "Receiver: 0.1-1740 MHz; " + ("HF direct sampling below 28.8 MHz" if direct else "HF through tuner/upconverter"),
                      "Sample rates: 2.4 / 2.048 / 1.024 MS/s",
+                     "Frequency correction: %s" % ("%+d ppm" % ppm if connected and ppm is not None else "-- (receiver not ready)"),
                      "Spectrum, waterfall, peaks and signed 8-bit I/Q capture.",
                      "Tuner gain has %d steps%s." % (len(gain_values), "; HF bypasses tuner gain" if direct else ""),
                      "Levels are relative dB, not calibrated dBm.",

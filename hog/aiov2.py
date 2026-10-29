@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ctypes as ct
 import ctypes.util
+from dataclasses import dataclass
 import math
 import multiprocessing
 import os
@@ -30,6 +31,7 @@ def _library():
         signatures = {
             "get_device_count": (ct.c_uint32, []),
             "get_device_usb_strings": (ct.c_int, [ct.c_uint32, ct.c_void_p, ct.c_void_p, ct.c_void_p]),
+            "get_usb_strings": (ct.c_int, [ct.c_void_p, ct.c_void_p, ct.c_void_p, ct.c_void_p]),
             "open": (ct.c_int, [ct.POINTER(ct.c_void_p), ct.c_uint32]),
             "close": (ct.c_int, [ct.c_void_p]),
             "get_tuner_type": (ct.c_int, [ct.c_void_p]),
@@ -41,6 +43,8 @@ def _library():
             "set_direct_sampling": (ct.c_int, [ct.c_void_p, ct.c_int]),
             "get_direct_sampling": (ct.c_int, [ct.c_void_p]),
             "set_center_freq": (ct.c_int, [ct.c_void_p, ct.c_uint32]),
+            "set_freq_correction": (ct.c_int, [ct.c_void_p, ct.c_int]),
+            "get_freq_correction": (ct.c_int, [ct.c_void_p]),
             "set_sample_rate": (ct.c_int, [ct.c_void_p, ct.c_uint32]),
             "get_sample_rate": (ct.c_uint32, [ct.c_void_p]),
             "reset_buffer": (ct.c_int, [ct.c_void_p]),
@@ -62,12 +66,53 @@ def device_count() -> int:
     return int(_library().rtlsdr_get_device_count())
 
 
+@dataclass(frozen=True)
+class RTLDeviceInfo:
+    """USB identity as reported by the driver, without claiming the receiver."""
+
+    index: int
+    manufacturer: str
+    product: str
+    serial: str
+    error: str = ""
+
+
+def _device_info(lib, index, dev=None):
+    buffers = [ct.create_string_buffer(256) for _ in range(3)]
+    result = (lib.rtlsdr_get_device_usb_strings(index, *buffers) if dev is None
+              else lib.rtlsdr_get_usb_strings(dev, *buffers))
+    if result != 0:
+        return RTLDeviceInfo(index, "", "", "", "USB identity unavailable (code %d)" % result)
+    return RTLDeviceInfo(index, *(buffer.value.decode("utf-8", "replace") for buffer in buffers))
+
+
+def list_devices() -> list[RTLDeviceInfo]:
+    """List receiver identities without opening a streaming USB handle.
+
+    Unreadable identities retain their index and an error, with empty identity
+    fields. Callers must not mistake an inaccessible serial for a usable one.
+    Strings stay unmodified so serial selection can match the exact USB value.
+    """
+    lib = _library()
+    return [_device_info(lib, index) for index in range(int(lib.rtlsdr_get_device_count()))]
+
+
+def _validate_options(serial, ppm):
+    if serial is not None and (not isinstance(serial, str) or not serial):
+        raise HogError("RTL-SDR serial must be a non-empty string")
+    if type(ppm) is not int or not -1000 <= ppm <= 1000:
+        raise HogError("RTL-SDR frequency correction must be a whole number from -1000 to 1000 ppm")
+
+
 class _RTLDevice:
     """Worker-only native handle; never shared between processes or threads."""
 
-    def __init__(self, device=0, lib=None):
+    def __init__(self, device=0, lib=None, *, serial=None, ppm=0):
+        _validate_options(serial, ppm)
         self.lib = _library() if lib is None else lib
         self.index = device
+        self.serial = serial
+        self.ppm = ppm
         self.dev = ct.c_void_p()
         self.bytes_in = 0
         self.mhz = -1.0
@@ -88,17 +133,36 @@ class _RTLDevice:
 
     def open(self):
         count = int(self.lib.rtlsdr_get_device_count())
-        if not 0 <= self.index < count:
-            raise HogError("no RTL-SDR at index %d; enable the AIO v2 SDR with aiov2_ctl SDR on" % self.index)
-        manufacturer, product, serial = (ct.create_string_buffer(256) for _ in range(3))
-        self.lib.rtlsdr_get_device_usb_strings(self.index, manufacturer, product, serial)
-        identity = (manufacturer.value.decode("utf-8", "replace"), product.value.decode("utf-8", "replace"))
-        self.blog_v4 = identity[0] == "RTLSDRBlog" and identity[1] in ("Blog V4", "Blog V4L")
+        if self.serial is not None:
+            devices = [_device_info(self.lib, index) for index in range(count)]
+            matches = [item for item in devices if not item.error and item.serial == self.serial]
+            if not matches:
+                detail = "; some USB identities could not be read" if any(item.error for item in devices) else ""
+                raise HogError("no RTL-SDR with serial %s%s" % (clean_text(self.serial), detail))
+            if len(matches) > 1:
+                raise HogError("multiple RTL-SDR devices have serial %s; select a device index" % clean_text(self.serial))
+            identity = matches[0]
+            self.index = identity.index
+        else:
+            if not 0 <= self.index < count:
+                raise HogError("no RTL-SDR at index %d; enable the AIO v2 SDR with aiov2_ctl SDR on" % self.index)
+            identity = _device_info(self.lib, self.index)
+        if identity.error:
+            raise HogError("RTL-SDR %d: %s; check USB permissions and device access" % (self.index, identity.error))
         result = self.lib.rtlsdr_open(ct.byref(self.dev), self.index)
         if result < 0:
             raise OSError("cannot open RTL-SDR %d (%d); close SDR++/readsb/other SDR clients and check USB permissions" %
                           (self.index, result))
         try:
+            # USB indices can reorder between enumeration and open. Verify the
+            # actual handle before sending any receiver configuration commands.
+            identity = _device_info(self.lib, self.index, self.dev)
+            if identity.error:
+                raise HogError("RTL-SDR %d: %s" % (self.index, identity.error))
+            if self.serial is not None and identity.serial != self.serial:
+                raise HogError("RTL-SDR devices changed while opening serial %s; retry the connection" %
+                               clean_text(self.serial))
+            self.blog_v4 = identity.manufacturer == "RTLSDRBlog" and identity.product in ("Blog V4", "Blog V4L")
             tuner = self._call("get_tuner_type")
             if tuner not in (5, 6):
                 raise HogError("AIO v2 needs an R820T/R860 or R828D tuner (reported type %d)" % tuner)
@@ -117,6 +181,12 @@ class _RTLDevice:
             # Establish a valid frequency before other driver calls that may
             # internally re-tune the previous frequency during initialization.
             self.set_freq(98.0)
+            # Negative getter values are valid corrections, not driver errors.
+            # librtlsdr rejects setting an unchanged correction with -2.
+            if self.lib.rtlsdr_get_freq_correction(self.dev) != self.ppm:
+                self._call("set_freq_correction", self.ppm)
+            if self.lib.rtlsdr_get_freq_correction(self.dev) != self.ppm:
+                raise OSError("RTL-SDR did not apply the requested frequency correction")
             self.gain_hardware()
             self._set_rate(0)
             name = "R828D" if tuner == 6 else "R820T/R860"
@@ -124,10 +194,10 @@ class _RTLDevice:
                               caps={"SPEC", "SPECDB", "SWEEP", "CAPT", "CAPT16"} |
                                    ({"HF_DIRECT"} if not self.blog_v4 else set()),
                               limits={"gain": (0, len(self.gains) - 1, 1), "gain_values": self.gains,
+                                      "ppm": self.ppm,
                                       "rates": list(AIOV2_PROFILE.rates.values()), "lockMHz": [[0.1, 1740]]},
                               fwopt="librtlsdr")
-            port_name = "USB %d%s" % (self.index, " / " + clean_text(serial.value.decode("utf-8", "replace"))
-                                      if serial.value else "")
+            port_name = "USB %d%s" % (self.index, " / " + clean_text(identity.serial) if identity.serial else "")
             return info, port_name
         except BaseException:
             self.close()
@@ -236,7 +306,7 @@ class _RTLDevice:
                        int((started - self.t0) * 1e6))
 
 
-def _worker(connection, device):
+def _worker(connection, device, serial, ppm):
     # librtlsdr writes tuner and USB diagnostics directly to C stderr.
     # Redirect only this child, never the process drawing the terminal.
     with open(os.devnull, "wb", buffering=0) as sink:
@@ -244,7 +314,7 @@ def _worker(connection, device):
         os.dup2(sink.fileno(), 2)
     radio = None
     try:
-        radio = _RTLDevice(device)
+        radio = _RTLDevice(device, serial=serial, ppm=ppm)
         connection.send(("ok", radio.open(), radio.bytes_in))
         while True:
             operation, args = connection.recv()
@@ -278,12 +348,15 @@ class AIOV2Radio:
 
     profile = AIOV2_PROFILE
 
-    def __init__(self, device=0, timeout=3.0):
+    def __init__(self, device=0, timeout=3.0, *, serial=None, ppm=0):
         if type(device) is not int or device < 0:
             raise HogError("RTL-SDR device index must be a non-negative whole number")
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("RTL-SDR timeout must be finite and positive")
+        _validate_options(serial, ppm)
         self.device = device
+        self.serial = serial
+        self.ppm = ppm
         self.timeout = timeout
         self.port_name = "USB %d" % device
         self.info = DeviceInfo()
@@ -353,7 +426,8 @@ class AIOV2Radio:
         self._check_cancelled()
         context = multiprocessing.get_context("spawn")
         connection, child = context.Pipe()
-        process = context.Process(target=_worker, args=(child, self.device), name="hog-rtl-sdr", daemon=True)
+        process = context.Process(target=_worker, args=(child, self.device, self.serial, self.ppm),
+                                  name="hog-rtl-sdr", daemon=True)
         self._connection, self._process = connection, process
         try:
             process.start()

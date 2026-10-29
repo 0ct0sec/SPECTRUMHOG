@@ -64,7 +64,30 @@ Receiver selection stays fixed for that run; reconnects reopen the same type.
 /usr/bin/python3 -m hog --radio aiov2 --band air
 /usr/bin/python3 -m hog --radio aiov2 --frequency 145.525
 /usr/bin/python3 -m hog --radio aiov2 --device 1 --band 70cm
+/usr/bin/python3 -m hog --list-devices          # USB indices, identities and serials; no TUI
 ```
+
+Use `--serial SERIAL` in place of `--device N` to choose an exact USB serial
+from `--list-devices`. The serial is resolved again on every reconnect, so
+USB index changes do not select a different receiver. Missing or duplicate
+serials report an error; use an index when receivers share a serial. Listing
+does not claim the receiver, and unreadable USB identities are reported.
+Serials are quoted so surrounding spaces remain visible; use `--device N`
+for serials displayed with escaped characters.
+
+`--ppm N` applies a whole-number frequency correction from -1000 to 1000 ppm
+through `librtlsdr` (default: 0). Supply a correction measured for your receiver;
+this option does not calibrate it automatically. For example, after substituting
+your serial and measured correction:
+
+```
+/usr/bin/python3 -m hog --radio aiov2 --serial YOUR_SERIAL --ppm -2 --frequency 145.525
+```
+
+Both options stay in effect after reconnect. The `i` diagnostics panel shows
+the applied correction, and saved SigMF descriptions record it alongside the
+receiver identity in `core:hw`. Capture frequencies remain the requested tuning
+frequencies; the driver applies the correction to the receiver clocks.
 
 `--frequency` accepts MHz with decimals and starts the live view unless an
 explicit `--mode PANO` is given. In a panorama, the starting frequency must
@@ -106,6 +129,11 @@ all three sample rates, fractional tuning, HF/tuner transitions, gain
 restoration after reconnect, and 16,384-sample SigMF capture. The FM sweep
 took about 1.3 seconds on this CM5. These checks verify acquisition and
 controls; they do not calibrate RF levels or receiver sensitivity.
+
+Checked on the installed AIO v2 on 2026-10-29: device listing, serial selection,
+-2/+2/0 ppm application and readback, reopening with the same settings,
+HF/tuner transitions, and correction recorded in SigMF descriptions. These
+checks verify driver settings and acquisition, not RF frequency accuracy.
 
 The first hardware check returned repeating data with a constant Q channel
 in both hog and the installed `rtl_sdr` utility. Cycling the SDR rail with

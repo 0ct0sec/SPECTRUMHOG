@@ -18,7 +18,7 @@ from typing import Optional
 import numpy as np
 
 from . import measure, theme, video, widgets
-from .engine import BLE_ADV, CONTROL_KEYS, Engine, State, WIFI24, continuous_params, rx_tunable
+from .engine import AUDIO_MODES, BLE_ADV, CONTROL_KEYS, Engine, State, VOICE_MODES, WIFI24, continuous_params, rx_tunable
 from .proto import clean_text
 from .screen import Screen
 
@@ -115,13 +115,18 @@ def help_lines(width: int, aiov2: bool = False):
             ("AIO V2 / RTL-SDR", theme.OVERLAY_TITLE),
             "1  FM panorama   2  next preset   3 / Enter  live",
             "4  FM audio (88-108 MHz, mono; needs aplay)",
+            "5  NFM voice   6  AM voice (29.05-1740 MHz)",
             "Presets: FM, airband, 2m, 70cm, 863-870 MHz",
             "Tab  panorama / live   Space  pause",
             "FM: j/k seek previous/next   Esc stop seek",
-            "FM: -/+ volume   m mute   Left/Right 100 kHz",
+            "Audio: -/+ volume   m mute (all modes need aplay)",
+            "FM: Left/Right 100 kHz; voice: 6.25 kHz",
+            "Voice: PgUp/PgDn -/+ 1 MHz",
+            "Voice: ,/. squelch down/up; 0 dB opens audio",
+            "Analog voice only; no digital or encrypted decoding.",
             "f  enter MHz (decimals accepted)",
-            "Left/Right or wheel  -/+ 10 kHz",
-            "PgUp/PgDn  -/+ 20 MHz   Home/End  band edges",
+            "Spectrum: Left/Right or wheel -/+ 10 kHz",
+            "Spectrum: PgUp/PgDn -/+ 20 MHz; Home/End edges",
             "Trackball  click or drag the plot to tune",
             "g/G  tuner gain down/up   a  tuner AGC",
             "r  sample rate   n  FFT size   v  averages",
@@ -405,6 +410,8 @@ class App:
                      "Frequency correction: %s" % ("%+d ppm" % ppm if connected and ppm is not None else "-- (receiver not ready)"),
                      "Spectrum, waterfall, peaks and signed 8-bit I/Q capture.",
                      "FM audio: 88-108 MHz mono; j/k seeks stations; needs aplay.",
+                     "NFM / AM: analog voice, 29.05-1740 MHz; adjustable squelch.",
+                     "No digital or encrypted voice decoder.",
                      "Tuner gain has %d steps%s." % (len(gain_values), "; HF bypasses tuner gain" if direct else ""),
                      "Levels are relative dB, not calibrated dBm.",
                      "", "r refresh   Esc close"]
@@ -433,7 +440,7 @@ class App:
     def _capture_lines(self):
         with self.lock:
             profile = self.state.profile
-            rate = 0 if self.state.mode == "FM" else self.state.rate
+            rate = 0 if self.state.mode in AUDIO_MODES else self.state.rate
             self._capture_settings = (round(self.state.centre_mhz, profile.frequency_digits), rate)
         centre, rate = self._capture_settings
         return ["Snapshot at %s, rate %g MS/s" % (widgets.fmt_mhz(centre, profile.frequency_digits), profile.rates[rate] / 1_000_000),
@@ -556,10 +563,10 @@ class App:
         if mode in ("PANO", "WIFI"):
             plan = self.state.profile.bands[band]
             return measurement.key[:5] == (float(plan["f0"]), float(plan["f1"]), "pano", gain, bandwidth)
-        if mode in ("LIVE", "FM"):
-            kind = "fm" if mode == "FM" else "cont" if continuous else "snap"
-            if mode == "FM":
-                rate, centre = 0, centre - 0.25
+        if mode in ("LIVE", *AUDIO_MODES):
+            kind = mode.lower() if mode in AUDIO_MODES else "cont" if continuous else "snap"
+            if mode in AUDIO_MODES:
+                rate, centre = 0, round(centre - 0.25, 6)
             elif continuous:
                 rate, nfft, navg = continuous_params(rate, nfft)
             fs = self.state.profile.rates[rate] / 1e6
@@ -608,7 +615,7 @@ class App:
                     self._tune_mhz(mhz)
             elif key == "BACKSPACE":
                 self.tune_entry = self.tune_entry[:-1]
-            elif len(key) == 1 and key in "0123456789." and len(self.tune_entry) < 8:
+            elif len(key) == 1 and key in "0123456789." and len(self.tune_entry) < max(8, 5 + s.profile.frequency_digits):
                 if key != "." or "." not in self.tune_entry:
                     self.tune_entry += key
             return
@@ -709,13 +716,18 @@ class App:
             else:
                 self.say("BLE decoding is unavailable on AIO v2")
         elif key == "5":
-            if "WIFI" in s.profile.modes:
+            if "NFM" in s.profile.modes:
+                e.post("mode", "NFM")
+            elif "WIFI" in s.profile.modes:
                 e.post("mode", "WIFI")
                 self.say("Wi-Fi survey running...")
             else:
                 self.say("Wi-Fi survey is unavailable on AIO v2")
         elif key == "6":
-            self.open_overlay("vtx")
+            if "AM" in s.profile.modes:
+                e.post("mode", "AM")
+            else:
+                self.open_overlay("vtx")
         elif key == "w":
             self.show_labels = not self.show_labels
             self.say("labels %s" % ("on" if self.show_labels else "off"))
@@ -733,6 +745,8 @@ class App:
             e.post("fm_volume", -0.1 if key == "-" else 0.1)
         elif "FM" in s.profile.modes and key == "m":
             e.post("fm_mute")
+        elif "NFM" in s.profile.modes and key in (",", "."):
+            e.post("voice_squelch", -1 if key == "," else 1)
         elif key in CONTROL_KEYS:
             e.post("control", key)
         elif key == "a":
@@ -827,6 +841,7 @@ class App:
             fm_status, fm_seeking = s.fm_status, s.fm_seeking
             fm_scan_position, fm_scan_total = s.fm_scan_position, s.fm_scan_total
             fm_volume, fm_muted, fm_snr = s.fm_volume, s.fm_muted, s.fm_snr_db
+            squelch_db, squelch_open = s.voice_squelch_db, s.voice_squelch_open
             peak_hold, connected = s.peak_hold, s.connected
             device, fw = s.device, s.fw
             rate, nfft, navg = s.rate, s.nfft, s.navg
@@ -839,7 +854,7 @@ class App:
         if mode in ("PANO", "WIFI"):
             spec, sf0, sf1, gen = pano, pano_f0, pano_f1, pano_rows
             measurement = pano_measurement
-        elif mode in ("LIVE", "FM"):
+        elif mode in ("LIVE", *AUDIO_MODES):
             spec, sf0, sf1, gen = live, live_f0, live_f1, live_rows
             measurement = live_measurement
         else:
@@ -855,7 +870,7 @@ class App:
             wf_row = None
             waiting = "settings changed; Space resumes acquisition" if paused else "waiting for a spectrum with the new settings..."
         if spec is not None:
-            kind = "pano" if mode in ("PANO", "WIFI") else "fm" if mode == "FM" else ("cont" if continuous else "snap")
+            kind = "pano" if mode in ("PANO", "WIFI") else mode.lower() if mode in AUDIO_MODES else ("cont" if continuous else "snap")
             self._update_measure(spec, sf0, sf1, aps, gen, kind, measurement)
         else:
             self.signals = []
@@ -871,7 +886,7 @@ class App:
             self.say("saved %s" % os.path.basename(last_capture), 3.0)
         mode_items = [("1", "2.4G"), ("2", "5G"), ("3", "LIVE"), ("4", "BLE"), ("5", "WIFI"), ("6", "VTX"), ("i", "Radio"), ("H", "Help"), ("Q", "Quit")]
         if profile.key == "aiov2":
-            mode_items = [("1", "FM"), ("2", "Band"), ("3", "LIVE"), ("4", "Audio"), ("i", "Radio"), ("H", "Help"), ("Q", "Quit")]
+            mode_items = [("1", "FM"), ("2", "Band"), ("3", "LIVE"), ("4", "FM audio"), ("5", "NFM"), ("6", "AM"), ("i", "Radio"), ("H", "Help"), ("Q", "Quit")]
         cursor_txt = widgets.fmt_mhz(centre, max(1, profile.frequency_digits))
         if mode in ("PANO", "WIFI") and not (pano_f0 <= centre <= pano_f1):
             cursor_txt += " off"
@@ -879,6 +894,8 @@ class App:
         title = {"PANO": "%s PANORAMA" % profile.bands[band]["name"], "LIVE": "LIVE %s" % widgets.fmt_mhz(centre, max(1, profile.frequency_digits)),
                  "BLE": "BLE ADVERTISING CATCHER", "WIFI": "WI-FI SURVEY", "VTX": "ANALOG VIDEO",
                  "FM": "FM AUDIO %s" % widgets.fmt_mhz(centre, profile.frequency_digits)}.get(mode, mode)
+        if mode in VOICE_MODES:
+            title = "%s VOICE %s" % (mode, widgets.fmt_mhz(centre, profile.frequency_digits))
         right = "PAUSED" if paused else ("AGC" if gain is None else "gain %d" % gain)
         if not paused and gain is not None and 0 <= gain < len(gain_values):
             right = "gain %.1f dB" % (gain_values[gain] / 10)
@@ -886,9 +903,9 @@ class App:
             right = "HF direct"
         if mode == "VTX" and not paused:
             right = "video gain %s" % ("--" if vtx_gain is None else vtx_gain)
-        if mode == "FM" and not paused:
+        if mode in AUDIO_MODES and not paused:
             right = "MUTED" if fm_muted else "volume %d%%" % round(fm_volume * 100)
-        if peak_hold and not paused and mode not in ("VTX", "FM"):
+        if peak_hold and not paused and mode not in ("VTX", *AUDIO_MODES):
             right += "  peak"
         if self.signals and mode in ("PANO", "LIVE", "WIFI"):
             right += "  %d sig" % len(self.signals)
@@ -909,21 +926,24 @@ class App:
             if mode == "LIVE":
                 actual = continuous_params(rate, nfft) if continuous else (rate, nfft, navg)
                 acquisition += (continuous, *actual)
-            elif mode == "FM":
+            elif mode in AUDIO_MODES:
                 acquisition += (False, 0, nfft, navg)
-                status = "PAUSED" if paused else fm_status or "Starting FM audio..."
+                status = "PAUSED" if paused else fm_status or "Starting %s audio..." % mode
+                if mode in VOICE_MODES:
+                    status = "SQL %g dB %s | %s" % (squelch_db, "OPEN" if squelch_open else "closed", status)
                 if fm_seeking:
                     status = "Seeking %d/%d - %s" % (fm_scan_position, fm_scan_total, status)
                 elif fm_snr is not None:
                     status += " | estimated SNR %.1f dB" % fm_snr
                 scr.put(ix + 1, iy, status, theme.YELLOW if fm_seeking else theme.CYAN, maxw=iw - 2)
                 iy, ih = iy + 1, ih - 1
-            if mode != "FM" or ih >= 9:
+            if mode not in AUDIO_MODES or ih >= 9:
                 self._draw_spectrum_area(ix, iy, iw, ih, mode, band, pano, pano_peak, live, live_peak,
                                          pano_f0, pano_f1, live_f0, live_f1, wf_row, aps,
                                          centre, peak_hold, connected, err, acquisition, wf_acquired_at, waiting)
             else:
-                scr.put(ix + 1, iy + 1, "j/k seek  Esc stop  -/+ volume  m mute", theme.DIM, maxw=iw - 2)
+                controls = ",/. squelch  -/+ volume  m mute" if mode in VOICE_MODES else "j/k seek  Esc stop  -/+ volume  m mute"
+                scr.put(ix + 1, iy + 1, controls, theme.DIM, maxw=iw - 2)
         # status + key bars. Trailing fields are dropped by the bar when the line is short.
         left = "%s │ %s" % (device or "no device", fw) if connected else (err or "connecting...")
         # Each mode reports the measurement it is actually taking. A survey is
@@ -943,9 +963,9 @@ class App:
         elif mode == "VTX":
             rates = "analog video"
             extra = " │ 20 MS/s grayscale"
-        elif mode == "FM":
+        elif mode in AUDIO_MODES:
             rates = "48 kHz mono"
-            extra = " │ 2.4 MS/s FM"
+            extra = " │ 2.4 MS/s %s" % mode
         else:
             rates = "survey"
             extra = ""
@@ -965,6 +985,9 @@ class App:
                     ("W", "list"), ("L", "log")]
         if mode == "FM":
             keys = [("j/k", "seek"), ("Esc", "stop"), ("-/+", "vol"), ("m", "mute"), ("←→", "100kHz"),
+                    ("f", "MHz"), ("g/G", "gain"), ("Space", "pause"), ("3", "live")]
+        elif mode in VOICE_MODES:
+            keys = [("-/+", "vol"), (",/.", "sql"), ("m", "mute"), ("←→", "6.25kHz"),
                     ("f", "MHz"), ("g/G", "gain"), ("Space", "pause"), ("3", "live")]
         elif profile.key == "aiov2":
             keys = [("←→", "10kHz"), ("F", "MHz"), ("s", "sig"), ("G", "gain"), ("A", "agc"),

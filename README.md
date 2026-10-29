@@ -121,6 +121,50 @@ from the DC notch. It does not decode stereo or RDS. Audio output failures
 appear on screen; the receiver remains connected. The C5 cannot tune the
 broadcast FM band and does not provide this mode.
 
+For **analog voice**, press `5` for narrow FM (`NFM`) or `6` for `AM` at the
+cursor, then `f` to enter the channel frequency. These modes use the AIO v2
+tuner from 29.05 to 1740 MHz. Starting directly from the command line requires
+an explicit frequency; these examples illustrate the controls and do not
+identify a local emergency service:
+
+```
+/usr/bin/python3 -m hog --radio aiov2 --mode NFM --frequency 145.5
+/usr/bin/python3 -m hog --radio aiov2 --mode AM --frequency 121.5 --squelch 8
+```
+
+Use the modulation and frequency assigned to the channel you want to hear.
+Medical, search-and-rescue, emergency and police names are not frequency
+presets. Their local channel assignments and radio systems must be established
+before tuning. These modes decode analog AM or NFM only: they do not decode
+digital voice, follow trunked systems, or decrypt encrypted traffic.
+
+In AM/NFM, Left/Right and the wheel step 6.25 kHz, and PgUp/PgDn step 1 MHz.
+`f` accepts frequencies to 1 Hz precision in MHz. `,` lowers the squelch
+threshold and `.` raises it, from 0 to 40 dB. The default is 8 dB;
+`--squelch 0` keeps audio open for weak
+signals or manual tuning. Squelch uses estimated channel/noise power, not a
+calibrated signal level. `-`/`+` changes volume, `m` mutes, and Space pauses
+audio and acquisition. `j`/`k` station seek is available in broadcast FM only.
+Press `3` to return to live spectrum. Audio uses the same `aplay` output and
+continuous 2.4 MS/s stream as broadcast FM, with mono playback at 48 kHz.
+
+For Kraków, the [LPR Małopolska guide dated 9 December 2025](https://bip.lpr.com.pl/download/456%2Cfaq%2C04e848d3949a51d174b9affd6186f03b)
+documents these analog channels:
+
+| Frequency | Mode | Assignment |
+| --- | --- | --- |
+| 169.000 MHz | NFM | LPR channel 39 |
+| 149.900 MHz | NFM | LPR ground coordination, U02 |
+
+```
+/usr/bin/python3 -m hog --radio aiov2 --mode NFM --frequency 169.000 --squelch 8
+```
+
+Documented channel assignments do not establish current traffic or reception
+at the antenna. The [Polish Police's TETRA deployment announcement](https://www.policja.pl/pol/aktualnosci/178885%2CWdrozenie-systemu-TETRA-historyczne-wydarzenie-dla-polskiej-Policji.html)
+includes Kraków. TETRA is digital and cannot be heard with these AM/NFM
+demodulators; this does not establish whether any particular channel is encrypted.
+
 The [manufacturer specifies 0.1–1740 MHz reception](https://hackergadgets.com/products/uconsole-aio-v2),
 with HF direct sampling below 28.8 MHz. The backend selects the Q input for
 that HF path and restores the tuner above it. Live sample rates are 2.4,
@@ -164,6 +208,12 @@ operator, and real-time mono playback through the default ALSA output.
 Pause/resume, I/Q capture during listening, gain changes, and returning to
 the saved live-spectrum sample rate passed. This checks those received
 signals and controls; it does not establish sensitivity across the band.
+
+AM/NFM checked on the installed AIO v2 on 2026-10-29: continuous reception
+and default ALSA playback at 169.000 MHz NFM and 121.500 MHz AM completed
+without reported stream or audio errors. Synthetic tests verify tone recovery,
+adjacent-channel rejection, squelch and continuity across I/Q reads. These
+checks do not confirm intelligible live speech or identify a transmitting service.
 
 The first hardware check returned repeating data with a constant Q channel
 in both hog and the installed `rtl_sdr` utility. Cycling the SDR rail with

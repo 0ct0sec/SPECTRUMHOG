@@ -1,0 +1,126 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Analog voice vectors, channel rejection and streaming gate behavior."""
+import unittest
+
+import numpy as np
+
+from hog import fm, voice
+from hog.proto import HogError
+
+
+def iq_bytes(signal):
+    return np.column_stack((signal.real, signal.imag)).round().clip(-128, 127).astype(np.int8).tobytes()
+
+
+def transmission(mode, n, tone=1_000, offset=250_000, amplitude=65, modulation=0.5):
+    t = np.arange(n) / fm.SAMPLE_RATE
+    if mode == "AM":
+        return amplitude * (1 + modulation * np.cos(2 * np.pi * tone * t)) * np.exp(2j * np.pi * offset * t)
+    return amplitude * np.exp(1j * (2 * np.pi * offset * t + modulation * 2500 / tone * np.sin(2 * np.pi * tone * t)))
+
+
+class VoiceDemodulatorTests(unittest.TestCase):
+    def test_am_and_nfm_recover_voice_tone_at_48khz(self):
+        for mode in ("AM", "NFM"):
+            with self.subTest(mode=mode):
+                decoder = voice.Demodulator(mode)
+                audio = decoder.process(iq_bytes(transmission(mode, fm.BLOCK_SAMPLES * 3)))
+                self.assertEqual(audio.dtype, np.float32)
+                self.assertEqual(len(audio), 14_400)
+                settled = audio[4800:]
+                frequency = np.fft.rfftfreq(len(settled), 1 / fm.AUDIO_RATE)[np.abs(np.fft.rfft(settled)).argmax()]
+                self.assertAlmostEqual(frequency, 1000, delta=5)
+                self.assertGreater(np.std(settled), 0.2)
+                self.assertLess(np.std(settled), 0.45)
+                self.assertTrue(decoder.squelch_open)
+                self.assertGreater(decoder.snr_db, 25)
+
+    def test_chunk_boundaries_preserve_filters_demodulation_and_squelch(self):
+        for mode in ("AM", "NFM"):
+            with self.subTest(mode=mode):
+                raw = iq_bytes(transmission(mode, fm.BLOCK_SAMPLES + 421, tone=1700))
+                whole = voice.Demodulator(mode).process(raw)
+                decoder = voice.Demodulator(mode)
+                boundaries = (0, 1, 113, 29001, 40000, 240017, len(raw) // 2)
+                pieces = [decoder.process(raw[2 * lo:2 * hi]) for lo, hi in zip(boundaries, boundaries[1:])]
+                np.testing.assert_allclose(np.concatenate(pieces), whole, atol=2e-6)
+
+    def test_strong_neighbor_does_not_replace_wanted_voice(self):
+        n = fm.BLOCK_SAMPLES * 3
+        for mode in ("AM", "NFM"):
+            for direction in (-1, 1):
+                with self.subTest(mode=mode, direction=direction):
+                    wanted = transmission(mode, n, tone=1000, amplitude=8)
+                    neighbor = transmission(mode, n, tone=2000, amplitude=70, offset=250_000 + direction * 12_500)
+                    audio = voice.Demodulator(mode, squelch_db=0).process(iq_bytes(wanted + neighbor))[4800:]
+                    spectrum = np.abs(np.fft.rfft(audio))
+                    frequencies = np.fft.rfftfreq(len(audio), 1 / fm.AUDIO_RATE)
+                    wanted_level = spectrum[np.argmin(abs(frequencies - 1000))]
+                    neighbor_level = spectrum[np.argmin(abs(frequencies - 2000))]
+                    self.assertGreater(wanted_level, neighbor_level * 15)
+
+    def test_noise_gate_closes_and_monitor_bypasses_it(self):
+        rng = np.random.default_rng(25)
+        raw = rng.normal(0, 20, fm.BLOCK_SAMPLES * 2).round().clip(-128, 127).astype(np.int8).tobytes()
+        for mode in ("AM", "NFM"):
+            with self.subTest(mode=mode):
+                decoder = voice.Demodulator(mode)
+                for _ in range(4):
+                    closed = decoder.process(raw)
+                self.assertFalse(decoder.squelch_open)
+                self.assertLess(decoder.snr_db, 3)
+                np.testing.assert_array_equal(closed, np.zeros(len(closed)))
+                monitored = decoder.process(raw, squelch_db=0)
+                self.assertTrue(decoder.squelch_open)
+                self.assertGreater(np.std(monitored), 0.01)
+
+    def test_gate_closes_after_a_transmission_ends(self):
+        decoder = voice.Demodulator("NFM")
+        decoder.process(iq_bytes(transmission("NFM", fm.BLOCK_SAMPLES * 2)))
+        self.assertTrue(decoder.squelch_open)
+        for _ in range(8):
+            audio = decoder.process(bytes(fm.BLOCK_SAMPLES * 2))
+        self.assertFalse(decoder.squelch_open)
+        np.testing.assert_array_equal(audio, np.zeros(len(audio)))
+
+    def test_positive_squelch_can_close_after_monitoring_noise(self):
+        rng = np.random.default_rng(25)
+        raw = rng.normal(0, 20, fm.BLOCK_SAMPLES * 2).round().clip(-128, 127).astype(np.int8).tobytes()
+        for mode in ("AM", "NFM"):
+            for threshold in (1, 2, 3):
+                with self.subTest(mode=mode, threshold=threshold):
+                    decoder = voice.Demodulator(mode, squelch_db=0)
+                    decoder.process(raw)
+                    self.assertTrue(decoder.squelch_open)
+                    for _ in range(10):
+                        audio = decoder.process(raw, squelch_db=threshold)
+                    self.assertLess(decoder.snr_db, threshold)
+                    self.assertFalse(decoder.squelch_open)
+                    np.testing.assert_array_equal(audio, np.zeros(len(audio)))
+
+    def test_speech_filter_rejects_subaudible_tone(self):
+        for mode in ("AM", "NFM"):
+            with self.subTest(mode=mode):
+                voice_audio = voice.Demodulator(mode, squelch_db=0).process(
+                    iq_bytes(transmission(mode, fm.BLOCK_SAMPLES * 3)))[4800:]
+                low_audio = voice.Demodulator(mode, squelch_db=0).process(
+                    iq_bytes(transmission(mode, fm.BLOCK_SAMPLES * 3, tone=70)))[4800:]
+                self.assertLess(np.std(low_audio), np.std(voice_audio) * 0.05)
+
+    def test_empty_silence_and_invalid_input(self):
+        for mode in ("AM", "NFM"):
+            decoder = voice.Demodulator(mode)
+            self.assertEqual(len(decoder.process(b"")), 0)
+            np.testing.assert_array_equal(decoder.process(bytes(fm.BLOCK_SAMPLES * 2)), np.zeros(4800))
+            with self.assertRaises(HogError):
+                decoder.process(b"x")
+            with self.assertRaises(HogError):
+                decoder.process(b"", squelch_db=float("nan"))
+        for options in ({"mode": "FM"}, {"rate_hz": 1_024_000}, {"offset_hz": float("nan")},
+                        {"offset_hz": 1_190_000}, {"squelch_db": float("inf")}):
+            with self.subTest(options=options), self.assertRaises(HogError):
+                voice.Demodulator(**options)
+
+
+if __name__ == "__main__":
+    unittest.main()

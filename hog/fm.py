@@ -154,7 +154,7 @@ class AudioOutput:
         self.close()
         executable = shutil.which("aplay")
         if executable is None:
-            raise HogError("FM audio needs aplay; install alsa-utils")
+            raise HogError("Audio needs aplay; install alsa-utils")
         try:
             self._process = subprocess.Popen(
                 [executable, "-q", "-N", "-t", "raw", "-f", "S16_LE", "-c", "1", "-r", str(AUDIO_RATE),
@@ -163,12 +163,12 @@ class AudioOutput:
             os.set_blocking(self._process.stdin.fileno(), False)
         except OSError as exc:
             self.close()
-            raise HogError("cannot start FM audio: %s" % exc) from exc
+            raise HogError("cannot start audio: %s" % exc) from exc
 
     def write(self, audio, volume=0.5, muted=False):
         process = self._process
         if process is None or process.poll() is not None:
-            raise HogError("FM audio output stopped; check the default ALSA sound device")
+            raise HogError("Audio output stopped; check the default ALSA sound device")
         samples = np.asarray(audio, dtype=np.float32)
         level = 0 if muted else max(0.0, min(1.0, float(volume)))
         samples = np.nan_to_num(samples * level, nan=0.0, posinf=1.0, neginf=-1.0)
@@ -177,10 +177,10 @@ class AudioOutput:
         try:
             while payload:
                 if process.poll() is not None:
-                    raise HogError("FM audio output stopped; check the default ALSA sound device")
+                    raise HogError("Audio output stopped; check the default ALSA sound device")
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise HogError("FM audio output stalled; check the default ALSA sound device")
+                    raise HogError("Audio output stalled; check the default ALSA sound device")
                 _, writable, _ = select.select([], [process.stdin.fileno()], [], min(remaining, 0.05))
                 if not writable:
                     continue
@@ -189,10 +189,10 @@ class AudioOutput:
                 except BlockingIOError:
                     continue
                 if written <= 0:
-                    raise HogError("FM audio output stopped")
+                    raise HogError("Audio output stopped")
                 payload = payload[written:]
         except OSError as exc:
-            raise HogError("FM audio output failed: %s" % exc) from exc
+            raise HogError("Audio output failed: %s" % exc) from exc
 
     def close(self):
         process, self._process = self._process, None

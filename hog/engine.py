@@ -9,6 +9,7 @@ Modes
   BLE    GFSK packet catcher cycling the three advertising channels
   VTX    PAL/NTSC video line preview, with optional 5.8 GHz preset scan
   FM     AIO v2 broadcast FM mono audio and station seek
+  NFM/AM AIO v2 analog voice audio with adjustable squelch
   WIFI   one Wi-Fi survey of both bands (SPECTRUMHOG firmware), then back to the previous mode
 
 Commands from the UI arrive through a queue; results are written under a lock.
@@ -30,7 +31,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import ble, fm, measure, video
+from . import ble, fm, measure, video, voice
 from .proto import HogCancelled, HogError, HogProtocolError, HogTimeout, RATE_HZ, SURVEY_CHANNELS
 from .radios import C5_PROFILE, RadioProfile
 
@@ -44,6 +45,10 @@ NFFTS = [256, 512, 1024]
 BANDWIDTHS = [0, 11, 16, 24, 32, 40]
 SURVEY_DWELLS = (20, 60, 120, 250, 500, 1000, 1500)
 VTX_DWELLS = (0.8, 1.6, 3.2)
+AUDIO_MODES = ("FM", "NFM", "AM")
+VOICE_MODES = ("NFM", "AM")
+# Keep the offset local oscillator in the RTL-SDR tuner path, above HF.
+VOICE_MIN_MHZ, VOICE_MAX_MHZ = 29.05, 1740.0
 CONTROL_KEYS = frozenset(("TAB", "SPACE", "LEFT", "RIGHT", "PGUP", "PGDN", "HOME", "END",
                           "g", "G", "b", "r", "n", "v", "t", "p"))
 RX_WINDOWS = C5_PROFILE.rx_windows   # where the C5 receiver locks, MHz
@@ -179,7 +184,7 @@ class State:
     vtx_measured_at: float = 0.0
     vtx_started_at: float = 0.0
     vtx_gain: Optional[int] = None
-    # Broadcast FM audio uses the AIO's continuous I/Q, also used for the plot.
+    # All audio modes share continuous I/Q, ALSA output and volume controls.
     fm_status: str = ""
     fm_seeking: bool = False
     fm_direction: int = 1
@@ -188,6 +193,8 @@ class State:
     fm_snr_db: Optional[float] = None
     fm_volume: float = 0.5
     fm_muted: bool = False
+    voice_squelch_db: float = 8.0
+    voice_squelch_open: bool = False
     # misc
     temperature: Optional[float] = None
     bytes_per_s: float = 0.0
@@ -272,6 +279,11 @@ class Engine(threading.Thread):
         """
         s = self.state
         if key in ("LEFT", "RIGHT", "PGUP", "PGDN", "HOME", "END"):
+            if s.mode in VOICE_MODES:
+                step = {"LEFT": -0.00625, "RIGHT": 0.00625, "PGUP": -1, "PGDN": 1}.get(key, 0)
+                value = max(VOICE_MIN_MHZ, min(VOICE_MAX_MHZ, s.centre_mhz + step))
+                return "centre", tuned_mhz(VOICE_MIN_MHZ if key == "HOME" else
+                                            VOICE_MAX_MHZ if key == "END" else value, s.profile)
             if s.mode == "FM":
                 step = {"LEFT": -0.1, "RIGHT": 0.1, "PGUP": -1, "PGDN": 1}.get(key, 0)
                 value = max(88.0, min(108.0, s.centre_mhz + step))
@@ -337,7 +349,7 @@ class Engine(threading.Thread):
                     name = next((name for name, band in s.profile.bands.items()
                                  if band["f0"] <= mhz <= band["f1"]), None)
                     changed = self._apply("band", (name,)) if name else self._apply("mode", ("LIVE",))
-            elif s.mode not in ("LIVE", "VTX", "FM"):
+            elif s.mode not in ("LIVE", "VTX") + AUDIO_MODES:
                 changed = self._apply("mode", ("LIVE",))
             return self._apply("centre", (mhz,)) or changed
         # A radio that is still being opened, or has stopped answering, takes
@@ -351,7 +363,18 @@ class Engine(threading.Thread):
                 raise HogError("%s does not support %s mode" % (s.profile.key, requested_mode))
             if cmd.startswith("fm_") and "FM" not in s.profile.modes:
                 raise HogError("FM audio needs the AIO v2 RTL-SDR")
+            if cmd == "voice_squelch":
+                if not all(mode in s.profile.modes for mode in VOICE_MODES):
+                    raise HogError("Voice audio needs the AIO v2 RTL-SDR")
+                delta = float(args[0])
+                if not math.isfinite(delta):
+                    raise HogError("Squelch change must be finite")
+                with self.lock:
+                    s.voice_squelch_db = round(max(0.0, min(40.0, s.voice_squelch_db + delta)), 1)
+                return False
             if cmd == "fm_seek":
+                if s.mode in VOICE_MODES:
+                    return False
                 if s.mode != "FM":
                     self._apply("mode", ("FM",))
                 direction = -1 if args and args[0] < 0 else 1
@@ -450,6 +473,8 @@ class Engine(threading.Thread):
                     self._clear_video()
                 return True
             if cmd == "mode":
+                if args[0] in VOICE_MODES and not VOICE_MIN_MHZ <= s.centre_mhz <= VOICE_MAX_MHZ:
+                    raise HogError("AM/NFM audio tunes 29.05 to 1740 MHz; enter a frequency in LIVE first")
                 if s.mode != args[0]:
                     self._stop_fm()
                 with self.lock:
@@ -462,10 +487,12 @@ class Engine(threading.Thread):
                     s.mode = args[0]
                     self._cancel_fm_seek()
                     self._fm_audio_error = ""
-                    if s.mode == "FM":
-                        if not 88 <= s.centre_mhz <= 108:
+                    if s.mode in AUDIO_MODES:
+                        if s.mode == "FM" and not 88 <= s.centre_mhz <= 108:
                             s.centre_mhz = 98.0
-                        s.fm_status = "Starting FM audio"
+                        s.fm_status = "Starting %s audio" % s.mode
+                        s.fm_snr_db = None
+                        s.voice_squelch_open = False
                         s.error = ""
                         s.live = s.live_peak = s.live_measurement = None
                     s.wf_acc = None
@@ -474,7 +501,7 @@ class Engine(threading.Thread):
                 name = args[0]
                 if name not in s.profile.bands:
                     raise HogError("unsupported band for %s: %s" % (s.profile.key, name))
-                if s.mode == "FM":
+                if s.mode in AUDIO_MODES:
                     self._apply("mode", ("PANO",))
                 with self.lock:
                     if name == s.band:
@@ -500,22 +527,26 @@ class Engine(threading.Thread):
                 if s.mode == "FM":
                     if not 88 <= float(args[0]) <= 108:
                         raise HogError("FM audio tunes 88 to 108 MHz")
+                if s.mode in VOICE_MODES and not VOICE_MIN_MHZ <= float(args[0]) <= VOICE_MAX_MHZ:
+                    raise HogError("AM/NFM audio tunes 29.05 to 1740 MHz")
+                if s.mode in AUDIO_MODES:
                     self._stop_fm()
                 with self.lock:
-                    if s.centre_mhz != float(args[0]) and s.mode in ("LIVE", "FM"):
+                    if s.centre_mhz != float(args[0]) and s.mode in ("LIVE",) + AUDIO_MODES:
                         s.wf_acc = None
                     s.centre_mhz = tuned_mhz(args[0], s.profile)
                     if s.mode == "VTX":
                         self._reset_video_scan()
                         self._clear_video()
-                    if s.mode == "FM":
+                    if s.mode in AUDIO_MODES:
                         self._cancel_fm_seek()
-                        s.fm_status = "Tuning %.3f MHz" % s.centre_mhz
+                        s.fm_status = "Tuning %.*f MHz" % (s.profile.frequency_digits, s.centre_mhz)
                         s.fm_snr_db = None
+                        s.voice_squelch_open = False
                     s.live_peak = None
                     if s.band in s.profile.bands and s.profile.bands[s.band]["f0"] <= s.centre_mhz <= s.profile.bands[s.band]["f1"]:
                         s.band_mhz[s.band] = float(s.centre_mhz)
-                return s.mode in ("LIVE", "VTX", "FM")
+                return s.mode in ("LIVE", "VTX") + AUDIO_MODES
             if cmd == "gain":
                 value = args[0]
                 if value is not None and (type(value) is not int or _clamp_gain(value, s.gain_range) != value):
@@ -550,7 +581,7 @@ class Engine(threading.Thread):
                     r.bandwidth(int(args[0]))
                 return False
             if cmd in ("rate", "nfft", "navg", "continuous", "peak_hold", "paused"):
-                if s.mode == "FM" and cmd in ("rate", "nfft", "navg", "continuous"):
+                if s.mode in AUDIO_MODES and cmd in ("rate", "nfft", "navg", "continuous"):
                     return False
                 if cmd == "paused":
                     self._stop_fm()
@@ -856,7 +887,7 @@ class Engine(threading.Thread):
                     self._ble_round()
                 elif mode == "VTX":
                     self._vtx_round()
-                elif mode == "FM":
+                elif mode in AUDIO_MODES:
                     self._fm_once()
                 elif mode == "WIFI":
                     try:
@@ -952,7 +983,7 @@ class Engine(threading.Thread):
                 # Cleanup must preserve queued UI intent and any original
                 # failure. The serve loop will resync/reopen before more I/O.
                 self._needs_sync = True
-                self.log("FM stream stop failed: %s" % exc)
+                self.log("Audio stream stop failed: %s" % exc)
 
     def _cancel_fm_seek(self):
         """Caller holds the state lock."""
@@ -982,9 +1013,14 @@ class Engine(threading.Thread):
     def _fm_once(self):
         """Consume one contiguous I/Q block; seek, audio and plot share it."""
         s = self.state
-        if "FM" not in s.profile.modes or not 88 <= s.centre_mhz <= 108:
+        mode = s.mode
+        if mode not in AUDIO_MODES or mode not in s.profile.modes:
+            raise HogError("Audio needs an AIO v2 audio mode")
+        if mode == "FM" and not 88 <= s.centre_mhz <= 108:
             raise HogError("FM audio needs AIO v2 tuned from 88 to 108 MHz")
-        key = (s.centre_mhz, s.gain, s.bandwidth)
+        if mode in VOICE_MODES and not VOICE_MIN_MHZ <= s.centre_mhz <= VOICE_MAX_MHZ:
+            raise HogError("AM/NFM audio tunes 29.05 to 1740 MHz")
+        key = (mode, s.centre_mhz, s.gain, s.bandwidth)
         lo = round(s.centre_mhz + fm.LO_OFFSET_MHZ, 6)
         if key != self._fm_key:
             self._stop_fm()
@@ -995,18 +1031,19 @@ class Engine(threading.Thread):
         cap = self.radio.read_stream(fm.BLOCK_SAMPLES, 0)
         acquired_at = time.monotonic()
         if cap.rate_hz != fm.SAMPLE_RATE or abs(cap.mhz - lo) > 1e-6:
-            raise HogError("FM stream returned unexpected frequency or sample rate")
+            raise HogError("Audio stream returned unexpected frequency or sample rate")
         # Apply queued intent before playing the block. A retune or pause must
         # not send another tenth of a second of the old station to the speaker.
         self._drain_cmds()
-        if self.stop_flag or s.mode != "FM" or s.paused or self._fm_key != key:
+        if self.stop_flag or s.mode != mode or s.paused or self._fm_key != key:
             self._stop_fm()
             return
-        found, snr = fm.station_quality(cap.iq, cap.rate_hz, -fm.LO_OFFSET_MHZ * 1e6)
-        with self.lock:
-            s.fm_snr_db = snr
+        if mode == "FM":
+            found, snr = fm.station_quality(cap.iq, cap.rate_hz, -fm.LO_OFFSET_MHZ * 1e6)
+            with self.lock:
+                s.fm_snr_db = snr
         self._fm_spectrum(cap, acquired_at, acquired_at - started)
-        if s.fm_seeking:
+        if mode == "FM" and s.fm_seeking:
             if not found:
                 with self.lock:
                     self._fm_next_candidate()
@@ -1031,18 +1068,28 @@ class Engine(threading.Thread):
                 self._fm_output = fm.AudioOutput()
                 self._fm_output.start()
             if self._fm_demod is None:
-                self._fm_demod = fm.Demodulator(cap.rate_hz, -fm.LO_OFFSET_MHZ * 1e6)
-            audio = self._fm_demod.process(cap.iq)
+                self._fm_demod = (fm.Demodulator(cap.rate_hz, -fm.LO_OFFSET_MHZ * 1e6)
+                                  if mode == "FM" else voice.Demodulator(
+                                      mode, cap.rate_hz, -fm.LO_OFFSET_MHZ * 1e6, s.voice_squelch_db))
+            if mode in VOICE_MODES:
+                audio = self._fm_demod.process(cap.iq, squelch_db=s.voice_squelch_db)
+                with self.lock:
+                    s.fm_snr_db = self._fm_demod.snr_db
+                    s.voice_squelch_open = self._fm_demod.squelch_open
+                    s.fm_status = ("Listening - %s analog voice" % mode if s.voice_squelch_open else
+                                   "Squelch closed - no signal above threshold")
+            else:
+                audio = self._fm_demod.process(cap.iq)
             self._fm_output.write(audio, s.fm_volume, s.fm_muted)
             with self.lock:
-                if s.fm_status.startswith(("Starting", "Tuning")) or not s.fm_status:
+                if mode == "FM" and (s.fm_status.startswith(("Starting", "Tuning")) or not s.fm_status):
                     s.fm_status = "Listening - mono, 50 us de-emphasis"
         except HogError as exc:
             # Sound-device errors do not imply a broken radio. Report once,
-            # preserve tuning/seek, and retry audio on the next FM mode entry.
+            # preserve tuning/seek, and retry audio on the next mode entry.
             self._fm_audio_error = str(exc)
             self._stop_fm()
-            self.log("FM audio: %s" % exc)
+            self.log("%s audio: %s" % (mode, exc))
             with self.lock:
                 s.error = str(exc)
                 s.fm_status = str(exc)
@@ -1064,7 +1111,7 @@ class Engine(threading.Thread):
             s.live = db
             s.live_f0, s.live_f1 = cap.mhz - fs / 2 - half_bin, cap.mhz + fs / 2 - half_bin
             s.live_rows += 1
-            s.live_measurement = self._measure_spectrum(db, s.live_f0, s.live_f1, "fm", acquired_at)
+            s.live_measurement = self._measure_spectrum(db, s.live_f0, s.live_f1, s.mode.lower(), acquired_at)
             s.frames_per_s = 1.0 / max(elapsed, 1e-3)
             if s.peak_hold:
                 s.live_peak = db.copy() if s.live_peak is None or len(s.live_peak) != len(db) else np.maximum(s.live_peak, db)

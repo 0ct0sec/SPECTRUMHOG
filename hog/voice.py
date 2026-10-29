@@ -1,0 +1,158 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Streaming analog AM/NFM voice from the AIO's signed I/Q samples.
+
+The channel and a nearby noise-reference channel share the same filters.
+Squelch is a relative signal/noise estimate, not a calibrated RSSI or a
+digital-protocol detector. Interference in the reference can hold it closed.
+"""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+from . import fm
+from .proto import HogError
+
+SAMPLE_RATE = fm.SAMPLE_RATE
+AUDIO_RATE = fm.AUDIO_RATE
+BLOCK_SAMPLES = fm.BLOCK_SAMPLES
+LO_OFFSET_MHZ = fm.LO_OFFSET_MHZ
+
+
+class Demodulator:
+    """2.4 MS/s I/Q to 48 kHz mono; preserve one instance per contiguous stream.
+
+    NFM uses 2.5 kHz nominal deviation and 530 us de-emphasis. AM uses envelope
+    detection with carrier tracking. Both have a 300 Hz to 3 kHz speech
+    filter. ``squelch_db <= 0`` monitors the channel continuously; the gate
+    has up to 3 dB hysteresis, a 100 ms
+    hold and a short fade. ``snr_db`` and ``squelch_open`` describe the latest
+    sample. They cannot identify an agency or distinguish voice from data.
+    """
+
+    def __init__(self, mode="NFM", rate_hz=SAMPLE_RATE, offset_hz=250_000,
+                 squelch_db=8.0):
+        if mode not in ("NFM", "AM"):
+            raise HogError("voice audio mode must be AM or NFM")
+        if rate_hz != SAMPLE_RATE:
+            raise HogError("voice audio needs the 2.4 MS/s receiver rate")
+        if not math.isfinite(offset_hz) or abs(offset_hz) > rate_hz / 2 - 120_000:
+            raise HogError("voice channel is outside the sampled span")
+        self.mode = mode
+        self.rate_hz = rate_hz
+        self.offset_hz = offset_hz
+        self.squelch_db = self._threshold(squelch_db)
+        self.snr_db = 0.0
+        self.squelch_open = self.squelch_db <= 0
+        self._phase = 0.0
+        self._wide = fm._Decimator(fm._lowpass(481, 100_000, rate_hz), 10, np.complex64)
+        cutoff = 6_000 if mode == "NFM" else 4_000
+        channel_filter = fm._lowpass(481, cutoff, rate_hz / 10)
+        self._channel = fm._Decimator(channel_filter, 5, np.complex64)
+        self._noise = fm._Decimator(channel_filter, 5, np.complex64)
+        # +40 kHz after the first mixer: well outside the wanted channel and
+        # well inside the first-stage passband. Its oscillator repeats every 6 samples.
+        self._noise_oscillator = np.exp(-2j * np.pi * np.arange(6) / 6).astype(np.complex64)
+        self._noise_count = 0
+        speech_filter = (fm._lowpass(481, 3_000, AUDIO_RATE)
+                         - fm._lowpass(481, 300, AUDIO_RATE))
+        self._audio = fm._Decimator(speech_filter, 1, np.float32)
+        self._previous = np.complex64(0)
+        self._carrier = 0.0
+        self._signal_power = self._noise_power = 0.0
+        self._deemphasis = 0.0
+        self._dc_input = self._dc_output = 0.0
+        self._hold = 0
+        self._gate = 1.0 if self.squelch_open else 0.0
+
+    @staticmethod
+    def _threshold(value):
+        value = float(value)
+        if not math.isfinite(value):
+            raise HogError("voice squelch must be finite")
+        return value
+
+    def process(self, iq, squelch_db=None):
+        """Decode a contiguous chunk; an optional threshold updates the gate."""
+        if squelch_db is not None:
+            self.squelch_db = self._threshold(squelch_db)
+        samples = fm._complex(iq)
+        if not len(samples):
+            return np.empty(0, dtype=np.float32)
+        increment = -2 * np.pi * self.offset_hz / self.rate_hz
+        phase = self._phase + increment * np.arange(len(samples))
+        samples *= np.exp(1j * phase).astype(np.complex64)
+        self._phase = (self._phase + increment * len(samples)) % (2 * np.pi)
+        wide = self._wide.process(samples)
+        noise_indices = (np.arange(len(wide)) + self._noise_count) % 6
+        noise = self._noise.process(wide * self._noise_oscillator[noise_indices])
+        self._noise_count = (self._noise_count + len(wide)) % 6
+        channel = self._channel.process(wide)
+        if not len(channel):
+            return np.empty(0, dtype=np.float32)
+        signal_power = np.abs(channel) ** 2
+        noise_power = np.abs(noise) ** 2
+        if self.mode == "NFM":
+            previous = np.concatenate(([self._previous], channel[:-1]))
+            self._previous = channel[-1]
+            audio = np.angle(channel * np.conj(previous)).astype(np.float32)
+            audio *= AUDIO_RATE / (2 * np.pi * 2_500)
+        else:
+            audio = np.abs(channel).astype(np.float32)
+
+        smoothing = math.exp(-1 / (AUDIO_RATE * 0.020))
+        deemphasis = math.exp(-1 / (AUDIO_RATE * 530e-6))
+        dc = math.exp(-2 * np.pi * 30 / AUDIO_RATE)
+        threshold_db = max(0.0, min(120.0, self.squelch_db))
+        threshold = 10 ** (threshold_db / 10)
+        # Noise alone measures about 0 dB. Fixed 3 dB hysteresis would put
+        # low positive settings below that floor and latch an open gate.
+        hysteresis_db = min(3.0, threshold_db / 2)
+        close_threshold = 10 ** ((threshold_db - hysteresis_db) / 10)
+        monitor = self.squelch_db <= 0
+        power, background = self._signal_power, self._noise_power
+        carrier, last = self._carrier, self._deemphasis
+        xlast, ylast = self._dc_input, self._dc_output
+        opened, hold, gate = self.squelch_open, self._hold, self._gate
+        gains = np.empty(len(audio), dtype=np.float32)
+        for index, value in enumerate(audio):
+            power = smoothing * power + (1 - smoothing) * float(signal_power[index])
+            background = smoothing * background + (1 - smoothing) * float(noise_power[index])
+            reference = max(background, 1e-12)
+            above_open = power > reference * threshold
+            above_close = power > reference * close_threshold
+            if monitor or above_open:
+                opened, hold = True, AUDIO_RATE // 10
+            else:
+                # The hysteresis band can sustain the current transmission,
+                # but only a new opening-level signal refreshes its hold.
+                # Noise crossings near the closing level must not latch it.
+                if hold > 0:
+                    hold -= 1
+                elif not above_close:
+                    opened = False
+            gate = min(1.0, gate + 1 / 240) if opened else max(0.0, gate - 1 / 240)
+            gains[index] = gate
+
+            value = float(value)
+            if self.mode == "AM":
+                # The floor avoids amplifying vanishing RF/numerical residue.
+                carrier = smoothing * carrier + (1 - smoothing) * value
+                value = max(-2.0, min(2.0, (value - carrier) / max(carrier, 1e-4)))
+            else:
+                last = (1 - deemphasis) * value + deemphasis * last
+                # Restore useful voice level after de-emphasis; output still
+                # clips safely when over-deviated or severely mistuned.
+                value = last * 3.0
+            output = value - xlast + dc * ylast
+            xlast, ylast = value, output
+            audio[index] = output
+
+        self._signal_power, self._noise_power = power, background
+        self._carrier, self._deemphasis = carrier, last
+        self._dc_input, self._dc_output = xlast, ylast
+        self._hold, self._gate, self.squelch_open = hold, gate, opened
+        self.snr_db = max(-60.0, min(60.0, 10 * math.log10(max(power, 1e-18) / max(background, 1e-12))))
+        audio = self._audio.process(audio)
+        return (np.clip(audio, -1, 1) * gains).astype(np.float32)

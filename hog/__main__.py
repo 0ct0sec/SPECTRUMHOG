@@ -52,6 +52,16 @@ def frequency_mhz(text):
     return value
 
 
+def squelch_db(text):
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("use a squelch threshold from 0 to 40 dB") from None
+    if not math.isfinite(value) or not 0 <= value <= 40:
+        raise argparse.ArgumentTypeError("use a squelch threshold from 0 to 40 dB")
+    return value
+
+
 def frame_rate(text):
     try:
         value = float(text)
@@ -100,8 +110,10 @@ def main(argv=None):
     ap.add_argument("--dump", help="write the last frame as text")
     ap.add_argument("--size", type=terminal_size, metavar="WxH", help="terminal size WxH, for a headless run (minimum: 40x12)")
     ap.add_argument("--fps", type=frame_rate, default=12.0, help="UI frames per second (default: %(default)s)")
-    ap.add_argument("--mode", choices=["PANO", "LIVE", "BLE", "FM"],
-                    help="initial mode; FM plays broadcast audio on AIO v2 (default: PANO, or LIVE with --frequency)")
+    ap.add_argument("--mode", choices=["PANO", "LIVE", "BLE", "FM", "NFM", "AM"],
+                    help="initial mode; AIO v2 audio: FM broadcast, NFM or AM analog voice (default: PANO, or LIVE with --frequency)")
+    ap.add_argument("--squelch", type=squelch_db, metavar="DB",
+                    help="AM/NFM squelch threshold, 0-40 dB; 0 opens audio (default: 8)")
     ap.add_argument("--band", choices=["2.4", "5", "5lo", "5hi", "fm", "air", "2m", "70cm", "ism"],
                     help="panorama MHz: C5 2.4 (2400-2520), 5 (5150-5910), 5lo (5150-5350), 5hi (5470-5910); "
                          "AIO v2 fm/air/2m/70cm/ism (default: 2.4 or fm)")
@@ -122,6 +134,7 @@ def main(argv=None):
                      ("--frequency", a.frequency is not None), ("--frames", a.frames is not None),
                      ("--dump", a.dump is not None), ("--size", a.size is not None),
                      ("--mode", a.mode is not None), ("--band", a.band is not None),
+                     ("--squelch", a.squelch is not None),
                      ("--survey", a.survey), ("--survey-band", a.survey_band != "all"),
                      ("--survey-dwell", a.survey_dwell != 120), ("--survey-channel", a.survey_channel != 0),
                      ("--fps", a.fps != 12.0))
@@ -187,6 +200,13 @@ def main(argv=None):
             ap.error("--frequency must be 88-108 MHz with --mode FM")
         if a.frequency is None:
             a.frequency = 98.0
+    if mode in ("NFM", "AM"):
+        if a.frequency is None:
+            ap.error("--mode %s requires --frequency for the channel to listen to" % mode)
+        if not 29.05 <= a.frequency <= 1740:
+            ap.error("--frequency must be 29.05-1740 MHz with --mode %s" % mode)
+    elif a.squelch is not None:
+        ap.error("--squelch requires --mode NFM or AM")
     if a.survey and selected == "aiov2":
         ap.error("--survey needs the C5 Wi-Fi receiver")
     if a.frequency is not None:
@@ -220,6 +240,8 @@ def main(argv=None):
     configure_start(app.state, band, mode)
     if a.frequency is not None:
         app.state.centre_mhz = a.frequency
+    if a.squelch is not None:
+        app.state.voice_squelch_db = a.squelch
     app.state.survey_dwell_ms = a.survey_dwell
     app.state.survey_band = survey_band
     app.state.survey_channel = a.survey_channel

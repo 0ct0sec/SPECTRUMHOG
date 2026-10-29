@@ -1,0 +1,246 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Aircraft JSON hygiene, process bounds, and native decoding of synthetic RF."""
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+import numpy as np
+
+from hog import aircraft
+from hog.proto import HogCancelled, HogError
+
+
+def document(*rows, now=1000.0, messages=10):
+    return {"now": now, "messages": messages, "aircraft": list(rows)}
+
+
+class SnapshotTests(unittest.TestCase):
+    def test_optional_fields_zero_values_and_units_are_preserved(self):
+        row = {"hex": "aBc123", "seen": 0, "flight": "TEST123 ", "lat": 0,
+               "lon": 0, "seen_pos": 0, "alt_baro": "ground", "alt_geom": 0,
+               "gs": 0, "track": 0, "geom_rate": 0, "squawk": "0000",
+               "messages": 2, "rssi": -30.2, "nav_modes": ["autopilot", "unknown"],
+               "alert": False, "spi": 1}
+        result = aircraft.normalize_snapshot(document(row), wall_time=1000.5, monotonic=20)
+        self.assertEqual(result.updated_at, 19.5)
+        self.assertEqual(result.received_at, 20)
+        self.assertEqual(result.messages, 10)
+        got = result.aircraft[0]
+        self.assertEqual(got["hex"], "ABC123")
+        self.assertEqual(got["flight"], "TEST123")
+        self.assertEqual(got["alt_baro"], "ground")
+        for key in ("alt_geom", "gs", "track", "geom_rate", "lat", "lon"):
+            self.assertEqual(got[key], 0)
+        self.assertEqual(got["squawk"], "0000")
+        self.assertEqual(got["nav_modes"], ("autopilot",))
+        self.assertNotIn("ias", got)
+
+    def test_invalid_rows_fields_and_stale_positions_are_removed(self):
+        data = document(
+            {"hex": "xyz123", "seen": 0},
+            {"hex": "123456", "seen": 61},
+            {"hex": "234567", "seen": -1},
+            {"hex": "345678", "seen": True},
+            {"hex": "~aBc123", "seen": 0, "gs": float("nan"), "track": float("inf"),
+             "lat": 50, "lon": 4, "seen_pos": 61, "squawk": "8888",
+             "flight": "\x1b[31mBAD\n"},
+            None)
+        result = aircraft.normalize_snapshot(data, wall_time=1000, monotonic=20)
+        self.assertEqual(len(result.aircraft), 1)
+        row = result.aircraft[0]
+        self.assertEqual(row["hex"], "~ABC123")
+        for key in ("gs", "track", "lat", "lon", "seen_pos", "squawk"):
+            self.assertNotIn(key, row)
+        self.assertNotIn("\x1b", row["flight"])
+        self.assertNotIn("\n", row["flight"])
+
+    def test_position_needs_valid_pair_and_age(self):
+        for extra in ({"lat": 1, "lon": 2}, {"lat": 91, "lon": 2, "seen_pos": 0},
+                      {"lat": 1, "lon": 181, "seen_pos": 0}):
+            result = aircraft.normalize_snapshot(document({"hex": "123456", "seen": 0, **extra}),
+                                                 wall_time=1000, monotonic=20)
+            self.assertNotIn("lat", result.aircraft[0])
+
+    def test_elapsed_source_and_row_ages_expire_without_refreshing(self):
+        rows = ({"hex": "123456", "seen": 59},
+                {"hex": "234567", "seen": 0, "lat": 1, "lon": 2, "seen_pos": 59})
+        result = aircraft.normalize_snapshot(document(*rows), wall_time=1000, monotonic=20)
+        fresh = aircraft.fresh_snapshot(result, now=22)
+        self.assertEqual(len(fresh.aircraft), 1)
+        self.assertNotIn("lat", fresh.aircraft[0])
+        self.assertEqual(fresh.updated_at, 20)
+        self.assertEqual(aircraft.fresh_snapshot(result, now=26).aircraft, ())
+        self.assertIn("lat", result.aircraft[1])  # Retained snapshot was not mutated.
+
+    def test_bad_documents_report_decoder_errors(self):
+        for value in ({}, [], document(now=float("nan")), document(messages=-1),
+                      {"now": 1, "aircraft": None}):
+            with self.assertRaises(HogError):
+                aircraft.normalize_snapshot(value)
+
+
+class DecoderTests(unittest.TestCase):
+    def test_dependency_is_optional_until_aircraft_mode_starts(self):
+        decoder = aircraft.Decoder()
+        with patch("hog.aircraft.shutil.which", return_value=None):
+            with self.assertRaisesRegex(HogError, "needs readsb"):
+                decoder.start()
+        decoder.close()
+
+    def test_cancel_and_exited_decoder_are_reported(self):
+        decoder = aircraft.Decoder(cancelled=lambda: True)
+        with self.assertRaises(HogCancelled):
+            decoder.start()
+        decoder.cancelled = lambda: False
+        with self.assertRaisesRegex(HogError, "decoder stopped"):
+            decoder.feed(b"\x00\x00")
+
+    def test_feed_converts_signed_iq_and_handles_partial_writes(self):
+        decoder = aircraft.Decoder()
+        decoder._process = Mock()
+        decoder._process.poll.return_value = None
+        decoder._process.stdin.fileno.return_value = 42
+        chunks = []
+
+        def write(fd, data):
+            self.assertEqual(fd, 42)
+            chunks.append(bytes(data[:2]))
+            return min(2, len(data))
+
+        with patch("hog.aircraft.select.select", return_value=([], [42], [])), \
+                patch("hog.aircraft.os.write", side_effect=write):
+            decoder.feed(bytes((128, 255, 0, 127)))
+        self.assertEqual(b"".join(chunks), bytes((0, 127, 128, 255)))
+        with self.assertRaisesRegex(HogError, "complete signed I/Q"):
+            decoder.feed(b"x")
+
+    def test_stalled_pipe_has_deadline_and_cancellation(self):
+        decoder = aircraft.Decoder(write_timeout=0.1)
+        decoder._process = Mock()
+        decoder._process.poll.return_value = None
+        decoder._process.stdin.fileno.return_value = 42
+        with patch("hog.aircraft.time.monotonic", side_effect=(1, 1.2)):
+            with self.assertRaisesRegex(HogError, "stalled"):
+                decoder.feed(b"\x00\x00")
+        decoder.cancelled = Mock(side_effect=(False, True))
+        with self.assertRaises(HogCancelled):
+            decoder.feed(b"\x00\x00")
+
+    def test_snapshot_same_source_time_does_not_refresh_age(self):
+        decoder = aircraft.Decoder()
+        decoder._process = Mock()
+        decoder._process.poll.return_value = None
+        with tempfile.TemporaryDirectory() as path:
+            decoder._directory = Mock(name=path)
+            decoder._directory.name = path
+            payload = document({"hex": "123456", "seen": 0}, now=time.time())
+            filename = os.path.join(path, "aircraft.json")
+            with open(filename, "w") as out:
+                json.dump(payload, out)
+            first = decoder.snapshot()
+            with open(filename, "w") as out:
+                json.dump(payload, out)
+                out.write(" ")
+            second = decoder.snapshot()
+            self.assertEqual(first.updated_at, second.updated_at)
+            self.assertEqual(first.received_at, second.received_at)
+
+    def test_missing_or_stale_json_from_live_process_reports_failure(self):
+        decoder = aircraft.Decoder()
+        decoder._process = Mock()
+        decoder._process.poll.return_value = None
+        decoder._started_at = 10
+        with tempfile.TemporaryDirectory() as path:
+            decoder._directory = Mock()
+            decoder._directory.name = path
+            with patch("hog.aircraft.time.monotonic", return_value=12):
+                self.assertEqual(decoder.snapshot().aircraft, ())
+            with patch("hog.aircraft.time.monotonic", return_value=16):
+                with self.assertRaisesRegex(HogError, "did not publish telemetry"):
+                    decoder.snapshot()
+            with open(os.path.join(path, "aircraft.json"), "w") as out:
+                json.dump(document({"hex": "123456", "seen": 0}, now=990), out)
+            with patch("hog.aircraft.time.monotonic", return_value=20), \
+                    patch("hog.aircraft.time.time", return_value=1000):
+                with self.assertRaisesRegex(HogError, "stopped updating"):
+                    decoder.snapshot()
+
+    def test_broken_input_is_a_decoder_error_and_hung_shutdown_is_bounded(self):
+        decoder = aircraft.Decoder()
+        process = decoder._process = Mock()
+        process.poll.return_value = None
+        process.stdin.fileno.return_value = 42
+        with patch("hog.aircraft.select.select", return_value=([], [42], [])), \
+                patch("hog.aircraft.os.write", side_effect=BrokenPipeError("closed")):
+            with self.assertRaisesRegex(HogError, "input failed"):
+                decoder.feed(b"\x00\x00")
+        process.wait.side_effect = (subprocess.TimeoutExpired("readsb", 0.3), None)
+        decoder.close()
+        process.terminate.assert_called_once()
+        process.kill.assert_called_once()
+        process.stdin.close.assert_called_once()
+        process.stderr.close.assert_called_once()
+        self.assertIsNone(decoder._process)
+
+
+def rf_packet(message):
+    """Sample an ideal Mode S 0.5-us pulse train at a fractional sample phase."""
+    bits = np.unpackbits(np.frombuffer(bytes.fromhex(message), dtype=np.uint8))
+    times = (np.arange(288) + 0.4) / 2.4  # Microseconds, 112 bits + 8-us preamble.
+    pulses = np.zeros(len(times), dtype=bool)
+    for start in (0, 1, 3.5, 4.5):
+        pulses |= (times >= start) & (times < start + 0.5)
+    for index, bit in enumerate(bits):
+        start = 8 + index + (0 if bit else 0.5)
+        pulses |= (times >= start) & (times < start + 0.5)
+    iq = np.zeros((len(times), 2), dtype=np.int8)
+    iq[pulses] = (100, 30)
+    return iq
+
+
+@unittest.skipUnless(shutil.which("readsb"), "native readsb is optional")
+class NativeDecoderTests(unittest.TestCase):
+    def test_generated_rf_decodes_callsign_velocity_and_rejects_bad_crc(self):
+        # Published ADS-B examples from https://mode-s.org/1090mhz/.
+        callsign = "8D4840D6202CC371C32CE0576098"
+        velocity = "8D485020994409940838175B284F"
+        # Change ICAO bit while retaining the old CRC. --no-fix must reject it.
+        corrupt = "8D4840D7202CC371C32CE0576098"
+        rng = np.random.default_rng(1090)
+        samples = rng.integers(-1, 2, (aircraft.SAMPLE_RATE, 2), dtype=np.int8)
+        for index, offset in enumerate(range(1000, len(samples) - 288, 12000)):
+            packet = rf_packet((callsign, velocity, corrupt)[index % 3])
+            samples[offset:offset + len(packet)] = packet
+        # A valid frame straddles a feed boundary; pipe writes are arbitrary too.
+        offset = aircraft.BLOCK_SAMPLES - 20
+        samples[offset:offset + 288] = rf_packet(callsign)
+        decoder = aircraft.Decoder()
+        decoder.start()
+        process, path = decoder._process, decoder._directory.name
+        try:
+            for start in range(0, len(samples), aircraft.BLOCK_SAMPLES):
+                block = samples[start:start + aircraft.BLOCK_SAMPLES]
+                decoder.feed(block.tobytes())
+                time.sleep(len(block) / aircraft.SAMPLE_RATE)
+            snapshot = decoder.snapshot()
+            rows = {row["hex"]: row for row in snapshot.aircraft}
+            self.assertGreater(snapshot.messages, 0)
+            self.assertEqual(rows["4840D6"]["flight"], "KLM1023")
+            self.assertAlmostEqual(rows["485020"]["gs"], 159.2, delta=0.1)
+            self.assertAlmostEqual(rows["485020"]["track"], 182.88, delta=0.01)
+            self.assertEqual(rows["485020"]["geom_rate"], -832)
+            self.assertNotIn("4840D7", rows)
+            self.assertEqual(set(rows), {"4840D6", "485020"})
+        finally:
+            decoder.close()
+        self.assertIsNotNone(process.poll())
+        self.assertFalse(os.path.exists(path))
+
+
+if __name__ == "__main__":
+    unittest.main()

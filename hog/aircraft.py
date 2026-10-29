@@ -1,0 +1,293 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Bounded local readsb decoding of the AIO receiver's signed 2.4 MS/s I/Q.
+
+readsb owns no radio or network sockets here. It receives UC8 samples on stdin
+and atomically publishes aircraft.json in a private temporary directory.
+Restart the decoder whenever acquisition is interrupted: file input timestamps
+are derived from the sample count, so a pause must not join two RF timelines.
+JSON field names and units follow readsb's README-json.md.
+"""
+from __future__ import annotations
+
+import collections
+import json
+import math
+import os
+import re
+import select
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from dataclasses import dataclass
+
+from .proto import HogCancelled, HogError, clean_text
+
+FREQUENCY_MHZ = 1090.0
+SAMPLE_RATE = 2_400_000
+BLOCK_SAMPLES = 131_072
+AIRCRAFT_TTL = 60.0
+POSITION_TTL = 60.0
+SOURCE_TTL = 5.0
+_MAX_JSON = 4 * 1024 * 1024
+_SIGNED_TO_UNSIGNED = bytes(n ^ 128 for n in range(256))
+_ADDRESS = re.compile(r"~?[0-9a-fA-F]{6}\Z")
+_NUMBER_FIELDS = {
+    "alt_baro", "alt_geom", "gs", "ias", "tas", "mach", "track", "track_rate",
+    "roll", "mag_heading", "true_heading", "baro_rate", "geom_rate", "nav_qnh",
+    "nav_altitude_mcp", "nav_altitude_fms", "nav_heading", "lat", "lon", "nic",
+    "rc", "seen_pos", "version", "nic_baro", "nac_p", "nac_v", "sil", "gva",
+    "sda", "messages", "seen", "rssi", "wd", "ws", "oat", "tat",
+}
+_TEXT_FIELDS = {"flight", "type", "category", "emergency", "sil_type", "r", "t", "desc"}
+
+
+def _number(value):
+    try:
+        return type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    aircraft: tuple[dict, ...] = ()
+    messages: int = 0
+    updated_at: float = 0.0
+    received_at: float = 0.0
+    source_time: float = 0.0
+
+
+def normalize_snapshot(data, *, wall_time=None, monotonic=None):
+    """Validate a decoder document; missing telemetry remains missing.
+
+    Ages are measured relative to updated_at. Consumers add elapsed monotonic
+    time to each row's seen / seen_pos; zero is a valid field value.
+    """
+    wall_time = time.time() if wall_time is None else wall_time
+    monotonic = time.monotonic() if monotonic is None else monotonic
+    if not isinstance(data, dict) or not _number(data.get("now")):
+        raise HogError("Aircraft decoder returned an invalid timestamp")
+    if not isinstance(data.get("aircraft"), list):
+        raise HogError("Aircraft decoder returned an invalid aircraft list")
+    messages = data.get("messages", 0)
+    if type(messages) is not int or messages < 0:
+        raise HogError("Aircraft decoder returned an invalid message count")
+    source_time = float(data["now"])
+    delay = max(0.0, wall_time - source_time)
+    rows = {}
+    for raw in data["aircraft"][:10_000]:
+        if not isinstance(raw, dict):
+            continue
+        address = raw.get("hex")
+        seen = raw.get("seen")
+        if not isinstance(address, str) or not _ADDRESS.fullmatch(address):
+            continue
+        if not _number(seen) or seen < 0 or seen + delay > AIRCRAFT_TTL:
+            continue
+        row = {"hex": address.upper(), "seen": float(seen)}
+        for key in _NUMBER_FIELDS:
+            value = raw.get(key)
+            if _number(value):
+                row[key] = value
+        for key in _TEXT_FIELDS:
+            value = raw.get(key)
+            if isinstance(value, str):
+                row[key] = clean_text(value, 80).strip()
+        if raw.get("alt_baro") == "ground":
+            row["alt_baro"] = "ground"
+        squawk = raw.get("squawk")
+        if isinstance(squawk, str) and re.fullmatch(r"[0-7]{4}", squawk):
+            row["squawk"] = squawk
+        for key in ("alert", "spi"):
+            if type(raw.get(key)) is bool or type(raw.get(key)) is int and raw[key] in (0, 1):
+                row[key] = bool(raw[key])
+        modes = raw.get("nav_modes")
+        if isinstance(modes, list):
+            row["nav_modes"] = tuple(value for value in modes if value in
+                                      ("autopilot", "vnav", "althold", "approach", "lnav", "tcas"))
+        for key in ("mlat", "tisb"):
+            if isinstance(raw.get(key), list):
+                row[key] = tuple(value for value in raw[key] if isinstance(value, str)
+                                 and value in _NUMBER_FIELDS)
+        lat, lon, age = row.get("lat"), row.get("lon"), row.get("seen_pos")
+        if (lat is None or lon is None or age is None or not -90 <= lat <= 90
+                or not -180 <= lon <= 180 or not 0 <= age + delay <= POSITION_TTL):
+            for key in ("lat", "lon", "seen_pos"):
+                row.pop(key, None)
+        rows[address.upper()] = row
+    return Snapshot(tuple(rows[key] for key in sorted(rows)), messages,
+                    monotonic - delay, monotonic, source_time)
+
+
+def fresh_snapshot(snapshot, now=None):
+    """Expire a stopped source and old rows without presenting them as live."""
+    now = time.monotonic() if now is None else now
+    elapsed = max(0.0, now - snapshot.updated_at)
+    rows = []
+    if snapshot.received_at and elapsed <= SOURCE_TTL:
+        for original in snapshot.aircraft:
+            if original["seen"] + elapsed > AIRCRAFT_TTL:
+                continue
+            row = original.copy()
+            if row.get("seen_pos", 0) + elapsed > POSITION_TTL:
+                for key in ("lat", "lon", "seen_pos"):
+                    row.pop(key, None)
+            rows.append(row)
+    return Snapshot(tuple(rows), snapshot.messages, snapshot.updated_at,
+                    snapshot.received_at, snapshot.source_time)
+
+
+class Decoder:
+    """One private readsb child with interruptible writes and bounded cleanup."""
+
+    def __init__(self, cancelled=None, executable="readsb", write_timeout=0.5):
+        if not math.isfinite(write_timeout) or write_timeout <= 0:
+            raise ValueError("Aircraft decoder write timeout must be finite and positive")
+        self.cancelled = cancelled or (lambda: False)
+        self.executable = executable
+        self.write_timeout = write_timeout
+        self._process = None
+        self._directory = None
+        self._stderr_thread = None
+        self._stderr = collections.deque(maxlen=8)
+        self._stamp = None
+        self._snapshot = Snapshot()
+        self._started_at = 0.0
+
+    def _check_cancelled(self):
+        if self.cancelled():
+            raise HogCancelled()
+
+    def _error(self, message):
+        detail = clean_text(b"".join(self._stderr).decode("utf-8", errors="replace"), 600).strip()
+        return HogError("%s%s" % (message, ": " + detail if detail else ""))
+
+    def start(self):
+        self._check_cancelled()
+        if self._process is not None and self._process.poll() is None:
+            return
+        self.close()
+        executable = shutil.which(self.executable)
+        if executable is None:
+            raise HogError("Aircraft detection needs readsb on PATH; install readsb with ifile support")
+        self._stderr.clear()
+        self._snapshot, self._stamp = Snapshot(), None
+        self._started_at = time.monotonic()
+        try:
+            self._directory = tempfile.TemporaryDirectory(prefix="hog-aircraft-")
+            self._process = subprocess.Popen(
+                [executable, "--device-type", "ifile", "--ifile=-", "--iformat=UC8",
+                 "--write-json=" + self._directory.name, "--write-json-every=0.5",
+                 "--quiet", "--no-fix"],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, bufsize=0)
+            os.set_blocking(self._process.stdin.fileno(), False)
+            error_pipe = self._process.stderr
+
+            def collect_errors():
+                try:
+                    while True:
+                        chunk = error_pipe.read(512)
+                        if not chunk:
+                            break
+                        self._stderr.append(chunk)
+                except (OSError, ValueError):
+                    pass
+
+            self._stderr_thread = threading.Thread(target=collect_errors,
+                                                    name="hog-aircraft-errors", daemon=True)
+            self._stderr_thread.start()
+        except OSError as exc:
+            self.close()
+            raise HogError("Cannot start aircraft decoder: %s" % exc) from exc
+
+    def _check_running(self):
+        self._check_cancelled()
+        if self._process is None or self._process.poll() is not None:
+            raise self._error("Aircraft decoder stopped; check readsb installation")
+
+    def feed(self, iq):
+        """Feed complete signed 8-bit I/Q pairs, preserving arbitrary boundaries."""
+        self._check_running()
+        if not isinstance(iq, bytes) or len(iq) % 2:
+            raise HogError("Aircraft decoder needs complete signed I/Q byte pairs")
+        payload = memoryview(iq.translate(_SIGNED_TO_UNSIGNED))
+        deadline = time.monotonic() + self.write_timeout
+        try:
+            while payload:
+                self._check_running()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise self._error("Aircraft decoder stalled; I/Q processing could not keep up")
+                _, writable, _ = select.select([], [self._process.stdin.fileno()], [], min(remaining, 0.05))
+                if not writable:
+                    continue
+                try:
+                    written = os.write(self._process.stdin.fileno(), payload)
+                except BlockingIOError:
+                    continue
+                if written <= 0:
+                    raise self._error("Aircraft decoder stopped accepting I/Q")
+                payload = payload[written:]
+        except OSError as exc:
+            raise self._error("Aircraft decoder input failed (%s)" % exc) from exc
+
+    def snapshot(self):
+        self._check_running()
+        path = os.path.join(self._directory.name, "aircraft.json")
+        try:
+            with open(path, "rb") as stream:
+                stat = os.fstat(stream.fileno())
+                stamp = (stat.st_mtime_ns, stat.st_ino, stat.st_size)
+                if stamp != self._stamp:
+                    payload = stream.read(_MAX_JSON + 1)
+                    if len(payload) > _MAX_JSON:
+                        raise HogError("Aircraft decoder snapshot exceeded its size limit")
+                    data = json.loads(payload)
+                    snapshot = normalize_snapshot(data)
+                    # Rewrites of a stalled source must not refresh its age.
+                    if snapshot.source_time != self._snapshot.source_time:
+                        self._snapshot = snapshot
+                    self._stamp = stamp
+        except FileNotFoundError:
+            pass  # Normal until readsb publishes its first document.
+        except (OSError, ValueError, UnicodeError) as exc:
+            raise HogError("Cannot read aircraft telemetry: %s" % exc) from exc
+        now = time.monotonic()
+        if self._snapshot.received_at:
+            if now - self._snapshot.updated_at > SOURCE_TTL:
+                raise self._error("Aircraft telemetry stopped updating")
+        elif now - self._started_at > SOURCE_TTL:
+            raise self._error("Aircraft decoder did not publish telemetry")
+        return fresh_snapshot(self._snapshot, now)
+
+    def close(self):
+        process, self._process = self._process, None
+        if process is not None:
+            if process.stdin is not None:
+                try:
+                    process.stdin.close()
+                except (OSError, ValueError):
+                    pass
+            for stop in (process.terminate, process.kill):
+                if process.poll() is None:
+                    try:
+                        stop()
+                    except OSError:
+                        pass
+                try:
+                    process.wait(timeout=0.3)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+                except OSError:
+                    break
+            if self._stderr_thread is not None:
+                self._stderr_thread.join(timeout=0.3)
+            if process.stderr is not None:
+                process.stderr.close()
+        self._stderr_thread = None
+        if self._directory is not None:
+            self._directory.cleanup()
+            self._directory = None

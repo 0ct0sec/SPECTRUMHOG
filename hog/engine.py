@@ -10,6 +10,7 @@ Modes
   VTX    PAL/NTSC video line preview, with optional 5.8 GHz preset scan
   FM     AIO v2 broadcast FM mono audio and station seek
   NFM/AM AIO v2 analog voice audio with adjustable squelch
+  ADSB   AIO v2 1090 MHz aircraft transponders and received telemetry
   WIFI   one Wi-Fi survey of both bands (SPECTRUMHOG firmware), then back to the previous mode
 
 Commands from the UI arrive through a queue; results are written under a lock.
@@ -31,7 +32,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import ble, fm, measure, video, voice
+from . import aircraft, ble, fm, measure, video, voice
 from .proto import HogCancelled, HogError, HogProtocolError, HogTimeout, RATE_HZ, SURVEY_CHANNELS
 from .radios import C5_PROFILE, RadioProfile
 
@@ -73,6 +74,8 @@ def configure_start(state, band: str, mode: str) -> None:
     if not (plan["f0"] <= state.centre_mhz <= plan["f1"]):
         state.centre_mhz = band_default_mhz(band, state.profile.bands)
     state.band_mhz.setdefault(band, state.centre_mhz)
+    if mode == "ADSB":
+        state.centre_mhz = aircraft.FREQUENCY_MHZ
 
 
 def rx_tunable(mhz: float, windows=RX_WINDOWS) -> bool:
@@ -195,6 +198,11 @@ class State:
     fm_muted: bool = False
     voice_squelch_db: float = 8.0
     voice_squelch_open: bool = False
+    # readsb decodes the AIO stream; snapshots carry their source time so the
+    # UI can age telemetry even while acquisition is paused or disconnected.
+    aircraft_snapshot: Optional[aircraft.Snapshot] = None
+    aircraft_status: str = ""
+    aircraft_error: str = ""
     # misc
     temperature: Optional[float] = None
     bytes_per_s: float = 0.0
@@ -243,6 +251,8 @@ class Engine(threading.Thread):
         self._fm_scan_plan = collections.deque()
         self._fm_seek_origin = None
         self._fm_candidate = False
+        self._aircraft_decoder = None
+        self._aircraft_streaming = False
 
     # ------------------------------------------------------------ helpers
     def log(self, msg: str):
@@ -278,6 +288,9 @@ class Engine(threading.Thread):
         Only this thread changes settings, through _apply below.
         """
         s = self.state
+        if s.mode == "ADSB" and key in ("LEFT", "RIGHT", "PGUP", "PGDN", "HOME", "END",
+                                        "b", "r", "n", "v", "t"):
+            return None
         if key in ("LEFT", "RIGHT", "PGUP", "PGDN", "HOME", "END"):
             if s.mode in VOICE_MODES:
                 step = {"LEFT": -0.00625, "RIGHT": 0.00625, "PGUP": -1, "PGDN": 1}.get(key, 0)
@@ -339,6 +352,8 @@ class Engine(threading.Thread):
             index = names.index(s.band) if s.band in names else -1
             return self._apply("band", (names[(index + 1) % len(names)],))
         if cmd == "tune":
+            if s.mode == "ADSB":
+                return self._apply("centre", args)
             if not rx_tunable(float(args[0]), s.profile.rx_windows):
                 return False
             mhz = tuned_mhz(args[0], s.profile)
@@ -378,7 +393,7 @@ class Engine(threading.Thread):
                 if s.mode != "FM":
                     self._apply("mode", ("FM",))
                 direction = -1 if args and args[0] < 0 else 1
-                self._stop_fm()
+                self._stop_streams()
                 origin = s.centre_mhz
                 channels = [n / 10 for n in range(880, 1081)]
                 # Skip the current channel and its immediate shoulder. Seeking
@@ -476,10 +491,16 @@ class Engine(threading.Thread):
                 if args[0] in VOICE_MODES and not VOICE_MIN_MHZ <= s.centre_mhz <= VOICE_MAX_MHZ:
                     raise HogError("AM/NFM audio tunes 29.05 to 1740 MHz; enter a frequency in LIVE first")
                 if s.mode != args[0]:
-                    self._stop_fm()
+                    self._stop_streams()
                 with self.lock:
                     if s.mode == args[0]:
+                        if s.mode == "ADSB" and s.aircraft_error:
+                            s.aircraft_error = ""
+                            s.error = ""
+                            s.aircraft_status = "Starting readsb"
+                            return True
                         return False
+                    was_aircraft = s.mode == "ADSB"
                     if s.mode == "VTX":
                         self._reset_video_scan()
                         self._clear_video()
@@ -487,6 +508,18 @@ class Engine(threading.Thread):
                     s.mode = args[0]
                     self._cancel_fm_seek()
                     self._fm_audio_error = ""
+                    s.aircraft_error = ""
+                    if s.mode == "ADSB":
+                        s.centre_mhz = aircraft.FREQUENCY_MHZ
+                        s.aircraft_snapshot = None
+                        s.aircraft_status = "Starting readsb"
+                        s.error = ""
+                        s.live = s.live_peak = s.live_measurement = None
+                    elif was_aircraft:
+                        s.aircraft_status = "Stopped"
+                        s.error = ""
+                        if s.mode == "PANO":
+                            s.centre_mhz = s.band_mhz.get(s.band, band_default_mhz(s.band, s.profile.bands))
                     if s.mode in AUDIO_MODES:
                         if s.mode == "FM" and not 88 <= s.centre_mhz <= 108:
                             s.centre_mhz = 98.0
@@ -501,7 +534,7 @@ class Engine(threading.Thread):
                 name = args[0]
                 if name not in s.profile.bands:
                     raise HogError("unsupported band for %s: %s" % (s.profile.key, name))
-                if s.mode in AUDIO_MODES:
+                if s.mode in AUDIO_MODES or s.mode == "ADSB":
                     self._apply("mode", ("PANO",))
                 with self.lock:
                     if name == s.band:
@@ -522,6 +555,10 @@ class Engine(threading.Thread):
                         s.live_peak = None
                 return True
             if cmd == "centre":
+                if s.mode == "ADSB":
+                    if float(args[0]) != aircraft.FREQUENCY_MHZ:
+                        raise HogError("Aircraft reception stays at 1090 MHz; press 3 for live tuning")
+                    return False
                 if not rx_tunable(float(args[0]), s.profile.rx_windows):
                     raise HogError("frequency is outside the receiver")
                 if s.mode == "FM":
@@ -530,7 +567,7 @@ class Engine(threading.Thread):
                 if s.mode in VOICE_MODES and not VOICE_MIN_MHZ <= float(args[0]) <= VOICE_MAX_MHZ:
                     raise HogError("AM/NFM audio tunes 29.05 to 1740 MHz")
                 if s.mode in AUDIO_MODES:
-                    self._stop_fm()
+                    self._stop_streams()
                 with self.lock:
                     if s.centre_mhz != float(args[0]) and s.mode in ("LIVE",) + AUDIO_MODES:
                         s.wf_acc = None
@@ -551,7 +588,7 @@ class Engine(threading.Thread):
                 value = args[0]
                 if value is not None and (type(value) is not int or _clamp_gain(value, s.gain_range) != value):
                     raise HogError("gain must be %d to %d in steps of %d" % s.gain_range)
-                self._stop_fm()
+                self._stop_streams()
                 with self.lock:
                     if s.gain != value:
                         s.wf_acc = None
@@ -568,7 +605,7 @@ class Engine(threading.Thread):
                 self.log("gain %s" % ("AGC" if args[0] is None else args[0]))
                 return False
             if cmd == "bandwidth":
-                self._stop_fm()
+                self._stop_streams()
                 with self.lock:
                     if s.bandwidth != int(args[0]):
                         s.wf_acc = None
@@ -581,10 +618,10 @@ class Engine(threading.Thread):
                     r.bandwidth(int(args[0]))
                 return False
             if cmd in ("rate", "nfft", "navg", "continuous", "peak_hold", "paused"):
-                if s.mode in AUDIO_MODES and cmd in ("rate", "nfft", "navg", "continuous"):
+                if (s.mode in AUDIO_MODES or s.mode == "ADSB") and cmd in ("rate", "nfft", "navg", "continuous"):
                     return False
                 if cmd == "paused":
-                    self._stop_fm()
+                    self._stop_streams()
                 with self.lock:
                     if cmd in ("rate", "nfft", "navg", "continuous") and getattr(s, cmd) != args[0] and s.mode == "LIVE":
                         s.wf_acc = None
@@ -641,11 +678,11 @@ class Engine(threading.Thread):
                     s.wf_acc = None
                 return False
             if cmd == "capture":
-                self._stop_fm()
+                self._stop_streams()
                 n = int(args[0]) if args else 16384
                 with self.lock:
                     centre = tuned_mhz(args[1] if len(args) > 1 else s.centre_mhz, s.profile)
-                    rate = int(args[2]) if len(args) > 2 else s.rate
+                    rate = int(args[2]) if len(args) > 2 else 0 if s.mode == "ADSB" else s.rate
                 if self._streaming:
                     self._capture_pending.append((n, centre, rate))
                     return True
@@ -754,7 +791,7 @@ class Engine(threading.Thread):
 
     def _connect(self):
         """Open a radio, replacing one that has stopped answering."""
-        self._stop_fm()
+        self._stop_streams()
         old = self.radio
         self.radio = None
         if old is not None:
@@ -790,6 +827,7 @@ class Engine(threading.Thread):
                 self._floor.clear()
             s.connected = True
             s.error = ""
+            s.aircraft_error = ""
             s.device = "%s on %s" % (info.family, getattr(self.radio, "port_name", "demo"))
             s.fw = " ".join((info.hog or info.fwopt or "esp-sdr").replace("FWOPT ", "").replace("HOG ", "hog ").split()[:3])
             s.temperature = temp
@@ -844,7 +882,7 @@ class Engine(threading.Thread):
         except HogCancelled:
             pass
         finally:
-            self._stop_fm()
+            self._stop_streams()
             try:
                 if self.radio:
                     self.radio.close()
@@ -872,7 +910,7 @@ class Engine(threading.Thread):
                 # operator just asked for, so it still runs and then returns
                 # to whatever was on screen.
                 if s.paused and s.mode != "WIFI":
-                    self._stop_fm()
+                    self._stop_streams()
                     self._drain_cmds(0.1)
                     continue
                 mode = s.mode
@@ -889,6 +927,8 @@ class Engine(threading.Thread):
                     self._vtx_round()
                 elif mode in AUDIO_MODES:
                     self._fm_once()
+                elif mode == "ADSB":
+                    self._aircraft_once()
                 elif mode == "WIFI":
                     try:
                         self._survey()
@@ -912,10 +952,10 @@ class Engine(threading.Thread):
                 self._bytes_rate()
                 self._drain_cmds(0.0)
             except HogCancelled:
-                self._stop_fm()
+                self._stop_streams()
                 return False
             except (HogTimeout, HogProtocolError) as e:
-                self._stop_fm()
+                self._stop_streams()
                 self._needs_sync = True
                 msg = "%s: %s" % ("timeout" if isinstance(e, HogTimeout) else "protocol", e)
                 self.log(msg)
@@ -941,20 +981,20 @@ class Engine(threading.Thread):
                         return True
                     self._wait(0.5)
             except HogError as e:
-                self._stop_fm()
+                self._stop_streams()
                 self.log("error: %s" % e)
                 with self.lock:
                     s.error = str(e)
                 self._wait(0.2)
             except OSError as e:
-                self._stop_fm()
+                self._stop_streams()
                 self.log("radio failed: %s" % e)
                 with self.lock:
                     s.connected = False
                     s.error = "radio failed: %s" % e
                 return True
             except Exception as e:  # noqa: BLE001 - a bug must not end the engine thread silently
-                self._stop_fm()
+                self._stop_streams()
                 self.log("internal error: %s: %s" % (type(e).__name__, e))
                 for line in traceback.format_exc().rstrip().splitlines()[-4:]:
                     self.log("  " + line.strip())
@@ -962,10 +1002,83 @@ class Engine(threading.Thread):
                     s.connected = False
                     s.error = "internal error: %s" % type(e).__name__
                 return True
-        self._stop_fm()
+        self._stop_streams()
         return False
 
     # ------------------------------------------------------------ modes
+    def _stop_streams(self):
+        self._stop_fm()
+        self._stop_aircraft()
+
+    def _stop_aircraft(self):
+        """End decoding at an I/Q discontinuity; never join unrelated frames."""
+        decoder, self._aircraft_decoder = self._aircraft_decoder, None
+        active, self._aircraft_streaming = self._aircraft_streaming, False
+        if decoder is not None:
+            decoder.close()
+        if active and self.radio is not None:
+            try:
+                self.radio.stop_stream()
+            except HogCancelled:
+                pass
+            except (HogError, OSError) as exc:
+                self._needs_sync = True
+                self.log("Aircraft stream stop failed: %s" % exc)
+
+    def _aircraft_failed(self, exc):
+        """A missing/failed decoder does not imply a disconnected receiver."""
+        self._stop_aircraft()
+        with self.lock:
+            self.state.aircraft_error = str(exc)
+            self.state.aircraft_status = "%s; press 7 to retry" % exc
+            self.state.error = str(exc)
+        self.log("Aircraft decoder: %s" % exc)
+
+    def _aircraft_once(self):
+        """Feed contiguous AIO samples to readsb, retaining USB ownership here."""
+        s = self.state
+        if s.mode != "ADSB" or "ADSB" not in s.profile.modes:
+            raise HogError("Aircraft reception needs the AIO v2 RTL-SDR")
+        if s.aircraft_error:
+            self._drain_cmds(0.1)
+            return
+        if self._aircraft_decoder is None:
+            decoder = aircraft.Decoder(cancelled=lambda: self.stop_flag)
+            try:
+                decoder.start()
+            except HogCancelled:
+                decoder.close()
+                raise
+            except (HogError, OSError) as exc:
+                decoder.close()
+                self._aircraft_failed(exc)
+                return
+            self._aircraft_decoder = decoder
+            self.radio.set_freq(aircraft.FREQUENCY_MHZ)
+            self.radio.sync()
+            with self.lock:
+                s.aircraft_snapshot = None
+                s.aircraft_status = "Receiving 1090 MHz - waiting for decoded aircraft"
+        decoder = self._aircraft_decoder
+        self._aircraft_streaming = True
+        cap = self.radio.read_stream(aircraft.BLOCK_SAMPLES, 0)
+        if cap.rate_hz != aircraft.SAMPLE_RATE or abs(cap.mhz - aircraft.FREQUENCY_MHZ) > 1e-6:
+            raise HogError("Aircraft stream returned unexpected frequency or sample rate")
+        self._drain_cmds()
+        if self.stop_flag or s.mode != "ADSB" or s.paused or self._aircraft_decoder is not decoder:
+            return
+        try:
+            decoder.feed(cap.iq)
+            snapshot = decoder.snapshot()
+        except HogCancelled:
+            raise
+        except (HogError, OSError) as exc:
+            self._aircraft_failed(exc)
+            return
+        with self.lock:
+            s.aircraft_snapshot = snapshot
+            s.aircraft_status = "Receiving 1090 MHz - readsb"
+
     def _stop_fm(self):
         """Drop queued sound and DSP history before any acquisition gap."""
         active = self._fm_key is not None
@@ -1023,7 +1136,7 @@ class Engine(threading.Thread):
         key = (mode, s.centre_mhz, s.gain, s.bandwidth)
         lo = round(s.centre_mhz + fm.LO_OFFSET_MHZ, 6)
         if key != self._fm_key:
-            self._stop_fm()
+            self._stop_streams()
             self.radio.set_freq(lo)
             self.radio.sync()
             self._fm_key = key
@@ -1036,7 +1149,7 @@ class Engine(threading.Thread):
         # not send another tenth of a second of the old station to the speaker.
         self._drain_cmds()
         if self.stop_flag or s.mode != mode or s.paused or self._fm_key != key:
-            self._stop_fm()
+            self._stop_streams()
             return
         if mode == "FM":
             found, snr = fm.station_quality(cap.iq, cap.rate_hz, -fm.LO_OFFSET_MHZ * 1e6)
@@ -1088,7 +1201,7 @@ class Engine(threading.Thread):
             # Sound-device errors do not imply a broken radio. Report once,
             # preserve tuning/seek, and retry audio on the next mode entry.
             self._fm_audio_error = str(exc)
-            self._stop_fm()
+            self._stop_streams()
             self.log("%s audio: %s" % (mode, exc))
             with self.lock:
                 s.error = str(exc)

@@ -64,6 +64,7 @@ Receiver selection stays fixed for that run; reconnects reopen the same type.
 /usr/bin/python3 -m hog --radio aiov2 --band air
 /usr/bin/python3 -m hog --radio aiov2 --frequency 145.525
 /usr/bin/python3 -m hog --radio aiov2 --mode FM --frequency 98.0
+/usr/bin/python3 -m hog --radio aiov2 --mode ADSB
 /usr/bin/python3 -m hog --radio aiov2 --device 1 --band 70cm
 /usr/bin/python3 -m hog --list-devices          # USB indices, identities and serials; no TUI
 ```
@@ -148,6 +149,35 @@ audio and acquisition. `j`/`k` station seek is available in broadcast FM only.
 Press `3` to return to live spectrum. Audio uses the same `aplay` output and
 continuous 2.4 MS/s stream as broadcast FM, with mono playback at 48 kHz.
 
+For **aircraft transponders**, press `7` or start with
+`--radio aiov2 --mode ADSB`. The receiver stays at 1090 MHz and decodes
+Mode S / ADS-B messages through `readsb`. Up/Down selects an aircraft;
+Enter opens its telemetry, and Esc closes that detail panel. Press `3`
+or Esc from the list for live spectrum, or `1` for the FM panorama.
+Space pauses reception; `g`/`G` and `a` keep the usual gain controls.
+
+The list and detail panel show the received ICAO address or other broadcast
+identifier, callsign, barometric and geometric altitude in feet, latitude and
+longitude, ground speed in knots, track in degrees, vertical rate in ft/min,
+squawk, emergency status, message count and signal level when available.
+Signal level is relative dBFS, not calibrated dBm. `--` means unavailable;
+a detected transponder need not provide a position or a callsign. Aircraft
+and positions older than 60 seconds are removed from the current view;
+message and position ages are shown separately. Field meanings follow
+[readsb's telemetry format](https://github.com/wiedehopf/readsb/blob/dev/README-json.md).
+This mode receives 1090 MHz traffic only; it does not receive 978 MHz UAT
+or decode legacy Mode A/C replies.
+
+Aircraft mode needs the [wiedehopf/readsb executable](https://github.com/wiedehopf/readsb#how-to-install--build)
+on `PATH`. If it is missing, the app reports the dependency and keeps the
+receiver connected so another mode can be selected. A stopped or stalled
+decoder reports an error; press `7` to retry after resolving it. Hog feeds its own
+continuous 2.4 MS/s I/Q stream to a private decoder process; no readsb service,
+network connection or web map is needed. Close any other program or service
+using the RTL-SDR before starting hog. The selected device, serial and PPM
+correction remain those of hog's AIO backend. Tuning and sample-rate controls
+are fixed in aircraft mode, and I/Q capture uses 1090 MHz at 2.4 MS/s.
+
 For Kraków, the [LPR Małopolska guide dated 9 December 2025](https://bip.lpr.com.pl/download/456%2Cfaq%2C04e848d3949a51d174b9affd6186f03b)
 documents these analog channels:
 
@@ -214,6 +244,15 @@ and default ALSA playback at 169.000 MHz NFM and 121.500 MHz AM completed
 without reported stream or audio errors. Synthetic tests verify tone recovery,
 adjacent-channel rejection, squelch and continuity across I/Q reads. These
 checks do not confirm intelligible live speech or identify a transmitting service.
+
+Aircraft reception checked on the installed AIO v2 on 2026-10-29: a
+20-second 1090 MHz run decoded 47 messages from three aircraft, with altitude,
+ground speed, track and vertical rate received. I/Q acquisition sustained
+about 4.8 MB/s without reported errors. A separate 55-second run passed
+pause/resume, manual gain changes, a 16,384-sample capture at 1090 MHz and
+2.4 MS/s, switching to live spectrum and back, and clean shutdown. That
+control run decoded no aircraft. These checks do not establish receiver
+sensitivity or validate position accuracy.
 
 The first hardware check returned repeating data with a constant Q channel
 in both hog and the installed `rtl_sdr` utility. Cycling the SDR rail with

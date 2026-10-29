@@ -17,7 +17,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import measure, theme, video, widgets
+from . import aircraft_view, measure, theme, video, widgets
 from .engine import AUDIO_MODES, BLE_ADV, CONTROL_KEYS, Engine, State, VOICE_MODES, WIFI24, continuous_params, rx_tunable
 from .proto import clean_text
 from .screen import Screen
@@ -116,6 +116,9 @@ def help_lines(width: int, aiov2: bool = False):
             "1  FM panorama   2  next preset   3 / Enter  live",
             "4  FM audio (88-108 MHz, mono; needs aplay)",
             "5  NFM voice   6  AM voice (29.05-1740 MHz)",
+            "7  aircraft: 1090 MHz Mode S / ADS-B (needs readsb)",
+            "Aircraft: Up/Down select; Enter telemetry; 3/Esc live",
+            "Aircraft: fixed 1090 MHz / 2.4 MS/s; Space pause",
             "Presets: FM, airband, 2m, 70cm, 863-870 MHz",
             "Tab  panorama / live   Space  pause",
             "FM: j/k seek previous/next   Esc stop seek",
@@ -207,6 +210,9 @@ class App:
         self._menu_signals: list = []
         self._menu_channels: list = []
         self._menu_aps: list = []
+        self._aircraft_selected = None
+        self._aircraft_detail = None
+        self._aircraft_scroll = 0
         self._capture_settings = (int(round(self.state.centre_mhz)), self.state.rate)
         self._occ = self.state.occupancy
         self._visible_meas_key = None
@@ -361,6 +367,10 @@ class App:
         if self.overlay is not None or self.tune_entry is not None or not down:
             return
         kind = btn & ~0b11100  # drop shift, alt, ctrl
+        if self.state.mode == "ADSB":
+            if kind in (64, 65):
+                self.handle_key("UP" if kind == 64 else "DOWN")
+            return
         if kind in (64, 65):
             self.handle_key("RIGHT" if kind == 64 else "LEFT")
             return
@@ -411,6 +421,7 @@ class App:
                      "Spectrum, waterfall, peaks and signed 8-bit I/Q capture.",
                      "FM audio: 88-108 MHz mono; j/k seeks stations; needs aplay.",
                      "NFM / AM: analog voice, 29.05-1740 MHz; adjustable squelch.",
+                     "Aircraft: 1090 MHz Mode S / ADS-B telemetry; needs readsb.",
                      "No digital or encrypted voice decoder.",
                      "Tuner gain has %d steps%s." % (len(gain_values), "; HF bypasses tuner gain" if direct else ""),
                      "Levels are relative dB, not calibrated dBm.",
@@ -440,7 +451,7 @@ class App:
     def _capture_lines(self):
         with self.lock:
             profile = self.state.profile
-            rate = 0 if self.state.mode in AUDIO_MODES else self.state.rate
+            rate = 0 if self.state.mode in (*AUDIO_MODES, "ADSB") else self.state.rate
             self._capture_settings = (round(self.state.centre_mhz, profile.frequency_digits), rate)
         centre, rate = self._capture_settings
         return ["Snapshot at %s, rate %g MS/s" % (widgets.fmt_mhz(centre, profile.frequency_digits), profile.rates[rate] / 1_000_000),
@@ -483,6 +494,16 @@ class App:
         elif kind == "capture":
             self.overlay = widgets.Overlay("CAPTURE I/Q", self._capture_lines(),
                 footer="Enter / Esc")
+        elif kind == "aircraft":
+            rows = self._aircraft_rows()
+            self._select_aircraft(rows)
+            if self._aircraft_selected is None:
+                self.say("No recent aircraft to inspect")
+                return
+            self._aircraft_detail = self._aircraft_selected
+            self.overlay = widgets.Overlay("AIRCRAFT " + self._aircraft_detail.upper(), [],
+                                           width=min(self.scr.w - 4, 82), footer="Up/Down scroll  Esc close")
+            self._refresh_aircraft_overlay()
         elif kind == "signals":
             sigs = list(self.signals)
             self._menu_signals = sigs
@@ -685,6 +706,26 @@ class App:
                         self._tune_mhz(self._menu_channels[idx].mhz)
                 self.overlay = None
             return
+        if s.mode == "ADSB":
+            if key in ("UP", "DOWN", "PGUP", "PGDN", "HOME", "END"):
+                rows = self._aircraft_rows()
+                self._select_aircraft(rows)
+                if rows:
+                    index = next((i for i, row in enumerate(rows) if row["hex"] == self._aircraft_selected), 0)
+                    page = max(1, self.scr.h - 9)
+                    step = {"UP": -1, "DOWN": 1, "PGUP": -page, "PGDN": page,
+                            "HOME": -len(rows), "END": len(rows)}[key]
+                    self._aircraft_selected = rows[max(0, min(len(rows) - 1, index + step))]["hex"]
+                return
+            if key == "ENTER":
+                self.open_overlay("aircraft")
+                return
+            if key == "ESC":
+                e.post("mode", "LIVE")
+                return
+            if key in ("LEFT", "RIGHT", "f", "r", "b", "n", "v", "t", "s", "o"):
+                self.say("Aircraft receive at 1090 MHz / 2.4 MS/s; 3 returns to live")
+                return
         if key in ("q", "F10"):
             self.quit = True
         elif key in ("h", "?", "F1"):
@@ -728,6 +769,12 @@ class App:
                 e.post("mode", "AM")
             else:
                 self.open_overlay("vtx")
+        elif key == "7":
+            if "ADSB" in s.profile.modes:
+                self._pointer_mhz = None
+                e.post("mode", "ADSB")
+            else:
+                self.say("Aircraft reception needs AIO v2 RTL-SDR")
         elif key == "w":
             self.show_labels = not self.show_labels
             self.say("labels %s" % ("on" if self.show_labels else "off"))
@@ -771,6 +818,70 @@ class App:
                 self.hi_db = max(self.lo_db + 10, self.hi_db - 5)
             else:
                 self.hi_db += 5
+
+    def _aircraft_rows(self):
+        with self.lock:
+            snapshot = self.state.aircraft_snapshot
+        return aircraft_view.rows(snapshot)
+
+    def _select_aircraft(self, rows):
+        if not any(row["hex"] == self._aircraft_selected for row in rows):
+            self._aircraft_selected = rows[0]["hex"] if rows else None
+            self._aircraft_scroll = 0
+
+    def _refresh_aircraft_overlay(self):
+        rows = self._aircraft_rows()
+        row = next((row for row in rows if row["hex"] == self._aircraft_detail), None)
+        self.overlay.width = min(self.scr.w - 4, 82)
+        self.overlay.lines = aircraft_view.detail_lines(row, self.overlay.width - 4)
+
+    def _draw_aircraft(self, x, y, w, h, snapshot, status, paused, connected, error, decoder_error):
+        rows = aircraft_view.rows(snapshot)
+        self._select_aircraft(rows)
+        messages = snapshot.messages if snapshot is not None else 0
+        self.scr.put(x + 1, y, "%d aircraft | %d messages | 1090 MHz" % (len(rows), messages),
+                     theme.CYAN, maxw=w - 2)
+        if paused:
+            status = "PAUSED - telemetry continues aging"
+        elif not connected:
+            status = error or "Connecting to receiver..."
+        else:
+            status = status or "Waiting for decoder..."
+        self.scr.put(x + 1, y + 1, clean_text(status, 240), theme.YELLOW, maxw=w - 2)
+        self.scr.put(x + 1, y + 2, aircraft_view.table_header(w - 2), theme.LABEL, maxw=w - 2)
+        visible = max(1, h - 4)
+        index = next((i for i, row in enumerate(rows) if row["hex"] == self._aircraft_selected), 0)
+        self._aircraft_scroll = max(0, min(self._aircraft_scroll, max(0, len(rows) - visible)))
+        if index < self._aircraft_scroll:
+            self._aircraft_scroll = index
+        elif index >= self._aircraft_scroll + visible:
+            self._aircraft_scroll = index - visible + 1
+        if not rows:
+            if not connected or decoder_error:
+                empty, hint = "Aircraft telemetry unavailable.", "Check the receiver/decoder status."
+            elif paused:
+                empty, hint = "Aircraft reception paused.", "Space resumes reception."
+            elif snapshot is None or not snapshot.source_time:
+                empty, hint = "Waiting for aircraft telemetry.", "The decoder has not reported yet."
+            elif not aircraft_view.source_is_fresh(snapshot):
+                empty, hint = "Aircraft telemetry unavailable.", "Waiting for fresh decoder telemetry."
+            else:
+                empty, hint = "No aircraft heard in the last 60 s.", "Waiting for Mode S / ADS-B messages."
+            self.scr.put(x + 1, y + 3, empty, theme.DIM, maxw=w - 2)
+            if visible > 1:
+                self.scr.put(x + 1, y + 4, hint, theme.DIM, maxw=w - 2)
+        for i, row in enumerate(rows[self._aircraft_scroll:self._aircraft_scroll + visible]):
+            selected = row["hex"] == self._aircraft_selected
+            fg, bg = (theme.SELECT_FG, theme.SELECT_BG) if selected else (theme.TEXT, None)
+            if selected:
+                self.scr.fill(x + 1, y + 3 + i, w - 2, 1, " ", fg, bg)
+            self.scr.put(x + 1, y + 3 + i, aircraft_view.table_row(row, w - 2), fg, bg, maxw=w - 2)
+        footer = "-- unavailable | Age: last message | Enter: all received telemetry"
+        if w < 72:
+            footer = "-- unavailable | Enter telemetry"
+        if rows and len(rows) > visible:
+            footer = "%d/%d | %s" % (index + 1, len(rows), footer)
+        self.scr.put(x + 1, y + h - 1, footer, theme.DIM, maxw=w - 2)
 
     # ------------------------------------------------------------ drawing
     def _draw_size_warning(self):
@@ -842,6 +953,8 @@ class App:
             fm_scan_position, fm_scan_total = s.fm_scan_position, s.fm_scan_total
             fm_volume, fm_muted, fm_snr = s.fm_volume, s.fm_muted, s.fm_snr_db
             squelch_db, squelch_open = s.voice_squelch_db, s.voice_squelch_open
+            aircraft_snapshot, aircraft_status = s.aircraft_snapshot, s.aircraft_status
+            aircraft_error = s.aircraft_error
             peak_hold, connected = s.peak_hold, s.connected
             device, fw = s.device, s.fw
             rate, nfft, navg = s.rate, s.nfft, s.navg
@@ -886,13 +999,13 @@ class App:
             self.say("saved %s" % os.path.basename(last_capture), 3.0)
         mode_items = [("1", "2.4G"), ("2", "5G"), ("3", "LIVE"), ("4", "BLE"), ("5", "WIFI"), ("6", "VTX"), ("i", "Radio"), ("H", "Help"), ("Q", "Quit")]
         if profile.key == "aiov2":
-            mode_items = [("1", "FM"), ("2", "Band"), ("3", "LIVE"), ("4", "FM audio"), ("5", "NFM"), ("6", "AM"), ("i", "Radio"), ("H", "Help"), ("Q", "Quit")]
+            mode_items = [("1", "FM"), ("2", "Band"), ("3", "LIVE"), ("4", "FM audio"), ("5", "NFM"), ("6", "AM"), ("7", "Aircraft"), ("i", "Radio"), ("H", "Help"), ("Q", "Quit")]
         cursor_txt = widgets.fmt_mhz(centre, max(1, profile.frequency_digits))
         if mode in ("PANO", "WIFI") and not (pano_f0 <= centre <= pano_f1):
             cursor_txt += " off"
         widgets.draw_menu_bar(scr, 0, mode_items, right=cursor_txt, right_fg=theme.VALUE)
         title = {"PANO": "%s PANORAMA" % profile.bands[band]["name"], "LIVE": "LIVE %s" % widgets.fmt_mhz(centre, max(1, profile.frequency_digits)),
-                 "BLE": "BLE ADVERTISING CATCHER", "WIFI": "WI-FI SURVEY", "VTX": "ANALOG VIDEO",
+                 "BLE": "BLE ADVERTISING CATCHER", "WIFI": "WI-FI SURVEY", "VTX": "ANALOG VIDEO", "ADSB": "ADS-B 1090 MHz",
                  "FM": "FM AUDIO %s" % widgets.fmt_mhz(centre, profile.frequency_digits)}.get(mode, mode)
         if mode in VOICE_MODES:
             title = "%s VOICE %s" % (mode, widgets.fmt_mhz(centre, profile.frequency_digits))
@@ -905,7 +1018,7 @@ class App:
             right = "video gain %s" % ("--" if vtx_gain is None else vtx_gain)
         if mode in AUDIO_MODES and not paused:
             right = "MUTED" if fm_muted else "volume %d%%" % round(fm_volume * 100)
-        if peak_hold and not paused and mode not in ("VTX", *AUDIO_MODES):
+        if peak_hold and not paused and mode not in ("VTX", "ADSB", *AUDIO_MODES):
             right += "  peak"
         if self.signals and mode in ("PANO", "LIVE", "WIFI"):
             right += "  %d sig" % len(self.signals)
@@ -915,6 +1028,11 @@ class App:
             self._wf_pending = None
             self._wf_pending_time = None
             self._draw_ble(ix, iy, iw, ih, devices, ble_channel, ble_packets, ble_hop, gain)
+        elif mode == "ADSB":
+            self._wf_pending = None
+            self._wf_pending_time = None
+            self._draw_aircraft(ix, iy, iw, ih, aircraft_snapshot, aircraft_status, paused, connected, err,
+                                aircraft_error)
         elif mode == "VTX":
             self._wf_pending = None
             self._wf_pending_time = None
@@ -966,6 +1084,9 @@ class App:
         elif mode in AUDIO_MODES:
             rates = "48 kHz mono"
             extra = " │ 2.4 MS/s %s" % mode
+        elif mode == "ADSB":
+            rates = "Mode S / ADS-B"
+            extra = " │ 2.4 MS/s readsb"
         else:
             rates = "survey"
             extra = ""
@@ -989,6 +1110,9 @@ class App:
         elif mode in VOICE_MODES:
             keys = [("-/+", "vol"), (",/.", "sql"), ("m", "mute"), ("←→", "6.25kHz"),
                     ("f", "MHz"), ("g/G", "gain"), ("Space", "pause"), ("3", "live")]
+        elif mode == "ADSB":
+            keys = [("Up/Dn", "select"), ("Enter", "info"), ("3", "live"), ("g/G", "gain"),
+                    ("a", "agc"), ("Space", "pause"), ("c", "cap"), ("l", "log")]
         elif profile.key == "aiov2":
             keys = [("←→", "10kHz"), ("F", "MHz"), ("s", "sig"), ("G", "gain"), ("A", "agc"),
                     ("R", "rate"), ("N", "fft"), ("V", "avg"), ("P", "peak"), ("X", "clr"), ("C", "cap"), ("L", "log")]
@@ -1016,6 +1140,8 @@ class App:
                 self._refresh_channel_overlay()
             elif self.overlay_kind == "vtx":
                 self._refresh_vtx_overlay()
+            elif self.overlay_kind == "aircraft":
+                self._refresh_aircraft_overlay()
             self.overlay.draw(scr)
         scr.flush()
 

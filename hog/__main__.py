@@ -110,8 +110,8 @@ def main(argv=None):
     ap.add_argument("--dump", help="write the last frame as text")
     ap.add_argument("--size", type=terminal_size, metavar="WxH", help="terminal size WxH, for a headless run (minimum: 40x12)")
     ap.add_argument("--fps", type=frame_rate, default=12.0, help="UI frames per second (default: %(default)s)")
-    ap.add_argument("--mode", choices=["PANO", "LIVE", "BLE", "FM", "NFM", "AM"],
-                    help="initial mode; AIO v2 audio: FM broadcast, NFM or AM analog voice (default: PANO, or LIVE with --frequency)")
+    ap.add_argument("--mode", choices=["PANO", "LIVE", "BLE", "FM", "NFM", "AM", "ADSB"],
+                    help="initial mode; AIO v2: FM broadcast, NFM/AM voice, ADSB aircraft at 1090 MHz (needs readsb); default: PANO, or LIVE with --frequency")
     ap.add_argument("--squelch", type=squelch_db, metavar="DB",
                     help="AM/NFM squelch threshold, 0-40 dB; 0 opens audio (default: 8)")
     ap.add_argument("--band", choices=["2.4", "5", "5lo", "5hi", "fm", "air", "2m", "70cm", "ism"],
@@ -195,6 +195,10 @@ def main(argv=None):
     mode = a.mode or ("LIVE" if a.frequency is not None else "PANO")
     if mode not in profile.modes:
         ap.error("--mode %s is unavailable on %s; choose %s" % (mode, selected, ", ".join(profile.modes)))
+    if mode == "ADSB":
+        if a.frequency is not None and a.frequency != 1090.0:
+            ap.error("--frequency must be 1090 MHz with --mode ADSB")
+        a.frequency = 1090.0
     if mode == "FM":
         if a.frequency is not None and not 88 <= a.frequency <= 108:
             ap.error("--frequency must be 88-108 MHz with --mode FM")

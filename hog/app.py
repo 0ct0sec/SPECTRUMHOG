@@ -10,6 +10,7 @@ import select
 import signal
 import sys
 import termios
+import textwrap
 import threading
 import time
 import tty
@@ -111,7 +112,7 @@ _HELP_RIGHT = [
 def help_lines(width: int, aiov2: bool = False):
     """Help body. Two columns when they fit; otherwise the single long form."""
     if aiov2:
-        return [
+        lines = [
             ("AIO V2 / RTL-SDR", theme.OVERLAY_TITLE),
             "1  FM panorama   2  next preset   3 / Enter  live",
             "4  FM audio (88-108 MHz, mono; needs aplay)",
@@ -142,6 +143,9 @@ def help_lines(width: int, aiov2: bool = False):
             "Levels are relative dB, not calibrated dBm.",
             "Wi-Fi survey, BLE and VTX decoding need the C5.",
         ]
+        # The generic overlay scrolls vertically, but does not wrap. Reserve
+        # its outer margin and padding so every hint survives a narrow screen.
+        return wrap_lines(lines, max(20, width - 10))
     def plain(ln):
         return ln[0] if isinstance(ln, tuple) else str(ln)
 
@@ -167,6 +171,16 @@ def help_lines(width: int, aiov2: bool = False):
             segs.append((text, fg))
         rows.append(segs)
     return rows
+
+
+def wrap_lines(lines, width):
+    """Wrap prose while preserving the colour of overlay section headings."""
+    result = []
+    for line in lines:
+        text, colour = line if isinstance(line, tuple) else (line, None)
+        parts = textwrap.wrap(text, width) or [""]
+        result.extend((part, colour) if colour is not None else part for part in parts)
+    return result
 
 
 class App:
@@ -428,7 +442,7 @@ class App:
                      "", "r refresh   Esc close"]
             if error:
                 lines += [clean_text(error, 100)]
-            return lines
+            return wrap_lines(lines, max(20, min(self.scr.w - 4, 66) - 4))
         lines = [device if connected else "No radio connected", "Firmware: %s" % (fw or "--"),
                  "Temperature: %s" % ("%.1f C" % temperature if temperature is not None else "--")]
         if status:
@@ -723,7 +737,12 @@ class App:
             if key == "ESC":
                 e.post("mode", "LIVE")
                 return
-            if key in ("LEFT", "RIGHT", "f", "r", "b", "n", "v", "t", "s", "o"):
+            if key in ("LEFT", "RIGHT", "r", "b", "n", "v", "t"):
+                # The engine ignores these while receiving aircraft, and
+                # resolves them after an earlier queued return to LIVE.
+                e.post("control", key)
+                return
+            if key in ("f", "s", "o"):
                 self.say("Aircraft receive at 1090 MHz / 2.4 MS/s; 3 returns to live")
                 return
         if key in ("q", "F10"):
@@ -1131,6 +1150,7 @@ class App:
                 self._help_width = scr.w
                 self.overlay.lines = help_lines(scr.w, s.profile.key == "aiov2")
             elif self.overlay_kind == "radio":
+                self.overlay.width = min(scr.w - 4, 66)
                 self.overlay.lines = self._radio_lines()
             elif self.overlay_kind == "survey":
                 self.overlay.lines = self._survey_lines()

@@ -8,7 +8,7 @@ import numpy as np
 
 from hog import fm
 from hog.engine import Engine, State
-from hog.proto import Capture, HogError
+from hog.proto import Capture, HogError, HogTimeout
 from hog.radios import AIOV2_PROFILE
 
 
@@ -137,6 +137,60 @@ class FMEngineTests(unittest.TestCase):
         self.assertEqual(e.state.mode, "LIVE")
         self.assertTrue(e._needs_sync)
         self.assertIsNone(e._fm_output)
+
+    def test_failed_stream_stop_defers_gain_until_resync(self):
+        e = self.engine()
+        e._fm_once()
+        e.radio.stop_stream.side_effect = OSError("USB failed during stop")
+        e._apply("gain", (12,))
+        self.assertTrue(e._needs_sync)
+        self.assertTrue(e._rx_dirty)
+        self.assertEqual(e.state.gain, 12)
+        e.radio.gain_manual.assert_not_called()
+        e._needs_sync = False
+        e._apply_deferred()
+        e.radio.gain_manual.assert_called_once_with(12)
+
+    def test_failed_stream_stop_preserves_capture_until_resync(self):
+        e = self.engine(rate=2)
+        e._fm_once()
+        e.radio.stop_stream.side_effect = OSError("USB failed during stop")
+        e._capture = Mock()
+        e._apply("capture", (16384,))
+        e._capture.assert_not_called()
+        self.assertTrue(e._needs_sync)
+        self.assertEqual(list(e._capture_pending), [(16384, 98.0, 2)])
+        e._needs_sync = False
+        e._apply_deferred()
+        e._capture.assert_called_once_with(16384, 98.0, 2)
+
+    def test_seek_stop_failure_requires_resync_before_next_tune(self):
+        e = self.engine()
+        e._apply("fm_seek", (1,))
+        e._fm_once()  # No station: the next block needs a new centre.
+        e.radio.set_freq.reset_mock()
+        e.radio.sync.reset_mock()
+        e.radio.stop_stream.side_effect = OSError("USB failed during stop")
+        with self.assertRaises(HogTimeout):
+            e._fm_once()
+        self.assertTrue(e._needs_sync)
+        e.radio.set_freq.assert_not_called()
+        e.radio.sync.assert_not_called()
+
+    def test_live_exit_discards_offset_spectrum_and_peak_hold(self):
+        for via_panorama in (False, True):
+            with self.subTest(via_panorama=via_panorama):
+                e = self.engine(rate=2)
+                e._fm_once()
+                self.assertIsNotNone(e.state.live_peak)
+                if via_panorama:
+                    e._apply("band", ("fm",))
+                e._apply("mode", ("LIVE",))
+                self.assertIsNone(e.state.live)
+                self.assertIsNone(e.state.live_peak)
+                self.assertIsNone(e.state.live_measurement)
+                self.assertIsNone(e.state.wf_acc)
+                self.assertEqual(e.state.rate, 2)
 
     def test_queued_retune_does_not_play_old_samples(self):
         e = self.engine()

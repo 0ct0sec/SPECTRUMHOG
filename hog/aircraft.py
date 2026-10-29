@@ -113,7 +113,7 @@ def normalize_snapshot(data, *, wall_time=None, monotonic=None):
                                  and value in _NUMBER_FIELDS)
         lat, lon, age = row.get("lat"), row.get("lon"), row.get("seen_pos")
         if (lat is None or lon is None or age is None or not -90 <= lat <= 90
-                or not -180 <= lon <= 180 or not 0 <= age + delay <= POSITION_TTL):
+                or not -180 <= lon <= 180 or age < 0 or age + delay > POSITION_TTL):
             for key in ("lat", "lon", "seen_pos"):
                 row.pop(key, None)
         rows[address.upper()] = row
@@ -252,7 +252,7 @@ class Decoder:
                     self._stamp = stamp
         except FileNotFoundError:
             pass  # Normal until readsb publishes its first document.
-        except (OSError, ValueError, UnicodeError) as exc:
+        except (OSError, ValueError, RecursionError) as exc:
             raise HogError("Cannot read aircraft telemetry: %s" % exc) from exc
         now = time.monotonic()
         if self._snapshot.received_at:

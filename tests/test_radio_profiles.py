@@ -111,6 +111,42 @@ class ProfileControlsTests(unittest.TestCase):
         eng._apply("band", ("fm",))
         self.assertEqual(eng.state.centre_mhz, 98.125)
 
+    def test_panorama_entry_restores_cursor_from_outside_the_selected_band(self):
+        for mode, frequency in (("LIVE", 50.125), ("AM", 121.5),
+                                ("NFM", 149.9), ("ADSB", 1090)):
+            with self.subTest(mode=mode):
+                eng = engine()
+                eng.state.band_mhz["fm"] = 99.4
+                eng.state.mode, eng.state.centre_mhz = mode, frequency
+                self.assertTrue(eng._apply("mode", ("PANO",)))
+                self.assertEqual((eng.state.mode, eng.state.centre_mhz), ("PANO", 99.4))
+
+    def test_audio_exit_to_same_band_reports_change_and_restores_cursor(self):
+        eng = engine()
+        eng.state.mode, eng.state.centre_mhz = "NFM", 149.9
+        eng.state.band_mhz["fm"] = 99.4
+        self.assertTrue(eng._apply("band", ("fm",)))
+        self.assertEqual((eng.state.mode, eng.state.centre_mhz), ("PANO", 99.4))
+
+    def test_panorama_cursor_restore_discards_the_previous_live_tuning_grid(self):
+        eng = engine()
+        eng.state.mode, eng.state.centre_mhz = "LIVE", 50.125
+        eng.state.live = eng.state.live_peak = np.full(1024, -40.0)
+        eng.state.live_measurement = object()
+        eng._apply("mode", ("PANO",))
+        eng._apply("mode", ("LIVE",))
+        self.assertEqual(eng.state.centre_mhz, 98.0)
+        self.assertIsNone(eng.state.live)
+        self.assertIsNone(eng.state.live_peak)
+        self.assertIsNone(eng.state.live_measurement)
+
+    def test_audio_exit_to_another_band_preserves_frequency_inside_destination(self):
+        eng = engine()
+        eng.state.mode, eng.state.centre_mhz = "AM", 121.5
+        eng._apply("band", ("air",))
+        self.assertEqual((eng.state.mode, eng.state.band, eng.state.centre_mhz),
+                         ("PANO", "air", 121.5))
+
     def test_rate_and_mode_cycles_use_only_supported_choices(self):
         eng = engine()
         rates = []

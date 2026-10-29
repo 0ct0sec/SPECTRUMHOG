@@ -54,6 +54,14 @@ class AircraftUITests(unittest.TestCase):
         self.assertTrue(self.app.engine.cmds.empty())
         self.assertIn("AIO v2", self.app.toast)
 
+    def test_buffered_live_exit_keeps_engine_owned_tuning_and_rate_controls(self):
+        self.press("7")
+        self.app.state.rate = 2
+        self.press("3", "RIGHT", "RIGHT", "LEFT", "r")
+        self.assertEqual(self.app.state.mode, "LIVE")
+        self.assertEqual(self.app.state.centre_mhz, 1090.01)
+        self.assertEqual(self.app.state.rate, 0)
+
     def test_wide_view_has_telemetry_and_no_spectrum(self):
         self.aircraft()
         self.app.draw()

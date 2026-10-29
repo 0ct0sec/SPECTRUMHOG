@@ -3,8 +3,9 @@
 
 The USB handle lives in a separate process. librtlsdr's synchronous USB reads
 have no timeout; terminating that process bounds a stalled read without closing
-a handle another thread is still using. FM uses native asynchronous USB reads
-with a bounded callback queue, stopped before changing the handle's settings.
+a handle another thread is still using. Continuous I/Q uses native asynchronous
+USB reads with a bounded callback queue, stopped before changing the handle's
+settings.
 Native driver messages stay out of the terminal UI. No GPIO power rails or
 bias tee are enabled here.
 """
@@ -320,7 +321,7 @@ class _RTLDevice:
                 try:
                     self._async_queue.put_nowait(ct.string_at(buffer, length))
                 except queue.Full:
-                    self._async_error = OSError("RTL-SDR FM I/Q queue overflowed; acquisition could not keep up")
+                    self._async_error = OSError("RTL-SDR I/Q queue overflowed; acquisition could not keep up")
             if self._async_error is not None:
                 # This API is designed to be called from a read callback.
                 self.lib.rtlsdr_cancel_async(self.dev)

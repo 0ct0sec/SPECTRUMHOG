@@ -66,6 +66,13 @@ class SnapshotTests(unittest.TestCase):
                                                  wall_time=1000, monotonic=20)
             self.assertNotIn("lat", result.aircraft[0])
 
+    def test_source_delay_does_not_make_negative_position_age_valid(self):
+        result = aircraft.normalize_snapshot(
+            document({"hex": "123456", "seen": 0, "lat": 1, "lon": 2, "seen_pos": -1}),
+            wall_time=1001, monotonic=20)
+        for key in ("lat", "lon", "seen_pos"):
+            self.assertNotIn(key, result.aircraft[0])
+
     def test_elapsed_source_and_row_ages_expire_without_refreshing(self):
         rows = ({"hex": "123456", "seen": 59},
                 {"hex": "234567", "seen": 0, "lat": 1, "lon": 2, "seen_pos": 59})
@@ -169,6 +176,20 @@ class DecoderTests(unittest.TestCase):
                     patch("hog.aircraft.time.time", return_value=1000):
                 with self.assertRaisesRegex(HogError, "stopped updating"):
                     decoder.snapshot()
+
+    def test_invalid_json_is_reported_as_a_decoder_error(self):
+        decoder = aircraft.Decoder()
+        decoder._process = Mock()
+        decoder._process.poll.return_value = None
+        with tempfile.TemporaryDirectory() as path:
+            decoder._directory = Mock()
+            decoder._directory.name = path
+            for payload in (b"{", b"\xff", b"[" * 2000 + b"]" * 2000):
+                with self.subTest(payload=payload[:20]):
+                    with open(os.path.join(path, "aircraft.json"), "wb") as out:
+                        out.write(payload)
+                    with self.assertRaisesRegex(HogError, "Cannot read aircraft telemetry"):
+                        decoder.snapshot()
 
     def test_broken_input_is_a_decoder_error_and_hung_shutdown_is_bounded(self):
         decoder = aircraft.Decoder()

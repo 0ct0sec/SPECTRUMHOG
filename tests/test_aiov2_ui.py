@@ -137,6 +137,42 @@ class AIOV2UITests(unittest.TestCase):
         self.assertTrue(any("HF direct sampling" in line for line in self.app.overlay.lines))
         self.assertFalse(any("HOGSTAT" in line for line in self.app.overlay.lines))
 
+    def test_help_and_diagnostics_remain_readable_when_scrolled_at_every_size(self):
+        for size in ((40, 12), (80, 24), (124, 27)):
+            for kind in ("help", "radio"):
+                with self.subTest(size=size, kind=kind):
+                    self.app.scr.resize(size)
+                    self.app.open_overlay(kind)
+                    lines = [line[0] if isinstance(line, tuple) else line
+                             for line in self.app.overlay.lines]
+                    # Every line must be reachable by vertical scrolling;
+                    # clipped line endings cannot be recovered horizontally.
+                    for index, line in enumerate(lines):
+                        self.app.overlay.scroll = index
+                        self.app.draw()
+                        self.assertIn(line, self.app.scr.dump_text())
+
+    def test_open_help_reflows_after_terminal_resize(self):
+        self.app.open_overlay("help")
+        original = " ".join(line[0] if isinstance(line, tuple) else line
+                            for line in self.app.overlay.lines)
+        self.app.scr.resize((40, 12))
+        self.app.draw()
+        wrapped = [line[0] if isinstance(line, tuple) else line
+                   for line in self.app.overlay.lines]
+        self.assertEqual(" ".join(wrapped).split(), original.split())
+        self.assertTrue(all(len(line) <= 30 for line in wrapped))
+
+    def test_open_diagnostics_expand_after_terminal_resize(self):
+        self.app.scr.resize((40, 12))
+        self.app.open_overlay("radio")
+        self.app.scr.resize((80, 24))
+        self.app.draw()
+        for index, line in enumerate(self.app.overlay.lines):
+            self.app.overlay.scroll = index
+            self.app.draw()
+            self.assertIn(line, self.app.scr.dump_text())
+
     def test_diagnostics_show_only_connected_receiver_correction(self):
         s = self.app.state
         for correction in (-12, 0, 8):

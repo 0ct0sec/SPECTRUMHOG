@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 0ct0 <0ct0sec@users.noreply.github.com>
-"""Radio engine: one background thread owns the C5 and fills the shared State.
+"""Radio engine: one background thread owns the receiver and fills shared State.
 
 Modes
   PANO   device-side SWEEP over a band, stitched into a panorama (dB per bin)
@@ -501,6 +501,7 @@ class Engine(threading.Thread):
                             return True
                         return False
                     was_aircraft = s.mode == "ADSB"
+                    was_audio = s.mode in AUDIO_MODES
                     if s.mode == "VTX":
                         self._reset_video_scan()
                         self._clear_video()
@@ -518,8 +519,15 @@ class Engine(threading.Thread):
                     elif was_aircraft:
                         s.aircraft_status = "Stopped"
                         s.error = ""
-                        if s.mode == "PANO":
+                    if s.mode == "PANO":
+                        plan = s.profile.bands[s.band]
+                        if not plan["f0"] <= s.centre_mhz <= plan["f1"]:
                             s.centre_mhz = s.band_mhz.get(s.band, band_default_mhz(s.band, s.profile.bands))
+                            s.live = s.live_peak = s.live_measurement = None
+                    if was_audio and s.mode not in AUDIO_MODES:
+                        # Audio uses an offset LO and its own sample rate. Its
+                        # peak bins cannot survive an exit, even via panorama.
+                        s.live = s.live_peak = s.live_measurement = None
                     if s.mode in AUDIO_MODES:
                         if s.mode == "FM" and not 88 <= s.centre_mhz <= 108:
                             s.centre_mhz = 98.0
@@ -534,11 +542,13 @@ class Engine(threading.Thread):
                 name = args[0]
                 if name not in s.profile.bands:
                     raise HogError("unsupported band for %s: %s" % (s.profile.key, name))
+                centre = s.centre_mhz
+                mode_changed = False
                 if s.mode in AUDIO_MODES or s.mode == "ADSB":
-                    self._apply("mode", ("PANO",))
+                    mode_changed = self._apply("mode", ("PANO",))
                 with self.lock:
                     if name == s.band:
-                        return False
+                        return mode_changed
                     old = s.band
                     if old in s.profile.bands and s.profile.bands[old]["f0"] <= s.centre_mhz <= s.profile.bands[old]["f1"]:
                         s.band_mhz[old] = float(s.centre_mhz)
@@ -548,6 +558,8 @@ class Engine(threading.Thread):
                     s.pano_rows = 0
                     s.pano_f0, s.pano_f1 = float(plan["f0"]), float(plan["f1"])
                     s.wf_acc = None
+                    if plan["f0"] <= centre <= plan["f1"]:
+                        s.centre_mhz = centre
                     if plan["f0"] <= s.centre_mhz <= plan["f1"]:
                         s.band_mhz[name] = float(s.centre_mhz)
                     else:
@@ -594,7 +606,7 @@ class Engine(threading.Thread):
                         s.wf_acc = None
                         s.live_peak = s.pano_peak = None
                     s.gain = value
-                if self._streaming:
+                if self._streaming or self._needs_sync:
                     self._rx_dirty = True
                     return True
                 if r:
@@ -611,7 +623,7 @@ class Engine(threading.Thread):
                         s.wf_acc = None
                         s.live_peak = s.pano_peak = None
                     s.bandwidth = int(args[0])
-                if self._streaming:
+                if self._streaming or self._needs_sync:
                     self._rx_dirty = True
                     return True
                 if r:
@@ -683,7 +695,7 @@ class Engine(threading.Thread):
                 with self.lock:
                     centre = tuned_mhz(args[1] if len(args) > 1 else s.centre_mhz, s.profile)
                     rate = int(args[2]) if len(args) > 2 else 0 if s.mode == "ADSB" else s.rate
-                if self._streaming:
+                if self._streaming or (s.connected and self._needs_sync):
                     self._capture_pending.append((n, centre, rate))
                     return True
                 if r is None:
@@ -1137,6 +1149,8 @@ class Engine(threading.Thread):
         lo = round(s.centre_mhz + fm.LO_OFFSET_MHZ, 6)
         if key != self._fm_key:
             self._stop_streams()
+            if self._needs_sync:
+                raise HogTimeout("audio stream stop needs resync")
             self.radio.set_freq(lo)
             self.radio.sync()
             self._fm_key = key

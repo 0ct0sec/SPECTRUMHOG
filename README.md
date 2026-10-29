@@ -98,7 +98,8 @@ be inside the selected preset. The AIO presets are `fm` (88–108 MHz),
 `ism` (863–870 MHz). Key `1` returns to FM, `2` cycles the presets, and
 `3` or Enter opens the live view. Tab cycles panorama and live. Left/Right
 and the wheel step 0.01 MHz; PgUp/PgDn step 20 MHz. Press `f` to enter a
-frequency directly.
+frequency directly. Returning to a panorama restores its saved cursor when
+the current frequency is outside that preset.
 
 Press `4` for FM broadcast audio at the cursor (88–108 MHz); from another
 band it starts at 98 MHz. `--mode FM --frequency 98.0` starts listening
@@ -366,8 +367,8 @@ The selected LED state is preserved across surveys and resets at board boot.
 The UI has unit tests that need no hardware:
 
 ```
-python3 -m unittest discover -s tests
-python3 -m unittest discover -s firmware/tests
+/usr/bin/python3 -m unittest discover -s tests
+/usr/bin/python3 -m unittest discover -s firmware/tests
 ```
 
 After installing firmware 0.2.0, exercise diagnostics, LED restoration,

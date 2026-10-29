@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from hog.__main__ import device_index, device_serial, frequency_correction  # noqa: E402
 from hog.aiov2 import AIOV2Radio  # noqa: E402
 from hog.proto import HogError  # noqa: E402
-from hog.tetra import BLOCK_SAMPLES, Decoder, LO_OFFSET_MHZ, SAMPLE_RATE  # noqa: E402
+from hog.tetra import BLOCK_SAMPLES, Decoder, LO_OFFSET_MHZ, SAMPLE_RATE, SIGNALLING_COUNTERS  # noqa: E402
 
 
 def bounded_float(low, high, label, *, exclusive_low=False):
@@ -76,6 +76,8 @@ def probe(radio, frequency, seconds, gain=None, helper="hog-tetra-rx"):
     observed_updates = synced_updates = 0
     last_received_at = None
     sync_bursts = None
+    signalling = dict.fromkeys(SIGNALLING_COUNTERS)
+    sysinfo_downlinks = set()
     frames = crc_errors = 0
     first_sync_samples = first_sync_wall = None
     offsets = []
@@ -94,9 +96,15 @@ def probe(radio, frequency, seconds, gain=None, helper="hog-tetra-rx"):
         synced_updates += int(snap.sync)
         if snap.sync_bursts is not None:
             sync_bursts = max(sync_bursts or 0, snap.sync_bursts)
+        for key in SIGNALLING_COUNTERS:
+            value = getattr(snap, key)
+            if value is not None:
+                signalling[key] = max(signalling[key] or 0, value)
         frames = max(frames, snap.frames)
         crc_errors = max(crc_errors, snap.crc_errors)
         if snap.sync:
+            if snap.sysinfo_downlink_hz is not None:
+                sysinfo_downlinks.add(snap.sysinfo_downlink_hz)
             if first_sync_samples is None:
                 first_sync_samples = samples / SAMPLE_RATE
                 first_sync_wall = time.monotonic() - start
@@ -156,6 +164,7 @@ def probe(radio, frequency, seconds, gain=None, helper="hog-tetra-rx"):
             encrypted_slots_seen=sorted(encrypted_slots),
             air_encryption_not_indicated_slots_seen=sorted(clear_slots),
             frequency_error_range_hz=[min(offsets), max(offsets)] if offsets else None,
+            sysinfo_downlinks_hz=sorted(sysinfo_downlinks), **signalling,
             last=asdict(last) if last is not None else None,
         )
     finally:

@@ -78,6 +78,29 @@ class SnapshotTests(unittest.TestCase):
             with self.subTest(bursts=bursts), self.assertRaisesRegex(HogError, "sync_bursts"):
                 tetra.normalize_snapshot(document(sync_bursts=bursts))
 
+    def test_signalling_counters_are_optional_cumulative_and_strictly_validated(self):
+        counts = dict(zip(tetra.SIGNALLING_COUNTERS, (0, 17, 23, 2**63 - 1)))
+        for sync in (False, True):
+            result = tetra.normalize_snapshot(document(sync=sync, **counts))
+            for key, value in counts.items():
+                self.assertEqual(getattr(result, key), value)
+        old = tetra.normalize_snapshot(document())
+        for key in tetra.SIGNALLING_COUNTERS:
+            self.assertIsNone(getattr(old, key))
+            for bad in (True, -1, 1.5, "1", 2**63):
+                with self.subTest(key=key, bad=bad), self.assertRaisesRegex(HogError, key):
+                    tetra.normalize_snapshot(document(**{key: bad}))
+
+    def test_sysinfo_downlink_needs_sync_and_integer_frequency(self):
+        result = tetra.normalize_snapshot(document(sysinfo_downlink_hz=392487500))
+        self.assertEqual(result.sysinfo_downlink_hz, 392487500)
+        lost = tetra.normalize_snapshot(document(sync=False, sysinfo_downlink_hz=392487500))
+        self.assertIsNone(lost.sysinfo_downlink_hz)
+        self.assertIsNone(tetra.normalize_snapshot(document()).sysinfo_downlink_hz)
+        for bad in (True, 0, -1, 392487500.0, "392487500", 2**32):
+            with self.subTest(bad=bad), self.assertRaisesRegex(HogError, "sysinfo_downlink_hz"):
+                tetra.normalize_snapshot(document(sysinfo_downlink_hz=bad))
+
 
 class DecoderTests(unittest.TestCase):
     def test_optional_dependency_and_frequency_validation(self):

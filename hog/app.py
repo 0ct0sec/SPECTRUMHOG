@@ -1046,6 +1046,13 @@ class App:
             if clipped is not None and not clip_warning:
                 details.append("ADC clip: %.2f%%%s" % (clipped,
                     " - lower gain with g" if clipped >= 1 else " | g/G gain"))
+            if any(getattr(snapshot, name, None) is not None for name in tetra.SIGNALLING_COUNTERS):
+                labels = ("SIG %s SYS %s RES %s ALLOC %s" if compact else
+                          "Signalling blocks %s | SYSINFO %s | RESOURCE %s | Allocations %s")
+                details.append(labels % tuple(field(name) for name in tetra.SIGNALLING_COUNTERS))
+            downlink = getattr(snapshot, "sysinfo_downlink_hz", None) if sync else None
+            if downlink is not None:
+                details.append("SYSINFO downlink: %.5f MHz" % (downlink / 1e6))
             if not sync:
                 details.append("Check downlink, --ppm and antenna; 3 shows spectrum.")
         elif connected and decoder_error:

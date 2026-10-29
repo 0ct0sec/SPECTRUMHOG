@@ -177,7 +177,10 @@ the helper to pick up this change. `FLL offset` shows the tracked carrier error
 only after sync; `Sync bursts` counts valid synchronization bursts. `ADC clip`
 shows the percentage of I/Q components at the receiver's sample limits across
 the sampled span; lower gain with `g` if clipping persists. These readings help
-check tuning and gain; they do not measure channel SNR. Encryption status
+check tuning and gain; they do not measure channel SNR. Separate signalling,
+SYSINFO, RESOURCE and allocation counters show how far decoding gets beyond
+sync. A fresh SYSINFO downlink appears when decoded; rebuild the helper to
+enable these diagnostics. Encryption status
 applies to the selected audio slot; missing information stays unknown. Signal
 strength or a decoder lock does not establish intelligible speech or identify an agency.
 Left/Right and the wheel tune by 6.25 kHz; PgUp/PgDn step 1 MHz. `f` enters
@@ -198,7 +201,7 @@ For a bounded reception check without audio playback, run:
 
 Use a locally identified downlink; the frequency above is a previous session's
 observation. The command prints JSON measurements of sync, decoded identities,
-slot encryption, clipping and errors. It saves no I/Q or speech. See the
+slot encryption, signalling, clipping and errors. It saves no I/Q or speech. See the
 [reception-check notes](docs/tetra.md#repeatable-reception-checks) for comparisons
 and receiver selection. The TETRA view now hides stale decoder evidence during
 stalls and keeps sync/error counters visible on small screens. Rebuild the

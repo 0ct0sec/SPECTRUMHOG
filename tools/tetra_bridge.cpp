@@ -66,6 +66,9 @@ struct Monitor {
     std::array<int, 4> grant_usage{{-1, -1, -1, -1}}, grant_encr{{-1, -1, -1, -1}};
     std::array<PendingGrant, 4> pending_grants{};
     uint64_t frames = 0, crc_errors = 0, sync_bursts = 0;
+    uint64_t signalling_blocks = 0, sysinfo_pdus = 0, resource_pdus = 0, allocation_pdus = 0;
+    double last_sysinfo = -100;
+    uint32_t sysinfo_downlink_hz = 0;
     double frequency_error_hz = 0;
     int selected = 0;
     bool good_voice = false;
@@ -109,6 +112,8 @@ void clear_classification() {
     m.reset_codec = true;
     m.classified = false;
     m.last_sync = m.last_voice = -100;
+    m.last_sysinfo = -100;
+    m.sysinfo_downlink_hz = 0;
     for (int i = 0; i < 4; ++i) {
         m.display.slot_encr[i] = m.display.slot_speech[i] = m.display.slot_e2ee[i] = -1;
         m.display.slot_ssi[i] = m.display.slot_issi[i] = m.display.slot_control_hz[i] = 0;
@@ -146,13 +151,21 @@ void status() {
     char frequency_error[32] = "null";
     if (sync && std::isfinite(m.frequency_error_hz) && fabs(m.frequency_error_hz) <= 18000)
         snprintf(frequency_error, sizeof frequency_error, "%.1f", m.frequency_error_hz);
+    char sysinfo_downlink[20] = "null";
+    if (sync && m.sysinfo_downlink_hz && m.seconds - m.last_sysinfo <= SYNC_AGE)
+        snprintf(sysinfo_downlink, sizeof sysinfo_downlink, "%u", m.sysinfo_downlink_hz);
     int n = snprintf(json, sizeof json,
         "{\"version\":1,\"sync\":%s,\"frames\":%llu,\"crc_errors\":%llu,%s,"
         "\"slot\":%s,\"encrypted\":%s,\"slot_encryption\":[%s],"
-        "\"frequency_error_hz\":%s,\"sync_bursts\":%llu}",
+        "\"frequency_error_hz\":%s,\"sync_bursts\":%llu,"
+        "\"signalling_blocks\":%llu,\"sysinfo_pdus\":%llu,\"resource_pdus\":%llu,"
+        "\"allocation_pdus\":%llu,\"sysinfo_downlink_hz\":%s}",
         sync ? "true" : "false", (unsigned long long)m.frames,
         (unsigned long long)m.crc_errors, cells, selected, encr, slots.c_str(),
-        frequency_error, (unsigned long long)m.sync_bursts);
+        frequency_error, (unsigned long long)m.sync_bursts,
+        (unsigned long long)m.signalling_blocks, (unsigned long long)m.sysinfo_pdus,
+        (unsigned long long)m.resource_pdus, (unsigned long long)m.allocation_pdus,
+        sysinfo_downlink);
     packet('J', json, n);
 }
 
@@ -200,6 +213,11 @@ void on_event(void*, const tetra_mac_event* ev) {
         }
     }
     if (ev->kind == TETRA_EV_RESOURCE) {
+        // Upstream emits these for decoded, non-null/non-dummy addresses.
+        // Count the PDU once, including allocations away from this carrier;
+        // a bitmap covering several slots is still one allocation PDU.
+        ++m.resource_pdus;
+        if (ev->alloc_type >= 0 && ev->alloc_tn_mask) ++m.allocation_pdus;
         auto stamp = [&](int slot, bool allocated) {
             m.slot_seen[slot] = m.seconds;
             // The upstream no-allocation branch only stamps an unknown slot.
@@ -301,10 +319,22 @@ void init_mac() {
 }
 
 extern "C" int upper_mac_prim_recv(struct osmo_prim_hdr* op, void* priv) {
+    if (op->sap != TETRA_SAP_TMV || op->primitive != PRIM_TMV_UNITDATA ||
+        op->operation != PRIM_OP_INDICATION)
+        return hog_original_upper_mac_prim_recv(op, priv);
     auto* prim = reinterpret_cast<tetra_tmvsap_prim*>(op);
     const auto& u = prim->u.unitdata;
+    auto* msg = op->msg;
+    bool signalling = u.lchan == TETRA_LC_BNCH || u.lchan == TETRA_LC_UNKNOWN ||
+        u.lchan == TETRA_LC_SCH_F;
+    // The pinned lower MAC advances l1h/head for each packed PDU but keeps
+    // data at the original block start. A shared CRC is one block of evidence.
+    bool first_pdu = msg->l1h == msg->data;
+    bool sysinfo = signalling && u.crc_ok && msgb_l1len(msg) >= 124 &&
+        bits_to_uint(msg->l1h, 2) == TETRA_PDU_T_BROADCAST &&
+        bits_to_uint(msg->l1h + 2, 2) == TETRA_MAC_BC_SYSINFO;
     // AACH uses Reed-Muller rather than this CRC; do not count it as evidence.
-    if (u.lchan != TETRA_LC_AACH) {
+    if (first_pdu && u.lchan != TETRA_LC_AACH) {
         if (!u.crc_ok) ++monitor.crc_errors;
         else if (u.lchan == TETRA_LC_BSCH) {
             auto& m = monitor;
@@ -318,8 +348,17 @@ extern "C" int upper_mac_prim_recv(struct osmo_prim_hdr* op, void* priv) {
             m.classified = true;
             m.last_sync = m.seconds;
         }
+        else if (signalling) ++monitor.signalling_blocks;
     }
-    return hog_original_upper_mac_prim_recv(op, priv);
+    int result = hog_original_upper_mac_prim_recv(op, priv);
+    if (sysinfo) {
+        // The upstream SYSINFO event only reports frequency changes. Count
+        // every complete CRC-valid subtype-0 PDU and refresh its lifetime.
+        ++monitor.sysinfo_pdus;
+        monitor.last_sysinfo = monitor.seconds;
+        monitor.sysinfo_downlink_hz = monitor.display.dl_freq > 0 ? monitor.display.dl_freq : 0;
+    }
+    return result;
 }
 
 extern "C" void tetra_codec_begin(struct tetra_mac_state* mac, int tn, int usage) {

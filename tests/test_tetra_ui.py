@@ -89,7 +89,9 @@ class TetraUITests(unittest.TestCase):
             self.assertIn(expected, text)
 
     def test_clipping_warning_remains_visible_on_smallest_screen(self):
-        s = self.tetra(input_clipped_percent=12.34, sync_bursts=23)
+        s = self.tetra(input_clipped_percent=12.34, sync_bursts=23,
+                       signalling_blocks=40, sysinfo_pdus=4, resource_pdus=9, allocation_pdus=3,
+                       sysinfo_downlink_hz=433006250)
         s.tetra_status = s.tetra_snapshot.status
         self.app.scr.resize((40, 12))
         self.app.draw()
@@ -98,9 +100,35 @@ class TetraUITests(unittest.TestCase):
                          "Sync bursts 23 | CRC 2"):
             self.assertIn(expected, text)
 
+    def test_signalling_diagnostics_distinguish_blocks_pdus_and_fresh_downlink(self):
+        self.tetra(signalling_blocks=40, sysinfo_pdus=4, resource_pdus=9, allocation_pdus=3,
+                   sysinfo_downlink_hz=433006250)
+        for size in ((124, 27), (40, 27)):
+            with self.subTest(size=size):
+                self.app.scr.resize(size)
+                self.app.draw()
+                text = self.app.scr.dump_text()
+                self.assertIn("Signalling blocks 40 | SYSINFO 4 | RESOURCE 9 | Allocations 3"
+                              if size[0] > 70 else "SIG 40 SYS 4 RES 9 ALLOC 3", text)
+                self.assertIn("SYSINFO downlink: 433.00625 MHz", text)
+                self.assertIn("Voice frames 17", text)
+        self.tetra(sync=False, signalling_blocks=40, sysinfo_pdus=4, resource_pdus=9,
+                   allocation_pdus=3, sysinfo_downlink_hz=433006250)
+        self.app.draw()
+        self.assertNotIn("SYSINFO downlink", self.app.scr.dump_text())
+
+    def test_old_helpers_do_not_invent_signalling_counters(self):
+        self.tetra()
+        self.app.draw()
+        text = self.app.scr.dump_text()
+        for absent in ("Signalling blocks", "SYSINFO", "RESOURCE", "Allocations"):
+            self.assertNotIn(absent, text)
+
     def test_stale_status_hides_lock_identity_encryption_and_reception_measurements(self):
         s = self.tetra(slot=2, encrypted=False, slot_encryption=(None, False, True, None),
                        frequency_error_hz=-2480, sync_bursts=23, input_clipped_percent=1.2,
+                       signalling_blocks=40, sysinfo_pdus=4, resource_pdus=9, allocation_pdus=3,
+                       sysinfo_downlink_hz=433006250,
                        received_at=10)
         s.tetra_status = s.tetra_snapshot.status
         with patch("hog.app.time.monotonic", return_value=10 + SOURCE_TTL):
@@ -112,7 +140,7 @@ class TetraUITests(unittest.TestCase):
         self.assertIn("TETRA status stale", text)
         self.assertIn("waiting for decoder updates", text)
         for absent in ("Listening", "Sync: locked", "MCC 260", "encryption:", "FLL offset",
-                       "Sync bursts", "ADC clip", "Voice frames"):
+                       "Sync bursts", "ADC clip", "Voice frames", "Signalling blocks", "SYSINFO"):
             self.assertNotIn(absent, text)
 
     def test_stale_status_does_not_override_pause_disconnect_or_decoder_error(self):

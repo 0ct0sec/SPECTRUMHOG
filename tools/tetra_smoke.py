@@ -55,9 +55,9 @@ def scramble(b, state):
     return out
 
 
-def encode_block(b, k, a, state):
+def encode_block(b, k, a, state, corrupt_crc=False):
     """CRC, rate-2/3 convolutional coding, block interleaving and scrambling."""
-    b = list(b) + bits_of(crc16(b) ^ 65535, 16) + [0] * 4
+    b = list(b) + bits_of(crc16(b) ^ 65535 ^ int(corrupt_crc), 16) + [0] * 4
     assert len(b) * 3 // 2 == k, (len(b), k)
     d = [0] * 4
     mother = []
@@ -120,7 +120,7 @@ def adjust_phase(b, start, end, pos):
     return b
 
 
-def sync(fn, mn):
+def sync(fn, mn, corrupt_signalling=False):
     sb = (
         bits_of(0, 4)
         + bits_of(7, 6)
@@ -142,7 +142,7 @@ def sync(fn, mn):
         + encode_block(sb, 120, 11, 3)
         + SYNC_TRAINING
         + aach(0)
-        + encode_block([0] * 124, 216, 101, SCRAMBLER_STATE)
+        + encode_block([0] * 124, 216, 101, SCRAMBLER_STATE, corrupt_signalling)
         + [0, 0]
         + EDGE_TRAINING[:10]
     )
@@ -280,6 +280,24 @@ def allocated_frames(hello, granted_usage=4, traffic_usage=4, delay=0, prior_usa
     return np.asarray(out, dtype=np.uint8)
 
 
+def diagnostic_frames(count=60, corrupt_crc=False, subtype=0):
+    """Repeat two addressed resources and SYSINFO inside one shared-CRC block."""
+    # Six-byte RESOURCE, SSI 1001, no allocation, unknown LLC service.
+    resource = (bits_of(0, 2) + [0, 0] + bits_of(0, 2) + [0] + bits_of(6, 6)
+                + bits_of(1, 3) + bits_of(1001, 24) + [0, 0, 0] + bits_of(15, 4) + [0])
+    assert len(resource) == 48
+    # SYSINFO for 145.5 MHz (band 1, carrier 1820, offset 0), other fields zero.
+    system = bits_of(2, 2) + bits_of(subtype, 2) + bits_of(1820, 12) + bits_of(1, 4)
+    system += [0] * (124 - len(system))
+    payload = resource * 2 + system + [0] * 48
+    assert len(payload) == 268
+    burst = normal(encode_block(payload, 432, 103, SCRAMBLER_STATE, corrupt_crc))
+    return np.asarray([
+        bit for n in range(count)
+        for bit in sync(n % 17 + 1, n // 17 + 1, corrupt_crc) + burst * 3
+    ], dtype=np.uint8)
+
+
 def iq(bits, offset=250000, noise=0, clock_ppm=0, dc=0j):
     """RRC to 2.4 MS/s CS8, with reproducible receiver-clock/RF impairments.
 
@@ -415,6 +433,43 @@ def main(argv=None):
     print("PASS: Hello Tetra I/Q -> 14,400 PCM samples, bit-exact ETSI reference")
     require(states[-1].get("sync_bursts", 0) > 0,
             "CRC-valid sync bursts were not counted; rebuild tools/build_tetra.py")
+    require(states[-1].get("signalling_blocks", 0) > 0 and states[-1].get("resource_pdus", 0) > 0,
+            "valid signalling/resource PDUs were not counted; rebuild tools/build_tetra.py")
+    require(states[-1]["sysinfo_pdus"] == states[-1]["allocation_pdus"] == 0
+            and states[-1]["sysinfo_downlink_hz"] is None,
+            "ordinary setup invented SYSINFO or channel allocations")
+    diagnostics = diagnostic_frames()
+    states, pcm = decode(helper, iq(diagnostics))
+    last = states[-1]
+    require(not pcm and last["sync"] and last["sysinfo_downlink_hz"] == 145500000,
+            "SYSINFO downlink did not decode without authorizing speech")
+    require(last["sysinfo_pdus"] > 20 and last["resource_pdus"] == 2 * last["sysinfo_pdus"]
+            and last["signalling_blocks"] < last["resource_pdus"] and last["allocation_pdus"] == 0,
+            "packed PDUs/repeated SYSINFO were not counted separately from CRC-valid blocks")
+    print("PASS: repeated SYSINFO and packed resources count PDUs separately from CRC blocks")
+    states, pcm = decode(helper, iq(diagnostic_frames(corrupt_crc=True)))
+    require(not pcm and states[-1]["sync"] and states[-1]["sync_bursts"] > 20
+            and states[-1]["crc_errors"] > 20
+            and all(states[-1][key] == 0 for key in
+                    ("signalling_blocks", "sysinfo_pdus", "resource_pdus", "allocation_pdus"))
+            and states[-1]["sysinfo_downlink_hz"] is None,
+            "valid BSCH with bad signalling CRCs invented valid signalling or system information")
+    print("PASS: valid sync with failing signalling CRCs keeps signalling counters at zero")
+    idle = normal(encode_block([0] * 124, 216, 101, SCRAMBLER_STATE) * 2, 0, True)
+    no_sysinfo = np.asarray([
+        bit for n in range(70) for bit in sync(n % 17 + 1, n // 17 + 1) + idle * 3
+    ], dtype=np.uint8)
+    states, pcm = decode(helper, iq(np.concatenate((diagnostics, no_sysinfo))))
+    require(not pcm and states[-1]["sync"] and states[-1]["sysinfo_pdus"] > 20
+            and states[-1]["sysinfo_downlink_hz"] is None
+            and any(s["sysinfo_downlink_hz"] == 145500000 for s in states),
+            "SYSINFO frequency did not expire while synchronization continued")
+    print("PASS: SYSINFO downlink expires without new SYSINFO while sync remains valid")
+    states, pcm = decode(helper, iq(diagnostic_frames(subtype=1)))
+    require(not pcm and states[-1]["sync"] and states[-1]["resource_pdus"] > 20
+            and states[-1]["sysinfo_pdus"] == 0 and states[-1]["sysinfo_downlink_hz"] is None,
+            "a different broadcast subtype was reported as SYSINFO")
+    print("PASS: non-SYSINFO broadcast subtype does not report system information")
     for error in (-4000, 4000):
         states, pcm = decode(helper, iq(clear_bits, offset=250000 + error))
         require(
@@ -446,6 +501,8 @@ def main(argv=None):
             hashlib.sha256(pcm).hexdigest() == PCM_SHA256 and states[-1]["frames"] == 30,
             label + " allocation was lost at the matching traffic AACH",
         )
+        require(0 < states[-1]["allocation_pdus"] <= states[-1]["resource_pdus"],
+                label + " did not count visible channel-allocation PDUs")
         print("PASS: another slot's setup authorizes " + label + " at matching AACH")
     for label, kwargs in (
         ("mismatched", dict(traffic_usage=5)),
@@ -529,6 +586,10 @@ def main(argv=None):
     require(
         not pcm and (not any((s["sync"] for s in states))), "no-signal input produced a detection"
     )
+    require(all(states[-1][key] == 0 for key in
+                ("signalling_blocks", "sysinfo_pdus", "resource_pdus", "allocation_pdus"))
+            and states[-1]["sysinfo_downlink_hz"] is None,
+            "no-signal input invented signalling evidence")
     print("PASS: no-signal input stays unsynchronized and silent")
 
 

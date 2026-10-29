@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from hog.proto import Capture, DeviceInfo, HogError
-from hog.tetra import BLOCK_SAMPLES, SAMPLE_RATE, Snapshot
+from hog.tetra import BLOCK_SAMPLES, SAMPLE_RATE, SIGNALLING_COUNTERS, Snapshot
 from tools import tetra_probe
 
 
@@ -76,6 +76,22 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(result["synced_observed_update_fraction"], 0)
         self.assertEqual(result["identities"], [])
         self.assertEqual(result["encrypted_slots_seen"], [])
+        self.assertEqual(result["sysinfo_downlinks_hz"], [])
+        for key in SIGNALLING_COUNTERS:
+            self.assertIsNone(result[key])
+
+    def test_signalling_includes_terminal_status_and_only_fresh_downlinks(self):
+        locked = Snapshot(received_at=1, sync=True, signalling_blocks=12, sysinfo_pdus=2,
+                          resource_pdus=4, allocation_pdus=1, sysinfo_downlink_hz=392487500)
+        lost = replace(locked, received_at=2, sync=False, signalling_blocks=16,
+                       sysinfo_downlink_hz=393062500)
+        final = replace(locked, received_at=3, signalling_blocks=20, sysinfo_pdus=3,
+                        resource_pdus=7, allocation_pdus=2, sysinfo_downlink_hz=None)
+        self.decoder.snapshot.side_effect = [locked, lost]
+        self.decoder.finish.return_value = (final, [])
+        result = tetra_probe.probe(self.radio, 392.4875, 1.5 * BLOCK_SAMPLES / SAMPLE_RATE)
+        self.assertEqual([result[key] for key in SIGNALLING_COUNTERS], [20, 3, 7, 2])
+        self.assertEqual(result["sysinfo_downlinks_hz"], [392487500])
 
     def test_mismatched_capture_is_rejected_before_feeding_decoder(self):
         cases = (dict(mhz=392.3), dict(mhz=float("nan")), dict(rate_hz=1024000),

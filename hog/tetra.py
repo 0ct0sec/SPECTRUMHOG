@@ -29,6 +29,7 @@ AUDIO_RATE = 48_000
 BLOCK_SAMPLES = 131_072
 LO_OFFSET_MHZ = -0.25
 SOURCE_TTL = 3.0
+SIGNALLING_COUNTERS = ("signalling_blocks", "sysinfo_pdus", "resource_pdus", "allocation_pdus")
 _MAX_PACKET = 4096
 _MAX_AUDIO_BYTES = 32_000  # Two seconds at 8 kHz; stop instead of growing latency.
 _PLAYBACK_DELAY = AUDIO_RATE * 120 // 1000
@@ -50,6 +51,11 @@ class Snapshot:
     frequency_error_hz: float | None = None
     sync_bursts: int | None = None
     input_clipped_percent: float | None = None
+    signalling_blocks: int | None = None
+    sysinfo_pdus: int | None = None
+    resource_pdus: int | None = None
+    allocation_pdus: int | None = None
+    sysinfo_downlink_hz: int | None = None
 
     @property
     def status(self):
@@ -95,13 +101,20 @@ def normalize_snapshot(data, now=None):
     if offset is not None and (type(offset) not in (int, float) or
                               abs(offset) > 18000 or not math.isfinite(offset)):
         raise HogError("TETRA bridge returned invalid frequency_error_hz")
-    bursts = data.get("sync_bursts")
-    if bursts is not None and (type(bursts) is not int or not 0 <= bursts <= 2**63 - 1):
-        raise HogError("TETRA bridge returned invalid sync_bursts")
+    counters = {}
+    for key in ("sync_bursts", *SIGNALLING_COUNTERS):
+        value = data.get(key)
+        if value is not None and (type(value) is not int or not 0 <= value <= 2**63 - 1):
+            raise HogError("TETRA bridge returned invalid %s" % key)
+        counters[key] = value
+    downlink = data.get("sysinfo_downlink_hz")
+    if downlink is not None and (type(downlink) is not int or not 1 <= downlink <= 2**32 - 1):
+        raise HogError("TETRA bridge returned invalid sysinfo_downlink_hz")
     return Snapshot(data["sync"], data["frames"], data["crc_errors"],
                     **values, encrypted=encrypted, slot_encryption=tuple(slots),
                     received_at=time.monotonic() if now is None else now,
-                    frequency_error_hz=offset if data["sync"] else None, sync_bursts=bursts)
+                    frequency_error_hz=offset if data["sync"] else None,
+                    sysinfo_downlink_hz=downlink if data["sync"] else None, **counters)
 
 
 class _AudioInterpolator:

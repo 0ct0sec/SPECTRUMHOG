@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from contextlib import ExitStack
+from dataclasses import replace
 import math
 import os
 import select
@@ -18,7 +19,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import aircraft_view, measure, theme, video, widgets
+from . import aircraft_view, carriers, measure, theme, video, widgets
 from .engine import AUDIO_MODES, BLE_ADV, CONTROL_KEYS, Engine, State, VOICE_MODES, WIFI24, continuous_params, rx_tunable
 from .proto import clean_text
 from .screen import Screen
@@ -60,11 +61,12 @@ HELP = [
     "  v           averages per spectrum           t  continuous engine (live)",
     ("DISPLAY", theme.OVERLAY_TITLE),
     "  p  peak hold   x  clear peaks and waterfall",
-    "  w  Wi-Fi labels on/off    W  network list (Enter tunes to one)",
+    "  w  carrier / Wi-Fi labels on/off    W  network list (Enter tunes)",
     "  [ / ]  dB floor down / up   { / }  dB ceiling   z  auto range",
     ("TOOLS", theme.OVERLAY_TITLE),
     "  i  radio diagnostics (r refresh, l LED)   S  survey settings",
-    "  s  signal list (Enter tunes, 6 checks video)   o  channel power / occupancy",
+    "  s  signals (Enter tunes, i explains type, 6 video)   o  channels",
+    "  ? on a carrier label means a band/width candidate, not decoded identity",
     "  c  capture I/Q to captures/ (SigMF)   l  log   h or F1  this help   q  quit",
 ]
 # Two columns for a wide, short terminal. The long form above is one column
@@ -102,7 +104,8 @@ _HELP_RIGHT = [
     "  [ ]        dB floor     { } ceiling",
     "  z          auto range",
     ("TOOLS", theme.OVERLAY_TITLE),
-    "  s / o      signals (6 video) / channels",
+    "  s / o      signals (i info) / channels",
+    "  ? labels   candidates, not decoded",
     "  c          capture I/Q     l  log",
     "  i          radio: status and LED",
     "  h / F1     this help       q  quit",
@@ -139,7 +142,10 @@ def help_lines(width: int, aiov2: bool = False):
             "r  sample rate   n  FFT size   v  averages",
             "p  peak hold   x  clear peaks and waterfall",
             "[ / ]  dB floor   { / }  dB ceiling   z  auto range",
-            "s  signals (Enter tunes)   c  capture I/Q (SigMF)",
+            "w  carrier labels on/off (? means candidate)",
+            "s  signals: Enter tune, i type evidence, 8 TETRA check",
+            "Carrier types use band/width; voice is not established.",
+            "c  capture I/Q (SigMF)",
             "i  radio details   l  log   h  help   q  quit",
             "Startup: --serial SERIAL, --ppm N; --list-devices",
             "0.1-1740 MHz; HF uses direct sampling below 28.8 MHz.",
@@ -526,22 +532,9 @@ class App:
         elif kind == "signals":
             sigs = list(self.signals)
             self._menu_signals = sigs
-            if not sigs:
-                lines = ["measured on the spectrum, not the catcher"] if s.mode == "BLE" else ["nothing above the noise floor"]
-                selectable = False
-                select_min = 0
-            else:
-                lines = ["%2s %8s %6s %4s %5s  %s" % ("#", "MHz", "dB", "snr", "width", "near")]
-                for i, p in enumerate(sigs, 1):
-                    lines.append("%2d %s %+6.0f %4.0f %s  %s" % (
-                        i, "%8.3f" % p.mhz if s.profile.key == "aiov2" else measure.fmt_mhz_col(p.mhz), p.level_db, p.snr_db,
-                        "%5.3f" % p.width_mhz if s.profile.key == "aiov2" else measure.fmt_width(p.width_mhz), p.near or "--"))
-                selectable = True
-                select_min = 1
-            self.overlay = widgets.Overlay("SIGNALS (%d)" % len(sigs), lines,
-                                           width=min(self.scr.w - 4, 72),
-                                           footer="relative dB, not dBm  Enter tune  Esc" if s.profile.key == "aiov2" else "relative dB, not dBm  Enter tune  6 video  Esc",
-                                           selectable=selectable, select_min=select_min)
+            self.overlay = widgets.Overlay("SIGNALS (%d)" % len(sigs), [],
+                                           selectable=bool(sigs), select_min=1 if sigs else 0)
+            self._refresh_signal_overlay()
         elif kind == "channels":
             chans = list(self.channels)
             self._menu_channels = chans
@@ -551,6 +544,63 @@ class App:
                                            footer="8 dB over the floor is busy   Enter tune  Esc",
                                            selectable=bool(chans), select_min=1 if chans else 0)
         self.overlay_kind = kind
+
+    def _refresh_signal_overlay(self):
+        """Reflow the frozen selection list; each carrier keeps exactly one row."""
+        width = min(self.scr.w - 4, 96)
+        body = width - 4
+        self.overlay.width = width
+        hints = [("? candidate", 0), ("i info", 0), ("Enter tune", 1), ("Esc", 0),
+                 ("8 TETRA" if self.state.profile.key == "aiov2" else "6 video", 2)]
+        self.overlay.footer = widgets.fit_hints(hints, width - 4)
+        if not self._menu_signals:
+            text = "measured on the spectrum, not the catcher" if self.state.mode == "BLE" else "nothing above the noise floor"
+            self.overlay.lines = wrap_lines([text], body)
+            return
+        header = "%2s %9s %-10s" % ("#", "MHz", "type")
+        if body >= 40:
+            header += " %5s %4s" % ("dB", "snr")
+        if body >= 50:
+            header += " %7s" % "MHz wid"
+        if body >= 62:
+            header += "  near"
+        lines = [header]
+        for i, p in enumerate(self._menu_signals, 1):
+            hint = getattr(p, "hint", None)
+            line = "%2d %9.3f %-10s" % (i, p.mhz, hint.label if hint else "--")
+            if body >= 40:
+                line += " %+5.0f %4.0f" % (p.level_db, p.snr_db)
+            if body >= 50:
+                line += " %7.3f" % p.width_mhz
+            if body >= 62:
+                line += "  " + (p.near or "--")
+            lines.append(line)
+        self.overlay.lines = lines
+
+    def _open_signal_info(self, peak):
+        self._signal_detail = peak
+        self.overlay = widgets.Overlay("CARRIER TYPE EVIDENCE", [], footer="Up/Down scroll  Esc close")
+        self.overlay_kind = "signal_info"
+        self._refresh_signal_info()
+
+    def _refresh_signal_info(self):
+        p = self._signal_detail
+        self.overlay.width = min(self.scr.w - 4, 76)
+        lines = [widgets.fmt_mhz(p.mhz, 6),
+                 "Level %+.0f dB | SNR %.0f dB | width %.1f kHz" % (
+                     p.level_db, p.snr_db, p.width_mhz * 1000),
+                 "Levels are relative, not dBm.", "",
+                 "Type: " + (p.hint.label if p.hint else "unclassified"),
+                 p.hint.reason if p.hint else
+                 "No supported band/width match at this resolution. This does not rule out a protocol.",
+                 "", "? marks a spectrum candidate, not a decoded identity.",
+                 "Spectrum width does not establish voice traffic or a drone."]
+        if p.near:
+            lines.extend(["", "Nearby surveyed network: " + p.near])
+        if self.state.profile.key == "aiov2":
+            lines.extend(["", "In the signal list, 8 tunes the selected carrier and starts the optional TETRA decoder.",
+                          "TETRA confirmation needs CRC-valid sync; speech needs separate decoder evidence."])
+        self.overlay.lines = wrap_lines(lines, self.overlay.width - 4)
 
     def _refresh_vtx_overlay(self):
         s = self.state
@@ -684,6 +734,16 @@ class App:
                 return
             if key in ("ESC", "q"):
                 self.overlay = None
+            elif self.overlay_kind == "signals" and key in ("i", "8"):
+                idx = self.overlay.selected - 1
+                if self.overlay.selectable and 0 <= idx < len(self._menu_signals):
+                    peak = self._menu_signals[idx]
+                    if key == "i":
+                        self._open_signal_info(peak)
+                    elif s.profile.key == "aiov2":
+                        self._tune_mhz(peak.mhz)
+                        e.post("mode", "TETRA")
+                        self.overlay = None
             elif self.overlay_kind == "signals" and key == "6":
                 idx = self.overlay.selected - 1
                 if self.overlay.selectable and 0 <= idx < len(self._menu_signals):
@@ -1245,6 +1305,10 @@ class App:
                 self.overlay.lines = self._capture_lines()
             elif self.overlay_kind == "channels":
                 self._refresh_channel_overlay()
+            elif self.overlay_kind == "signals":
+                self._refresh_signal_overlay()
+            elif self.overlay_kind == "signal_info":
+                self._refresh_signal_info()
             elif self.overlay_kind == "vtx":
                 self._refresh_vtx_overlay()
             elif self.overlay_kind == "aircraft":
@@ -1303,7 +1367,10 @@ class App:
             pk = widgets.resample_max(peak, plot_w) if peak is not None and peak_hold else None
             lo, hi = self._range(cols, pk)
             markers = []
+            carrier_markers = []
             if self.show_labels:
+                carrier_markers = [(p.hint.label, p.mhz, theme.ORANGE)
+                                   for p in self.signals if p.hint is not None]
                 if f0 < 3000:
                     for ch, mhz in WIFI24.items():
                         if ch in (1, 6, 11, 13):
@@ -1319,7 +1386,8 @@ class App:
                     markers.append(("%s %s" % (name, rssi) if name else rssi, a[1], _BW_COLOR.get(a[3], theme.LIME)))
             widgets.draw_spectrum(scr, x, y, w, spec_h, cols, lo, hi, f0, f1, pk, cursor, markers,
                                   marks=[p.mhz for p in self.signals[:measure.AXIS_MARKS]],
-                                  frequency_digits=self.state.profile.frequency_digits)
+                                  frequency_digits=self.state.profile.frequency_digits,
+                                  priority_markers=carrier_markers)
             if f1 > f0 and plot_w > 1 and f0 <= cursor <= f1:
                 i = max(0, min(plot_w - 1, int((cursor - f0) / (f1 - f0) * (plot_w - 1))))
                 if np.isfinite(cols[i]):
@@ -1389,8 +1457,7 @@ class App:
             # must restore them without counting the same sweep a second time.
             sigs, chans = self._meas_results
             if ap_key != self._meas_aps:
-                sigs = [measure.Peak(p.mhz, p.level_db, p.width_mhz, p.snr_db, p.floor_db,
-                                     self._near_ap(p.mhz, aps)) for p in sigs]
+                sigs = [replace(p, near=self._near_ap(p.mhz, aps)) for p in sigs]
             self.signals, self.channels = sigs, chans
             self._meas_results = (sigs, chans)
             self._meas_aps = ap_key
@@ -1405,8 +1472,9 @@ class App:
         # window would erase them before the signal list sees the peaks.
         smooth = 3 * (f1 - f0) / n if self.state.profile.key == "aiov2" and n else measure.SMOOTH_MHZ
         peaks = measure.find_peaks(db, f0, f1, floor_db=floor, smooth_mhz=smooth)
-        self.signals = [measure.Peak(p.mhz, p.level_db, p.width_mhz, p.snr_db, p.floor_db,
-                                      self._near_ap(p.mhz, aps)) for p in peaks]
+        self.signals = [replace(p, near=self._near_ap(p.mhz, aps),
+                                hint=carriers.classify_peak(p, bin_mhz=(f1 - f0) / n, f0=f0, f1=f1))
+                        for p in peaks]
         chans = list(measurement.channels) if measurement is not None else measure.channel_powers(
             db, f0, f1, measure.band_channels(f0, f1), floor_db=floor)
         self.channels = chans

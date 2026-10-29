@@ -34,8 +34,10 @@ With the C5 receiver:
 * **Radio diagnostics**: firmware identity, temperature, uptime, free/minimum
   heap and largest free block, plus control of the XIAO LED.
 * **Signals**: peaks above the noise floor, marked on the axis and listed
-  with level and width. Wi-Fi channel power, and how often each channel was
-  busy over the last 8 seconds.
+  with level and width. Candidate `LoRa/ELRS?` labels appear when band, width
+  and spectrum resolution fit; `?` means unconfirmed.
+  Wi-Fi channel power, and how often each channel was busy over the last
+  8 seconds.
 * **Analog VTX**: PAL/NTSC sync detection, a grayscale video overlay, and
   decoder telemetry. Tune inside the overlay, scan common 5.8 GHz A/B/E/F/R
   channels with adjustable dwell, or find the next signal after a detection.
@@ -342,7 +344,7 @@ reconnect. C5 keys inside the app (AIO differences are listed above):
 | `g`/`G`, `a` | gain index down/up, hardware AGC |
 | `b`, `r`, `n`, `v`, `t` | bandwidth (0 is the widest), sample rate, FFT size, averages, continuous engine |
 | `p`, `x`, `[` `]` `{` `}`, `z` | peak hold, clear, dB floor/ceiling, auto range |
-| `s`, `o` | signal list (Enter tunes); channel power and 8 s occupancy |
+| `s`, `o` | signal list (Enter tunes, `i` explains type, AIO `8` checks TETRA); channel power and 8 s occupancy |
 | `c` | capture 16k I/Q samples to `captures/` (SigMF) |
 | `l`, `h`, `q` | log, help, quit. Ctrl-C quits from an overlay or the frequency entry too |
 
@@ -355,11 +357,25 @@ bands restores the cursor that band last had, and `--band 5` (also `5lo` and
 strongest networks in the span on screen;
 colour follows channel width (20 / 40 / 80 / 160 MHz), and that key is drawn
 on the waterfall rule when the line has room. Detected signals are diamonds
-on the frequency axis; `s` lists frequency, level, width and the nearest
+on the frequency axis; `s` lists frequency, candidate type, level, width and the nearest
 surveyed name, and `o` lists Wi-Fi channel power and how often each channel
 was busy over the last 8 seconds. The gutter marks the middle of the
 waterfall and the oldest row, once those rows exist. Levels are relative,
 not dBm.
+
+Live spectra and panoramas also show `TETRA?` and `LoRa/ELRS?` above matching
+peaks. `w` toggles these labels together with the Wi-Fi labels. In the signal
+list, select a carrier and press `i` for the evidence and its limits. On AIO v2,
+`8` in that list tunes the selected carrier and starts the optional TETRA
+decoder. Compact lists keep frequency and type; the information panel retains
+level and width.
+
+These are band-and-width hints, not packet decoding. `TETRA?` does not establish
+voice, and `LoRa/ELRS?` does not identify a drone or prove frequency hopping.
+Weak, unresolved and edge-clipped peaks receive no hint. `--` means no supported
+match at the current resolution, not that the carrier is unknown to every
+decoder. The [carrier label notes](docs/carriers.md) describe supported bands,
+measurement limits and sources.
 
 Channel occupancy is the fraction of acquired spectra that were busy in
 the trailing 8 seconds, independent of the UI frame rate. Every retained

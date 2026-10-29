@@ -12,9 +12,12 @@ from __future__ import annotations
 import collections
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Optional, Sequence
+from typing import TYPE_CHECKING, Optional, Sequence
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from .carriers import CarrierHint
 
 SNR_DB = 8.0            # a signal has to clear the floor by this much
 VALLEY_DB = 6.0         # shallower dips are one signal, not two
@@ -41,6 +44,8 @@ class Peak:
     snr_db: float
     floor_db: float
     near: str = ""
+    hint: CarrierHint | None = None
+    edge_clipped: bool = False  # Measured support touches a span edge or missing bins.
 
 
 @dataclass(frozen=True)
@@ -251,6 +256,8 @@ def find_peaks(db, f0: float, f1: float, *, floor_db: Optional[float] = None,
             width_mhz=width,
             snr_db=level - floor_db,
             floor_db=float(floor_db),
+            edge_clipped=bool(lo == 0 or hi == n - 1 or
+                              bad[max(0, lo - 1):min(n, hi + 2)].any()),
         ))
     peaks.sort(key=lambda p: -p.level_db)
     return peaks[:limit]

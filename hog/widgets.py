@@ -40,12 +40,14 @@ def resample_max(values: np.ndarray, width: int) -> np.ndarray:
 def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarray,
                   lo_db: float, hi_db: float, f0: float, f1: float,
                   peak: Optional[np.ndarray] = None, cursor_mhz: Optional[float] = None,
-                  markers: Iterable = (), label_fg=theme.LABEL, marks: Iterable = (), frequency_digits: int = 0):
+                  markers: Iterable = (), label_fg=theme.LABEL, marks: Iterable = (), frequency_digits: int = 0,
+                  priority_markers: Iterable = ()):
     """Bar spectrum inside the rectangle; values are per-column dB (len == w).
 
     Layout: 5-column dB axis on the left, one row of frequency labels at the
     bottom, markers (text, mhz, colour) as flags above the trace. `marks` are
-    detected-signal frequencies, drawn as diamonds on the axis."""
+    detected-signal frequencies, drawn as diamonds on the axis. Priority
+    markers reserve label space before channel-plan and survey flags."""
     axis_w = 6
     plot_x, plot_w = x + axis_w, w - axis_w
     plot_h = h - 2
@@ -95,20 +97,26 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
     # Flags sit above the trace. A short plot keeps two rows of them; a flag
     # that would still collide is dropped rather than drawn over another one.
     nmark = 1 if plot_h < 8 else 2 if plot_h < 12 else 3
-    rows_end = [-1] * nmark
-    for text, mhz, color in sorted(markers, key=lambda m: m[1]):
+    occupied = [[] for _ in range(nmark)]
+    flags = []
+    for text, mhz, color in [*priority_markers, *sorted(markers, key=lambda m: m[1])]:
         if not (f0 <= mhz <= f1):
             continue
         mx = plot_x + int((mhz - f0) / (f1 - f0) * (plot_w - 1))
         label = " %s " % text[:12]
         lx = max(plot_x, min(mx - len(label) // 2, plot_x + plot_w - len(label)))
         for r in range(nmark):
-            if lx > rows_end[r]:
-                scr.put(lx, y + r, label, theme.BLACK, color, True, maxw=plot_x + plot_w - lx)
-                if y + r + 1 < y + plot_h:
-                    scr.cell(mx, y + r + 1, "╿", color)
-                rows_end[r] = lx + len(label)
+            end = lx + len(label)
+            if all(end < a or lx > b for a, b in occupied[r]):
+                flags.append((lx, y + r, label, color, mx))
+                occupied[r].append((lx, end))
                 break
+    # Stems cannot erase text already placed on the following marker row.
+    for _, row, _, color, mx in flags:
+        if row + 1 < y + plot_h:
+            scr.cell(mx, row + 1, "╿", color)
+    for lx, row, label, color, _ in flags:
+        scr.put(lx, row, label, theme.BLACK, color, True, maxw=plot_x + plot_w - lx)
     # frequency axis
     axis_y = y + plot_h
     scr.hline(plot_x, axis_y, plot_w, "─", theme.GRID)

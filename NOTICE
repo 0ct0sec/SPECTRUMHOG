@@ -76,3 +76,18 @@ SQ5BPF and contributors
 See docs/tetra.md and tools/build_tetra.py for exact revisions and download
 hashes. Consult all component licence notices when distributing a combined
 helper, including the AGPL/GPL source requirements and the ETSI codec terms.
+
+Offline aircraft basemap
+-----------------------
+
+hog/data/natural_earth.json.gz is derived from Natural Earth's public-domain
+1:10 million coastline, river, lake, populated-place, and airport datasets,
+by Tom Patterson, Nathaniel Vaughn Kelso, and Natural Earth contributors.
+The geographic data remains public domain independently of the GPL license
+on SPECTRUMHOG's code. Made with Natural Earth:
+https://www.naturalearthdata.com/
+https://www.naturalearthdata.com/about/terms-of-use/
+
+The bundled data is simplified cartographic context, not an aeronautical
+chart. See hog/data/NATURAL_EARTH.md for source versions, transformations,
+accuracy limitations, and the reproducible build tool with archive hashes.

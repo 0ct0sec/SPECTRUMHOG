@@ -91,6 +91,81 @@ class AircraftLaunchTests(unittest.TestCase):
         self.assertEqual(app.state.profile, AIOV2_PROFILE)
         self.assertEqual(app.state.aircraft_receiver, (0.0, 0.0))
 
+    def test_gps_default_custom_and_disabled_settings_survive_startup(self):
+        for mode in ("ADSB", "LIVE", "PANO"):
+            for args, endpoint in (([], ("127.0.0.1", 2947)),
+                                   (["--gpsd", "localhost:2948"], ("localhost", 2948)),
+                                   (["--gpsd", "192.0.2.1:1"], ("192.0.2.1", 1)),
+                                   (["--gpsd", "[::1]:65535"], ("::1", 65535)),
+                                   (["--no-gps"], None)):
+                with self.subTest(mode=mode, args=args):
+                    app = mock.Mock(state=State())
+                    with mock.patch("hog.app.App", return_value=app), \
+                            mock.patch("hog.gps.Client") as gps_client:
+                        result = main(["--frames", "1", "--radio", "aiov2", "--mode", mode, *args])
+                    self.assertEqual(result, 0)
+                    self.assertEqual(app.gps_endpoint, endpoint)
+                    self.assertEqual(app.state.mode, mode)
+                    gps_client.assert_not_called()  # Launch config never connects itself.
+
+    def test_gps_settings_leave_manual_receiver_coordinates_intact(self):
+        for args in (["--no-gps"], ["--gpsd", "localhost:2948"]):
+            app = mock.Mock(state=State())
+            with self.subTest(args=args), mock.patch("hog.app.App", return_value=app):
+                result = main(["--frames", "1", "--radio", "aiov2", "--mode", "ADSB",
+                               "--receiver-lat", "0", "--receiver-lon", "-180", *args])
+            self.assertEqual(result, 0)
+            self.assertEqual(app.state.aircraft_receiver, (0.0, -180.0))
+
+    def test_invalid_gps_endpoints_fail_before_open(self):
+        for endpoint in ("host", "host:", ":2947", "host:0", "host:-1", "host:65536",
+                         "host:nan", "host:inf", "host:1.5", "::1:2947", "[]:2947",
+                         "a b:2947", " host:2947", "host\n:2947"):
+            with self.subTest(endpoint=endpoint), mock.patch("hog.app.App") as app, \
+                    mock.patch("hog.gps.Client") as gps_client, \
+                    contextlib.redirect_stderr(io.StringIO()) as error:
+                with self.assertRaises(SystemExit) as raised:
+                    main(["--frames", "1", "--radio", "aiov2", "--gpsd", endpoint])
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn("use HOST:PORT", error.getvalue())
+                app.assert_not_called()
+                gps_client.assert_not_called()
+
+    def test_gps_flags_are_mutually_exclusive_aio_only_and_not_device_listing(self):
+        cases = [(["--radio", "aiov2", "--gpsd", "localhost:2947", "--no-gps"], "not allowed")]
+        for flags in (["--gpsd", "localhost:2947"], ["--no-gps"]):
+            cases += [(["--radio", "c5", *flags], "requires an AIO"),
+                      (["--demo", *flags], "requires an AIO"),
+                      (["--list-devices", *flags], "cannot be used")]
+        for args, expected in cases:
+            with self.subTest(args=args), mock.patch("hog.app.App") as app, \
+                    mock.patch("hog.aiov2.list_devices") as devices, \
+                    contextlib.redirect_stderr(io.StringIO()) as error:
+                with self.assertRaises(SystemExit) as raised:
+                    main(["--frames", "1", *args])
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn(expected, error.getvalue())
+                app.assert_not_called()
+                devices.assert_not_called()
+
+    def test_gps_flags_follow_auto_receiver_selection(self):
+        for flag in (["--gpsd", "localhost:2948"], ["--no-gps"]):
+            for port in (None, "/dev/example-c5"):
+                app = mock.Mock(state=State())
+                with self.subTest(flag=flag, port=port), mock.patch("hog.app.App", return_value=app) as make_app, \
+                        mock.patch("hog.proto.find_port", return_value=port), \
+                        mock.patch("hog.aiov2.device_count", return_value=1), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    if port is None:
+                        self.assertEqual(main(["--frames", "1", *flag]), 0)
+                        self.assertEqual(app.state.profile, AIOV2_PROFILE)
+                        self.assertEqual(app.gps_endpoint, None if flag == ["--no-gps"] else ("localhost", 2948))
+                    else:
+                        with self.assertRaises(SystemExit) as raised:
+                            main(["--frames", "1", *flag])
+                        self.assertEqual(raised.exception.code, 2)
+                        make_app.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

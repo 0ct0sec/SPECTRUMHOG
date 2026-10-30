@@ -72,6 +72,22 @@ def receiver_longitude(text):
     return receiver_coordinate(text, "longitude", 180)
 
 
+def gpsd_endpoint(text):
+    """A host and port, with brackets around IPv6 literals."""
+    try:
+        host, port = text.rsplit(":", 1)
+        if host.startswith("[") and host.endswith("]"):
+            host = host[1:-1]
+        elif ":" in host:
+            raise ValueError
+        port = int(port)
+        if not host or any(ch.isspace() for ch in host) or not 1 <= port <= 65535:
+            raise ValueError
+    except ValueError:
+        raise argparse.ArgumentTypeError("use HOST:PORT, for example 127.0.0.1:2947") from None
+    return host, port
+
+
 def squelch_db(text):
     try:
         value = float(text)
@@ -129,6 +145,10 @@ def main(argv=None):
                     help="receiver latitude for aircraft range/bearing; requires --receiver-lon (AIO v2 only)")
     ap.add_argument("--receiver-lon", type=receiver_longitude, metavar="DEG",
                     help="receiver longitude for aircraft range/bearing; requires --receiver-lat (AIO v2 only)")
+    gps = ap.add_mutually_exclusive_group()
+    gps.add_argument("--gpsd", type=gpsd_endpoint, metavar="HOST:PORT",
+                     help="aircraft GPS service (AIO v2; default: 127.0.0.1:2947; manual coordinates take precedence)")
+    gps.add_argument("--no-gps", action="store_true", help="disable the aircraft gpsd watcher (AIO v2)")
     ap.add_argument("--demo", action="store_true", help="synthetic radio, no hardware")
     ap.add_argument("--frames", type=positive_int, metavar="N", help="draw N frames without a terminal, then exit (N > 0)")
     ap.add_argument("--dump", help="write the last frame as text")
@@ -157,6 +177,7 @@ def main(argv=None):
                      ("--serial", a.serial is not None), ("--ppm", a.ppm is not None),
                      ("--receiver-lat", a.receiver_lat is not None),
                      ("--receiver-lon", a.receiver_lon is not None),
+                     ("--gpsd", a.gpsd is not None), ("--no-gps", a.no_gps),
                      ("--frequency", a.frequency is not None), ("--frames", a.frames is not None),
                      ("--dump", a.dump is not None), ("--size", a.size is not None),
                      ("--mode", a.mode is not None), ("--band", a.band is not None),
@@ -215,7 +236,8 @@ def main(argv=None):
                 pass  # C5 operation does not require the RTL-SDR library.
     profile = AIOV2_PROFILE if selected == "aiov2" else C5_PROFILE
     for option, value in (("--device", a.device), ("--serial", a.serial), ("--ppm", a.ppm),
-                          ("--receiver-lat", a.receiver_lat), ("--receiver-lon", a.receiver_lon)):
+                          ("--receiver-lat", a.receiver_lat), ("--receiver-lon", a.receiver_lon),
+                          ("--gpsd", a.gpsd), ("--no-gps", True if a.no_gps else None)):
         if value is not None and selected != "aiov2":
             ap.error("%s requires an AIO v2 RTL-SDR receiver; use --radio aiov2" % option)
     band = a.band or profile.default_band
@@ -270,6 +292,7 @@ def main(argv=None):
         factory = lambda: C5Radio(a.port)  # noqa: E731
     app = App(factory, demo=a.demo, size=a.size, headless=headless)
     app.state.profile = profile
+    app.gps_endpoint = None if a.no_gps else a.gpsd or ("127.0.0.1", 2947)
     if a.receiver_lat is not None:
         app.state.aircraft_receiver = (a.receiver_lat, a.receiver_lon)
     configure_start(app.state, band, mode)

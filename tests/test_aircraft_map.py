@@ -1,0 +1,236 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Geometry, replay controls and terminal scope integration without hardware."""
+import io
+import unittest
+from unittest.mock import patch
+
+from hog import aircraft_map, aircraft_map_data, gps, theme
+from hog.aircraft import Snapshot
+from hog.app import App
+from hog.engine import configure_start
+from hog.radios import AIOV2_PROFILE
+from hog.screen import Screen
+
+
+class MapGeometryTests(unittest.TestCase):
+    def test_projection_cardinals_and_date_line(self):
+        for point, expected in (((1, 0), (0, 60)), ((0, 1), (60, 0)),
+                                ((-1, 0), (0, -60)), ((0, -1), (-60, 0))):
+            east, north = aircraft_map.project((0, 0), *point)
+            self.assertAlmostEqual(east, expected[0], delta=.1)
+            self.assertAlmostEqual(north, expected[1], delta=.1)
+        self.assertAlmostEqual(aircraft_map.project((0, 179.9), 0, -179.9)[0], 12, delta=.1)
+        self.assertEqual(aircraft_map.project((0, 0), 0, 0), (0, 0))
+        self.assertIsNone(aircraft_map.project(None, 0, 0))
+
+    def test_geodesic_vector_preserves_true_track_at_high_latitudes(self):
+        for origin in ((0, 179.9), (82, 30), (-65, -179.9)):
+            end = aircraft_map.destination(*origin, 90, 10)
+            distance, bearing = aircraft_map.aircraft_view.range_bearing(origin, *end)
+            self.assertAlmostEqual(distance, 10, places=7)
+            self.assertAlmostEqual(bearing, 90, places=7)
+
+    def test_pixel_lines_clip_large_segments_and_preserve_background(self):
+        pixels = aircraft_map.Pixels(10, 6)
+        pixels.line(-100000, 2, 100000, 2, theme.CYAN)
+        self.assertEqual(pixels.data[2], [theme.CYAN] * 10)
+        pixels.line(-1000, -1000, -10, -10, theme.YELLOW)
+        self.assertTrue(all(row == [theme.BG] * 10 for i, row in enumerate(pixels.data) if i != 2))
+
+    def test_marker_selection_missing_position_and_map_failure(self):
+        scr = Screen(out=io.StringIO())
+        scr.resize((80, 24))
+        rows = [{"hex": "AAAAAA", "lat": 50.1, "lon": 20.1, "track": 999},
+                {"hex": "BBBBBB", "lat": 50.1, "lon": 20.1, "track": 90},
+                {"hex": "CCCCCC", "track": 45}]
+        with patch("hog.aircraft_map._geography", return_value=aircraft_map_data.MapData(error="Offline map unavailable")):
+            targets = aircraft_map.draw(scr, 2, 2, 70, 18, receiver=(50, 20), rows=rows,
+                                        selected="AAAAAA", radius_nm=50)
+        self.assertEqual({target[2] for target in targets}, {"AAAAAA", "BBBBBB"})
+        x, y, _ = targets[0]
+        self.assertEqual(scr.cells[y][x][:2], ("◆", theme.YELLOW))
+        self.assertIn("Offline map unavailable", scr.dump_text())
+
+
+class AircraftMapUITests(unittest.TestCase):
+    def setUp(self):
+        self.app = App(lambda: None, headless=True, size=(124, 27))
+        self.addCleanup(self.app.scr.out.close)
+        self.app.state.profile = AIOV2_PROFILE
+        configure_start(self.app.state, "fm", "ADSB")
+        self.app.state.connected = True
+        self.app.state.aircraft_receiver = (50, 20)
+        self.app.state.aircraft_status = "Receiving 1090 MHz - readsb"
+        # Renderer uses the real data in its separate data-layer tests.
+        mock_map = patch("hog.aircraft_map._geography", return_value=aircraft_map_data.MapData())
+        mock_map.start()
+        self.addCleanup(mock_map.stop)
+
+    def report(self, at, flight="EARLIER", lat=50.1):
+        self.app.state.aircraft_snapshot = Snapshot(
+            ({"hex": "ABC123", "flight": flight, "seen": 0, "seen_pos": 0,
+              "lat": lat, "lon": 20.1, "alt_baro": 12000, "gs": 300, "track": 90},),
+            int(at), at, at, at + 1000, 90)
+        self.draw(at)
+
+    def draw(self, at):
+        with patch("hog.app.time.monotonic", return_value=at):
+            self.app.draw()
+
+    def press(self, key, at):
+        with patch("hog.app.time.monotonic", return_value=at):
+            self.app.handle_key(key)
+
+    def test_auto_map_toggle_zoom_and_small_layout(self):
+        self.report(100)
+        self.assertTrue(self.app._aircraft_map_mode)
+        self.assertIn("N ↑  50 NM", self.app.scr.dump_text())
+        self.press("+", 100)
+        self.assertEqual(self.app._aircraft_range, 25)
+        self.press("-", 100)
+        self.assertEqual(self.app._aircraft_range, 50)
+        self.assertTrue(self.app.engine.cmds.empty())
+        self.press("m", 100)
+        self.draw(100)
+        self.assertIn("GS kt", self.app.scr.dump_text())
+        self.assertNotIn("N ↑", self.app.scr.dump_text())
+        self.press("m", 100)
+        for size in ((124, 27), (60, 16), (40, 12)):
+            with self.subTest(size=size):
+                self.app.scr.resize(size)
+                self.draw(100)
+                text = self.app.scr.dump_text()
+                self.assertIn("ABC123", text)
+                self.assertIn("LIVE", text)
+                self.assertTrue(all(len(line) <= size[0] for line in text.splitlines()))
+
+    def test_rewind_detail_uses_history_while_new_reception_continues(self):
+        self.report(100)
+        self.report(110, "LATER", 50.2)
+        self.press("[", 110)
+        self.draw(110)
+        self.assertIn("REPLAY -00:10", self.app.scr.dump_text())
+        self.assertIn("EARLIER", self.app.scr.dump_text())
+        self.assertNotIn("LATER", self.app.scr.dump_text())
+        self.press("ENTER", 110)
+        self.assertIn("Callsign: EARLIER", self.app.overlay.lines)
+        self.report(120, "NEWEST", 50.3)
+        self.assertEqual(self.app._aircraft_history.latest_at, 120)
+        self.assertIn("Callsign: EARLIER", self.app.overlay.lines)
+        self.assertFalse(self.app.state.paused)
+        self.press("ESC", 120)
+        self.press("\\", 120)
+        self.draw(120)
+        self.assertIn("NEWEST", self.app.scr.dump_text())
+        self.assertIsNone(self.app._aircraft_replay_at)
+
+    def test_rewind_clamps_to_retention_and_click_returns_to_live(self):
+        for at in range(100, 411, 10):
+            self.report(at)
+        for _ in range(10):
+            self.press("{", 410)
+        self.draw(410)
+        self.assertEqual(self.app._aircraft_replay_at, 110)
+        self.assertIn("REPLAY -05:00", self.app.scr.dump_text())
+        left, y, width, oldest, now = self.app._aircraft_timeline
+        self.app._handle_mouse(0, left + width, y + 1, True)
+        self.assertIsNone(self.app._aircraft_replay_at)
+        self.assertTrue(self.app.engine.cmds.empty())
+
+    def test_mouse_track_selection_and_unpositioned_aircraft_details(self):
+        self.report(100)
+        self.app.state.aircraft_snapshot = Snapshot((
+            {"hex": "AAAAAA", "seen": 0},
+            {"hex": "BBBBBB", "seen": 0, "seen_pos": 0, "lat": 50.1, "lon": 20.2}),
+            1, 101, 101, 1101, 90)
+        self.draw(101)
+        point = next(p for p in self.app._aircraft_targets if p[2] == "BBBBBB")
+        self.app._handle_mouse(0, point[0] + 1, point[1] + 1, True)
+        self.assertEqual(self.app._aircraft_selected, "BBBBBB")
+        self.press("HOME", 101)
+        self.press("ENTER", 101)
+        self.assertIn("Position (lat, lon): --", self.app.overlay.lines)
+
+    def test_historical_empty_frame_is_independent_of_current_pause(self):
+        self.app._aircraft_map_mode = False
+        self.app.state.aircraft_snapshot = Snapshot((), 1, 100, 100, 1100, 90)
+        self.draw(100)
+        self.app._aircraft_replay_at = 100
+        self.app.state.paused = True
+        self.draw(110)
+        self.assertIn("No aircraft at this replay time.", self.app.scr.dump_text())
+        self.assertNotIn("Aircraft reception paused.", self.app.scr.dump_text())
+
+    def test_expired_history_returns_to_live_and_never_exceeds_five_minutes(self):
+        self.report(100)
+        self.app._aircraft_replay_at = 100
+        self.app.state.paused = True
+        self.draw(110)
+        self.draw(800)
+        self.assertIsNone(self.app._aircraft_replay_at)
+        self.assertNotIn("REPLAY", self.app.scr.dump_text())
+        self.assertIn("LIVE", self.app.scr.dump_text())
+
+    def test_historical_range_sort_survives_current_gps_loss(self):
+        self.report(100)
+        self.app._aircraft_replay_at = 100
+        self.app.state.aircraft_receiver = None
+        self.app.gps_endpoint = None
+        self.app._aircraft_sort = "altitude"
+        self.press("s", 110)
+        self.assertEqual(self.app._aircraft_sort, "range")
+        self.assertIn("_range_nm", self.app._aircraft_rows()[0])
+
+    def test_timeline_does_not_move_during_mouse_seek(self):
+        self.report(100)
+        self.report(110)
+        before = self.app._aircraft_timeline[:3]
+        self.press("[", 110)
+        self.draw(110)
+        self.assertEqual(self.app._aircraft_timeline[:3], before)
+
+    def test_history_keeps_recording_below_minimum_terminal_size(self):
+        self.app.scr.resize((20, 6))
+        self.report(100)
+        self.assertEqual(self.app._aircraft_history.frame(100).rows[0]["flight"], "EARLIER")
+        self.report(110, "LATER")
+        self.assertEqual(self.app._aircraft_history.latest_at, 110)
+
+    def test_replay_gps_fix_expires_during_display_stall(self):
+        self.app.state.aircraft_receiver = None
+        self.app._gps_client = gps.Client()
+        self.app._gps_client._report({"class": "TPV", "mode": 3, "lat": 50, "lon": 20}, now=100)
+        self.report(100)
+        self.report(120, "AFTER GAP")
+        self.app._aircraft_replay_at = 115
+        self.draw(120)
+        frame = self.app._aircraft_history.frame(115)
+        self.assertIsNone(frame.receiver)
+        self.assertNotIn("_range_nm", self.app._aircraft_rows()[0])
+        self.assertIn("GPS fix stale", self.app.scr.dump_text())
+        self.assertNotIn("GPS 3D LOCK", self.app.scr.dump_text())
+
+    def test_clicking_any_sidebar_column_selects_row(self):
+        self.report(100)
+        self.app.state.aircraft_snapshot = Snapshot((
+            {"hex": "AAAAAA", "seen": 0}, {"hex": "BBBBBB", "seen": 0}),
+            1, 101, 101, 1101, 90)
+        self.draw(101)
+        points = [p for p in self.app._aircraft_targets if p[2] == "BBBBBB"]
+        for point in (points[5], points[-1]):
+            self.app._aircraft_selected = "AAAAAA"
+            self.app._handle_mouse(0, point[0] + 1, point[1] + 1, True)
+            self.assertEqual(self.app._aircraft_selected, "BBBBBB")
+
+    def test_map_keeps_current_filter_and_sort_visible_on_small_screen(self):
+        self.report(100)
+        self.press("s", 100)
+        self.press("f", 100)
+        self.press("f", 100)
+        self.app.scr.resize((40, 12))
+        self.draw(100)
+        self.assertIn("s:recent f:airborne", self.app.scr.dump_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

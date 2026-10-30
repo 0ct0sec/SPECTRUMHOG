@@ -212,11 +212,46 @@ For **aircraft transponders**, press `7` or start with
 `--radio aiov2 --mode ADSB`. The receiver stays at 1090 MHz and decodes
 Mode S / ADS-B messages through `readsb`. Up/Down selects an aircraft;
 Enter opens its telemetry, and Esc closes that detail panel. Press `3`
-or Esc from the list for live spectrum, or `1` for the FM panorama.
+or Esc from the aircraft view for live spectrum, or `1` for the FM panorama.
 Space pauses reception; `g`/`G` and `a` keep the usual gain controls.
 
+With a fresh GPS fix, aircraft mode opens a north-up **pixel radar map** in
+the same neon terminal palette. A local `gpsd` service supplies the receiver
+location; hog connects to `127.0.0.1:2947` by default. Configure gpsd for the
+board's GPS device and confirm a 2D or 3D fix with `cgps -s` before using the
+map. Debian supplies these programs in `gpsd` and `gpsd-clients`. Hog does
+not start gpsd, configure its serial device, or switch GPS power on.
+`--gpsd HOST:PORT` selects another service (`--gpsd '[::1]:2947'` for IPv6),
+and `--no-gps` disables the watcher. These options require the AIO receiver.
+A lost or stale fix is shown explicitly; no receiver position is invented.
+
+Press `m` to switch between map and list. On the map, `-`/`+` changes the
+range from 5 to 200 nautical miles, and `w` toggles labels.
+Up/Down selects aircraft, Enter opens telemetry, and clicking an aircraft
+selects it. Range rings and the receiver marker anchor the view; aircraft
+show their received positions and recent trails. A vector projects the
+reported ground track and speed forward by 60 seconds when both are present.
+It is an estimate, not another received position. Aircraft without a fresh
+position remain available in the list.
+
+The map includes an offline vector basemap with major cities, airports,
+coasts, rivers and lakes from [Natural Earth](https://www.naturalearthdata.com/).
+Its simplified landmarks provide orientation, not a navigation chart or
+current airport information. No map tiles, online map account or network
+download is needed at runtime.
+
+Rewind uses up to **five minutes of this session's received telemetry**.
+Press `[`/`]` to move back/forward 10 seconds, `{`/`}` for 60 seconds, or
+click the timeline. Press `\` to return to live. Reception continues while
+reviewing history; Space still pauses radio acquisition. History is bounded
+in memory to 256 aircraft per sample and is lost when hog exits. The live list
+keeps all received aircraft. Rewind uses recorded observations,
+without interpolating aircraft across missing data, and cannot show time
+before recording began. Positions and ages are evaluated at the selected
+time, including its receiver reference.
+
 Press `s` to cycle sorting by address, most recent message, highest barometric
-altitude, nearest range (when a receiver location is configured), and strongest
+altitude, nearest range (when a receiver location is available), and strongest
 signal. Press `f` to cycle the list filter: all, positioned, airborne, or ground.
 Airborne requires a reported numeric barometric altitude; ground requires the
 decoder's explicit ground indication. Missing status stays unknown. Missing
@@ -226,8 +261,9 @@ aircraft leaves the current filter. PgUp/PgDn and Home/End navigate longer lists
 The footer shows the current sort and filter, and a filtered count shows
 matching aircraft / all recent aircraft.
 
-To calculate range and bearing, supply your receiver's latitude and longitude
-in decimal degrees. For example, using an illustrative location:
+For a fixed receiver without GPS, supply its latitude and longitude in decimal
+degrees. This also enables the map, range and bearing. Manual coordinates take
+precedence over GPS. For example, using an illustrative location:
 
 ```
 /usr/bin/python3 -m hog --radio aiov2 --mode ADSB --receiver-lat 50.06 --receiver-lon 19.94
@@ -268,7 +304,8 @@ on `PATH`. If it is missing, the app reports the dependency and keeps the
 receiver connected so another mode can be selected. A stopped or stalled
 decoder reports an error; press `7` to retry after resolving it. Hog feeds its own
 continuous 2.4 MS/s I/Q stream to a private decoder process; no readsb service,
-network connection or web map is needed. Close any other program or service
+internet connection or web map is needed. GPS uses the configured gpsd socket.
+Close any other program or service
 using the RTL-SDR before starting hog. The selected device, serial and PPM
 correction remain those of hog's AIO backend. Tuning and sample-rate controls
 are fixed in aircraft mode, and I/Q capture uses 1090 MHz at 2.4 MS/s.
@@ -307,8 +344,8 @@ I/Q in standard orientation.
 BLE decoding, Wi-Fi surveys, analog VTX video, the C5 continuous engine, and
 its temperature/LED controls require the C5. AIO mode keeps automatic tuner
 bandwidth; it does not provide the C5 bandwidth presets. This integration
-uses the RTL-SDR receiver; it does not control LoRa, GPS or the RTC, and
-does not enable the SDR bias tee.
+uses the RTL-SDR receiver and can read aircraft-mode GPS fixes from gpsd;
+it does not control LoRa, GPS power or the RTC, and does not enable the SDR bias tee.
 
 The examples use the system Python so Debian's `python3-numpy` and
 `python3-serial` packages are available even when a shell virtual environment

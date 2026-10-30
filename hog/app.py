@@ -19,7 +19,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import aircraft, aircraft_view, carriers, measure, tetra, theme, video, widgets
+from . import aircraft, aircraft_history, aircraft_map, aircraft_view, carriers, gps, measure, tetra, theme, video, widgets
 from .engine import AUDIO_MODES, BLE_ADV, CONTROL_KEYS, Engine, State, VOICE_MODES, WIFI24, continuous_params, rx_tunable
 from .proto import clean_text
 from .screen import Screen
@@ -128,6 +128,9 @@ def help_lines(width: int, aiov2: bool = False):
             "Aircraft: Up/Down select; Enter telemetry; 3/Esc live",
             "Aircraft: s sort; f filter all/positioned/airborne/ground",
             "Aircraft: range/bearing uses --receiver-lat/--receiver-lon",
+            "Aircraft: GPS auto map; m map/list; -/+ range; w labels",
+            "Aircraft: [/] rewind/forward 10s; {/} 60s; \\ live",
+            "Aircraft: click tracks/timeline; five-minute RAM history",
             "Aircraft: fixed 1090 MHz / 2.4 MS/s; Space pause",
             "Presets: FM, airband, 2m, 70cm, 863-870 MHz",
             "Spectrum: Left/Right or wheel -/+ 10 kHz",
@@ -242,6 +245,15 @@ class App:
         self._aircraft_sort = "address"
         self._aircraft_filter = "all"
         self._aircraft_rate = aircraft.MessageRate()
+        self._aircraft_history = aircraft_history.History()
+        self._aircraft_replay_at = None
+        self._aircraft_map_mode = None  # Auto-open once a receiver position arrives.
+        self._aircraft_range = 50
+        self._aircraft_targets = []
+        self._aircraft_timeline = None
+        self.gps_endpoint = ("127.0.0.1", 2947)
+        self._gps_client = None
+        self._running = False
         self._capture_settings = (int(round(self.state.centre_mhz)), self.state.rate)
         self._occ = self.state.occupancy
         self._visible_meas_key = None
@@ -399,6 +411,17 @@ class App:
         if self.state.mode == "ADSB":
             if kind in (64, 65):
                 self.handle_key("UP" if kind == 64 else "DOWN")
+            elif kind in (0, 32):
+                col, row = x - 1, y - 1
+                timeline = self._aircraft_timeline
+                if timeline and row == timeline[1] and timeline[0] <= col < timeline[0] + timeline[2]:
+                    left, _, width, oldest, now = timeline
+                    self._aircraft_replay_at = None if col >= left + width - 2 else (
+                        oldest + (now - oldest) * (col - left) / max(1, width - 1))
+                elif kind == 0 and self._aircraft_targets:
+                    nearest = min(self._aircraft_targets, key=lambda p: abs(p[0] - col) + abs(p[1] - row) * 2)
+                    if abs(nearest[0] - col) <= 2 and abs(nearest[1] - row) <= 1:
+                        self._aircraft_selected = nearest[2]
             return
         if kind in (64, 65):
             self.handle_key("RIGHT" if kind == 64 else "LEFT")
@@ -792,11 +815,26 @@ class App:
                 self.overlay = None
             return
         if s.mode == "ADSB":
+            if key == "m":
+                self._aircraft_map_mode = not self._aircraft_map_mode
+                return
+            if key in ("-", "+", "="):
+                ranges = aircraft_map.RANGES_NM
+                index = ranges.index(self._aircraft_range)
+                self._aircraft_range = ranges[max(0, min(len(ranges) - 1, index + (1 if key == "-" else -1)))]
+                return
+            if key in ("[", "]", "{", "}", "\\"):
+                self._seek_aircraft(key)
+                return
             if key in ("s", "f"):
                 if key == "s":
+                    receiver, _ = self._aircraft_receiver()
+                    if self._aircraft_replay_at is not None:
+                        receiver = self._aircraft_history.frame(self._aircraft_replay_at).receiver
                     modes = tuple(mode for mode in aircraft_view.SORT_MODES
-                                  if mode != "range" or s.aircraft_receiver is not None)
-                    self._aircraft_sort = modes[(modes.index(self._aircraft_sort) + 1) % len(modes)]
+                                  if mode != "range" or receiver is not None)
+                    index = modes.index(self._aircraft_sort) if self._aircraft_sort in modes else -1
+                    self._aircraft_sort = modes[(index + 1) % len(modes)]
                     self.say("Aircraft sort: " + self._aircraft_sort)
                 else:
                     modes = aircraft_view.FILTER_MODES
@@ -930,9 +968,74 @@ class App:
     def _aircraft_rows(self, *, filtered=True):
         with self.lock:
             snapshot = self.state.aircraft_snapshot
-            receiver = self.state.aircraft_receiver
-        return aircraft_view.rows(snapshot, receiver=receiver, sort=self._aircraft_sort,
+        receiver, _ = self._aircraft_receiver()
+        at = None
+        if self._aircraft_replay_at is not None:
+            frame = self._aircraft_history.frame(self._aircraft_replay_at)
+            snapshot, receiver, at = frame.snapshot, frame.receiver, frame.at
+        return aircraft_view.rows(snapshot, at, receiver=receiver, sort=self._aircraft_sort,
                                   filter_mode=self._aircraft_filter if filtered else "all")
+
+    def _aircraft_receiver(self, now=None):
+        return self._aircraft_reference(now)[:2]
+
+    def _aircraft_reference(self, now=None):
+        """Receiver position, label and an optional monotonic GPS deadline."""
+        if self.state.aircraft_receiver is not None:
+            return self.state.aircraft_receiver, "MANUAL RX", None
+        if self.gps_endpoint is None:
+            return None, "GPS disabled", None
+        if self._gps_client is None and self._running and self.state.mode == "ADSB":
+            self._gps_client = gps.Client(self.gps_endpoint)
+            self._gps_client.start()
+        if self._gps_client is not None:
+            status = self._gps_client.snapshot(now)
+            if status.fix is not None:
+                return status.fix.receiver, "GPS %dD LOCK" % status.fix.mode, status.fix.updated_at + gps.FIX_TTL
+            return None, status.text, None
+        return None, "Waiting for GPS lock", None
+
+    def _close_gps(self):
+        self._running = False
+        if self._gps_client is not None:
+            self._gps_client.close()
+
+    def _seek_aircraft(self, key):
+        if key == "\\":
+            self._aircraft_replay_at = None
+            return
+        now = time.monotonic()
+        self._aircraft_history.prune(now)
+        oldest = self._aircraft_history.oldest_at
+        if oldest is None:
+            self.say("Rewind is filling; waiting for decoded telemetry")
+            return
+        step = {"[": -10, "]": 10, "{": -60, "}": 60}[key]
+        target = (now if self._aircraft_replay_at is None else self._aircraft_replay_at) + step
+        self._aircraft_replay_at = None if target >= now else max(oldest, now - 300, target)
+
+    def _draw_aircraft_timeline(self, x, y, w, now):
+        oldest = self._aircraft_history.oldest_at
+        self._aircraft_timeline = None
+        if oldest is None:
+            self.scr.put(x, y, "LIVE | rewind fills with reception", theme.DIM, maxw=w)
+            return
+        oldest = max(oldest, now - 300)
+        replay = self._aircraft_replay_at
+        label = ("LIVE %02d:%02d" % divmod(max(0, int(now - oldest)), 60) if replay is None
+                 else "REPLAY -%02d:%02d" % divmod(max(0, int(now - replay)), 60))
+        suffix = " [/]10s \\live"
+        # Keep mouse seek coordinates stable when LIVE becomes REPLAY.
+        label_width = 13
+        bar_x, bar_w = x + label_width + 1, w - label_width - len(suffix) - 2
+        self.scr.put(x, y, label, theme.LIME if replay is None else theme.YELLOW, bold=True, maxw=w)
+        if bar_w > 3:
+            self.scr.hline(bar_x, y, bar_w, "─", theme.PURPLE)
+            fraction = 1 if replay is None or now <= oldest else (replay - oldest) / (now - oldest)
+            cursor = bar_x + round(max(0, min(1, fraction)) * (bar_w - 1))
+            self.scr.put(cursor, y, "◆", theme.LIME if replay is None else theme.YELLOW)
+            self.scr.put(bar_x + bar_w + 1, y, suffix.strip(), theme.CYAN, maxw=len(suffix))
+            self._aircraft_timeline = (bar_x, y, bar_w, oldest, now)
 
     def _select_aircraft(self, rows):
         if not any(row["hex"] == self._aircraft_selected for row in rows):
@@ -950,12 +1053,32 @@ class App:
     def _draw_aircraft(self, x, y, w, h, snapshot, status, paused, connected, error, decoder_error,
                        receiver=None):
         now = time.monotonic()
-        all_rows = aircraft_view.rows(snapshot, now, receiver=receiver)
+        receiver, receiver_label, receiver_expires_at = self._aircraft_reference(now)
+        if receiver is not None and self._aircraft_map_mode is None:
+            self._aircraft_map_mode = True
+        live_available = connected and not paused and not decoder_error and aircraft_view.source_is_fresh(snapshot, now)
+        self._aircraft_history.observe(snapshot, now=now, receiver=receiver,
+                                       receiver_label=receiver_label, receiver_expires_at=receiver_expires_at,
+                                       available=live_available)
+        self._aircraft_targets = []
+        self._aircraft_timeline = None
+        at = now
+        replay = self._aircraft_replay_at is not None
+        if replay:
+            oldest = self._aircraft_history.oldest_at
+            if oldest is None:
+                self._aircraft_replay_at = None
+                replay = False
+            else:
+                self._aircraft_replay_at = max(self._aircraft_replay_at, oldest, now - 300)
+                frame = self._aircraft_history.frame(self._aircraft_replay_at)
+                snapshot, receiver, receiver_label, at = frame.snapshot, frame.receiver, frame.receiver_label, frame.at
+        all_rows = aircraft_view.rows(snapshot, at, receiver=receiver)
         rows = aircraft_view.select_rows(all_rows, sort=self._aircraft_sort, filter_mode=self._aircraft_filter)
         self._select_aircraft(rows)
-        fresh = aircraft_view.source_is_fresh(snapshot, now)
-        available = connected and not paused and not decoder_error and fresh
-        rate = self._aircraft_rate.update(snapshot, now=now, available=available)
+        fresh = aircraft_view.source_is_fresh(snapshot, at)
+        available = frame.available if replay else live_available
+        rate = self._aircraft_rate.update(snapshot, now=at, available=available and not replay)
         messages = snapshot.messages if snapshot is not None else 0
         count = str(len(rows)) if self._aircraft_filter == "all" else "%d/%d" % (len(rows), len(all_rows))
         summary = "%s aircraft | %d messages" % (count, messages)
@@ -964,7 +1087,9 @@ class App:
             positioned = sum("lat" in row and "lon" in row for row in all_rows)
             summary += " | %s msg/s | %d positioned" % (rate_text, positioned)
         self.scr.put(x + 1, y, summary, theme.CYAN, maxw=w - 2)
-        if paused:
+        if replay:
+            status = "REPLAY | %s | %s" % (receiver_label or "No recorded GPS fix", "recorded telemetry" if available else "reception gap")
+        elif paused:
             status = "PAUSED - telemetry continues aging"
         elif not connected:
             status = error or "Connecting to receiver..."
@@ -979,6 +1104,20 @@ class App:
                     status = "Receiving"
                 status += " | telemetry %.1f s old" % max(0, now - snapshot.updated_at)
         self.scr.put(x + 1, y + 1, clean_text(status, 240), theme.YELLOW, maxw=w - 2)
+        if self._aircraft_map_mode:
+            map_status = status if replay or not available else receiver_label + " | " + status
+            if not replay and receiver is None:
+                map_status = receiver_label + " | " + status
+            self.scr.put(x + 1, y + 1, " " * (w - 2), maxw=w - 2)
+            self.scr.put(x + 1, y + 1, clean_text(map_status, 240), theme.YELLOW, maxw=w - 2)
+            self._aircraft_targets = aircraft_map.draw(
+                self.scr, x + 1, y + 2, w - 2, h - 3, receiver=receiver, rows=rows,
+                selected=self._aircraft_selected, radius_nm=self._aircraft_range,
+                trails=self._aircraft_history.trails(at, addresses=(row["hex"] for row in rows)), available=available,
+                receiver_label=receiver_label, labels=self.show_labels,
+                sort=self._aircraft_sort, filter_mode=self._aircraft_filter)
+            self._draw_aircraft_timeline(x + 1, y + h - 1, w - 2, now)
+            return
         self.scr.put(x + 1, y + 2, aircraft_view.table_header(w - 2, receiver=receiver is not None),
                      theme.LABEL, maxw=w - 2)
         visible = max(1, h - 4)
@@ -989,7 +1128,10 @@ class App:
         elif index >= self._aircraft_scroll + visible:
             self._aircraft_scroll = index - visible + 1
         if not rows:
-            if not connected or decoder_error:
+            if replay:
+                empty = "No aircraft at this replay time." if available else "Recorded reception gap."
+                hint = "[ / ] seeks; \\ returns to live."
+            elif not connected or decoder_error:
                 empty, hint = "Aircraft telemetry unavailable.", "Check the receiver/decoder status."
             elif paused:
                 empty, hint = "Aircraft reception paused.", "Space resumes reception."
@@ -1019,6 +1161,9 @@ class App:
         if rows and len(rows) > visible:
             footer = "%d/%d | %s" % (index + 1, len(rows), footer)
         self.scr.put(x + 1, y + h - 1, footer, theme.DIM, maxw=w - 2)
+        if replay:
+            self.scr.fill(x + 1, y + h - 1, w - 2, 1)
+            self._draw_aircraft_timeline(x + 1, y + h - 1, w - 2, now)
 
     def _draw_tetra(self, x, y, w, h, snapshot, status, paused, connected, error, decoder_error):
         width = w - 2
@@ -1159,7 +1304,18 @@ class App:
         scr, s = self.scr, self.state
         scr.clear()
         self._plot = None
+        if s.mode != "ADSB" and self._aircraft_history.oldest_at is not None:
+            self._aircraft_history.observe(None, available=False)
         if self._draw_size_warning():
+            if s.mode == "ADSB":
+                now = time.monotonic()
+                receiver, label, receiver_expires_at = self._aircraft_reference(now)
+                with self.lock:
+                    snapshot = s.aircraft_snapshot
+                    available = s.connected and not s.paused and not s.aircraft_error
+                self._aircraft_history.observe(snapshot, now=now, receiver=receiver, receiver_label=label,
+                                               receiver_expires_at=receiver_expires_at,
+                                               available=available and aircraft_view.source_is_fresh(snapshot, now))
             return
         with self.lock:
             profile, gain_values, radio_caps = s.profile, s.gain_values, s.radio_caps
@@ -1365,7 +1521,7 @@ class App:
             keys = [("-/+", "vol"), ("m", "mute"), ("←→", "6.25kHz"), ("f", "MHz"),
                     ("g/G", "gain"), ("Space", "pause"), ("8", "retry"), ("3", "live")]
         elif mode == "ADSB":
-            keys = [("Up/Dn", "select"), ("Enter", "info"), ("3", "live"), ("g/G", "gain"),
+            keys = [("Up/Dn", "select"), ("Enter", "info"), ("3", "live"), ("m", "map"), ("[ ]", "rewind"), ("g/G", "gain"),
                     ("s", "sort"), ("f", "filter"), ("a", "agc"), ("Space", "pause"), ("c", "cap"), ("l", "log")]
         elif profile.key == "aiov2":
             keys = [("←→", "10kHz"), ("F", "MHz"), ("s", "sig"), ("G", "gain"), ("A", "agc"),
@@ -1634,6 +1790,8 @@ class App:
 
     def run(self, frames: Optional[int] = None, dump: Optional[str] = None, fps: float = 12.0, survey: bool = False):
         with ExitStack() as cleanup:
+            self._running = True
+            cleanup.callback(self._close_gps)
             if self._owned_output is not None:
                 cleanup.callback(self._owned_output.close)
             self.engine.start()

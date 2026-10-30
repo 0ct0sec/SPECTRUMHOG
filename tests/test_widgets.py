@@ -9,7 +9,7 @@ import numpy as np
 
 from hog import theme
 from hog.screen import Screen
-from hog.widgets import Overlay, Waterfall, draw_spectrum
+from hog.widgets import Overlay, Waterfall, draw_spectrum, draw_status_bar, resample_max
 
 
 class WidgetTests(unittest.TestCase):
@@ -87,6 +87,69 @@ class WidgetTests(unittest.TestCase):
         waterfall.push(np.array([-50.0, -40.0]), timestamp=20.0)
         waterfall.resize(4)
         self.assertIsNone(waterfall.age_at(0, 21.0))
+
+    def test_resampling_preserves_peaks_next_to_missing_bins(self):
+        values = np.array([np.nan, -20, -60, np.inf, -np.inf, np.nan])
+        np.testing.assert_equal(resample_max(values, 3), [-20, -60, np.nan])
+        np.testing.assert_equal(resample_max(values, len(values)),
+                                [np.nan, -20, -60, np.nan, np.nan, np.nan])
+        self.assertTrue(np.isposinf(values[3]))
+        self.assertTrue(np.isnan(resample_max(np.array([]), 4)).all())
+
+    def test_waterfall_clips_without_wrapping_and_keeps_source_offsets(self):
+        waterfall = Waterfall(6)
+        for i in range(8):
+            waterfall.push(np.arange(6, dtype=float) + i * 6)
+        full = self.screen(6, 4)
+        waterfall.draw(full, 0, 0, 6, 4, 0, 48)
+        for x, y in ((-2, -1), (2, 2), (10, 10), (-10, -10)):
+            with self.subTest(x=x, y=y):
+                clipped = self.screen(4, 3)
+                waterfall.draw(clipped, x, y, 6, 4, 0, 48)
+                for yy in range(clipped.h):
+                    for xx in range(clipped.w):
+                        if 0 <= xx - x < 6 and 0 <= yy - y < 4:
+                            self.assertEqual(clipped.cells[yy][xx], full.cells[yy - y][xx - x])
+                        else:
+                            self.assertEqual(clipped.cells[yy][xx][0], " ")
+
+    def test_waterfall_missing_bins_never_become_full_scale_streaks(self):
+        waterfall = Waterfall(3)
+        waterfall.push(np.array([np.inf, -np.inf, np.nan]))
+        waterfall.push(np.array([np.nan, np.inf, -np.inf]))
+        scr = self.screen()
+        waterfall.draw(scr, 0, 0, 3, 1, -70, 0)
+        for cell in scr.cells[0][:3]:
+            self.assertEqual(cell[1:3], (theme.WATERFALL[0], theme.WATERFALL[0]))
+
+    def test_spectrum_cursor_clips_with_the_rest_of_the_plot(self):
+        for x, y in ((-20, -2), (30, 15)):
+            with self.subTest(x=x, y=y):
+                scr = self.screen(40, 20)
+                draw_spectrum(scr, x, y, 40, 8, np.full(34, -60.0),
+                              -70, 0, 2400, 2520, cursor_mhz=2400)
+                # A cursor above the canvas must not recolour its last rows.
+                if y < 0:
+                    self.assertTrue(all(cell[1] != theme.CURSOR for cell in scr.cells[-1]))
+
+    def test_collapsed_frequency_span_does_not_crash_on_a_marker(self):
+        scr = self.screen()
+        draw_spectrum(scr, 0, 0, 40, 8, np.full(34, -60.0), -70, 0, 2400, 2400,
+                      markers=[("signal", 2400, theme.CYAN)])
+
+    def test_precise_cursor_label_stays_inside_a_narrow_plot(self):
+        scr = self.screen()
+        draw_spectrum(scr, 0, 0, 14, 8, np.full(8, -60.0), -70, 0, 1000, 1002,
+                      cursor_mhz=1001.234567, frequency_digits=6)
+        self.assertEqual(scr.cells[6][5][0], " ")
+        self.assertEqual(scr.cells[6][6][0], "▲")
+
+    def test_status_keeps_device_or_error_when_no_right_field_fits(self):
+        for left in ("receiver unavailable", "a receiver error that exceeds the status line width"):
+            with self.subTest(left=left):
+                scr = self.screen(30)
+                draw_status_bar(scr, 0, left, "20 sweeps/s │ bw wide │ 12 fps")
+                self.assertEqual(scr.dump_text().splitlines()[0].strip(), left[:28])
 
     def test_segmented_overlay_text_stops_at_the_dialog_border(self):
         scr = self.screen()

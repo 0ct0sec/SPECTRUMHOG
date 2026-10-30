@@ -84,6 +84,7 @@ class AIOPowerUITests(unittest.TestCase):
         self.app = self.application
         self.app.controller = self.controller
         self.app.error = ""
+        self.app.refresh_error = ""
         self.app.restore_available = False
         self.assertFalse(self.app.pending)
         _, _, self.GLib, _, _, _ = self.bindings
@@ -189,6 +190,35 @@ class AIOPowerUITests(unittest.TestCase):
         self.assertTrue(self.app.switches["SDR"].get_sensitive())
         self.assertIn("Saved states unavailable", self.app.message.get_text())
         self.assertFalse(self.app.restore_button.get_sensitive())
+
+    def test_status_poll_error_clears_after_readback_recovers(self):
+        self.controller.read_error = OSError("Status temporarily unavailable")
+        self.app.refresh()
+        self.complete()
+        self.assertIn("Status temporarily unavailable", self.app.message.get_text())
+        self.assertTrue(self.app.message.get_style_context().has_class("error"))
+        self.assertFalse(self.app.switches["SDR"].get_sensitive())
+
+        self.controller.read_error = None
+        self.app.refresh()
+        self.complete()
+        self.assertNotIn("unavailable", self.app.message.get_text())
+        self.assertFalse(self.app.message.get_style_context().has_class("error"))
+        self.assertTrue(self.app.switches["SDR"].get_sensitive())
+        self.assertEqual(self.controller.calls, [])
+
+    def test_failed_user_action_survives_background_poll_recovery(self):
+        self.controller.write_error = PowerError("Simulated GPIO failure")
+        self.start_switch(True)
+        self.controller.proceed.set()
+        self.complete()
+        for failure in (OSError("Status temporarily unavailable"), None):
+            self.controller.read_error = failure
+            self.app.refresh()
+            self.complete()
+            self.assertIn("Simulated GPIO failure", self.app.message.get_text())
+            self.assertTrue(self.app.message.get_style_context().has_class("error"))
+        self.assertFalse(self.app.switches["SDR"].get_active())
 
 
 if __name__ == "__main__":

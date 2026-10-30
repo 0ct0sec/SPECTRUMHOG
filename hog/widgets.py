@@ -25,15 +25,19 @@ def resample_max(values: np.ndarray, width: int) -> np.ndarray:
     each column's span, so narrow peaks survive on a narrow screen."""
     n = len(values)
     if width <= 0 or n == 0:
-        return np.zeros(max(width, 0))
+        return np.full(max(width, 0), np.nan)
     if n == width:
         # A view of the engine's spectrum must not become the waterfall's buffer.
-        return np.array(values, dtype=float, copy=True)
+        out = np.array(values, dtype=float, copy=True)
+        out[~np.isfinite(out)] = np.nan
+        return out
     edges = np.linspace(0, n, width + 1)
     out = np.empty(width)
     for i in range(width):
         a, b = int(edges[i]), int(math.ceil(edges[i + 1]))
-        out[i] = values[a:max(b, a + 1)].max()
+        bins = values[a:max(b, a + 1)]
+        valid = bins[np.isfinite(bins)]
+        out[i] = valid.max() if valid.size else np.nan
     return out
 
 
@@ -90,9 +94,10 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
     if cursor_mhz is not None and f1 > f0 and f0 <= cursor_mhz <= f1:
         cx = plot_x + int((cursor_mhz - f0) / (f1 - f0) * (plot_w - 1))
         if plot_x <= cx < plot_x + plot_w:
-            for row in range(y, y + plot_h):
-                ch = scr.cells[row][cx][0]
-                scr.cell(cx, row, "┆" if ch in " ·" else ch, theme.CURSOR, None, True)
+            if 0 <= cx < scr.w:
+                for row in range(max(0, y), min(scr.h, y + plot_h)):
+                    ch = scr.cells[row][cx][0]
+                    scr.cell(cx, row, "┆" if ch in " ·" else ch, theme.CURSOR, None, True)
             cursor_label = (cx, "▲" + fmt_mhz(cursor_mhz, frequency_digits).removesuffix(" MHz"))
     # Flags sit above the trace. A short plot keeps two rows of them; a flag
     # that would still collide is dropped rather than drawn over another one.
@@ -100,7 +105,7 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
     occupied = [[] for _ in range(nmark)]
     flags = []
     for text, mhz, color in [*priority_markers, *sorted(markers, key=lambda m: m[1])]:
-        if not (f0 <= mhz <= f1):
+        if not (f1 > f0 and f0 <= mhz <= f1):
             continue
         mx = plot_x + int((mhz - f0) / (f1 - f0) * (plot_w - 1))
         label = " %s " % text[:12]
@@ -137,6 +142,7 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
                 scr.cell(mx, axis_y, "◆", theme.ORANGE, None, True)
     if cursor_label:
         cx, text = cursor_label
+        text = text[:plot_w]
         lx = min(max(plot_x, cx - 1), plot_x + plot_w - len(text))
         scr.put(lx, axis_y, text, theme.BLACK, theme.CURSOR, True)
     elif cursor_mhz is not None and f1 > f0 and not (f0 <= cursor_mhz <= f1):
@@ -196,23 +202,23 @@ class Waterfall:
         n = len(lut) - 1
         span = max(1e-9, hi_db - lo_db)
         floor = lut[0]
-        for line in range(h):
+        for line in range(max(0, -y), min(h, scr.h - y)):
             top = self.row_at(2 * line)
             bot = self.row_at(2 * line + 1)
             if top is None:
                 scr.fill(x, y + line, w, 1, " ", floor, floor)
                 continue
             ti = np.clip((top - lo_db) / span, 0, 1)
-            ti = np.where(np.isfinite(ti), ti, 0)
+            ti = np.where(np.isfinite(top), ti, 0)
             tidx = (ti * n).astype(int)
             if bot is None:
                 bidx = None
             else:
                 bi = np.clip((bot - lo_db) / span, 0, 1)
-                bi = np.where(np.isfinite(bi), bi, 0)
+                bi = np.where(np.isfinite(bot), bi, 0)
                 bidx = (bi * n).astype(int)
             row = scr.cells[y + line]
-            for i in range(min(w, self.width)):
+            for i in range(max(0, -x), min(w, self.width, scr.w - x)):
                 fg = lut[tidx[i]]
                 bg = floor if bidx is None else lut[bidx[i]]
                 row[x + i] = ("▀", fg, bg, False)
@@ -247,6 +253,7 @@ def draw_status_bar(scr: Screen, y: int, left: str, right: str = "", bg=theme.ST
     while right_fit and len(left) + len(right_fit) + 4 > scr.w:
         cut = right_fit.rfind(" │ ")
         if cut <= 0:
+            right_fit = ""
             break
         right_fit = right_fit[:cut]
     room = scr.w - 2 - (len(right_fit) + 1 if right_fit else 0)

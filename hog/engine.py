@@ -1192,7 +1192,13 @@ class Engine(threading.Thread):
         if s.aircraft_error:
             self._drain_cmds(0.1)
             return
-        if self._aircraft_decoder is None:
+        starting = self._aircraft_decoder is None
+        previous_error = s.error
+        if starting:
+            # readsb dates file samples from process startup. Finish USB
+            # tuning first so its latency does not age every decoded message.
+            self.radio.set_freq(aircraft.FREQUENCY_MHZ)
+            self.radio.sync()
             decoder = aircraft.Decoder(cancelled=lambda: self.stop_flag)
             try:
                 decoder.start()
@@ -1204,16 +1210,16 @@ class Engine(threading.Thread):
                 self._aircraft_failed(exc)
                 return
             self._aircraft_decoder = decoder
-            self.radio.set_freq(aircraft.FREQUENCY_MHZ)
-            self.radio.sync()
             with self.lock:
                 s.aircraft_snapshot = None
                 s.aircraft_status = "Receiving 1090 MHz - waiting for decoded aircraft"
         decoder = self._aircraft_decoder
         self._aircraft_streaming = True
         cap = self.radio.read_stream(aircraft.BLOCK_SAMPLES, 0)
-        if cap.rate_hz != aircraft.SAMPLE_RATE or abs(cap.mhz - aircraft.FREQUENCY_MHZ) > 1e-6:
-            raise HogError("Aircraft stream returned unexpected frequency or sample rate")
+        if (cap.rate_hz != aircraft.SAMPLE_RATE or not math.isfinite(cap.mhz) or
+                abs(cap.mhz - aircraft.FREQUENCY_MHZ) > 1e-6 or cap.n != aircraft.BLOCK_SAMPLES or
+                not isinstance(cap.iq, bytes) or len(cap.iq) != 2 * cap.n):
+            raise HogError("Aircraft stream returned unexpected frequency, sample rate or sample count")
         self._drain_cmds()
         if self.stop_flag or s.mode != "ADSB" or s.paused or self._aircraft_decoder is not decoder:
             return
@@ -1228,6 +1234,10 @@ class Engine(threading.Thread):
         with self.lock:
             s.aircraft_snapshot = snapshot
             s.aircraft_status = "Receiving 1090 MHz - readsb"
+            if starting and s.error == previous_error:
+                # Recovery is confirmed by a successful feed. Preserve an
+                # error from UI commands drained while this block was read.
+                s.error = ""
 
     def _stop_fm(self):
         """Drop queued sound and DSP history before any acquisition gap."""

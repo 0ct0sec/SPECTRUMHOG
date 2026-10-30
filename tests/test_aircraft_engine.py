@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Aircraft stream ownership, fixed tuning and decoder failure isolation."""
+from dataclasses import replace
 import threading
 import unittest
 from unittest.mock import Mock, patch
@@ -39,6 +40,49 @@ class AircraftEngineTests(unittest.TestCase):
         self.assertEqual(self.decoder.feed.call_count, 2)
         self.assertEqual(e.state.rate, 2)
         self.assertEqual(e.state.aircraft_snapshot, self.decoder.snapshot.return_value)
+
+    def test_slow_receiver_preparation_does_not_expire_new_telemetry(self):
+        e = self.engine()
+        now, started_at = 100.0, None
+
+        def prepare_receiver(*unused):
+            nonlocal now
+            now += aircraft.SOURCE_TTL / 2 + 0.5
+
+        def start_decoder():
+            nonlocal started_at
+            started_at = now
+
+        def decoder_snapshot():
+            # File-input telemetry starts at the decoder's process epoch;
+            # tuning latency after that epoch permanently ages its samples.
+            if now - started_at > aircraft.SOURCE_TTL:
+                raise HogError("Aircraft telemetry stopped updating")
+            return aircraft.Snapshot(messages=1, updated_at=started_at,
+                                     received_at=now, source_time=started_at,
+                                     decoder_started_at=started_at)
+
+        e.radio.set_freq.side_effect = prepare_receiver
+        e.radio.sync.side_effect = prepare_receiver
+        self.decoder.start.side_effect = start_decoder
+        self.decoder.snapshot.side_effect = decoder_snapshot
+
+        e._aircraft_once()
+
+        self.assertEqual(e.state.aircraft_error, "")
+        self.assertIsNotNone(e.state.aircraft_snapshot)
+        self.assertEqual(e.state.aircraft_snapshot.messages, 1)
+        self.assertAlmostEqual(now - e.state.aircraft_snapshot.updated_at, 0)
+
+    def test_receiver_preparation_failure_does_not_become_decoder_failure(self):
+        for operation in ("set_freq", "sync"):
+            with self.subTest(operation=operation):
+                e = self.engine()
+                getattr(e.radio, operation).side_effect = OSError("USB disconnected")
+                with self.assertRaisesRegex(OSError, "USB disconnected"):
+                    e._aircraft_once()
+                self.decoder.start.assert_not_called()
+                self.assertEqual(e.state.aircraft_error, "")
 
     def test_start_and_mode_entry_pin_frequency_and_c5_rejects(self):
         e = self.engine("LIVE", centre_mhz=145.5)
@@ -144,10 +188,63 @@ class AircraftEngineTests(unittest.TestCase):
 
     def test_unexpected_iq_settings_never_reach_decoder(self):
         e = self.engine()
-        e.radio.read_stream.return_value.rate_hz = 1024000
-        with self.assertRaises(HogError):
-            e._aircraft_once()
-        self.decoder.feed.assert_not_called()
+        valid = e.radio.read_stream.return_value
+        for changes in (
+                dict(rate_hz=1024000), dict(mhz=1089), dict(mhz=float("nan")),
+                dict(mhz=float("inf")), dict(n=0), dict(n=aircraft.BLOCK_SAMPLES - 1),
+                dict(iq=b"\0\0"), dict(iq=valid.iq[:-1]), dict(iq=valid.iq + b"\0\0"),
+                dict(iq=bytearray(valid.iq))):
+            with self.subTest(changes=list(changes)):
+                e.radio.read_stream.return_value = replace(valid, **changes)
+                with self.assertRaisesRegex(HogError, "Aircraft stream returned unexpected"):
+                    e._aircraft_once()
+                self.decoder.feed.assert_not_called()
+
+    def test_short_iq_block_closes_decoder_before_restarting_reception(self):
+        e = self.engine()
+        e._aircraft_once()
+        previous_decoder = self.decoder
+        previous_decoder.feed.reset_mock()
+        valid = e.radio.read_stream.return_value
+        e.radio.read_stream.return_value = replace(valid, iq=valid.iq[:-2])
+        e._wait = Mock(side_effect=lambda _: setattr(e, "stop_flag", True))
+
+        self.assertFalse(e._serve())
+
+        self.assertTrue(e.state.connected)
+        self.assertIn("Aircraft stream returned unexpected", e.state.error)
+        previous_decoder.feed.assert_not_called()
+        previous_decoder.close.assert_called_once()
+        e.radio.stop_stream.assert_called_once()
+        self.assertIsNone(e._aircraft_decoder)
+
+        fresh_decoder = Mock()
+        fresh_decoder.snapshot.return_value = aircraft.Snapshot()
+        self.decoder_class.return_value = fresh_decoder
+        e.radio.read_stream.return_value = valid
+        e.stop_flag = False
+        e._aircraft_once()
+
+        fresh_decoder.start.assert_called_once()
+        fresh_decoder.feed.assert_called_once_with(valid.iq)
+        self.assertIs(e._aircraft_decoder, fresh_decoder)
+        self.assertEqual(e.state.error, "")
+
+    def test_successful_reception_preserves_new_control_errors(self):
+        e = self.engine(error="old stream error")
+        cap = e.radio.read_stream.return_value
+
+        def invalid_tune(*unused):
+            e.post("tune", 1089)
+            return cap
+
+        e.radio.read_stream.side_effect = invalid_tune
+        e._aircraft_once()
+        self.assertIn("1090", e.state.error)
+        error = e.state.error
+        e.radio.read_stream.side_effect = None
+        e._aircraft_once()
+        self.assertEqual(e.state.error, error)
 
 
 if __name__ == "__main__":

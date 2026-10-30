@@ -545,11 +545,12 @@ class OverlayArrowTests(unittest.TestCase):
         cells, image = aircraft_map._overlay_plane((20, 10), 0, 40, 20, reserved, self.CELL, theme.LIME)
         self.assertTrue(cells)
         self.assertTrue(all(value is None for value in cells.values()))
-        col, row, cols, rows, payload = image
+        col, row, cols, rows, spill, payload = image
         self.assertTrue(payload.startswith("\x1bP0;1;0q"))
         self.assertTrue(all(col <= cx < col + cols and row <= cy < row + rows for cx, cy in cells))
         self.assertLessEqual(cols, 4)
         self.assertLessEqual(rows, 4)
+        self.assertIn(spill, (0, 1))
         self.assertIn((10, 5), cells)
         # Against the caption row the top cells are hidden, not painted over the text.
         cells, image = aircraft_map._overlay_plane((6, 2), 0, 40, 20, reserved, self.CELL, theme.LIME)
@@ -557,8 +558,8 @@ class OverlayArrowTests(unittest.TestCase):
         self.assertFalse(reserved.intersection(cells))
         self.assertGreaterEqual(image[1], 1)
         # Hidden cells make their own payload, the open sky its own.
-        clear = aircraft_map._overlay_plane((6, 12), 0, 40, 20, reserved, self.CELL, theme.LIME)[1][4]
-        self.assertNotEqual(clear, image[4])
+        clear = aircraft_map._overlay_plane((6, 12), 0, 40, 20, reserved, self.CELL, theme.LIME)[1][5]
+        self.assertNotEqual(clear, image[5])
         # Off the map entirely there is nothing to draw.
         self.assertEqual(aircraft_map._overlay_plane((6, 2), 0, 40, 20, set(range(0)) | {(c, r) for c in range(40) for r in range(20)},
                                                      self.CELL, theme.LIME), ({}, None))
@@ -621,3 +622,19 @@ class OverlayArrowTests(unittest.TestCase):
             targets = aircraft_map.draw(scr, 0, 0, 80, 24, receiver=(0, 0), rows=rows, selected=None, radius_nm=50)
         self.assertEqual(scr.images, [])
         self.assertTrue(targets)
+
+    def test_overlay_that_would_scroll_the_terminal_falls_back_to_glyphs(self):
+        # A map running off the bottom of the screen: a plane along its lowest
+        # rows keeps a glyph arrow, one in the middle keeps its overlay.
+        rows = [{"hex": "LOWLOW", "lat": -.8, "lon": 0, "track": 180},
+                {"hex": "MIDDLE", "lat": .05, "lon": 0, "track": 180}]
+        scr = self.screen((80, 26))
+        with patch("hog.aircraft_map._geography", return_value=aircraft_map_data.MapData()):
+            targets = aircraft_map.draw(scr, 0, 4, 80, 24, receiver=(0, 0), rows=rows, selected=None, radius_nm=50)
+        self.assertEqual(len(scr.images), 1)
+        glyphs = {a for x, y, a in targets if scr.cells[y][x][0] in aircraft_map.PIXEL_GLYPHS
+                  and scr.cells[y][x][1] == theme.LIME}
+        self.assertEqual(glyphs, {"LOWLOW"})
+        self.assertTrue(any(a == "MIDDLE" for _, _, a in targets))
+        for x, y, w, h, _, _ in scr.images:
+            self.assertLess(y + h, scr.h - 1)

@@ -97,7 +97,7 @@ class Screen:
                 self.out.fileno(), termios.TIOCGWINSZ, b"\0" * 8))
         except (OSError, ValueError, AttributeError):
             return None
-        if cols and rows and xpix and ypix and (cols, rows) == (self.w, self.h):
+        if (cols, rows) == (self.w, self.h) and xpix >= cols and ypix >= rows:
             return xpix // cols, ypix // rows
         return None
 
@@ -204,14 +204,16 @@ class Screen:
                 ch, _fg, _bg, _b = row[xx]
                 row[xx] = (ch, theme.SHADOW, theme.BLACK, False)
 
-    def image(self, x: int, y: int, w: int, h: int, payload: str) -> bool:
-        """Overlay a sixel `payload` with its top-left pixel in cell (x, y), spanning w by h cells.
+    def image(self, x: int, y: int, w: int, h: int, payload: str, spill: int = 0) -> bool:
+        """Overlay a sixel `payload` with its top-left pixel in cell (x, y), painting w by h cells.
 
         Register it after the cells it floats over: anything drawn across
-        those cells later in the frame hides it again. An overlay touching
-        the last row would scroll the terminal, so it is refused.
+        those cells later in the frame hides it again. `spill` counts rows
+        below the painted ones that the image data still reaches with
+        transparent pixels; they need no repainting, but an image touching
+        the last row would scroll the terminal, so such an overlay is refused.
         """
-        if w < 1 or h < 1 or x < 0 or y < 0 or x + w > self.w or y + h >= self.h:
+        if w < 1 or h < 1 or x < 0 or y < 0 or x + w > self.w or y + h + max(0, spill) >= self.h:
             return False
         self.images.append((x, y, w, h, payload, self._under(x, y, w, h)))
         return True
@@ -261,9 +263,20 @@ class Screen:
                     x += 1
                 runs.append((y, start, x))
         shown = {img[:5] for img in self._shown}
-        for x, y, w, h, payload, _ in images:
-            touched = any(y <= ry < y + h and rx0 < x + w and rx1 > x for ry, rx0, rx1 in runs)
-            if full or touched or (x, y, w, h, payload) not in shown:
+        repaint = [full or img[:5] not in shown
+                   or any(img[1] <= ry < img[1] + img[3] and rx0 < img[0] + img[2] and rx1 > img[0]
+                          for ry, rx0, rx1 in runs)
+                   for img in images]
+        # Repainting one overlay puts it above those registered after it, so
+        # every later overlapping overlay is repainted too, in order.
+        for i, (x, y, w, h, _, _) in enumerate(images):
+            if repaint[i]:
+                for j in range(i + 1, len(images)):
+                    jx, jy, jw, jh = images[j][:4]
+                    if jx < x + w and jx + jw > x and jy < y + h and jy + jh > y:
+                        repaint[j] = True
+        for (x, y, w, h, payload, _), again in zip(images, repaint):
+            if again:
                 out.append("%s[%d;%dH%s" % (ESC, y + 1, x + 1, payload))
         self._shown = images
         if out:

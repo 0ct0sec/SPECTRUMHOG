@@ -253,7 +253,8 @@ sixel graphics (foot, WezTerm, xterm, recent VTE) each arrow is a small
 anti-aliased image turned to its exact track and floated over the map, so
 every heading shows the same shape with the geography visible around it;
 the terminal is asked at start-up and `SPECTRUMHOG_SIXEL=0` or `=1` in the
-environment overrides its answer. Elsewhere arrows are filled on a finer
+environment overrides its answer (overlays also need the terminal to report
+its cell size in pixels, which multiplexers may not). Elsewhere arrows are filled on a finer
 2-by-3 sextant grid within their cells; that terminal must draw Unicode 13
 sextants (foot, kitty, WezTerm and recent VTE do so without font support).
 Labels remain ordinary terminal text.

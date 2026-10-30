@@ -103,6 +103,59 @@ class ScreenOverlayTests(unittest.TestCase):
         scr = self.screen()
         self.assertIsNone(scr.cell_px)
         self.assertFalse(scr.sixel)
+        import struct
+        scr.resize((60, 27))
+        out, scr.out = scr.out, unittest.mock.Mock(fileno=lambda: 1)
+        try:
+            for reported, expected in (((27, 60, 600, 594), (10, 22)), ((27, 60, 0, 0), None),
+                                       ((27, 60, 59, 594), None), ((24, 80, 800, 528), None)):
+                with unittest.mock.patch("hog.screen.fcntl.ioctl", return_value=struct.pack("HHHH", *reported)):
+                    self.assertEqual(scr._cell_pixels(), expected, reported)
+        finally:
+            scr.out = out
+
+    def test_spill_rows_count_for_scrolling_but_not_for_repainting(self):
+        scr = self.screen()
+        # Rows 0-7: data reaching row 7 would scroll, data reaching row 6 is fine.
+        self.assertFalse(scr.image(0, 6, 2, 1, "SPILL", spill=1))
+        self.assertTrue(scr.image(0, 5, 2, 1, "SPILL", spill=1))
+        scr.flush()
+        self.take(scr)
+        scr.clear()
+        scr.put(0, 6, "info changes")
+        scr.image(0, 5, 2, 1, "SPILL", spill=1)
+        scr.flush()
+        out = self.take(scr)
+        self.assertIn("changes", out)
+        self.assertNotIn("SPILL", out)
+
+    def test_repainting_a_lower_overlay_repaints_the_ones_stacked_on_it(self):
+        scr = self.screen()
+        scr.image(1, 1, 4, 2, "UNDER")
+        scr.image(3, 2, 4, 2, "ABOVE")
+        scr.image(12, 1, 2, 2, "APART")
+        scr.flush()
+        self.take(scr)
+        scr.clear()
+        scr.put(1, 1, "x")   # under UNDER only
+        scr.image(1, 1, 4, 2, "UNDER")
+        scr.image(3, 2, 4, 2, "ABOVE")
+        scr.image(12, 1, 2, 2, "APART")
+        scr.flush()
+        out = self.take(scr)
+        self.assertLess(out.index("UNDER"), out.index("ABOVE"))
+        self.assertNotIn("APART", out)
+        # A change under the top overlay alone leaves the lower one in place.
+        scr.clear()
+        scr.put(1, 1, "x")
+        scr.put(6, 3, "y")   # under ABOVE only
+        scr.image(1, 1, 4, 2, "UNDER")
+        scr.image(3, 2, 4, 2, "ABOVE")
+        scr.image(12, 1, 2, 2, "APART")
+        scr.flush()
+        out = self.take(scr)
+        self.assertIn("ABOVE", out)
+        self.assertNotIn("UNDER", out)
 
     def test_overlay_is_written_after_the_cells_and_only_when_needed(self):
         scr = self.screen()

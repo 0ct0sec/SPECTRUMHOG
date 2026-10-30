@@ -26,7 +26,7 @@ def estimate_hits(screen, targets):
 
 def plane_cells(screen, targets):
     return {(x, y): screen.cells[y][x][0] for x, y, _ in targets
-            if "\u2801" <= screen.cells[y][x][0] <= "\u28ff"}
+            if screen.cells[y][x][0] in aircraft_map.PIXEL_GLYPHS}
 
 
 class AircraftMapMotionTests(unittest.TestCase):

@@ -239,17 +239,19 @@ A lost or stale fix is shown explicitly; no receiver position is invented.
 Press `m` to switch between map and list. On the map, `-`/`+` changes the
 range from 5 to 200 nautical miles, and `w` toggles labels.
 Up/Down selects aircraft, Enter opens telemetry, and clicking an aircraft
-or its caption selects it. Pixel-art plane icons face one of sixteen
-headings, the nearest to the exact on-screen direction of the reported
-ground track; captions show callsign (or address), altitude, ground speed and
-true track where space permits. Unknown track uses a generic plane symbol
-and `TRK --`. This view shows received broadcasts; a plane icon or callsign
-does not establish aircraft type or military affiliation. A scale bar and
-the `RX` marker anchor the map. Only the selected aircraft shows its observed
-trail, keeping the geography readable without radar rings or velocity lines.
-Map lines, planes, trails and landmark dots are solid: each terminal cell
-holds a 2-by-2 grid of quadrant block pixels, drawn as unbroken strokes one
-pixel thin. Labels remain ordinary terminal text.
+or its caption selects it. Solid triangle arrows point along the exact
+on-screen direction of the reported ground track; captions show callsign (or
+address), altitude, ground speed and true track where space permits. Unknown
+track uses a generic plane symbol and `TRK --`. This view shows received
+broadcasts; an arrow or callsign does not establish aircraft type or
+military affiliation. A scale bar and the `RX` marker anchor the map. Only
+the selected aircraft shows its observed trail, keeping the geography
+readable without radar rings or velocity lines. Map lines, trails and
+landmark dots are solid: each terminal cell holds a 2-by-2 grid of quadrant
+block pixels, drawn as unbroken strokes one pixel thin. Arrows are filled on
+a finer 2-by-3 sextant grid within their cells for smoother edges; the
+terminal must draw Unicode 13 sextants (foot, kitty, WezTerm and recent VTE
+do so without font support). Labels remain ordinary terminal text.
 
 Live positions use short dead reckoning when ground speed, ground track,
 and recent position/message ages are available: at most 15 seconds after the

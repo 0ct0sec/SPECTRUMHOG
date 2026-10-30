@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""North-up aircraft chart drawn with four solid quadrant pixels per terminal cell."""
+"""North-up aircraft chart: solid quadrant pixels and triangle arrows for aircraft."""
 import math
 from functools import lru_cache
 
@@ -7,11 +7,35 @@ from . import aircraft_map_data, aircraft_motion, aircraft_view, theme
 from .aircraft_motion import destination
 
 RANGES_NM = (5, 10, 25, 50, 100, 200)
-SUBCOLS, SUBROWS = 2, 2          # pixels across and down each terminal cell
-# Quadrant block for a pixel mask: bit 1 top-left, 2 top-right, 4 bottom-left,
-# 8 bottom-right. Every pattern exists, so lines and icons stay unbroken.
+SUBCOLS, SUBROWS = 2, 2          # map pixels across and down each terminal cell
+# Quadrant block for a map pixel mask: bit 1 top-left, 2 top-right,
+# 4 bottom-left, 8 bottom-right. Every pattern exists, so lines stay unbroken.
 GLYPHS = tuple(" ▘▝▀▖▌▞▛▗▚▐▜▄▙▟█")
-PIXEL_GLYPHS = frozenset(GLYPHS[1:])
+
+
+def _sextant(mask):
+    """Solid glyph for a 2-by-3 mask, bit 1 top-left through bit 32 bottom-right.
+
+    Symbols for Legacy Computing leave out the four patterns that the older
+    block elements already provide. Terminals draw these themselves (foot,
+    kitty, WezTerm, recent VTE); no font is needed.
+    """
+    if mask == 0:
+        return " "
+    if mask == 63:
+        return "█"
+    if mask == 21:
+        return "▌"
+    if mask == 42:
+        return "▐"
+    return chr(0x1FB00 + mask - 1 - (mask > 21) - (mask > 42))
+
+
+# Aircraft arrows use a finer 2-by-3 grid inside their own cells, so their
+# edges are smoother than the coarse map lines they sit on.
+ARROW_COLS, ARROW_ROWS = 2, 3
+ARROW_GLYPHS = tuple(_sextant(mask) for mask in range(64))
+PIXEL_GLYPHS = frozenset(GLYPHS[1:]) | frozenset(ARROW_GLYPHS[1:])
 _MAP_COLORS = {"border": (72, 62, 88), "river": (28, 80, 112),
                "lake": (40, 112, 144), "coast": (56, 144, 168)}
 _TRAIL_COLOR = (60, 82, 72)
@@ -20,64 +44,54 @@ _TRAIL_COLOR = (60, 82, 72)
 _INK_PRIORITY = {ink: rank for rank, ink in enumerate(
     (*_MAP_COLORS.values(), _TRAIL_COLOR, theme.DIM, theme.PURPLE), 1)}
 
-# Pixel-art plane icons, drawn by hand for headings 0, 22.5, 45, 67.5 and 90
-# degrees on 1:2 pixels; the other eleven headings are mirrors and flips.
-# Strokes are one cell thick (two pixels across, one down) and steps hide
-# under the wing crossing, so the nose, wings and tail bar stay distinct.
-HEADINGS = 16
-_FRAMES = (
-    ("     ##     ",
-     "     ##     ",
-     "############",
-     "     ##     ",
-     "     ##     ",
-     "   ######   "),
-    ("        ##  ",
-     "       ##   ",
-     "########    ",
-     "     #######",
-     "    ##      ",
-     " ######     "),
-    ("    ##        ",
-     "      ##   ## ",
-     "        ###   ",
-     "      ### ##  ",
-     "##  ###     ##",
-     "  ###         ",
-     "    ##        "),
-    ("     ##     ",
-     "      ######",
-     "##  #####   ",
-     "####    ##  ",
-     "  ##     ## "),
-    ("      ##    ",
-     "##    ##    ",
-     "############",
-     "##    ##    ",
-     "      ##    "),
-)
+# Solid triangle arrow in square units (one unit is an arrow pixel width,
+# half a cell), pointing forward with its centroid on the aircraft position:
+# 5.25 cells long and 4.5 cells wide. A filled convex shape keeps a clean
+# edge at any heading when sampled by pixels taller than they are wide.
+_ARROW = ((0.0, 7.0), (4.5, -3.5), (-4.5, -3.5))
+_ASPECT = 2 * ARROW_COLS / ARROW_ROWS  # arrow pixel height over width in a 1:2 cell
+_REACH = 8                             # pixel columns searched either side of the centre
+_SAMPLES = 4                           # coverage samples across each pixel axis
 
 
-def _frame(heading):
-    """Lit pixels of the icon for one of HEADINGS directions, and its size."""
-    step = heading % (HEADINGS // 2)
-    rows = _FRAMES[min(step, HEADINGS // 2 - step)]
-    width, height = len(rows[0]), len(rows)
-    pixels = {(column, row) for row, line in enumerate(rows)
-              for column, char in enumerate(line) if char != " "}
-    if HEADINGS // 4 < heading < 3 * HEADINGS // 4:   # southern half: flip top to bottom
-        pixels = {(column, height - 1 - row) for column, row in pixels}
-    if heading > HEADINGS // 2:                       # western half: mirror left to right
-        pixels = {(width - 1 - column, row) for column, row in pixels}
-    return width, height, frozenset(pixels)
+def _covers(polygon, right, forward):
+    """Convex polygon containment, edges included."""
+    side = 0
+    for (ax, ay), (bx, by) in zip(polygon, polygon[1:] + polygon[:1]):
+        cross = (bx - ax) * (forward - ay) - (by - ay) * (right - ax)
+        if abs(cross) < 1e-9:
+            continue
+        if side == 0:
+            side = 1 if cross > 0 else -1
+        elif (cross > 0) != (side > 0):
+            return False
+    return True
 
 
-FRAMES = tuple(_frame(heading) for heading in range(HEADINGS))
+@lru_cache(maxsize=360)
+def _sprite(degrees):
+    """Pixel offsets of the arrow heading `degrees` clockwise from up.
 
-
-def _heading(angle):
-    """Nearest icon heading for an on-screen track in radians clockwise from up."""
-    return round(math.degrees(angle) / (360 / HEADINGS)) % HEADINGS
+    The centre sits between two pixel columns on a pixel row, so cardinal
+    headings come out symmetric. Pixel (dx, dy) spans x in [dx - 1, dx] and
+    y in [(dy - 1/2) a, (dy + 1/2) a] units for pixel aspect a; it is lit
+    when at least half of it lies inside the arrow.
+    """
+    angle = math.radians(degrees)
+    cosine, sine = math.cos(angle), math.sin(angle)
+    rows = math.ceil(_REACH / _ASPECT)
+    offsets = []
+    for dy in range(-rows, rows + 1):
+        for dx in range(-_REACH, _REACH + 2):
+            hits = 0
+            for i in range(_SAMPLES):
+                x = dx - 1 + (i + .5) / _SAMPLES
+                for j in range(_SAMPLES):
+                    y = (dy - .5 + (j + .5) / _SAMPLES) * _ASPECT
+                    hits += _covers(_ARROW, x * cosine + y * sine, x * sine - y * cosine)
+            if 2 * hits >= _SAMPLES * _SAMPLES:
+                offsets.append((dx, dy))
+    return tuple(offsets)
 
 
 def _cell(point):
@@ -180,23 +194,24 @@ def _trail(pixels, segments, point):
 
 
 def _plane(p, angle, mw, mh, reserved):
-    """Place the icon nearest to the on-screen track, centred on the position.
+    """Rasterize the arrow turned to its on-screen track, centred on the position.
 
-    Return pixel masks per terminal cell, skipping cells reserved for text.
-    An unknown ground track uses a generic aircraft symbol instead.
+    `p` is in map pixels. Return arrow-grid masks per terminal cell, skipping
+    cells reserved for text. An unknown ground track uses a generic aircraft
+    symbol instead.
     """
     if angle is None:
         px, py = round(p[0]), round(p[1])
         cell = _cell((px, py))
         return {cell: 0} if 0 <= px < mw * SUBCOLS and 0 <= py < mh * SUBROWS and cell not in reserved else {}
-    width, height, pixels = FRAMES[_heading(angle)]
-    left, top = math.floor(p[0] - width / 2 + .5), math.floor(p[1] - height / 2 + .5)
+    px = math.floor(p[0] * ARROW_COLS / SUBCOLS)
+    py = round(p[1] * ARROW_ROWS / SUBROWS)
     cells = {}
-    for column, row in pixels:
-        xx, yy = left + column, top + row
-        cell = _cell((xx, yy))
-        if 0 <= xx < mw * SUBCOLS and 0 <= yy < mh * SUBROWS and cell not in reserved:
-            cells[cell] = cells.get(cell, 0) | _pixel_bit(xx, yy)
+    for dx, dy in _sprite(round(math.degrees(angle)) % 360):
+        xx, yy = px + dx, py + dy
+        cell = xx // ARROW_COLS, yy // ARROW_ROWS
+        if 0 <= xx < mw * ARROW_COLS and 0 <= yy < mh * ARROW_ROWS and cell not in reserved:
+            cells[cell] = cells.get(cell, 0) | 1 << ((yy % ARROW_ROWS) * ARROW_COLS + xx % ARROW_COLS)
     return cells
 
 
@@ -386,7 +401,7 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
     # Estimate captions/badges reserve their own cells beside the silhouettes.
     for row, p, ink, cells, pos in sorted(visible, key=lambda item: item[0]["hex"] == selected):
         for (px, py), mask in cells.items():
-            glyph = GLYPHS[mask] if mask else "✈"
+            glyph = ARROW_GLYPHS[mask] if mask else "✈"
             scr.cell(x + px, y + py, glyph, ink, theme.BG, row["hex"] == selected)
             targets[x + px, y + py] = row["hex"]
 

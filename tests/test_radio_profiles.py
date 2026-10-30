@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import Mock
 
@@ -297,3 +298,41 @@ class ProfileAcquisitionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LiveSnapshotPacingTests(unittest.TestCase):
+    """A USB-local receiver answers a snapshot in milliseconds; the engine must
+    not spin at hundreds of spectra per second for a twelve-frame display."""
+
+    def _live_engine(self, profile, centre):
+        eng = engine(profile)
+        eng.state.mode = "LIVE"
+        eng.state.centre_mhz = centre
+        eng.radio = Mock()
+        eng.radio.spec.return_value = Spectrum(centre, 1024, profile.rates[0],
+                                               np.full(1024, -6000, dtype="<i2").tobytes())
+        eng._drain_cmds = Mock(wraps=eng._drain_cmds)
+        return eng
+
+    def test_aiov2_snapshots_are_paced_while_queued_commands_still_apply(self):
+        eng = self._live_engine(AIOV2_PROFILE, 99.125)
+        eng.post("peak_hold", False)
+        started = time.monotonic()
+        eng._live_once()
+        elapsed = time.monotonic() - started
+        self.assertEqual(eng._drain_cmds.call_count, 1)
+        block = eng._drain_cmds.call_args.args[0]
+        self.assertGreater(block, 0.0)
+        self.assertLessEqual(block, AIOV2_PROFILE.live_period_s)
+        self.assertFalse(eng.state.peak_hold)
+        self.assertLess(elapsed, 1.0)
+        self.assertLessEqual(eng.state.frames_per_s, 1 / AIOV2_PROFILE.live_period_s + 1e-9)
+        self.assertGreater(eng.state.frames_per_s, 1 / AIOV2_PROFILE.live_period_s - 1.0)
+        self.assertIsNotNone(eng.state.live)
+
+    def test_c5_snapshots_keep_the_receiver_round_trip_as_their_rate(self):
+        eng = self._live_engine(C5_PROFILE, 2437)
+        eng._live_once()
+        eng._drain_cmds.assert_not_called()
+        self.assertEqual(C5_PROFILE.live_period_s, 0.0)
+        self.assertGreater(eng.state.frames_per_s, 1 / AIOV2_PROFILE.live_period_s)

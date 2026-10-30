@@ -1470,6 +1470,9 @@ class Engine(threading.Thread):
         sp = self.radio.spec(s.rate, s.nfft, s.navg)
         acquired_at = time.monotonic()
         dt = acquired_at - t
+        # The profile's period paces receivers whose snapshot returns in a few
+        # milliseconds; the displayed rate is the paced one.
+        period = max(dt, s.profile.live_period_s)
         db = np.frombuffer(sp.bins, dtype="<i2").astype(float) / 100.0
         m = len(db) // 2
         db[m - 1:m + 2] = np.minimum(db[m - 1:m + 2], (db[m - 3] + db[m + 3]) / 2.0)
@@ -1482,10 +1485,13 @@ class Engine(threading.Thread):
             s.live_f0, s.live_f1 = sp.mhz - fs / 2.0 - half_bin, sp.mhz + fs / 2.0 - half_bin
             s.live_rows += 1
             s.live_measurement = self._measure_spectrum(db, s.live_f0, s.live_f1, "snap", acquired_at)
-            s.frames_per_s = 0.9 * s.frames_per_s + 0.1 / max(dt, 1e-3) if s.frames_per_s else 1.0 / max(dt, 1e-3)
+            s.frames_per_s = 0.9 * s.frames_per_s + 0.1 / max(period, 1e-3) if s.frames_per_s else 1.0 / max(period, 1e-3)
             if s.peak_hold:
                 s.live_peak = db.copy() if s.live_peak is None or len(s.live_peak) != len(db) else np.maximum(s.live_peak, db)
             self._push_row(db, acquired_at)
+        if period > dt:
+            # Wait on the command queue, so queued UI intent still applies at once.
+            self._drain_cmds(period - dt)
 
     def _measure_spectrum(self, db, f0, f1, kind, acquired_at, rows=None):
         """Record acquired spectra, independently of the UI clock. Lock held.

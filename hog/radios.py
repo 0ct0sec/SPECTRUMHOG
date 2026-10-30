@@ -18,6 +18,11 @@ class RadioProfile:
     modes: tuple
     continuous: bool
     capture_description: str
+    # Shortest time between LIVE snapshot spectra. Zero lets the receiver's
+    # round trip set the rate. A receiver on the host's own USB bus answers in
+    # a few milliseconds and needs a limit, or the engine spins at hundreds of
+    # spectra per second for a terminal that draws twelve frames.
+    live_period_s: float = 0.0
 
 
 C5_BANDS = {
@@ -51,4 +56,5 @@ AIOV2_PROFILE = RadioProfile(
     rx_windows=((0.1, 1740),), bandwidths=(0,), default_band="fm",
     tune_step=0.01, frequency_digits=6, modes=("PANO", "LIVE", "FM", "NFM", "AM", "ADSB", "TETRA"), continuous=False,
     capture_description="SPECTRUMHOG capture from AIO v2 RTL-SDR (signed I/Q, standard orientation)",
+    live_period_s=0.04,
 )

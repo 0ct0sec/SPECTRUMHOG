@@ -679,6 +679,11 @@ BLE catcher 50 packets/s with valid CRC on one channel, Wi-Fi survey of 22
 networks in 1.5 s. See `the operator manual` for the USB quirk of the CM5
 host and the flashing procedure.
 
+AIO v2 RTL-SDR, measured 2026-10-30 on the same uConsole: FM panorama (20
+steps of 1 MHz) 0.9 sweeps/s, live 1024-point snapshots paced to 25 fps,
+ADS-B and TETRA streams at 2.4 MS/s through readsb and hog-tetra-rx. The
+per-step timing is in `the operator manual`.
+
 ## Licence
 
 GPL-3.0. The firmware is a derivative of GPL-3.0 work by ESPARGOS and ESPsoup;

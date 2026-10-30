@@ -107,6 +107,7 @@ def make_application(controller=None):
             self.restore_available = False
             self.timer = None
             self.error = ""
+            self.refresh_error = ""
 
         @staticmethod
         def label(text, css=None):
@@ -271,15 +272,20 @@ def make_application(controller=None):
                                        timeout=2, check=False, capture_output=True)
                     except (OSError, subprocess.TimeoutExpired):
                         pass  # The regular 15-second refresh remains available.
-                GLib.idle_add(self.finished, states, available, error)
+                GLib.idle_add(self.finished, states, available, error, mutation)
 
             threading.Thread(target=work, daemon=True).start()
 
-        def finished(self, states, available, error):
+        def finished(self, states, available, error, mutation):
             self.states, self.restore_available = states, available
             self.pending = False
-            if error:
+            if mutation:
                 self.error = error
+                self.refresh_error = ""
+            else:
+                # Poll failures describe the latest observation. A recovered
+                # poll must clear them without hiding a failed user action.
+                self.refresh_error = error
             if self.window:
                 self.render()
             self.release()
@@ -306,12 +312,13 @@ def make_application(controller=None):
             self.save_button.set_sensitive(not self.pending and not radios_off and
                                            all(self.states[r] is not None for r in RADIO_RAILS))
             self.restore_button.set_sensitive(not self.pending and self.restore_available)
-            message = self.error or ("Cannot read module power. Check pinctrl access." if unknown else
+            error = self.error or self.refresh_error
+            message = error or ("Cannot read module power. Check pinctrl access." if unknown else
                                     "Previous radio settings saved." if self.restore_available else
                                     "Switch off unused modules to save battery.")
             self.message.set_text(message)
             context = self.message.get_style_context()
-            (context.add_class if self.error or unknown else context.remove_class)("error")
+            (context.add_class if error or unknown else context.remove_class)("error")
 
     return PowerApplication()
 

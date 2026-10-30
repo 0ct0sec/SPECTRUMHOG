@@ -35,7 +35,7 @@ KEYMAP = {
     "\x1bOP": "F1", "\x1bOQ": "F2", "\x1bOR": "F3", "\x1bOS": "F4", "\x1b[11~": "F1", "\x1b[12~": "F2",
     "\x1b[13~": "F3", "\x1b[14~": "F4", "\x1b[15~": "F5", "\x1b[17~": "F6", "\x1b[18~": "F7", "\x1b[19~": "F8",
     "\x1b[20~": "F9", "\x1b[21~": "F10", "\x1b": "ESC", "\r": "ENTER", "\n": "ENTER", "\t": "TAB", "\x7f": "BACKSPACE",
-    "\x03": "CTRL-C", " ": "SPACE",
+    "\x03": "CTRL-C", "\x08": "BACKSPACE", " ": "SPACE",
 }
 HELP = [
     ("MODES", theme.OVERLAY_TITLE),
@@ -169,7 +169,7 @@ def help_lines(width: int, aiov2: bool = False):
     lw = max(len(plain(ln)) for ln in _HELP_LEFT)
     rw = max(len(plain(ln)) for ln in _HELP_RIGHT)
     if lw + gap + rw > width - 8:
-        return HELP
+        return wrap_lines(HELP, max(20, width - 10))
     rows = []
     n = max(len(_HELP_LEFT), len(_HELP_RIGHT))
     for i in range(n):
@@ -406,6 +406,8 @@ class App:
         return f0 + (col - x) / (w - 1) * (f1 - f0)
 
     def _handle_mouse(self, btn: int, x: int, y: int, down: bool):
+        if self.scr.w < 40 or self.scr.h < 12:
+            return
         if self.overlay is not None or self.tune_entry is not None or not down:
             return
         kind = btn & ~0b11100  # drop shift, alt, ctrl
@@ -433,6 +435,13 @@ class App:
         if mhz is not None:
             self._pointer_mhz = round(mhz, self.state.profile.frequency_digits)
 
+    def _flush_pointer_tune(self):
+        if self._pointer_mhz is not None:
+            # Adjacent drag events coalesce, but a later keyboard command
+            # must follow the tune. State may lag earlier queued commands.
+            self.engine.post("centre", self._pointer_mhz)
+            self._pointer_mhz = None
+
     # ------------------------------------------------------------ actions
     def say(self, text: str, seconds: float = 2.0):
         self.toast = text
@@ -445,7 +454,7 @@ class App:
             supported = "SURVEYCHAN" in s.radio_caps
             connected = s.connected
             scope = s.survey_scope
-        return [
+        lines = [
             "Band:     %s" % {0: "both bands", 2: "2.4 GHz", 5: "5 GHz"}[band],
             "Channel:  %s" % (str(channel) if channel else "all"),
             "Dwell:    %d ms per channel" % dwell,
@@ -456,6 +465,7 @@ class App:
             "Single-channel scan needs SURVEYCHAN firmware." if connected and not supported else "Enter runs the scan; settings also apply to key 5.",
             "Last scan: %s" % (scope or "none"),
         ]
+        return wrap_lines(lines, max(20, min(self.scr.w - 4, 66) - 4))
 
     def _radio_lines(self):
         with self.lock:
@@ -500,7 +510,7 @@ class App:
                   "", "r refresh status   l toggle board LED", "S survey settings   Esc close"]
         if error:
             lines += [clean_text(error, 100)]
-        return lines
+        return wrap_lines(lines, max(20, min(self.scr.w - 4, 66) - 4))
 
     def _capture_lines(self):
         with self.lock:
@@ -526,10 +536,9 @@ class App:
             self._help_width = self.scr.w
             self.overlay = widgets.Overlay("SPECTRUMHOG %s  HELP" % VERSION, help_lines(self.scr.w, s.profile.key == "aiov2"), footer="Esc close")
         elif kind == "log":
-            with self.lock:
-                lines = list(s.log)[-60:]
-            self.overlay = widgets.Overlay("LOG", lines or ["(empty)"], width=min(self.scr.w - 4, 100),
-                                           footer="Esc close", follow_end=bool(lines))
+            self.overlay = widgets.Overlay("LOG", [], width=min(self.scr.w - 4, 100),
+                                           footer="Esc close", follow_end=True)
+            self._refresh_log_overlay()
         elif kind == "survey":
             self.overlay = widgets.Overlay("PASSIVE WI-FI SURVEY", self._survey_lines(),
                                            width=min(self.scr.w - 4, 66), footer="Enter scan  Esc close")
@@ -542,10 +551,9 @@ class App:
             with self.lock:
                 aps = list(s.aps)
             self._menu_aps = aps
-            lines = ["%-17s %6s %5s %4s  %s" % ("BSSID", "MHz", "dBm", "BW", "SSID")]
-            lines += ["%-17s %6d %5d %4d  %s" % (a[0], a[1], a[2], a[3], a[4]) for a in aps] or ["no survey yet: press 5"]
-            self.overlay = widgets.Overlay("WI-FI NETWORKS (%d)" % len(aps), lines, width=min(self.scr.w - 4, 80),
+            self.overlay = widgets.Overlay("WI-FI NETWORKS (%d)" % len(aps), [], width=min(self.scr.w - 4, 80),
                                            footer="Enter tune  Esc close", selectable=bool(aps), select_min=1 if aps else 0)
+            self._refresh_ap_overlay()
         elif kind == "capture":
             self.overlay = widgets.Overlay("CAPTURE I/Q", self._capture_lines(),
                 footer="Enter / Esc")
@@ -574,6 +582,26 @@ class App:
                                            footer="8 dB over the floor is busy   Enter tune  Esc",
                                            selectable=bool(chans), select_min=1 if chans else 0)
         self.overlay_kind = kind
+
+    def _refresh_log_overlay(self):
+        with self.lock:
+            lines = list(self.state.log)[-60:]
+        self.overlay.width = min(self.scr.w - 4, 100)
+        self.overlay.lines = wrap_lines(lines or ["(empty)"], self.overlay.width - 4)
+
+    def _refresh_ap_overlay(self):
+        """Keep one row per frozen network while making room for its name."""
+        self.overlay.width = min(self.scr.w - 4, 80)
+        body_width = self.overlay.width - 4
+        if body_width >= 55:
+            lines = ["%-17s %6s %5s %4s  %s" % ("BSSID", "MHz", "dBm", "BW", "SSID")]
+            lines += ["%-17s %6d %5d %4d  %s" % (a[0], a[1], a[2], a[3], a[4]) for a in self._menu_aps]
+        else:
+            lines = [" MHz  dBm SSID"]
+            lines += ["%4d %4d %s" % (a[1], a[2], a[4] or "(hidden)") for a in self._menu_aps]
+        if not self._menu_aps:
+            lines.append("no survey yet: press 5")
+        self.overlay.lines = lines
 
     def _refresh_signal_overlay(self):
         """Reflow the frozen selection list; each carrier keeps exactly one row."""
@@ -721,6 +749,7 @@ class App:
             if key in ("q", "F10"):
                 self.quit = True
             return
+        self._flush_pointer_tune()
         if self.tune_entry is not None and (self.overlay is None or self.overlay_kind == "vtx"):
             if key == "ESC":
                 self.tune_entry = None
@@ -791,6 +820,8 @@ class App:
                     self.overlay.move(step)
                 else:
                     self.overlay.scroll_by(step)
+                    if self.overlay_kind == "log" and key == "END":
+                        self.overlay.user_scrolled = False
             elif key == "ENTER":
                 if self.overlay_kind == "survey":
                     e.post("mode", "WIFI")
@@ -1305,6 +1336,8 @@ class App:
         scr, s = self.scr, self.state
         scr.clear()
         self._plot = None
+        self._aircraft_targets = []
+        self._aircraft_timeline = None
         if s.mode != "ADSB" and self._aircraft_history.oldest_at is not None:
             self._aircraft_history.observe(None, available=False)
         if self._draw_size_warning():
@@ -1386,9 +1419,9 @@ class App:
         if last_capture and last_capture != getattr(self, "_seen_capture", ""):
             self._seen_capture = last_capture
             self.say("saved %s" % os.path.basename(last_capture), 3.0)
-        mode_items = [("1", "2.4G"), ("2", "5G"), ("3", "LIVE"), ("4", "BLE"), ("5", "WIFI"), ("6", "VTX"), ("i", "Radio"), ("H", "Help"), ("Q", "Quit")]
+        mode_items = [("1", "2.4G"), ("2", "5G"), ("3", "LIVE"), ("4", "BLE"), ("5", "WIFI"), ("6", "VTX"), ("i", "Radio"), ("h", "Help"), ("q", "Quit")]
         if profile.key == "aiov2":
-            mode_items = [("1", "FM"), ("2", "Band"), ("3", "LIVE"), ("4", "FM audio"), ("5", "NFM"), ("6", "AM"), ("7", "Aircraft"), ("8", "TETRA"), ("i", "Radio"), ("H", "Help"), ("Q", "Quit")]
+            mode_items = [("1", "FM"), ("2", "Band"), ("3", "LIVE"), ("4", "FM audio"), ("5", "NFM"), ("6", "AM"), ("7", "Aircraft"), ("8", "TETRA"), ("i", "Radio"), ("h", "Help"), ("q", "Quit")]
         cursor_txt = widgets.fmt_mhz(centre, max(1, profile.frequency_digits))
         if mode in ("PANO", "WIFI") and not (pano_f0 <= centre <= pano_f1):
             cursor_txt += " off"
@@ -1503,15 +1536,15 @@ class App:
                                                            "%.1f°C" % temperature if temperature is not None else "--°C", self.fps)
         widgets.draw_status_bar(scr, scr.h - 2, left, rightbar)
         if mode == "BLE":
-            keys = [("←→", "chan"), ("T", "hop"), ("F", "mhz"), ("G", "gain"), ("A", "agc"), ("P", "peak"),
-                    ("X", "clr"), ("C", "cap"), ("L", "log")]
+            keys = [("←→", "chan"), ("t", "hop"), ("f", "mhz"), ("g/G", "gain"), ("a", "agc"), ("p", "peak"),
+                    ("x", "clr"), ("c", "cap"), ("l", "log")]
         elif mode == "VTX":
             keys = [("s", "scan/stop"), ("n", "next"), ("d", "dwell"), ("←→", "channel"),
                     ("↑↓", "MHz"), ("f", "tune"), ("g/G", "gain"), ("Space", "pause"), ("Esc", "close")]
         else:
-            keys = [("←→", "tune"), ("F", "mhz"), ("s", "sig"), ("S", "scan"), ("O", "ch"), ("Pg", "±20"), ("G", "gain"), ("A", "agc"),
-                    ("B", "bw"), ("R", "rate"), ("N", "fft"), ("T", "cont"), ("P", "peak"), ("X", "clr"), ("C", "cap"),
-                    ("W", "list"), ("L", "log")]
+            keys = [("←→", "tune"), ("f", "mhz"), ("s", "sig"), ("S", "scan"), ("o", "ch"), ("Pg", "±20"), ("g/G", "gain"), ("a", "agc"),
+                    ("b", "bw"), ("r", "rate"), ("n", "fft"), ("t", "cont"), ("p", "peak"), ("x", "clr"), ("c", "cap"),
+                    ("W", "list"), ("l", "log")]
         if mode == "FM":
             keys = [("j/k", "seek"), ("Esc", "stop"), ("-/+", "vol"), ("m", "mute"), ("←→", "100kHz"),
                     ("f", "MHz"), ("g/G", "gain"), ("Space", "pause"), ("3", "live")]
@@ -1531,8 +1564,8 @@ class App:
                 # range and label controls discoverable in the key bar.
                 keys = [("-/+", "range"), ("w", "labels"), keys[1], keys[0], *keys[2:]]
         elif profile.key == "aiov2":
-            keys = [("←→", "10kHz"), ("F", "MHz"), ("s", "sig"), ("G", "gain"), ("A", "agc"),
-                    ("R", "rate"), ("N", "fft"), ("V", "avg"), ("P", "peak"), ("X", "clr"), ("C", "cap"), ("L", "log")]
+            keys = [("←→", "10kHz"), ("f", "MHz"), ("s", "sig"), ("g/G", "gain"), ("a", "agc"),
+                    ("r", "rate"), ("n", "fft"), ("v", "avg"), ("p", "peak"), ("x", "clr"), ("c", "cap"), ("l", "log")]
         widgets.draw_menu_bar(scr, scr.h - 1, keys, theme.MENU_BG, theme.MENU_FG, theme.CYAN)
         if self.tune_entry is not None:
             t = " tune %s_ MHz " % self.tune_entry
@@ -1551,7 +1584,12 @@ class App:
                 self.overlay.width = min(scr.w - 4, 66)
                 self.overlay.lines = self._radio_lines()
             elif self.overlay_kind == "survey":
+                self.overlay.width = min(scr.w - 4, 66)
                 self.overlay.lines = self._survey_lines()
+            elif self.overlay_kind == "log":
+                self._refresh_log_overlay()
+            elif self.overlay_kind == "aps":
+                self._refresh_ap_overlay()
             elif self.overlay_kind == "capture":
                 self.overlay.lines = self._capture_lines()
             elif self.overlay_kind == "channels":
@@ -1601,7 +1639,7 @@ class App:
             # already max-held everything since the previous frame, so a burst
             # between draws is not dropped on the way to this slower pace.
             r = widgets.resample_max(np.asarray(wf_row, dtype=float), plot_w)
-            self._wf_pending = r if self._wf_pending is None or len(self._wf_pending) != len(r) else np.maximum(self._wf_pending, r)
+            self._wf_pending = r if self._wf_pending is None or len(self._wf_pending) != len(r) else np.fmax(self._wf_pending, r)
             self._wf_pending_time = now if acquired_at is None else acquired_at
         if self._wf_pending is not None and now - self._wf_last >= WF_ROW_S:
             self.wf.push(self._wf_pending, timestamp=self._wf_pending_time)
@@ -1611,7 +1649,10 @@ class App:
         readout = ""
         if data is None:
             msg = waiting or ("waiting for the radio..." if connected else (err or "connecting to the radio..."))
-            scr.put(x + (w - len(msg)) // 2, y + spec_h // 2, msg, theme.DIM)
+            lines = wrap_lines([msg], w - 2)[:spec_h]
+            top = y + (spec_h - len(lines)) // 2
+            for offset, line in enumerate(lines):
+                scr.put(x + max(1, (w - len(line)) // 2), top + offset, line, theme.DIM, maxw=w - 2)
             lo, hi = self.lo_db, self.hi_db
         else:
             cols = widgets.resample_max(data, plot_w)
@@ -1652,7 +1693,7 @@ class App:
         scr.cell(x - 1, wf_y - 1, theme.DOUBLE["lt"], theme.BORDER, None, True)
         scr.cell(x + w, wf_y - 1, theme.DOUBLE["rt"], theme.BORDER, None, True)
         label = " WATERFALL  %s " % ("%g-%g MHz" % (f0, f1) if data is not None else "")
-        scr.put(x + 2, wf_y - 1, label, theme.TITLE, None, True)
+        scr.put(x + 2, wf_y - 1, label, theme.TITLE, None, True, maxw=w - 2)
         if readout and x + 2 + len(label) + 2 < x + w - len(readout) - 1:
             scr.put(x + w - len(readout) - 1, wf_y - 1, readout, theme.VALUE, None, True)
         self._draw_bw_key(x, wf_y - 1, w, label, readout)
@@ -1753,7 +1794,14 @@ class App:
     def _draw_ble(self, x, y, w, h, devices, channel, packets, hop, gain):
         scr = self.scr
         rows = sorted(devices.values(), key=lambda d: -d.get("rssi", -99))
-        hdr = "%-17s %-12s %6s %5s %4s  %-10s %s" % ("ADDRESS", "PDU", "dBFS", "N", "CRC", "VENDOR", "NAME")
+        wide = w >= 96
+        counted = w >= 52
+        if wide:
+            hdr = "%-17s %-12s %6s %5s %4s  %-10s %s" % ("ADDRESS", "PDU", "dBFS", "N", "CRC", "VENDOR", "NAME")
+        elif counted:
+            hdr = "%-17s %6s %5s %s" % ("ADDRESS", "dBFS", "N", "NAME")
+        else:
+            hdr = "%-17s %6s %s" % ("ADDRESS", "dBFS", "NAME")
         scr.put(x + 1, y, hdr, theme.LABEL, None, True, maxw=w - 2)
         scr.hline(x + 1, y + 1, w - 2, "─", theme.GRID)
         now = time.time()
@@ -1765,11 +1813,15 @@ class App:
             # one it would land on top of the RSSI.
             vendor = clean_text(d.get("vendor", ""), 10)
             name = clean_text(d.get("name", ""), 24)
-            line = "%-17s %-12s %6.1f %5d %4d  %-10s %s" % (d["addr"], d.get("type", ""), d.get("rssi", 0), d.get("count", 0),
-                                                           d.get("crc_ok", 0), vendor, name)
-            show_bar = w >= 64
-            scr.put(x + 1, y + 2 + i, line, fg, None, maxw=(w - 12) if show_bar else (w - 2))
-            if show_bar:
+            if wide:
+                line = "%-17s %-12s %6.1f %5d %4d  %-10s %s" % (d["addr"], d.get("type", ""), d.get("rssi", 0), d.get("count", 0),
+                                                               d.get("crc_ok", 0), vendor, name)
+            elif counted:
+                line = "%-17s %6.1f %5d %s" % (d["addr"], d.get("rssi", 0), d.get("count", 0), name)
+            else:
+                line = "%-17s %6.1f %s" % (d["addr"], d.get("rssi", 0), name)
+            scr.put(x + 1, y + 2 + i, line, fg, None, maxw=(w - 12) if wide else (w - 2))
+            if wide:
                 bar = "█" * max(0, min(8, int((d.get("rssi", -90) + 90) / 6)))
                 scr.put(x + w - 10, y + 2 + i, bar, theme.LIME if age < 2 else theme.DIM)
         if gain is None:
@@ -1841,11 +1893,7 @@ class App:
                                 key = self._read_key(0)
                         if self.quit:
                             break
-                        if self._pointer_mhz is not None:
-                            mhz = self._pointer_mhz
-                            self._pointer_mhz = None
-                            if mhz != round(self.state.centre_mhz, self.state.profile.frequency_digits):
-                                self.engine.post("centre", mhz)
+                        self._flush_pointer_tune()
                     else:
                         time.sleep(max(0.0, next_frame - time.monotonic()))
                     now = time.monotonic()

@@ -105,7 +105,7 @@ _OVERLAY_STEPS = 4                             # coverage levels blended toward 
 _OVERLAY_SAMPLES = 4                           # supersampling per pixel axis
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=2048)
 def _overlay_bitmap(degrees, phase, cell_px):
     """Coverage steps of the arrow heading `degrees`, plus its (left, top) cell offsets.
 
@@ -138,12 +138,12 @@ def _overlay_bitmap(degrees, phase, cell_px):
     return np.rint(coverage * _OVERLAY_STEPS).astype(np.uint8), left, top
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=2048)
 def _overlay_payload(degrees, phase, cell_px, ink, hidden, box):
     """Sixel string for the arrow cells in `box`, with `hidden` cells left clear.
 
-    Returns the payload and the terminal rows it occupies: whole bands may
-    run a few pixels into the row below the last painted cell.
+    Returns the payload and the terminal rows its data reaches: whole bands
+    may run a few transparent pixels into the row below the last painted cell.
     """
     levels, _, _ = _overlay_bitmap(degrees, phase, cell_px)
     cw, ch = cell_px
@@ -165,7 +165,8 @@ def _overlay_plane(p, angle, mw, mh, reserved, cell_px, ink):
 
     Pixels over reserved text cells and beyond the map edges stay clear and
     the image is trimmed to the cells it still paints. Returns the footprint
-    as {cell: None} and (col, row, cols, rows, payload), or ({}, None).
+    as {cell: None} and (col, row, cols, rows, spill, payload), where spill
+    counts transparent rows below the painted ones, or ({}, None).
     """
     px, py = round(p[0]), round(p[1])
     col, row = px // SUBCOLS, py // SUBROWS
@@ -189,9 +190,10 @@ def _overlay_plane(p, angle, mw, mh, reserved, cell_px, ink):
     # Only hidden cells inside the box change the image; the rest would
     # just split the cache.
     hidden = tuple((i, j) for i, j in hidden if box[0] <= i <= box[2] and box[1] <= j <= box[3])
-    payload, rows = _overlay_payload(degrees, phase, cell_px, ink, hidden, box)
+    payload, reach = _overlay_payload(degrees, phase, cell_px, ink, hidden, box)
     cells = {(col + left + i, row + top + j): None for i, j in painted}
-    return cells, (col + left + box[0], row + top + box[1], box[2] - box[0] + 1, rows, payload)
+    rows = box[3] - box[1] + 1
+    return cells, (col + left + box[0], row + top + box[1], box[2] - box[0] + 1, rows, reach - rows, payload)
 
 
 def _cell(point):
@@ -419,10 +421,15 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
             ahead = project(receiver, *destination(pos.lat, pos.lon, track, .1))
             if here is not None and ahead is not None:
                 angle = math.atan2(ahead[0] - here[0], ahead[1] - here[1])
+        image = None
         if overlay and angle is not None:
             cells, image = _overlay_plane(p, angle, mw, mh, reserved, scr.cell_px, ink)
-        else:
-            cells, image = _plane(p, angle, mw, mh, reserved), None
+            # The screen refuses an image that would scroll it; keep a glyph
+            # arrow then rather than reserving cells for nothing.
+            if image is not None and (x + image[0] + image[2] > scr.w or y + image[1] + image[3] + image[4] >= scr.h):
+                image = None
+        if image is None:
+            cells = _plane(p, angle, mw, mh, reserved)
         visible.append((row, p, ink, cells, pos, image))
 
     pixels.draw(scr, x, y)
@@ -569,6 +576,6 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
     if map_error:
         legend = map_error + " | -/+ range  m list"
     scr.put(x, y + h - 1, legend, theme.DIM, maxw=w)
-    for col, line, cols, lines, payload in overlays:
-        scr.image(x + col, y + line, cols, lines, payload)
+    for col, line, cols, lines, spill, payload in overlays:
+        scr.image(x + col, y + line, cols, lines, payload, spill)
     return [(tx, ty, address) for (tx, ty), address in targets.items()]

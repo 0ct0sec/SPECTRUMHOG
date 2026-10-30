@@ -283,7 +283,8 @@ class App:
         """Ask for primary device attributes; sixel graphics arrive as feature 4.
 
         SPECTRUMHOG_SIXEL=0 keeps the glyph map markers on any terminal and
-        =1 assumes support without asking.
+        =1 assumes support without asking; overlays still need the pty to
+        report the cell size in pixels.
         """
         wanted = os.environ.get("SPECTRUMHOG_SIXEL", "")
         if wanted == "1":

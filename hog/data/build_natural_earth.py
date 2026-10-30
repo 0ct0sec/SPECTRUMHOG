@@ -20,6 +20,7 @@ SOURCES = (
     ("coast", "physical", "ne_10m_coastline", "bfa04cdbcbef07ef90dfca1dabb48062eca29900a113df0f389303e255484017"),
     ("river", "physical", "ne_10m_rivers_lake_centerlines", "ded71b01870855ccfe19b51f2ec14c9bb48fae23c0e9f3c11974d426433b5c38"),
     ("lake", "physical", "ne_10m_lakes", "0803a06f9c3cb4671d89b68c48b142aad9366ba40f665245e12a913fbc61722a"),
+    ("border", "cultural", "ne_10m_admin_0_boundary_lines_land", "16ead035f539c8b6c23650c5845d86ad3556553e7456bdf9b4730210f26aacbe"),
     ("city", "cultural", "ne_10m_populated_places_simple", "2963ee08f7743f13f37d5243acd77a2f7a510e26a36c7e04b920f1b381f2b251"),
     ("airport", "cultural", "ne_10m_airports", "a29e335cb67e1e4c131ded1772e0d7074cf1c677bd27d25cf2f2c440c27d7db3"),
 )

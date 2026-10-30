@@ -17,8 +17,25 @@ class AircraftMapDataTests(unittest.TestCase):
         self.assertTrue(any(point.name == "Kraków" for point in data.landmarks))
         self.assertTrue(any(point.code == "EPKK" for point in data.landmarks))
         self.assertTrue(any(line.kind == "river" and line.name == "Vistula" for line in data.polylines))
+        self.assertTrue(any(line.kind == "border" for line in data.polylines))
         self.assertFalse(any(point.name == "London" for point in data.landmarks))
         self.assertTrue(all(2 <= len(line.points) <= 64 for line in data.polylines))
+
+    def test_country_borders_supply_context_away_from_coastlines(self):
+        # The Poland/Slovakia boundary near the Tatras is inland; a coastal
+        # outline cannot provide this regional reference.
+        data = maps.nearby((49.25, 20.0), 20)
+        self.assertTrue(any(line.kind == "border" for line in data.polylines))
+        self.assertFalse(any(line.kind == "coast" for line in data.polylines))
+
+    def test_borders_are_validated_like_other_linework(self):
+        lines, landmarks = maps._parse({"version": 1, "lines": [
+            ["border", "", [[49.2, 19.8], [49.3, 20.0]]],
+            ["border", "bad", [[49.2, 19.8], [91, 20.0]]],
+            ["border", "jump", [[0, -179], [0, 179]]]], "landmarks": []})
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(lines[0][1].kind, "border")
+        self.assertEqual(landmarks, ())
 
     def test_global_data_contains_different_coasts_and_airports(self):
         for receiver, code in (((51.47, -.46), "EGLL"), ((33.94, -118.4), "KLAX"),

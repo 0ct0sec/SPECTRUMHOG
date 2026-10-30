@@ -129,6 +129,7 @@ def help_lines(width: int, aiov2: bool = False):
             "Aircraft: s sort; f filter all/positioned/airborne/ground",
             "Aircraft: range/bearing uses --receiver-lat/--receiver-lon",
             "Aircraft: GPS auto map; m map/list; -/+ range; w labels",
+            "Aircraft: ~ EST <=15s; plane orientation uses ground track",
             "Aircraft: [/] rewind/forward 10s; {/} 60s; \\ live",
             "Aircraft: click tracks/timeline; five-minute RAM history",
             "Aircraft: fixed 1090 MHz / 2.4 MS/s; Space pause",
@@ -1115,7 +1116,7 @@ class App:
                 selected=self._aircraft_selected, radius_nm=self._aircraft_range,
                 trails=self._aircraft_history.trails(at, addresses=(row["hex"] for row in rows)), available=available,
                 receiver_label=receiver_label, labels=self.show_labels,
-                sort=self._aircraft_sort, filter_mode=self._aircraft_filter)
+                sort=self._aircraft_sort, filter_mode=self._aircraft_filter, replay=replay)
             self._draw_aircraft_timeline(x + 1, y + h - 1, w - 2, now)
             return
         self.scr.put(x + 1, y + 2, aircraft_view.table_header(w - 2, receiver=receiver is not None),

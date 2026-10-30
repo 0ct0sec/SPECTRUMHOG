@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Geometry, replay controls and terminal scope integration without hardware."""
+"""Geometry, replay controls and terminal chart integration without hardware."""
 import io
 import unittest
 from unittest.mock import patch
@@ -47,8 +47,9 @@ class MapGeometryTests(unittest.TestCase):
             targets = aircraft_map.draw(scr, 2, 2, 70, 18, receiver=(50, 20), rows=rows,
                                         selected="AAAAAA", radius_nm=50)
         self.assertEqual({target[2] for target in targets}, {"AAAAAA", "BBBBBB"})
-        x, y, _ = targets[0]
-        self.assertEqual(scr.cells[y][x][:2], ("◆", theme.YELLOW))
+        plane = next((x, y) for x, y, address in targets
+                     if address == "AAAAAA" and scr.cells[y][x][0] == "✈")
+        self.assertEqual(scr.cells[plane[1]][plane[0]][1], theme.YELLOW)
         self.assertIn("Offline map unavailable", scr.dump_text())
 
     def test_caption_stays_readable_without_hidden_marker_targets(self):
@@ -63,10 +64,50 @@ class MapGeometryTests(unittest.TestCase):
                                         selected="AAAAAA", radius_nm=50)
         self.assertIn("N ↑  50 NM", scr.dump_text().splitlines()[2])
         self.assertEqual({target[2] for target in targets}, {"BBBBBB"})
-        x, y, _ = targets[0]
-        self.assertEqual(y, 2)
-        self.assertEqual(scr.cells[y][x][0], "→")
+        self.assertTrue(any(y == 2 and scr.cells[y][x][0] in ("▀", "▄", " ")
+                            for x, y, _ in targets))
+        self.assertTrue(all(x >= 2 and y >= 2 for x, y, _ in targets))
         self.assertIn("AAAAAA | Offscreen", scr.dump_text())
+
+    def test_empty_chart_has_no_radar_grid_or_rings(self):
+        scr = Screen(out=io.StringIO())
+        scr.resize((80, 24))
+        with patch("hog.aircraft_map._geography", return_value=aircraft_map_data.MapData()):
+            aircraft_map.draw(scr, 0, 0, 80, 24, receiver=(0, 0), rows=[], selected=None)
+        for row in scr.cells[1:-2]:
+            for char, fg, bg, _ in row:
+                self.assertEqual(bg, theme.BG)
+                if char != " ":
+                    self.assertEqual(fg, theme.MAGENTA)  # Only the receiver.
+
+    def test_planes_rotate_and_unknown_track_does_not_invent_direction(self):
+        north = aircraft_map._plane((10, 10), 0, 30, 20, set())
+        east = aircraft_map._plane((10, 10), aircraft_map.math.pi / 2, 30, 20, set())
+        self.assertNotEqual(north, east)
+        self.assertEqual(aircraft_map._plane((10, 10), None, 30, 20, set()), {(10, 5): 0})
+        self.assertIn("TRK --", aircraft_map._telemetry_caption({"track": float("nan")}))
+
+    def test_captions_are_clickable_and_selected_plane_owns_overlapping_cells(self):
+        scr = Screen(out=io.StringIO())
+        scr.resize((80, 24))
+        rows = [{"hex": "AAAAAA", "flight": "LEADER", "lat": .1, "lon": .1,
+                 "track": 90, "gs": 350, "alt_baro": 12000},
+                {"hex": "BBBBBB", "flight": "SECOND", "lat": .1, "lon": .1, "track": 90}]
+        with patch("hog.aircraft_map._geography", return_value=aircraft_map_data.MapData()):
+            targets = aircraft_map.draw(scr, 0, 0, 80, 24, receiver=(0, 0), rows=rows,
+                                        selected="AAAAAA")
+        text = scr.dump_text()
+        self.assertIn("LEADER", text)
+        self.assertIn("12000ft 350kt 090T", text)
+        self.assertEqual(len({(x, y) for x, y, _ in targets}), len(targets))
+        for x, y, address in targets:
+            char, _, bg, _ = scr.cells[y][x]
+            if char in ("▀", "▄") or char == " " and bg != theme.BG:
+                self.assertEqual(address, "AAAAAA")
+                self.assertIn(theme.YELLOW, scr.cells[y][x][1:3])
+        row = next(i for i, line in enumerate(text.splitlines()) if "LEADER" in line)
+        col = text.splitlines()[row].index("LEADER")
+        self.assertTrue(all((x, row, "AAAAAA") in targets for x in range(col, col + 6)))
 
     def test_selected_aircraft_without_map_marker_explains_why(self):
         for receiver, position, radius, expected in (

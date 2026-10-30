@@ -81,7 +81,8 @@ Offline aircraft basemap
 -----------------------
 
 hog/data/natural_earth.json.gz is derived from Natural Earth's public-domain
-1:10 million coastline, river, lake, populated-place, and airport datasets,
+1:10 million coastline, river, lake, country-boundary, populated-place,
+and airport datasets,
 by Tom Patterson, Nathaniel Vaughn Kelso, and Natural Earth contributors.
 The geographic data remains public domain independently of the GPL license
 on SPECTRUMHOG's code. Made with Natural Earth:

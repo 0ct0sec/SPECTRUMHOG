@@ -215,7 +215,7 @@ Enter opens its telemetry, and Esc closes that detail panel. Press `3`
 or Esc from the aircraft view for live spectrum, or `1` for the FM panorama.
 Space pauses reception; `g`/`G` and `a` keep the usual gain controls.
 
-With a fresh GPS fix, aircraft mode opens a north-up **pixel radar map** in
+With a fresh GPS fix, aircraft mode opens a north-up **aircraft map** in
 the same neon terminal palette. A local `gpsd` service supplies the receiver
 location; hog connects to `127.0.0.1:2947` by default. Configure gpsd for the
 board's GPS device and confirm a 2D or 3D fix with `cgps -s` before using the
@@ -228,16 +228,33 @@ A lost or stale fix is shown explicitly; no receiver position is invented.
 Press `m` to switch between map and list. On the map, `-`/`+` changes the
 range from 5 to 200 nautical miles, and `w` toggles labels.
 Up/Down selects aircraft, Enter opens telemetry, and clicking an aircraft
-selects it. Range rings and the receiver marker anchor the view; aircraft
-show their received positions and recent trails. A vector projects the
-reported ground track and speed forward by 60 seconds when both are present.
-It is an estimate, not another received position. Aircraft without a fresh
-position remain available in the list.
+or its caption selects it. Coarse plane silhouettes rotate with reported
+ground track; captions show callsign (or address), altitude, ground speed and
+true track where space permits. Unknown track uses a generic plane symbol
+and `TRK --`. This view shows received broadcasts; a silhouette or callsign
+does not establish aircraft type or military affiliation. A scale bar and
+the `RX` marker anchor the map. Only the selected aircraft shows its observed
+trail, keeping the geography readable without radar rings or velocity lines.
+
+Live positions use short dead reckoning when ground speed, ground track,
+and recent position/message ages are available: at most 15 seconds after the
+reported position, with an aircraft message no more than five seconds old. `~` marks
+an estimated plane and caption; the selected plane also shows `EST` and the
+projection duration. The marker remains marked with labels hidden. This is
+a constant-ground-velocity estimate; the decoder supplies no individual
+velocity timestamps. Ground reports, missing motion data, pause, stale or
+disconnected reception, and replay use the observed position. When an
+estimate expires, the marker returns to the observation. Range, details and
+recorded trails always use observations. Aircraft without a fresh position
+remain available in the list.
 
 The map includes an offline vector basemap with major cities, airports,
-coasts, rivers and lakes from [Natural Earth](https://www.naturalearthdata.com/).
-Its simplified landmarks provide orientation, not a navigation chart or
-current airport information. No map tiles, online map account or network
+coasts, rivers, lakes and country boundaries from
+[Natural Earth](https://www.naturalearthdata.com/). Coastlines stand out from
+inland detail, and zooming in reveals lower-ranked city labels. Country
+boundaries follow the bundled source representation; they are not airspace
+limits. Its simplified landmarks provide orientation, not a navigation chart
+or current airport information. No map tiles, online map account or network
 download is needed at runtime.
 
 Rewind uses up to **five minutes of this session's received telemetry**.

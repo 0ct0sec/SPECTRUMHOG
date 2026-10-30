@@ -60,7 +60,7 @@ def _parse(document):
         if not isinstance(entry, list) or len(entry) != 3:
             continue
         kind, name, points = entry
-        if (kind not in ("coast", "river", "lake") or not isinstance(name, str)
+        if (kind not in ("coast", "river", "lake", "border") or not isinstance(name, str)
                 or not isinstance(points, list) or not 2 <= len(points) <= 64
                 or any(not isinstance(point, list) or len(point) != 2
                        or not valid_position(*point) for point in points)):

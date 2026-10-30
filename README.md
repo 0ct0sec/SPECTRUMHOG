@@ -360,7 +360,7 @@ I/Q in standard orientation.
 
 BLE decoding, Wi-Fi surveys, analog VTX video, the C5 continuous engine, and
 its temperature/LED controls require the C5. AIO mode keeps automatic tuner
-bandwidth; it does not provide the C5 bandwidth presets. This integration
+bandwidth; it does not provide the C5 bandwidth presets. The receiver backend
 uses the RTL-SDR receiver and can read aircraft-mode GPS fixes from gpsd;
 it does not control LoRa, GPS power or the RTC, and does not enable the SDR bias tee.
 
@@ -411,13 +411,56 @@ in both hog and the installed `rtl_sdr` utility. Cycling the SDR rail with
 `aiov2_ctl SDR off`, then `aiov2_ctl SDR on`, restored changing I/Q samples.
 If that symptom recurs, close SDR clients before cycling the SDR rail.
 
+## AIO v2 desktop power controls
+
+The optional Waybar button opens global module power controls independently of
+the terminal UI. It matches the uConsole's neutral dark panel and shows how many
+modules are powered on. Click **AIO** to switch SDR, GPS, LoRa or internal USB.
+**Save energy** remembers the current radio settings and turns off SDR, GPS and
+LoRa. **Restore radios** reinstates those settings, including after closing the
+menu. USB is controlled separately; unmount attached drives before turning it off.
+
+Install into the current user's existing Waybar configuration:
+
+```
+/usr/bin/python3 tools/install_aiov2_taskbar.py
+```
+
+This needs GTK 3/Python GObject, `pinctrl` access and the installed
+[manufacturer's `aiov2_ctl`](https://github.com/hackergadgets/aiov2_ctl) at
+`/usr/local/bin/aiov2_ctl`. The installer copies a standalone application into
+`~/.local/share/aiov2-power`, creates the `~/.local/bin/aiov2-power` launcher and
+an **AIO v2 Power** application shortcut, then reloads `waybar.service`.
+Existing files are backed up under `~/.local/state/aiov2-power/backups`.
+Rerunning the installer updates the installed copy. Use `--no-reload` when the
+panel is managed outside that user service. The menu uses GTK layer shell when
+available and a normal GTK window otherwise.
+
+Power readings refresh every 15 seconds in the bar, every five seconds in the
+menu, and immediately after changes. Unknown readings disable the relevant
+switch; each change is checked against GPIO readback. The number reports enabled
+rails, not measured watts or receiver health. Save/restore keeps its recovery
+snapshot until every radio has been restored successfully.
+
+These are runtime controls: existing board boot settings still apply at restart.
+LoRa follows the vendor helper's Meshtastic service policy. Restarting `gpsd`
+may power GPS back on. Turning off a radio interrupts applications using it.
+Opening the menu and installing the button only read the current power state.
+
+The power backend and installer have hardware-free unit tests in the normal
+test suite. Hidden GTK integration checks can also be run in a desktop session:
+
+```
+HOG_DESKTOP_TESTS=1 /usr/bin/python3 -m unittest discover -s tests -p test_aio_power_ui.py
+```
+
 ## Layout
 
 | Path | Contents |
 | --- | --- |
 | `firmware/` | ESP-IDF project for the ESP32-C5, derived from [ESPsoup firmware](https://github.com/pit711/espsoup-firmware) and [ESP-SDR](https://github.com/ESPARGOS/esp-sdr) (GPL-3.0), reduced to the C5 target, plus SPECTRUMHOG additions in `firmware/main/hog/`. |
 | `hog/` | The uConsole terminal UI, C5 serial protocol client and AIO v2 RTL-SDR backend (Python 3, pyserial, numpy). |
-| `tools/` | Bench scripts: flashing, protocol smoke test, capture helpers. |
+| `tools/` | Bench scripts, capture helpers and the optional AIO v2 desktop power controls. |
 | `docs/` | Research notes (`research.md`), hardware notes, protocol notes. |
 
 ## Building the firmware

@@ -19,7 +19,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import aircraft_view, carriers, measure, tetra, theme, video, widgets
+from . import aircraft, aircraft_view, carriers, measure, tetra, theme, video, widgets
 from .engine import AUDIO_MODES, BLE_ADV, CONTROL_KEYS, Engine, State, VOICE_MODES, WIFI24, continuous_params, rx_tunable
 from .proto import clean_text
 from .screen import Screen
@@ -126,6 +126,8 @@ def help_lines(width: int, aiov2: bool = False):
             "TETRA: 8 retries a stopped decoder",
             "TETRA: FLL offset after sync; ADC clip helps set g/G gain",
             "Aircraft: Up/Down select; Enter telemetry; 3/Esc live",
+            "Aircraft: s sort; f filter all/positioned/airborne/ground",
+            "Aircraft: range/bearing uses --receiver-lat/--receiver-lon",
             "Aircraft: fixed 1090 MHz / 2.4 MS/s; Space pause",
             "Presets: FM, airband, 2m, 70cm, 863-870 MHz",
             "Spectrum: Left/Right or wheel -/+ 10 kHz",
@@ -237,6 +239,9 @@ class App:
         self._aircraft_selected = None
         self._aircraft_detail = None
         self._aircraft_scroll = 0
+        self._aircraft_sort = "address"
+        self._aircraft_filter = "all"
+        self._aircraft_rate = aircraft.MessageRate()
         self._capture_settings = (int(round(self.state.centre_mhz)), self.state.rate)
         self._occ = self.state.occupancy
         self._visible_meas_key = None
@@ -787,6 +792,18 @@ class App:
                 self.overlay = None
             return
         if s.mode == "ADSB":
+            if key in ("s", "f"):
+                if key == "s":
+                    modes = tuple(mode for mode in aircraft_view.SORT_MODES
+                                  if mode != "range" or s.aircraft_receiver is not None)
+                    self._aircraft_sort = modes[(modes.index(self._aircraft_sort) + 1) % len(modes)]
+                    self.say("Aircraft sort: " + self._aircraft_sort)
+                else:
+                    modes = aircraft_view.FILTER_MODES
+                    self._aircraft_filter = modes[(modes.index(self._aircraft_filter) + 1) % len(modes)]
+                    self.say("Aircraft filter: " + self._aircraft_filter)
+                self._select_aircraft(self._aircraft_rows())
+                return
             if key in ("UP", "DOWN", "PGUP", "PGDN", "HOME", "END"):
                 rows = self._aircraft_rows()
                 self._select_aircraft(rows)
@@ -808,7 +825,7 @@ class App:
                 # resolves them after an earlier queued return to LIVE.
                 e.post("control", key)
                 return
-            if key in ("f", "s", "o"):
+            if key == "o":
                 self.say("Aircraft receive at 1090 MHz / 2.4 MS/s; 3 returns to live")
                 return
         if key in ("q", "F10"):
@@ -910,10 +927,12 @@ class App:
             else:
                 self.hi_db += 5
 
-    def _aircraft_rows(self):
+    def _aircraft_rows(self, *, filtered=True):
         with self.lock:
             snapshot = self.state.aircraft_snapshot
-        return aircraft_view.rows(snapshot)
+            receiver = self.state.aircraft_receiver
+        return aircraft_view.rows(snapshot, receiver=receiver, sort=self._aircraft_sort,
+                                  filter_mode=self._aircraft_filter if filtered else "all")
 
     def _select_aircraft(self, rows):
         if not any(row["hex"] == self._aircraft_selected for row in rows):
@@ -921,25 +940,47 @@ class App:
             self._aircraft_scroll = 0
 
     def _refresh_aircraft_overlay(self):
-        rows = self._aircraft_rows()
+        # A pinned detail must survive landing or position expiry even if
+        # that change removes its row from the current table filter.
+        rows = self._aircraft_rows(filtered=False)
         row = next((row for row in rows if row["hex"] == self._aircraft_detail), None)
         self.overlay.width = min(self.scr.w - 4, 82)
         self.overlay.lines = aircraft_view.detail_lines(row, self.overlay.width - 4)
 
-    def _draw_aircraft(self, x, y, w, h, snapshot, status, paused, connected, error, decoder_error):
-        rows = aircraft_view.rows(snapshot)
+    def _draw_aircraft(self, x, y, w, h, snapshot, status, paused, connected, error, decoder_error,
+                       receiver=None):
+        now = time.monotonic()
+        all_rows = aircraft_view.rows(snapshot, now, receiver=receiver)
+        rows = aircraft_view.select_rows(all_rows, sort=self._aircraft_sort, filter_mode=self._aircraft_filter)
         self._select_aircraft(rows)
+        fresh = aircraft_view.source_is_fresh(snapshot, now)
+        available = connected and not paused and not decoder_error and fresh
+        rate = self._aircraft_rate.update(snapshot, now=now, available=available)
         messages = snapshot.messages if snapshot is not None else 0
-        self.scr.put(x + 1, y, "%d aircraft | %d messages | 1090 MHz" % (len(rows), messages),
-                     theme.CYAN, maxw=w - 2)
+        count = str(len(rows)) if self._aircraft_filter == "all" else "%d/%d" % (len(rows), len(all_rows))
+        summary = "%s aircraft | %d messages" % (count, messages)
+        rate_text = "--" if rate is None else "%.1f" % rate
+        if w >= 72:
+            positioned = sum("lat" in row and "lon" in row for row in all_rows)
+            summary += " | %s msg/s | %d positioned" % (rate_text, positioned)
+        self.scr.put(x + 1, y, summary, theme.CYAN, maxw=w - 2)
         if paused:
             status = "PAUSED - telemetry continues aging"
         elif not connected:
             status = error or "Connecting to receiver..."
+        elif decoder_error:
+            status = decoder_error + "; press 7 to retry"
+        elif snapshot is not None and snapshot.source_time and not fresh:
+            status = "STALE - decoder telemetry %.1f s old" % max(0, now - snapshot.updated_at)
         else:
             status = status or "Waiting for decoder..."
+            if fresh:
+                if w < 72 and status.startswith("Receiving"):
+                    status = "Receiving"
+                status += " | telemetry %.1f s old" % max(0, now - snapshot.updated_at)
         self.scr.put(x + 1, y + 1, clean_text(status, 240), theme.YELLOW, maxw=w - 2)
-        self.scr.put(x + 1, y + 2, aircraft_view.table_header(w - 2), theme.LABEL, maxw=w - 2)
+        self.scr.put(x + 1, y + 2, aircraft_view.table_header(w - 2, receiver=receiver is not None),
+                     theme.LABEL, maxw=w - 2)
         visible = max(1, h - 4)
         index = next((i for i, row in enumerate(rows) if row["hex"] == self._aircraft_selected), 0)
         self._aircraft_scroll = max(0, min(self._aircraft_scroll, max(0, len(rows) - visible)))
@@ -954,8 +995,10 @@ class App:
                 empty, hint = "Aircraft reception paused.", "Space resumes reception."
             elif snapshot is None or not snapshot.source_time:
                 empty, hint = "Waiting for aircraft telemetry.", "The decoder has not reported yet."
-            elif not aircraft_view.source_is_fresh(snapshot):
+            elif not fresh:
                 empty, hint = "Aircraft telemetry unavailable.", "Waiting for fresh decoder telemetry."
+            elif all_rows:
+                empty, hint = "No aircraft match this filter.", "Press f to change the aircraft filter."
             else:
                 empty, hint = "No aircraft heard in the last 60 s.", "Waiting for Mode S / ADS-B messages."
             self.scr.put(x + 1, y + 3, empty, theme.DIM, maxw=w - 2)
@@ -963,13 +1006,16 @@ class App:
                 self.scr.put(x + 1, y + 4, hint, theme.DIM, maxw=w - 2)
         for i, row in enumerate(rows[self._aircraft_scroll:self._aircraft_scroll + visible]):
             selected = row["hex"] == self._aircraft_selected
-            fg, bg = (theme.SELECT_FG, theme.SELECT_BG) if selected else (theme.TEXT, None)
+            fg, bg = (theme.SELECT_FG, theme.SELECT_BG) if selected else (theme.TEXT if available else theme.DIM, None)
             if selected:
                 self.scr.fill(x + 1, y + 3 + i, w - 2, 1, " ", fg, bg)
-            self.scr.put(x + 1, y + 3 + i, aircraft_view.table_row(row, w - 2), fg, bg, maxw=w - 2)
-        footer = "-- unavailable | Age: last message | Enter: all received telemetry"
-        if w < 72:
-            footer = "-- unavailable | Enter telemetry"
+            self.scr.put(x + 1, y + 3 + i,
+                         aircraft_view.table_row(row, w - 2, receiver=receiver is not None), fg, bg, maxw=w - 2)
+        footer = "s:%s f:%s" % (self._aircraft_sort, self._aircraft_filter)
+        if w >= 72:
+            footer += " | -- unavailable | Age: last message"
+        if receiver is not None and w >= 100:
+            footer += " | range: ground NM"
         if rows and len(rows) > visible:
             footer = "%d/%d | %s" % (index + 1, len(rows), footer)
         self.scr.put(x + 1, y + h - 1, footer, theme.DIM, maxw=w - 2)
@@ -1138,6 +1184,7 @@ class App:
             squelch_db, squelch_open = s.voice_squelch_db, s.voice_squelch_open
             aircraft_snapshot, aircraft_status = s.aircraft_snapshot, s.aircraft_status
             aircraft_error = s.aircraft_error
+            aircraft_receiver = s.aircraft_receiver
             tetra_snapshot = getattr(s, "tetra_snapshot", None)
             tetra_status, tetra_error = getattr(s, "tetra_status", ""), getattr(s, "tetra_error", "")
             peak_hold, connected = s.peak_hold, s.connected
@@ -1218,7 +1265,7 @@ class App:
             self._wf_pending = None
             self._wf_pending_time = None
             self._draw_aircraft(ix, iy, iw, ih, aircraft_snapshot, aircraft_status, paused, connected, err,
-                                aircraft_error)
+                                aircraft_error, aircraft_receiver)
         elif mode == "TETRA":
             self._wf_pending = None
             self._wf_pending_time = None
@@ -1319,7 +1366,7 @@ class App:
                     ("g/G", "gain"), ("Space", "pause"), ("8", "retry"), ("3", "live")]
         elif mode == "ADSB":
             keys = [("Up/Dn", "select"), ("Enter", "info"), ("3", "live"), ("g/G", "gain"),
-                    ("a", "agc"), ("Space", "pause"), ("c", "cap"), ("l", "log")]
+                    ("s", "sort"), ("f", "filter"), ("a", "agc"), ("Space", "pause"), ("c", "cap"), ("l", "log")]
         elif profile.key == "aiov2":
             keys = [("←→", "10kHz"), ("F", "MHz"), ("s", "sig"), ("G", "gain"), ("A", "agc"),
                     ("R", "rate"), ("N", "fft"), ("V", "avg"), ("P", "peak"), ("X", "clr"), ("C", "cap"), ("L", "log")]

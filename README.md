@@ -215,6 +215,33 @@ Enter opens its telemetry, and Esc closes that detail panel. Press `3`
 or Esc from the list for live spectrum, or `1` for the FM panorama.
 Space pauses reception; `g`/`G` and `a` keep the usual gain controls.
 
+Press `s` to cycle sorting by address, most recent message, highest barometric
+altitude, nearest range (when a receiver location is configured), and strongest
+signal. Press `f` to cycle the list filter: all, positioned, airborne, or ground.
+Airborne requires a reported numeric barometric altitude; ground requires the
+decoder's explicit ground indication. Missing status stays unknown. Missing
+sort values appear last. Selection follows the aircraft address across updates
+and sorting; an open detail panel keeps following that address even if the
+aircraft leaves the current filter. PgUp/PgDn and Home/End navigate longer lists.
+The footer shows the current sort and filter, and a filtered count shows
+matching aircraft / all recent aircraft.
+
+To calculate range and bearing, supply your receiver's latitude and longitude
+in decimal degrees. For example, using an illustrative location:
+
+```
+/usr/bin/python3 -m hog --radio aiov2 --mode ADSB --receiver-lat 50.06 --receiver-lon 19.94
+```
+
+Both coordinates are required; zero and negative coordinates are valid.
+They can also be set when starting another AIO v2 mode, then used on pressing
+`7`. The table shows range in nautical miles (`RNG NM`) and initial true bearing
+in degrees (`BRG deg`) when space permits. Enter always exposes these fields
+and the configured receiver reference. These are calculated from the last
+unexpired position using a spherical ground-distance approximation; altitude
+is not part of the distance. Without a fresh position, range and bearing show
+`--`. Receiver coordinates are used locally for this display.
+
 The list and detail panel show the received ICAO address or other broadcast
 identifier, callsign, barometric and geometric altitude in feet, latitude and
 longitude, ground speed in knots, track in degrees, vertical rate in ft/min,
@@ -226,6 +253,15 @@ message and position ages are shown separately. Field meanings follow
 [readsb's telemetry format](https://github.com/wiedehopf/readsb/blob/dev/README-json.md).
 This mode receives 1090 MHz traffic only; it does not receive 978 MHz UAT
 or decode legacy Mode A/C replies.
+
+Wide terminals also show the number of aircraft with an unexpired position
+and the recent decoded message rate. `msg/s` uses changes in the decoder's
+message counter over up to five seconds, independent of display refresh rate.
+The rate starts at `--` until two fresh decoder updates arrive and resets on
+pause, lost telemetry, or decoder restart. A fresh measurement window with no
+new messages shows `0.0`. Decoder age is shown separately from each aircraft's
+message age; telemetry older than five seconds is marked `STALE` even while old
+rows remain visible. Press `7` to retry a stopped decoder.
 
 Aircraft mode needs the [wiedehopf/readsb executable](https://github.com/wiedehopf/readsb#how-to-install--build)
 on `PATH`. If it is missing, the app reports the dependency and keeps the

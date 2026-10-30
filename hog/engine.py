@@ -204,6 +204,7 @@ class State:
     aircraft_snapshot: Optional[aircraft.Snapshot] = None
     aircraft_status: str = ""
     aircraft_error: str = ""
+    aircraft_receiver: Optional[tuple[float, float]] = None  # display reference latitude/longitude
     tetra_snapshot: Optional[tetra.Snapshot] = None
     tetra_status: str = ""
     tetra_error: str = ""

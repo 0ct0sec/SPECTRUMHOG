@@ -210,6 +210,118 @@ class AircraftUITests(unittest.TestCase):
         self.assertEqual(" ".join(lines),
                          "No recent messages for this aircraft. It leaves the list after 60 seconds.")
 
+    def test_sort_preserves_selection_and_navigation_follows_display_order(self):
+        self.aircraft([{"hex": "AAAAAA", "seen": 5}, {"hex": "BBBBBB", "seen": 0},
+                       {"hex": "CCCCCC", "seen": 2}])
+        self.app.draw()
+        self.press("DOWN", "s")
+        self.assertEqual(self.app._aircraft_sort, "recent")
+        self.assertEqual(self.app._aircraft_selected, "BBBBBB")
+        self.press("DOWN")
+        self.assertEqual(self.app._aircraft_selected, "CCCCCC")
+        self.press("s", "s")
+        self.assertEqual(self.app._aircraft_sort, "signal")  # No receiver: skip range.
+        self.assertEqual(self.app.state.centre_mhz, 1090)
+
+    def test_filters_distinguish_no_matches_from_no_reception(self):
+        self.aircraft([{"hex": "AAAAAA", "seen": 0, "alt_baro": 1000},
+                       {"hex": "BBBBBB", "seen": 0, "alt_baro": "ground"},
+                       {"hex": "CCCCCC", "seen": 0}])
+        now = time.monotonic()
+        self.app.state.aircraft_snapshot = replace(self.app.state.aircraft_snapshot,
+                                                   received_at=now, source_time=time.time())
+        self.press("f")
+        self.app.draw()
+        screen = self.app.scr.dump_text()
+        self.assertIn("0/3 aircraft", screen)
+        self.assertIn("No aircraft match this filter.", screen)
+        self.assertNotIn("No aircraft heard", screen)
+        self.press("f")
+        self.assertEqual([row["hex"] for row in self.app._aircraft_rows()], ["AAAAAA"])
+        self.press("f")
+        self.assertEqual([row["hex"] for row in self.app._aircraft_rows()], ["BBBBBB"])
+        self.press("f")
+        self.assertEqual(len(self.app._aircraft_rows()), 3)
+
+    def test_pinned_detail_survives_leaving_airborne_filter(self):
+        self.aircraft([{"hex": "AAAAAA", "seen": 0, "alt_baro": 1000}])
+        self.press("f", "f", "ENTER")
+        self.app.state.aircraft_snapshot = replace(self.app.state.aircraft_snapshot, aircraft=(
+            {"hex": "AAAAAA", "seen": 0, "alt_baro": "ground"},))
+        self.app.draw()
+        self.assertIn("Barometric altitude: ground", self.app.overlay.lines)
+        self.assertNotIn("No recent messages for this aircraft.", self.app.overlay.lines)
+
+    def test_receiver_location_enables_range_sort_and_detail_on_small_screens(self):
+        self.app.state.aircraft_receiver = (0.0, 0.0)
+        self.aircraft([{"hex": "AAAAAA", "seen": 0, "seen_pos": 0, "lat": 0, "lon": 2},
+                       {"hex": "BBBBBB", "seen": 0, "seen_pos": 0, "lat": 0, "lon": 1}])
+        self.press("s", "s", "s", "HOME")
+        self.assertEqual(self.app._aircraft_sort, "range")
+        self.assertEqual(self.app._aircraft_selected, "BBBBBB")
+        for size in ((124, 27), (60, 16), (40, 12)):
+            with self.subTest(size=size):
+                self.app.scr.resize(size)
+                self.app.draw()
+                text = self.app.scr.dump_text()
+                self.assertIn("BBBBBB", text)
+                self.assertIn("AGE s", text)
+                if size[0] >= 60:
+                    self.assertIn("RNG NM", text)
+                self.press("ENTER")
+                self.app.draw()
+                details = " ".join(self.app.overlay.lines)
+                self.assertIn("60.0 NM", details)
+                self.assertIn("90.0 deg", details)
+                self.assertTrue(all(len(line) <= self.app.overlay.width - 4
+                                    for line in self.app.overlay.lines))
+                self.press("ESC")
+
+    def test_populated_stale_snapshot_does_not_claim_current_reception(self):
+        self.aircraft()
+        self.app.state.aircraft_snapshot = replace(self.app.state.aircraft_snapshot,
+                                                   updated_at=100, received_at=100, source_time=1000)
+        with patch("hog.app.time.monotonic", return_value=110):
+            self.app.draw()
+        screen = self.app.scr.dump_text()
+        self.assertIn("ABC123", screen)
+        self.assertIn("STALE - decoder telemetry 10.0 s old", screen)
+        self.assertIn("-- msg/s", screen)
+        self.assertNotIn("Receiving 1090 MHz", screen)
+
+    def test_compact_view_keeps_source_age_readable(self):
+        self.aircraft()
+        self.app.scr.resize((40, 12))
+        self.app.state.aircraft_snapshot = replace(self.app.state.aircraft_snapshot,
+                                                   updated_at=100, received_at=100, source_time=1000)
+        with patch("hog.app.time.monotonic", return_value=101):
+            self.app.draw()
+        self.assertIn("Receiving | telemetry 1.0 s old", self.app.scr.dump_text())
+
+    def test_message_rate_is_from_new_documents_and_hidden_while_paused(self):
+        self.aircraft()
+        s = self.app.state
+        s.aircraft_snapshot = replace(s.aircraft_snapshot, messages=100,
+                                      updated_at=100, received_at=100, source_time=1000)
+        with patch("hog.app.time.monotonic", return_value=100):
+            self.app.draw()
+        self.assertIn("-- msg/s", self.app.scr.dump_text())
+        s.aircraft_snapshot = replace(s.aircraft_snapshot, messages=130,
+                                      updated_at=102, received_at=102, source_time=1002)
+        with patch("hog.app.time.monotonic", return_value=102):
+            self.app.draw()
+            self.assertIn("15.0 msg/s", self.app.scr.dump_text())
+            self.app.draw()
+            self.assertIn("15.0 msg/s", self.app.scr.dump_text())
+            s.paused = True
+            self.app.draw()
+            self.assertIn("-- msg/s", self.app.scr.dump_text())
+
+    def test_aircraft_controls_are_documented(self):
+        text = "\n".join(line if isinstance(line, str) else line[0] for line in help_lines(124, True))
+        for expected in ("s sort", "f filter", "--receiver-lat", "--receiver-lon"):
+            self.assertIn(expected, text)
+
 
 if __name__ == "__main__":
     unittest.main()

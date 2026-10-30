@@ -52,6 +52,26 @@ def frequency_mhz(text):
     return value
 
 
+def receiver_coordinate(text, name, limit):
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("use a finite %s from -%d to %d degrees" %
+                                         (name, limit, limit)) from None
+    if not math.isfinite(value) or not -limit <= value <= limit:
+        raise argparse.ArgumentTypeError("use a finite %s from -%d to %d degrees" %
+                                         (name, limit, limit))
+    return value
+
+
+def receiver_latitude(text):
+    return receiver_coordinate(text, "latitude", 90)
+
+
+def receiver_longitude(text):
+    return receiver_coordinate(text, "longitude", 180)
+
+
 def squelch_db(text):
     try:
         value = float(text)
@@ -105,6 +125,10 @@ def main(argv=None):
                     help="RTL-SDR frequency correction, -1000 to 1000 ppm (AIO v2 only; default: 0)")
     ap.add_argument("--frequency", type=frequency_mhz, metavar="MHz",
                     help="initial frequency in MHz; selects LIVE unless --mode is given")
+    ap.add_argument("--receiver-lat", type=receiver_latitude, metavar="DEG",
+                    help="receiver latitude for aircraft range/bearing; requires --receiver-lon (AIO v2 only)")
+    ap.add_argument("--receiver-lon", type=receiver_longitude, metavar="DEG",
+                    help="receiver longitude for aircraft range/bearing; requires --receiver-lat (AIO v2 only)")
     ap.add_argument("--demo", action="store_true", help="synthetic radio, no hardware")
     ap.add_argument("--frames", type=positive_int, metavar="N", help="draw N frames without a terminal, then exit (N > 0)")
     ap.add_argument("--dump", help="write the last frame as text")
@@ -131,6 +155,8 @@ def main(argv=None):
         conflicts = (("--radio c5", a.radio == "c5"), ("--port", a.port is not None),
                      ("--demo", a.demo), ("--device", a.device is not None),
                      ("--serial", a.serial is not None), ("--ppm", a.ppm is not None),
+                     ("--receiver-lat", a.receiver_lat is not None),
+                     ("--receiver-lon", a.receiver_lon is not None),
                      ("--frequency", a.frequency is not None), ("--frames", a.frames is not None),
                      ("--dump", a.dump is not None), ("--size", a.size is not None),
                      ("--mode", a.mode is not None), ("--band", a.band is not None),
@@ -160,6 +186,8 @@ def main(argv=None):
                       clean_text(device.product, 256) or "--",
                       ascii(device.serial) if device.serial else "--"))
         return 0
+    if (a.receiver_lat is None) != (a.receiver_lon is None):
+        ap.error("--receiver-lat and --receiver-lon must be supplied together")
     survey_band = {"all": 0, "2.4": 2, "5": 5}[a.survey_band]
     try:
         validate_survey(a.survey_dwell, survey_band, a.survey_channel)
@@ -186,7 +214,8 @@ def main(argv=None):
             except (HogError, OSError):
                 pass  # C5 operation does not require the RTL-SDR library.
     profile = AIOV2_PROFILE if selected == "aiov2" else C5_PROFILE
-    for option, value in (("--device", a.device), ("--serial", a.serial), ("--ppm", a.ppm)):
+    for option, value in (("--device", a.device), ("--serial", a.serial), ("--ppm", a.ppm),
+                          ("--receiver-lat", a.receiver_lat), ("--receiver-lon", a.receiver_lon)):
         if value is not None and selected != "aiov2":
             ap.error("%s requires an AIO v2 RTL-SDR receiver; use --radio aiov2" % option)
     band = a.band or profile.default_band
@@ -241,6 +270,8 @@ def main(argv=None):
         factory = lambda: C5Radio(a.port)  # noqa: E731
     app = App(factory, demo=a.demo, size=a.size, headless=headless)
     app.state.profile = profile
+    if a.receiver_lat is not None:
+        app.state.aircraft_receiver = (a.receiver_lat, a.receiver_lon)
     configure_start(app.state, band, mode)
     if a.frequency is not None:
         app.state.centre_mhz = a.frequency

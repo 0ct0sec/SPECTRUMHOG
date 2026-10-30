@@ -20,7 +20,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .proto import HogCancelled, HogError, clean_text
 
@@ -57,6 +57,55 @@ class Snapshot:
     updated_at: float = 0.0
     received_at: float = 0.0
     source_time: float = 0.0
+    decoder_started_at: float = 0.0
+
+
+class MessageRate:
+    """Recent decoded messages per second, measured between source documents.
+
+    Display refreshes do not create observations. A five-second window keeps
+    the rate useful while quiet reception still reports a measured zero; lost
+    telemetry and interrupted acquisition instead return an unavailable rate.
+    """
+
+    def __init__(self):
+        self._samples = collections.deque(maxlen=64)
+        self._observed_at = None
+        self._decoder_started_at = None
+
+    def update(self, snapshot, *, now=None, available=True):
+        now = time.monotonic() if now is None else now
+        if (not available or snapshot is None or not _number(now)
+                or not _number(snapshot.source_time) or snapshot.source_time <= 0
+                or not _number(snapshot.updated_at)
+                or not 0 <= now - snapshot.updated_at <= SOURCE_TTL
+                or type(snapshot.messages) is not int or snapshot.messages < 0
+                or not _number(snapshot.messages)):
+            self._samples.clear()
+            self._observed_at = None
+            self._decoder_started_at = None
+            return None
+        if (snapshot.decoder_started_at != self._decoder_started_at
+                or self._observed_at is not None and now < self._observed_at):
+            self._samples.clear()
+        self._observed_at = now
+        self._decoder_started_at = snapshot.decoder_started_at
+        stamp, messages = snapshot.source_time, snapshot.messages
+        if self._samples:
+            previous_stamp, previous_messages = self._samples[-1]
+            if (stamp < previous_stamp or messages < previous_messages
+                    or stamp - previous_stamp > SOURCE_TTL):
+                self._samples.clear()
+        if not self._samples or stamp != self._samples[-1][0]:
+            self._samples.append((stamp, messages))
+        while len(self._samples) > 1 and self._samples[0][0] < stamp - 5.0:
+            self._samples.popleft()
+        if len(self._samples) < 2:
+            return None
+        first_stamp, first_messages = self._samples[0]
+        last_stamp, last_messages = self._samples[-1]
+        rate = (last_messages - first_messages) / (last_stamp - first_stamp)
+        return rate if math.isfinite(rate) else None
 
 
 def normalize_snapshot(data, *, wall_time=None, monotonic=None):
@@ -136,7 +185,7 @@ def fresh_snapshot(snapshot, now=None):
                     row.pop(key, None)
             rows.append(row)
     return Snapshot(tuple(rows), snapshot.messages, snapshot.updated_at,
-                    snapshot.received_at, snapshot.source_time)
+                    snapshot.received_at, snapshot.source_time, snapshot.decoder_started_at)
 
 
 class Decoder:
@@ -248,7 +297,7 @@ class Decoder:
                     snapshot = normalize_snapshot(data)
                     # Rewrites of a stalled source must not refresh its age.
                     if snapshot.source_time != self._snapshot.source_time:
-                        self._snapshot = snapshot
+                        self._snapshot = replace(snapshot, decoder_started_at=self._started_at)
                     self._stamp = stamp
         except FileNotFoundError:
             pass  # Normal until readsb publishes its first document.

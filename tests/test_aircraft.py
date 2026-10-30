@@ -90,6 +90,83 @@ class SnapshotTests(unittest.TestCase):
             with self.assertRaises(HogError):
                 aircraft.normalize_snapshot(value)
 
+    def test_freshness_preserves_decoder_session_identity(self):
+        snapshot = aircraft.Snapshot((), 10, 100, 100, 1000, 90)
+        self.assertEqual(aircraft.fresh_snapshot(snapshot, now=101).decoder_started_at, 90)
+        self.assertEqual(aircraft.fresh_snapshot(snapshot, now=110).decoder_started_at, 90)
+
+
+class MessageRateTests(unittest.TestCase):
+    def snapshot(self, at, messages, source=None):
+        return aircraft.Snapshot(messages=messages, updated_at=at, received_at=at,
+                                 source_time=1000 + at if source is None else source)
+
+    def test_rate_uses_source_intervals_not_display_refreshes(self):
+        rate = aircraft.MessageRate()
+        first, second = self.snapshot(10, 100), self.snapshot(10.5, 120)
+        self.assertIsNone(rate.update(first, now=10))
+        self.assertEqual(rate.update(second, now=10.5), 40)
+        for now in (10.6, 10.7, 10.8, 10.9):
+            self.assertEqual(rate.update(second, now=now), 40)
+        self.assertEqual(rate.update(self.snapshot(11, 150), now=11), 50)
+
+    def test_quiet_interval_is_zero_and_old_burst_leaves_window(self):
+        rate = aircraft.MessageRate()
+        self.assertIsNone(rate.update(self.snapshot(10, 0), now=10))
+        self.assertEqual(rate.update(self.snapshot(11, 100), now=11), 100)
+        for at in range(12, 18):
+            result = rate.update(self.snapshot(at, 100), now=at)
+        self.assertEqual(result, 0)
+
+    def test_missing_paused_or_stale_telemetry_resets_before_resume(self):
+        for snapshot, now, available in ((None, 12, True),
+                                          (aircraft.Snapshot(), 12, True),
+                                          (self.snapshot(11, 110), 12, False),
+                                          (self.snapshot(11, 110), 16.1, True)):
+            with self.subTest(snapshot=snapshot, available=available):
+                rate = aircraft.MessageRate()
+                rate.update(self.snapshot(10, 100), now=10)
+                self.assertEqual(rate.update(self.snapshot(11, 110), now=11), 10)
+                self.assertIsNone(rate.update(snapshot, now=now, available=available))
+                self.assertIsNone(rate.update(self.snapshot(17, 120), now=17))
+                self.assertEqual(rate.update(self.snapshot(18, 120), now=18), 0)
+
+    def test_counter_reset_clock_regression_and_source_gap_start_new_interval(self):
+        for snapshot, now in ((self.snapshot(12, 1), 12),
+                              (self.snapshot(12, 120, source=1009), 12),
+                              (self.snapshot(18, 120), 18),
+                              (self.snapshot(10.5, 120, source=1012), 10.5)):
+            with self.subTest(snapshot=snapshot, now=now):
+                rate = aircraft.MessageRate()
+                rate.update(self.snapshot(10, 100), now=10)
+                self.assertEqual(rate.update(self.snapshot(11, 110), now=11), 10)
+                self.assertIsNone(rate.update(snapshot, now=now))
+                resumed = self.snapshot(now + 1, snapshot.messages + 20,
+                                        source=snapshot.source_time + 1)
+                self.assertEqual(rate.update(resumed, now=now + 1), 20)
+
+    def test_same_source_document_cannot_invent_new_messages(self):
+        rate = aircraft.MessageRate()
+        rate.update(self.snapshot(10, 100), now=10)
+        self.assertEqual(rate.update(self.snapshot(11, 120), now=11), 20)
+        self.assertEqual(rate.update(self.snapshot(11, 500), now=11.1), 20)
+
+    def test_new_decoder_session_resets_even_when_its_counter_is_higher(self):
+        rate = aircraft.MessageRate()
+        rate.update(self.snapshot(10, 100), now=10)
+        self.assertEqual(rate.update(self.snapshot(11, 110), now=11), 10)
+        restarted = aircraft.Snapshot((), 140, 12, 12, 1012, 11.5)
+        self.assertIsNone(rate.update(restarted, now=12))
+        resumed = aircraft.Snapshot((), 160, 13, 13, 1013, 11.5)
+        self.assertEqual(rate.update(resumed, now=13), 20)
+
+    def test_monotonic_clock_is_used_when_now_is_omitted(self):
+        rate = aircraft.MessageRate()
+        with patch("hog.aircraft.time.monotonic", return_value=10):
+            self.assertIsNone(rate.update(self.snapshot(10, 1)))
+        with patch("hog.aircraft.time.monotonic", return_value=11):
+            self.assertEqual(rate.update(self.snapshot(11, 3)), 2)
+
 
 class DecoderTests(unittest.TestCase):
     def test_dependency_is_optional_until_aircraft_mode_starts(self):
@@ -142,6 +219,7 @@ class DecoderTests(unittest.TestCase):
         decoder = aircraft.Decoder()
         decoder._process = Mock()
         decoder._process.poll.return_value = None
+        decoder._started_at = time.monotonic()
         with tempfile.TemporaryDirectory() as path:
             decoder._directory = Mock(name=path)
             decoder._directory.name = path
@@ -150,6 +228,7 @@ class DecoderTests(unittest.TestCase):
             with open(filename, "w") as out:
                 json.dump(payload, out)
             first = decoder.snapshot()
+            self.assertEqual(first.decoder_started_at, decoder._started_at)
             with open(filename, "w") as out:
                 json.dump(payload, out)
                 out.write(" ")

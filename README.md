@@ -248,10 +248,15 @@ military affiliation. A scale bar and the `RX` marker anchor the map. Only
 the selected aircraft shows its observed trail, keeping the geography
 readable without radar rings or velocity lines. Map lines, trails and
 landmark dots are solid: each terminal cell holds a 2-by-2 grid of quadrant
-block pixels, drawn as unbroken strokes one pixel thin. Arrows are filled on
-a finer 2-by-3 sextant grid within their cells for smoother edges; the
-terminal must draw Unicode 13 sextants (foot, kitty, WezTerm and recent VTE
-do so without font support). Labels remain ordinary terminal text.
+block pixels, drawn as unbroken strokes one pixel thin. On a terminal with
+sixel graphics (foot, WezTerm, xterm, recent VTE) each arrow is a small
+anti-aliased image turned to its exact track and floated over the map, so
+every heading shows the same shape with the geography visible around it;
+the terminal is asked at start-up and `SPECTRUMHOG_SIXEL=0` or `=1` in the
+environment overrides its answer. Elsewhere arrows are filled on a finer
+2-by-3 sextant grid within their cells; that terminal must draw Unicode 13
+sextants (foot, kitty, WezTerm and recent VTE do so without font support).
+Labels remain ordinary terminal text.
 
 Live positions use short dead reckoning when ground speed, ground track,
 and recent position/message ages are available: at most 15 seconds after the

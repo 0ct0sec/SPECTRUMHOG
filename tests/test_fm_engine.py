@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """FM station seek and audio lifecycle without USB or a sound device."""
+from dataclasses import replace
 import threading
 import unittest
 from unittest.mock import Mock, patch
@@ -234,6 +235,82 @@ class FMEngineTests(unittest.TestCase):
         e._fm_once()
         self.output.write.assert_not_called()
         self.assertEqual(e.state.centre_mhz, 104.5)
+
+    def test_invalid_stream_metadata_or_payload_never_reaches_audio_or_spectrum(self):
+        for mode in ("FM", "NFM", "AM"):
+            e = self.engine(mode=mode)
+            valid = e.radio.read_stream(fm.BLOCK_SAMPLES, 0)
+            e.radio.read_stream.side_effect = None
+            cases = (
+                dict(mhz=float("nan")), dict(mhz=float("inf")), dict(mhz=98.0),
+                dict(rate_hz=1024000), dict(n=0), dict(n=fm.BLOCK_SAMPLES - 1),
+                dict(iq=b"\0\0"), dict(iq=valid.iq[:-1]), dict(iq=valid.iq[:-2]),
+                dict(iq=valid.iq + b"\0\0"), dict(iq=bytearray(valid.iq)),
+            )
+            for changes in cases:
+                with self.subTest(mode=mode, changes=list(changes)):
+                    e.radio.read_stream.return_value = replace(valid, **changes)
+                    with self.assertRaisesRegex(HogError, "Audio stream returned unexpected"):
+                        e._fm_once()
+                    self.output.write.assert_not_called()
+                    self.quality.assert_not_called()
+                    self.assertIsNone(e.state.live)
+
+    def test_incomplete_audio_block_resets_dsp_without_disconnect(self):
+        e = self.engine()
+        e._fm_once()
+        self.output.reset_mock()
+        self.demod.reset_mock()
+        valid = e.radio.read_stream(fm.BLOCK_SAMPLES, 0)
+        e.radio.read_stream.side_effect = [replace(valid, iq=valid.iq[:-2])]
+        e._wait = Mock(side_effect=lambda _: setattr(e, "stop_flag", True))
+
+        self.assertFalse(e._serve())
+
+        self.assertTrue(e.state.connected)
+        self.assertIn("Audio stream returned unexpected", e.state.error)
+        self.output.write.assert_not_called()
+        self.demod.process.assert_not_called()
+        self.output.close.assert_called_once()
+        e.radio.stop_stream.assert_called_once()
+        self.assertIsNone(e._fm_demod)
+        self.assertIsNone(e._fm_key)
+
+    def test_restarted_audio_clears_old_stream_error_after_successful_playback(self):
+        for mode in ("FM", "NFM", "AM"):
+            with self.subTest(mode=mode):
+                e = self.engine(mode=mode)
+                e._fm_once()
+                e._stop_streams()
+                e.state.error = "RTL-SDR stream overflow; restart reception"
+                e._fm_once()
+                self.assertEqual(e.state.error, "")
+                self.assertEqual(self.output.write.call_count, 2)
+
+    def test_restarted_seek_clears_old_stream_error_without_playing_probe(self):
+        e = self.engine()
+        e._apply("fm_seek", (1,))
+        e.state.error = "RTL-SDR stream overflow; restart reception"
+        self.quality.return_value = (True, 25)
+        e._fm_once()
+        self.assertEqual(e.state.error, "")
+        self.assertTrue(e.state.fm_seeking)
+        self.output.write.assert_not_called()
+
+    def test_restarted_audio_preserves_errors_from_commands_during_read(self):
+        e = self.engine()
+        e.state.error = "RTL-SDR stream overflow; restart reception"
+        read = e.radio.read_stream.side_effect
+
+        def invalid_tune(*args):
+            cap = read(*args)
+            e.post("centre", 125.5)
+            return cap
+
+        e.radio.read_stream.side_effect = invalid_tune
+        e._fm_once()
+        self.assertIn("FM audio tunes", e.state.error)
+        self.output.write.assert_called_once()
 
     def test_audio_failure_does_not_retry_or_disconnect_radio(self):
         e = self.engine()

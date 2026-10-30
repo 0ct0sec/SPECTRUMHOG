@@ -103,6 +103,17 @@ and the wheel step 0.01 MHz; PgUp/PgDn step 20 MHz. Press `f` to enter a
 frequency directly. Returning to a panorama restores its saved cursor when
 the current frequency is outside that preset.
 
+Press uppercase `V` to switch between the flat spectrum/waterfall and an
+isometric spectrum history. The display names the active view and receiver
+mode; switching views keeps tuning, acquisition and audio running. Frequency
+runs across the front axis, level rises vertically, and older spectra recede
+into the background. History uses the waterfall's acquired, max-held rows;
+depth follows row order, and age labels continue to advance while paused
+without adding samples. Click or drag the front frequency axis to tune;
+the wheel and keyboard tuning still
+work. `p` shows peak hold, `w` toggles carrier candidates, and `x` clears history
+in either view. Levels remain relative dB. The same view is available on C5.
+
 Press `4` for FM broadcast audio at the cursor (88–108 MHz); from another
 band it starts at 98 MHz. `--mode FM --frequency 98.0` starts listening
 directly. Audio uses the default ALSA output through `aplay`, supplied by
@@ -504,6 +515,7 @@ reconnect. C5 keys inside the app (AIO differences are listed above):
 | `g`/`G`, `a` | gain index down/up, hardware AGC |
 | `b`, `r`, `n`, `v`, `t` | bandwidth (0 is the widest), sample rate, FFT size, averages, continuous engine |
 | `p`, `x`, `[` `]` `{` `}`, `z` | peak hold, clear, dB floor/ceiling, auto range |
+| `V` | flat spectrum/waterfall or isometric spectrum history; keeps the receiver mode |
 | `s`, `o` | signal list (Enter tunes, `i` explains type, AIO `8` checks TETRA); channel power and 8 s occupancy |
 | `c` | capture 16k I/Q samples to `captures/` (SigMF) |
 | `l`, `h`, `q` | log, help, quit. Ctrl-C quits from an overlay or the frequency entry too |

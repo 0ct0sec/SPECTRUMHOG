@@ -1,0 +1,190 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Isometric spectrum history, drawn on a clipped Braille pixel grid."""
+from __future__ import annotations
+
+import math
+import time
+
+import numpy as np
+
+from . import theme
+from .widgets import fmt_mhz, resample_max
+
+_DOTS = ((1, 8), (2, 16), (4, 32), (64, 128))
+_HISTORY_ROWS = 64
+
+
+class _Pixels:
+    def __init__(self, width, height):
+        self.width, self.height = width, height
+        self.rows = [[None] * width for _ in range(height)]
+
+    def dot(self, x, y, color):
+        x, y = round(x), round(y)
+        if 0 <= x < self.width and 0 <= y < self.height:
+            self.rows[y][x] = color
+
+    def line(self, x0, y0, x1, y1, color):
+        steps = max(1, math.ceil(max(abs(x1 - x0), abs(y1 - y0))))
+        for step in range(steps + 1):
+            fraction = step / steps
+            self.dot(x0 + (x1 - x0) * fraction, y0 + (y1 - y0) * fraction, color)
+
+    def draw(self, scr, x, y):
+        for top in range(0, self.height, 4):
+            for left in range(0, self.width, 2):
+                mask, ink = 0, theme.BG
+                for yy in range(top, min(top + 4, self.height)):
+                    for xx in range(left, min(left + 2, self.width)):
+                        color = self.rows[yy][xx]
+                        if color is not None:
+                            mask |= _DOTS[yy % 4][xx % 2]
+                            if sum(color) > sum(ink):
+                                ink = color
+                scr.cell(x + left // 2, y + top // 4,
+                         chr(0x2800 + mask) if mask else " ", ink, theme.BG, False)
+
+
+def _trace(pixels, values, left, baseline, width, lift, lo_db, span, *, fade=1.0,
+           color=None, occlude=True):
+    values = resample_max(np.asarray(values, dtype=float), width)
+    levels = np.clip((values - lo_db) / span, 0, 1)
+    previous = None
+    for index, level in enumerate(levels):
+        if not np.isfinite(level):
+            previous = None
+            continue
+        px, py = round(left + index), round(baseline - level * lift)
+        if occlude and 0 <= px < pixels.width:
+            for yy in range(max(0, py + 1), min(pixels.height, round(baseline) + 1)):
+                pixels.rows[yy][px] = None
+        ink = color or theme.TRACE_LUT[round(level * (len(theme.TRACE_LUT) - 1))]
+        ink = tuple(round(channel * fade) for channel in ink)
+        if previous is None:
+            pixels.dot(px, py, ink)
+        else:
+            pixels.line(*previous, px, py, ink)
+        previous = px, py
+
+
+def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
+                   cursor_mhz=None, peak=None, markers=(), frequency_digits=0, now=None):
+    """Draw a live front trace and recent max-held acquisition rows behind it.
+
+    History depth is row order, not a uniform time scale: its caption reports
+    the actual acquisition ages. Missing bins break traces. Drawing never
+    appends, resizes or otherwise changes the supplied history or spectra.
+    Return the front frequency-axis mouse target; historical traces are shifted
+    in frequency on screen and must not use that target.
+    """
+    if w < 24 or h < 6:
+        return None
+    now = time.monotonic() if now is None else now
+    if not (math.isfinite(lo_db) and math.isfinite(hi_db) and hi_db > lo_db):
+        lo_db, hi_db = -70.0, 0.0
+    span = hi_db - lo_db
+
+    def label(left, top, text, color=theme.DIM, bold=False):
+        if 0 <= top < h and left < w:
+            # Clip to this rectangle as well as the terminal boundaries.
+            if left < 0:
+                text, left = text[-left:], 0
+            scr.put(x + left, y + top, text, color, theme.BG, bold, maxw=w - left)
+
+    shift = min(22, max(3, w // 6))
+    front = 6
+    columns = w - front - shift - 1
+    axis_y = y + h - 2
+    graph_height = (h - 3) * 4
+    pixels = _Pixels(w * 2, graph_height)
+    baseline = graph_height - 1
+    depth = max(3, round(graph_height * 0.45))
+    lift = max(2, baseline - depth - 1)
+    left, right = front * 2, (front + columns - 1) * 2
+
+    # The ground plane gives the unshifted front edge and receding time axis.
+    for fraction in (0, 0.25, 0.5, 0.75, 1):
+        gx = left + (right - left) * fraction
+        pixels.line(gx, baseline, gx + shift * 2, baseline - depth, theme.GRID)
+    pixels.line(left + shift * 2, baseline - depth,
+                right + shift * 2, baseline - depth, theme.GRID)
+
+    count = min(history.count, _HISTORY_ROWS)
+    # More ridges than pixel rows add work and hide the shape. Keep both ends
+    # when reducing the visible history so its oldest-age caption stays exact.
+    layers = min(count, max(2, min(20, depth // 3)))
+    ages = np.linspace(0, count - 1, layers).round().astype(int) if layers else []
+    for age in reversed(ages):
+        row = history.row_at(int(age))
+        if row is None:
+            continue
+        distance = (int(age) + 1) / max(1, count)
+        _trace(pixels, row, left + shift * 2 * distance,
+               baseline - depth * distance, (columns - 1) * 2 + 1, lift,
+               lo_db, span, fade=1 - distance * 0.58)
+    _trace(pixels, values, left, baseline, (columns - 1) * 2 + 1, lift, lo_db, span)
+    if peak is not None:
+        _trace(pixels, peak, left, baseline, (columns - 1) * 2 + 1, lift, lo_db, span,
+               color=theme.PEAK, occlude=False)
+    pixels.line(left - 2, baseline, left - 2, baseline - lift, theme.GRID)
+    for fraction in (0, 0.5, 1):
+        level_y = baseline - lift * fraction
+        pixels.line(left - 3, level_y, left - 1, level_y, theme.GRID)
+    pixels.draw(scr, x, y + 1)
+
+    def db_label(value):
+        text = "%4.0f" % value
+        return text if len(text) <= 4 else "  --"
+
+    label(0, 0, "dB", theme.LABEL)
+    label(0, 1 + (baseline - lift) // 4, db_label(hi_db))
+    label(0, h - 3, db_label(lo_db))
+    if count:
+        newest = history.age_at(0, now)
+        oldest = history.age_at(count - 1, now)
+        caption = "history %.1f-%.1fs ago" % (newest, oldest)
+    else:
+        caption = "history: waiting"
+    if w >= 70:
+        caption += " / older rows recede"
+    label(front, 0, caption, theme.CYAN)
+
+    # The two-row front axis is the sole mouse target. Frequency endpoints and
+    # cursor use identical geometry, including exact endpoints on narrow plots.
+    label(0, h - 1, "MHz", theme.DIM)
+    scr.hline(x + front, axis_y, columns, "─", theme.GRID)
+    if math.isfinite(f0) and math.isfinite(f1):
+        ticks = 2 if columns >= 40 else 1
+        digits = max(frequency_digits, 1 if abs(f1 - f0) < 20 else 0)
+        previous_end = -1
+        for tick in range(ticks + 1):
+            frequency = f0 + (f1 - f0) * tick / ticks
+            offset = round((columns - 1) * tick / ticks)
+            text = fmt_mhz(frequency, digits).removesuffix(" MHz")
+            pos = max(front, min(front + offset - len(text) // 2, front + columns - len(text)))
+            scr.cell(x + front + offset, axis_y, "┼", theme.GRID)
+            if pos > previous_end:
+                label(pos, h - 1, text, theme.LABEL)
+                previous_end = pos + len(text)
+
+    if math.isfinite(f0) and math.isfinite(f1) and f1 > f0:
+        occupied = []
+        if cursor_mhz is not None and math.isfinite(cursor_mhz):
+            offset = round(np.clip((cursor_mhz - f0) / (f1 - f0), 0, 1) * (columns - 1))
+            cursor = "▲" if f0 <= cursor_mhz <= f1 else "◀" if cursor_mhz < f0 else "▶"
+            label(front + offset, h - 2, cursor, theme.CURSOR, True)
+            occupied.append((front + offset, front + offset + 1))
+        for text, frequency, color in markers:
+            if not (math.isfinite(frequency) and f0 <= frequency <= f1):
+                continue
+            text = str(text)[:min(12, columns)]
+            if not text:
+                continue
+            offset = round((frequency - f0) / (f1 - f0) * (columns - 1))
+            pos = max(front, min(front + offset - len(text) // 2, front + columns - len(text)))
+            end = pos + len(text)
+            if all(end < start or pos > stop for start, stop in occupied):
+                label(pos, h - 2, text, color, True)
+                occupied.append((pos, end))
+        return x + front, axis_y, columns, 2, f0, f1
+    return None

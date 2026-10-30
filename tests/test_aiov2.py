@@ -444,6 +444,17 @@ class NativeBindingTests(unittest.TestCase):
         with self.assertRaisesRegex(OSError, "malformed"):
             radio._read_async(2)
 
+    def test_stopped_async_reader_does_not_serve_buffered_tail_as_live_samples(self):
+        radio, lib = self.driver()
+        radio.read_stream(129, 0)
+        self.assertGreater(len(radio._read_tail), 258)
+        # Model a reader returning success unexpectedly, without an explicit
+        # stop_stream() that would clear the tail and restart acquisition.
+        lib.async_cancel.set()
+        self.assertTrue(radio._async_done.wait(1))
+        with self.assertRaisesRegex(OSError, "reader stopped"):
+            radio.read_stream(129, 0)
+
     def test_stuck_async_reader_prevents_closing_its_native_handle(self):
         radio, lib = self.driver()
         thread = Mock()
@@ -648,6 +659,51 @@ class WorkerTransportTests(unittest.TestCase):
         connection.close.assert_called_once()
         with self.assertRaisesRegex(OSError, "not open"):
             radio.set_freq(98.5)
+
+    def test_partial_reply_cannot_bypass_worker_timeout(self):
+        radio = self.radio()
+        process, connection = radio._process, radio._connection
+        reading, release = threading.Event(), threading.Event()
+        connection.poll.return_value = True
+        process.is_alive.side_effect = [True, False, False]
+
+        def partial_reply():
+            reading.set()
+            release.wait(1)
+            return "ok", Capture(256, 2400000, 98.0, bytes(512)), 512
+
+        connection.recv.side_effect = partial_reply
+        try:
+            with self.assertRaisesRegex(OSError, "USB timeout"):
+                radio.capture(256, 0)
+            self.assertTrue(reading.is_set())
+            process.terminate.assert_called_once()
+            self.assertIsNone(radio._connection)
+        finally:
+            release.set()
+
+    def test_partial_reply_remains_cancellable(self):
+        radio = self.radio()
+        radio.timeout = 2
+        process, connection = radio._process, radio._connection
+        reading, release = threading.Event(), threading.Event()
+        connection.poll.return_value = True
+        process.is_alive.side_effect = [True, False, False]
+        radio.cancelled = reading.is_set
+
+        def partial_reply():
+            reading.set()
+            release.wait(1)
+            return "ok", Capture(256, 2400000, 98.0, bytes(512)), 512
+
+        connection.recv.side_effect = partial_reply
+        try:
+            with self.assertRaises(HogCancelled):
+                radio.capture(256, 0)
+            process.terminate.assert_called_once()
+            self.assertIsNone(radio._connection)
+        finally:
+            release.set()
 
     def test_configuration_rejection_preserves_worker_but_usb_error_closes_it(self):
         radio = self.radio()

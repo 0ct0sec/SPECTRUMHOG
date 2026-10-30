@@ -224,6 +224,16 @@ class MapGeometryTests(unittest.TestCase):
                 self.assertFalse(reserved.intersection(cells))
                 self.assertTrue(all(0 < mask < 64 for mask in cells.values()))
 
+    def test_plane_rows_are_centred_on_the_map_pixel(self):
+        # An east-bound arrow is symmetric about its centre row; that row must
+        # be the arrow row whose centre lies nearest the map pixel's centre.
+        for y in range(8, 14):
+            with self.subTest(y=y):
+                cells = aircraft_map._plane((10, y), aircraft_map.math.pi / 2, 30, 20, set())
+                rows = [line * aircraft_map.ARROW_ROWS + bit // aircraft_map.ARROW_COLS
+                        for (_, line), mask in cells.items() for bit in range(6) if mask >> bit & 1]
+                self.assertEqual((min(rows) + max(rows)) / 2, round((y + .5) * 1.5 - .5))
+
     def test_plane_uses_subcell_detail_without_changing_its_footprint(self):
         cells = aircraft_map._plane((30, 30), 0, 40, 20, set())
         self.assertGreater(sum(mask.bit_count() for mask in cells.values()), 15)

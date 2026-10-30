@@ -52,7 +52,7 @@ _INK_PRIORITY = {ink: rank for rank, ink in enumerate(
 # edge at any heading when sampled by pixels taller than they are wide.
 _ARROW = ((0.0, 7.0), (4.5, -3.5), (-4.5, -3.5))
 _ASPECT = 2 * ARROW_COLS / ARROW_ROWS  # arrow pixel height over width in a 1:2 cell
-_REACH = 8                             # pixel columns searched either side of the centre
+_REACH = math.ceil(max(math.hypot(*vertex) for vertex in _ARROW)) + 1   # pixel columns searched either side
 _SAMPLES = 4                           # coverage samples across each pixel axis
 
 
@@ -186,7 +186,10 @@ def _overlay_plane(p, angle, mw, mh, reserved, cell_px, ink):
         return {}, None
     box = (min(i for i, _ in painted), min(j for _, j in painted),
            max(i for i, _ in painted), max(j for _, j in painted))
-    payload, rows = _overlay_payload(degrees, phase, cell_px, ink, tuple(hidden), box)
+    # Only hidden cells inside the box change the image; the rest would
+    # just split the cache.
+    hidden = tuple((i, j) for i, j in hidden if box[0] <= i <= box[2] and box[1] <= j <= box[3])
+    payload, rows = _overlay_payload(degrees, phase, cell_px, ink, hidden, box)
     cells = {(col + left + i, row + top + j): None for i, j in painted}
     return cells, (col + left + box[0], row + top + box[1], box[2] - box[0] + 1, rows, payload)
 
@@ -301,8 +304,10 @@ def _plane(p, angle, mw, mh, reserved):
         px, py = round(p[0]), round(p[1])
         cell = _cell((px, py))
         return {cell: 0} if 0 <= px < mw * SUBCOLS and 0 <= py < mh * SUBROWS and cell not in reserved else {}
+    # Map pixel rows are centred on integers; the arrow row centred nearest
+    # the position is (y + 1/2) * 3/2 - 1/2, not 3/2 * y.
     px = math.floor(p[0] * ARROW_COLS / SUBCOLS)
-    py = round(p[1] * ARROW_ROWS / SUBROWS)
+    py = round((p[1] + .5) * ARROW_ROWS / SUBROWS - .5)
     cells = {}
     for dx, dy in _sprite(round(math.degrees(angle)) % 360):
         xx, yy = px + dx, py + dy
@@ -466,8 +471,8 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
                 break
         else:
             if pos.estimated and cells:
-                # A compact estimate badge must sit outside the silhouette:
-                # replacing its center erases a 2-by-4 patch of the plane.
+                # A compact estimate badge must sit beside the arrow, never
+                # in a cell of it: the arrow spans several cells either way.
                 left = min(col for col, _ in cells)
                 right = max(col for col, _ in cells)
                 top = min(line for _, line in cells)
@@ -499,7 +504,7 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         scr.put(x + 1, y + max(1, mh // 2), "Waiting for GPS lock", theme.YELLOW, maxw=mw - 2)
 
     # Draw and hit-test in the same order. Selected pixels win every overlap.
-    # Estimate captions/badges reserve their own cells beside the silhouettes.
+    # Estimate captions/badges reserve their own cells beside the arrows.
     # Overlays go on last, above the text they must not be hidden by.
     overlays = []
     for row, p, ink, cells, pos, image in sorted(visible, key=lambda item: item[0]["hex"] == selected):

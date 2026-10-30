@@ -228,13 +228,16 @@ A lost or stale fix is shown explicitly; no receiver position is invented.
 Press `m` to switch between map and list. On the map, `-`/`+` changes the
 range from 5 to 200 nautical miles, and `w` toggles labels.
 Up/Down selects aircraft, Enter opens telemetry, and clicking an aircraft
-or its caption selects it. Coarse plane silhouettes rotate with reported
+or its caption selects it. Detailed plane silhouettes rotate with reported
 ground track; captions show callsign (or address), altitude, ground speed and
 true track where space permits. Unknown track uses a generic plane symbol
 and `TRK --`. This view shows received broadcasts; a silhouette or callsign
 does not establish aircraft type or military affiliation. A scale bar and
 the `RX` marker anchor the map. Only the selected aircraft shows its observed
 trail, keeping the geography readable without radar rings or velocity lines.
+Map lines, aircraft silhouettes, trails and landmark dots use a 2-by-4
+Braille grid per terminal cell: four times the detail of the former half-block
+grid, at the same map scale. Labels remain ordinary terminal text.
 
 Live positions use short dead reckoning when ground speed, ground track,
 and recent position/message ages are available: at most 15 seconds after the

@@ -93,6 +93,8 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
     cx, cy = (mw - 1) / 2, (mh * 2 - 1) / 2
     scale = max(1, min(mw - 3, mh * 2 - 3) / 2) / radius_nm
     color = theme.LIME if available else theme.DIM
+    caption = "N ↑  %g NM " % radius_nm
+    reserved = {(col, 0) for col in range(min(mw, len(caption)))}
 
     def point(lat, lon):
         offset = project(receiver, lat, lon)
@@ -101,7 +103,8 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         return cx + offset[0] * scale, cy - offset[1] * scale
 
     def inside(p):
-        return p is not None and 1 <= p[0] < mw - 1 and 1 <= p[1] < mh * 2 - 1
+        return (p is not None and 1 <= p[0] < mw - 1 and 1 <= p[1] < mh * 2 - 1
+                and (round(p[0]), round(p[1]) // 2) not in reserved)
 
     for fraction in (.5, 1):
         radius = radius_nm * fraction * scale
@@ -187,11 +190,11 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         pixels.line(cx - 2, cy, cx + 2, cy, theme.MAGENTA)
         pixels.line(cx, cy - 2, cx, cy + 2, theme.MAGENTA)
     pixels.draw(scr, x, y)
-    scr.put(x, y, "N ↑  %g NM" % radius_nm, theme.CYAN, maxw=mw)
+    scr.put(x, y, caption, theme.CYAN, theme.BG, maxw=mw)
 
     # Reserve labels from most important to least important. Coordinates stay
     # in pixels; labels and clickable markers occupy whole terminal cells.
-    occupied = {(col, 0) for col in range(min(mw, 16))}
+    occupied = set(reserved)
     occupied.update((round(p[0]), min(mh - 1, round(p[1]) // 2)) for _, p, _, _ in visible)
 
     def label(tx, ty, text, ink, bold=False):
@@ -258,7 +261,16 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         scr.put(sx, y + mh - 1, "Natural Earth / approximate", theme.DIM, maxw=sidebar)
 
     chosen = next((row for row in rows if row["hex"] == selected), None)
-    if chosen is not None:
+    if chosen is None:
+        info = "No positioned aircraft" if not rows else "No aircraft selected"
+    elif not aircraft_view.valid_position(chosen.get("lat"), chosen.get("lon")):
+        info = "%s | No fresh position" % chosen["hex"]
+    elif receiver is None:
+        info = "%s | No receiver position" % chosen["hex"]
+    elif not any(row["hex"] == selected for row, _, _, _ in visible):
+        hint = "- zoom out" if radius_nm < RANGES_NM[-1] else "m list"
+        info = "%s | Offscreen; %s" % (chosen["hex"], hint)
+    else:
         info = "%s %s | ALT ft %s | RNG NM %s | AGE s %s" % (
             chosen["hex"], aircraft_view.value(chosen, "flight"),
             aircraft_view.value(chosen, "alt_baro", "%.0f"),
@@ -270,12 +282,10 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         if w < 50:
             info = "%s ALT %s AGE s %s" % (chosen["hex"], aircraft_view.value(chosen, "alt_baro", "%.0f"),
                                                aircraft_view.value(chosen, "_age", "%.0f"))
-    else:
-        info = "No positioned aircraft" if not rows else "Selected aircraft has no fresh position"
     scr.put(x, y + h - 2, info, theme.YELLOW, maxw=w)
     legend = "-/+ range  m list  w labels | vectors +60s | trails 5m"
     if not sidebar:
-        legend = "-/+ range  m list | Natural Earth"
+        legend = "-/+ range  m list  w labels | Natural Earth"
     if sort is not None and filter_mode is not None:
         selection = "s:%s f:%s" % (sort, filter_mode)
         legend = legend + " | " + selection if w >= 70 else "m list | " + selection

@@ -51,6 +51,39 @@ class MapGeometryTests(unittest.TestCase):
         self.assertEqual(scr.cells[y][x][:2], ("◆", theme.YELLOW))
         self.assertIn("Offline map unavailable", scr.dump_text())
 
+    def test_caption_stays_readable_without_hidden_marker_targets(self):
+        scr = Screen(out=io.StringIO())
+        scr.resize((80, 24))
+        # Both positions occupy the map's first terminal row. The western
+        # target falls underneath the range caption; the eastern one does not.
+        rows = [{"hex": "AAAAAA", "lat": .8269068797, "lon": -1.6943752, "track": 90},
+                {"hex": "BBBBBB", "lat": .8269068797, "lon": 0, "track": 90}]
+        with patch("hog.aircraft_map._geography", return_value=aircraft_map_data.MapData()):
+            targets = aircraft_map.draw(scr, 2, 2, 70, 18, receiver=(0, 0), rows=rows,
+                                        selected="AAAAAA", radius_nm=50)
+        self.assertIn("N ↑  50 NM", scr.dump_text().splitlines()[2])
+        self.assertEqual({target[2] for target in targets}, {"BBBBBB"})
+        x, y, _ = targets[0]
+        self.assertEqual(y, 2)
+        self.assertEqual(scr.cells[y][x][0], "→")
+        self.assertIn("AAAAAA | Offscreen", scr.dump_text())
+
+    def test_selected_aircraft_without_map_marker_explains_why(self):
+        for receiver, position, radius, expected in (
+                ((0, 0), {}, 50, "No fresh position"),
+                ((0, 0), {"lat": 0, "lon": 4}, 50, "Offscreen; - zoom out"),
+                ((0, 0), {"lat": 0, "lon": 20}, 200, "Offscreen; m list"),
+                (None, {"lat": 0, "lon": 0}, 50, "No receiver position")):
+            with self.subTest(expected=expected):
+                scr = Screen(out=io.StringIO())
+                scr.resize((40, 12))
+                row = {"hex": "ABC123", "alt_baro": 12000, **position}
+                with patch("hog.aircraft_map._geography", return_value=aircraft_map_data.MapData()):
+                    targets = aircraft_map.draw(scr, 2, 2, 36, 8, receiver=receiver, rows=[row],
+                                                selected="ABC123", radius_nm=radius)
+                self.assertEqual(targets, [])
+                self.assertIn("ABC123 | " + expected, scr.dump_text())
+
 
 class AircraftMapUITests(unittest.TestCase):
     def setUp(self):
@@ -95,13 +128,16 @@ class AircraftMapUITests(unittest.TestCase):
         self.assertIn("GS kt", self.app.scr.dump_text())
         self.assertNotIn("N ↑", self.app.scr.dump_text())
         self.press("m", 100)
-        for size in ((124, 27), (60, 16), (40, 12)):
+        for size in ((124, 27), (80, 24), (74, 16), (73, 16), (60, 16), (40, 12)):
             with self.subTest(size=size):
                 self.app.scr.resize(size)
                 self.draw(100)
                 text = self.app.scr.dump_text()
                 self.assertIn("ABC123", text)
                 self.assertIn("LIVE", text)
+                self.assertIn("-/+ range", text)
+                self.assertIn("w labels", text)
+                self.assertIn("m list", text)
                 self.assertTrue(all(len(line) <= size[0] for line in text.splitlines()))
 
     def test_rewind_detail_uses_history_while_new_reception_continues(self):

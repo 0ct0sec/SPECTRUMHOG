@@ -1523,6 +1523,12 @@ class App:
         elif mode == "ADSB":
             keys = [("Up/Dn", "select"), ("Enter", "info"), ("3", "live"), ("m", "map"), ("[ ]", "rewind"), ("g/G", "gain"),
                     ("s", "sort"), ("f", "filter"), ("a", "agc"), ("Space", "pause"), ("c", "cap"), ("l", "log")]
+            if self._aircraft_map_mode:
+                keys[3] = ("m", "list")
+            if self._aircraft_map_mode and scr.w < 74:
+                # The compact map footer holds sort/filter state. Keep its
+                # range and label controls discoverable in the key bar.
+                keys = [("-/+", "range"), ("w", "labels"), keys[1], keys[0], *keys[2:]]
         elif profile.key == "aiov2":
             keys = [("←→", "10kHz"), ("F", "MHz"), ("s", "sig"), ("G", "gain"), ("A", "agc"),
                     ("R", "rate"), ("N", "fft"), ("V", "avg"), ("P", "peak"), ("X", "clr"), ("C", "cap"), ("L", "log")]

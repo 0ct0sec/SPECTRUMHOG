@@ -282,6 +282,21 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
                     detail_x = tx if tx >= px else max(0, tx + len(name) - len(telemetry))
                     label(detail_x, ty + 1, telemetry, ink, False, row["hex"])
                 break
+        else:
+            if pos.estimated and cells:
+                # A compact estimate badge must sit outside the silhouette:
+                # replacing its center erases a 2-by-4 patch of the plane.
+                left = min(col for col, _ in cells)
+                right = max(col for col, _ in cells)
+                top = min(line for _, line in cells)
+                bottom = max(line for _, line in cells)
+                candidates = ([(right + 1, line) for line in range(top, bottom + 1)]
+                              + [(left - 1, line) for line in range(top, bottom + 1)]
+                              + [(col, top - 1) for col in range(left, right + 1)]
+                              + [(col, bottom + 1) for col in range(left, right + 1)])
+                for tx, ty in sorted(candidates, key=lambda cell: abs(cell[0] - px) + 2 * abs(cell[1] - py)):
+                    if label(tx, ty, "~", ink, chosen, row["hex"]):
+                        break
     if receiver is not None:
         label(rx_cell[0] + 2, rx_cell[1], "RX", theme.MAGENTA)
         if labels:
@@ -302,15 +317,12 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         scr.put(x + 1, y + max(1, mh // 2), "Waiting for GPS lock", theme.YELLOW, maxw=mw - 2)
 
     # Draw and hit-test in the same order. Selected pixels win every overlap.
-    # The little '~' center mark survives even when no caption can fit.
+    # Estimate captions/badges reserve their own cells beside the silhouettes.
     for row, p, ink, cells, pos in sorted(visible, key=lambda item: item[0]["hex"] == selected):
         for (px, py), mask in cells.items():
             glyph = chr(0x2800 + mask) if mask else "✈"
             scr.cell(x + px, y + py, glyph, ink, theme.BG, row["hex"] == selected)
             targets[x + px, y + py] = row["hex"]
-        if pos.estimated:
-            px, py = _cell(p)
-            scr.cell(x + px, y + py, "~", ink, theme.BG, row["hex"] == selected)
 
     if sidebar:
         sx = x + mw + 1

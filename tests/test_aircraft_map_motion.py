@@ -5,7 +5,7 @@ import io
 import unittest
 from unittest.mock import patch
 
-from hog import aircraft_map, aircraft_map_data, aircraft_view
+from hog import aircraft_map, aircraft_map_data, aircraft_motion, aircraft_view
 from hog.aircraft import Snapshot
 from hog.app import App
 from hog.engine import configure_start
@@ -22,6 +22,11 @@ def snapshot():
 
 def estimate_hits(screen, targets):
     return [(x, y) for x, y, _ in targets if screen.cells[y][x][0] == "~"]
+
+
+def plane_cells(screen, targets):
+    return {(x, y): screen.cells[y][x][0] for x, y, _ in targets
+            if "\u2801" <= screen.cells[y][x][0] <= "\u28ff"}
 
 
 class AircraftMapMotionTests(unittest.TestCase):
@@ -44,11 +49,10 @@ class AircraftMapMotionTests(unittest.TestCase):
             scr.clear()
             targets = aircraft_map.draw(scr, 0, 0, 80, 24, receiver=(0, 0),
                                         rows=rows, selected="ABC123", radius_nm=5, labels=False)
-            # With captions disabled the compact EST caption and the center
-            # mark still identify estimates; only the center sits on a plane.
-            hits = estimate_hits(scr, targets)
-            centers.append(next((x, y) for x, y in hits
-                                if "".join(cell[0] for cell in scr.cells[y][x:x + 4]) != "~EST"))
+            cells = plane_cells(scr, targets)
+            centers.append(((min(x for x, _ in cells) + max(x for x, _ in cells)) / 2,
+                            (min(y for _, y in cells) + max(y for _, y in cells)) / 2))
+            self.assertEqual(len(estimate_hits(scr, targets)), 1)
             self.assertIn("~EST", scr.dump_text())
             self.assertIn("EST %.1fs |" % (at - 98), scr.dump_text())
             self.assertEqual(rows, original_rows)
@@ -58,7 +62,7 @@ class AircraftMapMotionTests(unittest.TestCase):
         self.assertEqual(observed_ranges[0], observed_ranges[1])
         self.assertEqual(source, before)
 
-    def test_estimate_center_remains_visible_without_room_for_a_caption(self):
+    def test_estimate_badge_remains_visible_without_room_for_a_caption(self):
         scr = Screen(out=io.StringIO())
         self.addCleanup(scr.out.close)
         scr.resize((12, 6))
@@ -68,6 +72,55 @@ class AircraftMapMotionTests(unittest.TestCase):
         self.assertEqual(len(estimate_hits(scr, targets)), 1)
         self.assertNotIn("~EST", scr.dump_text())
         self.assertIn("EST 2.0s", scr.dump_text())
+
+    def test_estimate_labels_preserve_the_entire_plane_at_every_heading(self):
+        scr = Screen(out=io.StringIO())
+        self.addCleanup(scr.out.close)
+        for size in ((80, 24), (12, 6)):
+            scr.resize(size)
+            for track in range(0, 360, 45):
+                for labels in (True, False):
+                    with self.subTest(size=size, track=track, labels=labels):
+                        row = {**snapshot().aircraft[0], "track": track}
+                        silhouettes = []
+                        for estimated in (False, True):
+                            scr.clear()
+                            # Hold the location fixed to compare the same pixels.
+                            pos = aircraft_motion.Position(row["lat"], row["lon"], estimated, 2)
+                            with patch("hog.aircraft_map.aircraft_motion.position", return_value=pos):
+                                targets = aircraft_map.draw(
+                                    scr, 0, 0, *size, receiver=(0, 0), rows=[row],
+                                    selected="ABC123", radius_nm=5, labels=labels)
+                            silhouettes.append(plane_cells(scr, targets))
+                        self.assertTrue(silhouettes[0])
+                        self.assertEqual(silhouettes[0], silhouettes[1])
+                        badges = estimate_hits(scr, targets)
+                        self.assertEqual(len(badges), 1)
+                        left = min(x for x, _ in silhouettes[1])
+                        right = max(x for x, _ in silhouettes[1])
+                        top = min(y for _, y in silhouettes[1])
+                        bottom = max(y for _, y in silhouettes[1])
+                        self.assertTrue(all(x < left or x > right or y < top or y > bottom
+                                            for x, y in badges))
+
+    def test_estimated_overlapping_planes_keep_selected_silhouette_and_hit_targets(self):
+        scr = Screen(out=io.StringIO())
+        self.addCleanup(scr.out.close)
+        scr.resize((80, 24))
+        row = snapshot().aircraft[0]
+        rows = [row, {**row, "hex": "DEF456", "flight": "VIPER02"}]
+        pos = aircraft_motion.Position(row["lat"], row["lon"], True, 2)
+        with patch("hog.aircraft_map.aircraft_motion.position", return_value=pos):
+            alone = aircraft_map.draw(scr, 0, 0, 80, 24, receiver=(0, 0), rows=[row],
+                                      selected="ABC123", radius_nm=5, labels=False)
+            expected = plane_cells(scr, alone)
+            scr.clear()
+            targets = aircraft_map.draw(scr, 0, 0, 80, 24, receiver=(0, 0), rows=rows,
+                                        selected="ABC123", radius_nm=5, labels=False)
+        self.assertEqual(plane_cells(scr, targets), expected)
+        self.assertTrue(all(address == "ABC123" for x, y, address in targets if (x, y) in expected))
+        self.assertEqual({address for x, y, address in targets if scr.cells[y][x][0] == "~"},
+                         {"ABC123", "DEF456"})
 
 
 class AircraftAppMotionTests(unittest.TestCase):

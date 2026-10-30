@@ -47,6 +47,18 @@ class MapGeometryTests(unittest.TestCase):
         self.assertTrue(all(cell[0] == " " for cell in scr.cells[1][1:6]))
         self.assertTrue(all(cell[2] == theme.BG for cell in scr.cells[2][1:6]))
 
+    def test_arrow_sextant_table_covers_every_pattern_with_a_solid_glyph(self):
+        self.assertEqual(len(set(aircraft_map.ARROW_GLYPHS)), 64)
+        self.assertEqual(aircraft_map.ARROW_GLYPHS[0], " ")
+        for mask, glyph in enumerate(aircraft_map.ARROW_GLYPHS[1:], 1):
+            with self.subTest(mask=mask):
+                self.assertEqual(aircraft_map.aircraft_view.clean_text(glyph, 4), glyph)
+                self.assertIn(glyph, aircraft_map.PIXEL_GLYPHS)
+                lit = "".join(str(bit + 1) for bit in range(6) if mask >> bit & 1)
+                expected = {"123456": "FULL BLOCK", "135": "LEFT HALF BLOCK",
+                            "246": "RIGHT HALF BLOCK"}.get(lit, "BLOCK SEXTANT-" + lit)
+                self.assertEqual(unicodedata.name(glyph), expected)
+
     def test_quadrant_table_covers_every_pattern_with_a_solid_glyph(self):
         self.assertEqual(len(set(aircraft_map.GLYPHS)), 16)
         self.assertEqual(aircraft_map.GLYPHS[0], " ")
@@ -165,7 +177,7 @@ class MapGeometryTests(unittest.TestCase):
         self.assertEqual(aircraft_map._plane((10, 10), None, 30, 20, set()), {(5, 5): 0})
         self.assertIn("TRK --", aircraft_map._telemetry_caption({"track": float("nan")}))
 
-    def test_plane_icons_cover_sixteen_headings_nose_first_and_unbroken(self):
+    def test_arrow_points_along_the_exact_track_and_stays_solid(self):
         def connected(points):
             points, seen, stack = set(points), set(), [next(iter(points))]
             while stack:
@@ -177,32 +189,27 @@ class MapGeometryTests(unittest.TestCase):
                              if (x + dx, y + dy) in points)
             return seen == points
 
-        self.assertEqual(len(aircraft_map.FRAMES), 16)
-        for heading, (width, height, pixels) in enumerate(aircraft_map.FRAMES):
-            with self.subTest(heading=heading):
-                self.assertIn((width, height), ((12, 5), (12, 6), (14, 7)))
-                self.assertGreater(len(pixels), 20)
-                self.assertTrue(connected(pixels))
-                mirrored = {(width - 1 - x, y) for x, y in pixels}
-                self.assertEqual(mirrored, aircraft_map.FRAMES[-heading % 16][2])
-                flipped = {(x, height - 1 - y) for x, y in pixels}
-                self.assertEqual(flipped, aircraft_map.FRAMES[(8 - heading) % 16][2])
-        north, east = aircraft_map.FRAMES[0][2], aircraft_map.FRAMES[4][2]
-        # Nose pixels are the extreme ones along the heading; the tail is wider.
-        self.assertEqual({p for p in north if p[1] == 0}, {(5, 0), (6, 0)})
-        self.assertEqual({p for p in east if p[0] == 11}, {(11, 2)})
-        self.assertGreater(len({p for p in north if p[1] == 5}), 2)
-        self.assertEqual(len({frozenset(pixels) for _, _, pixels in aircraft_map.FRAMES}), 16)
-
-    def test_icon_heading_follows_the_exact_track_to_the_nearest_frame(self):
-        radians = aircraft_map.math.radians
-        for degrees, heading in ((0, 0), (11, 0), (12, 1), (45, 2), (90, 4), (180, 8),
-                                 (262, 12), (348, 15), (349, 0), (359.9, 0)):
+        for degrees in range(0, 360, 5):
             with self.subTest(degrees=degrees):
-                self.assertEqual(aircraft_map._heading(radians(degrees)), heading)
-        self.assertEqual(aircraft_map._plane((10, 10), radians(11), 30, 20, set()),
-                         aircraft_map._plane((10, 10), 0, 30, 20, set()))
-        self.assertNotEqual(aircraft_map._plane((10, 10), radians(12), 30, 20, set()),
+                sprite = set(aircraft_map._sprite(degrees))
+                self.assertGreater(len(sprite), 12)
+                self.assertTrue(connected(sprite))
+                self.assertLessEqual(max(x for x, _ in sprite) - min(x for x, _ in sprite), 11)
+                self.assertLessEqual(max(y for _, y in sprite) - min(y for _, y in sprite), 8)
+                # Mirrored and reciprocal headings are mirrored rasters.
+                self.assertEqual({(1 - x, y) for x, y in sprite}, set(aircraft_map._sprite(-degrees % 360)))
+                self.assertEqual({(x, -y) for x, y in sprite}, set(aircraft_map._sprite((180 - degrees) % 360)))
+        north, east = set(aircraft_map._sprite(0)), set(aircraft_map._sprite(90))
+        top, right = min(y for _, y in north), max(x for x, _ in east)
+        # The tip is the extreme end along the track; the base is wider.
+        self.assertEqual({p for p in north if p[1] == top}, {(0, top), (1, top)})
+        self.assertEqual({p for p in east if p[0] == right}, {(right, 0)})
+        self.assertGreater(len({p for p in north if p[1] == max(y for _, y in north)}), 4)
+        # Exact direction: headings turn the arrow rather than snapping.
+        self.assertGreater(len({frozenset(aircraft_map._sprite(d)) for d in range(360)}), 90)
+        self.assertNotEqual(set(aircraft_map._sprite(10)), north)
+        radians = aircraft_map.math.radians
+        self.assertNotEqual(aircraft_map._plane((10, 10), radians(10), 30, 20, set()),
                             aircraft_map._plane((10, 10), 0, 30, 20, set()))
 
     def test_plane_sprite_is_clipped_and_reserves_whole_text_cells(self):
@@ -213,7 +220,7 @@ class MapGeometryTests(unittest.TestCase):
                 self.assertTrue(cells)
                 self.assertTrue(all(0 <= x < 6 and 0 <= y < 4 for x, y in cells))
                 self.assertFalse(reserved.intersection(cells))
-                self.assertTrue(all(0 < mask < 16 for mask in cells.values()))
+                self.assertTrue(all(0 < mask < 64 for mask in cells.values()))
 
     def test_plane_uses_subcell_detail_without_changing_its_footprint(self):
         cells = aircraft_map._plane((30, 30), 0, 40, 20, set())
@@ -229,7 +236,7 @@ class MapGeometryTests(unittest.TestCase):
         self.addCleanup(scr.out.close)
         scr.resize((80, 24))
         # Due east at the map edge, flying north: the chart is azimuthal
-        # equidistant, so the icon keeps its north frame and footprint.
+        # equidistant, so the arrow still points up with its north footprint.
         rows = [{"hex": "AAAAAA", "lat": 0, "lon": .6, "track": 0}]
         with patch("hog.aircraft_map._geography", return_value=aircraft_map_data.MapData()):
             targets = aircraft_map.draw(scr, 0, 0, 80, 24, receiver=(0, 0), rows=rows,

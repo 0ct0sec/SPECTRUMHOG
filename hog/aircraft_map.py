@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""North-up aircraft chart rendered with eight Braille dots per terminal cell."""
+"""North-up aircraft chart drawn with four solid quadrant pixels per terminal cell."""
 import math
 from functools import lru_cache
 
@@ -7,22 +7,85 @@ from . import aircraft_map_data, aircraft_motion, aircraft_view, theme
 from .aircraft_motion import destination
 
 RANGES_NM = (5, 10, 25, 50, 100, 200)
-_DOT_BITS = ((1, 8), (2, 16), (4, 32), (64, 128))
+SUBCOLS, SUBROWS = 2, 2          # pixels across and down each terminal cell
+# Quadrant block for a pixel mask: bit 1 top-left, 2 top-right, 4 bottom-left,
+# 8 bottom-right. Every pattern exists, so lines and icons stay unbroken.
+GLYPHS = tuple(" ▘▝▀▖▌▞▛▗▚▐▜▄▙▟█")
+PIXEL_GLYPHS = frozenset(GLYPHS[1:])
 _MAP_COLORS = {"border": (72, 62, 88), "river": (28, 80, 112),
                "lake": (40, 112, 144), "coast": (56, 144, 168)}
 _TRAIL_COLOR = (60, 82, 72)
-# Braille has one foreground per cell. Preserve every dot, using the most
-# prominent feature's ink where geography, trails and landmarks share a cell.
+# A cell has one foreground. Preserve every pixel, using the most prominent
+# feature's ink where geography, trails and landmarks share a cell.
 _INK_PRIORITY = {ink: rank for rank, ink in enumerate(
     (*_MAP_COLORS.values(), _TRAIL_COLOR, theme.DIM, theme.PURPLE), 1)}
 
+# Pixel-art plane icons, drawn by hand for headings 0, 22.5, 45, 67.5 and 90
+# degrees on 1:2 pixels; the other eleven headings are mirrors and flips.
+# Strokes are one cell thick (two pixels across, one down) and steps hide
+# under the wing crossing, so the nose, wings and tail bar stay distinct.
+HEADINGS = 16
+_FRAMES = (
+    ("     ##     ",
+     "     ##     ",
+     "############",
+     "     ##     ",
+     "     ##     ",
+     "   ######   "),
+    ("        ##  ",
+     "       ##   ",
+     "########    ",
+     "     #######",
+     "    ##      ",
+     " ######     "),
+    ("    ##        ",
+     "      ##   ## ",
+     "        ###   ",
+     "      ### ##  ",
+     "##  ###     ##",
+     "  ###         ",
+     "    ##        "),
+    ("     ##     ",
+     "      ######",
+     "##  #####   ",
+     "####    ##  ",
+     "  ##     ## "),
+    ("      ##    ",
+     "##    ##    ",
+     "############",
+     "##    ##    ",
+     "      ##    "),
+)
+
+
+def _frame(heading):
+    """Lit pixels of the icon for one of HEADINGS directions, and its size."""
+    step = heading % (HEADINGS // 2)
+    rows = _FRAMES[min(step, HEADINGS // 2 - step)]
+    width, height = len(rows[0]), len(rows)
+    pixels = {(column, row) for row, line in enumerate(rows)
+              for column, char in enumerate(line) if char != " "}
+    if HEADINGS // 4 < heading < 3 * HEADINGS // 4:   # southern half: flip top to bottom
+        pixels = {(column, height - 1 - row) for column, row in pixels}
+    if heading > HEADINGS // 2:                       # western half: mirror left to right
+        pixels = {(width - 1 - column, row) for column, row in pixels}
+    return width, height, frozenset(pixels)
+
+
+FRAMES = tuple(_frame(heading) for heading in range(HEADINGS))
+
+
+def _heading(angle):
+    """Nearest icon heading for an on-screen track in radians clockwise from up."""
+    return round(math.degrees(angle) / (360 / HEADINGS)) % HEADINGS
+
 
 def _cell(point):
-    return round(point[0]) // 2, round(point[1]) // 4
+    return round(point[0]) // SUBCOLS, round(point[1]) // SUBROWS
 
 
-def _dot_mask(x, y):
-    return _DOT_BITS[y % 4][x % 2]
+def _pixel_bit(x, y):
+    return 1 << ((y % SUBROWS) * SUBCOLS + x % SUBCOLS)
 
 
 def _line_points(x0, y0, x1, y1):
@@ -46,7 +109,7 @@ def project(receiver, lat, lon):
 
 
 class Pixels:
-    """Square subpixels: two across and four down in each terminal cell."""
+    """Solid pixels: two across and two down in each terminal cell."""
 
     def __init__(self, w, h):
         self.w, self.h = w, h
@@ -78,20 +141,19 @@ class Pixels:
             self.dot(xx, yy, color)
 
     def draw(self, scr, x, y):
-        for top in range(0, self.h, 4):
-            for left in range(0, self.w, 2):
+        for top in range(0, self.h, SUBROWS):
+            for left in range(0, self.w, SUBCOLS):
                 mask, ink, priority = 0, theme.BG, (-1, 0)
-                for yy in range(top, min(top + 4, self.h)):
-                    for xx in range(left, min(left + 2, self.w)):
+                for yy in range(top, min(top + SUBROWS, self.h)):
+                    for xx in range(left, min(left + SUBCOLS, self.w)):
                         color = self.data[yy][xx]
                         if color == theme.BG:
                             continue
-                        mask |= _dot_mask(xx, yy)
+                        mask |= _pixel_bit(xx, yy)
                         rank = (_INK_PRIORITY.get(color, 0), sum(color))
                         if rank > priority:
                             ink, priority = color, rank
-                scr.cell(x + left // 2, y + top // 4,
-                         chr(0x2800 + mask) if mask else " ", ink, theme.BG, False)
+                scr.cell(x + left // SUBCOLS, y + top // SUBROWS, GLYPHS[mask], ink, theme.BG, False)
 
 
 @lru_cache(maxsize=12)
@@ -118,29 +180,23 @@ def _trail(pixels, segments, point):
 
 
 def _plane(p, angle, mw, mh, reserved):
-    """Rasterize a rotated fuselage, swept wings and tail on the fine grid.
+    """Place the icon nearest to the on-screen track, centred on the position.
 
-    Return Braille masks, reserving whole terminal cells against text labels.
-    An unknown ground track uses a compact aircraft symbol instead.
+    Return pixel masks per terminal cell, skipping cells reserved for text.
+    An unknown ground track uses a generic aircraft symbol instead.
     """
-    px, py = round(p[0]), round(p[1])
     if angle is None:
+        px, py = round(p[0]), round(p[1])
         cell = _cell((px, py))
-        return {cell: 0} if 0 <= px < mw * 2 and 0 <= py < mh * 4 and cell not in reserved else {}
-    outline = ((0, -7), (1, -5), (1, -2), (6, 1), (6, 3), (1, 1),
-               (1, 4), (3, 6), (3, 7), (0, 6), (-3, 7), (-3, 6),
-               (-1, 4), (-1, 1), (-6, 3), (-6, 1), (-1, -2), (-1, -5), (0, -7))
-    cosine, sine = math.cos(angle), math.sin(angle)
-    vertices = [(px + right * cosine - forward * sine,
-                 py + right * sine + forward * cosine) for right, forward in outline]
-    # Keep the fuselage connected through the wing and tail outlines.
-    vertices.extend(((px, py), (px - 6 * sine, py + 6 * cosine)))
+        return {cell: 0} if 0 <= px < mw * SUBCOLS and 0 <= py < mh * SUBROWS and cell not in reserved else {}
+    width, height, pixels = FRAMES[_heading(angle)]
+    left, top = math.floor(p[0] - width / 2 + .5), math.floor(p[1] - height / 2 + .5)
     cells = {}
-    for start, end in zip(vertices, vertices[1:]):
-        for xx, yy in _line_points(*start, *end):
-            cell = _cell((xx, yy))
-            if 0 <= xx < mw * 2 and 0 <= yy < mh * 4 and cell not in reserved:
-                cells[cell] = cells.get(cell, 0) | _dot_mask(xx, yy)
+    for column, row in pixels:
+        xx, yy = left + column, top + row
+        cell = _cell((xx, yy))
+        if 0 <= xx < mw * SUBCOLS and 0 <= yy < mh * SUBROWS and cell not in reserved:
+            cells[cell] = cells.get(cell, 0) | _pixel_bit(xx, yy)
     return cells
 
 
@@ -163,15 +219,18 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         return []
     sidebar = 32 if w >= 92 and h >= 10 else 0
     mw, mh = w - sidebar - (1 if sidebar else 0), h - 2
-    pixels = Pixels(mw * 2, mh * 4)
+    pixels = Pixels(mw * SUBCOLS, mh * SUBROWS)
     cx, cy = (pixels.w - 1) / 2, (pixels.h - 1) / 2
-    # Double both axes of the old 1x2 grid, retaining its range and margins.
-    scale = max(2, min(pixels.w - 6, pixels.h - 6) / 2) / radius_nm
+    # Cell widths per nautical mile: the range radius fits the shorter map
+    # side with the margins of the earlier grids. Pixels are not square, so
+    # each axis gets its own pixel scale and shapes keep their proportions.
+    scale = max(1, min(mw - 3, 2 * mh - 3) / 2) / radius_nm
+    east_scale, north_scale = scale * SUBCOLS, scale * SUBROWS / 2
     color = theme.LIME if available else theme.DIM
     caption = "N ↑  %g NM " % radius_nm
     scale_nm = radius_nm / 2
-    bar_width = round(scale_nm * scale / 2)
-    scale_text = "|" + "-" * (bar_width - 1) + "| %g NM" % scale_nm
+    bar_width = round(scale_nm * scale)
+    scale_text = "├" + "─" * (bar_width - 1) + "┤ %g NM" % scale_nm
     scale_x = mw - len(scale_text)
     if bar_width < 2 or scale_x <= len(caption) + 2:
         scale_text = ""
@@ -182,31 +241,35 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         offset = project(receiver, lat, lon)
         if offset is None:
             return None
-        return cx + offset[0] * scale, cy - offset[1] * scale
+        return cx + offset[0] * east_scale, cy - offset[1] * north_scale
 
     def inside(p):
-        return (p is not None and 2 <= p[0] < pixels.w - 2 and 2 <= p[1] < pixels.h - 2
-                and _cell(p) not in reserved)
+        # Keep a cell clear at the sides and half a cell above and below.
+        return (p is not None and SUBCOLS <= p[0] < pixels.w - SUBCOLS
+                and SUBROWS // 2 <= p[1] < pixels.h - SUBROWS // 2 and _cell(p) not in reserved)
 
     landmarks, water_labels = [], []
     map_error = ""
     if receiver is not None:
-        extent = math.hypot(pixels.w / 2, pixels.h / 2) / scale
+        extent = math.hypot(pixels.w / 2 / east_scale, pixels.h / 2 / north_scale)
         geography = _geography(round(receiver[0], 1), round(receiver[1], 1), math.ceil(extent))
         map_error = geography.error
-        # Draw coasts above inland detail. Skip duplicate screen pixels so
-        # detailed source geometry does not repeatedly overdraw coarse views.
+        # Draw coasts above inland detail. Detailed source geometry wanders
+        # within single pixels of a coarse view; drawing only from the last
+        # pixel actually left behind keeps the lines one pixel thin.
         for feature in sorted(geography.polylines, key=lambda line: line.kind == "coast"):
             previous, label_point = None, None
             for lat, lon in feature.points:
                 current = point(lat, lon)
                 if current is not None:
                     current = tuple(map(round, current))
-                if current is not None and previous is not None and current != previous:
+                    if inside(current):
+                        label_point = current
+                if current is None or previous is None:
+                    previous = current
+                elif abs(current[0] - previous[0]) > 1 or abs(current[1] - previous[1]) > 1:
                     pixels.line(*previous, *current, _MAP_COLORS.get(feature.kind, theme.GRID))
-                if inside(current):
-                    label_point = current
-                previous = current
+                    previous = current
             if feature.kind in ("river", "lake") and feature.name and label_point is not None:
                 water_labels.append((feature.name, label_point))
         rank_limit = 10 if radius_nm <= 25 else 7 if radius_nm <= 100 else 4
@@ -232,9 +295,12 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
             _trail(pixels, (trails or {}).get(row["hex"], ()), point)
         track, angle = row.get("track"), None
         if aircraft_view.number(track) and 0 <= track <= 360:
-            heading = point(*destination(pos.lat, pos.lon, track, .1))
-            if heading is not None:
-                angle = math.atan2(heading[0] - p[0], p[1] - heading[1])
+            # The chart is not conformal away from the receiver: turn the
+            # sprite to where the track actually leads on screen.
+            here = project(receiver, pos.lat, pos.lon)
+            ahead = project(receiver, *destination(pos.lat, pos.lon, track, .1))
+            if here is not None and ahead is not None:
+                angle = math.atan2(ahead[0] - here[0], ahead[1] - here[1])
         cells = _plane(p, angle, mw, mh, reserved)
         visible.append((row, p, ink, cells, pos))
 
@@ -320,7 +386,7 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
     # Estimate captions/badges reserve their own cells beside the silhouettes.
     for row, p, ink, cells, pos in sorted(visible, key=lambda item: item[0]["hex"] == selected):
         for (px, py), mask in cells.items():
-            glyph = chr(0x2800 + mask) if mask else "✈"
+            glyph = GLYPHS[mask] if mask else "✈"
             scr.cell(x + px, y + py, glyph, ink, theme.BG, row["hex"] == selected)
             targets[x + px, y + py] = row["hex"]
 

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Geometry, replay controls and terminal chart integration without hardware."""
 import io
+import unicodedata
 import unittest
 from unittest.mock import patch
 
@@ -41,44 +42,62 @@ class MapGeometryTests(unittest.TestCase):
         self.addCleanup(scr.out.close)
         scr.resize((8, 4))
         pixels.draw(scr, 1, 1)
-        self.assertEqual([cell[0] for cell in scr.cells[1][1:6]], ["⠤"] * 5)
-        self.assertTrue(all(cell[2] == theme.BG for cell in scr.cells[1][1:6]))
+        # Pixel row 2 is the top half of the second cell row: a solid bar.
+        self.assertEqual([cell[0] for cell in scr.cells[2][1:6]], ["▀"] * 5)
+        self.assertTrue(all(cell[0] == " " for cell in scr.cells[1][1:6]))
+        self.assertTrue(all(cell[2] == theme.BG for cell in scr.cells[2][1:6]))
 
-    def test_each_subpixel_has_a_distinct_braille_dot_in_one_terminal_cell(self):
+    def test_quadrant_table_covers_every_pattern_with_a_solid_glyph(self):
+        self.assertEqual(len(set(aircraft_map.GLYPHS)), 16)
+        self.assertEqual(aircraft_map.GLYPHS[0], " ")
+        self.assertNotIn(" ", aircraft_map.PIXEL_GLYPHS)
+        corners = ("UPPER LEFT", "UPPER RIGHT", "LOWER LEFT", "LOWER RIGHT")
+        for mask, glyph in enumerate(aircraft_map.GLYPHS[1:], 1):
+            with self.subTest(mask=mask):
+                self.assertEqual(aircraft_map.aircraft_view.clean_text(glyph, 4), glyph)
+                lit = [corner for bit, corner in enumerate(corners) if mask >> bit & 1]
+                name = unicodedata.name(glyph)
+                if name.startswith("QUADRANT"):
+                    self.assertEqual(name, "QUADRANT " + " AND ".join(lit))
+                else:
+                    self.assertEqual(name, {3: "UPPER HALF BLOCK", 5: "LEFT HALF BLOCK",
+                                            10: "RIGHT HALF BLOCK", 12: "LOWER HALF BLOCK",
+                                            15: "FULL BLOCK"}[mask])
+
+    def test_each_pixel_has_a_distinct_quadrant_in_one_terminal_cell(self):
         scr = Screen(out=io.StringIO())
         self.addCleanup(scr.out.close)
         scr.resize((5, 4))
-        for x, y, glyph in ((0, 0, "⠁"), (0, 1, "⠂"), (0, 2, "⠄"), (0, 3, "⡀"),
-                            (1, 0, "⠈"), (1, 1, "⠐"), (1, 2, "⠠"), (1, 3, "⢀")):
+        for x, y, glyph in ((0, 0, "▘"), (1, 0, "▝"), (0, 1, "▖"), (1, 1, "▗")):
             with self.subTest(pixel=(x, y)):
                 scr.clear()
                 scr.cell(3, 1, "X", theme.MAGENTA)
-                pixels = aircraft_map.Pixels(2, 4)
+                pixels = aircraft_map.Pixels(2, 2)
                 pixels.dot(x, y, theme.CYAN)
                 pixels.draw(scr, 2, 1)
                 self.assertEqual(scr.cells[1][2][:3], (glyph, theme.CYAN, theme.BG))
                 self.assertEqual(scr.cells[1][3][0], "X")
                 self.assertEqual(sum(cell[0] != " " for row in scr.cells for cell in row), 2)
 
-    def test_braille_canvas_keeps_partial_cells_and_clears_previous_pixels(self):
+    def test_pixel_canvas_keeps_partial_cells_and_clears_previous_pixels(self):
         scr = Screen(out=io.StringIO())
         self.addCleanup(scr.out.close)
         scr.resize((5, 4))
-        pixels = aircraft_map.Pixels(3, 5)
-        for y in range(4):
+        pixels = aircraft_map.Pixels(3, 3)
+        for y in range(2):
             for x in range(2):
                 pixels.dot(x, y, theme.CYAN)
-        pixels.dot(2, 4, theme.PURPLE)
+        pixels.dot(2, 2, theme.PURPLE)
         pixels.draw(scr, 1, 1)
-        self.assertEqual(scr.cells[1][1][:3], ("⣿", theme.CYAN, theme.BG))
-        self.assertEqual(scr.cells[2][2][:3], ("⠁", theme.PURPLE, theme.BG))
-        aircraft_map.Pixels(3, 5).draw(scr, 1, 1)
+        self.assertEqual(scr.cells[1][1][:3], ("█", theme.CYAN, theme.BG))
+        self.assertEqual(scr.cells[2][2][:3], ("▘", theme.PURPLE, theme.BG))
+        aircraft_map.Pixels(3, 3).draw(scr, 1, 1)
         self.assertTrue(all(scr.cells[y][x][0] == " " and scr.cells[y][x][2] == theme.BG
                             for y in (1, 2) for x in (1, 2)))
 
-    def test_shared_braille_cell_keeps_detail_and_prioritizes_important_features(self):
+    def test_shared_cell_keeps_detail_and_prioritizes_important_features(self):
         # One terminal cell has a single foreground. Even one coast, trail or
-        # landmark dot must retain its ink against a cell of lower-priority detail.
+        # landmark pixel must retain its ink against a cell of lower-priority detail.
         colors = ((72, 62, 88), (28, 80, 112), (40, 112, 144), (56, 144, 168),
                   (60, 82, 72), theme.DIM, theme.PURPLE)
         scr = Screen(out=io.StringIO())
@@ -86,15 +105,15 @@ class MapGeometryTests(unittest.TestCase):
         scr.resize((2, 2))
         for lower, higher in zip(colors, colors[1:]):
             with self.subTest(lower=lower, higher=higher):
-                pixels = aircraft_map.Pixels(2, 4)
+                pixels = aircraft_map.Pixels(2, 2)
                 pixels.dot(0, 0, higher)
-                for x, y in ((1, 0), (0, 1), (1, 1), (0, 2), (1, 2), (0, 3), (1, 3)):
+                for x, y in ((1, 0), (0, 1), (1, 1)):
                     pixels.dot(x, y, lower)
                 pixels.draw(scr, 0, 0)
-                self.assertEqual(scr.cells[0][0][:3], ("⣿", higher, theme.BG))
+                self.assertEqual(scr.cells[0][0][:3], ("█", higher, theme.BG))
                 pixels.dot(0, 0, theme.BG)
                 pixels.draw(scr, 0, 0)
-                self.assertEqual(scr.cells[0][0][:3], ("⣾", lower, theme.BG))
+                self.assertEqual(scr.cells[0][0][:3], ("▟", lower, theme.BG))
 
     def test_marker_selection_missing_position_and_map_failure(self):
         scr = Screen(out=io.StringIO())
@@ -116,14 +135,14 @@ class MapGeometryTests(unittest.TestCase):
         scr.resize((80, 24))
         # Both positions occupy the map's first terminal row. The western
         # target falls underneath the range caption; the eastern one does not.
-        rows = [{"hex": "AAAAAA", "lat": .8269068797, "lon": -1.6943752, "track": 90},
-                {"hex": "BBBBBB", "lat": .8269068797, "lon": 0, "track": 90}]
+        rows = [{"hex": "AAAAAA", "lat": .8083, "lon": -1.6943752, "track": 90},
+                {"hex": "BBBBBB", "lat": .8083, "lon": 0, "track": 90}]
         with patch("hog.aircraft_map._geography", return_value=aircraft_map_data.MapData()):
             targets = aircraft_map.draw(scr, 2, 2, 70, 18, receiver=(0, 0), rows=rows,
                                         selected="AAAAAA", radius_nm=50)
         self.assertIn("N ↑  50 NM", scr.dump_text().splitlines()[2])
         self.assertEqual({target[2] for target in targets}, {"BBBBBB"})
-        self.assertTrue(any(y == 2 and "\u2801" <= scr.cells[y][x][0] <= "\u28ff"
+        self.assertTrue(any(y == 2 and scr.cells[y][x][0] in aircraft_map.PIXEL_GLYPHS
                             for x, y, _ in targets))
         self.assertTrue(all(x >= 2 and y >= 2 for x, y, _ in targets))
         self.assertIn("AAAAAA | Offscreen", scr.dump_text())
@@ -143,10 +162,50 @@ class MapGeometryTests(unittest.TestCase):
         north = aircraft_map._plane((10, 10), 0, 30, 20, set())
         east = aircraft_map._plane((10, 10), aircraft_map.math.pi / 2, 30, 20, set())
         self.assertNotEqual(north, east)
-        self.assertEqual(aircraft_map._plane((10, 10), None, 30, 20, set()), {(5, 2): 0})
+        self.assertEqual(aircraft_map._plane((10, 10), None, 30, 20, set()), {(5, 5): 0})
         self.assertIn("TRK --", aircraft_map._telemetry_caption({"track": float("nan")}))
 
-    def test_fine_plane_outline_is_clipped_and_reserves_whole_text_cells(self):
+    def test_plane_icons_cover_sixteen_headings_nose_first_and_unbroken(self):
+        def connected(points):
+            points, seen, stack = set(points), set(), [next(iter(points))]
+            while stack:
+                x, y = stack.pop()
+                if (x, y) in seen:
+                    continue
+                seen.add((x, y))
+                stack.extend((x + dx, y + dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)
+                             if (x + dx, y + dy) in points)
+            return seen == points
+
+        self.assertEqual(len(aircraft_map.FRAMES), 16)
+        for heading, (width, height, pixels) in enumerate(aircraft_map.FRAMES):
+            with self.subTest(heading=heading):
+                self.assertIn((width, height), ((12, 5), (12, 6), (14, 7)))
+                self.assertGreater(len(pixels), 20)
+                self.assertTrue(connected(pixels))
+                mirrored = {(width - 1 - x, y) for x, y in pixels}
+                self.assertEqual(mirrored, aircraft_map.FRAMES[-heading % 16][2])
+                flipped = {(x, height - 1 - y) for x, y in pixels}
+                self.assertEqual(flipped, aircraft_map.FRAMES[(8 - heading) % 16][2])
+        north, east = aircraft_map.FRAMES[0][2], aircraft_map.FRAMES[4][2]
+        # Nose pixels are the extreme ones along the heading; the tail is wider.
+        self.assertEqual({p for p in north if p[1] == 0}, {(5, 0), (6, 0)})
+        self.assertEqual({p for p in east if p[0] == 11}, {(11, 2)})
+        self.assertGreater(len({p for p in north if p[1] == 5}), 2)
+        self.assertEqual(len({frozenset(pixels) for _, _, pixels in aircraft_map.FRAMES}), 16)
+
+    def test_icon_heading_follows_the_exact_track_to_the_nearest_frame(self):
+        radians = aircraft_map.math.radians
+        for degrees, heading in ((0, 0), (11, 0), (12, 1), (45, 2), (90, 4), (180, 8),
+                                 (262, 12), (348, 15), (349, 0), (359.9, 0)):
+            with self.subTest(degrees=degrees):
+                self.assertEqual(aircraft_map._heading(radians(degrees)), heading)
+        self.assertEqual(aircraft_map._plane((10, 10), radians(11), 30, 20, set()),
+                         aircraft_map._plane((10, 10), 0, 30, 20, set()))
+        self.assertNotEqual(aircraft_map._plane((10, 10), radians(12), 30, 20, set()),
+                            aircraft_map._plane((10, 10), 0, 30, 20, set()))
+
+    def test_plane_sprite_is_clipped_and_reserves_whole_text_cells(self):
         for angle in (0, aircraft_map.math.pi / 4, aircraft_map.math.pi / 2):
             with self.subTest(angle=angle):
                 reserved = {(1, 1), (2, 1), (3, 1)}
@@ -154,16 +213,35 @@ class MapGeometryTests(unittest.TestCase):
                 self.assertTrue(cells)
                 self.assertTrue(all(0 <= x < 6 and 0 <= y < 4 for x, y in cells))
                 self.assertFalse(reserved.intersection(cells))
-                self.assertTrue(all(0 < mask <= 255 for mask in cells.values()))
+                self.assertTrue(all(0 < mask < 16 for mask in cells.values()))
 
     def test_plane_uses_subcell_detail_without_changing_its_footprint(self):
         cells = aircraft_map._plane((30, 30), 0, 40, 20, set())
         self.assertGreater(sum(mask.bit_count() for mask in cells.values()), 15)
-        self.assertLessEqual(max(x for x, _ in cells) - min(x for x, _ in cells) + 1, 8)
-        self.assertLessEqual(max(y for _, y in cells) - min(y for _, y in cells) + 1, 5)
-        # Moving one fine pixel must affect the silhouette before its center
+        self.assertLessEqual(max(x for x, _ in cells) - min(x for x, _ in cells) + 1, 7)
+        self.assertLessEqual(max(y for _, y in cells) - min(y for _, y in cells) + 1, 4)
+        # Moving one fine pixel must affect the icon before its center
         # moves to another terminal cell.
         self.assertNotEqual(cells, aircraft_map._plane((31, 30), 0, 40, 20, set()))
+
+    def test_screen_track_follows_the_projected_course_and_keeps_proportions(self):
+        scr = Screen(out=io.StringIO())
+        self.addCleanup(scr.out.close)
+        scr.resize((80, 24))
+        # Due east at the map edge, flying north: the chart is azimuthal
+        # equidistant, so the icon keeps its north frame and footprint.
+        rows = [{"hex": "AAAAAA", "lat": 0, "lon": .6, "track": 0}]
+        with patch("hog.aircraft_map._geography", return_value=aircraft_map_data.MapData()):
+            targets = aircraft_map.draw(scr, 0, 0, 80, 24, receiver=(0, 0), rows=rows,
+                                        selected="AAAAAA", radius_nm=50, labels=False)
+        marked = {(x, y) for x, y, _ in targets if scr.cells[y][x][0] in aircraft_map.PIXEL_GLYPHS}
+        self.assertTrue(marked)
+        self.assertLessEqual(max(x for x, _ in marked) - min(x for x, _ in marked) + 1, 7)
+        self.assertLessEqual(max(y for _, y in marked) - min(y for _, y in marked) + 1, 4)
+        self.assertIn(scr.cells[min(y for _, y in marked)][min(marked, key=lambda c: c[1])[0]][0],
+                      aircraft_map.PIXEL_GLYPHS)
+        self.assertIn("├", scr.dump_text().splitlines()[0])
+        self.assertIn("┤ 25 NM", scr.dump_text().splitlines()[0])
 
     def test_captions_are_clickable_and_selected_plane_owns_overlapping_cells(self):
         scr = Screen(out=io.StringIO())
@@ -181,7 +259,7 @@ class MapGeometryTests(unittest.TestCase):
         marker_count = 0
         for x, y, address in targets:
             char, _, _, _ = scr.cells[y][x]
-            if "\u2801" <= char <= "\u28ff":
+            if char in aircraft_map.PIXEL_GLYPHS:
                 marker_count += 1
                 self.assertEqual(address, "AAAAAA")
                 self.assertIn(theme.YELLOW, scr.cells[y][x][1:3])

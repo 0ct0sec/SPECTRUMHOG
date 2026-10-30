@@ -277,6 +277,20 @@ class App:
         tty.setraw(self.fd)
         signal.signal(signal.SIGWINCH, lambda *_: setattr(self, "resized", True))
         self._sigwinch_installed = True
+        self._probe_terminal()
+
+    def _probe_terminal(self):
+        """Ask for primary device attributes; sixel graphics arrive as feature 4.
+
+        SPECTRUMHOG_SIXEL=0 keeps the glyph map markers on any terminal and
+        =1 assumes support without asking.
+        """
+        wanted = os.environ.get("SPECTRUMHOG_SIXEL", "")
+        if wanted == "1":
+            self.scr.sixel = True
+        elif wanted != "0":
+            self.scr.out.write("\x1b[c")
+            self.scr.out.flush()
 
     def _restore_tty(self):
         try:
@@ -342,6 +356,10 @@ class App:
         for i in range(2, len(buf)):
             if 0x40 <= buf[i] <= 0x7e:
                 self._keybuf = buf[i + 1:]
+                if buf[i] == ord("c") and buf[2:3] == b"?":
+                    # Primary device attributes answer the startup probe.
+                    self.scr.sixel = b"4" in buf[3:i].split(b";")
+                    return self._pop_key(0)
                 key = KEYMAP.get(buf[:i + 1].decode("ascii"))
                 return key if key is not None else self._pop_key(0)
             if not 0x20 <= buf[i] <= 0x3f:

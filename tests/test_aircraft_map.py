@@ -5,6 +5,8 @@ import unicodedata
 import unittest
 from unittest.mock import patch
 
+import numpy as np
+
 from hog import aircraft_map, aircraft_map_data, gps, theme
 from hog.aircraft import Snapshot
 from hog.app import App
@@ -477,3 +479,135 @@ class AircraftMapUITests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OverlayArrowTests(unittest.TestCase):
+    """Terminals with sixel graphics get one anti-aliased arrow at every heading."""
+
+    CELL = (10, 22)
+
+    def screen(self, size=(80, 24)):
+        scr = Screen(out=io.StringIO())
+        self.addCleanup(scr.out.close)
+        scr.resize(size)
+        scr.sixel, scr.cell_px = True, self.CELL
+        return scr
+
+    def test_bitmap_is_the_same_arrow_turned_to_every_heading(self):
+        areas, boxes = {}, {}
+        for degrees in range(0, 360, 15):
+            for phase in ((0, 0), (1, 1), (1, 0)):
+                levels, left, top = aircraft_map._overlay_bitmap(degrees, phase, self.CELL)
+                self.assertEqual(len(levels) % aircraft_map.sixel.BAND, 0)
+                self.assertEqual(levels.shape[1] % self.CELL[0], 0)
+                self.assertLessEqual(levels.shape[1] // self.CELL[0], 8)
+                self.assertLessEqual(left, 0)
+                self.assertLessEqual(top, 0)
+                ys, xs = np.nonzero(levels)
+                areas[degrees, phase] = levels.sum() / aircraft_map._OVERLAY_STEPS
+                boxes[degrees, phase] = (xs.max() - xs.min() + 1, ys.max() - ys.min() + 1)
+                # Nothing is clipped: the arrow stays clear of the image edges.
+                self.assertGreater(xs.min(), 0)
+                self.assertGreater(ys.min(), 0)
+                self.assertLess(xs.max(), levels.shape[1] - 1)
+                self.assertLess(ys.max(), len(levels) - 1)
+        expected = aircraft_map._OVERLAY_LENGTH * aircraft_map._OVERLAY_WIDTH * self.CELL[0] ** 2 / 2
+        for key, area in areas.items():
+            with self.subTest(key=key):
+                self.assertAlmostEqual(area / expected, 1, delta=.03)
+        length, width = aircraft_map._OVERLAY_LENGTH * self.CELL[0], aircraft_map._OVERLAY_WIDTH * self.CELL[0]
+        for phase in ((0, 0), (1, 1)):
+            self.assertAlmostEqual(boxes[0, phase][0], width, delta=2)
+            self.assertAlmostEqual(boxes[0, phase][1], length, delta=2)
+            self.assertAlmostEqual(boxes[90, phase][0], length, delta=2)
+            self.assertAlmostEqual(boxes[90, phase][1], width, delta=2)
+            self.assertEqual(boxes[0, phase], boxes[180, phase])
+            self.assertEqual(boxes[90, phase], boxes[270, phase])
+        # The tip leads: heading north the topmost pixels sit over the centre column.
+        levels, left, top = aircraft_map._overlay_bitmap(0, (1, 1), self.CELL)
+        cx = (1 + .5) * self.CELL[0] / aircraft_map.SUBCOLS - left * self.CELL[0]
+        ys, xs = np.nonzero(levels)
+        self.assertAlmostEqual(xs[ys == ys.min()].mean(), cx, delta=1.5)
+        self.assertGreater(len(xs[ys == ys.max()]), 0.8 * width)
+
+    def test_overlay_plane_reports_footprint_and_hides_text_cells(self):
+        reserved = {(col, 0) for col in range(12)}
+        cells, image = aircraft_map._overlay_plane((20, 10), 0, 40, 20, reserved, self.CELL, theme.LIME)
+        self.assertTrue(cells)
+        self.assertTrue(all(value is None for value in cells.values()))
+        col, row, cols, rows, payload = image
+        self.assertTrue(payload.startswith("\x1bP0;1;0q"))
+        self.assertTrue(all(col <= cx < col + cols and row <= cy < row + rows for cx, cy in cells))
+        self.assertLessEqual(cols, 4)
+        self.assertLessEqual(rows, 4)
+        self.assertIn((10, 5), cells)
+        # Against the caption row the top cells are hidden, not painted over the text.
+        cells, image = aircraft_map._overlay_plane((6, 2), 0, 40, 20, reserved, self.CELL, theme.LIME)
+        self.assertTrue(cells)
+        self.assertFalse(reserved.intersection(cells))
+        self.assertGreaterEqual(image[1], 1)
+        # Hidden cells make their own payload, the open sky its own.
+        clear = aircraft_map._overlay_plane((6, 12), 0, 40, 20, reserved, self.CELL, theme.LIME)[1][4]
+        self.assertNotEqual(clear, image[4])
+        # Off the map entirely there is nothing to draw.
+        self.assertEqual(aircraft_map._overlay_plane((6, 2), 0, 40, 20, set(range(0)) | {(c, r) for c in range(40) for r in range(20)},
+                                                     self.CELL, theme.LIME), ({}, None))
+
+    def test_map_registers_overlays_and_keeps_geography_under_them(self):
+        rows = [{"hex": "AAAAAA", "flight": "NORTH", "lat": .1, "lon": .1, "track": 0, "gs": 400, "alt_baro": 30000},
+                {"hex": "BBBBBB", "flight": "EAST", "lat": -.1, "lon": -.1, "track": 90},
+                {"hex": "CCCCCC", "flight": "NOTRK", "lat": -.2, "lon": .2}]
+        line = aircraft_map_data.Polyline("coast", tuple((step / 10, step / 10) for step in range(-5, 6)))
+        geography = aircraft_map_data.MapData(polylines=(line,))
+        for sixel_on in (True, False):
+            with self.subTest(sixel=sixel_on):
+                scr = self.screen()
+                scr.sixel = sixel_on
+                with patch("hog.aircraft_map._geography", return_value=geography):
+                    targets = aircraft_map.draw(scr, 0, 0, 80, 24, receiver=(0, 0), rows=rows,
+                                                selected="AAAAAA", radius_nm=50)
+                planes = {address for _, _, address in targets}
+                self.assertEqual(planes, {"AAAAAA", "BBBBBB", "CCCCCC"})
+                glyph_cells = {(x, y) for x, y, _ in targets if scr.cells[y][x][0] in aircraft_map.PIXEL_GLYPHS
+                               and scr.cells[y][x][1] in (theme.YELLOW, theme.LIME)}
+                if sixel_on:
+                    self.assertEqual(len(scr.images), 2)
+                    for x, y, w, h, payload, _ in scr.images:
+                        rect = {(x + i, y + j) for i in range(w) for j in range(h)}
+                        self.assertTrue(rect <= {(col, line) for col in range(80) for line in range(22)})
+                        # Every overlay sits on hit cells of a plane with a track.
+                        owners = {a for cx, cy, a in targets if (cx, cy) in rect}
+                        self.assertTrue(owners & {"AAAAAA", "BBBBBB"})
+                        self.assertTrue(payload.startswith("\x1bP0;1;0q"))
+                    # No arrow glyphs: the cells under the overlay keep the map.
+                    self.assertFalse(glyph_cells)
+                    x, y, w, h = scr.images[-1][:4]
+                    self.assertTrue(any(scr.cells[y + j][x + i][0] in aircraft_map.PIXEL_GLYPHS
+                                        and scr.cells[y + j][x + i][1] == aircraft_map._MAP_COLORS["coast"]
+                                        for i in range(w) for j in range(h)))
+                    text = scr.dump_text()
+                    self.assertIn("NORTH", text)
+                    self.assertIn("EAST", text)
+                else:
+                    self.assertEqual(scr.images, [])
+                    self.assertTrue(glyph_cells)
+                unknown = [(x, y) for x, y, a in targets if a == "CCCCCC" and scr.cells[y][x][0] == "✈"]
+                self.assertEqual(len(unknown), 1)
+
+    def test_selected_overlay_is_painted_last_and_tiny_maps_fall_back(self):
+        rows = [{"hex": "AAAAAA", "lat": .1, "lon": .1, "track": 0},
+                {"hex": "BBBBBB", "lat": .1, "lon": .1, "track": 90}]
+        scr = self.screen()
+        with patch("hog.aircraft_map._geography", return_value=aircraft_map_data.MapData()):
+            aircraft_map.draw(scr, 0, 0, 80, 24, receiver=(0, 0), rows=rows, selected="BBBBBB", radius_nm=50)
+        self.assertEqual(len(scr.images), 2)
+        selected_payload = scr.images[-1][4]
+        self.assertIn("#4;2;100;90;0", selected_payload)   # yellow ink, full coverage level
+        self.assertIn("#4;2;22;100;8", scr.images[0][4])   # lime for the other plane
+        # Without a known cell size there is no pixel geometry to draw with.
+        scr = self.screen()
+        scr.cell_px = None
+        with patch("hog.aircraft_map._geography", return_value=aircraft_map_data.MapData()):
+            targets = aircraft_map.draw(scr, 0, 0, 80, 24, receiver=(0, 0), rows=rows, selected=None, radius_nm=50)
+        self.assertEqual(scr.images, [])
+        self.assertTrue(targets)

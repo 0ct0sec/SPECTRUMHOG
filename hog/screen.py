@@ -6,11 +6,19 @@ No curses: curses cannot do 24-bit colour portably and the uConsole terminal
 reports COLORTERM=truecolor. Each frame is composed into a grid of
 (char, fg, bg, bold) cells; flush() writes only the cells that changed since
 the previous frame, with cursor moves and SGR changes coalesced into runs.
+
+Sixel overlays ride on top of the cells for terminals that draw them. The
+terminal erases an overlay's pixels in any cell that is rewritten, so
+flush() repaints an overlay after touching its cells, and clears a stale
+one by rewriting the cells underneath.
 """
 from __future__ import annotations
 
+import fcntl
 import os
+import struct
 import sys
+import termios
 import unicodedata
 from functools import lru_cache
 from typing import Optional
@@ -52,6 +60,10 @@ class Screen:
         self.w, self.h = 80, 24
         self.cells = []
         self.prev = []
+        self.cell_px = None   # (width, height) of a cell in pixels, when the terminal reports it
+        self.sixel = False    # the terminal advertised sixel graphics
+        self.images = []      # overlays composed for this frame
+        self._shown = []      # overlays the terminal currently displays
         self.resize()
 
     # ------------------------------------------------------------ setup
@@ -74,21 +86,38 @@ class Screen:
         blank = (" ", theme.TEXT, theme.BG, False)
         self.cells = [[blank] * self.w for _ in range(self.h)]
         self.prev = []   # forces a full redraw
+        self.images = []
+        self._shown = []
+        self.cell_px = self._cell_pixels()
+
+    def _cell_pixels(self):
+        """Pixel size of a cell from the pty window size, or None if unknown."""
+        try:
+            rows, cols, xpix, ypix = struct.unpack("HHHH", fcntl.ioctl(
+                self.out.fileno(), termios.TIOCGWINSZ, b"\0" * 8))
+        except (OSError, ValueError, AttributeError):
+            return None
+        if cols and rows and xpix and ypix and (cols, rows) == (self.w, self.h):
+            return xpix // cols, ypix // rows
+        return None
 
     def enter(self):
         # 1000/1002/1006: clicks, drags, and the wheel, as SGR coordinates.
         self.out.write(ESC + "[?1049h" + ESC + "[?25l" + ESC + "[?1000h" + ESC + "[?1002h" + ESC + "[?1006h"
                        + ESC + "[H" + ESC + "[2J")
         self.out.flush()
+        self._shown = []
 
     def leave(self):
         self.out.write(ESC + "[0m" + ESC + "[?1000l" + ESC + "[?1002l" + ESC + "[?1006l" + ESC + "[?25h" + ESC + "[?1049l")
         self.out.flush()
+        self._shown = []
 
     def clear(self, bg=theme.BG):
         blank = (" ", theme.TEXT, bg, False)
         for row in self.cells:
             row[:] = [blank] * self.w
+        self.images = []
 
     # ------------------------------------------------------------ drawing
     def put(self, x: int, y: int, text: str, fg=theme.TEXT, bg=None, bold=False, maxw: Optional[int] = None):
@@ -175,6 +204,21 @@ class Screen:
                 ch, _fg, _bg, _b = row[xx]
                 row[xx] = (ch, theme.SHADOW, theme.BLACK, False)
 
+    def image(self, x: int, y: int, w: int, h: int, payload: str) -> bool:
+        """Overlay a sixel `payload` with its top-left pixel in cell (x, y), spanning w by h cells.
+
+        Register it after the cells it floats over: anything drawn across
+        those cells later in the frame hides it again. An overlay touching
+        the last row would scroll the terminal, so it is refused.
+        """
+        if w < 1 or h < 1 or x < 0 or y < 0 or x + w > self.w or y + h >= self.h:
+            return False
+        self.images.append((x, y, w, h, payload, self._under(x, y, w, h)))
+        return True
+
+    def _under(self, x, y, w, h):
+        return tuple(tuple(self.cells[yy][x:x + w]) for yy in range(y, y + h))
+
     # ------------------------------------------------------------ output
     def _sgr(self, fg, bg, bold) -> str:
         if self.truecolor:
@@ -184,18 +228,30 @@ class Screen:
     def flush(self, force: bool = False):
         out = []
         full = force or not self.prev or len(self.prev) != self.h or len(self.prev[0]) != self.w
+        # Overlays drawn over since they were registered stay hidden. Cells
+        # under overlays that went away are rewritten to erase their pixels.
+        images = [img for img in self.images if self._under(*img[:4]) == img[5]]
+        keys = {img[:5] for img in images}
+        erase = {}
+        for img in self._shown:
+            if img[:5] not in keys:
+                for yy in range(img[1], img[1] + img[3]):
+                    erase.setdefault(yy, set()).update(range(img[0], img[0] + img[2]))
+        runs = []
         last_attr = None
         for y in range(self.h):
             row = self.cells[y]
             prow = None if full else self.prev[y]
+            stale = erase.get(y, ())
             x = 0
             while x < self.w:
-                if prow is not None and row[x] == prow[x]:
+                if prow is not None and row[x] == prow[x] and x not in stale:
                     x += 1
                     continue
                 # start of a changed run
                 out.append("%s[%d;%dH" % (ESC, y + 1, x + 1))
-                while x < self.w and (prow is None or row[x] != prow[x]):
+                start = x
+                while x < self.w and (prow is None or row[x] != prow[x] or x in stale):
                     ch, fg, bg, bold = row[x]
                     attr = (fg, bg, bold)
                     if attr != last_attr:
@@ -203,6 +259,13 @@ class Screen:
                         last_attr = attr
                     out.append(ch)
                     x += 1
+                runs.append((y, start, x))
+        shown = {img[:5] for img in self._shown}
+        for x, y, w, h, payload, _ in images:
+            touched = any(y <= ry < y + h and rx0 < x + w and rx1 > x for ry, rx0, rx1 in runs)
+            if full or touched or (x, y, w, h, payload) not in shown:
+                out.append("%s[%d;%dH%s" % (ESC, y + 1, x + 1, payload))
+        self._shown = images
         if out:
             self.out.write("".join(out))
             self.out.flush()

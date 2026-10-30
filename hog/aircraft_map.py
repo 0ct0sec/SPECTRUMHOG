@@ -3,7 +3,9 @@
 import math
 from functools import lru_cache
 
-from . import aircraft_map_data, aircraft_motion, aircraft_view, theme
+import numpy as np
+
+from . import aircraft_map_data, aircraft_motion, aircraft_view, sixel, theme
 from .aircraft_motion import destination
 
 RANGES_NM = (5, 10, 25, 50, 100, 200)
@@ -92,6 +94,101 @@ def _sprite(degrees):
             if 2 * hits >= _SAMPLES * _SAMPLES:
                 offsets.append((dx, dy))
     return tuple(offsets)
+
+
+# Terminals with sixel graphics get the arrow as a small anti-aliased image
+# turned to the exact track: one shape at every heading, floating over the
+# map with the geography visible around it. Its size follows the cell width
+# so it scales with the font and never depends on the cell aspect ratio.
+_OVERLAY_LENGTH, _OVERLAY_WIDTH = 4.5, 3.0    # cells
+_OVERLAY_STEPS = 4                             # coverage levels blended toward the background
+_OVERLAY_SAMPLES = 4                           # supersampling per pixel axis
+
+
+@lru_cache(maxsize=1024)
+def _overlay_bitmap(degrees, phase, cell_px):
+    """Coverage steps of the arrow heading `degrees`, plus its (left, top) cell offsets.
+
+    `phase` is the map pixel inside the centre cell. Array pixel (0, 0) is
+    the top-left of the cell `left` columns and `top` rows from the centre
+    cell. The array spans whole cells, but its height is trimmed to whole
+    sixel bands, after taking enough rows for the whole arrow.
+    """
+    cw, ch = cell_px
+    length, width = _OVERLAY_LENGTH * cw, _OVERLAY_WIDTH * cw
+    cx, cy = (phase[0] + .5) * cw / SUBCOLS, (phase[1] + .5) * ch / SUBROWS
+    reach = 2 * length / 3 + 1
+    left, top = math.floor((cx - reach) / cw), math.floor((cy - reach) / ch)
+    cols = math.floor((cx + reach) / cw) - left + 1
+    rows = math.floor((cy + reach) / ch) - top + 1
+    while rows * ch // sixel.BAND * sixel.BAND < cy + reach - top * ch:
+        rows += 1
+    w, h = cols * cw, rows * ch // sixel.BAND * sixel.BAND
+    ss = _OVERLAY_SAMPLES
+    x, y = np.meshgrid((np.arange(w * ss) + .5) / ss - (cx - left * cw),
+                       (np.arange(h * ss) + .5) / ss - (cy - top * ch))
+    angle = math.radians(degrees)
+    right = x * math.cos(angle) + y * math.sin(angle)
+    forward = x * math.sin(angle) - y * math.cos(angle)
+    tip, port, starboard = (0.0, 2 * length / 3), (-width / 2, -length / 3), (width / 2, -length / 3)
+    inside = np.ones(x.shape, dtype=bool)
+    for (ax, ay), (bx, by) in ((tip, starboard), (starboard, port), (port, tip)):
+        inside &= (bx - ax) * (forward - ay) - (by - ay) * (right - ax) <= 0
+    coverage = inside.reshape(h, ss, w, ss).mean(axis=(1, 3))
+    return np.rint(coverage * _OVERLAY_STEPS).astype(np.uint8), left, top
+
+
+@lru_cache(maxsize=1024)
+def _overlay_payload(degrees, phase, cell_px, ink, hidden, box):
+    """Sixel string for the arrow cells in `box`, with `hidden` cells left clear.
+
+    Returns the payload and the terminal rows it occupies: whole bands may
+    run a few pixels into the row below the last painted cell.
+    """
+    levels, _, _ = _overlay_bitmap(degrees, phase, cell_px)
+    cw, ch = cell_px
+    if hidden:
+        levels = levels.copy()
+        for i, j in hidden:
+            levels[j * ch:(j + 1) * ch, i * cw:(i + 1) * cw] = 0
+    i0, j0, i1, j1 = box
+    crop = levels[j0 * ch:(j1 + 1) * ch, i0 * cw:(i1 + 1) * cw]
+    bands = -(-(int(np.flatnonzero(crop.any(axis=1))[-1]) + 1) // sixel.BAND)
+    crop = np.pad(crop, ((0, max(0, bands * sixel.BAND - len(crop))), (0, 0)))[:bands * sixel.BAND]
+    palette = tuple(tuple(round(b + (c - b) * k / _OVERLAY_STEPS) for b, c in zip(theme.BG, ink))
+                    for k in range(1, _OVERLAY_STEPS + 1))
+    return sixel.encode(crop, palette), sixel.rows_covered(crop, ch)
+
+
+def _overlay_plane(p, angle, mw, mh, reserved, cell_px, ink):
+    """Footprint cells and the sixel overlay of the arrow centred on map pixel `p`.
+
+    Pixels over reserved text cells and beyond the map edges stay clear and
+    the image is trimmed to the cells it still paints. Returns the footprint
+    as {cell: None} and (col, row, cols, rows, payload), or ({}, None).
+    """
+    px, py = round(p[0]), round(p[1])
+    col, row = px // SUBCOLS, py // SUBROWS
+    degrees, phase = round(math.degrees(angle)) % 360, (px % SUBCOLS, py % SUBROWS)
+    levels, left, top = _overlay_bitmap(degrees, phase, cell_px)
+    cw, ch = cell_px
+    painted, hidden = [], []
+    for j in range(-(-len(levels) // ch)):
+        for i in range(levels.shape[1] // cw):
+            if not levels[j * ch:(j + 1) * ch, i * cw:(i + 1) * cw].any():
+                continue
+            cx, cy = col + left + i, row + top + j
+            if 0 <= cx < mw and 0 <= cy < mh and (cx, cy) not in reserved:
+                painted.append((i, j))
+            else:
+                hidden.append((i, j))
+    if not painted:
+        return {}, None
+    box = (min(i for i, _ in painted), min(j for _, j in painted),
+           max(i for i, _ in painted), max(j for _, j in painted))
+    payload, rows = _overlay_payload(degrees, phase, cell_px, ink, tuple(hidden), box)
+    cells = {(col + left + i, row + top + j): None for i, j in painted}
+    return cells, (col + left + box[0], row + top + box[1], box[2] - box[0] + 1, rows, payload)
 
 
 def _cell(point):
@@ -232,6 +329,7 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
     """
     if w < 10 or h < 3:
         return []
+    overlay = bool(getattr(scr, "sixel", False)) and getattr(scr, "cell_px", None)
     sidebar = 32 if w >= 92 and h >= 10 else 0
     mw, mh = w - sidebar - (1 if sidebar else 0), h - 2
     pixels = Pixels(mw * SUBCOLS, mh * SUBROWS)
@@ -316,8 +414,11 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
             ahead = project(receiver, *destination(pos.lat, pos.lon, track, .1))
             if here is not None and ahead is not None:
                 angle = math.atan2(ahead[0] - here[0], ahead[1] - here[1])
-        cells = _plane(p, angle, mw, mh, reserved)
-        visible.append((row, p, ink, cells, pos))
+        if overlay and angle is not None:
+            cells, image = _overlay_plane(p, angle, mw, mh, reserved, scr.cell_px, ink)
+        else:
+            cells, image = _plane(p, angle, mw, mh, reserved), None
+        visible.append((row, p, ink, cells, pos, image))
 
     pixels.draw(scr, x, y)
     scr.put(x, y, caption, theme.CYAN, theme.BG, maxw=mw)
@@ -329,7 +430,7 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
     occupied = set(reserved)
     if receiver is not None:
         occupied.add(rx_cell)
-    occupied.update(cell for _, _, _, cells, _ in visible for cell in cells)
+    occupied.update(cell for _, _, _, cells, _, _ in visible for cell in cells)
     targets = {}
 
     def label(tx, ty, text, ink, bold=False, address=None):
@@ -345,7 +446,7 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
             targets.update({(x + col, y + ty): address for col in range(tx, tx + len(text))})
         return True
 
-    for row, p, ink, cells, pos in sorted(visible, key=lambda item: item[0]["hex"] != selected):
+    for row, p, ink, cells, pos, _ in sorted(visible, key=lambda item: item[0]["hex"] != selected):
         px, py = _cell(p)
         chosen = row["hex"] == selected
         name = aircraft_view.value(row, "flight") if row.get("flight") else row["hex"]
@@ -399,11 +500,15 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
 
     # Draw and hit-test in the same order. Selected pixels win every overlap.
     # Estimate captions/badges reserve their own cells beside the silhouettes.
-    for row, p, ink, cells, pos in sorted(visible, key=lambda item: item[0]["hex"] == selected):
+    # Overlays go on last, above the text they must not be hidden by.
+    overlays = []
+    for row, p, ink, cells, pos, image in sorted(visible, key=lambda item: item[0]["hex"] == selected):
         for (px, py), mask in cells.items():
-            glyph = ARROW_GLYPHS[mask] if mask else "✈"
-            scr.cell(x + px, y + py, glyph, ink, theme.BG, row["hex"] == selected)
+            if mask is not None:
+                scr.cell(x + px, y + py, ARROW_GLYPHS[mask] if mask else "✈", ink, theme.BG, row["hex"] == selected)
             targets[x + px, y + py] = row["hex"]
+        if image is not None:
+            overlays.append(image)
 
     if sidebar:
         sx = x + mw + 1
@@ -444,7 +549,7 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         if w < 50:
             info = "%s ALT %s AGE s %s" % (chosen["hex"], aircraft_view.value(chosen, "alt_baro", "%.0f"),
                                                aircraft_view.value(chosen, "_age", "%.0f"))
-    estimate = next((pos for row, _, _, _, pos in visible if row["hex"] == selected), None)
+    estimate = next((pos for row, _, _, _, pos, _ in visible if row["hex"] == selected), None)
     if estimate is not None and estimate.estimated:
         info = "EST %.1fs | " % estimate.seconds + info
     scr.put(x, y + h - 2, info, theme.YELLOW, maxw=w)
@@ -454,9 +559,11 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
     if sort is not None and filter_mode is not None:
         selection = "s:%s f:%s" % (sort, filter_mode)
         legend = legend + " | " + selection if w >= 70 else "m list | " + selection
-        if w < 70 and any(pos.estimated for *_, pos in visible):
+        if w < 70 and any(pos.estimated for *_, pos, _ in visible):
             legend = "~EST | " + legend
     if map_error:
         legend = map_error + " | -/+ range  m list"
     scr.put(x, y + h - 1, legend, theme.DIM, maxw=w)
+    for col, line, cols, lines, payload in overlays:
+        scr.image(x + col, y + line, cols, lines, payload)
     return [(tx, ty, address) for (tx, ty), address in targets.items()]

@@ -1,0 +1,229 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Sixel overlays: the encoder, the screen's repaint and erase rules, and terminal detection."""
+import io
+import unittest
+import unittest.mock
+
+import numpy as np
+
+from hog import sixel, theme
+from hog.app import App
+from hog.screen import Screen
+
+
+def decode(payload):
+    """Replay a sixel string into (levels, declared size, palette, transparent)."""
+    assert payload.startswith("\x1bP") and payload.endswith("\x1b\\")
+    params, _, body = payload[2:-2].partition("q")
+    transparent = params.split(";")[1] == "1"
+    assert body.startswith('"')
+    raster, body = body[1:].split("#", 1)
+    width, height = (int(v) for v in raster.split(";")[2:4])
+    palette, levels = {}, {}
+    colour, x, band, i = 0, 0, 0, 0
+    body = "#" + body
+    while i < len(body):
+        ch = body[i]
+        if ch == "#":
+            j = i + 1
+            while j < len(body) and (body[j].isdigit() or body[j] == ";"):
+                j += 1
+            fields = body[i + 1:j].split(";")
+            colour = int(fields[0])
+            if len(fields) > 1:
+                palette[colour] = tuple(int(v) for v in fields[2:5])
+            i = j
+        elif ch == "!":
+            j = i + 1
+            while body[j].isdigit():
+                j += 1
+            count, ch = int(body[i + 1:j]), body[j]
+            for _ in range(count):
+                _plot(levels, x, band, ch, colour)
+                x += 1
+            i = j + 1
+        elif ch == "$":
+            x, i = 0, i + 1
+        elif ch == "-":
+            band, x, i = band + 1, 0, i + 1
+        else:
+            _plot(levels, x, band, ch, colour)
+            x, i = x + 1, i + 1
+    return levels, (width, height), palette, transparent
+
+
+def _plot(levels, x, band, ch, colour):
+    bits = ord(ch) - 63
+    assert 0 <= bits < 64, ch
+    for dy in range(6):
+        if bits >> dy & 1:
+            levels[x, band * 6 + dy] = colour
+
+
+class EncoderTests(unittest.TestCase):
+    def test_round_trip_keeps_every_painted_pixel_and_leaves_the_rest_transparent(self):
+        rng = np.random.default_rng(7)
+        image = rng.integers(0, 4, size=(20, 13)).astype(np.uint8)
+        image[:3] = 0
+        payload = sixel.encode(image, [(255, 0, 0), (0, 255, 0), (57, 255, 20)])
+        levels, size, palette, transparent = decode(payload)
+        self.assertTrue(transparent)
+        self.assertEqual(size, (13, 20))
+        self.assertEqual(palette, {1: (100, 0, 0), 2: (0, 100, 0), 3: (22, 100, 8)})
+        painted = {(x, y): int(image[y, x]) for y in range(20) for x in range(13) if image[y, x]}
+        self.assertEqual(levels, painted)
+        # Whole bands only, and no band after the last one with data.
+        self.assertEqual(payload.count("-"), 3)
+        self.assertEqual(sixel.rows_covered(image, 22), 2)
+        self.assertEqual(sixel.rows_covered(image[:18], 22), 1)
+
+    def test_runs_compress_and_blank_tails_are_dropped(self):
+        image = np.zeros((6, 40), dtype=np.uint8)
+        image[:, 2:30] = 1
+        payload = sixel.encode(image, [(1, 2, 3)])
+        self.assertIn("#1??!28~$", payload)
+        self.assertEqual(decode(payload)[0], {(x, y): 1 for x in range(2, 30) for y in range(6)})
+        self.assertNotIn("-", payload)
+
+
+class ScreenOverlayTests(unittest.TestCase):
+    def screen(self):
+        scr = Screen(out=io.StringIO())
+        scr.resize((20, 8))
+        self.addCleanup(scr.out.close)
+        return scr
+
+    def take(self, scr):
+        text = scr.out.getvalue()
+        scr.out.truncate(0)
+        scr.out.seek(0)
+        return text
+
+    def test_cell_pixels_come_from_the_pty_or_stay_unknown(self):
+        scr = self.screen()
+        self.assertIsNone(scr.cell_px)
+        self.assertFalse(scr.sixel)
+
+    def test_overlay_is_written_after_the_cells_and_only_when_needed(self):
+        scr = self.screen()
+        scr.put(0, 0, "map")
+        self.assertTrue(scr.image(2, 1, 3, 2, "PAYLOAD"))
+        scr.flush()
+        out = self.take(scr)
+        self.assertTrue(out.endswith("\x1b[2;3HPAYLOAD"))
+        self.assertLess(out.index("map"), out.index("PAYLOAD"))
+        # Nothing changed: no bytes at all, the terminal still shows the overlay.
+        scr.clear()
+        scr.put(0, 0, "map")
+        scr.image(2, 1, 3, 2, "PAYLOAD")
+        scr.flush()
+        self.assertEqual(self.take(scr), "")
+        # A cell under the overlay changed: the terminal erased that part, so repaint.
+        scr.clear()
+        scr.put(0, 0, "map")
+        scr.put(3, 2, "x")
+        scr.image(2, 1, 3, 2, "PAYLOAD")
+        scr.flush()
+        out = self.take(scr)
+        self.assertIn("x", out)
+        self.assertTrue(out.endswith("PAYLOAD"))
+        # A change elsewhere leaves the overlay alone.
+        scr.clear()
+        scr.put(0, 0, "map")
+        scr.put(3, 2, "x")
+        scr.put(10, 6, "far")
+        scr.image(2, 1, 3, 2, "PAYLOAD")
+        scr.flush()
+        out = self.take(scr)
+        self.assertIn("far", out)
+        self.assertNotIn("PAYLOAD", out)
+
+    def test_moved_or_vanished_overlay_rewrites_the_cells_it_covered(self):
+        scr = self.screen()
+        scr.image(2, 1, 3, 2, "ONE")
+        scr.flush()
+        self.take(scr)
+        scr.clear()
+        scr.image(4, 1, 3, 2, "ONE")
+        scr.flush()
+        out = self.take(scr)
+        # Rows 2 and 3 from column 3: the old footprint, rewritten blank.
+        self.assertIn("\x1b[2;3H", out)
+        self.assertIn("\x1b[3;3H", out)
+        self.assertTrue(out.endswith("\x1b[2;5HONE"))
+        scr.clear()
+        scr.flush()
+        out = self.take(scr)
+        self.assertIn("\x1b[2;5H", out)
+        self.assertNotIn("ONE", out)
+        self.assertEqual(scr._shown, [])
+
+    def test_overlay_drawn_over_later_in_the_frame_stays_hidden(self):
+        scr = self.screen()
+        scr.image(2, 1, 3, 2, "UNDER")
+        scr.fill(0, 0, 20, 8, " ", bg=theme.OVERLAY_BG)
+        scr.flush()
+        self.assertNotIn("UNDER", self.take(scr))
+        self.assertEqual(scr._shown, [])
+
+    def test_overlays_never_touch_the_last_row_or_leave_the_screen(self):
+        scr = self.screen()
+        self.assertFalse(scr.image(0, 6, 2, 2, "LOW"))
+        self.assertTrue(scr.image(0, 5, 2, 2, "OK"))
+        self.assertFalse(scr.image(19, 0, 2, 1, "WIDE"))
+        self.assertFalse(scr.image(-1, 0, 2, 1, "LEFT"))
+        self.assertFalse(scr.image(0, 0, 0, 1, "EMPTY"))
+        scr.flush()
+        self.assertIn("OK", self.take(scr))
+
+    def test_full_redraw_repaints_every_overlay(self):
+        scr = self.screen()
+        scr.image(2, 1, 3, 2, "KEEP")
+        scr.flush()
+        self.take(scr)
+        scr.clear()
+        scr.image(2, 1, 3, 2, "KEEP")
+        scr.flush(force=True)
+        self.assertTrue(self.take(scr).endswith("KEEP"))
+        scr.resize((20, 8))
+        self.assertEqual(scr.images, [])
+        self.assertEqual(scr._shown, [])
+
+
+class TerminalProbeTests(unittest.TestCase):
+    def app(self):
+        app = App(lambda: None, demo=True, size=(100, 32), headless=True)
+        self.addCleanup(app.scr.out.close)
+        return app
+
+    def test_device_attributes_report_enables_sixel_without_becoming_a_key(self):
+        app = self.app()
+        app._keybuf = b"\x1b[?62;4;22cq"
+        self.assertEqual(app._pop_key(0), "q")
+        self.assertTrue(app.scr.sixel)
+        app._keybuf = b"\x1b[?62;22c"
+        self.assertIsNone(app._pop_key(0))
+        self.assertFalse(app.scr.sixel)
+        app._keybuf = b"\x1b[?1;2c"
+        self.assertIsNone(app._pop_key(0))
+        self.assertFalse(app.scr.sixel)
+
+    def test_probe_is_sent_unless_the_environment_decides(self):
+        app = self.app()
+        app.scr.out = io.StringIO()
+        with unittest.mock.patch.dict("os.environ", {"SPECTRUMHOG_SIXEL": ""}):
+            app._probe_terminal()
+        self.assertEqual(app.scr.out.getvalue(), "\x1b[c")
+        self.assertFalse(app.scr.sixel)
+        app.scr.out = io.StringIO()
+        with unittest.mock.patch.dict("os.environ", {"SPECTRUMHOG_SIXEL": "0"}):
+            app._probe_terminal()
+        self.assertEqual(app.scr.out.getvalue(), "")
+        with unittest.mock.patch.dict("os.environ", {"SPECTRUMHOG_SIXEL": "1"}):
+            app._probe_terminal()
+        self.assertEqual(app.scr.out.getvalue(), "")
+        self.assertTrue(app.scr.sixel)
+
+
+if __name__ == "__main__":
+    unittest.main()

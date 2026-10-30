@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""North-up aircraft chart rendered as square half-cell terminal pixels."""
+"""North-up aircraft chart rendered with eight Braille dots per terminal cell."""
 import math
 from functools import lru_cache
 
@@ -7,6 +7,29 @@ from . import aircraft_map_data, aircraft_motion, aircraft_view, theme
 from .aircraft_motion import destination
 
 RANGES_NM = (5, 10, 25, 50, 100, 200)
+_DOT_BITS = ((1, 8), (2, 16), (4, 32), (64, 128))
+_MAP_COLORS = {"border": (72, 62, 88), "river": (28, 80, 112),
+               "lake": (40, 112, 144), "coast": (56, 144, 168)}
+_TRAIL_COLOR = (60, 82, 72)
+# Braille has one foreground per cell. Preserve every dot, using the most
+# prominent feature's ink where geography, trails and landmarks share a cell.
+_INK_PRIORITY = {ink: rank for rank, ink in enumerate(
+    (*_MAP_COLORS.values(), _TRAIL_COLOR, theme.DIM, theme.PURPLE), 1)}
+
+
+def _cell(point):
+    return round(point[0]) // 2, round(point[1]) // 4
+
+
+def _dot_mask(x, y):
+    return _DOT_BITS[y % 4][x % 2]
+
+
+def _line_points(x0, y0, x1, y1):
+    steps = max(1, math.ceil(max(abs(x1 - x0), abs(y1 - y0))))
+    for i in range(steps + 1):
+        t = i / steps
+        yield round(x0 + (x1 - x0) * t), round(y0 + (y1 - y0) * t)
 
 
 def project(receiver, lat, lon):
@@ -22,8 +45,9 @@ def project(receiver, lat, lon):
     return distance * math.sin(angle), distance * math.cos(angle)
 
 
-
 class Pixels:
+    """Square subpixels: two across and four down in each terminal cell."""
+
     def __init__(self, w, h):
         self.w, self.h = w, h
         self.data = [[theme.BG] * w for _ in range(h)]
@@ -50,16 +74,24 @@ class Pixels:
             return
         ax, ay = x0 + lo * dx, y0 + lo * dy
         bx, by = x0 + hi * dx, y0 + hi * dy
-        steps = max(1, math.ceil(max(abs(bx - ax), abs(by - ay))))
-        for i in range(steps + 1):
-            t = i / steps
-            self.dot(ax + (bx - ax) * t, ay + (by - ay) * t, color)
+        for xx, yy in _line_points(ax, ay, bx, by):
+            self.dot(xx, yy, color)
 
     def draw(self, scr, x, y):
-        for row in range(self.h // 2):
-            for col in range(self.w):
-                top, bottom = self.data[row * 2][col], self.data[row * 2 + 1][col]
-                scr.cell(x + col, y + row, " " if top == bottom else "▀", top, bottom)
+        for top in range(0, self.h, 4):
+            for left in range(0, self.w, 2):
+                mask, ink, priority = 0, theme.BG, (-1, 0)
+                for yy in range(top, min(top + 4, self.h)):
+                    for xx in range(left, min(left + 2, self.w)):
+                        color = self.data[yy][xx]
+                        if color == theme.BG:
+                            continue
+                        mask |= _dot_mask(xx, yy)
+                        rank = (_INK_PRIORITY.get(color, 0), sum(color))
+                        if rank > priority:
+                            ink, priority = color, rank
+                scr.cell(x + left // 2, y + top // 4,
+                         chr(0x2800 + mask) if mask else " ", ink, theme.BG, False)
 
 
 @lru_cache(maxsize=12)
@@ -81,29 +113,34 @@ def _trail(pixels, segments, point):
         for observation in sampled:
             current = point(observation.lat, observation.lon)
             if current is not None and previous is not None:
-                pixels.line(*previous, *current, (60, 82, 72))
+                pixels.line(*previous, *current, _TRAIL_COLOR)
             previous = current
 
 
 def _plane(p, angle, mw, mh, reserved):
-    """Rotate a coarse fuselage, swept wings and tail in square map pixels.
+    """Rasterize a rotated fuselage, swept wings and tail on the fine grid.
 
-    Return terminal cell masks, reserving both halves against text labels.
+    Return Braille masks, reserving whole terminal cells against text labels.
     An unknown ground track uses a compact aircraft symbol instead.
     """
     px, py = round(p[0]), round(p[1])
     if angle is None:
-        return {(px, py // 2): 0}
-    silhouette = ((0, -3), (0, -2), (0, -1), (0, 0), (0, 1), (0, 2), (0, 3),
-                  (-1, 0), (1, 0), (-2, 1), (2, 1), (-3, 1), (3, 1),
-                  (-1, 3), (1, 3))
+        cell = _cell((px, py))
+        return {cell: 0} if 0 <= px < mw * 2 and 0 <= py < mh * 4 and cell not in reserved else {}
+    outline = ((0, -7), (1, -5), (1, -2), (6, 1), (6, 3), (1, 1),
+               (1, 4), (3, 6), (3, 7), (0, 6), (-3, 7), (-3, 6),
+               (-1, 4), (-1, 1), (-6, 3), (-6, 1), (-1, -2), (-1, -5), (0, -7))
+    cosine, sine = math.cos(angle), math.sin(angle)
+    vertices = [(px + right * cosine - forward * sine,
+                 py + right * sine + forward * cosine) for right, forward in outline]
+    # Keep the fuselage connected through the wing and tail outlines.
+    vertices.extend(((px, py), (px - 6 * sine, py + 6 * cosine)))
     cells = {}
-    for right, forward in silhouette:
-        xx = round(px + right * math.cos(angle) - forward * math.sin(angle))
-        yy = round(py + right * math.sin(angle) + forward * math.cos(angle))
-        cell = xx, yy // 2
-        if 0 <= xx < mw and 0 <= yy < mh * 2 and cell not in reserved:
-            cells[cell] = cells.get(cell, 0) | (1 << (yy % 2))
+    for start, end in zip(vertices, vertices[1:]):
+        for xx, yy in _line_points(*start, *end):
+            cell = _cell((xx, yy))
+            if 0 <= xx < mw * 2 and 0 <= yy < mh * 4 and cell not in reserved:
+                cells[cell] = cells.get(cell, 0) | _dot_mask(xx, yy)
     return cells
 
 
@@ -126,13 +163,14 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         return []
     sidebar = 32 if w >= 92 and h >= 10 else 0
     mw, mh = w - sidebar - (1 if sidebar else 0), h - 2
-    pixels = Pixels(mw, mh * 2)
-    cx, cy = (mw - 1) / 2, (mh * 2 - 1) / 2
-    scale = max(1, min(mw - 3, mh * 2 - 3) / 2) / radius_nm
+    pixels = Pixels(mw * 2, mh * 4)
+    cx, cy = (pixels.w - 1) / 2, (pixels.h - 1) / 2
+    # Double both axes of the old 1x2 grid, retaining its range and margins.
+    scale = max(2, min(pixels.w - 6, pixels.h - 6) / 2) / radius_nm
     color = theme.LIME if available else theme.DIM
     caption = "N ↑  %g NM " % radius_nm
     scale_nm = radius_nm / 2
-    bar_width = round(scale_nm * scale)
+    bar_width = round(scale_nm * scale / 2)
     scale_text = "|" + "-" * (bar_width - 1) + "| %g NM" % scale_nm
     scale_x = mw - len(scale_text)
     if bar_width < 2 or scale_x <= len(caption) + 2:
@@ -147,17 +185,15 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         return cx + offset[0] * scale, cy - offset[1] * scale
 
     def inside(p):
-        return (p is not None and 1 <= p[0] < mw - 1 and 1 <= p[1] < mh * 2 - 1
-                and (round(p[0]), round(p[1]) // 2) not in reserved)
+        return (p is not None and 2 <= p[0] < pixels.w - 2 and 2 <= p[1] < pixels.h - 2
+                and _cell(p) not in reserved)
 
     landmarks, water_labels = [], []
     map_error = ""
     if receiver is not None:
-        extent = math.hypot(mw / 2, mh) / scale
+        extent = math.hypot(pixels.w / 2, pixels.h / 2) / scale
         geography = _geography(round(receiver[0], 1), round(receiver[1], 1), math.ceil(extent))
         map_error = geography.error
-        palette = {"coast": (56, 144, 168), "river": (28, 80, 112),
-                   "lake": (40, 112, 144), "border": (72, 62, 88)}
         # Draw coasts above inland detail. Skip duplicate screen pixels so
         # detailed source geometry does not repeatedly overdraw coarse views.
         for feature in sorted(geography.polylines, key=lambda line: line.kind == "coast"):
@@ -167,7 +203,7 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
                 if current is not None:
                     current = tuple(map(round, current))
                 if current is not None and previous is not None and current != previous:
-                    pixels.line(*previous, *current, palette.get(feature.kind, theme.GRID))
+                    pixels.line(*previous, *current, _MAP_COLORS.get(feature.kind, theme.GRID))
                 if inside(current):
                     label_point = current
                 previous = current
@@ -181,7 +217,7 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
                 pixels.dot(*p, theme.PURPLE if landmark.kind == "airport" else theme.DIM)
 
     # Keep the receiver discreet. No scope rings, crosshairs or velocity lines.
-    rx_cell = round(cx), round(cy) // 2
+    rx_cell = _cell((cx, cy))
     visible = []
     for row in rows:
         pos = aircraft_motion.position(row, available=available, replay=replay)
@@ -229,7 +265,7 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         return True
 
     for row, p, ink, cells, pos in sorted(visible, key=lambda item: item[0]["hex"] != selected):
-        px, py = round(p[0]), round(p[1]) // 2
+        px, py = _cell(p)
         chosen = row["hex"] == selected
         name = aircraft_view.value(row, "flight") if row.get("flight") else row["hex"]
         name = ("~" if pos.estimated else "") + name[:8]
@@ -250,14 +286,15 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         label(rx_cell[0] + 2, rx_cell[1], "RX", theme.MAGENTA)
         if labels:
             for landmark, p in sorted(landmarks, key=lambda item: item[0].rank)[:60]:
-                px, py = round(p[0]), min(mh - 1, round(p[1]) // 2)
+                px, py = _cell(p)
                 name = ("+" if landmark.kind == "airport" else ".") + (landmark.code or landmark.name)[:16]
                 for tx, ty in ((px + 1, py), (px - len(name), py - 1), (px + 1, py + 1)):
                     if label(tx, ty, name, theme.PURPLE if landmark.kind == "airport" else theme.DIM):
                         break
             named = set()
             for name, p in water_labels:
-                if name not in named and label(round(p[0]) + 1, round(p[1]) // 2, name[:14], (48, 112, 144)):
+                px, py = _cell(p)
+                if name not in named and label(px + 1, py, name[:14], (48, 112, 144)):
                     named.add(name)
                     if len(named) == 3:
                         break
@@ -268,11 +305,11 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
     # The little '~' center mark survives even when no caption can fit.
     for row, p, ink, cells, pos in sorted(visible, key=lambda item: item[0]["hex"] == selected):
         for (px, py), mask in cells.items():
-            glyph = {0: "✈", 1: "▀", 2: "▄", 3: " "}[mask]
-            scr.cell(x + px, y + py, glyph, ink, ink if mask == 3 else theme.BG, row["hex"] == selected)
+            glyph = chr(0x2800 + mask) if mask else "✈"
+            scr.cell(x + px, y + py, glyph, ink, theme.BG, row["hex"] == selected)
             targets[x + px, y + py] = row["hex"]
         if pos.estimated:
-            px, py = round(p[0]), round(p[1]) // 2
+            px, py = _cell(p)
             scr.cell(x + px, y + py, "~", ink, theme.BG, row["hex"] == selected)
 
     if sidebar:

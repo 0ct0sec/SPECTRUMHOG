@@ -37,6 +37,65 @@ class MapGeometryTests(unittest.TestCase):
         pixels.line(-1000, -1000, -10, -10, theme.YELLOW)
         self.assertTrue(all(row == [theme.BG] * 10 for i, row in enumerate(pixels.data) if i != 2))
 
+        scr = Screen(out=io.StringIO())
+        self.addCleanup(scr.out.close)
+        scr.resize((8, 4))
+        pixels.draw(scr, 1, 1)
+        self.assertEqual([cell[0] for cell in scr.cells[1][1:6]], ["⠤"] * 5)
+        self.assertTrue(all(cell[2] == theme.BG for cell in scr.cells[1][1:6]))
+
+    def test_each_subpixel_has_a_distinct_braille_dot_in_one_terminal_cell(self):
+        scr = Screen(out=io.StringIO())
+        self.addCleanup(scr.out.close)
+        scr.resize((5, 4))
+        for x, y, glyph in ((0, 0, "⠁"), (0, 1, "⠂"), (0, 2, "⠄"), (0, 3, "⡀"),
+                            (1, 0, "⠈"), (1, 1, "⠐"), (1, 2, "⠠"), (1, 3, "⢀")):
+            with self.subTest(pixel=(x, y)):
+                scr.clear()
+                scr.cell(3, 1, "X", theme.MAGENTA)
+                pixels = aircraft_map.Pixels(2, 4)
+                pixels.dot(x, y, theme.CYAN)
+                pixels.draw(scr, 2, 1)
+                self.assertEqual(scr.cells[1][2][:3], (glyph, theme.CYAN, theme.BG))
+                self.assertEqual(scr.cells[1][3][0], "X")
+                self.assertEqual(sum(cell[0] != " " for row in scr.cells for cell in row), 2)
+
+    def test_braille_canvas_keeps_partial_cells_and_clears_previous_pixels(self):
+        scr = Screen(out=io.StringIO())
+        self.addCleanup(scr.out.close)
+        scr.resize((5, 4))
+        pixels = aircraft_map.Pixels(3, 5)
+        for y in range(4):
+            for x in range(2):
+                pixels.dot(x, y, theme.CYAN)
+        pixels.dot(2, 4, theme.PURPLE)
+        pixels.draw(scr, 1, 1)
+        self.assertEqual(scr.cells[1][1][:3], ("⣿", theme.CYAN, theme.BG))
+        self.assertEqual(scr.cells[2][2][:3], ("⠁", theme.PURPLE, theme.BG))
+        aircraft_map.Pixels(3, 5).draw(scr, 1, 1)
+        self.assertTrue(all(scr.cells[y][x][0] == " " and scr.cells[y][x][2] == theme.BG
+                            for y in (1, 2) for x in (1, 2)))
+
+    def test_shared_braille_cell_keeps_detail_and_prioritizes_important_features(self):
+        # One terminal cell has a single foreground. Even one coast, trail or
+        # landmark dot must retain its ink against a cell of lower-priority detail.
+        colors = ((72, 62, 88), (28, 80, 112), (40, 112, 144), (56, 144, 168),
+                  (60, 82, 72), theme.DIM, theme.PURPLE)
+        scr = Screen(out=io.StringIO())
+        self.addCleanup(scr.out.close)
+        scr.resize((2, 2))
+        for lower, higher in zip(colors, colors[1:]):
+            with self.subTest(lower=lower, higher=higher):
+                pixels = aircraft_map.Pixels(2, 4)
+                pixels.dot(0, 0, higher)
+                for x, y in ((1, 0), (0, 1), (1, 1), (0, 2), (1, 2), (0, 3), (1, 3)):
+                    pixels.dot(x, y, lower)
+                pixels.draw(scr, 0, 0)
+                self.assertEqual(scr.cells[0][0][:3], ("⣿", higher, theme.BG))
+                pixels.dot(0, 0, theme.BG)
+                pixels.draw(scr, 0, 0)
+                self.assertEqual(scr.cells[0][0][:3], ("⣾", lower, theme.BG))
+
     def test_marker_selection_missing_position_and_map_failure(self):
         scr = Screen(out=io.StringIO())
         scr.resize((80, 24))
@@ -64,7 +123,7 @@ class MapGeometryTests(unittest.TestCase):
                                         selected="AAAAAA", radius_nm=50)
         self.assertIn("N ↑  50 NM", scr.dump_text().splitlines()[2])
         self.assertEqual({target[2] for target in targets}, {"BBBBBB"})
-        self.assertTrue(any(y == 2 and scr.cells[y][x][0] in ("▀", "▄", " ")
+        self.assertTrue(any(y == 2 and "\u2801" <= scr.cells[y][x][0] <= "\u28ff"
                             for x, y, _ in targets))
         self.assertTrue(all(x >= 2 and y >= 2 for x, y, _ in targets))
         self.assertIn("AAAAAA | Offscreen", scr.dump_text())
@@ -84,8 +143,27 @@ class MapGeometryTests(unittest.TestCase):
         north = aircraft_map._plane((10, 10), 0, 30, 20, set())
         east = aircraft_map._plane((10, 10), aircraft_map.math.pi / 2, 30, 20, set())
         self.assertNotEqual(north, east)
-        self.assertEqual(aircraft_map._plane((10, 10), None, 30, 20, set()), {(10, 5): 0})
+        self.assertEqual(aircraft_map._plane((10, 10), None, 30, 20, set()), {(5, 2): 0})
         self.assertIn("TRK --", aircraft_map._telemetry_caption({"track": float("nan")}))
+
+    def test_fine_plane_outline_is_clipped_and_reserves_whole_text_cells(self):
+        for angle in (0, aircraft_map.math.pi / 4, aircraft_map.math.pi / 2):
+            with self.subTest(angle=angle):
+                reserved = {(1, 1), (2, 1), (3, 1)}
+                cells = aircraft_map._plane((3, 5), angle, 6, 4, reserved)
+                self.assertTrue(cells)
+                self.assertTrue(all(0 <= x < 6 and 0 <= y < 4 for x, y in cells))
+                self.assertFalse(reserved.intersection(cells))
+                self.assertTrue(all(0 < mask <= 255 for mask in cells.values()))
+
+    def test_plane_uses_subcell_detail_without_changing_its_footprint(self):
+        cells = aircraft_map._plane((30, 30), 0, 40, 20, set())
+        self.assertGreater(sum(mask.bit_count() for mask in cells.values()), 15)
+        self.assertLessEqual(max(x for x, _ in cells) - min(x for x, _ in cells) + 1, 8)
+        self.assertLessEqual(max(y for _, y in cells) - min(y for _, y in cells) + 1, 5)
+        # Moving one fine pixel must affect the silhouette before its center
+        # moves to another terminal cell.
+        self.assertNotEqual(cells, aircraft_map._plane((31, 30), 0, 40, 20, set()))
 
     def test_captions_are_clickable_and_selected_plane_owns_overlapping_cells(self):
         scr = Screen(out=io.StringIO())
@@ -100,11 +178,14 @@ class MapGeometryTests(unittest.TestCase):
         self.assertIn("LEADER", text)
         self.assertIn("12000ft 350kt 090T", text)
         self.assertEqual(len({(x, y) for x, y, _ in targets}), len(targets))
+        marker_count = 0
         for x, y, address in targets:
-            char, _, bg, _ = scr.cells[y][x]
-            if char in ("▀", "▄") or char == " " and bg != theme.BG:
+            char, _, _, _ = scr.cells[y][x]
+            if "\u2801" <= char <= "\u28ff":
+                marker_count += 1
                 self.assertEqual(address, "AAAAAA")
                 self.assertIn(theme.YELLOW, scr.cells[y][x][1:3])
+        self.assertGreater(marker_count, 0)
         row = next(i for i, line in enumerate(text.splitlines()) if "LEADER" in line)
         col = text.splitlines()[row].index("LEADER")
         self.assertTrue(all((x, row, "AAAAAA") in targets for x in range(col, col + 6)))

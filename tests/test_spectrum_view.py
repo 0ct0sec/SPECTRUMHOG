@@ -1,0 +1,137 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Isometric history retains acquisition ages, missing bins and plot bounds."""
+import io
+import unittest
+
+import numpy as np
+
+from hog import theme
+from hog.screen import Screen
+from hog.spectrum_view import _Pixels, _trace, draw_isometric
+from hog.widgets import Waterfall
+
+
+class SpectrumViewTests(unittest.TestCase):
+    def screen(self, width=100, height=24):
+        screen = Screen(out=io.StringIO())
+        screen.resize((width, height))
+        return screen
+
+    def history(self):
+        history = Waterfall(128)
+        bins = np.arange(128)
+        for step in range(20):
+            history.push(-65 + 42 * np.exp(-((bins - 30 - step) / 7) ** 2),
+                         timestamp=100 + step * 0.2)
+        return history
+
+    def test_live_and_history_render_with_exact_front_axis_hit_target(self):
+        history = self.history()
+        screen = self.screen()
+        target = draw_isometric(screen, 2, 2, 90, 19, history.row_at(0), history,
+                                -70, 0, 99, 101, cursor_mhz=100, now=110)
+        text = screen.dump_text()
+        self.assertIn("history 6.2-10.0s ago", text)
+        self.assertIn("MHz", text)
+        self.assertIn("▲", text)
+        self.assertIn("99", text)
+        self.assertIn("101", text)
+        self.assertTrue(any(0x2800 < ord(ch) <= 0x28ff for ch in text))
+        self.assertEqual(target, (8, 19, 68, 2, 99, 101))
+        self.assertEqual(screen.cells[target[1]][target[0]][0], "┼")
+        self.assertEqual(screen.cells[target[1]][target[0] + target[2] - 1][0], "┼")
+
+    def test_drawing_does_not_append_age_or_mutate_history_or_values(self):
+        history = self.history()
+        rows, times = history.rows.copy(), history.times.copy()
+        head, count = history.head, history.count
+        values = history.row_at(0).copy()
+        original = values.copy()
+        peak = values + 10
+        peak_original = peak.copy()
+        for now in (110, 120):
+            screen = self.screen()
+            draw_isometric(screen, 0, 0, 100, 24, values, history, -70, 0, 99, 101,
+                           peak=peak, now=now)
+        self.assertIn("history 16.2-20.0s ago", screen.dump_text())
+        self.assertEqual((history.head, history.count), (head, count))
+        np.testing.assert_equal(history.rows, rows)
+        np.testing.assert_equal(history.times, times)
+        np.testing.assert_equal(values, original)
+        np.testing.assert_equal(peak, peak_original)
+
+    def test_renderer_clips_to_rectangle_even_offscreen(self):
+        history = self.history()
+        full = self.screen(38, 7)
+        draw_isometric(full, 0, 0, 38, 7, history.row_at(0), history,
+                       -70, 0, 99, 101, now=110)
+        for x, y in ((-5, -2), (8, 5), (50, 50)):
+            with self.subTest(x=x, y=y):
+                screen = self.screen(40, 12)
+                screen.fill(0, 0, 40, 12, "!", theme.WHITE)
+                draw_isometric(screen, x, y, 38, 7, history.row_at(0), history,
+                               -70, 0, 99, 101, now=110)
+                for yy in range(screen.h):
+                    for xx in range(screen.w):
+                        if 0 <= xx - x < 38 and 0 <= yy - y < 7:
+                            # Some labels leave untouched background cells.
+                            if full.cells[yy - y][xx - x][0] != " ":
+                                self.assertEqual(screen.cells[yy][xx], full.cells[yy - y][xx - x])
+                        else:
+                            self.assertEqual(screen.cells[yy][xx][0], "!")
+
+    def test_missing_bins_break_lines_and_do_not_occlude_history(self):
+        pixels = _Pixels(9, 10)
+        pixels.dot(4, 5, theme.PINK)
+        values = np.array([-20, -20, np.nan, np.inf, -np.inf, np.nan, np.nan, -20, -20])
+        _trace(pixels, values, 0, 9, 9, 9, -90, 90)
+        self.assertEqual(pixels.rows[5][4], theme.PINK)
+        self.assertTrue(all(pixels.rows[y][3] is None for y in range(10)))
+        self.assertTrue(all(pixels.rows[y][6] is None for y in range(10)))
+        self.assertTrue(any(pixels.rows[y][0] is not None for y in range(10)))
+
+    def test_empty_history_reports_waiting_and_invalid_span_is_not_tunable(self):
+        screen = self.screen(38, 7)
+        target = draw_isometric(screen, 0, 0, 38, 7, np.full(32, np.nan), Waterfall(32),
+                                -70, 0, 100, 100, now=100)
+        self.assertIsNone(target)
+        self.assertIn("history: waiting", screen.dump_text())
+        self.assertIsNone(draw_isometric(screen, 0, 0, 20, 3, [], Waterfall(1),
+                                         -70, 0, 99, 101))
+
+    def test_minimum_app_plot_keeps_axes_trace_and_history_caption(self):
+        screen = self.screen(38, 6)
+        history = self.history()
+        target = draw_isometric(screen, 0, 0, 38, 6, history.row_at(0), history,
+                                -70, 0, 124.613, 125.637, frequency_digits=3, now=110)
+        self.assertEqual(target[1:4], (4, 25, 2))
+        text = screen.dump_text()
+        self.assertIn("history 6.2-10.0s ago", text)
+        self.assertIn("124.613", text)
+        self.assertIn("125.637", text)
+        self.assertTrue(any(0x2800 < ord(ch) <= 0x28ff for ch in text))
+
+    def test_fractional_auto_range_labels_do_not_overwrite_the_db_axis_or_trace(self):
+        history = Waterfall(32)
+        integer, fractional = self.screen(), self.screen()
+        draw_isometric(integer, 0, 0, 100, 24, np.full(32, -50), history,
+                       -70, -20, 99, 101, now=100)
+        draw_isometric(fractional, 0, 0, 100, 24, np.full(32, -50.234567), history,
+                       -70.234567, -20.234567, 99, 101, now=100)
+        self.assertEqual(fractional.dump_text(), integer.dump_text())
+        self.assertIn(" -20", fractional.dump_text())
+        self.assertIn(" -70", fractional.dump_text())
+
+    def test_cursor_and_candidate_labels_stay_on_the_front_axis(self):
+        for frequency, symbol in ((98, "◀"), (99, "▲"), (101, "▲"), (102, "▶")):
+            with self.subTest(frequency=frequency):
+                screen = self.screen()
+                target = draw_isometric(screen, 1, 1, 90, 20, np.full(128, -50), Waterfall(128),
+                                        -70, 0, 99, 101, cursor_mhz=frequency,
+                                        markers=[("TETRA?", 100, theme.ORANGE)], now=100)
+                self.assertIn(symbol, screen.dump_text().splitlines()[target[1]])
+                self.assertIn("TETRA?", screen.dump_text().splitlines()[target[1]])
+
+
+if __name__ == "__main__":
+    unittest.main()

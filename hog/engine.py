@@ -1113,7 +1113,9 @@ class Engine(threading.Thread):
             self._drain_cmds(0.1)
             return
         lo = round(s.centre_mhz + tetra.LO_OFFSET_MHZ, 6)
-        if self._tetra_decoder is None:
+        starting = self._tetra_decoder is None
+        previous_error = s.error
+        if starting:
             decoder = tetra.Decoder(cancelled=lambda: self.stop_flag)
             try:
                 decoder.start(s.centre_mhz)
@@ -1159,6 +1161,10 @@ class Engine(threading.Thread):
         with self.lock:
             s.tetra_snapshot = snapshot
             s.tetra_status = snapshot.status
+            if starting and s.error == previous_error:
+                # Clear a recovered stream fault only after a successful feed;
+                # commands drained during the read can report a newer error.
+                s.error = ""
 
     def _stop_aircraft(self):
         """End decoding at an I/Q discontinuity; never join unrelated frames."""
@@ -1295,7 +1301,9 @@ class Engine(threading.Thread):
             raise HogError("AM/NFM audio tunes 29.05 to 1740 MHz")
         key = (mode, s.centre_mhz, s.gain, s.bandwidth)
         lo = round(s.centre_mhz + fm.LO_OFFSET_MHZ, 6)
-        if key != self._fm_key:
+        starting = key != self._fm_key
+        previous_error = s.error
+        if starting:
             self._stop_streams()
             if self._needs_sync:
                 raise HogTimeout("audio stream stop needs resync")
@@ -1305,8 +1313,10 @@ class Engine(threading.Thread):
         started = time.monotonic()
         cap = self.radio.read_stream(fm.BLOCK_SAMPLES, 0)
         acquired_at = time.monotonic()
-        if cap.rate_hz != fm.SAMPLE_RATE or abs(cap.mhz - lo) > 1e-6:
-            raise HogError("Audio stream returned unexpected frequency or sample rate")
+        if (cap.rate_hz != fm.SAMPLE_RATE or not math.isfinite(cap.mhz) or
+                abs(cap.mhz - lo) > 1e-6 or cap.n != fm.BLOCK_SAMPLES or
+                not isinstance(cap.iq, bytes) or len(cap.iq) != 2 * cap.n):
+            raise HogError("Audio stream returned unexpected frequency, sample rate or sample count")
         # Apply queued intent before playing the block. A retune or pause must
         # not send another tenth of a second of the old station to the speaker.
         self._drain_cmds()
@@ -1318,6 +1328,12 @@ class Engine(threading.Thread):
             with self.lock:
                 s.fm_snr_db = snr
         self._fm_spectrum(cap, acquired_at, acquired_at - started)
+        if starting and not self._fm_audio_error:
+            with self.lock:
+                if s.error == previous_error:
+                    # A good block also confirms recovery while seek is still
+                    # checking a candidate and intentionally withholding audio.
+                    s.error = ""
         if mode == "FM" and s.fm_seeking:
             if not found:
                 with self.lock:

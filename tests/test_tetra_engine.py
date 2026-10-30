@@ -231,6 +231,22 @@ class TetraEngineTests(unittest.TestCase):
         fresh_decoder.feed.assert_called_once_with(valid.iq)
         self.assertIsNot(e._tetra_playback, previous_playback)
         previous_output.write.assert_not_called()
+        self.assertEqual(e.state.error, "")
+
+    def test_restarted_decoder_preserves_command_errors_received_during_read(self):
+        e = self.engine()
+        e.state.error = "RTL-SDR stream overflow; restart reception"
+        read = e.radio.read_stream.side_effect
+
+        def invalid_tune(*args):
+            cap = read(*args)
+            e.post("centre", 20.0)
+            return cap
+
+        e.radio.read_stream.side_effect = invalid_tune
+        e._tetra_once()
+        self.decoder.feed.assert_called_once()
+        self.assertIn("TETRA tunes", e.state.error)
 
     def test_c5_rejects_tetra_and_panorama_restores_cursor(self):
         c5 = Engine(lambda: None, State(), threading.Lock())

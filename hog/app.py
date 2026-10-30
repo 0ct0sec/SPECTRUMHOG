@@ -19,7 +19,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import aircraft, aircraft_history, aircraft_map, aircraft_view, carriers, gps, measure, tetra, theme, video, widgets
+from . import aircraft, aircraft_history, aircraft_map, aircraft_view, carriers, gps, measure, spectrum_view, tetra, theme, video, widgets
 from .engine import AUDIO_MODES, BLE_ADV, CONTROL_KEYS, Engine, State, VOICE_MODES, WIFI24, continuous_params, rx_tunable
 from .proto import clean_text
 from .screen import Screen
@@ -60,6 +60,7 @@ HELP = [
     "  b           analog bandwidth (0 = widest)   r  sample rate   n  FFT size",
     "  v           averages per spectrum           t  continuous engine (live)",
     ("DISPLAY", theme.OVERLAY_TITLE),
+    "  V  flat / isometric spectrum history (keeps the receiver mode)",
     "  p  peak hold   x  clear peaks and waterfall",
     "  w  carrier / Wi-Fi labels on/off    W  network list (Enter tunes)",
     "  [ / ]  dB floor down / up   { / }  dB ceiling   z  auto range",
@@ -98,6 +99,7 @@ _HELP_RIGHT = [
     "  t          continuous engine (live)",
     "",
     ("DISPLAY", theme.OVERLAY_TITLE),
+    "  V          flat / isometric spectrum",
     "  p          peak hold      x  clear",
     "  w          labels on/off",
     "  W          network list, Enter tunes",
@@ -147,6 +149,7 @@ def help_lines(width: int, aiov2: bool = False):
             "Trackball  click or drag the plot to tune",
             "g/G  tuner gain down/up   a  tuner AGC",
             "r  sample rate   n  FFT size   v  averages",
+            "V  flat / isometric spectrum history; receiver mode stays",
             "p  peak hold   x  clear peaks and waterfall",
             "[ / ]  dB floor   { / }  dB ceiling   z  auto range",
             "w  carrier labels on/off (? means candidate)",
@@ -214,6 +217,7 @@ class App:
         self.overlay_kind = ""
         self._help_width = 0
         self.wf = widgets.Waterfall(10)
+        self.spectrum_style = "flat"
         self.wf_mode = ""
         self._wf_pending = None
         self._wf_pending_time = None
@@ -956,6 +960,12 @@ class App:
         elif key == "w":
             self.show_labels = not self.show_labels
             self.say("labels %s" % ("on" if self.show_labels else "off"))
+        elif key == "V":
+            self.spectrum_style = "isometric" if self.spectrum_style == "flat" else "flat"
+            if s.mode in ("PANO", "LIVE", "WIFI", *AUDIO_MODES):
+                self.toast = ""  # The view label already confirms the switch.
+            else:
+                self.say("spectrum view: %s; 3 opens live spectrum" % self.spectrum_style)
         elif key == "W":
             self.open_overlay("aps")
         elif key == "s":
@@ -1471,9 +1481,9 @@ class App:
             acquisition = (gain, bandwidth)
             if mode == "LIVE":
                 actual = continuous_params(rate, nfft) if continuous else (rate, nfft, navg)
-                acquisition += (continuous, *actual)
+                acquisition += (centre, continuous, *actual)
             elif mode in AUDIO_MODES:
-                acquisition += (False, 0, nfft, navg)
+                acquisition += (centre, False, 0, nfft, navg)
                 if not connected:
                     status = err or "connecting..."
                 else:
@@ -1496,7 +1506,9 @@ class App:
             if mode not in AUDIO_MODES or ih >= 9:
                 self._draw_spectrum_area(ix, iy, iw, ih, mode, band, pano, pano_peak, live, live_peak,
                                          pano_f0, pano_f1, live_f0, live_f1, wf_row, aps,
-                                         centre, peak_hold, connected, err, acquisition, wf_acquired_at, waiting)
+                                         centre, peak_hold, connected, err, acquisition, wf_acquired_at, waiting,
+                                         row_current=(spec is not None and measurement is not None and
+                                                      wf_acquired_at == measurement.acquired_at))
             else:
                 controls = ",/. squelch  -/+ volume  m mute" if mode in VOICE_MODES else "j/k seek  Esc stop  -/+ volume  m mute"
                 scr.put(ix + 1, iy + 1, controls, theme.DIM, maxw=iw - 2)
@@ -1566,6 +1578,8 @@ class App:
         elif profile.key == "aiov2":
             keys = [("←→", "10kHz"), ("f", "MHz"), ("s", "sig"), ("g/G", "gain"), ("a", "agc"),
                     ("r", "rate"), ("n", "fft"), ("v", "avg"), ("p", "peak"), ("x", "clr"), ("c", "cap"), ("l", "log")]
+        if mode in ("PANO", "LIVE", "WIFI") or (mode in AUDIO_MODES and ih >= 9):
+            keys.insert(0, ("V", "flat" if self.spectrum_style == "isometric" else "iso"))
         widgets.draw_menu_bar(scr, scr.h - 1, keys, theme.MENU_BG, theme.MENU_FG, theme.CYAN)
         if self.tune_entry is not None:
             t = " tune %s_ MHz " % self.tune_entry
@@ -1607,20 +1621,22 @@ class App:
 
     def _draw_spectrum_area(self, x, y, w, h, mode, band, pano, pano_peak, live, live_peak,
                             pano_f0, pano_f1, live_f0, live_f1, wf_row, aps,
-                            centre, peak_hold, connected, err, acquisition, acquired_at=None, waiting=""):
+                            centre, peak_hold, connected, err, acquisition, acquired_at=None, waiting="",
+                            row_current=False):
         scr = self.scr
         if mode in ("PANO", "WIFI"):
             data, peak, f0, f1 = pano, pano_peak, pano_f0, pano_f1
         else:
             data, peak, f0, f1 = live, live_peak, live_f0, live_f1
         cursor = centre
+        isometric = self.spectrum_style == "isometric"
         spec_h = max(6, int(h * 0.48))
         if h >= 16:
             spec_h = min(spec_h, h - 6)
         wf_y = y + spec_h + 1
         wf_h = h - spec_h - 1
         plot_w = w - 6
-        self._plot = (x + 6, y, plot_w, h, f0, f1)
+        self._plot = None if isometric else (x + 6, y, plot_w, h, f0, f1)
         kind = "PANO" if mode in ("PANO", "WIFI") else mode
         wf_key = (kind, band if kind == "PANO" else "", round(f0, 6), round(f1, 6), plot_w, acquisition)
         if self.wf_mode != wf_key:
@@ -1632,7 +1648,10 @@ class App:
             self._wf_pending_time = None
             self._range_snap = 3
             self.wf_mode = wf_key
-            wf_row = None   # this row was measured on the previous span
+            if not row_current:
+                # Keep a first row only when its acquisition metadata matches
+                # the validated spectrum. Unattributed buffers may be stale.
+                wf_row = None
         now = time.monotonic()
         if wf_row is not None:
             # Pace the waterfall at about five rows per second. The engine has
@@ -1649,8 +1668,9 @@ class App:
         readout = ""
         if data is None:
             msg = waiting or ("waiting for the radio..." if connected else (err or "connecting to the radio..."))
-            lines = wrap_lines([msg], w - 2)[:spec_h]
-            top = y + (spec_h - len(lines)) // 2
+            message_y, message_h = (y + 1, h - 1) if isometric else (y, spec_h)
+            lines = wrap_lines([msg], w - 2)[:message_h]
+            top = message_y + (message_h - len(lines)) // 2
             for offset, line in enumerate(lines):
                 scr.put(x + max(1, (w - len(line)) // 2), top + offset, line, theme.DIM, maxw=w - 2)
             lo, hi = self.lo_db, self.hi_db
@@ -1676,10 +1696,16 @@ class App:
                     rssi = "%d" % a[2]
                     name = a[4][:max(0, 12 - len(rssi) - 1)]
                     markers.append(("%s %s" % (name, rssi) if name else rssi, a[1], _BW_COLOR.get(a[3], theme.LIME)))
-            widgets.draw_spectrum(scr, x, y, w, spec_h, cols, lo, hi, f0, f1, pk, cursor, markers,
-                                  marks=[p.mhz for p in self.signals[:measure.AXIS_MARKS]],
-                                  frequency_digits=self.state.profile.frequency_digits,
-                                  priority_markers=carrier_markers)
+            if isometric:
+                self._plot = spectrum_view.draw_isometric(
+                    scr, x, y + 1, w, h - 1, cols, self.wf, lo, hi, f0, f1,
+                    cursor_mhz=cursor, peak=pk, markers=[*carrier_markers, *markers],
+                    frequency_digits=self.state.profile.frequency_digits, now=now)
+            else:
+                widgets.draw_spectrum(scr, x, y, w, spec_h, cols, lo, hi, f0, f1, pk, cursor, markers,
+                                      marks=[p.mhz for p in self.signals[:measure.AXIS_MARKS]],
+                                      frequency_digits=self.state.profile.frequency_digits,
+                                      priority_markers=carrier_markers)
             if f1 > f0 and plot_w > 1 and f0 <= cursor <= f1:
                 i = max(0, min(plot_w - 1, int((cursor - f0) / (f1 - f0) * (plot_w - 1))))
                 if np.isfinite(cols[i]):
@@ -1688,6 +1714,12 @@ class App:
                         readout += "  pk %+.0f" % pk[i]
             elif f1 > f0 and not (f0 <= cursor <= f1):
                 readout = "%s outside" % widgets.fmt_mhz(cursor, max(1, self.state.profile.frequency_digits))
+        if isometric:
+            label = " ISOMETRIC | %s | V flat " % mode
+            scr.put(x, y, label, theme.TITLE, bold=True, maxw=w)
+            if readout and len(label) + len(readout) + 2 <= w:
+                scr.put(x + w - len(readout) - 1, y, readout, theme.VALUE)
+            return
         # waterfall separator: span on the left, level at the cursor on the right
         scr.hline(x, wf_y - 1, w, theme.DOUBLE["h"], theme.BORDER)
         scr.cell(x - 1, wf_y - 1, theme.DOUBLE["lt"], theme.BORDER, None, True)

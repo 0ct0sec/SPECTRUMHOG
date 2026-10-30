@@ -380,6 +380,11 @@ class _RTLDevice:
                 continue
         if self._async_error is not None:
             raise self._async_error
+        if self._async_done.is_set():
+            # A short request may fit entirely in the previous USB tail and
+            # skip the loop above. Do not serve that tail as a live stream
+            # after the native producer has unexpectedly exited.
+            raise OSError("RTL-SDR asynchronous reader stopped")
         self._read_tail = bytes(data[size:])
         return bytes(data[:size])
 
@@ -524,7 +529,7 @@ class AIOV2Radio:
                 if remaining <= 0:
                     raise OSError("RTL-SDR did not answer before the USB timeout")
                 if self._connection.poll(min(0.05, remaining)):
-                    kind, result, count = self._connection.recv()
+                    kind, result, count = self._receive_reply(deadline, cancellable)
                     self.bytes_in = count
                     if kind == "hog":
                         raise HogError(result)
@@ -536,6 +541,36 @@ class AIOV2Radio:
         except (EOFError, BrokenPipeError, OSError) as exc:
             self._abort()
             raise OSError("RTL-SDR disconnected: %s" % exc) from exc
+
+    def _receive_reply(self, deadline, cancellable):
+        # poll() only promises that some bytes are readable. Captures are much
+        # larger than a pipe buffer, so recv() can still block on a partial
+        # message. Keep that read off the caller so a stalled worker can be
+        # cancelled or killed at the same deadline as a stalled USB read.
+        connection = self._connection
+        ready = threading.Event()
+        reply = []
+        error = []
+
+        def receive():
+            try:
+                reply.append(connection.recv())
+            except Exception as exc:
+                error.append(exc)
+            finally:
+                ready.set()
+
+        threading.Thread(target=receive, name="hog-rtl-reply", daemon=True).start()
+        while True:
+            if cancellable:
+                self._check_cancelled()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise OSError("RTL-SDR did not answer before the USB timeout")
+            if ready.wait(min(0.05, remaining)):
+                if error:
+                    raise error[0]
+                return reply[0]
 
     def _send(self, operation, *args):
         self._check_cancelled()

@@ -235,7 +235,9 @@ other audio modes. The aircraft already on screen keep aging, the status
 line says that decoding is paused, and the rewind history records a
 reception gap. Esc or `L` closes the panel and restarts 1090 MHz decoding
 from a fresh stream; aircraft reappear as new messages arrive. The panel
-shows the channel, squelch state, estimated SNR and volume. Left/Right and
+shows the channel, squelch state, estimated SNR and volume; paused or
+disconnected reception hides old signal readings. `?` shows all listening
+controls, with `Tab` for the next help page on small terminals. Left/Right and
 the wheel step 25 kHz, Up/Down step 8.33 kHz, PgUp/PgDn step 1 MHz, Home/End
 select 118.000/136.975 MHz, and `f` enters a frequency. Enter 8.33 kHz
 channels by carrier frequency, for example `127.833333` for the channel
@@ -252,21 +254,26 @@ as ACARS or VDL.
 
 Press `s` in the panel to **scan the airband** for activity. One pass covers
 118.000 to 136.975 MHz in ten 2 MHz windows, each a single retune and a
-41 ms I/Q capture, so a full pass takes about a second. Every 25 kHz channel
-is compared with the median power of its own 300 kHz surroundings, and a
-channel whose power exceeds that floor by the squelch threshold is a hit.
+41 ms I/Q capture. The scan checks the full 8.33 kHz carrier grid, including
+every 25 kHz channel. Each carrier is compared with the median power of its
+own 300 kHz surroundings. A channel whose power exceeds that floor by the
+squelch threshold is a hit.
 The scan parks on the strongest hit, plays it, and moves on once the squelch
 has been closed for three seconds. `n` locks the parked channel out until the
-panel closes, and `s` or any manual tuning stops scanning on the current
-channel. The panel shows the sweep position, the number of locked-out
-channels, the channels heard above the squelch with their level and age, and
-the hold countdown. A hit is a signal/noise estimate from one short capture:
-it does not identify the station, 8.33 kHz channels appear under the nearest
-25 kHz carrier, and a transmission shorter than a pass can be missed. A
+panel closes; `N` moves on without locking it out, and `r` clears all lockouts.
+`s` or any manual tuning stops scanning on the current channel. The panel shows
+the sweep position, lockout count, detected carriers with their level and age,
+and the hold countdown. Press `1`–`8` to tune a displayed hit, or `Tab` to page
+through the list on a small terminal. `>` marks the tuned channel and `x` marks
+a lockout; manual recall can still tune a locked-out channel. The last eight
+hits survive stopping and restarting the scan until the listening panel closes.
+A hit is a signal/noise estimate from one short capture: it does not identify
+the station, and a transmission shorter than a pass can be missed. A
 channel that stays open with a steady level and no speech, often on a round
-frequency such as 120.000 or 125.000 MHz, is a spur from the receiver or the
-computer rather than a transmission; lock it out with `n`. The scan needs a
-squelch above 0 dB; raise it with `.` if local noise keeps stopping it.
+frequency such as 120.000 or 125.000 MHz, may be a spur from the receiver or
+computer; lock it out with `n` to continue scanning. The scan needs a squelch
+above 0 dB; raise it with `.` if local noise keeps stopping it. Lowering squelch
+to 0 dB stops the scan and monitors the current channel.
 
 ```
 /usr/bin/python3 -m hog --radio aiov2 --mode ADSB --airband 121.5 --squelch 8

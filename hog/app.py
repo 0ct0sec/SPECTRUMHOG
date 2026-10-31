@@ -149,6 +149,8 @@ def help_lines(width: int, aiov2: bool = False):
             "Airband: Left/Right 25 kHz; Up/Down 8.33 kHz; PgUp/PgDn 1 MHz",
             "Airband: f MHz; -/+ volume; m mute; ,/. squelch; --airband MHz",
             "Airband: s squelch scan 118-137 MHz; n skips a channel; tuning stops it",
+            "Airband: N next without lockout; r clears lockouts; 1-8 recall hits",
+            "Airband: Tab pages through hits; ? shows all listening controls",
             "TETRA: encrypted voice unavailable; sync is not speech.",
             "f  enter MHz (decimals accepted)",
             "Spectrum: PgUp/PgDn -/+ 20 MHz; Home/End edges",
@@ -270,6 +272,9 @@ class App:
         self._aircraft_range = 50
         self._aircraft_targets = []
         self._aircraft_timeline = None
+        self._airband_help = False
+        self._airband_page = 0
+        self._airband_recall = {}  # Keys refer to the channels on the last drawn page.
         self.gps_endpoint = ("127.0.0.1", 2947)
         self._gps_client = None
         self._running = False
@@ -579,6 +584,10 @@ class App:
                 self.say("Airband listening starts from the aircraft view (7)")
                 return
             self.engine.post("aircraft_listen", True)
+            self._airband_help = False
+            self._airband_page = 0
+            self._airband_recall = {}
+            self.toast = ""
             self.overlay = widgets.Overlay("AIRBAND LISTEN", [], width=min(self.scr.w - 4, 66),
                                            footer="Esc / L resume 1090 MHz")
             self.overlay_kind = kind
@@ -741,41 +750,111 @@ class App:
             connected, paused, error = s.connected, s.paused, s.error
             scan, scan_position, scan_total = s.aircraft_scan, s.aircraft_scan_position, s.aircraft_scan_total
             hits, skipped = s.aircraft_scan_hits, s.aircraft_scan_skipped
+            holding = s.aircraft_scan_holding
+        width = min(self.scr.w - 4, 84)
+        columns, rows = width - 4, self.scr.h - 6
+        wide = columns >= 60
+        current = connected and not paused and listening and not error
         if not connected:
             status = error or "Connecting to receiver..."
         elif paused:
             status = "PAUSED - Space resumes audio"
+        elif error:
+            status = error
+        elif self.toast and time.monotonic() < self.toast_until:
+            status = self.toast
         elif not listening or not status:
             status = "Starting airband audio..."
+        elif not wide and scan:
+            if not holding:
+                status = "SCAN %d/%d | %d locked out" % (scan_position, scan_total, len(skipped))
+            elif squelch_open:
+                status = "HOLD - channel above squelch"
+            else:
+                status = status.replace("Squelch closed - scan resumes in", "Quiet; scan resumes in")
         heading = "%s  AM voice" % airband_text(mhz)
-        if scan:
-            heading += "  SCAN %d/%d" % (scan_position, scan_total) if scan_total else "  SCAN"
-        if skipped:
-            heading += "  %d locked out" % len(skipped)
-        now = time.monotonic()
-        heard = ", ".join("%s %.0f dB %ds" % (airband_text(hit[0]), hit[1], max(0, now - hit[2]))
-                          for hit in hits[:2])
+        if wide:
+            if scan:
+                heading += "  SCAN %d/%d" % (scan_position, scan_total)
+                if holding:
+                    heading += " HOLD"
+            if skipped:
+                heading += "  %d locked out" % len(skipped)
+        receiving = current and not (scan and not holding)
+        squelch = ("MONITOR" if squelch_db <= 0 else "OPEN" if squelch_open else "closed") if receiving else "--"
+        level = "--" if not current or snr is None or scan and not holding else "%.1f dB" % snr
+        volume_text = "MUTED" if muted else "volume %d%%" % round(volume * 100)
         lines = [
             (heading, theme.VALUE),
-            status,
-            "Squelch %g dB %s | SNR %s | %s" % (
-                squelch_db, "OPEN" if squelch_open else "closed",
-                "--" if snr is None else "%.1f dB" % snr,
-                "MUTED" if muted else "volume %d%%" % round(volume * 100)),
+            (status, theme.YELLOW if error or paused or not connected else theme.OVERLAY_FG),
         ]
-        if scan or hits:
-            lines.append("Heard: %s" % (heard or "nothing above the squelch yet"))
-        lines += [
-            "",
-            "One tuner: 1090 MHz decoding pauses while listening; aircraft "
-            "keep aging and decoding resumes on close.",
-            "",
-            "s scan/stop  n skip  Left/Right 25 kHz  Up/Down 8.33 kHz",
-            "PgUp/PgDn 1 MHz  Home/End 118/136.975 MHz  f enter MHz",
-            "-/+ volume  m mute  ,/. squelch  g/G gain  a AGC  Space pause",
+        if wide:
+            lines.append("Squelch %g dB %s | SNR %s | %s" % (squelch_db, squelch, level, volume_text))
+        else:
+            lines += ["SQL %g %s | SNR %s" % (squelch_db, squelch, level),
+                      "%s | 1090 MHz paused" % volume_text]
+        self._airband_recall = {}
+        if self._airband_help:
+            # Give the controls the available space; a six-row terminal
+            # should not need a separate page for every key binding.
+            lines = lines[:1]
+            help_lines = wrap_lines([
+                "Left/Right or wheel: 25 kHz", "Up/Down: 8.33 kHz", "PgUp/PgDn: -/+ 1 MHz",
+                "Home/End: 118 / 136.975 MHz", "f: enter carrier MHz",
+                "s: scan/stop 118-137 MHz", "n: lock out parked channel", "N: next without locking out",
+                "r: clear all channel lockouts", "1-8: tune a displayed scan hit", "Tab: next page of hits or keys",
+                "Hits: > tuned, x locked out; age is time since the scan heard it.",
+                "-/+: volume   m: mute", ",/.: squelch (0 dB monitors)", "g/G: gain   a: auto gain",
+                "Space: pause/resume audio", "Esc/L: resume 1090 MHz",
+                "Scan hits estimate signal/noise; they do not identify a station.",
+                "121.500 MHz is the emergency channel; routine traffic is rare.",
+                "Enter carrier frequencies for 8.33 kHz channels, e.g. 127.833333.",
+            ], columns)
+            capacity = max(1, rows - len(lines) - 1)
+            pages = max(1, math.ceil(len(help_lines) / capacity))
+            page = self._airband_page % pages
+            lines += help_lines[page * capacity:(page + 1) * capacity]
+            lines.append(("KEYS %d/%d  Tab more  ? back" % (page + 1, pages), theme.CYAN))
+        else:
+            controls = ["1-8 tune  s scan  ? keys  Tab"]
+            if wide and rows >= 14:
+                controls = ["s scan/stop  n lock out  N next  r clear lockouts  1-8 tune hit",
+                            "Left/Right 25 kHz  Up/Down 8.33 kHz  PgUp/PgDn 1 MHz",
+                            "f MHz  -/+ volume  m mute  ,/. squelch  Space pause  ? keys  Tab more"]
+            available = rows - len(lines) - len(controls)
+            if wide and available >= 4:
+                lines.append(("One tuner: 1090 MHz decoding paused; aircraft keep aging.", theme.DIM))
+                available -= 1
+            if available >= 3:
+                lines.append(("HEARD ABOVE SQUELCH - 1-8 tune; Tab more", theme.CYAN))
+                available -= 1
+            capacity = max(1, available)
+            pages = max(1, math.ceil(len(hits) / capacity))
+            page = self._airband_page % pages
+            now = time.monotonic()
+            for index in range(page * capacity, min(len(hits), (page + 1) * capacity)):
+                channel, strength, heard_at = hits[index]
+                key = str(index + 1)
+                self._airband_recall[key] = channel
+                age = max(0, int(now - heard_at))
+                age_text = "%ds" % age if age < 60 else "%dm" % (age // 60)
+                marker = "x" if channel in skipped else ">" if channel == mhz else " "
+                line = "%s%s %s %4.0fdB %4s" % (key, marker, airband_text(channel), strength, age_text)
+                lines.append((line, theme.DIM if channel in skipped else theme.VALUE if channel == mhz else theme.OVERLAY_FG))
+            if not hits:
+                lines.append("No hits yet; s scans 118-137 MHz")
+            lines += [(control, theme.CYAN) for control in controls]
+        # This panel uses arrows for tuning. Fit its content explicitly so the
+        # generic overlay never advertises an unreachable arrow-scroll region.
+        self.overlay.width = width
+        self.overlay.height = len(lines) + 4
+        self.overlay.footer = ("MHz %s_ Enter/Esc" % self.tune_entry if self.tune_entry is not None
+                               else "Esc / L resume 1090 MHz")
+        self.overlay.scroll = 0
+        self.overlay.lines = [
+            ((text[:columns - 3] + "...") if len(text) > columns else text, color)
+            for text, color in (line if isinstance(line, tuple) else (line, theme.OVERLAY_FG) for line in lines)
         ]
-        self.overlay.width = min(self.scr.w - 4, 66)
-        self.overlay.lines = wrap_lines(lines, max(20, self.overlay.width - 4))
 
     def _channel_lines(self):
         chans = self._menu_channels
@@ -895,6 +974,17 @@ class App:
                     e.post("aircraft_scan")
                 elif key == "n":
                     e.post("aircraft_scan_skip")
+                elif key == "N":
+                    e.post("aircraft_scan_next")
+                elif key == "r":
+                    e.post("aircraft_scan_clear")
+                elif key in ("?", "h", "F1"):
+                    self._airband_help = not self._airband_help
+                    self._airband_page = 0
+                elif key == "TAB":
+                    self._airband_page += 1
+                elif key in self._airband_recall:
+                    self._tune_airband(self._airband_recall[key])
                 elif key == "f":
                     self.tune_entry = ""
                 elif key in ("-", "+", "="):

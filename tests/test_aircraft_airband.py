@@ -64,7 +64,7 @@ def synthetic_window(centre_mhz, carriers_db=(), seed=3, dc=0.0):
 class AirbandScanModuleTests(unittest.TestCase):
     def test_channel_plan_covers_the_band_with_the_tuner_between_carriers(self):
         carriers = airband.channels()
-        self.assertEqual((len(carriers), carriers[0], carriers[-1]), (760, 118.0, 136.975))
+        self.assertEqual((len(carriers), carriers[0], carriers[-1]), (2278, 118.0, 136.975))
         windows = airband.scan_windows()
         self.assertEqual(len(windows), 10)
         covered = [mhz for _, group in windows for mhz in group]
@@ -72,9 +72,9 @@ class AirbandScanModuleTests(unittest.TestCase):
         for centre, group in windows:
             self.assertAlmostEqual(((centre - 118.0) * 1000) % 25, 12.5)
             self.assertLessEqual(group[-1] - group[0], 2.0)
-            self.assertLess(max(abs(mhz - centre) for mhz in group), 1.0)
+            self.assertLess(max(abs(mhz - centre) for mhz in group), 1.01)
         self.assertEqual(windows[0][0], 118.9875)
-        self.assertEqual(windows[-1], (136.4875, carriers[720:]))
+        self.assertEqual(windows[-1], (136.4875, carriers[2160:]))
         self.assertEqual(airband.window_index(121.5), 1)
         self.assertEqual(airband.window_index(136.975), 9)
         self.assertEqual(airband.window_index(118.0), 0)
@@ -104,6 +104,50 @@ class AirbandScanModuleTests(unittest.TestCase):
         # Channels outside the sampled span are ignored, not reported.
         self.assertEqual(airband.activity(synthetic_window(centre, ((121.525, 20),)), fm.SAMPLE_RATE,
                                           centre, (118.0, 136.975), 8.0), [])
+
+    def test_scan_finds_each_833_carrier_without_duplicate_neighbours(self):
+        centre, carriers = airband.scan_windows()[1]
+        for mhz in (120.0, 120.008333, 120.016667, 120.983333, 120.991667,
+                    121.5, 121.508333, 121.516667, 121.983333, 121.991667):
+            with self.subTest(mhz=mhz):
+                hits = airband.activity(synthetic_window(centre, ((mhz, 20),)),
+                                        fm.SAMPLE_RATE, centre, carriers, 8.0)
+                self.assertEqual([hit[0] for hit in hits], [mhz])
+        hits = airband.activity(synthetic_window(centre, ((121.5, 20), (121.508333, 10))),
+                                fm.SAMPLE_RATE, centre, carriers, 8.0)
+        self.assertEqual([hit[0] for hit in hits], [121.5, 121.508333])
+
+    def test_833_scan_rejects_dc_but_keeps_adjacent_carriers(self):
+        centre, carriers = airband.scan_windows()[1]
+        self.assertEqual(airband.activity(synthetic_window(centre, dc=0.7),
+                                          fm.SAMPLE_RATE, centre, carriers, 8.0), [])
+        for mhz in (120.983333, 120.991667):
+            with self.subTest(mhz=mhz):
+                hits = airband.activity(synthetic_window(centre, ((mhz, 15),), dc=0.3),
+                                        fm.SAMPLE_RATE, centre, carriers, 8.0)
+                self.assertEqual([hit[0] for hit in hits], [mhz])
+
+    def test_833_window_edges_have_no_gaps_or_overlapping_ownership(self):
+        windows = airband.scan_windows()
+        for index, (_, carriers) in enumerate(windows):
+            self.assertEqual(airband.window_index(carriers[0]), index)
+            self.assertEqual(airband.window_index(carriers[-1]), index)
+            if index:
+                previous = windows[index - 1][1][-1]
+                self.assertAlmostEqual(carriers[0] - previous, 1 / airband.GRID_PER_MHZ, places=6)
+
+    def test_activity_uses_current_capture_and_sample_geometry(self):
+        centre, carriers = airband.scan_windows()[1]
+        iq = synthetic_window(centre, ((121.5, 20),))
+        for rate, tuned, candidates, expected in (
+                (fm.SAMPLE_RATE, centre, carriers, 121.5),
+                (fm.SAMPLE_RATE / 2, centre, [121.24375, 121.5], 121.24375),
+                (fm.SAMPLE_RATE, centre + 1, [121.5, 122.5], 122.5)):
+            with self.subTest(rate=rate, tuned=tuned):
+                hits = airband.activity(iq, rate, tuned, candidates, 8.0)
+                self.assertEqual([hit[0] for hit in hits], [expected])
+        self.assertEqual(airband.activity(synthetic_window(centre), fm.SAMPLE_RATE,
+                                          centre, carriers, 8.0), [])
 
 
 class AirbandEngineTests(unittest.TestCase):
@@ -654,7 +698,8 @@ class AirbandUITests(unittest.TestCase):
         s.aircraft_scan_skipped = (120.0, 125.0)
         self.app.draw()
         text = self.app.scr.dump_text()
-        for expected in ("SCAN 3/10  2 locked out", "window 3/10", "Heard: 121.525 MHz 14 dB 3s, 118.100 MHz 9 dB 41s",
+        for expected in ("SCAN 3/10  2 locked out", "window 3/10", "HEARD ABOVE SQUELCH", "1  121.525 MHz   14dB   3s",
+                         "2  118.100 MHz    9dB  41s",
                          "SCANNING airband AM", "LISTEN 121.500 MHz AM  SCAN", "s scan", "n skip"):
             self.assertIn(expected, text)
         self.press("n")

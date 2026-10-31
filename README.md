@@ -244,10 +244,29 @@ labelled 127.830. `-`/`+` set volume, `m` mutes, `,`/`.` adjust squelch,
 the published aeronautical emergency frequency, so routine traffic there is
 rare; `--airband MHz` presets another channel at start, and `--squelch`
 applies here too. Use the published tower, approach or information
-frequency for the airfield you want to hear: hog has no airfield frequency
-database and does not scan the band. The panel accepts the tuner's whole
-AM voice range, 29.05 to 1740 MHz. This is receive only and decodes analog
-AM; it does not decode digital voice or data links such as ACARS or VDL.
+frequency for the airfield you want to hear, or let the scan below find
+busy channels: hog has no airfield frequency database. The panel accepts
+the tuner's whole AM voice range, 29.05 to 1740 MHz. This is receive only
+and decodes analog AM; it does not decode digital voice or data links such
+as ACARS or VDL.
+
+Press `s` in the panel to **scan the airband** for activity. One pass covers
+118.000 to 136.975 MHz in ten 2 MHz windows, each a single retune and a
+41 ms I/Q capture, so a full pass takes about a second. Every 25 kHz channel
+is compared with the median power of its own 300 kHz surroundings, and a
+channel whose power exceeds that floor by the squelch threshold is a hit.
+The scan parks on the strongest hit, plays it, and moves on once the squelch
+has been closed for three seconds. `n` locks the parked channel out until the
+panel closes, and `s` or any manual tuning stops scanning on the current
+channel. The panel shows the sweep position, the number of locked-out
+channels, the channels heard above the squelch with their level and age, and
+the hold countdown. A hit is a signal/noise estimate from one short capture:
+it does not identify the station, 8.33 kHz channels appear under the nearest
+25 kHz carrier, and a transmission shorter than a pass can be missed. A
+channel that stays open with a steady level and no speech, often on a round
+frequency such as 120.000 or 125.000 MHz, is a spur from the receiver or the
+computer rather than a transmission; lock it out with `n`. The scan needs a
+squelch above 0 dB; raise it with `.` if local noise keeps stopping it.
 
 ```
 /usr/bin/python3 -m hog --radio aiov2 --mode ADSB --airband 121.5 --squelch 8
@@ -463,7 +482,16 @@ about 4.8 MB/s, switched with `L` to 121.500 MHz AM audio within one second
 output), stepped to 121.525 MHz, and returned with Esc to a restarted
 decoder without reported stream, decoder or audio errors. No aircraft or
 airband transmissions were received during that run, so it checks the
-retune and stream handover, not voice reception.
+retune and stream handover, not voice reception. The airband scan was
+checked the same day: a full ten-window pass took 1.13 seconds, and with an
+8 dB squelch the receiver reported steady carriers at 120.000, 125.000,
+122.875, 132.475 and 133.675 MHz on every pass at both automatic and 20 dB
+gain. These are local spurs, which is what the `n` lock-out is for. In a
+48-second headless run the scan parked on each of the first four within half
+a second of `s` or of the previous `n`, then swept freely at about one pass
+per second; a marginal hit at 133.625 MHz that the squelch did not confirm
+released after the three-second hold, and `s` and Esc returned to listening
+and to a restarted decoder without errors. No voice was heard during the check.
 
 The first hardware check returned repeating data with a constant Q channel
 in both hog and the installed `rtl_sdr` utility. Cycling the SDR rail with

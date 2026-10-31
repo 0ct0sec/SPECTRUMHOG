@@ -148,6 +148,7 @@ def help_lines(width: int, aiov2: bool = False):
             "Airband: one tuner, so ADS-B decoding pauses while listening",
             "Airband: Left/Right 25 kHz; Up/Down 8.33 kHz; PgUp/PgDn 1 MHz",
             "Airband: f MHz; -/+ volume; m mute; ,/. squelch; --airband MHz",
+            "Airband: s squelch scan 118-137 MHz; n skips a channel; tuning stops it",
             "TETRA: encrypted voice unavailable; sync is not speech.",
             "f  enter MHz (decimals accepted)",
             "Spectrum: PgUp/PgDn -/+ 20 MHz; Home/End edges",
@@ -578,7 +579,7 @@ class App:
                 self.say("Airband listening starts from the aircraft view (7)")
                 return
             self.engine.post("aircraft_listen", True)
-            self.overlay = widgets.Overlay("AIRBAND LISTEN", [], width=min(self.scr.w - 4, 62),
+            self.overlay = widgets.Overlay("AIRBAND LISTEN", [], width=min(self.scr.w - 4, 66),
                                            footer="Esc / L resume 1090 MHz")
             self.overlay_kind = kind
             self._refresh_airband_overlay()
@@ -738,28 +739,42 @@ class App:
             squelch_db, squelch_open = s.voice_squelch_db, s.voice_squelch_open
             volume, muted = s.fm_volume, s.fm_muted
             connected, paused, error = s.connected, s.paused, s.error
+            scan, scan_position, scan_total = s.aircraft_scan, s.aircraft_scan_position, s.aircraft_scan_total
+            hits, skipped = s.aircraft_scan_hits, s.aircraft_scan_skipped
         if not connected:
             status = error or "Connecting to receiver..."
         elif paused:
             status = "PAUSED - Space resumes audio"
         elif not listening or not status:
             status = "Starting airband audio..."
+        heading = "%s  AM voice" % airband_text(mhz)
+        if scan:
+            heading += "  SCAN %d/%d" % (scan_position, scan_total) if scan_total else "  SCAN"
+        if skipped:
+            heading += "  %d locked out" % len(skipped)
+        now = time.monotonic()
+        heard = ", ".join("%s %.0f dB %ds" % (airband_text(hit[0]), hit[1], max(0, now - hit[2]))
+                          for hit in hits[:2])
         lines = [
-            ("%s  AM voice" % airband_text(mhz), theme.VALUE),
+            (heading, theme.VALUE),
             status,
             "Squelch %g dB %s | SNR %s | %s" % (
                 squelch_db, "OPEN" if squelch_open else "closed",
                 "--" if snr is None else "%.1f dB" % snr,
                 "MUTED" if muted else "volume %d%%" % round(volume * 100)),
-            "",
-            "One tuner: 1090 MHz decoding pauses while listening. Aircraft "
-            "on screen keep aging; decoding resumes when this panel closes.",
-            "",
-            "Left/Right 25 kHz   Up/Down 8.33 kHz   PgUp/PgDn 1 MHz",
-            "Home/End 118/136.975 MHz   f enter MHz   -/+ volume",
-            "m mute   ,/. squelch   g/G gain   a AGC   Space pause",
         ]
-        self.overlay.width = min(self.scr.w - 4, 62)
+        if scan or hits:
+            lines.append("Heard: %s" % (heard or "nothing above the squelch yet"))
+        lines += [
+            "",
+            "One tuner: 1090 MHz decoding pauses while listening; aircraft "
+            "keep aging and decoding resumes on close.",
+            "",
+            "s scan/stop  n skip  Left/Right 25 kHz  Up/Down 8.33 kHz",
+            "PgUp/PgDn 1 MHz  Home/End 118/136.975 MHz  f enter MHz",
+            "-/+ volume  m mute  ,/. squelch  g/G gain  a AGC  Space pause",
+        ]
+        self.overlay.width = min(self.scr.w - 4, 66)
         self.overlay.lines = wrap_lines(lines, max(20, self.overlay.width - 4))
 
     def _channel_lines(self):
@@ -876,6 +891,10 @@ class App:
                     self.overlay_kind = ""
                 elif key in ("LEFT", "RIGHT", "UP", "DOWN", "PGUP", "PGDN", "HOME", "END"):
                     e.post("aircraft_comms_step", key)
+                elif key == "s":
+                    e.post("aircraft_scan")
+                elif key == "n":
+                    e.post("aircraft_scan_skip")
                 elif key == "f":
                     self.tune_entry = ""
                 elif key in ("-", "+", "="):
@@ -1212,7 +1231,7 @@ class App:
         self.overlay.lines = aircraft_view.detail_lines(row, self.overlay.width - 4)
 
     def _draw_aircraft(self, x, y, w, h, snapshot, status, paused, connected, error, decoder_error,
-                       receiver=None, listening=False, comms_mhz=None):
+                       receiver=None, listening=False, comms_mhz=None, scanning=False):
         now = time.monotonic()
         receiver, receiver_label, receiver_expires_at = self._aircraft_reference(now)
         if receiver is not None and self._aircraft_map_mode is None:
@@ -1255,6 +1274,8 @@ class App:
             status = "PAUSED - telemetry continues aging"
         elif not connected:
             status = error or "Connecting to receiver..."
+        elif listening and scanning:
+            status = "SCANNING airband AM - 1090 MHz decoding paused; telemetry aging"
         elif listening:
             status = "LISTENING %s AM - 1090 MHz decoding paused; telemetry aging" % airband_text(comms_mhz or 0)
         elif decoder_error:
@@ -1510,6 +1531,7 @@ class App:
             aircraft_error = s.aircraft_error
             aircraft_receiver = s.aircraft_receiver
             aircraft_listen, aircraft_comms = s.aircraft_listen, s.aircraft_comms_mhz
+            aircraft_scan = s.aircraft_scan
             tetra_snapshot = getattr(s, "tetra_snapshot", None)
             tetra_status, tetra_error = getattr(s, "tetra_status", ""), getattr(s, "tetra_error", "")
             peak_hold, connected = s.peak_hold, s.connected
@@ -1573,7 +1595,7 @@ class App:
         if mode in VOICE_MODES:
             title = "%s VOICE %s" % (mode, widgets.fmt_mhz(centre, profile.frequency_digits))
         if mode == "ADSB" and aircraft_listen:
-            title += "  LISTEN %s AM" % airband_text(aircraft_comms)
+            title += "  LISTEN %s AM" % airband_text(aircraft_comms) + ("  SCAN" if aircraft_scan else "")
         right = "PAUSED" if paused else ("AGC" if gain is None else "gain %d" % gain)
         if not paused and gain is not None and 0 <= gain < len(gain_values):
             right = "gain %.1f dB" % (gain_values[gain] / 10)
@@ -1598,7 +1620,7 @@ class App:
             self._wf_pending_time = None
             self._draw_aircraft(ix, iy, iw, ih, aircraft_snapshot, aircraft_status, paused, connected, err,
                                 aircraft_error, aircraft_receiver, listening=aircraft_listen,
-                                comms_mhz=aircraft_comms)
+                                comms_mhz=aircraft_comms, scanning=aircraft_scan)
         elif mode == "TETRA":
             self._wf_pending = None
             self._wf_pending_time = None
@@ -1702,8 +1724,8 @@ class App:
             keys = [("-/+", "vol"), ("m", "mute"), ("←→", "6.25kHz"), ("f", "MHz"),
                     ("g/G", "gain"), ("Space", "pause"), ("8", "retry"), ("3", "live")]
         elif mode == "ADSB" and self.overlay is not None and self.overlay_kind == "airband":
-            keys = [("←→", "25kHz"), ("↑↓", "8.33kHz"), ("Pg", "±1MHz"), ("f", "MHz"), ("-/+", "vol"), ("m", "mute"),
-                    (",/.", "sql"), ("g/G", "gain"), ("Space", "pause"), ("Esc", "1090")]
+            keys = [("s", "scan"), ("n", "skip"), ("←→", "25kHz"), ("↑↓", "8.33kHz"), ("Pg", "±1MHz"), ("f", "MHz"),
+                    ("-/+", "vol"), ("m", "mute"), (",/.", "sql"), ("g/G", "gain"), ("Space", "pause"), ("Esc", "1090")]
         elif mode == "ADSB":
             keys = [("Up/Dn", "select"), ("Enter", "info"), ("3", "live"), ("L", "listen"), ("m", "map"), ("[ ]", "rewind"),
                     ("g/G", "gain"), ("s", "sort"), ("f", "filter"), ("a", "agc"), ("Space", "pause"), ("c", "cap"), ("l", "log")]

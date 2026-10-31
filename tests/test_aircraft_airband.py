@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from hog import aircraft, fm
+from hog import airband, aircraft, fm
 from hog.__main__ import main
 from hog.aircraft import Snapshot
 from hog.app import App, airband_text, help_lines
@@ -45,6 +45,67 @@ class AirbandStepTests(unittest.TestCase):
         self.assertEqual(airband_text(136.975), "136.975 MHz")
 
 
+def synthetic_window(centre_mhz, carriers_db=(), seed=3, dc=0.0):
+    """41 ms of noise at -26 dBFS with AM carriers (MHz, dB above the floor)."""
+    rng = np.random.default_rng(seed)
+    n = airband.SCAN_SAMPLES
+    t = np.arange(n) / fm.SAMPLE_RATE
+    samples = (rng.standard_normal(n) + 1j * rng.standard_normal(n)) * 0.05 + dc
+    for mhz, level_db in carriers_db:
+        offset = (mhz - centre_mhz) * 1e6
+        samples += (0.05 * 10 ** (level_db / 20) * (1 + 0.3 * np.cos(2 * np.pi * 1000 * t))
+                    * np.exp(2j * np.pi * offset * t))
+    iq = np.empty(2 * n, dtype=np.int8)
+    iq[0::2] = np.clip(np.round(samples.real * 127), -127, 127)
+    iq[1::2] = np.clip(np.round(samples.imag * 127), -127, 127)
+    return iq.tobytes()
+
+
+class AirbandScanModuleTests(unittest.TestCase):
+    def test_channel_plan_covers_the_band_with_the_tuner_between_carriers(self):
+        carriers = airband.channels()
+        self.assertEqual((len(carriers), carriers[0], carriers[-1]), (760, 118.0, 136.975))
+        windows = airband.scan_windows()
+        self.assertEqual(len(windows), 10)
+        covered = [mhz for _, group in windows for mhz in group]
+        self.assertEqual(covered, list(carriers))
+        for centre, group in windows:
+            self.assertAlmostEqual(((centre - 118.0) * 1000) % 25, 12.5)
+            self.assertLessEqual(group[-1] - group[0], 2.0)
+            self.assertLess(max(abs(mhz - centre) for mhz in group), 1.0)
+        self.assertEqual(windows[0][0], 118.9875)
+        self.assertEqual(windows[-1], (136.4875, carriers[720:]))
+        self.assertEqual(airband.window_index(121.5), 1)
+        self.assertEqual(airband.window_index(136.975), 9)
+        self.assertEqual(airband.window_index(118.0), 0)
+        self.assertEqual(airband.window_index(300.0), 0)
+
+    def test_activity_finds_carriers_above_the_local_floor_only(self):
+        centre, carriers = airband.scan_windows()[1]
+        self.assertEqual(airband.activity(synthetic_window(centre), fm.SAMPLE_RATE, centre, carriers, 8.0), [])
+        hits = airband.activity(synthetic_window(centre, ((121.525, 20), (120.1, 10))),
+                                fm.SAMPLE_RATE, centre, carriers, 8.0)
+        self.assertEqual([mhz for mhz, _ in hits], [121.525, 120.1])
+        self.assertGreater(hits[0][1], hits[1][1] + 5)
+        self.assertGreater(hits[1][1], 8)
+        self.assertEqual(airband.activity(synthetic_window(centre, ((121.525, 20), (120.1, 10))),
+                                          fm.SAMPLE_RATE, centre, carriers, hits[1][1] + 1), hits[:1])
+        # The tuner DC residue sits between 120.975 and 121.000 and is excluded.
+        self.assertEqual(airband.activity(synthetic_window(centre, dc=0.3), fm.SAMPLE_RATE, centre, carriers, 8.0), [])
+        # A window edge channel still measures against its own floor.
+        edge_centre, edge_group = airband.scan_windows()[0]
+        edge = airband.activity(synthetic_window(edge_centre, ((119.975, 15),)), fm.SAMPLE_RATE,
+                                edge_centre, edge_group, 8.0)
+        self.assertEqual([mhz for mhz, _ in edge], [119.975])
+        for threshold in (float("nan"), float("inf")):
+            self.assertEqual(airband.activity(synthetic_window(centre, ((121.525, 20),)), fm.SAMPLE_RATE,
+                                              centre, carriers, threshold), [])
+        self.assertEqual(airband.activity(b"", fm.SAMPLE_RATE, centre, carriers, 8.0), [])
+        # Channels outside the sampled span are ignored, not reported.
+        self.assertEqual(airband.activity(synthetic_window(centre, ((121.525, 20),)), fm.SAMPLE_RATE,
+                                          centre, (118.0, 136.975), 8.0), [])
+
+
 class AirbandEngineTests(unittest.TestCase):
     def engine(self, mode="ADSB", **overrides):
         settings = dict(profile=AIOV2_PROFILE, mode=mode, band="fm", centre_mhz=1090,
@@ -71,8 +132,187 @@ class AirbandEngineTests(unittest.TestCase):
         self.demod.snr_db = 12.5
         self.demod.squelch_open = True
         self.addCleanup(demod_patch.stop)
+        e.radio.capture.side_effect = lambda n, rate: Capture(n, fm.SAMPLE_RATE, tuned["mhz"], b"\x00\x00" * n)
+        activity_patch = patch("hog.engine.airband.activity")
+        self.activity = activity_patch.start()
+        self.activity.return_value = []
+        self.addCleanup(activity_patch.stop)
         self.addCleanup(e._stop_streams)
         return e
+
+    def scanning(self, **overrides):
+        e = self.engine(**overrides)
+        e._apply("aircraft_listen", (True,))
+        e._comms_once()
+        self.assertTrue(e._apply("aircraft_scan", (True,)))
+        return e
+
+    def test_scan_needs_listening_and_a_squelch_threshold(self):
+        e = self.engine()
+        self.assertFalse(e._apply("aircraft_scan", (True,)))
+        self.assertFalse(e.state.aircraft_scan)
+        e._apply("aircraft_listen", (True,))
+        e._apply("voice_squelch", (-100,))
+        e._apply("aircraft_scan", (True,))
+        self.assertFalse(e.state.aircraft_scan)
+        self.assertIn("above 0 dB", e.state.error)
+        e._apply("voice_squelch", (8,))
+        e._comms_once()
+        self.assertTrue(e._apply("aircraft_scan", (True,)))
+        e.radio.stop_stream.assert_called_once()
+        self.assertTrue(e.state.aircraft_scan)
+        self.assertEqual((e.state.aircraft_scan_position, e.state.aircraft_scan_total), (0, 10))
+        self.assertEqual(e.state.fm_status, "Scanning airband 118-137 MHz")
+        self.assertIn("Scanning airband AM", e.state.aircraft_status)
+
+    def test_scan_sweeps_windows_from_the_current_channel_and_parks_on_a_hit(self):
+        e = self.scanning()
+        e._comms_once()
+        self.assertEqual(e.radio.set_freq.call_args.args, (120.9875,))
+        self.assertEqual(e.radio.capture.call_args.args, (airband.SCAN_SAMPLES, 0))
+        self.assertEqual(self.activity.call_args.args[2:], (120.9875, airband.scan_windows()[1][1], 8.0))
+        self.assertEqual((e.state.aircraft_scan_position, e.state.aircraft_scan_total), (2, 10))
+        self.assertIn("window 2/10", e.state.fm_status)
+        self.assertEqual(e.state.aircraft_comms_mhz, 121.5)
+        self.activity.return_value = [(123.45, 14.2), (122.1, 9.0)]
+        e._comms_once()
+        self.assertEqual(e.radio.set_freq.call_args.args, (122.9875,))
+        self.assertEqual(e.state.aircraft_comms_mhz, 123.45)
+        self.assertEqual(e.state.fm_snr_db, 14.2)
+        self.assertIn("Scan stopped at 123.450 MHz", e.state.fm_status)
+        self.assertIn("Listening 123.450 MHz AM", e.state.aircraft_status)
+        self.assertEqual([hit[:2] for hit in e.state.aircraft_scan_hits], [(123.45, 14.2), (122.1, 9.0)])
+        self.assertTrue(e.state.aircraft_scan)
+        # Parked: the usual AM stream plays the hit, and the open squelch holds it.
+        self.activity.reset_mock()
+        e._comms_once()
+        self.activity.assert_not_called()
+        self.assertEqual(e.radio.set_freq.call_args.args, (123.2,))
+        self.assertEqual(self.output.write.call_count, 2)
+        self.assertEqual(e.state.fm_status, "Scan stopped - airband AM voice")
+        self.assertEqual(e.state.centre_mhz, 1090)
+        self.decoder.start.assert_not_called()
+
+    def test_closed_squelch_resumes_the_sweep_after_the_hold(self):
+        e = self.scanning()
+        self.activity.return_value = [(123.45, 14.2)]
+        e._comms_once()
+        e._comms_once()
+        self.demod.squelch_open = False
+        clock = [1000.0]
+        with patch("hog.engine.time.monotonic", side_effect=lambda: clock[0]):
+            e._airband_hold = clock[0]
+            clock[0] += 1.0
+            e._comms_once()
+            self.assertIn("scan resumes in 2 s", e.state.fm_status)
+            self.assertEqual(self.output.write.call_count, 3)
+            clock[0] += airband.SCAN_HOLD_S
+            e._comms_once()
+            self.assertEqual(self.output.write.call_count, 3)
+            self.assertEqual(e.state.fm_status, "Scanning airband 118-137 MHz")
+            self.assertIn("Scanning airband AM", e.state.aircraft_status)
+            self.assertTrue(e.state.aircraft_scan)
+            self.activity.return_value = []
+            e._comms_once()
+        # The sweep continues after the window that produced the hit.
+        self.assertEqual(e.radio.set_freq.call_args.args, (122.9875,))
+        self.assertEqual(e.state.aircraft_comms_mhz, 123.45)
+
+    def test_skip_locks_out_the_parked_channel_until_the_panel_closes(self):
+        e = self.scanning()
+        self.assertFalse(e._apply("aircraft_scan_skip", ()))
+        self.activity.return_value = [(123.45, 14.2)]
+        e._comms_once()
+        e._comms_once()
+        self.assertTrue(e._apply("aircraft_scan_skip", ()))
+        self.assertIn("Skipping 123.450 MHz", e.state.fm_status)
+        self.assertEqual(e.state.aircraft_scan_skipped, (123.45,))
+        self.assertEqual(e.radio.stop_stream.call_count, 2)
+        e._comms_once()
+        self.assertIn("window", e.state.fm_status)
+        self.assertEqual(e.state.aircraft_comms_mhz, 123.45)
+        self.assertEqual([hit[:2] for hit in e.state.aircraft_scan_hits], [(123.45, 14.2)])
+        # Steady local spurs come back on every pass: a lock-out survives a
+        # scan restart and ends only when listening ends.
+        e._apply("aircraft_scan", (False,))
+        e._apply("aircraft_scan", (True,))
+        e._comms_once()
+        self.assertIn("window", e.state.fm_status)
+        self.assertEqual(e.state.aircraft_scan_skipped, (123.45,))
+        self.activity.return_value = [(123.45, 14.2), (118.1, 9.0)]
+        e._comms_once()
+        self.assertIn("Scan stopped at 118.100 MHz", e.state.fm_status)
+        e._apply("aircraft_listen", (False,))
+        self.assertEqual(e.state.aircraft_scan_skipped, ())
+        e._apply("aircraft_listen", (True,))
+        e._apply("aircraft_scan", (True,))
+        self.activity.return_value = [(123.45, 14.2)]
+        e._comms_once()
+        self.assertIn("Scan stopped at 123.450 MHz", e.state.fm_status)
+
+    def test_manual_tuning_stop_key_or_leaving_ends_the_scan(self):
+        e = self.scanning()
+        e._apply("aircraft_comms_step", ("RIGHT",))
+        self.assertFalse(e.state.aircraft_scan)
+        self.assertEqual(e.state.aircraft_comms_mhz, 121.525)
+        self.assertIn("Listening 121.525 MHz AM", e.state.aircraft_status)
+        e._apply("aircraft_scan", (True,))
+        self.assertTrue(e._apply("aircraft_comms", (121.525,)))
+        self.assertFalse(e.state.aircraft_scan)
+        e._apply("aircraft_scan", (True,))
+        self.activity.return_value = [(123.45, 14.2)]
+        e._comms_once()
+        e._comms_once()
+        self.assertTrue(e._apply("aircraft_scan", (False,)))
+        self.assertFalse(e.state.aircraft_scan)
+        # Stopping a parked scan keeps playing that channel without a gap.
+        self.assertEqual(e.radio.stop_stream.call_count, 1)
+        created = self.demod_class.call_count
+        e._comms_once()
+        self.assertEqual(self.demod_class.call_count, created)
+        self.assertEqual(e.state.fm_status, "Listening - airband AM voice")
+        self.assertEqual(e.state.aircraft_comms_mhz, 123.45)
+        for command, args in (("aircraft_listen", (False,)), ("mode", ("LIVE",))):
+            with self.subTest(command=command):
+                e._apply("aircraft_listen", (True,))
+                e._apply("aircraft_scan", (True,))
+                e._apply(command, args)
+                self.assertFalse(e.state.aircraft_scan)
+                self.assertEqual(e.state.aircraft_scan_hits, ())
+                self.assertEqual(e.state.aircraft_scan_total, 0)
+                e._apply("mode", ("ADSB",))
+
+    def test_scan_sweep_discards_a_window_when_commands_change_its_meaning(self):
+        for command, args in (("aircraft_scan", (False,)), ("aircraft_listen", (False,)),
+                              ("aircraft_comms_step", ("RIGHT",)), ("paused", (True,))):
+            with self.subTest(command=command):
+                e = self.scanning()
+                self.activity.return_value = [(123.45, 14.2)]
+                capture = e.radio.capture.side_effect
+
+                def queue_command(*call_args):
+                    e.post(command, *args)
+                    return capture(*call_args)
+
+                e.radio.capture.side_effect = queue_command
+                e._comms_once()
+                self.assertNotEqual(e.state.aircraft_comms_mhz, 123.45)
+                self.assertEqual(e.state.aircraft_scan_hits, ())
+
+    def test_scan_capture_is_validated_and_zero_squelch_stops_it(self):
+        e = self.scanning()
+        valid = Capture(airband.SCAN_SAMPLES, fm.SAMPLE_RATE, 120.9875, b"\x00\x00" * airband.SCAN_SAMPLES)
+        for changes in (dict(rate_hz=1024000), dict(mhz=121.0), dict(n=airband.SCAN_SAMPLES - 1),
+                        dict(iq=valid.iq[:-2])):
+            with self.subTest(changes=list(changes)):
+                e.radio.capture.side_effect = None
+                e.radio.capture.return_value = replace(valid, **changes)
+                with self.assertRaisesRegex(HogError, "Airband scan returned unexpected"):
+                    e._comms_once()
+        e.state.voice_squelch_db = 0
+        e._comms_once()
+        self.assertFalse(e.state.aircraft_scan)
+        self.assertIn("0 dB", e.state.fm_status)
 
     def test_listen_closes_decoder_then_streams_airband_am_at_offset_lo(self):
         e = self.engine()
@@ -402,9 +642,39 @@ class AirbandUITests(unittest.TestCase):
         self.assertIsNone(self.app.overlay)
         self.assertIn("AIO v2", self.app.toast)
 
+    def test_scan_keys_and_panel_report_sweep_progress_and_hits(self):
+        self.aircraft()
+        s = self.app.state
+        self.press("L", "s")
+        self.assertTrue(s.aircraft_scan)
+        now = time.monotonic()
+        s.aircraft_scan_position, s.aircraft_scan_total = 3, 10
+        s.fm_status = "Scanning airband 118-137 MHz - window 3/10"
+        s.aircraft_scan_hits = ((121.525, 14.2, now - 3), (118.1, 9.0, now - 41))
+        s.aircraft_scan_skipped = (120.0, 125.0)
+        self.app.draw()
+        text = self.app.scr.dump_text()
+        for expected in ("SCAN 3/10  2 locked out", "window 3/10", "Heard: 121.525 MHz 14 dB 3s, 118.100 MHz 9 dB 41s",
+                         "SCANNING airband AM", "LISTEN 121.500 MHz AM  SCAN", "s scan", "n skip"):
+            self.assertIn(expected, text)
+        self.press("n")
+        self.assertTrue(s.aircraft_scan)
+        self.press("RIGHT")
+        self.assertFalse(s.aircraft_scan)
+        self.assertEqual(s.aircraft_comms_mhz, 121.525)
+        self.press("s", "s")
+        self.assertFalse(s.aircraft_scan)
+        self.assertEqual(self.app.overlay_kind, "airband")
+        self.press(",", ",", ",", ",", ",", ",", ",", ",", "s")
+        self.assertFalse(s.aircraft_scan)
+        self.assertIn("above 0 dB", s.error)
+        self.press("ESC")
+        self.assertFalse(s.aircraft_listen)
+
     def test_help_and_key_bar_document_listening(self):
         text = "\n".join(line if isinstance(line, str) else line[0] for line in help_lines(124, True))
-        for expected in ("L listen airband AM", "8.33 kHz", "decoding pauses while listening", "--airband"):
+        for expected in ("L listen airband AM", "8.33 kHz", "decoding pauses while listening", "--airband",
+                         "s squelch scan 118-137 MHz"):
             self.assertIn(expected, text)
         self.aircraft()
         self.app.draw()

@@ -157,7 +157,10 @@ def main(argv=None):
     ap.add_argument("--mode", choices=["PANO", "LIVE", "BLE", "FM", "NFM", "AM", "ADSB", "TETRA"],
                     help="initial mode; AIO v2: FM broadcast, NFM/AM voice, ADSB aircraft (needs readsb), experimental single-carrier TETRA clear voice; default: PANO, or LIVE with --frequency")
     ap.add_argument("--squelch", type=squelch_db, metavar="DB",
-                    help="AM/NFM squelch threshold, 0-40 dB; 0 opens audio (default: 8)")
+                    help="AM/NFM and aircraft airband squelch threshold, 0-40 dB; 0 opens audio (default: 8)")
+    ap.add_argument("--airband", type=frequency_mhz, metavar="MHz",
+                    help="aircraft-mode listening channel, AM voice 29.05-1740 MHz, opened with L "
+                         "(AIO v2 only; default: 121.5)")
     ap.add_argument("--band", choices=["2.4", "5", "5lo", "5hi", "fm", "air", "2m", "70cm", "ism"],
                     help="panorama MHz: C5 2.4 (2400-2520), 5 (5150-5910), 5lo (5150-5350), 5hi (5470-5910); "
                          "AIO v2 fm/air/2m/70cm/ism (default: 2.4 or fm)")
@@ -181,7 +184,7 @@ def main(argv=None):
                      ("--frequency", a.frequency is not None), ("--frames", a.frames is not None),
                      ("--dump", a.dump is not None), ("--size", a.size is not None),
                      ("--mode", a.mode is not None), ("--band", a.band is not None),
-                     ("--squelch", a.squelch is not None),
+                     ("--squelch", a.squelch is not None), ("--airband", a.airband is not None),
                      ("--survey", a.survey), ("--survey-band", a.survey_band != "all"),
                      ("--survey-dwell", a.survey_dwell != 120), ("--survey-channel", a.survey_channel != 0),
                      ("--fps", a.fps != 12.0))
@@ -237,7 +240,8 @@ def main(argv=None):
     profile = AIOV2_PROFILE if selected == "aiov2" else C5_PROFILE
     for option, value in (("--device", a.device), ("--serial", a.serial), ("--ppm", a.ppm),
                           ("--receiver-lat", a.receiver_lat), ("--receiver-lon", a.receiver_lon),
-                          ("--gpsd", a.gpsd), ("--no-gps", True if a.no_gps else None)):
+                          ("--gpsd", a.gpsd), ("--no-gps", True if a.no_gps else None),
+                          ("--airband", a.airband)):
         if value is not None and selected != "aiov2":
             ap.error("%s requires an AIO v2 RTL-SDR receiver; use --radio aiov2" % option)
     band = a.band or profile.default_band
@@ -260,8 +264,10 @@ def main(argv=None):
             ap.error("--mode %s requires --frequency for the channel to listen to" % mode)
         if not 29.05 <= a.frequency <= 1740:
             ap.error("--frequency must be 29.05-1740 MHz with --mode %s" % mode)
-    if a.squelch is not None and mode not in ("NFM", "AM"):
-        ap.error("--squelch requires --mode NFM or AM")
+    if a.squelch is not None and mode not in ("NFM", "AM", "ADSB"):
+        ap.error("--squelch requires --mode NFM, AM or ADSB")
+    if a.airband is not None and not 29.05 <= a.airband <= 1740:
+        ap.error("--airband must be 29.05-1740 MHz, the AM voice range")
     if a.survey and selected == "aiov2":
         ap.error("--survey needs the C5 Wi-Fi receiver")
     if a.frequency is not None:
@@ -303,6 +309,8 @@ def main(argv=None):
             app.state.band_mhz[band] = a.frequency
     if a.squelch is not None:
         app.state.voice_squelch_db = a.squelch
+    if a.airband is not None:
+        app.state.aircraft_comms_mhz = round(a.airband, profile.frequency_digits)
     app.state.survey_dwell_ms = a.survey_dwell
     app.state.survey_band = survey_band
     app.state.survey_channel = a.survey_channel

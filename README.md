@@ -67,6 +67,7 @@ Receiver selection stays fixed for that run; reconnects reopen the same type.
 /usr/bin/python3 -m hog --radio aiov2 --frequency 145.525
 /usr/bin/python3 -m hog --radio aiov2 --mode FM --frequency 98.0
 /usr/bin/python3 -m hog --radio aiov2 --mode ADSB
+/usr/bin/python3 -m hog --radio aiov2 --mode ADSB --airband 121.5   # L listens to that AM channel
 /usr/bin/python3 -m hog --radio aiov2 --device 1 --band 70cm
 /usr/bin/python3 -m hog --list-devices          # USB indices, identities and serials; no TUI
 ```
@@ -225,6 +226,32 @@ Mode S / ADS-B messages through `readsb`. Up/Down selects an aircraft;
 Enter opens its telemetry, and Esc closes that detail panel. Press `3`
 or Esc from the aircraft view for live spectrum, or `1` for the FM panorama.
 Space pauses reception; `g`/`G` and `a` keep the usual gain controls.
+
+To hear **pilot and controller voice** from the aircraft view, press `L`.
+The AIO v2 has one tuner, so it cannot receive 1090 MHz and a 118–137 MHz
+voice channel at the same time: hog closes the decoder, retunes to the
+listening channel and plays AM audio through the same `aplay` output as the
+other audio modes. The aircraft already on screen keep aging, the status
+line says that decoding is paused, and the rewind history records a
+reception gap. Esc or `L` closes the panel and restarts 1090 MHz decoding
+from a fresh stream; aircraft reappear as new messages arrive. The panel
+shows the channel, squelch state, estimated SNR and volume. Left/Right and
+the wheel step 25 kHz, Up/Down step 8.33 kHz, PgUp/PgDn step 1 MHz, Home/End
+select 118.000/136.975 MHz, and `f` enters a frequency. Enter 8.33 kHz
+channels by carrier frequency, for example `127.833333` for the channel
+labelled 127.830. `-`/`+` set volume, `m` mutes, `,`/`.` adjust squelch,
+`g`/`G`/`a` set gain and Space pauses. The default channel is 121.500 MHz,
+the published aeronautical emergency frequency, so routine traffic there is
+rare; `--airband MHz` presets another channel at start, and `--squelch`
+applies here too. Use the published tower, approach or information
+frequency for the airfield you want to hear: hog has no airfield frequency
+database and does not scan the band. The panel accepts the tuner's whole
+AM voice range, 29.05 to 1740 MHz. This is receive only and decodes analog
+AM; it does not decode digital voice or data links such as ACARS or VDL.
+
+```
+/usr/bin/python3 -m hog --radio aiov2 --mode ADSB --airband 121.5 --squelch 8
+```
 
 With a fresh GPS fix, aircraft mode opens a north-up **aircraft map** in
 the same neon terminal palette. A local `gpsd` service supplies the receiver
@@ -428,6 +455,15 @@ pause/resume, manual gain changes, a 16,384-sample capture at 1090 MHz and
 2.4 MS/s, switching to live spectrum and back, and clean shutdown. That
 control run decoded no aircraft. These checks do not establish receiver
 sensitivity or validate position accuracy.
+
+Airband listening from aircraft mode checked on the installed AIO v2 on
+2026-10-31: a 34-second headless run decoded 1090 MHz through readsb at
+about 4.8 MB/s, switched with `L` to 121.500 MHz AM audio within one second
+(squelch closed, estimated SNR about 0 dB, playback through the default ALSA
+output), stepped to 121.525 MHz, and returned with Esc to a restarted
+decoder without reported stream, decoder or audio errors. No aircraft or
+airband transmissions were received during that run, so it checks the
+retune and stream handover, not voice reception.
 
 The first hardware check returned repeating data with a constant Q channel
 in both hog and the installed `rtl_sdr` utility. Cycling the SDR rail with

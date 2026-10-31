@@ -29,7 +29,7 @@ class AircraftLaunchTests(unittest.TestCase):
         cases = [
             ["--radio", "c5", "--mode", "ADSB"],
             ["--demo", "--mode", "ADSB"],
-            ["--radio", "aiov2", "--mode", "ADSB", "--squelch", "8"],
+            ["--radio", "aiov2", "--mode", "ADSB", "--squelch", "41"],
         ]
         cases += [["--radio", "aiov2", "--mode", "ADSB", "--frequency", value]
                   for value in ("978", "1090.000001", "1089.999999", "145.5")]

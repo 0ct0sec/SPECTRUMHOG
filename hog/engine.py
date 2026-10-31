@@ -10,7 +10,8 @@ Modes
   VTX    PAL/NTSC video line preview, with optional 5.8 GHz preset scan
   FM     AIO v2 broadcast FM mono audio and station seek
   NFM/AM AIO v2 analog voice audio with adjustable squelch
-  ADSB   AIO v2 1090 MHz aircraft transponders and received telemetry
+  ADSB   AIO v2 1090 MHz aircraft transponders and received telemetry; an
+         airband AM listen retunes the single tuner and pauses decoding
   TETRA  AIO v2 single-carrier digital downlink and clear speech
   WIFI   one Wi-Fi survey of both bands (SPECTRUMHOG firmware), then back to the previous mode
 
@@ -51,6 +52,11 @@ AUDIO_MODES = ("FM", "NFM", "AM")
 VOICE_MODES = ("NFM", "AM")
 # Keep the offset local oscillator in the RTL-SDR tuner path, above HF.
 VOICE_MIN_MHZ, VOICE_MAX_MHZ = 29.05, 1740.0
+# Aeronautical VHF voice: 25 kHz channels on an 8.33 kHz grid. The guard
+# frequency is a documented default, not a prediction of local traffic.
+AIRBAND_MIN_MHZ, AIRBAND_MAX_MHZ = 118.0, 136.975
+AIRBAND_DEFAULT_MHZ = 121.5
+AIRBAND_GRID_PER_MHZ = 120
 CONTROL_KEYS = frozenset(("TAB", "SPACE", "LEFT", "RIGHT", "PGUP", "PGDN", "HOME", "END",
                           "g", "G", "b", "r", "n", "v", "t", "p"))
 RX_WINDOWS = C5_PROFILE.rx_windows   # where the C5 receiver locks, MHz
@@ -101,6 +107,23 @@ def tuned_mhz(mhz: float, profile=C5_PROFILE):
     """Use the receiver's frequency precision without binary float drift."""
     value = round(float(mhz), profile.frequency_digits)
     return int(value) if not profile.frequency_digits else value
+
+
+def airband_step(mhz: float, key: str) -> float:
+    """Move an airband channel: Left/Right 25 kHz, Up/Down 8.33 kHz,
+    PgUp/PgDn 1 MHz, Home/End the VHF airband edges. Steps snap to the
+    8.33 kHz grid so repeated six-digit rounding cannot drift off-channel."""
+    if key == "HOME":
+        return AIRBAND_MIN_MHZ
+    if key == "END":
+        return AIRBAND_MAX_MHZ
+    grid = AIRBAND_GRID_PER_MHZ
+    delta = {"LEFT": -3, "RIGHT": 3, "DOWN": -1, "UP": 1, "PGUP": -grid, "PGDN": grid}.get(key)
+    if delta is None or not math.isfinite(mhz):
+        return mhz
+    index = round((mhz - AIRBAND_MIN_MHZ) * grid) + delta
+    value = AIRBAND_MIN_MHZ + index / grid
+    return round(max(VOICE_MIN_MHZ, min(VOICE_MAX_MHZ, value)), 6)
 
 
 def continuous_params(rate: int, nfft: int):
@@ -205,6 +228,9 @@ class State:
     aircraft_status: str = ""
     aircraft_error: str = ""
     aircraft_receiver: Optional[tuple[float, float]] = None  # display reference latitude/longitude
+    # One tuner: listening to airband AM voice pauses 1090 MHz decoding.
+    aircraft_listen: bool = False
+    aircraft_comms_mhz: float = AIRBAND_DEFAULT_MHZ
     tetra_snapshot: Optional[tetra.Snapshot] = None
     tetra_status: str = ""
     tetra_error: str = ""
@@ -398,6 +424,49 @@ class Engine(threading.Thread):
                 with self.lock:
                     s.voice_squelch_db = round(max(0.0, min(40.0, s.voice_squelch_db + delta)), 1)
                 return False
+            if cmd in ("aircraft_listen", "aircraft_comms", "aircraft_comms_step"):
+                if "ADSB" not in s.profile.modes:
+                    raise HogError("Airband listening needs the AIO v2 RTL-SDR")
+                if s.mode != "ADSB":
+                    return False
+            if cmd == "aircraft_listen":
+                listen = (not s.aircraft_listen) if not args else bool(args[0])
+                if listen == s.aircraft_listen:
+                    return False
+                # Either direction is an acquisition gap: readsb must not join
+                # two RF timelines, and audio DSP must not bridge a retune.
+                self._stop_streams()
+                with self.lock:
+                    s.aircraft_listen = listen
+                    self._fm_audio_error = ""
+                    s.fm_snr_db = None
+                    s.voice_squelch_open = False
+                    s.aircraft_error = ""
+                    s.error = ""
+                    if listen:
+                        s.fm_status = "Starting airband audio"
+                        s.aircraft_status = "Listening %.3f MHz AM - 1090 MHz decoding paused" % s.aircraft_comms_mhz
+                    else:
+                        s.fm_status = ""
+                        s.aircraft_status = "Starting readsb"
+                return True
+            if cmd in ("aircraft_comms", "aircraft_comms_step"):
+                mhz = airband_step(s.aircraft_comms_mhz, args[0]) if cmd == "aircraft_comms_step" else float(args[0])
+                if not VOICE_MIN_MHZ <= mhz <= VOICE_MAX_MHZ or not rx_tunable(mhz, s.profile.rx_windows):
+                    raise HogError("Airband audio tunes 29.05 to 1740 MHz")
+                mhz = tuned_mhz(mhz, s.profile)
+                if mhz == s.aircraft_comms_mhz:
+                    return False
+                if s.aircraft_listen:
+                    self._stop_streams()
+                with self.lock:
+                    s.aircraft_comms_mhz = mhz
+                    if s.aircraft_listen:
+                        s.fm_status = "Tuning %.3f MHz" % mhz
+                        s.fm_snr_db = None
+                        s.voice_squelch_open = False
+                        s.aircraft_status = "Listening %.3f MHz AM - 1090 MHz decoding paused" % mhz
+                return s.aircraft_listen
             if cmd == "fm_seek":
                 if s.mode in (*VOICE_MODES, "TETRA"):
                     return False
@@ -522,6 +591,8 @@ class Engine(threading.Thread):
                         return False
                     was_aircraft = s.mode == "ADSB"
                     was_tetra = s.mode == "TETRA"
+                    if was_aircraft:
+                        s.aircraft_listen = False
                     was_audio = s.mode in (*AUDIO_MODES, "TETRA")
                     if s.mode == "VTX":
                         self._reset_video_scan()
@@ -986,7 +1057,10 @@ class Engine(threading.Thread):
                 elif mode in AUDIO_MODES:
                     self._fm_once()
                 elif mode == "ADSB":
-                    self._aircraft_once()
+                    if s.aircraft_listen:
+                        self._comms_once()
+                    else:
+                        self._aircraft_once()
                 elif mode == "TETRA":
                     self._tetra_once()
                 elif mode == "WIFI":
@@ -1227,7 +1301,8 @@ class Engine(threading.Thread):
                 not isinstance(cap.iq, bytes) or len(cap.iq) != 2 * cap.n):
             raise HogError("Aircraft stream returned unexpected frequency, sample rate or sample count")
         self._drain_cmds()
-        if self.stop_flag or s.mode != "ADSB" or s.paused or self._aircraft_decoder is not decoder:
+        if (self.stop_flag or s.mode != "ADSB" or s.paused or s.aircraft_listen
+                or self._aircraft_decoder is not decoder):
             return
         try:
             decoder.feed(cap.iq)
@@ -1244,6 +1319,72 @@ class Engine(threading.Thread):
                 # Recovery is confirmed by a successful feed. Preserve an
                 # error from UI commands drained while this block was read.
                 s.error = ""
+
+    def _comms_once(self):
+        """Play one block of airband AM voice while 1090 MHz decoding is paused.
+
+        The AIO's single tuner cannot hold 1090 MHz and a 118 to 137 MHz
+        channel at once. readsb was closed when listening began; the last
+        telemetry keeps aging on screen, and decoding restarts on return.
+        """
+        s = self.state
+        if s.mode != "ADSB" or not s.aircraft_listen or "ADSB" not in s.profile.modes:
+            raise HogError("Airband listening needs the AIO v2 aircraft mode")
+        mhz = s.aircraft_comms_mhz
+        if not VOICE_MIN_MHZ <= mhz <= VOICE_MAX_MHZ:
+            raise HogError("Airband audio tunes 29.05 to 1740 MHz")
+        if self._fm_audio_error:
+            # The sound device failed, not the radio. Keep the error on
+            # screen; leaving and re-entering listening retries playback.
+            self._drain_cmds(0.1)
+            return
+        key = ("AIRBAND", mhz, s.gain, s.bandwidth)
+        lo = round(mhz + fm.LO_OFFSET_MHZ, 6)
+        starting = key != self._fm_key
+        previous_error = s.error
+        if starting:
+            self._stop_streams()
+            if self._needs_sync:
+                raise HogTimeout("audio stream stop needs resync")
+            self.radio.set_freq(lo)
+            self.radio.sync()
+            self._fm_key = key
+        cap = self.radio.read_stream(fm.BLOCK_SAMPLES, 0)
+        if (cap.rate_hz != fm.SAMPLE_RATE or not math.isfinite(cap.mhz) or
+                abs(cap.mhz - lo) > 1e-6 or cap.n != fm.BLOCK_SAMPLES or
+                not isinstance(cap.iq, bytes) or len(cap.iq) != 2 * cap.n):
+            raise HogError("Audio stream returned unexpected frequency, sample rate or sample count")
+        # A retune, pause or return to decoding must not play a tenth of a
+        # second of the old channel first.
+        self._drain_cmds()
+        if self.stop_flag or s.mode != "ADSB" or not s.aircraft_listen or s.paused or self._fm_key != key:
+            self._stop_streams()
+            return
+        if starting:
+            with self.lock:
+                if s.error == previous_error:
+                    s.error = ""
+        try:
+            if self._fm_output is None:
+                self._fm_output = fm.AudioOutput()
+                self._fm_output.start()
+            if self._fm_demod is None:
+                self._fm_demod = voice.Demodulator("AM", cap.rate_hz, -fm.LO_OFFSET_MHZ * 1e6,
+                                                   s.voice_squelch_db)
+            audio = self._fm_demod.process(cap.iq, squelch_db=s.voice_squelch_db)
+            with self.lock:
+                s.fm_snr_db = self._fm_demod.snr_db
+                s.voice_squelch_open = self._fm_demod.squelch_open
+                s.fm_status = ("Listening - airband AM voice" if s.voice_squelch_open else
+                               "Squelch closed - no signal above threshold")
+            self._fm_output.write(audio, s.fm_volume, s.fm_muted)
+        except HogError as exc:
+            self._fm_audio_error = str(exc)
+            self._stop_streams()
+            self.log("Airband audio: %s" % exc)
+            with self.lock:
+                s.error = str(exc)
+                s.fm_status = str(exc)
 
     def _stop_fm(self):
         """Drop queued sound and DSP history before any acquisition gap."""

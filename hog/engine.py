@@ -1256,6 +1256,9 @@ class Engine(threading.Thread):
 
     # ------------------------------------------------------------ modes
     def _stop_streams(self):
+        # Invalidate an in-flight sweep even if queued commands restore the
+        # same settings, e.g. pause/resume or changing gain and changing back.
+        self._airband_scan_generation += 1
         self._stop_fm()
         self._stop_aircraft()
         self._stop_tetra()

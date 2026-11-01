@@ -13,11 +13,15 @@ SORT_MODES = ("address", "recent", "altitude", "range", "signal")
 FILTER_MODES = ("all", "positioned", "airborne", "ground")
 _EARTH_RADIUS_NM = 6_371_008.8 / 1852.0
 _COMPACT_HEADER = "%-7s %-8s %8s %5s" % ("ICAO", "CALLSIGN", "ALT ft", "AGE s")
+_MOTION_HEADER = "%-7s %-8s %8s %7s %7s %5s" % (
+    "ICAO", "CALLSIGN", "ALT ft", "GS kt", "TRK deg", "AGE s")
 _TELEMETRY_HEADER = "%-7s %-8s %8s %7s %7s %9s %6s %5s" % (
     "ICAO", "CALLSIGN", "ALT ft", "GS kt", "TRK deg", "V/S fpm", "SQUAWK", "AGE s")
 _POSITION_HEADER = _TELEMETRY_HEADER + " %10s %11s" % ("LAT deg", "LON deg")
 _RANGE_COMPACT_HEADER = "%-7s %-8s %8s %8s %7s %5s" % (
     "ICAO", "CALLSIGN", "ALT ft", "RNG NM", "BRG deg", "AGE s")
+_RANGE_MOTION_HEADER = "%-7s %-8s %8s %7s %7s %8s %7s %5s" % (
+    "ICAO", "CALLSIGN", "ALT ft", "GS kt", "TRK deg", "RNG NM", "BRG deg", "AGE s")
 _RANGE_TELEMETRY_HEADER = _TELEMETRY_HEADER + " %8s %7s" % ("RNG NM", "BRG deg")
 _RANGE_POSITION_HEADER = _RANGE_TELEMETRY_HEADER + " %10s %11s" % ("LAT deg", "LON deg")
 
@@ -173,6 +177,8 @@ def table_header(width, receiver=False):
             return _RANGE_POSITION_HEADER
         if width >= len(_RANGE_TELEMETRY_HEADER):
             return _RANGE_TELEMETRY_HEADER
+        if width >= len(_RANGE_MOTION_HEADER):
+            return _RANGE_MOTION_HEADER
         if width >= len(_RANGE_COMPACT_HEADER):
             return _RANGE_COMPACT_HEADER
         return _COMPACT_HEADER
@@ -180,6 +186,8 @@ def table_header(width, receiver=False):
         return _POSITION_HEADER
     if width >= len(_TELEMETRY_HEADER):
         return _TELEMETRY_HEADER
+    if width >= len(_MOTION_HEADER):
+        return _MOTION_HEADER
     return _COMPACT_HEADER
 
 
@@ -190,6 +198,12 @@ def table_row(row, width, receiver=False):
     if receiver and header == _RANGE_COMPACT_HEADER:
         return "%-7s %-8s %8s %8s %7s %5s" % (
             *base, value(row, "_range_nm", "%.1f"), value(row, "_bearing_deg", "%.0f"), age)
+    if header in (_MOTION_HEADER, _RANGE_MOTION_HEADER):
+        line = "%-7s %-8s %8s %7s %7s" % (
+            *base, value(row, "gs", "%.1f"), value(row, "track", "%.0f"))
+        if header == _RANGE_MOTION_HEADER:
+            line += " %8s %7s" % (value(row, "_range_nm", "%.1f"), value(row, "_bearing_deg", "%.0f"))
+        return line + " %5s" % age
     if "GS kt" in header:
         vertical = value(row, "baro_rate", "%+.0f")
         line = "%-7s %-8s %8s %7s %7s %9s %6s %5s" % (

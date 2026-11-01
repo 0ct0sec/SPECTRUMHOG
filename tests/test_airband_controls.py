@@ -8,7 +8,7 @@ import numpy as np
 
 from hog import fm
 from hog.engine import Engine, State, airband_frequency
-from hog.proto import Capture
+from hog.proto import Capture, HogError
 from hog.radios import AIOV2_PROFILE
 
 
@@ -133,6 +133,76 @@ class AirbandControlsTests(unittest.TestCase):
         e._apply("aircraft_listen", (False,))
         self.assertEqual(e.state.aircraft_scan_hits, ())
         self.assertFalse(e.state.aircraft_scan_holding)
+
+    def test_hit_age_uses_acquisition_time_before_processing_and_controls(self):
+        e = self.engine()
+        clock = [100.0]
+
+        def slow_activity(*args):
+            clock[0] = 110.0
+            e.post("fm_volume", 0.1)
+            return [(121.508333, 12.0)]
+
+        self.activity.side_effect = slow_activity
+        with patch("hog.engine.time.monotonic", side_effect=lambda: clock[0]):
+            e._comms_once()
+        self.assertEqual(e.state.aircraft_scan_hits, ((121.508333, 12.0, 100.0),))
+        self.assertEqual(e.state.fm_volume, 0.6)
+
+    def test_audio_failure_keeps_scanning_available_without_expiring_a_parked_hit(self):
+        e = self.engine()
+        e._comms_once()
+        error = "Audio output stopped; check the default ALSA sound device"
+        self.output.start.side_effect = HogError(error)
+        e._comms_once()
+        self.assertTrue(e.state.connected)
+        self.assertTrue(e.state.aircraft_scan_holding)
+        self.assertEqual(e.state.fm_status, error)
+        reads = e.radio.read_stream.call_count
+
+        e._apply("aircraft_scan_next", ())
+        self.activity.return_value = []
+        e._comms_once()
+        self.assertEqual(e.radio.capture.call_count, 2)
+        self.assertFalse(e.state.aircraft_scan_holding)
+        self.assertIn("Scanning", e.state.fm_status)
+        self.assertEqual(e.state.error, error)
+
+        self.activity.return_value = [(122.5, 10.0)]
+        e._comms_once()
+        self.assertTrue(e.state.aircraft_scan_holding)
+        with patch.object(e, "_drain_cmds"), patch("hog.engine.time.monotonic", return_value=1e9):
+            e._comms_once()
+        self.assertTrue(e.state.aircraft_scan_holding)
+        self.assertEqual(e.state.fm_status, error)
+        self.assertEqual(e.radio.read_stream.call_count, reads)
+        self.output.start.assert_called_once()
+
+        e._apply("aircraft_scan_skip", ())
+        e._comms_once()
+        self.assertEqual(e.radio.capture.call_count, 4)
+        self.assertFalse(e.state.aircraft_scan_holding)
+        self.assertEqual(e.state.aircraft_scan_skipped, (122.5,))
+
+    def test_scan_can_start_after_manual_listening_audio_fails(self):
+        e = self.engine()
+        e._apply("aircraft_scan", (False,))
+        error = "Audio needs aplay; install alsa-utils"
+        self.output.start.side_effect = HogError(error)
+        e._comms_once()
+        self.activity.return_value = []
+        e._apply("aircraft_scan", (True,))
+        e._comms_once()
+        e.radio.capture.assert_called_once()
+        self.assertTrue(e.state.aircraft_scan)
+        self.assertEqual(e.state.error, error)
+
+        e._apply("aircraft_scan", (False,))
+        e._apply("aircraft_comms", (118.1,))
+        with patch.object(e, "_drain_cmds"):
+            e._comms_once()
+        self.assertEqual(e.state.fm_status, error)
+        self.output.start.assert_called_once()
 
     def test_successful_scan_start_clears_only_the_resolved_squelch_error(self):
         e = self.engine()

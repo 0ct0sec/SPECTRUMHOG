@@ -254,6 +254,54 @@ class AircraftUITests(unittest.TestCase):
         self.press("ESC", "\\", "ENTER")
         self.assertNotIn("REPLAY", self.app.overlay.title)
 
+    def test_detail_title_reports_current_reception_state(self):
+        self.aircraft()
+        s = self.app.state
+        s.aircraft_snapshot = replace(s.aircraft_snapshot, updated_at=100,
+                                     received_at=100, source_time=1000)
+        with patch("hog.app.time.monotonic", return_value=100):
+            self.press("ENTER")
+            self.assertIn(" | LIVE", self.app.overlay.title)
+            for field, value, label in (("paused", True, "PAUSED"),
+                                         ("connected", False, "OFFLINE"),
+                                         ("aircraft_listen", True, "LISTENING"),
+                                         ("aircraft_error", "readsb stopped", "DECODER ERROR")):
+                with self.subTest(label=label):
+                    old = getattr(s, field)
+                    setattr(s, field, value)
+                    self.app.draw()
+                    self.assertIn(" | " + label, self.app.overlay.title)
+                    self.assertIn("Callsign: SAMPLE1", self.app.overlay.lines)
+                    setattr(s, field, old)
+        with patch("hog.app.time.monotonic", return_value=106):
+            self.app.draw()
+            self.assertIn(" | STALE", self.app.overlay.title)
+        s.aircraft_snapshot = None
+        self.app.draw()
+        self.assertIn(" | WAITING", self.app.overlay.title)
+
+    def test_undersized_terminal_preserves_airband_reception_gap(self):
+        self.aircraft()
+        s = self.app.state
+        s.aircraft_snapshot = replace(s.aircraft_snapshot, updated_at=100,
+                                     received_at=100, source_time=1000)
+        with patch("hog.app.time.monotonic", return_value=100):
+            self.app.draw()
+        self.assertTrue(self.app._aircraft_history.frame(100).available)
+        s.aircraft_listen = True
+        with patch("hog.app.time.monotonic", return_value=101):
+            self.app.draw()
+        self.app.scr.resize((20, 6))
+        with patch("hog.app.time.monotonic", return_value=102):
+            self.app.draw()
+        self.assertFalse(self.app._aircraft_history.frame(102).available)
+        s.aircraft_listen = False
+        s.aircraft_snapshot = replace(s.aircraft_snapshot, updated_at=103,
+                                     received_at=103, source_time=1003)
+        with patch("hog.app.time.monotonic", return_value=103):
+            self.app.draw()
+        self.assertTrue(self.app._aircraft_history.frame(103).available)
+
     def test_help_scopes_aircraft_to_aio_and_documents_controls(self):
         text = "\n".join(line if isinstance(line, str) else line[0] for line in help_lines(124, True))
         for expected in ("7  aircraft", "1090 MHz", "readsb", "Enter telemetry"):

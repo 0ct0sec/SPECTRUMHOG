@@ -306,8 +306,11 @@ class Decoder:
                     wall_time = wall_origin + (observed_at - monotonic_origin)
                     snapshot = normalize_snapshot(data, wall_time=wall_time,
                                                   monotonic=observed_at)
-                    # Rewrites of a stalled source must not refresh its age.
-                    if snapshot.source_time != self._snapshot.source_time:
+                    # Rewrites of a stalled source must not refresh its age,
+                    # and an older document must not roll observations back.
+                    # ifile timestamps advance from samples, not later wall
+                    # clock corrections. A restart resets the retained snapshot.
+                    if snapshot.source_time > self._snapshot.source_time:
                         self._snapshot = replace(snapshot, decoder_started_at=self._started_at)
                     self._stamp = stamp
         except FileNotFoundError:

@@ -249,18 +249,26 @@ class History:
                 if addresses is not None and address not in addresses:
                     continue
                 if not address or not valid_position(row.get("lat"), row.get("lon")):
+                    current.pop(address, None)
                     continue
                 seen, seen_pos = row.get("seen"), row.get("seen_pos")
                 if (not number(seen) or not 0 <= seen + elapsed <= AIRCRAFT_TTL
                         or not number(seen_pos) or not 0 <= seen_pos + elapsed <= POSITION_TTL):
+                    current.pop(address, None)
                     continue
                 point = TrailPoint(snapshot.updated_at - seen_pos, row["lat"], row["lon"])
                 segment = current.get(address)
                 if segment:
                     previous = segment[-1]
-                    if (point.lat, point.lon) == (previous.lat, previous.lon):
+                    if point.at < previous.at or point.at - previous.at > TRAIL_GAP:
+                        segment = None
+                    elif (point.lat, point.lon) == (previous.lat, previous.lon):
+                        # A fresh report at the same coordinates still proves
+                        # continuity. Keep its latest observation time without
+                        # adding stationary points or renewing a cached fix.
+                        segment[-1] = point
                         continue
-                    if point.at <= previous.at or point.at - previous.at > TRAIL_GAP:
+                    elif point.at == previous.at:
                         segment = None
                 if segment is None:
                     segment = []

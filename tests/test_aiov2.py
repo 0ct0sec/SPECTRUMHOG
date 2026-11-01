@@ -523,8 +523,10 @@ class SpectrumTests(unittest.TestCase):
 
 
 class WorkerTransportTests(unittest.TestCase):
-    def radio(self):
-        radio = AIOV2Radio(timeout=0.01)
+    def radio(self, timeout=0.5):
+        # Reply ordering uses real receive threads; leave room for scheduling
+        # and collection during the full suite. Timeout tests set their budget.
+        radio = AIOV2Radio(timeout=timeout)
         radio._connection = Mock()
         radio._process = Mock()
         radio._process.is_alive.return_value = True
@@ -661,7 +663,7 @@ class WorkerTransportTests(unittest.TestCase):
             radio.set_freq(98.5)
 
     def test_partial_reply_cannot_bypass_worker_timeout(self):
-        radio = self.radio()
+        radio = self.radio(timeout=0.01)
         process, connection = radio._process, radio._connection
         reading, release = threading.Event(), threading.Event()
         connection.poll.return_value = True

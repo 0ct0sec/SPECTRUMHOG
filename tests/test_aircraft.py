@@ -236,6 +236,42 @@ class DecoderTests(unittest.TestCase):
             self.assertEqual(first.updated_at, second.updated_at)
             self.assertEqual(first.received_at, second.received_at)
 
+    def test_system_clock_corrections_do_not_change_telemetry_age(self):
+        decoder = aircraft.Decoder()
+        process = Mock()
+        process.poll.return_value = None
+        process.stderr.read.return_value = b""
+        with patch("hog.aircraft.shutil.which", return_value="/test/readsb"), \
+                patch("hog.aircraft.subprocess.Popen", return_value=process), \
+                patch("hog.aircraft.os.set_blocking"), \
+                patch("hog.aircraft.time.monotonic", return_value=10), \
+                patch("hog.aircraft.time.time", return_value=1000):
+            decoder.start()
+        self.addCleanup(decoder.close)
+        filename = os.path.join(decoder._directory.name, "aircraft.json")
+        for source_time, observed_at, wall_time in ((1000, 10.5, 1000.5),
+                                                   (1001, 11.5, 4601.5),
+                                                   (1002, 12.5, 502.5)):
+            with self.subTest(wall_time=wall_time):
+                with open(filename, "w") as out:
+                    json.dump(document({"hex": "123456", "seen": 0,
+                                        "lat": 50, "lon": 20, "seen_pos": 59},
+                                       now=source_time), out)
+                with patch("hog.aircraft.time.monotonic", return_value=observed_at), \
+                        patch("hog.aircraft.time.time", return_value=wall_time):
+                    snapshot = decoder.snapshot()
+                self.assertEqual(snapshot.received_at - snapshot.updated_at, 0.5)
+                self.assertEqual(len(snapshot.aircraft), 1)
+                self.assertIn("lat", snapshot.aircraft[0])
+
+        # A backwards wall-clock jump must not disguise a real sample delay.
+        with open(filename, "w") as out:
+            json.dump(document({"hex": "123456", "seen": 0}, now=1003), out)
+        with patch("hog.aircraft.time.monotonic", return_value=20), \
+                patch("hog.aircraft.time.time", return_value=510):
+            with self.assertRaisesRegex(HogError, "stopped updating"):
+                decoder.snapshot()
+
     def test_missing_or_stale_json_from_live_process_reports_failure(self):
         decoder = aircraft.Decoder()
         decoder._process = Mock()

@@ -204,6 +204,7 @@ class Decoder:
         self._stamp = None
         self._snapshot = Snapshot()
         self._started_at = 0.0
+        self._clock_origin = None
 
     def _check_cancelled(self):
         if self.cancelled():
@@ -224,6 +225,7 @@ class Decoder:
         self._stderr.clear()
         self._snapshot, self._stamp = Snapshot(), None
         self._started_at = time.monotonic()
+        self._clock_origin = (self._started_at, time.time())
         try:
             self._directory = tempfile.TemporaryDirectory(prefix="hog-aircraft-")
             self._process = subprocess.Popen(
@@ -294,7 +296,16 @@ class Decoder:
                     if len(payload) > _MAX_JSON:
                         raise HogError("Aircraft decoder snapshot exceeded its size limit")
                     data = json.loads(payload)
-                    snapshot = normalize_snapshot(data)
+                    observed_at = time.monotonic()
+                    if self._clock_origin is None:
+                        self._clock_origin = (observed_at, time.time())
+                    monotonic_origin, wall_origin = self._clock_origin
+                    # File samples keep readsb's startup epoch. System clock
+                    # corrections must neither expire a healthy decoder nor
+                    # conceal a growing processing delay.
+                    wall_time = wall_origin + (observed_at - monotonic_origin)
+                    snapshot = normalize_snapshot(data, wall_time=wall_time,
+                                                  monotonic=observed_at)
                     # Rewrites of a stalled source must not refresh its age.
                     if snapshot.source_time != self._snapshot.source_time:
                         self._snapshot = replace(snapshot, decoder_started_at=self._started_at)

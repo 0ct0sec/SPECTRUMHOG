@@ -22,6 +22,39 @@ _RANGE_TELEMETRY_HEADER = _TELEMETRY_HEADER + " %8s %7s" % ("RNG NM", "BRG deg")
 _RANGE_POSITION_HEADER = _RANGE_TELEMETRY_HEADER + " %10s %11s" % ("LAT deg", "LON deg")
 
 
+def help_lines(width):
+    """Aircraft controls, wrapped to the overlay's actual body width."""
+    lines = [
+        "Up/Down or wheel selects; Enter opens telemetry.",
+        "Click a list row, map arrow or caption to select it.",
+        "PgUp/PgDn pages the list; Home/End selects its ends.",
+        "Telemetry: Left/Right previous/next aircraft; Up/Down scroll; Esc close.",
+        "s sorts: address, recent, altitude, range, signal.",
+        "f filters: all, positioned, airborne, ground.",
+        "Missing values sort last; unknown flight status stays unknown.",
+        "",
+        "m switches map/list; -/+ zooms out/in; w toggles map labels.",
+        "Map and range need GPS or --receiver-lat/--receiver-lon.",
+        "~ marks a position estimate, up to 15 s; details use observations.",
+        "[ / ] seeks back/forward 10 s; { / } seeks 60 s; \\ returns live.",
+        "Click the map timeline to seek; rewind keeps up to five minutes in RAM.",
+        "Reception continues during replay; gaps stay gaps.",
+        "",
+        "L opens airband AM listening; ? in that panel shows its controls.",
+        "One tuner: listening pauses 1090 MHz decoding. Esc/L resumes it.",
+        "Space pauses/resumes reception; g/G adjusts gain; a enables AGC.",
+        "7 retries a stopped decoder; i radio status; l log; c captures I/Q.",
+        "3 or Esc opens live spectrum; 1 FM panorama; q quits.",
+        "",
+        "1090 MHz Mode S / ADS-B via readsb; fixed 2.4 MS/s.",
+        "-- means unavailable. Messages and positions expire after 60 s.",
+        "STALE means no fresh decoder telemetry for five seconds.",
+        "Range uses the last position; this map is not a navigation chart.",
+    ]
+    return [part for line in lines
+            for part in (textwrap.wrap(line, max(20, width), break_on_hyphens=False) or [""])]
+
+
 def source_is_fresh(snapshot, now=None):
     now = time.monotonic() if now is None else now
     return snapshot is not None and snapshot.source_time > 0 and now - snapshot.updated_at <= SOURCE_TTL

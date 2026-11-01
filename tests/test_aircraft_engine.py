@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 from hog import aircraft
 from hog.engine import Engine, State, configure_start
-from hog.proto import Capture, HogError
+from hog.proto import Capture, HogError, HogProtocolError, HogTimeout
 from hog.radios import AIOV2_PROFILE
 
 
@@ -245,6 +245,67 @@ class AircraftEngineTests(unittest.TestCase):
         e.radio.read_stream.side_effect = None
         e._aircraft_once()
         self.assertEqual(e.state.error, error)
+
+    def test_restarts_preserve_unrelated_errors(self):
+        for error in ("cannot save capture: disk full", "frequency is outside the receiver"):
+            with self.subTest(error=error):
+                e = self.engine(error=error)
+                e._aircraft_once()
+                e._apply("gain", (4,))
+                e._aircraft_once()
+                self.assertEqual(e.state.error, error)
+                self.assertEqual(self.decoder.feed.call_count, 2)
+
+    def test_valid_block_clears_recovered_acquisition_failures(self):
+        for failure in (HogTimeout("stream read"), HogProtocolError("bad stream reply"),
+                        HogError("capture refused")):
+            with self.subTest(failure=failure):
+                e = self.engine()
+                cap = e.radio.read_stream.return_value
+                e.radio.read_stream.side_effect = [failure, cap]
+                errors = []
+
+                def after_block():
+                    errors.append(e.state.error)
+                    e.post("quit")
+
+                with patch.object(e, "_bytes_rate", side_effect=after_block), \
+                        patch.object(e, "_wait", return_value=True):
+                    self.assertFalse(e._serve())
+
+                self.assertEqual(errors, [""])
+                self.assertEqual(e._aircraft_acquisition_error, "")
+                self.decoder.feed.assert_called_once_with(cap.iq)
+
+    def test_new_control_error_survives_acquisition_recovery(self):
+        e = self.engine()
+        cap = e.radio.read_stream.return_value
+        attempts = 0
+
+        def read(*args):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise HogTimeout("stream read")
+            e.post("tune", 1089)
+            return cap
+
+        e.radio.read_stream.side_effect = read
+        with patch.object(e, "_bytes_rate", side_effect=lambda: e.post("quit")), \
+                patch.object(e, "_wait", return_value=True):
+            self.assertFalse(e._serve())
+        self.assertIn("1090", e.state.error)
+        self.assertEqual(e._aircraft_acquisition_error, "")
+
+    def test_deferred_save_failure_survives_successful_reception(self):
+        e = self.engine()
+        error = "cannot save capture: disk full"
+        with patch.object(e, "_apply_deferred", side_effect=[HogError(error), None]), \
+                patch.object(e, "_bytes_rate", side_effect=lambda: e.post("quit")), \
+                patch.object(e, "_wait", return_value=True):
+            self.assertFalse(e._serve())
+        self.assertEqual(e.state.error, error)
+        self.decoder.feed.assert_called_once()
 
 
 if __name__ == "__main__":

@@ -225,7 +225,11 @@ For **aircraft transponders**, press `7` or start with
 Mode S / ADS-B messages through `readsb`. Up/Down selects an aircraft;
 clicking a list row selects the aircraft shown there. Enter opens its telemetry;
 Left/Right browses the current sorted, filtered list without closing the panel,
-Up/Down scrolls its fields, and Esc closes it. Press `?` in the aircraft view
+Up/Down scrolls its fields, and Esc closes it. Rewind keys (`[`/`]`, `{`/`}`,
+and `\`) also work inside telemetry, keeping the same aircraft selected;
+Space pauses or resumes reception with the panel open. Replay details show
+the selected time's age and distinguish recorded reception from cached fields
+during a reception gap. Press `?` in the aircraft view
 for its controls; the help reflows when the terminal is resized. Press `3`
 or Esc from the aircraft view for live spectrum, or `1` for the FM panorama.
 Space pauses reception; `g`/`G` and `a` keep the usual gain controls.
@@ -412,6 +416,9 @@ The list and detail panel show the received ICAO address or other broadcast
 identifier, callsign, barometric and geometric altitude in feet, latitude and
 longitude, ground speed in knots, track in degrees, vertical rate in ft/min,
 squawk, emergency status, message count and signal level when available.
+The detail panel also shows registration, aircraft type and description when
+the decoder supplies them, plus MLAT/TIS-B field provenance for values still
+present. These are decoder-provided metadata, not an independent identity check.
 The list adds ground speed and track as soon as both columns fit, before the
 wider vertical-rate and squawk layout. With a receiver reference, range and
 bearing take priority, with motion columns added when space permits.

@@ -181,7 +181,8 @@ class AircraftEngineTests(unittest.TestCase):
         for gain, command, args in ((None, "gain", (None,)),
                                     (0, "control", ("g",)),
                                     (127, "control", ("G",)),
-                                    (None, "bandwidth", (0,))):
+                                    (None, "bandwidth", (0,)),
+                                    (None, "paused", (False,))):
             with self.subTest(command=command, args=args, gain=gain):
                 e = self.engine(gain=gain)
                 e._aircraft_once()
@@ -194,6 +195,20 @@ class AircraftEngineTests(unittest.TestCase):
                 e.radio.gain_manual.assert_not_called()
                 e.radio.bandwidth.assert_not_called()
                 self.assertEqual(self.decoder.feed.call_count, 2)
+
+    def test_queued_resume_while_receiving_preserves_current_block(self):
+        e = self.engine()
+        cap = e.radio.read_stream.return_value
+
+        def repeated_resume(*unused):
+            e.post("paused", False)
+            return cap
+
+        e.radio.read_stream.side_effect = repeated_resume
+        e._aircraft_once()
+        self.decoder.feed.assert_called_once_with(cap.iq)
+        self.decoder.close.assert_not_called()
+        e.radio.stop_stream.assert_not_called()
 
     def test_panorama_exit_restores_saved_band_cursor(self):
         e = self.engine()

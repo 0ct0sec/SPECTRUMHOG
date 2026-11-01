@@ -259,8 +259,15 @@ every 25 kHz channel. Each carrier is compared with the median power of its
 own 300 kHz surroundings. A channel whose power exceeds that floor by the
 squelch threshold is a hit.
 The scan parks on the strongest hit, plays it, and moves on once the squelch
-has been closed for three seconds. `n` locks the parked channel out until the
-panel closes; `N` moves on without locking it out, and `r` clears all lockouts.
+has been closed for three seconds by default. Press `d` to cycle the reply wait
+through 1, 3, 5 and 10 seconds; the panel shows the selected wait. A longer wait
+leaves room for a reply on the same channel. Changing it keeps audio playing
+and applies to the current quiet interval. Pausing, reconnecting or changing
+gain starts a fresh wait when reception resumes; time without samples does
+not count as a quiet channel. The setting lasts until hog exits.
+
+`n` locks the parked channel out until the panel closes; `N` moves on without
+locking it out, and `r` clears all lockouts.
 `s` or any manual tuning stops scanning on the current channel. The panel shows
 the sweep position, lockout count, detected carriers with their level and age,
 and the hold countdown. Press `1`–`8` to tune a displayed hit, or `Tab` to page
@@ -274,6 +281,12 @@ frequency such as 120.000 or 125.000 MHz, may be a spur from the receiver or
 computer; lock it out with `n` to continue scanning. The scan needs a squelch
 above 0 dB; raise it with `.` if local noise keeps stopping it. Lowering squelch
 to 0 dB stops the scan and monitors the current channel.
+
+While listening, the squelch compares the tuned channel with noise references
+40 kHz to either side and uses the quieter reference. Activity on one reference
+therefore need not silence the wanted voice. Interference on both references
+can still hold the squelch closed; `,` lowers the threshold and 0 dB monitors
+continuously. These levels estimate signal/noise, not speech intelligibility.
 
 ```
 /usr/bin/python3 -m hog --radio aiov2 --mode ADSB --airband 121.5 --squelch 8

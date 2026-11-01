@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Streaming analog AM/NFM voice from the AIO's signed I/Q samples.
 
-The channel and a nearby noise-reference channel share the same filters.
+The channel and two nearby noise-reference channels share the same filters.
 Squelch is a relative signal/noise estimate, not a calibrated RSSI or a
-digital-protocol detector. Interference in the reference can hold it closed.
+digital-protocol detector. The quieter reference supplies the noise floor;
+interference in both references can still hold it closed.
 """
 from __future__ import annotations
 
@@ -52,8 +53,11 @@ class Demodulator:
         channel_filter = fm._lowpass(481, cutoff, rate_hz / 10)
         self._channel = fm._Decimator(channel_filter, 5, np.complex64)
         self._noise = fm._Decimator(channel_filter, 5, np.complex64)
-        # +40 kHz after the first mixer: well outside the wanted channel and
-        # well inside the first-stage passband. Its oscillator repeats every 6 samples.
+        self._noise_lower = fm._Decimator(channel_filter, 5, np.complex64)
+        # +/-40 kHz after the first mixer: outside the wanted channel and
+        # inside the first-stage passband. The oscillator repeats every 6
+        # samples. Using the quieter side keeps a single neighboring carrier
+        # from silencing the wanted channel.
         self._noise_oscillator = np.exp(-2j * np.pi * np.arange(6) / 6).astype(np.complex64)
         self._noise_count = 0
         speech_filter = (fm._lowpass(481, 3_000, AUDIO_RATE)
@@ -61,7 +65,7 @@ class Demodulator:
         self._audio = fm._Decimator(speech_filter, 1, np.float32)
         self._previous = np.complex64(0)
         self._carrier = 0.0
-        self._signal_power = self._noise_power = 0.0
+        self._signal_power = self._noise_power = self._noise_lower_power = 0.0
         self._deemphasis = 0.0
         self._dc_input = self._dc_output = 0.0
         self._hold = 0
@@ -88,13 +92,16 @@ class Demodulator:
         self._phase = (self._phase + increment * len(samples)) % (2 * np.pi)
         wide = self._wide.process(samples)
         noise_indices = (np.arange(len(wide)) + self._noise_count) % 6
-        noise = self._noise.process(wide * self._noise_oscillator[noise_indices])
+        oscillator = self._noise_oscillator[noise_indices]
+        noise = self._noise.process(wide * oscillator)
+        noise_lower = self._noise_lower.process(wide * np.conj(oscillator))
         self._noise_count = (self._noise_count + len(wide)) % 6
         channel = self._channel.process(wide)
         if not len(channel):
             return np.empty(0, dtype=np.float32)
         signal_power = np.abs(channel) ** 2
         noise_power = np.abs(noise) ** 2
+        noise_lower_power = np.abs(noise_lower) ** 2
         if self.mode == "NFM":
             previous = np.concatenate(([self._previous], channel[:-1]))
             self._previous = channel[-1]
@@ -114,6 +121,7 @@ class Demodulator:
         close_threshold = 10 ** ((threshold_db - hysteresis_db) / 10)
         monitor = self.squelch_db <= 0
         power, background = self._signal_power, self._noise_power
+        background_lower = self._noise_lower_power
         carrier, last = self._carrier, self._deemphasis
         xlast, ylast = self._dc_input, self._dc_output
         opened, hold, gate = self.squelch_open, self._hold, self._gate
@@ -122,7 +130,10 @@ class Demodulator:
         for index, value in enumerate(audio):
             power = smoothing * power + (1 - smoothing) * float(signal_power[index])
             background = smoothing * background + (1 - smoothing) * float(noise_power[index])
-            reference = max(background, 1e-12)
+            background_lower = smoothing * background_lower + (1 - smoothing) * float(noise_lower_power[index])
+            # Compare averaged power, not each sample's minimum: selecting
+            # instantaneous minima would underestimate ordinary noise.
+            reference = max(min(background, background_lower), 1e-12)
             above_open = power > reference * threshold
             above_close = power > reference * close_threshold
             if settle:
@@ -158,10 +169,12 @@ class Demodulator:
             audio[index] = output
 
         self._signal_power, self._noise_power = power, background
+        self._noise_lower_power = background_lower
         self._carrier, self._deemphasis = carrier, last
         self._dc_input, self._dc_output = xlast, ylast
         self._hold, self._gate, self.squelch_open = hold, gate, opened
         self._settle = settle
-        self.snr_db = max(-60.0, min(60.0, 10 * math.log10(max(power, 1e-18) / max(background, 1e-12))))
+        reference = max(min(background, background_lower), 1e-12)
+        self.snr_db = max(-60.0, min(60.0, 10 * math.log10(max(power, 1e-18) / reference)))
         audio = self._audio.process(audio)
         return (np.clip(audio, -1, 1) * gains).astype(np.float32)

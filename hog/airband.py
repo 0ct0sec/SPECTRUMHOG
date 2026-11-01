@@ -25,7 +25,8 @@ CHANNEL_MHZ = 0.025
 # two 8.33 kHz carriers, outside their voice passbands.
 WINDOW_CHANNELS = 240
 SCAN_SAMPLES = 24 * 4096     # 41 ms at 2.4 MS/s: 24 averaged 4096-point spectra
-SCAN_HOLD_S = 3.0            # closed squelch this long resumes a parked scan
+SCAN_HOLD_S = 3.0            # default quiet interval before resuming a parked scan
+SCAN_DELAYS_S = (1.0, 3.0, 5.0, 10.0)
 _NFFT = 4096
 _SIGNAL_HZ = 3_500           # AM voice sidebands around the carrier
 _GUARD_HZ = 6_000            # excluded from the local floor around the carrier

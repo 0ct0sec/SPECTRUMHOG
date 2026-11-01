@@ -150,6 +150,7 @@ def help_lines(width: int, aiov2: bool = False):
             "Airband: f MHz; -/+ volume; m mute; ,/. squelch; --airband MHz",
             "Airband: s squelch scan 118-137 MHz; n skips a channel; tuning stops it",
             "Airband: N next without lockout; r clears lockouts; 1-8 recall hits",
+            "Airband: d cycles scan reply wait (1/3/5/10 seconds; default 3)",
             "Airband: Tab pages through hits; ? shows all listening controls",
             "TETRA: encrypted voice unavailable; sync is not speech.",
             "f  enter MHz (decimals accepted)",
@@ -751,6 +752,7 @@ class App:
             scan, scan_position, scan_total = s.aircraft_scan, s.aircraft_scan_position, s.aircraft_scan_total
             hits, skipped = s.aircraft_scan_hits, s.aircraft_scan_skipped
             holding = s.aircraft_scan_holding
+            delay = s.aircraft_scan_delay_s
         width = min(self.scr.w - 4, 84)
         columns, rows = width - 4, self.scr.h - 6
         wide = columns >= 60
@@ -789,10 +791,15 @@ class App:
             (status, theme.YELLOW if error or paused or not connected else theme.OVERLAY_FG),
         ]
         if wide:
-            lines.append("Squelch %g dB %s | SNR %s | %s" % (squelch_db, squelch, level, volume_text))
+            readout = "Squelch %g dB %s | SNR %s | %s" % (squelch_db, squelch, level, volume_text)
+            wait = "d wait %gs" % delay
+            if len(readout) + len(wait) + 3 <= columns:
+                lines.append("%s | %s" % (readout, wait))
+            else:
+                lines += [readout, wait]
         else:
             lines += ["SQL %g %s | SNR %s" % (squelch_db, squelch, level),
-                      "%s | 1090 MHz paused" % volume_text]
+                      "%s | d wait %gs" % (volume_text, delay)]
         self._airband_recall = {}
         if self._airband_help:
             # Give the controls the available space; a six-row terminal
@@ -802,6 +809,8 @@ class App:
                 "Left/Right or wheel: 25 kHz", "Up/Down: 8.33 kHz", "PgUp/PgDn: -/+ 1 MHz",
                 "Home/End: 118 / 136.975 MHz", "f: enter carrier MHz",
                 "s: scan/stop 118-137 MHz", "n: lock out parked channel", "N: next without locking out",
+                "d: scan reply wait 1/3/5/10 s (now %g s)" % delay,
+                "Wait starts after the last open squelch; a new stream restarts it.",
                 "r: clear all channel lockouts", "1-8: tune a displayed scan hit", "Tab: next page of hits or keys",
                 "Hits: > tuned, x locked out; age is time since the scan heard it.",
                 "-/+: volume   m: mute", ",/.: squelch (0 dB monitors)", "g/G: gain   a: auto gain",
@@ -978,6 +987,8 @@ class App:
                     e.post("aircraft_scan_next")
                 elif key == "r":
                     e.post("aircraft_scan_clear")
+                elif key == "d":
+                    e.post("aircraft_scan_delay")
                 elif key in ("?", "h", "F1"):
                     self._airband_help = not self._airband_help
                     self._airband_page = 0
@@ -1814,7 +1825,7 @@ class App:
             keys = [("-/+", "vol"), ("m", "mute"), ("←→", "6.25kHz"), ("f", "MHz"),
                     ("g/G", "gain"), ("Space", "pause"), ("8", "retry"), ("3", "live")]
         elif mode == "ADSB" and self.overlay is not None and self.overlay_kind == "airband":
-            keys = [("s", "scan"), ("n", "skip"), ("←→", "25kHz"), ("↑↓", "8.33kHz"), ("Pg", "±1MHz"), ("f", "MHz"),
+            keys = [("s", "scan"), ("n", "skip"), ("d", "wait"), ("←→", "25kHz"), ("↑↓", "8.33kHz"), ("Pg", "±1MHz"), ("f", "MHz"),
                     ("-/+", "vol"), ("m", "mute"), (",/.", "sql"), ("g/G", "gain"), ("Space", "pause"), ("Esc", "1090")]
         elif mode == "ADSB":
             keys = [("Up/Dn", "select"), ("Enter", "info"), ("3", "live"), ("L", "listen"), ("m", "map"), ("[ ]", "rewind"),

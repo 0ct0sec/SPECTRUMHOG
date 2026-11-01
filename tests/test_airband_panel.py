@@ -53,7 +53,7 @@ class AirbandPanelTests(unittest.TestCase):
                     self.assertFalse(app._airband_recall)
                     help_text.extend(line for line, _ in app.overlay.lines)
                     app.handle_key("TAB")
-                for control in ("Home/End", "N: next", "r: clear", "Space:", "g/G:", "127.833333"):
+                for control in ("Home/End", "N: next", "r: clear", "d: scan reply wait", "Space:", "g/G:", "127.833333"):
                     self.assertIn(control, " ".join(help_text))
                 app.handle_key("?")
 
@@ -129,10 +129,25 @@ class AirbandPanelTests(unittest.TestCase):
     def test_scan_controls_are_routed_without_closing_listening(self):
         app = self.app()
         for key, command in (("N", "aircraft_scan_next"), ("n", "aircraft_scan_skip"),
-                             ("r", "aircraft_scan_clear")):
+                             ("r", "aircraft_scan_clear"), ("d", "aircraft_scan_delay")):
             app.handle_key(key)
             self.assertEqual(app.engine.cmds.get_nowait(), (command, ()))
             self.assertEqual(app.overlay_kind, "airband")
+
+    def test_reply_wait_setting_is_visible_at_every_size(self):
+        app = self.app()
+        for size in ((40, 12), (60, 18), (68, 12), (72, 24), (80, 24), (124, 27)):
+            with self.subTest(size=size):
+                app.scr.resize(size)
+                for scanning in (False, True):
+                    app.state.aircraft_scan = scanning
+                    app.state.aircraft_scan_holding = scanning
+                    app.state.aircraft_scan_position, app.state.aircraft_scan_total = 10, 10
+                    app.state.aircraft_comms_mhz = 121.508333
+                    app.state.aircraft_scan_skipped = (120.0,)
+                    app.state.aircraft_scan_delay_s = 10.0
+                    self.assert_fits(app)
+                    self.assertIn("d wait 10s", app.scr.dump_text())
 
 
 if __name__ == "__main__":

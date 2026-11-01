@@ -246,6 +246,7 @@ class State:
     # channels recently found above threshold as (MHz, SNR dB, heard_at).
     aircraft_scan: bool = False
     aircraft_scan_holding: bool = False
+    aircraft_scan_delay_s: float = airband.SCAN_HOLD_S
     aircraft_scan_position: int = 0
     aircraft_scan_total: int = 0
     aircraft_scan_hits: tuple = ()
@@ -305,6 +306,7 @@ class Engine(threading.Thread):
         self._aircraft_streaming = False
         self._airband_scan_index = 0
         self._airband_scan_generation = 0
+        self._airband_scan_error = ""   # acquisition failure a valid window can clear
         self._airband_hold = None      # last open squelch while parked; None while sweeping
         self._airband_skip = set()
         self._tetra_decoder = None
@@ -468,6 +470,7 @@ class Engine(threading.Thread):
                 with self.lock:
                     s.aircraft_listen = listen
                     self._cancel_airband_scan()
+                    self._airband_scan_error = ""
                     self._airband_skip.clear()
                     s.aircraft_scan_hits = s.aircraft_scan_skipped = ()
                     self._fm_audio_error = ""
@@ -513,6 +516,15 @@ class Engine(threading.Thread):
                         s.fm_status = "Scan stopped at %s MHz" % airband_frequency(s.aircraft_comms_mhz)
                         s.aircraft_status = airband_listening_status(s.aircraft_comms_mhz)
                 return True
+            if cmd == "aircraft_scan_delay":
+                if s.mode == "ADSB" and s.aircraft_listen:
+                    with self.lock:
+                        delays = airband.SCAN_DELAYS_S
+                        index = delays.index(s.aircraft_scan_delay_s)
+                        s.aircraft_scan_delay_s = delays[(index + 1) % len(delays)]
+                # Changing the quiet interval must not drop audio or reset
+                # the last observed activity on the parked channel.
+                return False
             if cmd == "aircraft_scan_clear":
                 if s.mode == "ADSB" and s.aircraft_listen:
                     with self.lock:
@@ -685,6 +697,7 @@ class Engine(threading.Thread):
                     if was_aircraft:
                         s.aircraft_listen = False
                         self._cancel_airband_scan()
+                        self._airband_scan_error = ""
                         self._airband_skip.clear()
                         s.aircraft_scan_hits = s.aircraft_scan_skipped = ()
                     was_audio = s.mode in (*AUDIO_MODES, "TETRA")
@@ -1125,6 +1138,9 @@ class Engine(threading.Thread):
         s = self.state
         last_temp = time.monotonic()
         while not self.stop_flag:
+            scanning = (s.mode == "ADSB" and s.aircraft_listen and s.aircraft_scan
+                        and self._airband_hold is None)
+            scan_acquisition = False
             try:
                 if self._needs_sync:
                     raise HogTimeout("radio reply still needs resync")
@@ -1152,7 +1168,9 @@ class Engine(threading.Thread):
                     self._fm_once()
                 elif mode == "ADSB":
                     if s.aircraft_listen:
+                        scan_acquisition = s.aircraft_scan and self._airband_hold is None
                         self._comms_once()
+                        scan_acquisition = False
                     else:
                         self._aircraft_once()
                 elif mode == "TETRA":
@@ -1189,6 +1207,8 @@ class Engine(threading.Thread):
                 self.log(msg)
                 with self.lock:
                     s.error = msg
+                    if scanning:
+                        self._airband_scan_error = s.error
                 try:
                     self.radio.sync()
                     self.radio.mhz = -1
@@ -1203,6 +1223,8 @@ class Engine(threading.Thread):
                     self.log("resync failed: %s" % e2)
                     with self.lock:
                         s.error = "resync failed: %s" % e2
+                        if scanning:
+                            self._airband_scan_error = s.error
                         if self._link_failures >= 3:
                             s.connected = False
                     if self._link_failures >= 3:
@@ -1213,6 +1235,8 @@ class Engine(threading.Thread):
                 self.log("error: %s" % e)
                 with self.lock:
                     s.error = str(e)
+                    if scan_acquisition:
+                        self._airband_scan_error = s.error
                 self._wait(0.2)
             except OSError as e:
                 self._stop_streams()
@@ -1477,17 +1501,21 @@ class Engine(threading.Thread):
                 if s.aircraft_scan and self._airband_hold is not None:
                     # Parked on a hit: stay while the channel is in use, then
                     # move on once the squelch has been closed for the hold.
+                    if starting:
+                        # A pause, reconnect or gain change leaves a gap in
+                        # reception. That gap is not observed channel silence.
+                        self._airband_hold = now
                     if s.voice_squelch_open:
                         self._airband_hold = now
                         s.fm_status = "Scan stopped - airband AM voice"
-                    elif now - self._airband_hold >= airband.SCAN_HOLD_S:
+                    elif now - self._airband_hold >= s.aircraft_scan_delay_s:
                         resume = True
                         self._airband_hold = None
                         s.aircraft_scan_holding = False
                         s.fm_status = "Scanning airband 118-137 MHz"
                         s.aircraft_status = AIRBAND_SCANNING_STATUS
                     else:
-                        remaining = airband.SCAN_HOLD_S - (now - self._airband_hold)
+                        remaining = s.aircraft_scan_delay_s - (now - self._airband_hold)
                         s.fm_status = "Squelch closed - scan resumes in %d s" % max(1, math.ceil(remaining))
                 else:
                     s.fm_status = ("Listening - airband AM voice" if s.voice_squelch_open else
@@ -1534,6 +1562,7 @@ class Engine(threading.Thread):
         index = self._airband_scan_index % len(windows)
         centre, carriers = windows[index]
         settings = (self._airband_scan_generation, s.gain, s.bandwidth, s.voice_squelch_db)
+        previous_error = self._airband_scan_error
         self.radio.set_freq(centre)
         cap = self.radio.capture(airband.SCAN_SAMPLES, 0)
         if (cap.rate_hz != fm.SAMPLE_RATE or not math.isfinite(cap.mhz) or
@@ -1549,6 +1578,11 @@ class Engine(threading.Thread):
         now = time.monotonic()
         self._airband_scan_index = index + 1
         with self.lock:
+            # A valid window confirms acquisition recovery even with no hits.
+            # Command and playback errors need their own recovery evidence.
+            if previous_error and s.error == previous_error:
+                s.error = ""
+            self._airband_scan_error = ""
             s.aircraft_scan_position, s.aircraft_scan_total = index + 1, len(windows)
             if hits:
                 found = {mhz for mhz, _ in hits}

@@ -229,6 +229,8 @@ Up/Down scrolls its fields, and Esc closes it. Press `?` in the aircraft view
 for its controls; the help reflows when the terminal is resized. Press `3`
 or Esc from the aircraft view for live spectrum, or `1` for the FM panorama.
 Space pauses reception; `g`/`G` and `a` keep the usual gain controls.
+The telemetry panel's title shows the reception state, including pause,
+airband listening, stale data and decoder failure, while cached fields keep aging.
 
 To hear **pilot and controller voice** from the aircraft view, press `L`.
 The AIO v2 has one tuner, so it cannot receive 1090 MHz and a 118–137 MHz
@@ -281,6 +283,9 @@ and the hold countdown. Press `1`–`8` to tune a displayed hit, or `Tab` to pag
 through the list on a small terminal. `>` marks the tuned channel and `x` marks
 a lockout; manual recall can still tune a locked-out channel. The last eight
 hits survive stopping and restarting the scan until the listening panel closes.
+An audio-output failure leaves scanning available. Parked hits wait for `N`
+or `n` to move on; unheard audio cannot count as silence. Close and reopen the
+listening panel with `L` to retry playback after fixing the audio output.
 A hit is a signal/noise estimate from one short capture: it does not identify
 the station, and a transmission shorter than a pass can be missed. A
 channel that stays open with a steady level and no speech, often on a round
@@ -321,9 +326,10 @@ military affiliation. A scale bar and the `RX` marker anchor the map. Only
 the selected aircraft shows its observed trail, including visible parts of
 the path after it moves offscreen or loses its latest position. Fresh reports
 at unchanged coordinates preserve continuity; missing or expired positions
-break the trail. Map lines, trails and landmark dots are solid: each terminal
-cell holds a 2-by-2 grid of quadrant block pixels, drawn as unbroken strokes
-one pixel thin. On a terminal with
+and tracks omitted from a recorded snapshot break the trail. Every recorded
+turn is kept when drawing the trail. Map lines, trails and landmark dots are
+solid: each terminal cell holds a 2-by-2 grid of quadrant block pixels, drawn
+as unbroken strokes one pixel thin. On a terminal with
 sixel graphics (foot, WezTerm, xterm, recent VTE) each arrow is a small
 anti-aliased image turned to its exact track and floated over the map, so
 every heading shows the same shape with the geography visible around it;
@@ -398,6 +404,9 @@ The list and detail panel show the received ICAO address or other broadcast
 identifier, callsign, barometric and geometric altitude in feet, latitude and
 longitude, ground speed in knots, track in degrees, vertical rate in ft/min,
 squawk, emergency status, message count and signal level when available.
+The list adds ground speed and track as soon as both columns fit, before the
+wider vertical-rate and squawk layout. With a receiver reference, range and
+bearing take priority, with motion columns added when space permits.
 Signal level is relative dBFS, not calibrated dBm. `--` means unavailable;
 a detected transponder need not provide a position or a callsign. Aircraft
 and positions older than 60 seconds are removed from the current view;

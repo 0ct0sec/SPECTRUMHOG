@@ -283,12 +283,11 @@ def _trail(pixels, segments, point):
     for segment in segments:
         if len(segment) < 2:
             continue
-        stride = max(1, math.ceil((len(segment) - 1) / 47))
-        sampled = list(segment[::stride])
-        if sampled[-1] != segment[-1]:
-            sampled.append(segment[-1])
         previous = None
-        for observation in sampled:
+        # History is already bounded and only the selected track is drawn.
+        # Skipping every nth report can cut across turns or hide a brief
+        # visible part of a trail whose neighboring reports are offscreen.
+        for observation in segment:
             current = point(observation.lat, observation.lon)
             if current is not None and previous is not None:
                 pixels.line(*previous, *current, _TRAIL_COLOR)

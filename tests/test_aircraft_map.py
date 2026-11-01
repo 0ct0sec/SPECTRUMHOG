@@ -50,6 +50,23 @@ class MapGeometryTests(unittest.TestCase):
         self.assertTrue(all(cell[0] == " " for cell in scr.cells[1][1:6]))
         self.assertTrue(all(cell[2] == theme.BG for cell in scr.cells[2][1:6]))
 
+    def test_long_trail_preserves_brief_turns_through_the_viewport(self):
+        pixels = aircraft_map.Pixels(10, 6)
+        # All other reports are offscreen; the turn at index 25 is the only
+        # part of this long observed trail that crosses the visible chart.
+        segment = [TrailPoint(at, -10, 2) for at in range(100)]
+        segment[25] = TrailPoint(25, 5, 2)
+        aircraft_map._trail(pixels, (tuple(segment),), lambda lat, lon: (lat, lon))
+        self.assertEqual(pixels.data[2][:6], [aircraft_map._TRAIL_COLOR] * 6)
+        self.assertEqual(pixels.data[2][6:], [theme.BG] * 4)
+
+    def test_trail_does_not_bridge_invalid_projected_points_or_segments(self):
+        pixels = aircraft_map.Pixels(10, 6)
+        segment = (TrailPoint(0, 0, 1), TrailPoint(1, 5, 1), TrailPoint(2, 9, 1))
+        aircraft_map._trail(pixels, (segment, (TrailPoint(3, 0, 4),)),
+                            lambda lat, lon: None if lat == 5 else (lat, lon))
+        self.assertTrue(all(color == theme.BG for row in pixels.data for color in row))
+
     def test_arrow_sextant_table_covers_every_pattern_with_a_solid_glyph(self):
         self.assertEqual(len(set(aircraft_map.ARROW_GLYPHS)), 64)
         self.assertEqual(aircraft_map.ARROW_GLYPHS[0], " ")

@@ -207,6 +207,30 @@ class AircraftHistoryTests(unittest.TestCase):
                 self.assertEqual([[point.at for point in segment] for segment in h.trails(102)["ABC123"]],
                                  [[100], [102]])
 
+    def test_aircraft_absent_from_a_document_breaks_only_its_own_trail(self):
+        h = History()
+        source = snapshot(100)
+        other = dict(source.aircraft[0], hex="DEF456")
+        h.observe(replace(source, aircraft=source.aircraft + (other,)), now=100)
+        missing = snapshot(101, lon=20.1)
+        h.observe(replace(missing, aircraft=(dict(missing.aircraft[0], hex="DEF456"),)), now=101)
+        returned = snapshot(102, lon=20.2)
+        h.observe(replace(returned, aircraft=returned.aircraft +
+                          (dict(returned.aircraft[0], hex="DEF456"),)), now=102)
+        trails = h.trails(102)
+        self.assertEqual([[point.at for point in segment] for segment in trails["ABC123"]],
+                         [[100], [102]])
+        self.assertEqual([[point.at for point in segment] for segment in trails["DEF456"]],
+                         [[100, 101, 102]])
+
+    def test_empty_document_splits_all_previously_observed_trails(self):
+        h = History()
+        h.observe(snapshot(100), now=100)
+        h.observe(replace(snapshot(101), aircraft=()), now=101)
+        h.observe(snapshot(102, lon=20.1), now=102)
+        self.assertEqual([[point.at for point in segment] for segment in h.trails(102)["ABC123"]],
+                         [[100], [102]])
+
     def test_uninitialised_and_stale_snapshot_do_not_start_history(self):
         h = History()
         self.assertFalse(h.observe(Snapshot(), now=100))

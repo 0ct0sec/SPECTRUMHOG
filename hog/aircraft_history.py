@@ -244,6 +244,11 @@ class History:
                 current.clear()
             last_session, last_source, last_frame = session, snapshot.source_time, frame.at
             elapsed = max(0.0, frame.at - snapshot.updated_at)
+            present = {row.get("hex") for row in snapshot.aircraft}
+            for address in current.keys() - present:
+                # A complete source document no longer contains this track.
+                # A later reappearance must not bridge the missing interval.
+                del current[address]
             for row in snapshot.aircraft:
                 address = row.get("hex")
                 if addresses is not None and address not in addresses:

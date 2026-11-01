@@ -236,6 +236,39 @@ class DecoderTests(unittest.TestCase):
             self.assertEqual(first.updated_at, second.updated_at)
             self.assertEqual(first.received_at, second.received_at)
 
+    def test_older_source_document_cannot_roll_back_observations(self):
+        decoder = aircraft.Decoder()
+        decoder._process = Mock()
+        decoder._process.poll.return_value = None
+        decoder._started_at = 10
+        decoder._clock_origin = (10, 1000)
+        with tempfile.TemporaryDirectory() as path:
+            decoder._directory = Mock()
+            decoder._directory.name = path
+            filename = os.path.join(path, "aircraft.json")
+
+            def publish(source_time, observed_at, flight, messages):
+                with open(filename, "w") as out:
+                    json.dump(document({"hex": "123456", "seen": 0, "flight": flight},
+                                       now=source_time, messages=messages), out)
+                    out.write(" " * messages)  # Distinct file size even with coarse mtimes.
+                with patch("hog.aircraft.time.monotonic", return_value=observed_at):
+                    return decoder.snapshot()
+
+            first = publish(1001, 11, "CURRENT", 20)
+            older = publish(1000.5, 12, "OLD", 10)
+            self.assertEqual(older, first)
+            self.assertEqual(older.aircraft[0]["flight"], "CURRENT")
+
+            resumed = publish(1002, 13, "NEW", 30)
+            self.assertEqual(resumed.aircraft[0]["flight"], "NEW")
+            self.assertEqual(resumed.messages, 30)
+            self.assertEqual(resumed.updated_at, 12)
+
+            # Older rewrites do not keep a stopped decoder alive.
+            with self.assertRaisesRegex(HogError, "stopped updating"):
+                publish(1001.5, 17.1, "OLD", 25)
+
     def test_system_clock_corrections_do_not_change_telemetry_age(self):
         decoder = aircraft.Decoder()
         process = Mock()

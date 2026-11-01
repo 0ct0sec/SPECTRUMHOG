@@ -16,7 +16,8 @@ class AircraftTableTests(unittest.TestCase):
         row = {"hex": "~ABC123", "flight": "TEST1234", "alt_baro": 33000,
                "gs": 412.8, "track": 270, "baro_rate": -1234,
                "squawk": "1200", "_age": 59.9, "lat": -89.12345, "lon": -179.12345}
-        for width, motion, position in ((63, False, False), (64, True, False),
+        for width, motion, position in ((46, False, False), (47, True, False),
+                                        (63, True, False), (64, True, False),
                                         (86, True, False), (87, True, True)):
             with self.subTest(width=width):
                 header = aircraft_view.table_header(width)
@@ -25,11 +26,14 @@ class AircraftTableTests(unittest.TestCase):
                 self.assertEqual(len(line), len(header))
                 self.assertEqual("GS kt" in header, motion)
                 self.assertEqual("412.8" in line, motion)
+                self.assertEqual("SQUAWK" in header, width >= 64)
+                self.assertEqual("-1234" in line, width >= 64)
                 self.assertEqual("LON deg" in header, position)
                 self.assertEqual("-179.12345" in line, position)
 
     def test_terminal_padding_preserves_last_visible_column(self):
-        for width, expected in ((70, ("GS kt", "412.8", "AGE s", "59.0")),
+        for width, expected in ((54, ("GS kt", "412.8", "AGE s", "59.0")),
+                                (70, ("GS kt", "412.8", "AGE s", "59.0")),
                                 (94, ("LAT deg", "LON deg", "-89.12345", "-179.12345"))):
             with self.subTest(width=width):
                 app = App(lambda: None, headless=True, size=(width, 20))
@@ -55,8 +59,8 @@ class AircraftTableTests(unittest.TestCase):
                "lon": -179.12345, "_range_nm": 123.4, "_bearing_deg": 270}
         for width, has_range, motion, position in (
                 (47, False, False, False), (48, True, False, False),
-                (56, True, False, False), (70, True, False, False),
-                (80, True, False, False), (81, True, True, False),
+                (56, True, False, False), (63, True, False, False),
+                (64, True, True, False), (80, True, True, False), (81, True, True, False),
                 (103, True, True, False), (104, True, True, True)):
             with self.subTest(width=width):
                 header = aircraft_view.table_header(width, receiver=True)
@@ -67,6 +71,7 @@ class AircraftTableTests(unittest.TestCase):
                 self.assertEqual("123.4" in line, has_range)
                 self.assertEqual("GS kt" in header, motion)
                 self.assertEqual("412.8" in line, motion)
+                self.assertEqual("SQUAWK" in header, width >= 81)
                 self.assertEqual("LON deg" in header, position)
                 self.assertEqual("-179.12345" in line, position)
 

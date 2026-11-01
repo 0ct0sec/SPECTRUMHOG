@@ -1366,6 +1366,25 @@ class App:
         self.overlay.title = "AIRCRAFT " + self._aircraft_detail.upper()
         if self._aircraft_replay_at is not None:
             self.overlay.title += " | REPLAY"
+        else:
+            with self.lock:
+                s = self.state
+                snapshot = s.aircraft_snapshot
+                if s.paused:
+                    status = "PAUSED"
+                elif not s.connected:
+                    status = "OFFLINE"
+                elif s.aircraft_listen:
+                    status = "LISTENING"
+                elif s.aircraft_error:
+                    status = "DECODER ERROR"
+                elif snapshot is None or not snapshot.source_time:
+                    status = "WAITING"
+                elif not aircraft_view.source_is_fresh(snapshot):
+                    status = "STALE"
+                else:
+                    status = "LIVE"
+            self.overlay.title += " | " + status
         # The generic overlay appends a scroll indicator to this footer.
         self.overlay.footer = widgets.fit_hints(
             [("Left/Right browse", 0), ("Up/Down scroll", 1), ("Esc close", 0)], self.overlay.width - 8)
@@ -1646,7 +1665,7 @@ class App:
                 receiver, label, receiver_expires_at = self._aircraft_reference(now)
                 with self.lock:
                     snapshot = s.aircraft_snapshot
-                    available = s.connected and not s.paused and not s.aircraft_error
+                    available = s.connected and not s.paused and not s.aircraft_error and not s.aircraft_listen
                 self._aircraft_history.observe(snapshot, now=now, receiver=receiver, receiver_label=label,
                                                receiver_expires_at=receiver_expires_at,
                                                available=available and aircraft_view.source_is_fresh(snapshot, now))

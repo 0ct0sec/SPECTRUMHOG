@@ -1452,13 +1452,16 @@ class Engine(threading.Thread):
         mhz = s.aircraft_comms_mhz
         if not VOICE_MIN_MHZ <= mhz <= VOICE_MAX_MHZ:
             raise HogError("Airband audio tunes 29.05 to 1740 MHz")
-        if self._fm_audio_error:
-            # The sound device failed, not the radio. Keep the error on
-            # screen; leaving and re-entering listening retries playback.
-            self._drain_cmds(0.1)
-            return
         if s.aircraft_scan and not s.aircraft_scan_holding:
             self._airband_scan_window()
+            return
+        if self._fm_audio_error:
+            # The sound device failed, not the receiver's scan. A parked
+            # channel waits for next/skip; without audio samples there is no
+            # observed silence with which to expire its reply wait.
+            with self.lock:
+                s.fm_status = self._fm_audio_error
+            self._drain_cmds(0.1)
             return
         key = ("AIRBAND", mhz, s.gain, s.bandwidth)
         lo = round(mhz + fm.LO_OFFSET_MHZ, 6)
@@ -1565,6 +1568,7 @@ class Engine(threading.Thread):
         previous_error = self._aircraft_acquisition_error
         self.radio.set_freq(centre)
         cap = self.radio.capture(airband.SCAN_SAMPLES, 0)
+        acquired_at = time.monotonic()
         if (cap.rate_hz != fm.SAMPLE_RATE or not math.isfinite(cap.mhz) or
                 abs(cap.mhz - centre) > 1e-6 or cap.n != airband.SCAN_SAMPLES or
                 not isinstance(cap.iq, bytes) or len(cap.iq) != 2 * cap.n):
@@ -1575,7 +1579,6 @@ class Engine(threading.Thread):
                 or s.paused or s.aircraft_scan_holding
                 or settings != (self._airband_scan_generation, s.gain, s.bandwidth, s.voice_squelch_db)):
             return
-        now = time.monotonic()
         self._airband_scan_index = index + 1
         with self.lock:
             # A valid window confirms acquisition recovery even with no hits.
@@ -1587,7 +1590,7 @@ class Engine(threading.Thread):
             if hits:
                 found = {mhz for mhz, _ in hits}
                 recent = [hit for hit in s.aircraft_scan_hits if hit[0] not in found]
-                s.aircraft_scan_hits = tuple([(mhz, snr, now) for mhz, snr in hits] + recent)[:8]
+                s.aircraft_scan_hits = tuple([(mhz, snr, acquired_at) for mhz, snr in hits] + recent)[:8]
             candidates = [hit for hit in hits if hit[0] not in self._airband_skip]
             if candidates:
                 mhz, snr = candidates[0]

@@ -244,7 +244,8 @@ other audio modes. The aircraft already on screen keep aging, the status
 line says that decoding is paused, and the rewind history records a
 reception gap. Esc or `L` closes the panel and restarts 1090 MHz decoding
 from a fresh stream; aircraft reappear as new messages arrive. The panel
-shows the channel, squelch state, estimated SNR and volume; paused or
+shows the channel, squelch state, estimated SNR, volume and receiver gain
+(in dB for manual gain, or `AGC` for automatic gain); paused or
 disconnected reception hides old signal readings. Readings also disappear
 after five seconds without a fresh audio block, with a `STALE` notice.
 A failed I/Q save stays visible while fresh audio readings continue. Opening
@@ -305,6 +306,10 @@ While listening, the squelch compares the tuned channel with noise references
 therefore need not silence the wanted voice. Interference on both references
 can still hold the squelch closed; `,` lowers the threshold and 0 dB monitors
 continuously. These levels estimate signal/noise, not speech intelligibility.
+The audio gate follows the speech filter's 5 ms delay, keeping the noise
+just before a transmission out of its opening syllable. AM level tracking
+also reduces clipping as a carrier arrives. Signal readings and the scan's
+reply wait still use the received samples without that delay.
 
 ```
 /usr/bin/python3 -m hog --radio aiov2 --mode ADSB --airband 121.5 --squelch 8
@@ -530,14 +535,17 @@ control run decoded no aircraft. These checks do not establish receiver
 sensitivity or validate position accuracy.
 
 Airband listening from aircraft mode checked on the installed AIO v2 on
-2026-10-31: a 34-second headless run decoded 1090 MHz through readsb at
-about 4.8 MB/s, switched with `L` to 121.500 MHz AM audio within one second
-(squelch closed, estimated SNR about 0 dB, playback through the default ALSA
-output), stepped to 121.525 MHz, and returned with Esc to a restarted
-decoder without reported stream, decoder or audio errors. No aircraft or
-airband transmissions were received during that run, so it checks the
-retune and stream handover, not voice reception. The airband scan was
-checked the same day: a full ten-window pass took 1.13 seconds, and with an
+2026-11-01: a 32-second headless UI run received aircraft before and after
+AM listening, sustaining about 4.8 MB/s while streaming. Default ALSA playback
+stayed unmuted at 50% application volume. The run passed `L` listening,
+continuous monitoring, manual gain and AGC, pause/resume, scan next and
+lockout, numbered hit recall, entry of 121.508333 MHz and Esc back to readsb,
+without reported stream, decoder or audio errors. Panel readouts were also
+checked at 40x12 and 80x24. Synthetic AM bursts verify reduced onset noise
+and clipping; intelligible live pilot/controller speech was not established.
+
+The airband scan was checked on 2026-10-31: a full ten-window pass took
+1.13 seconds, and with an
 8 dB squelch the receiver reported steady carriers at 120.000, 125.000,
 122.875, 132.475 and 133.675 MHz on every pass at both automatic and 20 dB
 gain. These are local spurs, which is what the `n` lock-out is for. In a

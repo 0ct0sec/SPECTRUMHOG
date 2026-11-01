@@ -25,11 +25,13 @@ class Demodulator:
     """2.4 MS/s I/Q to 48 kHz mono; preserve one instance per contiguous stream.
 
     NFM uses 2.5 kHz nominal deviation and 530 us de-emphasis. AM uses envelope
-    detection with carrier tracking. Both have a 300 Hz to 3 kHz speech
-    filter. ``squelch_db <= 0`` monitors the channel continuously; the gate
-    has up to 3 dB hysteresis, a 100 ms hold and a short fade. Allow 20 ms
-    for the power estimates to settle before opening on a new stream.
-    ``snr_db`` and ``squelch_open`` describe the latest sample.
+    detection with carrier tracking and RMS normalization. Both have a
+    300 Hz to 3 kHz speech filter. ``squelch_db <= 0`` monitors the channel
+    continuously; the gate has up to 3 dB hysteresis, a 100 ms hold and a short
+    fade. Allow 20 ms for the power estimates to settle before opening on a
+    new stream.
+    The output gate follows the speech filter's 5 ms delay; ``snr_db`` and
+    ``squelch_open`` describe the latest sample before that delay.
     ``squelch_closed_samples`` counts consecutive closed-squelch samples at
     AUDIO_RATE, excluding startup settling. An open sample resets the count,
     including the gate's hold and continuous monitoring; empty input does
@@ -67,6 +69,11 @@ class Demodulator:
         speech_filter = (fm._lowpass(481, 3_000, AUDIO_RATE)
                          - fm._lowpass(481, 300, AUDIO_RATE))
         self._audio = fm._Decimator(speech_filter, 1, np.float32)
+        # The detector sees channel samples before the speech FIR delays
+        # them. Delay its gain by the same amount, or an arriving carrier
+        # opens the gate onto the preceding noise still inside that filter.
+        self._gate_delay = np.full((len(speech_filter) - 1) // 2,
+                                   float(self.squelch_open), dtype=np.float32)
         self._previous = np.complex64(0)
         self._carrier = 0.0
         self._signal_power = self._noise_power = self._noise_lower_power = 0.0
@@ -165,7 +172,9 @@ class Demodulator:
             if self.mode == "AM":
                 # The floor avoids amplifying vanishing RF/numerical residue.
                 carrier = smoothing * carrier + (1 - smoothing) * value
-                value = max(-2.0, min(2.0, (value - carrier) / max(carrier, 1e-4)))
+                # RMS rises faster than the mean on a new carrier, limiting
+                # first-syllable overload while the mean still tracks DC.
+                value = max(-2.0, min(2.0, (value - carrier) / max(math.sqrt(power), 1e-4)))
             else:
                 last = (1 - deemphasis) * value + deemphasis * last
                 # Restore useful voice level after de-emphasis; output still
@@ -185,4 +194,6 @@ class Demodulator:
         reference = max(min(background, background_lower), 1e-12)
         self.snr_db = max(-60.0, min(60.0, 10 * math.log10(max(power, 1e-18) / reference)))
         audio = self._audio.process(audio)
-        return (np.clip(audio, -1, 1) * gains).astype(np.float32)
+        pending_gains = np.concatenate((self._gate_delay, gains))
+        self._gate_delay = pending_gains[len(gains):].copy()
+        return (np.clip(audio, -1, 1) * pending_gains[:len(gains)]).astype(np.float32)

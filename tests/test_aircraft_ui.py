@@ -280,6 +280,63 @@ class AircraftUITests(unittest.TestCase):
         self.app.draw()
         self.assertIn(" | WAITING", self.app.overlay.title)
 
+    def test_detail_rewind_and_live_keep_the_pinned_aircraft_and_scroll(self):
+        self.aircraft()
+        s = self.app.state
+        for at, flight in ((100, "EARLIER"), (110, "LATER")):
+            s.aircraft_snapshot = Snapshot(
+                ({"hex": "ABC123", "flight": flight, "seen": 0},),
+                int(at), at, at, at + 1000, 90)
+            with patch("hog.app.time.monotonic", return_value=at):
+                self.app.draw()
+        with patch("hog.app.time.monotonic", return_value=110):
+            self.press("ENTER", "DOWN")
+            panel = self.app.overlay
+            scroll = panel.scroll
+            self.press("[")
+            self.assertEqual(self.app._aircraft_replay_at, 100)
+            self.assertIs(self.app.overlay, panel)
+            self.assertEqual(self.app._aircraft_detail, "ABC123")
+            self.assertEqual(panel.scroll, scroll)
+            self.assertIn("Callsign: EARLIER", panel.lines)
+            self.assertIn("Replay -00:10 | recorded telemetry", panel.lines)
+            self.assertFalse(s.paused)
+            self.press("}")
+            self.assertIsNone(self.app._aircraft_replay_at)
+            self.assertIn("Callsign: LATER", panel.lines)
+            self.press("{", "\\")
+            self.assertIsNone(self.app._aircraft_replay_at)
+            self.assertNotIn("REPLAY", panel.title)
+
+    def test_detail_pause_and_replay_gap_do_not_present_cached_fields_as_reception(self):
+        self.aircraft()
+        s = self.app.state
+        s.aircraft_snapshot = replace(s.aircraft_snapshot, updated_at=100,
+                                     received_at=100, source_time=1000)
+        with patch("hog.app.time.monotonic", return_value=100):
+            self.app.draw()
+            self.press("ENTER", "SPACE")
+            self.app.draw()
+            self.assertTrue(s.paused)
+            self.assertIn("PAUSED", self.app.overlay.title)
+        with patch("hog.app.time.monotonic", return_value=102):
+            self.app.draw()
+            self.app._aircraft_replay_at = 101
+            for size in ((124, 27), (40, 12)):
+                with self.subTest(size=size):
+                    self.app.scr.resize(size)
+                    self.app.draw()
+                    panel = self.app.overlay
+                    self.assertIn("REPLAY", panel.title)
+                    self.assertIn("reception gap; cached telemetry", " ".join(panel.lines))
+                    self.assertIn("Callsign: SAMPLE1", panel.lines)
+                    self.assertTrue(all(len(line) <= panel.width - 4 for line in panel.lines))
+            self.press("SPACE", "\\")
+            self.app.draw()
+            self.assertFalse(s.paused)
+            self.assertEqual(self.app.overlay_kind, "aircraft")
+            self.assertIn("LIVE", self.app.overlay.title)
+
     def test_undersized_terminal_preserves_airband_reception_gap(self):
         self.aircraft()
         s = self.app.state

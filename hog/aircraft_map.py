@@ -325,6 +325,18 @@ def _telemetry_caption(row):
     return "%s %skt %s" % (altitude, aircraft_view.value(row, "gs", "%.0f"), track_text)
 
 
+def _track_angle(receiver, position, track):
+    """Direction of a ground track after projection onto this chart."""
+    if aircraft_view.number(track) and 0 <= track <= 360:
+        # The chart is not conformal away from the receiver: turn the
+        # sprite to where the track actually leads on screen.
+        here = project(receiver, position.lat, position.lon)
+        ahead = project(receiver, *destination(position.lat, position.lon, track, .1))
+        if here is not None and ahead is not None:
+            return math.atan2(ahead[0] - here[0], ahead[1] - here[1])
+    return None
+
+
 def sidebar_size(w, h):
     """Sidebar width and visible aircraft rows for this chart rectangle."""
     return (32, max(1, h - 7)) if w >= 92 and h >= 10 else (0, 0)
@@ -372,6 +384,10 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         return (p is not None and SUBCOLS <= p[0] < pixels.w - SUBCOLS
                 and SUBROWS // 2 <= p[1] < pixels.h - SUBROWS // 2 and _cell(p) not in reserved)
 
+    def image_fits(image):
+        return (x + image[0] + image[2] <= scr.w
+                and y + image[1] + image[3] + image[4] < scr.h)
+
     landmarks, water_labels = [], []
     map_error = ""
     if receiver is not None:
@@ -401,7 +417,6 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
             p = point(landmark.lat, landmark.lon)
             if inside(p) and (landmark.rank <= rank_limit or landmark.kind == "airport"):
                 landmarks.append((landmark, p))
-                pixels.dot(*p, theme.PURPLE if landmark.kind == "airport" else theme.DIM)
 
     # Keep the receiver discreet. No scope rings, crosshairs or velocity lines.
     rx_cell = _cell((cx, cy))
@@ -409,6 +424,10 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         # A selected aircraft may have left the map or lost its latest fix;
         # its observed path still provides useful context within this view.
         _trail(pixels, (trails or {}).get(selected, ()), point)
+    # A trail often passes directly through an airport. Keep the landmark
+    # pixel visible even when its label has been switched off or crowded out.
+    for landmark, p in landmarks:
+        pixels.dot(*p, theme.PURPLE if landmark.kind == "airport" else theme.DIM)
     visible = []
     for row in rows:
         pos = aircraft_motion.position(row, available=available, replay=replay)
@@ -419,24 +438,36 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
             continue
         chosen = row["hex"] == selected
         ink = theme.YELLOW if chosen else color
-        track, angle = row.get("track"), None
-        if aircraft_view.number(track) and 0 <= track <= 360:
-            # The chart is not conformal away from the receiver: turn the
-            # sprite to where the track actually leads on screen.
-            here = project(receiver, pos.lat, pos.lon)
-            ahead = project(receiver, *destination(pos.lat, pos.lon, track, .1))
-            if here is not None and ahead is not None:
-                angle = math.atan2(ahead[0] - here[0], ahead[1] - here[1])
+        angle = _track_angle(receiver, pos, row.get("track"))
         image = None
         if overlay and angle is not None:
             cells, image = _overlay_plane(p, angle, mw, mh, reserved, scr.cell_px, ink)
             # The screen refuses an image that would scroll it; keep a glyph
             # arrow then rather than reserving cells for nothing.
-            if image is not None and (x + image[0] + image[2] > scr.w or y + image[1] + image[3] + image[4] >= scr.h):
+            if image is not None and not image_fits(image):
                 image = None
         if image is None:
             cells = _plane(p, angle, mw, mh, reserved)
         visible.append((row, p, ink, cells, pos, image))
+
+    visible.sort(key=lambda item: item[0]["hex"] == selected)
+    # Sixel images are emitted after all text. Cut holes for higher-priority
+    # glyph aircraft (unknown track or an edge fallback), otherwise a lower
+    # arrow would cover their marker while its hit cell still selected them.
+    glyph_cells = set()
+    for i in range(len(visible) - 1, -1, -1):
+        row, p, ink, cells, pos, image = visible[i]
+        if image is None:
+            glyph_cells.update(cells)
+        elif glyph_cells.intersection(cells):
+            angle = _track_angle(receiver, pos, row.get("track"))
+            cells, image = _overlay_plane(p, angle, mw, mh, reserved | glyph_cells, scr.cell_px, ink)
+            # Cropping its top changes the sixel band alignment, so even a
+            # smaller footprint can spill farther down than the original.
+            if image is not None and not image_fits(image):
+                cells, image = _plane(p, angle, mw, mh, reserved), None
+                glyph_cells.update(cells)
+            visible[i] = row, p, ink, cells, pos, image
 
     pixels.draw(scr, x, y)
     scr.put(x, y, caption, theme.CYAN, theme.BG, maxw=mw)
@@ -523,7 +554,7 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
     # Estimate captions/badges reserve their own cells beside the arrows.
     # Overlays go on last, above the text they must not be hidden by.
     overlays = []
-    for row, p, ink, cells, pos, image in sorted(visible, key=lambda item: item[0]["hex"] == selected):
+    for row, p, ink, cells, pos, image in visible:
         for (px, py), mask in cells.items():
             if mask is not None:
                 scr.cell(x + px, y + py, ARROW_GLYPHS[mask] if mask else "✈", ink, theme.BG, row["hex"] == selected)

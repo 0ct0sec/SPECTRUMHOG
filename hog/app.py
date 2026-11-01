@@ -1056,6 +1056,11 @@ class App:
                 return
             if key in ("ESC", "q"):
                 self.overlay = None
+            elif self.overlay_kind == "aircraft" and key in ("[", "]", "{", "}", "\\"):
+                self._seek_aircraft(key)
+                self._refresh_aircraft_overlay()
+            elif self.overlay_kind == "aircraft" and key == "SPACE":
+                e.post("control", key)
             elif self.overlay_kind == "aircraft" and key in ("LEFT", "RIGHT"):
                 rows = self._aircraft_rows()
                 if rows:
@@ -1367,8 +1372,15 @@ class App:
         row = next((row for row in rows if row["hex"] == self._aircraft_detail), None)
         self.overlay.width = min(self.scr.w - 4, 82)
         self.overlay.title = "AIRCRAFT " + self._aircraft_detail.upper()
+        replay_lines = []
         if self._aircraft_replay_at is not None:
             self.overlay.title += " | REPLAY"
+            frame = self._aircraft_history.frame(self._aircraft_replay_at)
+            age = max(0, int(time.monotonic() - frame.at))
+            replay_lines = wrap_lines([
+                "Replay -%02d:%02d | %s" % (*divmod(age, 60),
+                    "recorded telemetry" if frame.available else "reception gap; cached telemetry")
+            ], self.overlay.width - 4) + [""]
         else:
             with self.lock:
                 s = self.state
@@ -1390,8 +1402,9 @@ class App:
             self.overlay.title += " | " + status
         # The generic overlay appends a scroll indicator to this footer.
         self.overlay.footer = widgets.fit_hints(
-            [("Left/Right browse", 0), ("Up/Down scroll", 1), ("Esc close", 0)], self.overlay.width - 8)
-        self.overlay.lines = aircraft_view.detail_lines(row, self.overlay.width - 4)
+            [("Left/Right browse", 0), ("Up/Down scroll", 1), ("[/] rewind", 2),
+             ("\\ live", 2), ("Space pause", 3), ("Esc close", 0)], self.overlay.width - 8)
+        self.overlay.lines = replay_lines + aircraft_view.detail_lines(row, self.overlay.width - 4)
 
     def _draw_aircraft(self, x, y, w, h, snapshot, status, paused, connected, error, decoder_error,
                        receiver=None, listening=False, comms_mhz=None, scanning=False):

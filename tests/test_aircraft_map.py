@@ -343,6 +343,24 @@ class MapGeometryTests(unittest.TestCase):
                 self.assertFalse(any(ink == aircraft_map._TRAIL_COLOR
                                      for row in scr.cells for _, ink, _, _ in row))
 
+    def test_selected_trail_preserves_landmark_pixels_without_labels(self):
+        trail = ((TrailPoint(100, .2, -.5), TrailPoint(101, .2, .5)),)
+        for kind, expected in (("airport", theme.PURPLE), ("city", theme.DIM)):
+            with self.subTest(kind=kind):
+                scr = Screen(out=io.StringIO())
+                self.addCleanup(scr.out.close)
+                scr.resize((80, 24))
+                landmark = aircraft_map_data.Landmark(kind, "Crossing", .2, 0, 1)
+                geography = aircraft_map_data.MapData(landmarks=(landmark,))
+                with patch("hog.aircraft_map._geography", return_value=geography):
+                    aircraft_map.draw(scr, 0, 0, 80, 24, receiver=(0, 0),
+                                      rows=[{"hex": "ABC123"}], selected="ABC123",
+                                      trails={"ABC123": trail}, labels=False)
+                self.assertTrue(any(char in aircraft_map.PIXEL_GLYPHS and ink == expected
+                                    for row in scr.cells for char, ink, _, _ in row))
+                self.assertTrue(any(char in aircraft_map.PIXEL_GLYPHS and ink == aircraft_map._TRAIL_COLOR
+                                    for row in scr.cells for char, ink, _, _ in row))
+
 
 class AircraftMapUITests(unittest.TestCase):
     def setUp(self):
@@ -725,6 +743,39 @@ class OverlayArrowTests(unittest.TestCase):
         self.assertEqual(scr.images, [])
         self.assertTrue(targets)
 
+    def test_overlay_keeps_higher_priority_unknown_track_marker_visible(self):
+        # The terminal emits graphics after text, even when the text belongs
+        # to the selected aircraft. Inspect actual encoded pixels, not merely
+        # the text canvas and targets that already claimed the hidden marker.
+        for selected in ("AAAAAA", None):
+            with self.subTest(selected=selected):
+                scr = self.screen()
+                rows = [{"hex": "BBBBBB", "lat": .1, "lon": .1, "track": 0},
+                        {"hex": "AAAAAA", "lat": .1, "lon": .1}]
+                encoded = {}
+                encode = aircraft_map.sixel.encode
+
+                def record(levels, palette):
+                    payload = encode(levels, palette)
+                    encoded[payload] = levels.copy()
+                    return payload
+
+                aircraft_map._overlay_payload.cache_clear()
+                with patch("hog.aircraft_map._geography", return_value=aircraft_map_data.MapData()), \
+                        patch("hog.aircraft_map.sixel.encode", side_effect=record):
+                    targets = aircraft_map.draw(scr, 0, 0, 80, 24, receiver=(0, 0), rows=rows,
+                                                selected=selected, labels=False)
+                marker = next((x, y) for x, y, address in targets
+                              if address == "AAAAAA" and scr.cells[y][x][0] == "✈")
+                self.assertEqual(len(scr.images), 1)
+                for x, y, _, _, payload, _ in scr.images:
+                    yy, xx = np.nonzero(encoded[payload])
+                    painted = {(x + int(px) // self.CELL[0], y + int(py) // self.CELL[1])
+                               for px, py in zip(xx, yy)}
+                    self.assertTrue(painted)
+                    self.assertNotIn(marker, painted)
+                    self.assertTrue(all((px, py, "BBBBBB") in targets for px, py in painted))
+
     def test_overlay_that_would_scroll_the_terminal_falls_back_to_glyphs(self):
         # A map running off the bottom of the screen: a plane along its lowest
         # rows keeps a glyph arrow, one in the middle keeps its overlay.
@@ -740,3 +791,34 @@ class OverlayArrowTests(unittest.TestCase):
         self.assertTrue(any(a == "MIDDLE" for _, _, a in targets))
         for x, y, w, h, _, _ in scr.images:
             self.assertLess(y + h, scr.h - 1)
+
+    def test_recropped_overlay_rechecks_scroll_limit_and_preserves_selected_glyph(self):
+        scr = self.screen((80, 24))
+        scr.cell_px = (8, 16)
+
+        def position(px, py):
+            # In this 80x24 chart, the map has 160x44 pixels and .82/.41
+            # east/north pixels per NM. Use actual geographic coordinates.
+            east, north = (px - 79.5) / .82, (21.5 - py) / .41
+            return aircraft_map.destination(0, 0, aircraft_map.math.degrees(
+                aircraft_map.math.atan2(east, north)), aircraft_map.math.hypot(east, north))
+
+        lat, lon = position(60, 30)
+        selected_lat, selected_lon = position(60, 26)
+        rows = [{"hex": "NORTH1", "lat": lat, "lon": lon, "track": 0},
+                {"hex": "SELECT", "lat": selected_lat, "lon": selected_lon}]
+        # Removing the top arrow cell changes its sixel band alignment: the
+        # first image fits, but the recropped image would reach the last row.
+        full = aircraft_map._overlay_plane((60, 30), 0, 80, 22, set(), scr.cell_px, theme.LIME)[1]
+        clipped = aircraft_map._overlay_plane((60, 30), 0, 80, 22, {(30, 13)}, scr.cell_px, theme.LIME)[1]
+        self.assertLess(7 + full[1] + full[3] + full[4], scr.h)
+        self.assertGreaterEqual(7 + clipped[1] + clipped[3] + clipped[4], scr.h)
+        with patch("hog.aircraft_map._geography", return_value=aircraft_map_data.MapData()):
+            targets = aircraft_map.draw(scr, 0, 7, 80, 24, receiver=(0, 0), rows=rows,
+                                        selected="SELECT", labels=False)
+        self.assertEqual(scr.images, [])
+        self.assertEqual(scr.cells[20][30][0], "✈")
+        self.assertIn((30, 20, "SELECT"), targets)
+        north = [(x, y) for x, y, address in targets if address == "NORTH1"]
+        self.assertTrue(north)
+        self.assertTrue(all(scr.cells[y][x][0] in aircraft_map.PIXEL_GLYPHS for x, y in north))

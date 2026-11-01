@@ -90,6 +90,39 @@ class AirbandControlsTests(unittest.TestCase):
             self.assertTrue(e.state.aircraft_scan_holding)
         e.radio.stop_stream.assert_not_called()
 
+    def test_reselecting_current_channel_reports_stopped_scan_without_new_audio(self):
+        for parked in (False, True):
+            with self.subTest(parked=parked):
+                e = self.engine()
+                if parked:
+                    e._comms_once()
+                    e._comms_once()
+                channel = e.state.aircraft_comms_mhz
+                key, demod = e._fm_key, e._fm_demod
+                e.radio.stop_stream.reset_mock()
+                self.assertTrue(e._apply("aircraft_comms", (channel,)))
+                self.assertFalse(e.state.aircraft_scan)
+                self.assertEqual(e.state.fm_status, "Scan stopped at %s MHz" % airband_frequency(channel))
+                self.assertEqual(e._fm_key, key)
+                self.assertIs(e._fm_demod, demod)
+                e.radio.stop_stream.assert_not_called()
+
+    def test_repeated_resume_preserves_parked_audio_and_quiet_wait(self):
+        e = self.engine()
+        e._comms_once()
+        e._comms_once()
+        key, demod = e._fm_key, e._fm_demod
+        self.demod.squelch_open = False
+        self.demod.squelch_closed_samples = 2 * fm.AUDIO_RATE
+        e.radio.stop_stream.reset_mock()
+        e.post("paused", False)
+        e._comms_once()
+        self.assertEqual(e._fm_key, key)
+        self.assertIs(e._fm_demod, demod)
+        self.assertIn("scan resumes in 1 s", e.state.fm_status)
+        self.assertEqual(self.output.write.call_count, 2)
+        e.radio.stop_stream.assert_not_called()
+
     def test_reply_wait_keeps_queued_intent_and_survives_panel_reentry(self):
         e = self.engine()
         for _ in range(3):

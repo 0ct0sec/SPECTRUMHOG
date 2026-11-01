@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from hog import aircraft_view
-from hog.aircraft import Snapshot
+from hog.aircraft import Snapshot, normalize_snapshot
 from hog.app import App
 from hog.engine import configure_start
 from hog.radios import AIOV2_PROFILE
@@ -74,6 +74,56 @@ class AircraftTableTests(unittest.TestCase):
                 self.assertEqual("SQUAWK" in header, width >= 81)
                 self.assertEqual("LON deg" in header, position)
                 self.assertEqual("-179.12345" in line, position)
+
+
+class AircraftDetailTests(unittest.TestCase):
+    def test_decoder_identity_and_field_sources_reach_telemetry(self):
+        snapshot = normalize_snapshot({
+            "now": 1000, "messages": 10, "aircraft": [{
+                "hex": "ABC123", "seen": 0, "flight": "TEST123 ",
+                "r": "SP-TEST", "t": "A320", "desc": "Airbus A320",
+                "lat": 50, "lon": 20, "seen_pos": 0, "alt_baro": 12000,
+                "mlat": ["lat", "lon", "invalid"], "tisb": ["alt_baro"],
+            }],
+        }, wall_time=1000, monotonic=100)
+        row = aircraft_view.rows(snapshot, 100)[0]
+        lines = aircraft_view.detail_lines(row, 80)
+        for line in ("Callsign: TEST123", "Registration: SP-TEST", "Aircraft type: A320",
+                     "Description: Airbus A320", "MLAT fields: lat, lon",
+                     "TIS-B fields: alt_baro"):
+            self.assertIn(line, lines)
+        self.assertNotIn("invalid", "\n".join(lines))
+        self.assertEqual(snapshot.aircraft[0]["mlat"], ("lat", "lon"))
+
+    def test_unavailable_identity_and_expired_position_sources_are_omitted(self):
+        snapshot = Snapshot(({"hex": "ABC123", "seen": 0, "seen_pos": 59,
+                              "lat": 50, "lon": 20, "r": "", "t": " ",
+                              "mlat": ("lat", "lon"), "tisb": (), "nav_modes": ()},),
+                            10, 100, 100, 1000)
+        row = aircraft_view.rows(snapshot, 102)[0]
+        lines = aircraft_view.detail_lines(row, 80)
+        self.assertIn("Position (lat, lon): --", lines)
+        self.assertIn("Position age: 61.0 s (expired)", lines)
+        self.assertIn("Navigation modes: --", lines)
+        for label in ("Registration:", "Aircraft type:", "Description:", "MLAT fields:", "TIS-B fields:"):
+            self.assertFalse(any(line.startswith(label) for line in lines))
+
+    def test_fresh_source_has_a_finite_nonnegative_age(self):
+        source = Snapshot((), 10, 100, 100, 1000)
+        self.assertTrue(aircraft_view.source_is_fresh(source, 100))
+        self.assertTrue(aircraft_view.source_is_fresh(source, 105))
+        for now in (99.9, 105.1, float("nan"), float("inf"), True):
+            with self.subTest(now=now):
+                self.assertFalse(aircraft_view.source_is_fresh(source, now))
+        for timestamp in (0, float("nan"), float("inf"), True):
+            with self.subTest(timestamp=timestamp):
+                self.assertFalse(aircraft_view.source_is_fresh(
+                    Snapshot((), 10, 100, 100, timestamp), 100))
+        for updated_at in (float("nan"), float("inf"), True):
+            with self.subTest(updated_at=updated_at):
+                self.assertFalse(aircraft_view.source_is_fresh(
+                    Snapshot((), 10, updated_at, 100, 1000), 100))
+        self.assertFalse(aircraft_view.source_is_fresh(None, 100))
 
 
 class AircraftNavigationTests(unittest.TestCase):

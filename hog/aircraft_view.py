@@ -33,6 +33,7 @@ def help_lines(width):
         "Click a list row, map arrow or caption to select it.",
         "PgUp/PgDn pages the list; Home/End selects its ends.",
         "Telemetry: Left/Right previous/next aircraft; Up/Down scroll; Esc close.",
+        "Telemetry also accepts [ ] { } \\ for replay and Space to pause reception.",
         "s sorts: address, recent, altitude, range, signal.",
         "f filters: all, positioned, airborne, ground.",
         "Missing values sort last; unknown flight status stays unknown.",
@@ -61,7 +62,9 @@ def help_lines(width):
 
 def source_is_fresh(snapshot, now=None):
     now = time.monotonic() if now is None else now
-    return snapshot is not None and snapshot.source_time > 0 and now - snapshot.updated_at <= SOURCE_TTL
+    return (snapshot is not None and number(now) and number(snapshot.source_time)
+            and snapshot.source_time > 0 and number(snapshot.updated_at)
+            and 0 <= now - snapshot.updated_at <= SOURCE_TTL)
 
 
 def number(value):
@@ -228,6 +231,11 @@ def detail_lines(row, width):
     lines = [
         "Address: %s%s" % (value(row, "hex").upper(), " (non-ICAO)" if str(row.get("hex", "")).startswith("~") else ""),
         "Callsign: " + value(row, "flight"),
+    ]
+    for key, label in (("r", "Registration"), ("t", "Aircraft type"), ("desc", "Description")):
+        if value(row, key) != "--":
+            lines.append(label + ": " + value(row, key))
+    lines += [
         "Last message: " + value(row, "_age", "%.1f", " s ago"),
         "Source: " + value(row, "type"),
         "Barometric altitude: " + value(row, "alt_baro", "%.0f", " ft"),
@@ -244,6 +252,14 @@ def detail_lines(row, width):
         "Messages: " + value(row, "messages", "%.0f"),
         "Signal: " + value(row, "rssi", "%.1f", " dBFS"),
     ]
+    for key, label in (("mlat", "MLAT fields"), ("tisb", "TIS-B fields")):
+        fields = row.get(key)
+        if isinstance(fields, (list, tuple)):
+            # Positions can expire while the aircraft remains in the list.
+            # Annotate only fields which still have a displayed value.
+            fields = [field for field in fields if isinstance(field, str) and field in row]
+            if fields:
+                lines.append(label + ": " + ", ".join(clean_text(field, 32) for field in fields))
     if "_receiver" in row:
         receiver = row["_receiver"]
         receiver_text = ("%.6f, %.6f" % tuple(receiver)
@@ -284,7 +300,8 @@ def detail_lines(row, width):
         if key in row:
             lines.append(label + ": " + value(row, key, fmt, unit))
     if isinstance(row.get("nav_modes"), (list, tuple)):
-        lines.append("Navigation modes: " + ", ".join(clean_text(str(item), 32) for item in row["nav_modes"]))
+        modes = ", ".join(clean_text(str(item), 32) for item in row["nav_modes"])
+        lines.append("Navigation modes: " + (modes or "--"))
     lines += ["", "-- means unavailable; fields expire in the decoder.",
               "1090 MHz Mode S / ADS-B reception; no 978 MHz UAT.",
               "Signal is relative dBFS, not calibrated dBm."]

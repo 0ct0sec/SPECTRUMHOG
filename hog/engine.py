@@ -560,6 +560,7 @@ class Engine(threading.Thread):
                     with self.lock:
                         # Manual tuning ends a scan, as it ends a broadcast seek.
                         self._cancel_airband_scan()
+                        s.fm_status = "Scan stopped at %s MHz" % airband_frequency(s.aircraft_comms_mhz)
                         s.aircraft_status = airband_listening_status(s.aircraft_comms_mhz)
                 if mhz == s.aircraft_comms_mhz:
                     return scanning
@@ -860,6 +861,10 @@ class Engine(threading.Thread):
                 if s.mode in (*AUDIO_MODES, "ADSB", "TETRA") and cmd in ("rate", "nfft", "navg", "continuous"):
                     return False
                 if cmd == "paused":
+                    if s.paused == args[0]:
+                        # Setting an already-current pause state is not an
+                        # acquisition gap and must retain decoder/audio state.
+                        return False
                     self._stop_streams()
                 with self.lock:
                     if cmd in ("rate", "nfft", "navg", "continuous") and getattr(s, cmd) != args[0] and s.mode == "LIVE":
@@ -1516,7 +1521,7 @@ class Engine(threading.Thread):
                     remaining_samples = (round(s.aircraft_scan_delay_s * voice.AUDIO_RATE)
                                          - self._fm_demod.squelch_closed_samples)
                     if s.voice_squelch_open:
-                        s.fm_status = "Scan stopped - airband AM voice"
+                        s.fm_status = "Scan holding - airband AM voice"
                     elif remaining_samples <= 0:
                         resume = True
                         s.aircraft_scan_holding = False

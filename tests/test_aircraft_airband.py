@@ -234,7 +234,8 @@ class AirbandEngineTests(unittest.TestCase):
         self.activity.assert_not_called()
         self.assertEqual(e.radio.set_freq.call_args.args, (123.2,))
         self.assertEqual(self.output.write.call_count, 2)
-        self.assertEqual(e.state.fm_status, "Scan stopped - airband AM voice")
+        self.assertEqual(e.state.fm_status, "Scan holding - airband AM voice")
+        self.assertTrue(e.state.aircraft_scan_holding)
         self.assertEqual(e.state.centre_mhz, 1090)
         self.decoder.start.assert_not_called()
 

@@ -192,6 +192,60 @@ class AirbandControlsTests(unittest.TestCase):
                 self.assertFalse(e.state.aircraft_scan_holding)
                 self.assertEqual(e.state.aircraft_scan_position, 0)
 
+    def test_acquisition_gap_discards_pending_window_and_retries_it(self):
+        commands = (
+            (("paused", True), ("paused", False)),
+            (("gain", 4), ("gain", None)),
+            (("capture", 16384),),
+        )
+        for pending in commands:
+            with self.subTest(commands=pending):
+                e = self.engine()
+                capture = e.radio.capture.side_effect
+                first = True
+
+                def queued_capture(*args):
+                    nonlocal first
+                    cap = capture(*args)
+                    if first:
+                        first = False
+                        for command, value in pending:
+                            e.post(command, value)
+                    return cap
+
+                e.radio.capture.side_effect = queued_capture
+                with patch.object(e, "_capture"):
+                    e._comms_once()
+                    self.assertEqual(e.state.aircraft_comms_mhz, 121.5)
+                    self.assertEqual(e.state.aircraft_scan_hits, ())
+                    self.assertFalse(e.state.aircraft_scan_holding)
+                    self.assertEqual(e.state.aircraft_scan_position, 0)
+                    first_tune = e.radio.set_freq.call_args
+                    e._comms_once()
+                self.assertEqual(e.radio.set_freq.call_count, 2)
+                self.assertEqual(e.radio.set_freq.call_args, first_tune)
+                self.assertTrue(e.state.aircraft_scan_holding)
+                self.assertEqual(e.state.aircraft_comms_mhz, 121.508333)
+                self.assertEqual(e.state.aircraft_scan_position, 2)
+
+    def test_harmless_controls_preserve_pending_window(self):
+        e = self.engine()
+        capture = e.radio.capture.side_effect
+
+        def queued_capture(*args):
+            cap = capture(*args)
+            e.post("aircraft_scan_delay")
+            e.post("fm_volume", 0.1)
+            e.post("gain", e.state.gain)
+            return cap
+
+        e.radio.capture.side_effect = queued_capture
+        e._comms_once()
+        self.assertTrue(e.state.aircraft_scan_holding)
+        self.assertEqual(e.state.aircraft_comms_mhz, 121.508333)
+        self.assertEqual(e.state.aircraft_scan_position, 2)
+        self.assertEqual(e.state.aircraft_scan_delay_s, 5.0)
+
     def test_fractional_carrier_statuses_preserve_tuning_precision(self):
         e = self.engine()
         e._comms_once()

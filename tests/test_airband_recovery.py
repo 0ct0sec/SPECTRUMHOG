@@ -140,6 +140,24 @@ class AirbandRecoveryTests(unittest.TestCase):
         self.assertEqual(self.serve_windows(engine, 2), ["timeout: scan capture", ""])
         self.assertEqual(engine.state.aircraft_scan_position, 2)
 
+    def test_acquisition_gap_waits_for_a_fresh_window_to_claim_recovery(self):
+        commands = (
+            (("paused", True), ("paused", False)),
+            (("gain", 4), ("gain", None)),
+            (("capture", 16384),),
+        )
+        for pending in commands:
+            with self.subTest(commands=pending):
+                engine = self.engine()
+                self.fail_once(engine, HogTimeout("scan capture"), pending)
+                with patch.object(engine, "_capture"):
+                    self.assertEqual(self.serve_windows(engine, 2), ["timeout: scan capture", ""])
+                self.assertEqual(engine.radio.capture.call_count, 3)
+                self.assertEqual(engine.state.aircraft_scan_position, 2)
+                self.assertEqual(engine.radio.set_freq.call_args_list[-2:],
+                                 [engine.radio.set_freq.call_args] * 2)
+                self.assertEqual(engine._airband_scan_error, "")
+
 
 if __name__ == "__main__":
     unittest.main()

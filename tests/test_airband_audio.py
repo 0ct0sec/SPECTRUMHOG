@@ -8,7 +8,7 @@ import numpy as np
 
 from hog import fm
 from hog.engine import Engine, State
-from hog.proto import Capture
+from hog.proto import Capture, HogProtocolError, HogTimeout
 from hog.radios import AIOV2_PROFILE
 
 
@@ -110,6 +110,65 @@ class AirbandAudioTests(unittest.TestCase):
             self.assertLess(demod.squelch_closed_samples, fm.AUDIO_RATE)
         else:
             self.fail("scan did not resume after the transmission and reply wait")
+
+    def test_parked_read_recovery_restarts_wait_only_after_a_valid_block(self):
+        failures = (
+            (HogTimeout("parked read"), "timeout: parked read"),
+            (HogProtocolError("parked reply"), "protocol: parked reply"),
+            (None, "Audio stream returned unexpected frequency, sample rate or sample count"),
+        )
+        for failure, error in failures:
+            with self.subTest(error=error):
+                e = self.engine()
+                for _ in range(10):
+                    e._comms_once()
+                previous = e._fm_demod
+                self.assertEqual(previous.squelch_closed_samples, 47_040)
+                channel = e.state.aircraft_comms_mhz
+                read = e.radio.read_stream.side_effect
+                attempts = 0
+                observations = []
+                self.output.write.reset_mock()
+
+                def recovering_read(n, rate):
+                    nonlocal attempts
+                    attempts += 1
+                    if attempts == 1:
+                        if failure is not None:
+                            raise failure
+                        cap = read(n, rate)
+                        return Capture(n, 1, cap.mhz, cap.iq)
+                    if attempts == 2:
+                        # This valid capture is discarded when its queued
+                        # pause is drained; it cannot establish recovery.
+                        e.post("paused", True)
+                    elif attempts > 3:
+                        e.stop_flag = True
+                        self.fail("parked recovery did not finish in three reads")
+                    return read(n, rate)
+
+                def after_block():
+                    observations.append((e.state.error, e._fm_demod,
+                                         e.state.aircraft_scan_holding,
+                                         e.state.aircraft_comms_mhz))
+                    if len(observations) == 1:
+                        e.post("paused", False)
+                    else:
+                        e.post("quit")
+
+                e.radio.read_stream.side_effect = recovering_read
+                with patch.object(e, "_bytes_rate", side_effect=after_block), \
+                        patch.object(e, "_wait", return_value=True):
+                    self.assertFalse(e._serve())
+                self.assertEqual(attempts, 3)
+                self.assertEqual(observations[0], (error, None, True, channel))
+                recovered_error, recovered, holding, recovered_channel = observations[1]
+                self.assertEqual(recovered_error, "")
+                self.assertIsNot(recovered, previous)
+                self.assertEqual(recovered.squelch_closed_samples, 3840)
+                self.assertTrue(holding)
+                self.assertEqual(recovered_channel, channel)
+                self.output.write.assert_called_once()
 
 
 if __name__ == "__main__":

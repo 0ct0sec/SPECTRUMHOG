@@ -74,6 +74,55 @@ class VoiceDemodulatorTests(unittest.TestCase):
                 self.assertTrue(decoder.squelch_open)
                 self.assertGreater(np.std(monitored), 0.01)
 
+    def test_one_occupied_noise_reference_does_not_silence_wanted_voice(self):
+        n = fm.BLOCK_SAMPLES * 3
+        for mode in ("AM", "NFM"):
+            for direction in (-1, 1):
+                with self.subTest(mode=mode, direction=direction):
+                    wanted = transmission(mode, n, amplitude=8)
+                    neighbor = transmission(mode, n, amplitude=70, tone=2000,
+                                            offset=250_000 + direction * 40_000)
+                    decoder = voice.Demodulator(mode)
+                    audio = decoder.process(iq_bytes(wanted + neighbor))[4800:]
+                    self.assertTrue(decoder.squelch_open)
+                    self.assertGreater(decoder.snr_db, 25)
+                    self.assertGreater(np.std(audio), 0.2)
+                    spectrum = np.abs(np.fft.rfft(audio))
+                    frequency = np.fft.rfftfreq(len(audio), 1 / fm.AUDIO_RATE)[spectrum.argmax()]
+                    self.assertAlmostEqual(frequency, 1000, delta=5)
+
+    def test_noise_reference_interference_alone_does_not_open_squelch(self):
+        n = fm.BLOCK_SAMPLES * 3
+        rng = np.random.default_rng(34)
+        noise = rng.normal(0, 2, n) + 1j * rng.normal(0, 2, n)
+        for mode in ("AM", "NFM"):
+            for direction in (-1, 1):
+                with self.subTest(mode=mode, direction=direction):
+                    neighbor = transmission(mode, n, amplitude=70, tone=2000,
+                                            offset=250_000 + direction * 40_000)
+                    decoder = voice.Demodulator(mode)
+                    audio = decoder.process(iq_bytes(noise + neighbor))
+                    self.assertFalse(decoder.squelch_open)
+                    self.assertLess(decoder.snr_db, 3)
+                    np.testing.assert_array_equal(audio, np.zeros(len(audio)))
+
+    def test_reference_selection_survives_uneven_chunks_and_neighbor_changes(self):
+        # Leave each side quiet long enough for its power estimate to settle
+        # after the interferer moves; both estimates are high at the switch.
+        n = fm.BLOCK_SAMPLES * 2
+        for mode in ("AM", "NFM"):
+            with self.subTest(mode=mode):
+                wanted = transmission(mode, n, amplitude=8)
+                raw = b"".join(iq_bytes(wanted + transmission(
+                    mode, n, amplitude=70, tone=2000, offset=250_000 + direction * 40_000))
+                    for direction in (-1, 1, -1))
+                whole = voice.Demodulator(mode).process(raw)
+                decoder = voice.Demodulator(mode)
+                boundaries = (0, 1, 29001, 240017, 490001, len(raw) // 2)
+                pieces = [decoder.process(raw[2 * lo:2 * hi]) for lo, hi in zip(boundaries, boundaries[1:])]
+                np.testing.assert_allclose(np.concatenate(pieces), whole, atol=2e-6)
+                self.assertTrue(decoder.squelch_open)
+
     def test_noise_does_not_open_squelch_during_stream_startup(self):
         for mode in ("AM", "NFM"):
             with self.subTest(mode=mode):

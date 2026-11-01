@@ -72,6 +72,58 @@ class AirbandControlsTests(unittest.TestCase):
         e._comms_once()
         self.assertTrue(e.state.aircraft_scan_holding)
 
+    def test_reply_wait_cycles_without_interrupting_the_parked_channel(self):
+        e = self.engine()
+        e._comms_once()
+        e._comms_once()
+        key, demod, hold = e._fm_key, e._fm_demod, e._airband_hold
+        e.radio.stop_stream.reset_mock()
+        self.assertEqual(e.state.aircraft_scan_delay_s, 3.0)
+        for expected in (5.0, 10.0, 1.0, 3.0):
+            self.assertFalse(e._apply("aircraft_scan_delay", ()))
+            self.assertEqual(e.state.aircraft_scan_delay_s, expected)
+            self.assertEqual(e._airband_hold, hold)
+            self.assertEqual(e._fm_key, key)
+            self.assertIs(e._fm_demod, demod)
+            self.assertTrue(e.state.aircraft_scan_holding)
+        e.radio.stop_stream.assert_not_called()
+
+    def test_reply_wait_keeps_queued_intent_and_survives_panel_reentry(self):
+        e = self.engine()
+        for _ in range(3):
+            e.post("aircraft_scan_delay")
+        e._drain_cmds()
+        self.assertEqual(e.state.aircraft_scan_delay_s, 1.0)
+        e._apply("aircraft_listen", (False,))
+        e._apply("aircraft_scan_delay", ())
+        self.assertEqual(e.state.aircraft_scan_delay_s, 1.0)
+        e._apply("aircraft_listen", (True,))
+        self.assertEqual(e.state.aircraft_scan_delay_s, 1.0)
+        e._apply("mode", ("LIVE",))
+        e._apply("aircraft_scan_delay", ())
+        self.assertEqual(e.state.aircraft_scan_delay_s, 1.0)
+
+    def test_reply_wait_changes_apply_to_the_current_quiet_interval(self):
+        e = self.engine()
+        e._comms_once()
+        self.demod.squelch_open = False
+        with patch("hog.engine.time.monotonic", return_value=100.0):
+            e._comms_once()
+        with patch("hog.engine.time.monotonic", return_value=102.0):
+            e._apply("aircraft_scan_delay", ())  # 3 -> 5 seconds
+            e._comms_once()
+        self.assertTrue(e.state.aircraft_scan_holding)
+        self.assertIn("scan resumes in 3 s", e.state.fm_status)
+        with patch("hog.engine.time.monotonic", return_value=104.0):
+            e._apply("aircraft_scan_delay", ())  # 5 -> 10 seconds
+            e._comms_once()
+        self.assertIn("scan resumes in 6 s", e.state.fm_status)
+        with patch("hog.engine.time.monotonic", return_value=104.1):
+            e._apply("aircraft_scan_delay", ())  # 10 -> 1 second
+            e._comms_once()
+        self.assertFalse(e.state.aircraft_scan_holding)
+        self.assertTrue(e.state.aircraft_scan)
+
     def test_recent_hits_keep_their_ages_across_scan_restarts(self):
         e = self.engine()
         e._comms_once()

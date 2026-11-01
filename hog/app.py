@@ -1157,6 +1157,9 @@ class App:
                 if rows:
                     index = next((i for i, row in enumerate(rows) if row["hex"] == self._aircraft_selected), 0)
                     page = max(1, self.scr.h - 9)
+                    if self._aircraft_map_mode:
+                        _, sidebar_rows = aircraft_map.sidebar_size(self.scr.w - 4, self.scr.h - 8)
+                        page = sidebar_rows or page
                     step = {"UP": -1, "DOWN": 1, "PGUP": -page, "PGDN": page,
                             "HOME": -len(rows), "END": len(rows)}[key]
                     self._aircraft_selected = rows[max(0, min(len(rows) - 1, index + step))]["hex"]
@@ -1440,7 +1443,9 @@ class App:
         elif listening:
             status = "LISTENING %s AM - 1090 MHz decoding paused; telemetry aging" % airband_text(comms_mhz or 0)
         elif decoder_error:
-            status = decoder_error + "; press 7 to retry"
+            # A readsb failure can include its entire startup banner. Keep
+            # the recovery control visible before that diagnostic is clipped.
+            status = "press 7 to retry | " + decoder_error
         elif snapshot is not None and snapshot.source_time and not fresh:
             status = "STALE - decoder telemetry %.1f s old" % max(0, now - snapshot.updated_at)
         else:
@@ -1450,29 +1455,7 @@ class App:
                     status = "Receiving"
                 status += " | telemetry %.1f s old" % max(0, now - snapshot.updated_at)
         self.scr.put(x + 1, y + 1, clean_text(status, 240), theme.YELLOW, maxw=w - 2)
-        if self._aircraft_map_mode:
-            map_status = status if replay or not available else receiver_label + " | " + status
-            if not replay and receiver is None:
-                map_status = receiver_label + " | " + status
-            self.scr.put(x + 1, y + 1, " " * (w - 2), maxw=w - 2)
-            self.scr.put(x + 1, y + 1, clean_text(map_status, 240), theme.YELLOW, maxw=w - 2)
-            self._aircraft_targets = aircraft_map.draw(
-                self.scr, x + 1, y + 2, w - 2, h - 3, receiver=receiver, rows=rows,
-                selected=self._aircraft_selected, radius_nm=self._aircraft_range,
-                trails=self._aircraft_history.trails(at, addresses=(row["hex"] for row in rows)), available=available,
-                receiver_label=receiver_label, labels=self.show_labels,
-                sort=self._aircraft_sort, filter_mode=self._aircraft_filter, replay=replay)
-            self._draw_aircraft_timeline(x + 1, y + h - 1, w - 2, now)
-            return
-        self.scr.put(x + 1, y + 2, aircraft_view.table_header(w - 2, receiver=receiver is not None),
-                     theme.LABEL, maxw=w - 2)
-        visible = max(1, h - 4)
-        index = next((i for i, row in enumerate(rows) if row["hex"] == self._aircraft_selected), 0)
-        self._aircraft_scroll = max(0, min(self._aircraft_scroll, max(0, len(rows) - visible)))
-        if index < self._aircraft_scroll:
-            self._aircraft_scroll = index
-        elif index >= self._aircraft_scroll + visible:
-            self._aircraft_scroll = index - visible + 1
+        empty_lines = ()
         if not rows:
             if replay:
                 empty = "No aircraft at this replay time." if available else "Recorded reception gap."
@@ -1491,6 +1474,33 @@ class App:
                 empty, hint = "No aircraft match this filter.", "Press f to change the aircraft filter."
             else:
                 empty, hint = "No aircraft heard in the last 60 s.", "Waiting for Mode S / ADS-B messages."
+            empty_lines = (empty, hint)
+        if self._aircraft_map_mode:
+            map_status = status if replay or not available else receiver_label + " | " + status
+            if not replay and receiver is None and not decoder_error:
+                map_status = receiver_label + " | " + status
+            self.scr.put(x + 1, y + 1, " " * (w - 2), maxw=w - 2)
+            self.scr.put(x + 1, y + 1, clean_text(map_status, 240), theme.YELLOW, maxw=w - 2)
+            self._aircraft_targets = aircraft_map.draw(
+                self.scr, x + 1, y + 2, w - 2, h - 3, receiver=receiver, rows=rows,
+                selected=self._aircraft_selected, radius_nm=self._aircraft_range,
+                trails=self._aircraft_history.trails(at, addresses=(row["hex"] for row in rows)), available=available,
+                receiver_label=receiver_label, labels=self.show_labels,
+                sort=self._aircraft_sort, filter_mode=self._aircraft_filter, replay=replay,
+                empty_lines=empty_lines)
+            self._draw_aircraft_timeline(x + 1, y + h - 1, w - 2, now)
+            return
+        self.scr.put(x + 1, y + 2, aircraft_view.table_header(w - 2, receiver=receiver is not None),
+                     theme.LABEL, maxw=w - 2)
+        visible = max(1, h - 4)
+        index = next((i for i, row in enumerate(rows) if row["hex"] == self._aircraft_selected), 0)
+        self._aircraft_scroll = max(0, min(self._aircraft_scroll, max(0, len(rows) - visible)))
+        if index < self._aircraft_scroll:
+            self._aircraft_scroll = index
+        elif index >= self._aircraft_scroll + visible:
+            self._aircraft_scroll = index - visible + 1
+        if not rows:
+            empty, hint = empty_lines
             self.scr.put(x + 1, y + 3, empty, theme.DIM, maxw=w - 2)
             if visible > 1:
                 self.scr.put(x + 1, y + 4, hint, theme.DIM, maxw=w - 2)

@@ -349,6 +349,25 @@ class AircraftUITests(unittest.TestCase):
         self.app.draw()
         self.assertIn("Aircraft telemetry unavailable.", self.app.scr.dump_text())
 
+    def test_long_decoder_diagnostic_keeps_retry_visible_in_list_and_map(self):
+        self.aircraft()
+        self.app.gps_endpoint = None
+        diagnostic = "Aircraft decoder stopped; readsb startup: " + "verbose diagnostic " * 30
+        self.app.state.aircraft_error = diagnostic
+        for width in (40, 80, 124):
+            for map_mode in (False, True):
+                with self.subTest(width=width, map_mode=map_mode):
+                    self.app.scr.resize((width, 24))
+                    self.app._aircraft_map_mode = map_mode
+                    self.app.draw()
+                    status = self.app.scr.dump_text().splitlines()[3]
+                    self.assertIn("press 7 to retry", status)
+                    self.assertIn("Aircraft decoder", status)
+                    if width >= 80:
+                        self.assertIn("readsb startup", status)
+                    self.assertNotIn("GPS disabled", status)
+                    self.assertEqual(self.app.state.aircraft_error, diagnostic)
+
     def test_expired_detail_wraps_at_compact_width(self):
         lines = aircraft_view.detail_lines(None, 32)
         self.assertTrue(all(len(line) <= 32 for line in lines))

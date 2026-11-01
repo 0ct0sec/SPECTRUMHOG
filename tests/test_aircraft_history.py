@@ -3,7 +3,7 @@
 import unittest
 from dataclasses import FrozenInstanceError, replace
 
-from hog.aircraft import Snapshot
+from hog.aircraft import Snapshot, normalize_snapshot
 from hog.aircraft_history import History, HISTORY_SECONDS, MAX_AIRCRAFT, MAX_FRAMES
 
 
@@ -196,6 +196,49 @@ class AircraftHistoryTests(unittest.TestCase):
         h.observe(snapshot(121, lon=20.1), now=121)
         self.assertEqual([[point.at for point in segment] for segment in h.trails(121)["ABC123"]],
                          [[100], [121]])
+
+    def test_rounded_cached_position_ages_do_not_fragment_or_renew_the_trail(self):
+        h = History()
+        for index in range(20):
+            elapsed = index * 1.0543
+            source_time = round(1_730_000_000 + elapsed, 3)
+            data = {"now": source_time, "messages": index,
+                    "aircraft": [{"hex": "ABC123", "seen": 0,
+                                  "seen_pos": round(elapsed, 3), "lat": 50, "lon": 20}]}
+            source = normalize_snapshot(data, wall_time=1_730_000_000 + (elapsed + .031),
+                                        monotonic=100 + elapsed + .031)
+            h.observe(source, now=source.received_at)
+        segments = h.trails(source.received_at)["ABC123"]
+        self.assertEqual(len(segments), 1)
+        self.assertEqual(len(segments[0]), 1)
+        self.assertAlmostEqual(segments[0][0].at, 100, delta=.001001)
+        # Timestamp rounding cannot keep a cached fix joined to new motion.
+        h.observe(snapshot(122, lon=20.1), now=122)
+        self.assertEqual([[point.lon for point in segment] for segment in h.trails(122)["ABC123"]],
+                         [[20], [20.1]])
+
+    def test_stationary_timestamp_regression_keeps_newest_evidence(self):
+        h = History()
+        h.observe(snapshot(100), now=100)
+        h.observe(snapshot(101, seen_pos=1.001), now=101)
+        h.observe(snapshot(102, lon=20.1), now=102)
+        self.assertEqual([[point.at for point in segment] for segment in h.trails(102)["ABC123"]],
+                         [[100, 102]])
+        # A different position at an older timestamp remains a discontinuity.
+        h.observe(snapshot(103, seen_pos=2, lon=20.2), now=103)
+        self.assertEqual([[point.at for point in segment] for segment in h.trails(103)["ABC123"]],
+                         [[100, 102], [101]])
+
+    def test_stationary_timestamp_regression_beyond_precision_breaks_trail(self):
+        for age in (1.002, 2, 10):
+            with self.subTest(age=age):
+                h = History()
+                h.observe(snapshot(100), now=100)
+                h.observe(snapshot(101, seen_pos=age), now=101)
+                h.observe(snapshot(102, lon=20.1), now=102)
+                self.assertEqual([[point.at for point in segment]
+                                  for segment in h.trails(102)["ABC123"]],
+                                 [[100], [101 - age, 102]])
 
     def test_missing_or_expired_positions_split_the_observed_trail(self):
         for changes in ({"lat": None}, {"seen_pos": 61}, {"seen": 61}):

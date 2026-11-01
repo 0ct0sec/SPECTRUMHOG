@@ -243,8 +243,10 @@ from a fresh stream; aircraft reappear as new messages arrive. The panel
 shows the channel, squelch state, estimated SNR and volume; paused or
 disconnected reception hides old signal readings. Readings also disappear
 after five seconds without a fresh audio block, with a `STALE` notice.
-A failed I/Q save stays visible while fresh audio readings continue. `?` shows
-all listening controls, with `Tab` for the next help page on small terminals.
+A failed I/Q save stays visible while fresh audio readings continue. Opening
+or closing the listening panel, or retrying the decoder, also preserves
+unrelated capture-save and control errors. `?` shows all listening controls,
+with `Tab` for the next help page on small terminals.
 Left/Right and the wheel step 25 kHz, Up/Down step 8.33 kHz, PgUp/PgDn step 1 MHz, Home/End
 select 118.000/136.975 MHz, and `f` enters a frequency. Enter 8.33 kHz
 channels by carrier frequency, for example `127.833333` for the channel
@@ -325,8 +327,10 @@ broadcasts; an arrow or callsign does not establish aircraft type or
 military affiliation. A scale bar and the `RX` marker anchor the map. Only
 the selected aircraft shows its observed trail, including visible parts of
 the path after it moves offscreen or loses its latest position. Fresh reports
-at unchanged coordinates preserve continuity; missing or expired positions
-and tracks omitted from a recorded snapshot break the trail. Every recorded
+at unchanged coordinates preserve continuity. Millisecond rounding of a
+cached position's age does not split the trail or renew that position;
+missing or expired positions and tracks omitted from a recorded snapshot
+break the trail. Every recorded
 turn is kept when drawing the trail. Map lines, trails and landmark dots are
 solid: each terminal cell holds a 2-by-2 grid of quadrant block pixels, drawn
 as unbroken strokes one pixel thin. On a terminal with
@@ -380,6 +384,10 @@ decoder's explicit ground indication. Missing status stays unknown. Missing
 sort values appear last. Selection follows the aircraft address across updates
 and sorting; an open detail panel keeps following that address even if the
 aircraft leaves the current filter. PgUp/PgDn and Home/End navigate longer lists.
+On a wide map, paging follows the number of visible sidebar rows, the final
+page stays filled, and the sidebar shows the selected aircraft's row number
+and the total. Empty maps distinguish reception gaps, paused or unavailable
+telemetry, and filters with no matches, just as the list does.
 The footer shows the current sort and filter, and a filtered count shows
 matching aircraft / all recent aircraft.
 

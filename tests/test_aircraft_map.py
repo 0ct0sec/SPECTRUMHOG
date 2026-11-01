@@ -517,6 +517,68 @@ class AircraftMapUITests(unittest.TestCase):
             self.app._handle_mouse(0, point[0] + 1, point[1] + 1, True)
             self.assertEqual(self.app._aircraft_selected, "BBBBBB")
 
+    def test_map_pages_match_sidebar_capacity_and_end_keeps_a_full_page(self):
+        self.app.state.aircraft_snapshot = Snapshot(
+            tuple({"hex": "%06X" % n, "seen": 0} for n in range(30)),
+            30, 100, 100, 1100, 90)
+        for size, page in (((124, 27), 12), ((96, 18), 3)):
+            with self.subTest(size=size):
+                self.app.scr.resize(size)
+                self.draw(100)
+                self.press("HOME", 100)
+                self.draw(100)
+                before = {address for _, _, address in self.app._aircraft_targets}
+                self.assertEqual(before, {"%06X" % n for n in range(page)})
+                self.press("PGDN", 100)
+                self.assertEqual(self.app._aircraft_selected, "%06X" % page)
+                self.draw(100)
+                after = {address for _, _, address in self.app._aircraft_targets}
+                # Consecutive pages expose every row between their selections.
+                self.assertTrue({"%06X" % n for n in range(page + 1)} <= before | after)
+                self.press("PGUP", 100)
+                self.assertEqual(self.app._aircraft_selected, "000000")
+                self.press("END", 100)
+                self.draw(100)
+                self.assertEqual({address for _, _, address in self.app._aircraft_targets},
+                                 {"%06X" % n for n in range(30 - page, 30)})
+                self.assertIn("TRACKED 30/30", self.app.scr.dump_text())
+        self.press("m", 100)
+        self.press("HOME", 100)
+        self.press("PGDN", 100)
+        self.assertEqual(self.app._aircraft_selected, "000009")  # Full list: 18 - 9 rows.
+
+    def test_empty_map_reports_reception_and_filter_state(self):
+        s = self.app.state
+        for snapshot, error, paused, expected, hint in (
+                (None, "", False, "Waiting for aircraft telemetry.", "The decoder has not reported yet."),
+                (Snapshot((), 0, 100, 100, 1100), "", False,
+                 "No aircraft heard in the last 60 s.", "Waiting for Mode S / ADS-B messages."),
+                (Snapshot((), 0, 90, 90, 1090), "", False,
+                 "Aircraft telemetry unavailable.", "Waiting for fresh decoder telemetry."),
+                (None, "readsb stopped", False, "Aircraft telemetry unavailable.", "Check the receiver/decoder status."),
+                (None, "", True, "Aircraft reception paused.", "Space resumes reception.")):
+            with self.subTest(expected=expected, hint=hint):
+                s.aircraft_snapshot, s.aircraft_error, s.paused = snapshot, error, paused
+                self.draw(100)
+                text = self.app.scr.dump_text()
+                self.assertIn(expected, text)
+                self.assertIn(hint, text)
+                self.assertNotIn("No positioned aircraft", text)
+        s.paused = False
+        s.aircraft_snapshot = Snapshot(({"hex": "ABC123", "seen": 0},), 1, 100, 100, 1100)
+        self.app._aircraft_filter = "positioned"
+        self.draw(100)
+        self.assertIn("No aircraft match this filter.", self.app.scr.dump_text())
+        self.assertIn("Press f to change the aircraft filter.", self.app.scr.dump_text())
+
+    def test_map_without_receiver_does_not_claim_to_wait_for_disabled_gps(self):
+        self.app.state.aircraft_receiver = None
+        self.app.gps_endpoint = None
+        self.app._aircraft_map_mode = True
+        self.draw(100)
+        self.assertIn("GPS disabled", self.app.scr.dump_text())
+        self.assertNotIn("Waiting for GPS lock", self.app.scr.dump_text())
+
     def test_map_keeps_current_filter_and_sort_visible_on_small_screen(self):
         self.report(100)
         self.press("s", 100)

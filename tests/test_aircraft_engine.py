@@ -133,6 +133,21 @@ class AircraftEngineTests(unittest.TestCase):
         e.radio.stop_stream.assert_called_once()
         self.decoder.close.assert_called_once()
 
+    def test_decoder_retry_preserves_a_later_capture_error(self):
+        e = self.engine()
+        self.decoder.start.side_effect = HogError("readsb is not installed")
+        e._aircraft_once()
+        error = "cannot save capture: disk full"
+        e.state.error = error
+
+        e._apply("mode", ("ADSB",))
+        self.assertEqual(e.state.aircraft_error, "")
+        self.assertEqual(e.state.error, error)
+        self.decoder.start.side_effect = None
+        e._aircraft_once()
+        self.assertEqual(e.state.error, error)
+        self.decoder.feed.assert_called_once()
+
     def test_pause_gain_capture_and_mode_changes_close_decoder_before_gap(self):
         for command, args in (("paused", (True,)), ("gain", (4,)),
                               ("capture", (16384,)), ("mode", ("LIVE",))):

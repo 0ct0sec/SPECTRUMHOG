@@ -325,9 +325,14 @@ def _telemetry_caption(row):
     return "%s %skt %s" % (altitude, aircraft_view.value(row, "gs", "%.0f"), track_text)
 
 
+def sidebar_size(w, h):
+    """Sidebar width and visible aircraft rows for this chart rectangle."""
+    return (32, max(1, h - 7)) if w >= 92 and h >= 10 else (0, 0)
+
+
 def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
          trails=None, available=True, receiver_label="GPS", labels=True,
-         sort=None, filter_mode=None, replay=False):
+         sort=None, filter_mode=None, replay=False, empty_lines=()):
     """Draw offline geography and captioned planes; return visible hit cells.
 
     Only the selected aircraft shows its observed trail. Live estimates are
@@ -336,7 +341,7 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
     if w < 10 or h < 3:
         return []
     overlay = bool(getattr(scr, "sixel", False)) and getattr(scr, "cell_px", None)
-    sidebar = 32 if w >= 92 and h >= 10 else 0
+    sidebar, visible_rows = sidebar_size(w, h)
     mw, mh = w - sidebar - (1 if sidebar else 0), h - 2
     pixels = Pixels(mw * SUBCOLS, mh * SUBROWS)
     cx, cy = (pixels.w - 1) / 2, (pixels.h - 1) / 2
@@ -509,7 +514,10 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
                     if len(named) == 3:
                         break
     else:
-        scr.put(x + 1, y + max(1, mh // 2), "Waiting for GPS lock", theme.YELLOW, maxw=mw - 2)
+        position_status = receiver_label if receiver_label and receiver_label != "GPS" else "No receiver position"
+        scr.put(x + 1, y + max(1, mh // 2), position_status, theme.YELLOW, theme.BG, maxw=mw - 2)
+    if not rows and len(empty_lines) > 1 and receiver is not None:
+        scr.put(x + 1, y + max(1, mh // 2), empty_lines[1], theme.DIM, theme.BG, maxw=mw - 2)
 
     # Draw and hit-test in the same order. Selected pixels win every overlap.
     # Estimate captions/badges reserve their own cells beside the arrows.
@@ -526,11 +534,12 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
     if sidebar:
         sx = x + mw + 1
         scr.vline(sx - 1, y, mh, fg=theme.GRID)
-        scr.put(sx, y, "TRACKED / %d in view" % len(visible), theme.CYAN, maxw=sidebar)
-        scr.put(sx, y + 1, "CALLSIGN  ICAO     ALT ft AGE s", theme.DIM, maxw=sidebar)
         index = next((i for i, row in enumerate(rows) if row["hex"] == selected), 0)
-        start = max(0, index - max(0, mh - 6) // 2)
-        for i, row in enumerate(rows[start:start + max(1, mh - 5)]):
+        scr.put(sx, y, "TRACKED %d/%d | %d in view" % (index + 1 if rows else 0, len(rows), len(visible)),
+                theme.CYAN, maxw=sidebar)
+        scr.put(sx, y + 1, "CALLSIGN  ICAO     ALT ft AGE s", theme.DIM, maxw=sidebar)
+        start = max(0, min(index - (visible_rows - 1) // 2, len(rows) - visible_rows))
+        for i, row in enumerate(rows[start:start + visible_rows]):
             chosen = row["hex"] == selected
             line = "%s%-8s %-7s %6s %4s" % (
                 ">" if chosen else " ", aircraft_view.value(row, "flight")[:8], row["hex"],
@@ -543,6 +552,8 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
     chosen = next((row for row in rows if row["hex"] == selected), None)
     if chosen is None:
         info = "No positioned aircraft" if not rows else "No aircraft selected"
+        if not rows and empty_lines:
+            info = empty_lines[0]
     elif not aircraft_view.valid_position(chosen.get("lat"), chosen.get("lon")):
         info = "%s | No fresh position" % chosen["hex"]
     elif receiver is None:

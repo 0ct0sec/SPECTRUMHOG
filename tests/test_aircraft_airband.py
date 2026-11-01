@@ -532,6 +532,35 @@ class AirbandEngineTests(unittest.TestCase):
         self.assertEqual(e.state.fm_status, "Listening - airband AM voice")
         self.assertEqual(self.output.write.call_count, 2)
 
+    def test_listening_handover_preserves_unrelated_errors_in_both_directions(self):
+        for error in ("cannot save capture: disk full", "Squelch change must be finite"):
+            with self.subTest(error=error):
+                e = self.engine()
+                e._aircraft_once()
+                e.state.error = error
+                e._apply("aircraft_listen", (True,))
+                self.assertEqual(e.state.error, error)
+                e._comms_once()
+                self.assertEqual(e.state.error, error)
+                e._apply("aircraft_listen", (False,))
+                self.assertEqual(e.state.error, error)
+                e._aircraft_once()
+                self.assertEqual(e.state.error, error)
+
+    def test_listening_handover_clears_only_the_failure_being_retried(self):
+        for field, error in (("aircraft_error", "readsb exited"),
+                             ("_fm_audio_error", "Audio output failed"),
+                             ("_aircraft_acquisition_error", "timeout: stream read")):
+            for unrelated in (False, True):
+                with self.subTest(field=field, unrelated=unrelated):
+                    e = self.engine()
+                    e._apply("aircraft_listen", (True,))
+                    setattr(e.state if field == "aircraft_error" else e, field, error)
+                    e.state.error = "cannot save capture: disk full" if unrelated else error
+                    e._apply("aircraft_listen", (False,))
+                    self.assertEqual(e.state.error, "cannot save capture: disk full" if unrelated else "")
+                    self.assertEqual(getattr(e.state if field == "aircraft_error" else e, field), "")
+
     def test_audio_freshness_uses_acquisition_time_and_requires_successful_output(self):
         e = self.engine()
         e._apply("aircraft_listen", (True,))

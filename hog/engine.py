@@ -468,6 +468,12 @@ class Engine(threading.Thread):
                 # two RF timelines, and audio DSP must not bridge a retune.
                 self._stop_streams()
                 with self.lock:
+                    # Retrying this receiver/audio path resolves its own
+                    # failure state. A capture-save or rejected control
+                    # error still needs to remain visible across the handover.
+                    if s.error in (s.aircraft_error, self._fm_audio_error,
+                                   self._aircraft_acquisition_error, AIRBAND_SCAN_SQUELCH_ERROR):
+                        s.error = ""
                     s.aircraft_listen = listen
                     self._cancel_airband_scan()
                     self._aircraft_acquisition_error = ""
@@ -477,7 +483,6 @@ class Engine(threading.Thread):
                     s.fm_snr_db = None
                     s.voice_squelch_open = False
                     s.aircraft_error = ""
-                    s.error = ""
                     if listen:
                         s.fm_status = "Starting airband audio"
                         s.aircraft_status = airband_listening_status(s.aircraft_comms_mhz)
@@ -680,8 +685,9 @@ class Engine(threading.Thread):
                 with self.lock:
                     if s.mode == args[0]:
                         if s.mode == "ADSB" and s.aircraft_error:
+                            if s.error == s.aircraft_error:
+                                s.error = ""
                             s.aircraft_error = ""
-                            s.error = ""
                             s.aircraft_status = "Starting readsb"
                             return True
                         if s.mode == "TETRA" and s.tetra_error:

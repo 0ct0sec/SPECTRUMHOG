@@ -18,6 +18,9 @@ SAMPLE_INTERVAL = 1.0
 MAX_AIRCRAFT = 256
 MAX_FRAMES = 602  # One sample/second plus bounded status transitions.
 TRAIL_GAP = 15.0
+# readsb's now / seen_pos use milliseconds; epoch-to-monotonic subtraction
+# adds floating-point noise. Permit this precision loss only at one location.
+POSITION_TIME_SLOP = 0.001001
 
 
 def _receiver(value):
@@ -265,15 +268,19 @@ class History:
                 segment = current.get(address)
                 if segment:
                     previous = segment[-1]
-                    if point.at < previous.at or point.at - previous.at > TRAIL_GAP:
+                    delta = point.at - previous.at
+                    if delta < -POSITION_TIME_SLOP or delta > TRAIL_GAP:
                         segment = None
                     elif (point.lat, point.lon) == (previous.lat, previous.lon):
                         # A fresh report at the same coordinates still proves
                         # continuity. Keep its latest observation time without
-                        # adding stationary points or renewing a cached fix.
-                        segment[-1] = point
+                        # adding stationary points. Rounded decoder ages can
+                        # move a cached fix's timestamp slightly backwards;
+                        # that is neither a new point nor a broken trail.
+                        if point.at > previous.at:
+                            segment[-1] = point
                         continue
-                    elif point.at == previous.at:
+                    elif point.at <= previous.at:
                         segment = None
                 if segment is None:
                     segment = []

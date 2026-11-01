@@ -71,7 +71,7 @@ class AirbandRecoveryTests(unittest.TestCase):
                     self.assertEqual(self.serve_windows(engine), [""])
                     self.assertEqual(engine.state.aircraft_scan_position, 2)
                     self.assertEqual(engine.state.aircraft_scan_holding, bool(hits))
-                    self.assertEqual(engine._airband_scan_error, "")
+                    self.assertEqual(engine._aircraft_acquisition_error, "")
 
     def test_resync_retry_is_cleared_after_a_valid_window(self):
         engine = self.engine()
@@ -156,7 +156,7 @@ class AirbandRecoveryTests(unittest.TestCase):
                 self.assertEqual(engine.state.aircraft_scan_position, 2)
                 self.assertEqual(engine.radio.set_freq.call_args_list[-2:],
                                  [engine.radio.set_freq.call_args] * 2)
-                self.assertEqual(engine._airband_scan_error, "")
+                self.assertEqual(engine._aircraft_acquisition_error, "")
 
 
 if __name__ == "__main__":

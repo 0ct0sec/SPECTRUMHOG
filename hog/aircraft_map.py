@@ -401,6 +401,10 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
 
     # Keep the receiver discreet. No scope rings, crosshairs or velocity lines.
     rx_cell = _cell((cx, cy))
+    if receiver is not None and any(row["hex"] == selected for row in rows):
+        # A selected aircraft may have left the map or lost its latest fix;
+        # its observed path still provides useful context within this view.
+        _trail(pixels, (trails or {}).get(selected, ()), point)
     visible = []
     for row in rows:
         pos = aircraft_motion.position(row, available=available, replay=replay)
@@ -411,8 +415,6 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
             continue
         chosen = row["hex"] == selected
         ink = theme.YELLOW if chosen else color
-        if chosen:
-            _trail(pixels, (trails or {}).get(row["hex"], ()), point)
         track, angle = row.get("track"), None
         if aircraft_view.number(track) and 0 <= track <= 360:
             # The chart is not conformal away from the receiver: turn the

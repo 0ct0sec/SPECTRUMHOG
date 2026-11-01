@@ -111,6 +111,8 @@ class AircraftUITests(unittest.TestCase):
         self.press("ENTER")
         self.app.draw()
         self.assertTrue(all(len(line) <= 32 for line in self.app.overlay.lines))
+        for hint in ("Left/Right browse", "Esc close", "↑↓"):
+            self.assertIn(hint, self.app.scr.dump_text())
         self.press("PGDN")
         self.assertGreater(self.app.overlay.scroll, 0)
         self.press("ESC", "ESC")
@@ -156,6 +158,101 @@ class AircraftUITests(unittest.TestCase):
         self.app._handle_mouse(0, 10, 6, True)
         self.assertIsNone(self.app._pointer_mhz)
         self.assertTrue(self.app.engine.cmds.empty())
+
+    def test_click_selects_the_displayed_row_after_scrolling(self):
+        self.aircraft([{"hex": "%06X" % n, "seen": 0} for n in range(10)])
+        self.app.scr.resize((40, 12))
+        self.press("END")
+        self.app.draw()
+        left, top, width, addresses = self.app._aircraft_table
+        self.assertEqual(addresses, ("000007", "000008", "000009"))
+        # A decoder update must not change the meaning of the row just drawn.
+        snapshot = self.app.state.aircraft_snapshot
+        self.app.state.aircraft_snapshot = replace(snapshot, aircraft=snapshot.aircraft[1:])
+        self.app._handle_mouse(0, left + width, top + 1, True)
+        self.assertEqual(self.app._aircraft_selected, "000007")
+        self.app._handle_mouse(0, left, top + 2, True)  # Outside the table.
+        self.app._handle_mouse(0, left + 1, top, True)  # Header.
+        self.assertEqual(self.app._aircraft_selected, "000007")
+        self.assertTrue(self.app.engine.cmds.empty())
+        self.press("ENTER")
+        self.assertIn("Address: 000007", self.app.overlay.lines)
+
+    def test_detail_browsing_follows_sort_and_filter_and_keeps_scroll_at_edges(self):
+        self.aircraft([{"hex": "AAAAAA", "seen": 4, "alt_baro": 1000},
+                       {"hex": "BBBBBB", "seen": 0, "alt_baro": 2000},
+                       {"hex": "CCCCCC", "seen": 1, "alt_baro": "ground"}])
+        self.press("s", "f", "f", "HOME", "ENTER")
+        self.assertEqual(self.app._aircraft_detail, "BBBBBB")
+        self.press("PGDN", "LEFT")
+        self.assertGreater(self.app.overlay.scroll, 0)
+        self.assertEqual(self.app._aircraft_detail, "BBBBBB")
+        self.press("RIGHT")
+        self.assertEqual(self.app._aircraft_detail, "AAAAAA")
+        self.assertEqual(self.app._aircraft_selected, "AAAAAA")
+        self.assertEqual(self.app.overlay.scroll, 0)
+        self.assertIn("Address: AAAAAA", self.app.overlay.lines)
+        self.assertIn("AAAAAA", self.app.overlay.title)
+        self.press("RIGHT", "ESC")
+        self.assertEqual(self.app._aircraft_selected, "AAAAAA")
+        self.assertEqual(self.app.state.mode, "ADSB")
+        self.assertEqual(self.app.state.centre_mhz, 1090)
+
+    def test_detail_browsing_recovers_when_pinned_aircraft_leaves_filter(self):
+        self.aircraft([{"hex": "AAAAAA", "seen": 0, "alt_baro": 1000},
+                       {"hex": "BBBBBB", "seen": 0, "alt_baro": 2000}])
+        self.press("f", "f", "ENTER")
+        snapshot = self.app.state.aircraft_snapshot
+        self.app.state.aircraft_snapshot = replace(snapshot, aircraft=(
+            {"hex": "AAAAAA", "seen": 0, "alt_baro": "ground"}, snapshot.aircraft[1]))
+        self.app.draw()
+        self.assertIn("Barometric altitude: ground", self.app.overlay.lines)
+        self.press("RIGHT")
+        self.assertEqual(self.app._aircraft_detail, "BBBBBB")
+        self.app.state.aircraft_snapshot = replace(snapshot, aircraft=())
+        self.press("LEFT", "RIGHT")
+        self.app.draw()
+        self.assertEqual(self.app._aircraft_detail, "BBBBBB")
+        self.assertIn("No recent messages for this aircraft.", self.app.overlay.lines)
+
+    def test_aircraft_help_is_contextual_and_reflows_after_resize(self):
+        self.press("7", "?")
+        self.app.draw()
+        self.assertEqual(self.app.overlay.title, "AIRCRAFT HELP")
+        for size in ((124, 27), (40, 12), (60, 16)):
+            with self.subTest(size=size):
+                self.app.scr.resize(size)
+                self.app.draw()
+                text = " ".join(self.app.overlay.lines)
+                for expected in ("s sorts", "f filters", "Left/Right previous/next", "L opens airband",
+                                 "7 retries", "--receiver-lat/--receiver-lon"):
+                    self.assertIn(expected, text)
+                self.assertNotIn("dB floor", text)
+                self.assertNotIn("type a frequency", text)
+                self.assertTrue(all(len(line) <= self.app.overlay.width - 4
+                                    for line in self.app.overlay.lines))
+                self.press("END")
+                self.app.draw()
+                self.assertIn("chart.", self.app.scr.dump_text())
+                self.press("HOME")
+        self.press("ESC", "3", "?")
+        self.app.draw()
+        self.assertIn("SPECTRUMHOG", self.app.overlay.title)
+        self.assertIn("Spectrum:", str(self.app.overlay.lines))
+
+    def test_replayed_telemetry_is_marked_in_detail_title(self):
+        self.aircraft()
+        now = time.monotonic()
+        self.app.state.aircraft_snapshot = replace(self.app.state.aircraft_snapshot,
+                                                   updated_at=now, received_at=now, source_time=time.time())
+        self.app.draw()
+        self.app._aircraft_replay_at = self.app._aircraft_history.oldest_at
+        self.press("ENTER")
+        self.app.draw()
+        self.assertIn("REPLAY", self.app.overlay.title)
+        self.assertIn("Callsign: SAMPLE1", self.app.overlay.lines)
+        self.press("ESC", "\\", "ENTER")
+        self.assertNotIn("REPLAY", self.app.overlay.title)
 
     def test_help_scopes_aircraft_to_aio_and_documents_controls(self):
         text = "\n".join(line if isinstance(line, str) else line[0] for line in help_lines(124, True))

@@ -16,7 +16,7 @@ from hog.__main__ import main
 from hog.aircraft import Snapshot
 from hog.app import App, airband_text, help_lines
 from hog.engine import Engine, State, airband_step, configure_start
-from hog.proto import Capture, HogError
+from hog.proto import Capture, HogError, HogProtocolError, HogTimeout
 from hog.radios import AIOV2_PROFILE
 
 
@@ -521,6 +521,86 @@ class AirbandEngineTests(unittest.TestCase):
         self.decoder.start.assert_not_called()
         self.assertEqual(e.state.gain, 4)
 
+    def test_audio_restarts_preserve_unrelated_errors(self):
+        e = self.engine()
+        e._apply("aircraft_listen", (True,))
+        e.state.error = "cannot save capture: disk full"
+        e._comms_once()
+        e._apply("gain", (4,))
+        e._comms_once()
+        self.assertEqual(e.state.error, "cannot save capture: disk full")
+        self.assertEqual(e.state.fm_status, "Listening - airband AM voice")
+        self.assertEqual(self.output.write.call_count, 2)
+
+    def test_audio_freshness_uses_acquisition_time_and_requires_successful_output(self):
+        e = self.engine()
+        e._apply("aircraft_listen", (True,))
+        clock = [100.0]
+        self.output.write.side_effect = lambda *args: clock.__setitem__(0, 110.0)
+        with patch("hog.engine.time.monotonic", side_effect=lambda: clock[0]):
+            e._comms_once()
+        self.assertEqual(e.state.aircraft_audio_at, 100.0)
+        self.output.write.side_effect = HogError("Audio output failed")
+        e._comms_once()
+        self.assertEqual(e.state.aircraft_audio_at, 0.0)
+
+    def test_acquisition_gaps_invalidate_airband_audio_freshness(self):
+        for command, args in (("aircraft_comms", (118.1,)), ("aircraft_listen", (False,)),
+                              ("aircraft_scan", (True,)), ("gain", (4,)),
+                              ("paused", (True,)), ("mode", ("LIVE",)),
+                              ("capture", (16384,))):
+            with self.subTest(command=command):
+                e = self.engine()
+                e._apply("aircraft_listen", (True,))
+                e._comms_once()
+                self.assertGreater(e.state.aircraft_audio_at, 0.0)
+                with patch.object(e, "_capture"):
+                    e._apply(command, args)
+                self.assertEqual(e.state.aircraft_audio_at, 0.0)
+
+    def test_audio_recovers_acquisition_failures_without_hiding_control_errors(self):
+        for failure in (HogTimeout("audio read"), HogProtocolError("bad audio reply"),
+                        HogError("capture refused")):
+            for rejected_command in (False, True):
+                with self.subTest(failure=failure, rejected_command=rejected_command):
+                    e = self.engine()
+                    e._apply("aircraft_listen", (True,))
+                    read = e.radio.read_stream.side_effect
+                    attempts = 0
+
+                    def flaky_read(*args):
+                        nonlocal attempts
+                        attempts += 1
+                        if attempts == 1:
+                            raise failure
+                        if rejected_command:
+                            e.post("voice_squelch", float("nan"))
+                        return read(*args)
+
+                    e.radio.read_stream.side_effect = flaky_read
+                    with patch.object(e, "_bytes_rate", side_effect=lambda: e.post("quit")), \
+                            patch.object(e, "_wait", return_value=True):
+                        self.assertFalse(e._serve())
+                    self.assertEqual(e.state.error, "Squelch change must be finite" if rejected_command else "")
+                    self.assertEqual(e._aircraft_acquisition_error, "")
+                    self.output.write.assert_called_once()
+
+    def test_stopping_a_failed_scan_clears_the_fault_after_audio_recovers(self):
+        e = self.scanning()
+        e.radio.capture.side_effect = HogTimeout("scan capture")
+
+        def stop_scan(*args):
+            e._apply("aircraft_scan", (False,))
+
+        e.radio.sync.side_effect = stop_scan
+        with patch.object(e, "_bytes_rate", side_effect=lambda: e.post("quit")), \
+                patch.object(e, "_wait", return_value=True):
+            self.assertFalse(e._serve())
+        self.assertFalse(e.state.aircraft_scan)
+        self.assertEqual(e.state.error, "")
+        self.assertEqual(e._aircraft_acquisition_error, "")
+        self.assertEqual(self.output.write.call_count, 2)
+
     def test_unexpected_audio_iq_is_rejected(self):
         e = self.engine()
         e._apply("aircraft_listen", (True,))
@@ -575,6 +655,7 @@ class AirbandUITests(unittest.TestCase):
         self.assertEqual((s.mode, s.centre_mhz), ("ADSB", 1090))
         s.fm_status = "Listening - airband AM voice"
         s.fm_snr_db = 9.5
+        s.aircraft_audio_at = time.monotonic()
         s.voice_squelch_open = True
         self.app.draw()
         text = self.app.scr.dump_text()

@@ -178,6 +178,35 @@ class AircraftHistoryTests(unittest.TestCase):
                          [[20], [20.2]])
         self.assertEqual(h.trails(103, seconds=0), {})
 
+    def test_fresh_stationary_reports_preserve_continuity_without_extra_points(self):
+        h = History()
+        for at in range(100, 121):
+            h.observe(snapshot(at), now=at)
+        h.observe(snapshot(121, lon=20.1), now=121)
+        segments = h.trails(121)["ABC123"]
+        self.assertEqual([[point.at for point in segment] for segment in segments], [[120, 121]])
+        self.assertEqual([[point.lon for point in segment] for segment in segments], [[20, 20.1]])
+        # Rebuilding at an earlier cursor still uses only reports received then.
+        self.assertEqual(h.trails(105)["ABC123"][0][0].at, 105)
+
+    def test_cached_stationary_position_does_not_extend_trail_continuity(self):
+        h = History()
+        for at in range(100, 121):
+            h.observe(snapshot(at, seen_pos=at - 100), now=at)
+        h.observe(snapshot(121, lon=20.1), now=121)
+        self.assertEqual([[point.at for point in segment] for segment in h.trails(121)["ABC123"]],
+                         [[100], [121]])
+
+    def test_missing_or_expired_positions_split_the_observed_trail(self):
+        for changes in ({"lat": None}, {"seen_pos": 61}, {"seen": 61}):
+            with self.subTest(changes=changes):
+                h = History()
+                h.observe(snapshot(100), now=100)
+                h.observe(snapshot(101, **changes), now=101)
+                h.observe(snapshot(102, lon=20.1), now=102)
+                self.assertEqual([[point.at for point in segment] for segment in h.trails(102)["ABC123"]],
+                                 [[100], [102]])
+
     def test_uninitialised_and_stale_snapshot_do_not_start_history(self):
         h = History()
         self.assertFalse(h.observe(Snapshot(), now=100))

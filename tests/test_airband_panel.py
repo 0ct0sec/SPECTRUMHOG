@@ -2,6 +2,7 @@
 """Listening controls and scan results stay reachable on small terminals."""
 import time
 import unittest
+from unittest.mock import patch
 
 from hog.app import App
 from hog.engine import configure_start
@@ -21,6 +22,7 @@ class AirbandPanelTests(unittest.TestCase):
         app.state.voice_squelch_open = True
         app.state.fm_snr_db = 12.5
         now = time.monotonic()
+        app.state.aircraft_audio_at = now
         app.state.aircraft_scan_hits = tuple((round(121.508333 + i * .025, 6), 12 + i, now - 30)
                                             for i in range(8))
         return app
@@ -99,7 +101,7 @@ class AirbandPanelTests(unittest.TestCase):
     def test_inactive_reception_hides_old_signal_readings(self):
         for state, expected in (({"paused": True}, "PAUSED"),
                                 ({"connected": False, "error": "USB disconnected"}, "USB disconnected"),
-                                ({"error": "Audio output failed"}, "Audio output failed")):
+                                ({"error": "Audio output failed", "aircraft_audio_at": 0}, "Audio output failed")):
             with self.subTest(state=state):
                 app = self.app()
                 for field, value in state.items():
@@ -110,6 +112,30 @@ class AirbandPanelTests(unittest.TestCase):
                 self.assertIn("SNR --", panel)
                 self.assertNotIn("OPEN", panel)
                 self.assertNotIn("12.5 dB", panel)
+
+    def test_capture_error_keeps_fresh_audio_measurements_visible(self):
+        app = self.app()
+        app.state.error = "cannot save capture: disk full"
+        app.draw()
+        panel = "\n".join(line for line, _ in app.overlay.lines)
+        self.assertIn("cannot save capture: disk full", panel)
+        self.assertIn("OPEN | SNR 12.5 dB", panel)
+
+    def test_stalled_audio_hides_old_signal_and_recovers_on_new_samples(self):
+        app = self.app()
+        app.state.aircraft_audio_at = 100
+        with patch("hog.app.time.monotonic", return_value=106):
+            app.draw()
+            panel = "\n".join(line for line, _ in app.overlay.lines)
+            self.assertIn("STALE - waiting for fresh airband audio", panel)
+            self.assertIn("SNR --", panel)
+            self.assertNotIn("OPEN", panel)
+            app.state.aircraft_audio_at = 106
+            app.draw()
+        panel = "\n".join(line for line, _ in app.overlay.lines)
+        self.assertIn("Listening - airband AM voice", panel)
+        self.assertIn("OPEN | SNR 12.5 dB", panel)
+        self.assertNotIn("STALE", panel)
 
     def test_compact_sweep_progress_and_lockouts_are_visible(self):
         app = self.app((40, 12))

@@ -223,7 +223,10 @@ classification, including when the next call reuses its usage marker.
 For **aircraft transponders**, press `7` or start with
 `--radio aiov2 --mode ADSB`. The receiver stays at 1090 MHz and decodes
 Mode S / ADS-B messages through `readsb`. Up/Down selects an aircraft;
-Enter opens its telemetry, and Esc closes that detail panel. Press `3`
+clicking a list row selects the aircraft shown there. Enter opens its telemetry;
+Left/Right browses the current sorted, filtered list without closing the panel,
+Up/Down scrolls its fields, and Esc closes it. Press `?` in the aircraft view
+for its controls; the help reflows when the terminal is resized. Press `3`
 or Esc from the aircraft view for live spectrum, or `1` for the FM panorama.
 Space pauses reception; `g`/`G` and `a` keep the usual gain controls.
 
@@ -236,9 +239,11 @@ line says that decoding is paused, and the rewind history records a
 reception gap. Esc or `L` closes the panel and restarts 1090 MHz decoding
 from a fresh stream; aircraft reappear as new messages arrive. The panel
 shows the channel, squelch state, estimated SNR and volume; paused or
-disconnected reception hides old signal readings. `?` shows all listening
-controls, with `Tab` for the next help page on small terminals. Left/Right and
-the wheel step 25 kHz, Up/Down step 8.33 kHz, PgUp/PgDn step 1 MHz, Home/End
+disconnected reception hides old signal readings. Readings also disappear
+after five seconds without a fresh audio block, with a `STALE` notice.
+A failed I/Q save stays visible while fresh audio readings continue. `?` shows
+all listening controls, with `Tab` for the next help page on small terminals.
+Left/Right and the wheel step 25 kHz, Up/Down step 8.33 kHz, PgUp/PgDn step 1 MHz, Home/End
 select 118.000/136.975 MHz, and `f` enters a frequency. Enter 8.33 kHz
 channels by carrier frequency, for example `127.833333` for the channel
 labelled 127.830. `-`/`+` set volume, `m` mutes, `,`/`.` adjust squelch,
@@ -313,10 +318,12 @@ address), altitude, ground speed and true track where space permits. Unknown
 track uses a generic plane symbol and `TRK --`. This view shows received
 broadcasts; an arrow or callsign does not establish aircraft type or
 military affiliation. A scale bar and the `RX` marker anchor the map. Only
-the selected aircraft shows its observed trail, keeping the geography
-readable without radar rings or velocity lines. Map lines, trails and
-landmark dots are solid: each terminal cell holds a 2-by-2 grid of quadrant
-block pixels, drawn as unbroken strokes one pixel thin. On a terminal with
+the selected aircraft shows its observed trail, including visible parts of
+the path after it moves offscreen or loses its latest position. Fresh reports
+at unchanged coordinates preserve continuity; missing or expired positions
+break the trail. Map lines, trails and landmark dots are solid: each terminal
+cell holds a 2-by-2 grid of quadrant block pixels, drawn as unbroken strokes
+one pixel thin. On a terminal with
 sixel graphics (foot, WezTerm, xterm, recent VTE) each arrow is a small
 anti-aliased image turned to its exact track and floated over the map, so
 every heading shows the same shape with the geography visible around it;
@@ -356,7 +363,8 @@ in memory to 256 aircraft per sample and is lost when hog exits. The live list
 keeps all received aircraft. Rewind uses recorded observations,
 without interpolating aircraft across missing data, and cannot show time
 before recording began. Positions and ages are evaluated at the selected
-time, including its receiver reference.
+time, including its receiver reference. Telemetry panels show `REPLAY` in
+their title while reviewing history.
 
 Press `s` to cycle sorting by address, most recent message, highest barometric
 altitude, nearest range (when a receiver location is available), and strongest

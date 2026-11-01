@@ -272,6 +272,7 @@ class App:
         self._aircraft_map_mode = None  # Auto-open once a receiver position arrives.
         self._aircraft_range = 50
         self._aircraft_targets = []
+        self._aircraft_table = None  # Last drawn list bounds and row addresses.
         self._aircraft_timeline = None
         self._airband_help = False
         self._airband_page = 0
@@ -469,6 +470,10 @@ class App:
                     left, _, width, oldest, now = timeline
                     self._aircraft_replay_at = None if col >= left + width - 2 else (
                         oldest + (now - oldest) * (col - left) / max(1, width - 1))
+                elif kind == 0 and self._aircraft_table:
+                    left, top, width, addresses = self._aircraft_table
+                    if left <= col < left + width and 0 <= row - top < len(addresses):
+                        self._aircraft_selected = addresses[row - top]
                 elif kind == 0 and self._aircraft_targets:
                     nearest = min(self._aircraft_targets, key=lambda p: abs(p[0] - col) + abs(p[1] - row) * 2)
                     if abs(nearest[0] - col) <= 2 and abs(nearest[1] - row) <= 1:
@@ -598,8 +603,8 @@ class App:
             self.overlay = widgets.VideoOverlay()
             self.engine.post("vtx_open", *(() if mhz is None else (mhz,)))
         elif kind == "help":
-            self._help_width = self.scr.w
-            self.overlay = widgets.Overlay("SPECTRUMHOG %s  HELP" % VERSION, help_lines(self.scr.w, s.profile.key == "aiov2"), footer="Esc close")
+            self.overlay = widgets.Overlay("SPECTRUMHOG %s  HELP" % VERSION, [], footer="Esc close")
+            self._refresh_help_overlay()
         elif kind == "log":
             self.overlay = widgets.Overlay("LOG", [], width=min(self.scr.w - 4, 100),
                                            footer="Esc close", follow_end=True)
@@ -653,6 +658,18 @@ class App:
             lines = list(self.state.log)[-60:]
         self.overlay.width = min(self.scr.w - 4, 100)
         self.overlay.lines = wrap_lines(lines or ["(empty)"], self.overlay.width - 4)
+
+    def _refresh_help_overlay(self):
+        self._help_width = self.scr.w
+        self._help_mode = self.state.mode
+        if self.state.mode == "ADSB":
+            self.overlay.title = "AIRCRAFT HELP"
+            self.overlay.width = min(self.scr.w - 4, 82)
+            self.overlay.lines = aircraft_view.help_lines(self.overlay.width - 4)
+        else:
+            self.overlay.title = "SPECTRUMHOG %s  HELP" % VERSION
+            self.overlay.width = None
+            self.overlay.lines = help_lines(self.scr.w, self.state.profile.key == "aiov2")
 
     def _refresh_ap_overlay(self):
         """Keep one row per frozen network while making room for its name."""
@@ -746,6 +763,7 @@ class App:
         with self.lock:
             mhz, listening = s.aircraft_comms_mhz, s.aircraft_listen
             status, snr = s.fm_status, s.fm_snr_db
+            measured_at = s.aircraft_audio_at
             squelch_db, squelch_open = s.voice_squelch_db, s.voice_squelch_open
             volume, muted = s.fm_volume, s.fm_muted
             connected, paused, error = s.connected, s.paused, s.error
@@ -756,14 +774,19 @@ class App:
         width = min(self.scr.w - 4, 84)
         columns, rows = width - 4, self.scr.h - 6
         wide = columns >= 60
-        current = connected and not paused and listening and not error
+        now = time.monotonic()
+        current = (connected and not paused and listening and measured_at > 0
+                   and 0 <= now - measured_at <= aircraft.SOURCE_TTL)
+        stale = measured_at > 0 and not current and not (scan and not holding)
         if not connected:
             status = error or "Connecting to receiver..."
         elif paused:
             status = "PAUSED - Space resumes audio"
         elif error:
             status = error
-        elif self.toast and time.monotonic() < self.toast_until:
+        elif stale:
+            status = "STALE - waiting for fresh airband audio"
+        elif self.toast and now < self.toast_until:
             status = self.toast
         elif not listening or not status:
             status = "Starting airband audio..."
@@ -788,7 +811,7 @@ class App:
         volume_text = "MUTED" if muted else "volume %d%%" % round(volume * 100)
         lines = [
             (heading, theme.VALUE),
-            (status, theme.YELLOW if error or paused or not connected else theme.OVERLAY_FG),
+            (status, theme.YELLOW if error or paused or not connected or stale else theme.OVERLAY_FG),
         ]
         if wide:
             readout = "Squelch %g dB %s | SNR %s | %s" % (squelch_db, squelch, level, volume_text)
@@ -1033,6 +1056,17 @@ class App:
                 return
             if key in ("ESC", "q"):
                 self.overlay = None
+            elif self.overlay_kind == "aircraft" and key in ("LEFT", "RIGHT"):
+                rows = self._aircraft_rows()
+                if rows:
+                    step = -1 if key == "LEFT" else 1
+                    index = next((i for i, row in enumerate(rows) if row["hex"] == self._aircraft_detail),
+                                 len(rows) if step < 0 else -1)
+                    address = rows[max(0, min(len(rows) - 1, index + step))]["hex"]
+                    if address != self._aircraft_detail:
+                        self._aircraft_selected = self._aircraft_detail = address
+                        self.overlay.scroll = 0
+                    self._refresh_aircraft_overlay()
             elif self.overlay_kind == "signals" and key in ("i", "8"):
                 idx = self.overlay.selected - 1
                 if self.overlay.selectable and 0 <= idx < len(self._menu_signals):
@@ -1329,6 +1363,12 @@ class App:
         rows = self._aircraft_rows(filtered=False)
         row = next((row for row in rows if row["hex"] == self._aircraft_detail), None)
         self.overlay.width = min(self.scr.w - 4, 82)
+        self.overlay.title = "AIRCRAFT " + self._aircraft_detail.upper()
+        if self._aircraft_replay_at is not None:
+            self.overlay.title += " | REPLAY"
+        # The generic overlay appends a scroll indicator to this footer.
+        self.overlay.footer = widgets.fit_hints(
+            [("Left/Right browse", 0), ("Up/Down scroll", 1), ("Esc close", 0)], self.overlay.width - 8)
         self.overlay.lines = aircraft_view.detail_lines(row, self.overlay.width - 4)
 
     def _draw_aircraft(self, x, y, w, h, snapshot, status, paused, connected, error, decoder_error,
@@ -1343,6 +1383,7 @@ class App:
                                        receiver_label=receiver_label, receiver_expires_at=receiver_expires_at,
                                        available=live_available)
         self._aircraft_targets = []
+        self._aircraft_table = None
         self._aircraft_timeline = None
         at = now
         replay = self._aircraft_replay_at is not None
@@ -1434,7 +1475,9 @@ class App:
             self.scr.put(x + 1, y + 3, empty, theme.DIM, maxw=w - 2)
             if visible > 1:
                 self.scr.put(x + 1, y + 4, hint, theme.DIM, maxw=w - 2)
-        for i, row in enumerate(rows[self._aircraft_scroll:self._aircraft_scroll + visible]):
+        shown_rows = rows[self._aircraft_scroll:self._aircraft_scroll + visible]
+        self._aircraft_table = (x + 1, y + 3, w - 2, tuple(row["hex"] for row in shown_rows))
+        for i, row in enumerate(shown_rows):
             selected = row["hex"] == self._aircraft_selected
             fg, bg = (theme.SELECT_FG, theme.SELECT_BG) if selected else (theme.TEXT if available else theme.DIM, None)
             if selected:
@@ -1593,6 +1636,7 @@ class App:
         scr.clear()
         self._plot = None
         self._aircraft_targets = []
+        self._aircraft_table = None
         self._aircraft_timeline = None
         if s.mode != "ADSB" and self._aircraft_history.oldest_at is not None:
             self._aircraft_history.observe(None, available=False)
@@ -1850,11 +1894,10 @@ class App:
             t = " %s " % self.toast
             scr.put(max(2, scr.w - 2 - len(t)), 2, t, theme.BLACK, theme.YELLOW, True, maxw=scr.w - 4)
         if self.overlay:
-            if self.overlay_kind == "help" and self._help_width != scr.w:
+            if self.overlay_kind == "help" and (self._help_width != scr.w or self._help_mode != mode):
                 # Two columns were chosen for the width at opening time; a
                 # narrower terminal clipped the right column.
-                self._help_width = scr.w
-                self.overlay.lines = help_lines(scr.w, s.profile.key == "aiov2")
+                self._refresh_help_overlay()
             elif self.overlay_kind == "radio":
                 self.overlay.width = min(scr.w - 4, 66)
                 self.overlay.lines = self._radio_lines()

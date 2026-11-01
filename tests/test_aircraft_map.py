@@ -9,6 +9,7 @@ import numpy as np
 
 from hog import aircraft_map, aircraft_map_data, gps, theme
 from hog.aircraft import Snapshot
+from hog.aircraft_history import TrailPoint
 from hog.app import App
 from hog.engine import configure_start
 from hog.radios import AIOV2_PROFILE
@@ -302,6 +303,28 @@ class MapGeometryTests(unittest.TestCase):
                                                 selected="ABC123", radius_nm=radius)
                 self.assertEqual(targets, [])
                 self.assertIn("ABC123 | " + expected, scr.dump_text())
+
+    def test_selected_trail_remains_visible_when_current_position_leaves_map(self):
+        trail = ((TrailPoint(100, .2, -.5), TrailPoint(101, .2, .5)),)
+        for position in ({"lat": 0, "lon": 4}, {}):
+            with self.subTest(position=position):
+                scr = Screen(out=io.StringIO())
+                self.addCleanup(scr.out.close)
+                scr.resize((80, 24))
+                with patch("hog.aircraft_map._geography", return_value=aircraft_map_data.MapData()):
+                    targets = aircraft_map.draw(scr, 0, 0, 80, 24, receiver=(0, 0),
+                                                rows=[{"hex": "ABC123", **position}], selected="ABC123",
+                                                trails={"ABC123": trail})
+                self.assertEqual(targets, [])
+                self.assertTrue(any(char in aircraft_map.PIXEL_GLYPHS and ink == aircraft_map._TRAIL_COLOR
+                                    for row in scr.cells for char, ink, _, _ in row))
+                scr.clear()
+                with patch("hog.aircraft_map._geography", return_value=aircraft_map_data.MapData()):
+                    aircraft_map.draw(scr, 0, 0, 80, 24, receiver=(0, 0),
+                                      rows=[{"hex": "ABC123", **position}], selected=None,
+                                      trails={"ABC123": trail})
+                self.assertFalse(any(ink == aircraft_map._TRAIL_COLOR
+                                     for row in scr.cells for _, ink, _, _ in row))
 
 
 class AircraftMapUITests(unittest.TestCase):

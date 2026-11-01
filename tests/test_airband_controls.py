@@ -28,6 +28,7 @@ class AirbandControlsTests(unittest.TestCase):
         demod_patch = patch("hog.engine.voice.Demodulator")
         self.demod = demod_patch.start().return_value
         self.demod.squelch_open, self.demod.snr_db = True, 12.0
+        self.demod.squelch_closed_samples = 0
         self.demod.process.return_value = np.zeros(4800, dtype=np.float32)
         self.addCleanup(demod_patch.stop)
         activity_patch = patch("hog.engine.airband.activity", return_value=[(121.508333, 12.0)])
@@ -76,13 +77,14 @@ class AirbandControlsTests(unittest.TestCase):
         e = self.engine()
         e._comms_once()
         e._comms_once()
-        key, demod, hold = e._fm_key, e._fm_demod, e._airband_hold
+        key, demod = e._fm_key, e._fm_demod
+        self.demod.squelch_closed_samples = 2 * fm.AUDIO_RATE
         e.radio.stop_stream.reset_mock()
         self.assertEqual(e.state.aircraft_scan_delay_s, 3.0)
         for expected in (5.0, 10.0, 1.0, 3.0):
             self.assertFalse(e._apply("aircraft_scan_delay", ()))
             self.assertEqual(e.state.aircraft_scan_delay_s, expected)
-            self.assertEqual(e._airband_hold, hold)
+            self.assertEqual(self.demod.squelch_closed_samples, 2 * fm.AUDIO_RATE)
             self.assertEqual(e._fm_key, key)
             self.assertIs(e._fm_demod, demod)
             self.assertTrue(e.state.aircraft_scan_holding)
@@ -107,20 +109,17 @@ class AirbandControlsTests(unittest.TestCase):
         e = self.engine()
         e._comms_once()
         self.demod.squelch_open = False
-        with patch("hog.engine.time.monotonic", return_value=100.0):
-            e._comms_once()
-        with patch("hog.engine.time.monotonic", return_value=102.0):
-            e._apply("aircraft_scan_delay", ())  # 3 -> 5 seconds
-            e._comms_once()
+        self.demod.squelch_closed_samples = 2 * fm.AUDIO_RATE
+        e._apply("aircraft_scan_delay", ())  # 3 -> 5 seconds
+        e._comms_once()
         self.assertTrue(e.state.aircraft_scan_holding)
         self.assertIn("scan resumes in 3 s", e.state.fm_status)
-        with patch("hog.engine.time.monotonic", return_value=104.0):
-            e._apply("aircraft_scan_delay", ())  # 5 -> 10 seconds
-            e._comms_once()
+        self.demod.squelch_closed_samples = 4 * fm.AUDIO_RATE
+        e._apply("aircraft_scan_delay", ())  # 5 -> 10 seconds
+        e._comms_once()
         self.assertIn("scan resumes in 6 s", e.state.fm_status)
-        with patch("hog.engine.time.monotonic", return_value=104.1):
-            e._apply("aircraft_scan_delay", ())  # 10 -> 1 second
-            e._comms_once()
+        e._apply("aircraft_scan_delay", ())  # 10 -> 1 second
+        e._comms_once()
         self.assertFalse(e.state.aircraft_scan_holding)
         self.assertTrue(e.state.aircraft_scan)
 

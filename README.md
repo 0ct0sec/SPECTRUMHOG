@@ -264,7 +264,9 @@ through 1, 3, 5 and 10 seconds; the panel shows the selected wait. A longer wait
 leaves room for a reply on the same channel. Changing it keeps audio playing
 and applies to the current quiet interval. Pausing, reconnecting or changing
 gain starts a fresh wait when reception resumes; time without samples does
-not count as a quiet channel. The setting lasts until hog exits.
+not count as a quiet channel. The wait counts consecutive closed-squelch audio
+samples after the squelch estimator's 20 ms settling interval, so a slow read
+or busy CPU cannot consume the reply wait. The setting lasts until hog exits.
 
 `n` locks the parked channel out until the panel closes; `N` moves on without
 locking it out, and `r` clears all lockouts.

@@ -139,6 +139,60 @@ class VoiceDemodulatorTests(unittest.TestCase):
                 self.assertTrue(monitor.squelch_open)
                 self.assertGreater(np.std(monitored[:voice.AUDIO_RATE // 50]), 0.01)
 
+    def test_carrier_arrival_does_not_release_the_preceding_noise(self):
+        n = fm.BLOCK_SAMPLES
+        rng = np.random.default_rng(4)
+        noise = rng.normal(0, 10, n) + 1j * rng.normal(0, 10, n)
+        for mode in ("AM", "NFM"):
+            with self.subTest(mode=mode):
+                decoder = voice.Demodulator(mode)
+                decoder.process(iq_bytes(noise))
+                self.assertFalse(decoder.squelch_open)
+                carrier = transmission(mode, n, amplitude=60, modulation=0)
+                audio = decoder.process(iq_bytes(carrier + noise))
+                self.assertTrue(decoder.squelch_open)
+                # A strong carrier with no speech should not expose a burst
+                # of the normalized noise queued in the 5 ms speech FIR.
+                self.assertLess(np.max(np.abs(audio[:960])), 0.12)
+                self.assertLess(np.std(audio[:960]), 0.03)
+
+                # A short first syllable directly after quiet must survive
+                # the gate without clipping while AM gain settles.
+                decoder = voice.Demodulator(mode)
+                decoder.process(iq_bytes(noise))
+                burst_samples = round(fm.SAMPLE_RATE * 0.04)
+                speech = transmission(mode, burst_samples, amplitude=60, modulation=0.5)
+                audio = decoder.process(iq_bytes(speech + noise[:burst_samples]))
+                self.assertLess(np.max(np.abs(audio)), 0.98)
+                self.assertGreater(np.std(audio[480:]), 0.2)
+                spectrum = np.abs(np.fft.rfft(audio[480:]))
+                frequency = np.fft.rfftfreq(len(audio[480:]), 1 / fm.AUDIO_RATE)[spectrum.argmax()]
+                self.assertAlmostEqual(frequency, 1000, delta=15)
+
+    def test_gate_delay_preserves_burst_edges_across_tiny_chunks(self):
+        n = fm.BLOCK_SAMPLES
+        rng = np.random.default_rng(4)
+        noise = rng.normal(0, 10, n) + 1j * rng.normal(0, 10, n)
+        for mode in ("AM", "NFM"):
+            with self.subTest(mode=mode):
+                raw = (iq_bytes(noise)
+                       + iq_bytes(transmission(mode, n, amplitude=60) + noise)
+                       + iq_bytes(noise) * 3)
+                whole = voice.Demodulator(mode)
+                expected = whole.process(raw)
+                decoder = voice.Demodulator(mode)
+                # Split while the arriving carrier opens the gate, using
+                # pieces shorter than both a decimator step and the delay.
+                boundaries = (0, n, n + 1, n + 2, n + 113, n + 7001, n + 14003,
+                              2 * n, 2 * n + 1, 2 * n + 2, 3 * n + 17, len(raw) // 2)
+                pieces = []
+                for lo, hi in zip(boundaries, boundaries[1:]):
+                    pieces.append(decoder.process(raw[2 * lo:2 * hi]))
+                    self.assertEqual(len(decoder.process(b"")), 0)
+                np.testing.assert_allclose(np.concatenate(pieces), expected, atol=2e-6)
+                self.assertEqual(decoder.squelch_closed_samples, whole.squelch_closed_samples)
+                self.assertFalse(decoder.squelch_open)
+
     def test_gate_closes_after_a_transmission_ends(self):
         decoder = voice.Demodulator("NFM")
         decoder.process(iq_bytes(transmission("NFM", fm.BLOCK_SAMPLES * 2)))

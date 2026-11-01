@@ -175,6 +175,45 @@ class AirbandPanelTests(unittest.TestCase):
                     self.assert_fits(app)
                     self.assertIn("d wait 10s", app.scr.dump_text())
 
+    def test_gain_controls_show_the_selected_gain_and_auto_mode_at_every_size(self):
+        app = self.app()
+        s = app.state
+        s.gain_values, s.gain_range = (0, 90, 496), (0, 2, 1)
+        s.aircraft_comms_mhz = 121.508333
+        for size in ((40, 12), (60, 18), (68, 12), (72, 24), (80, 24), (124, 27)):
+            with self.subTest(size=size):
+                app.scr.resize(size)
+                s.gain = 0
+                for key, expected in (("G", "gain 9.0 dB"), ("G", "gain 49.6 dB"),
+                                      ("g", "gain 9.0 dB"), ("a", "AGC")):
+                    app.handle_key(key)
+                    app.engine._drain_cmds()
+                    self.assert_fits(app)
+                    panel = "\n".join(line for line, _ in app.overlay.lines)
+                    self.assertIn(expected, panel)
+                    self.assertIn("121.508333 MHz", panel)
+                    self.assertIn("d wait 3s", panel)
+                    if key == "a":
+                        self.assertNotIn("gain 9.0 dB", panel)
+
+    def test_unknown_gain_table_shows_index_without_inventing_decibels(self):
+        app = self.app((40, 12))
+        app.state.gain_values, app.state.gain = (), 4
+        self.assert_fits(app)
+        panel = "\n".join(line for line, _ in app.overlay.lines)
+        self.assertIn("gain 4", panel)
+        self.assertNotIn("gain 4 dB", panel)
+
+    def test_key_bar_distinguishes_lockout_from_next_even_on_small_terminals(self):
+        app = self.app()
+        for size in ((40, 12), (80, 24), (124, 27)):
+            with self.subTest(size=size):
+                app.scr.resize(size)
+                self.assert_fits(app)
+                bar = app.scr.dump_text().splitlines()[-1]
+                self.assertIn("n lockout", bar)
+                self.assertIn("N next", bar)
+
 
 if __name__ == "__main__":
     unittest.main()

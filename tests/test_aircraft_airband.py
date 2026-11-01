@@ -809,7 +809,7 @@ class AirbandUITests(unittest.TestCase):
         text = self.app.scr.dump_text()
         for expected in ("SCAN 3/10  2 locked out", "window 3/10", "HEARD ABOVE SQUELCH", "1  121.525 MHz   14dB   3s",
                          "2  118.100 MHz    9dB  41s",
-                         "SCANNING airband AM", "LISTEN 121.500 MHz AM  SCAN", "s scan", "n skip"):
+                         "SCANNING airband AM", "LISTEN 121.500 MHz AM  SCAN", "s scan", "n lockout", "N next"):
             self.assertIn(expected, text)
         self.press("n")
         self.assertTrue(s.aircraft_scan)

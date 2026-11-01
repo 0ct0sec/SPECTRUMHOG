@@ -766,6 +766,7 @@ class App:
             measured_at = s.aircraft_audio_at
             squelch_db, squelch_open = s.voice_squelch_db, s.voice_squelch_open
             volume, muted = s.fm_volume, s.fm_muted
+            gain, gain_values = s.gain, s.gain_values
             connected, paused, error = s.connected, s.paused, s.error
             scan, scan_position, scan_total = s.aircraft_scan, s.aircraft_scan_position, s.aircraft_scan_total
             hits, skipped = s.aircraft_scan_hits, s.aircraft_scan_skipped
@@ -797,7 +798,11 @@ class App:
                 status = "HOLD - channel above squelch"
             else:
                 status = status.replace("Squelch closed - scan resumes in", "Quiet; scan resumes in")
-        heading = "%s  AM voice" % airband_text(mhz)
+        gain_text = "AGC" if gain is None else (
+            "gain %.1f dB" % (gain_values[gain] / 10) if 0 <= gain < len(gain_values)
+            else "gain %d" % gain)
+        heading = ("%s  AM voice" % airband_text(mhz) if wide else
+                   "%s AM | %s" % (airband_text(mhz), gain_text))
         if wide:
             if scan:
                 heading += "  SCAN %d/%d" % (scan_position, scan_total)
@@ -815,11 +820,11 @@ class App:
         ]
         if wide:
             readout = "Squelch %g dB %s | SNR %s | %s" % (squelch_db, squelch, level, volume_text)
-            wait = "d wait %gs" % delay
-            if len(readout) + len(wait) + 3 <= columns:
-                lines.append("%s | %s" % (readout, wait))
+            settings = "%s | d wait %gs" % (gain_text, delay)
+            if len(readout) + len(settings) + 3 <= columns:
+                lines.append("%s | %s" % (readout, settings))
             else:
-                lines += [readout, wait]
+                lines += [readout, settings]
         else:
             lines += ["SQL %g %s | SNR %s" % (squelch_db, squelch, level),
                       "%s | d wait %gs" % (volume_text, delay)]
@@ -850,7 +855,7 @@ class App:
         else:
             controls = ["1-8 tune  s scan  ? keys  Tab"]
             if wide and rows >= 14:
-                controls = ["s scan/stop  n lock out  N next  r clear lockouts  1-8 tune hit",
+                controls = ["s scan/stop  n lockout  N next  r clear  1-8 tune hit",
                             "Left/Right 25 kHz  Up/Down 8.33 kHz  PgUp/PgDn 1 MHz",
                             "f MHz  -/+ volume  m mute  ,/. squelch  Space pause  ? keys  Tab more"]
             available = rows - len(lines) - len(controls)
@@ -1911,7 +1916,7 @@ class App:
             keys = [("-/+", "vol"), ("m", "mute"), ("←→", "6.25kHz"), ("f", "MHz"),
                     ("g/G", "gain"), ("Space", "pause"), ("8", "retry"), ("3", "live")]
         elif mode == "ADSB" and self.overlay is not None and self.overlay_kind == "airband":
-            keys = [("s", "scan"), ("n", "skip"), ("d", "wait"), ("←→", "25kHz"), ("↑↓", "8.33kHz"), ("Pg", "±1MHz"), ("f", "MHz"),
+            keys = [("s", "scan"), ("n", "lockout"), ("N", "next"), ("d", "wait"), ("←→", "25kHz"), ("↑↓", "8.33kHz"), ("Pg", "±1MHz"), ("f", "MHz"),
                     ("-/+", "vol"), ("m", "mute"), (",/.", "sql"), ("g/G", "gain"), ("Space", "pause"), ("Esc", "1090")]
         elif mode == "ADSB":
             keys = [("Up/Dn", "select"), ("Enter", "info"), ("3", "live"), ("L", "listen"), ("m", "map"), ("[ ]", "rewind"),

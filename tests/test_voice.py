@@ -148,6 +148,68 @@ class VoiceDemodulatorTests(unittest.TestCase):
         self.assertFalse(decoder.squelch_open)
         np.testing.assert_array_equal(audio, np.zeros(len(audio)))
 
+    def test_closed_sample_count_excludes_startup_and_empty_input(self):
+        for mode in ("AM", "NFM"):
+            with self.subTest(mode=mode):
+                decoder = voice.Demodulator(mode)
+                self.assertEqual(decoder.squelch_closed_samples, 0)
+                # Two 10 ms chunks exhaust settling without confirming quiet.
+                for _ in range(2):
+                    decoder.process(bytes(2 * fm.SAMPLE_RATE // 100))
+                    self.assertEqual(decoder.squelch_closed_samples, 0)
+                decoder.process(bytes(2 * fm.SAMPLE_RATE // voice.AUDIO_RATE))
+                self.assertEqual(decoder.squelch_closed_samples, 1)
+                decoder.process(b"")
+                self.assertEqual(decoder.squelch_closed_samples, 1)
+                decoder.process(bytes(2 * fm.BLOCK_SAMPLES))
+                self.assertEqual(decoder.squelch_closed_samples, 4801)
+                self.assertFalse(decoder.squelch_open)
+
+    def test_closed_sample_count_resets_for_monitor_and_waits_for_hold(self):
+        for mode in ("AM", "NFM"):
+            with self.subTest(mode=mode):
+                decoder = voice.Demodulator(mode)
+                silence = bytes(2 * fm.BLOCK_SAMPLES)
+                decoder.process(silence)
+                self.assertEqual(decoder.squelch_closed_samples, 3840)
+                decoder.process(silence, squelch_db=0)
+                self.assertTrue(decoder.squelch_open)
+                self.assertEqual(decoder.squelch_closed_samples, 0)
+                decoder.process(silence, squelch_db=8)
+                # The last monitored sample holds the gate open for 100 ms.
+                self.assertTrue(decoder.squelch_open)
+                self.assertEqual(decoder.squelch_closed_samples, 0)
+                decoder.process(bytes(2 * fm.SAMPLE_RATE // voice.AUDIO_RATE))
+                self.assertFalse(decoder.squelch_open)
+                self.assertEqual(decoder.squelch_closed_samples, 1)
+                # Count closure within the chunk, after the hold expires.
+                decoder.process(silence, squelch_db=0)
+                decoder.process(silence * 2, squelch_db=8)
+                self.assertEqual(decoder.squelch_closed_samples, 4800)
+
+    def test_closed_sample_count_survives_chunk_boundaries_and_transmissions(self):
+        for mode in ("AM", "NFM"):
+            with self.subTest(mode=mode):
+                silence = bytes(2 * fm.BLOCK_SAMPLES)
+                signal = iq_bytes(transmission(mode, fm.BLOCK_SAMPLES))
+                raw = silence + signal + silence * 8
+                whole = voice.Demodulator(mode)
+                expected = whole.process(raw)
+                decoder = voice.Demodulator(mode)
+                boundaries = (0, 1, 29001, 240000, 480000, 1000017, len(raw) // 2)
+                pieces = []
+                for lo, hi in zip(boundaries, boundaries[1:]):
+                    pieces.append(decoder.process(raw[2 * lo:2 * hi]))
+                    if hi == 240000:
+                        self.assertEqual(decoder.squelch_closed_samples, 3840)
+                    elif hi == 480000:
+                        self.assertTrue(decoder.squelch_open)
+                        self.assertEqual(decoder.squelch_closed_samples, 0)
+                self.assertGreater(whole.squelch_closed_samples, 0)
+                self.assertLess(whole.squelch_closed_samples, voice.AUDIO_RATE * 0.8)
+                self.assertEqual(decoder.squelch_closed_samples, whole.squelch_closed_samples)
+                np.testing.assert_allclose(np.concatenate(pieces), expected, atol=2e-6)
+
     def test_positive_squelch_can_close_after_monitoring_noise(self):
         rng = np.random.default_rng(25)
         raw = rng.normal(0, 20, fm.BLOCK_SAMPLES * 2).round().clip(-128, 127).astype(np.int8).tobytes()

@@ -29,8 +29,11 @@ class Demodulator:
     filter. ``squelch_db <= 0`` monitors the channel continuously; the gate
     has up to 3 dB hysteresis, a 100 ms hold and a short fade. Allow 20 ms
     for the power estimates to settle before opening on a new stream.
-    ``snr_db`` and ``squelch_open`` describe the latest
-    sample. They cannot identify an agency or distinguish voice from data.
+    ``snr_db`` and ``squelch_open`` describe the latest sample.
+    ``squelch_closed_samples`` counts consecutive closed-squelch samples at
+    AUDIO_RATE, excluding startup settling. An open sample resets the count,
+    including the gate's hold and continuous monitoring; empty input does
+    not advance it. They cannot identify an agency or distinguish voice from data.
     """
 
     def __init__(self, mode="NFM", rate_hz=SAMPLE_RATE, offset_hz=250_000,
@@ -47,6 +50,7 @@ class Demodulator:
         self.squelch_db = self._threshold(squelch_db)
         self.snr_db = 0.0
         self.squelch_open = self.squelch_db <= 0
+        self.squelch_closed_samples = 0
         self._phase = 0.0
         self._wide = fm._Decimator(fm._lowpass(481, 100_000, rate_hz), 10, np.complex64)
         cutoff = 6_000 if mode == "NFM" else 4_000
@@ -125,6 +129,7 @@ class Demodulator:
         carrier, last = self._carrier, self._deemphasis
         xlast, ylast = self._dc_input, self._dc_output
         opened, hold, gate = self.squelch_open, self._hold, self._gate
+        closed_samples = self.squelch_closed_samples
         settle = self._settle
         gains = np.empty(len(audio), dtype=np.float32)
         for index, value in enumerate(audio):
@@ -136,7 +141,8 @@ class Demodulator:
             reference = max(min(background, background_lower), 1e-12)
             above_open = power > reference * threshold
             above_close = power > reference * close_threshold
-            if settle:
+            settling = settle > 0
+            if settling:
                 # The first FIR transients can have a large power ratio even
                 # on noise, otherwise opening a full 100 ms squelch hold.
                 settle -= 1
@@ -151,6 +157,7 @@ class Demodulator:
                     hold -= 1
                 elif not above_close:
                     opened = False
+            closed_samples = 0 if opened or settling else closed_samples + 1
             gate = min(1.0, gate + 1 / 240) if opened else max(0.0, gate - 1 / 240)
             gains[index] = gate
 
@@ -173,6 +180,7 @@ class Demodulator:
         self._carrier, self._deemphasis = carrier, last
         self._dc_input, self._dc_output = xlast, ylast
         self._hold, self._gate, self.squelch_open = hold, gate, opened
+        self.squelch_closed_samples = closed_samples
         self._settle = settle
         reference = max(min(background, background_lower), 1e-12)
         self.snr_db = max(-60.0, min(60.0, 10 * math.log10(max(power, 1e-18) / reference)))

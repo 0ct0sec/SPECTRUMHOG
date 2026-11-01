@@ -175,6 +175,7 @@ class AirbandEngineTests(unittest.TestCase):
         self.demod.process.return_value = np.zeros(4800, dtype=np.float32)
         self.demod.snr_db = 12.5
         self.demod.squelch_open = True
+        self.demod.squelch_closed_samples = 0
         self.addCleanup(demod_patch.stop)
         e.radio.capture.side_effect = lambda n, rate: Capture(n, fm.SAMPLE_RATE, tuned["mhz"], b"\x00\x00" * n)
         activity_patch = patch("hog.engine.airband.activity")
@@ -243,21 +244,18 @@ class AirbandEngineTests(unittest.TestCase):
         e._comms_once()
         e._comms_once()
         self.demod.squelch_open = False
-        clock = [1000.0]
-        with patch("hog.engine.time.monotonic", side_effect=lambda: clock[0]):
-            e._airband_hold = clock[0]
-            clock[0] += 1.0
-            e._comms_once()
-            self.assertIn("scan resumes in 2 s", e.state.fm_status)
-            self.assertEqual(self.output.write.call_count, 3)
-            clock[0] += airband.SCAN_HOLD_S
-            e._comms_once()
-            self.assertEqual(self.output.write.call_count, 3)
-            self.assertEqual(e.state.fm_status, "Scanning airband 118-137 MHz")
-            self.assertIn("Scanning airband AM", e.state.aircraft_status)
-            self.assertTrue(e.state.aircraft_scan)
-            self.activity.return_value = []
-            e._comms_once()
+        self.demod.squelch_closed_samples = fm.AUDIO_RATE
+        e._comms_once()
+        self.assertIn("scan resumes in 2 s", e.state.fm_status)
+        self.assertEqual(self.output.write.call_count, 3)
+        self.demod.squelch_closed_samples = int(airband.SCAN_HOLD_S * fm.AUDIO_RATE)
+        e._comms_once()
+        self.assertEqual(self.output.write.call_count, 3)
+        self.assertEqual(e.state.fm_status, "Scanning airband 118-137 MHz")
+        self.assertIn("Scanning airband AM", e.state.aircraft_status)
+        self.assertTrue(e.state.aircraft_scan)
+        self.activity.return_value = []
+        e._comms_once()
         # The sweep continues after the window that produced the hit.
         self.assertEqual(e.radio.set_freq.call_args.args, (122.9875,))
         self.assertEqual(e.state.aircraft_comms_mhz, 123.45)

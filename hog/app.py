@@ -1508,10 +1508,14 @@ class App:
                 map_status = receiver_label + " | " + status
             self.scr.put(x + 1, y + 1, " " * (w - 2), maxw=w - 2)
             self.scr.put(x + 1, y + 1, clean_text(map_status, 240), theme.YELLOW, maxw=w - 2)
+            # The map only displays the selected track's history. Building
+            # every aircraft's five-minute trail delays each new source frame.
+            trails = (self._aircraft_history.trails(at, addresses=(self._aircraft_selected,))
+                      if receiver is not None and self._aircraft_selected is not None else {})
             self._aircraft_targets = aircraft_map.draw(
                 self.scr, x + 1, y + 2, w - 2, h - 3, receiver=receiver, rows=rows,
                 selected=self._aircraft_selected, radius_nm=self._aircraft_range,
-                trails=self._aircraft_history.trails(at, addresses=(row["hex"] for row in rows)), available=available,
+                trails=trails, available=available,
                 receiver_label=receiver_label, labels=self.show_labels,
                 sort=self._aircraft_sort, filter_mode=self._aircraft_filter, replay=replay,
                 empty_lines=empty_lines)

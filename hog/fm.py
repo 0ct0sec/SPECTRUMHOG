@@ -77,7 +77,7 @@ class _Decimator:
     """Evaluate only the FIR outputs retained by the decimator."""
 
     def __init__(self, taps, factor, dtype):
-        self.taps = taps[::-1]
+        self.taps = taps[::-1].copy()
         self.factor = factor
         self.history = np.zeros(len(taps) - 1, dtype=dtype)
         self.count = 0
@@ -86,9 +86,20 @@ class _Decimator:
         if not len(samples):
             return np.empty(0, dtype=self.history.dtype)
         combined = np.concatenate((self.history, samples))
-        windows = np.lib.stride_tricks.sliding_window_view(combined, len(self.taps))
-        retained = windows[(-self.count) % self.factor::self.factor]
-        out = np.einsum("ij,j->i", retained, self.taps)
+        start = (-self.count) % self.factor
+        if np.iscomplexobj(combined) and not np.iscomplexobj(self.taps):
+            # Contiguous real planes let NumPy use its fast real FIR
+            # reduction. Interleaved complex samples and reversed-stride
+            # taps otherwise force the slower strided multiplication loop.
+            out = np.empty(len(range(start, len(samples), self.factor)),
+                           dtype=np.result_type(combined, self.taps))
+            for values, result in ((combined.real, out.real), (combined.imag, out.imag)):
+                windows = np.lib.stride_tricks.sliding_window_view(
+                    np.ascontiguousarray(values), len(self.taps))
+                np.einsum("ij,j->i", windows[start::self.factor], self.taps, out=result)
+        else:
+            windows = np.lib.stride_tricks.sliding_window_view(combined, len(self.taps))
+            out = np.einsum("ij,j->i", windows[start::self.factor], self.taps)
         self.count += len(samples)
         self.history = combined[-len(self.history):].copy()
         return out

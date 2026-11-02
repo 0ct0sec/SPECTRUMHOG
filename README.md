@@ -667,8 +667,10 @@ Only controls that apply to the current radio and view appear in each group;
 empty groups are omitted. Mode launchers stay available in their task group.
 Browsing the menu sends no receiver commands. All existing direct shortcuts
 remain available; the top bar uses the same task groups, puts the active
-workflow first and highlights it when space allows. Menu, help, quit and the
-cursor frequency stay visible at every supported size.
+workflow first and highlights it when space allows. In the main view, menu,
+help, quit and the cursor frequency stay visible at every supported size.
+Inside a panel, the header shows Esc to return and F10 to quit; the panel
+provides its own controls. Frequency entry shows Enter to tune and Esc to cancel.
 The bottom bar prioritizes actions for the current view: tuning and pause for
 spectrum work, channel and hopping controls for BLE, and seek, volume, mute or
 squelch for audio. Pause/resume, mute/unmute and BLE hop/hold hints describe

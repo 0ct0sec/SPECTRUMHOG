@@ -214,7 +214,7 @@ class AirbandPanelTests(unittest.TestCase):
                 self.assert_fits(app)
                 targets = {key: (x, y, width) for x, y, width, key in app.overlay.targets}
                 commands = {
-                    "m": ("fm_mute", ()), "SPACE": ("control", ("SPACE",)),
+                    "m": ("fm_mute", (False,)), "SPACE": ("paused", (False,)),
                     "-": ("fm_volume", (-0.1,)), "+": ("fm_volume", (0.1,)),
                     ",": ("voice_squelch", (-1,)), ".": ("voice_squelch", (1,)),
                     "N": ("aircraft_scan_next", ()), "n": ("aircraft_scan_skip", ()),

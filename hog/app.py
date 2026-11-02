@@ -490,7 +490,11 @@ class App:
             if self.overlay_kind == "airband" and wheel == 0:
                 key = self.overlay.click(x - 1, y - 1, (self.scr.w, self.scr.h))
                 if key:
-                    self.handle_key(key)
+                    command = self._airband_click_commands.get(key)
+                    if command:
+                        self.engine.post(command[0], command[1])
+                    else:
+                        self.handle_key(key)
                 return
             if wheel in (64, 65):
                 if self.overlay_kind == "airband":
@@ -912,6 +916,14 @@ class App:
             delay = s.aircraft_scan_delay_s
         panel = self.overlay
         panel.reset()
+        # A pointer chooses the label that was painted. Preserve that intent
+        # even when queued keys change a toggle before the click is processed.
+        self._airband_click_commands = {
+            "m": ("fm_mute", not muted),
+            "SPACE": ("paused", not paused),
+            "s": ("aircraft_scan", not (scan and not speech_scan)),
+            "v": ("aircraft_speech_scan", not speech_scan),
+        }
         panel.width = min(self.scr.w - 4, 96)
         columns, rows = panel.width - 4, min(21, self.scr.h - 6)
         wide = columns >= 60

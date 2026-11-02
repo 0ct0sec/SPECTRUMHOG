@@ -644,7 +644,7 @@ class Engine(threading.Thread):
                 return False
             if cmd == "fm_mute":
                 with self.lock:
-                    s.fm_muted = not s.fm_muted
+                    s.fm_muted = bool(args[0]) if args else not s.fm_muted
                 return False
             if cmd == "survey_control" and "WIFI" not in s.profile.modes:
                 raise HogError("%s does not support Wi-Fi surveys" % s.profile.key)

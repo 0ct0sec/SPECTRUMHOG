@@ -113,10 +113,10 @@ class AirbandDashboardTests(unittest.TestCase):
         self.assertFalse(app.state.aircraft_scan)
         self.assertTrue(app.state.aircraft_listen)
 
-    def test_audio_and_help_buttons_use_existing_keyboard_actions(self):
+    def test_audio_and_help_buttons_preserve_the_drawn_action(self):
         app = self.app()
-        for key, command in (("m", ("fm_mute", ())),
-                             ("SPACE", ("control", ("SPACE",)))):
+        for key, command in (("m", ("fm_mute", (True,))),
+                             ("SPACE", ("paused", (True,)))):
             with self.subTest(key=key):
                 app.draw()
                 self.click(app, self.target(app, key))
@@ -126,6 +126,34 @@ class AirbandDashboardTests(unittest.TestCase):
         self.click(app, self.target(app, "?"))
         self.assertTrue(app._airband_help)
         self.assertFalse(self.queued(app))
+
+    def test_clicks_keep_visible_toggle_intent_after_keyboard_changes(self):
+        for key in ("m", "SPACE", "s", "v"):
+            for enabled in (False, True):
+                for drain_first in (False, True):
+                    with self.subTest(key=key, enabled=enabled, drain_first=drain_first):
+                        app = self.app()
+                        field = {"m": "fm_muted", "SPACE": "paused",
+                                 "s": "aircraft_scan", "v": "aircraft_scan"}[key]
+                        setattr(app.state, field, enabled)
+                        app.state.aircraft_scan_speech = key == "v"
+                        app.draw()
+                        target = self.target(app, key)
+                        with patch("hog.engine.speech.SpeechDetector"):
+                            # The old button remains visible until redraw,
+                            # whether the queued key has reached the engine.
+                            app.handle_key(key)
+                            if drain_first:
+                                app.engine._drain_cmds()
+                            self.click(app, target)
+                            app.engine._drain_cmds()
+                            self.assertEqual(getattr(app.state, field), not enabled)
+                            if key in ("s", "v") and not enabled:
+                                self.assertEqual(app.state.aircraft_scan_speech, key == "v")
+                            app.draw()
+                            self.click(app, self.target(app, key))
+                            app.engine._drain_cmds()
+                            self.assertEqual(getattr(app.state, field), enabled)
 
     def test_frequency_entry_blocks_pointer_actions(self):
         app = self.app()
@@ -196,7 +224,7 @@ class AirbandDashboardTests(unittest.TestCase):
             app.draw()
         self.assertFalse(app.resized)
         self.click(app, self.target(app, "m"))
-        self.assertEqual(self.queued(app), [("fm_mute", ())])
+        self.assertEqual(self.queued(app), [("fm_mute", (True,))])
 
     def test_compact_hit_pages_remain_visible_and_clickable(self):
         app = self.app((40, 12))

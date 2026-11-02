@@ -606,6 +606,9 @@ class VideoOverlay(Overlay):
 def draw_logo(scr: Screen, y: int, color=theme.MAGENTA, small: bool = False):
     rows = theme.LOGO_SMALL if small or scr.w < len(theme.LOGO[0]) + 2 else theme.LOGO
     lut = theme.TRACE_LUT
+    # Centre the block, not each row: rows of unequal length would otherwise
+    # shift against each other by a cell on every other terminal width.
+    left = (scr.w - max(len(row) for row in rows)) // 2
     for i, row in enumerate(rows):
         c = lut[int((0.55 + 0.45 * i / max(1, len(rows) - 1)) * (len(lut) - 1))]
-        scr.put((scr.w - len(row)) // 2, y + i, row, c, theme.BG, True)
+        scr.put(left, y + i, row, c, theme.BG, True)

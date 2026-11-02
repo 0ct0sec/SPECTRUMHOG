@@ -50,6 +50,7 @@ def help_lines(width):
         "Space pauses/resumes reception; g/G adjusts gain; a enables AGC.",
         "7 retries a stopped decoder; i radio status; l log; c captures I/Q.",
         "3 or Esc opens live spectrum; 1 FM panorama; q quits.",
+        "F10 / Ctrl-C quits from any panel or frequency entry.",
         "",
         "1090 MHz Mode S / ADS-B via readsb; fixed 2.4 MS/s.",
         "-- means unavailable. Messages and positions expire after 60 s.",

@@ -8,7 +8,92 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from hog.engine import Engine, State
-from hog.proto import C5Radio, HogError, HogProtocolError, HogTimeout
+from hog.proto import C5Radio, DeviceInfo, HogCancelled, HogError, HogProtocolError, HogTimeout
+
+
+class ConnectionLifecycleTests(unittest.TestCase):
+    def test_reset_retry_keeps_a_successfully_identified_connection_open(self):
+        radio = C5Radio(port="fake")
+        port = Mock()
+        info = DeviceInfo(family="C5SDR")
+        radio.sync = Mock(side_effect=(HogTimeout("first sync"), None))
+        radio.reset = Mock()
+        radio.identify = Mock(return_value=info)
+        with patch("hog.proto.serial.Serial", return_value=port):
+            self.assertIs(radio.open(), info)
+        radio.reset.assert_called_once()
+        self.assertEqual(radio.sync.call_count, 2)
+        self.assertIs(radio._ser, port)
+        port.close.assert_not_called()
+        radio.close()
+
+    def test_failed_open_releases_serial_handle_without_hiding_original_error(self):
+        for stage in ("sync", "reset", "identify"):
+            for failure in (HogProtocolError("bad handshake"), OSError("USB removed"),
+                            HogCancelled()):
+                with self.subTest(stage=stage, failure=type(failure).__name__):
+                    radio = C5Radio(port="fake")
+                    port = Mock()
+                    radio.sync = Mock()
+                    radio.reset = Mock()
+                    radio.identify = Mock()
+                    if stage == "reset":
+                        radio.sync.side_effect = HogTimeout("first sync")
+                    getattr(radio, stage).side_effect = failure
+                    port.close.side_effect = OSError("close also failed")
+                    with patch("hog.proto.serial.Serial", return_value=port):
+                        with self.assertRaises(type(failure)) as caught:
+                            radio.open()
+                    self.assertIs(caught.exception, failure)
+                    port.close.assert_called_once()
+                    self.assertIsNone(radio._ser)
+
+    def test_reopening_releases_previous_handle_before_opening_the_next(self):
+        radio = C5Radio(port="fake")
+        previous, replacement = Mock(), Mock()
+        radio._ser = previous
+        radio.sync = Mock()
+        info = DeviceInfo(family="C5SDR")
+        radio.identify = Mock(return_value=info)
+
+        def new_port(*args, **kwargs):
+            previous.close.assert_called_once()
+            return replacement
+
+        with patch("hog.proto.serial.Serial", side_effect=new_port):
+            self.assertIs(radio.open(), info)
+        self.assertIs(radio._ser, replacement)
+        replacement.close.assert_not_called()
+        radio.close()
+        replacement.close.assert_called_once()
+
+    def test_close_stops_a_stream_without_waiting_for_a_reply(self):
+        for cancelled in (False, True):
+            with self.subTest(cancelled=cancelled):
+                radio = C5Radio(port="fake")
+                port = Mock(write_timeout=2.0)
+                radio._ser = port
+                radio._stream_kind = "CSPEC"
+                radio.cancelled = lambda: cancelled
+                radio.close()
+                radio.close()
+                port.write.assert_called_once_with(b"STOP\n")
+                port.read.assert_not_called()
+                port.flush.assert_not_called()
+                port.close.assert_called_once()
+                self.assertEqual(port.write_timeout, 2.0)
+                self.assertIsNone(radio._stream_kind)
+                self.assertIsNone(radio._ser)
+
+    def test_close_releases_handle_even_when_stream_stop_fails(self):
+        radio = C5Radio(port="fake")
+        port = Mock(write_timeout=2.0)
+        radio._ser = port
+        radio._stream_kind = "GFSK"
+        port.write.side_effect = OSError("USB removed")
+        radio.close()
+        port.close.assert_called_once()
+        self.assertIsNone(radio._ser)
 
 
 class TransportDeadlineTests(unittest.TestCase):

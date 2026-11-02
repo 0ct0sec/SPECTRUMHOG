@@ -204,6 +204,59 @@ class AirbandPanelTests(unittest.TestCase):
         self.assertIn("gain 4", panel)
         self.assertNotIn("gain 4 dB", panel)
 
+    def test_narrow_dashboard_reflows_complete_audio_and_scan_controls(self):
+        for size in ((40, 24), (68, 24)):
+            with self.subTest(size=size):
+                app = self.app(size)
+                app.state.aircraft_scan = True
+                app.state.aircraft_scan_delay_s = 10
+                app.state.paused = app.state.fm_muted = True
+                self.assert_fits(app)
+                targets = {key: (x, y, width) for x, y, width, key in app.overlay.targets}
+                commands = {
+                    "m": ("fm_mute", ()), "SPACE": ("control", ("SPACE",)),
+                    "-": ("fm_volume", (-0.1,)), "+": ("fm_volume", (0.1,)),
+                    ",": ("voice_squelch", (-1,)), ".": ("voice_squelch", (1,)),
+                    "N": ("aircraft_scan_next", ()), "n": ("aircraft_scan_skip", ()),
+                    "d": ("aircraft_scan_delay", ()), "r": ("aircraft_scan_clear", ()),
+                }
+                if size[0] == 68:
+                    commands.update({key: ("aircraft_comms_step", (key,))
+                                     for key in ("LEFT", "RIGHT", "UP", "DOWN")})
+                for key, command in commands.items():
+                    with self.subTest(key=key):
+                        self.assertIn(key, targets)
+                        x, y, width = targets[key]
+                        # Click the label's last cell too: wrapped targets
+                        # must cover the full visible button, on its new row.
+                        app._handle_mouse(0, x + width, y + 1, True)
+                        self.assertEqual(app.engine.cmds.get_nowait(), command)
+                self.assertTrue(app.engine.cmds.empty())
+
+    def test_short_dashboard_keeps_pairs_whole_and_all_hits_reachable(self):
+        for size in ((40, 18), (40, 19), (40, 20), (60, 18), (68, 18), (68, 20), (80, 18)):
+            with self.subTest(size=size):
+                app = self.app(size)
+                app.state.aircraft_scan = True
+                app.state.aircraft_scan_holding = True
+                app.state.aircraft_scan_position, app.state.aircraft_scan_total = 3, 10
+                app.state.aircraft_scan_skipped = (121.508333,)
+                app.state.aircraft_scan_delay_s = 10
+                app.state.paused = app.state.fm_muted = True
+                heard = set()
+                for _ in range(8):
+                    self.assert_fits(app)
+                    targets = {key for _, _, _, key in app.overlay.targets}
+                    for minus, plus in (("-", "+"), (",", "."), ("LEFT", "RIGHT"), ("DOWN", "UP")):
+                        self.assertEqual(minus in targets, plus in targets)
+                    self.assertTrue({"m", "SPACE", "N", "n", "d", "r", "?", "TAB"} <= targets)
+                    text = app.scr.dump_text()
+                    self.assertIn("3/10", text)
+                    self.assertIn("1 locked out", text)
+                    heard.update(app._airband_recall.values())
+                    app.handle_key("TAB")
+                self.assertEqual(heard, {hit[0] for hit in app.state.aircraft_scan_hits})
+
     def test_key_bar_distinguishes_lockout_from_next_even_on_small_terminals(self):
         app = self.app()
         for size in ((40, 12), (80, 24), (124, 27)):

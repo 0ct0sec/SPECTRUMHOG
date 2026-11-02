@@ -39,6 +39,7 @@ hardware explicitly:
 | --- | --- |
 | AIO v2 spectra and I/Q capture | `sudo apt install librtlsdr0` |
 | FM or AM/NFM playback | `sudo apt install alsa-utils` for `aplay` |
+| Airband speech-follow scan | Optional `webrtcvad-wheels` in the Python environment running hog; [setup below](#airband-speech-follow) |
 | Aircraft decoding | [wiedehopf/readsb on `PATH`](#aircraft-and-airband) |
 | Aircraft GPS position | A working [gpsd service and receiver fix](#aircraft-map-and-rewind); manual coordinates also work |
 | C5 reception | [Build and flash the C5 firmware](firmware/README.md) |
@@ -302,6 +303,62 @@ The scan needs a squelch above 0 dB; raise it with `.` if local noise keeps
 stopping it. Lowering squelch to 0 dB stops the scan and monitors the current
 channel.
 
+#### Airband speech follow
+
+Press `L` in the aircraft view, then **`v` to scan for probable speech** across
+the full airband. This mode adds WebRTC voice activity detection after the RF
+and AM-modulation checks. It checks candidates in signal-strength order and
+plays the first one that passes the speech check. To bound processing time,
+each window visit tests at most eight candidates. With more than eight, the
+starting point rotates on later visits so weaker channels also get checked;
+the selected channel is then not necessarily the strongest in that window.
+The panel marks this mode `SPEECH`. Press `v` again to stop, or `s` to switch to the
+existing activity scan; `v` switches back. Manual tuning also stops either
+scan. The usual `n` lockout, `N` next, `r` clear and `d` reply-wait controls
+apply to both modes. Recent hits survive stopping and restarting the same
+scan mode; switching between activity and speech clears the displayed hits.
+Lockouts remain until cleared or the listening panel closes.
+
+Speech follow needs the optional
+[`webrtcvad-wheels`](https://github.com/daanzu/py-webrtcvad-wheels) package.
+From this checkout, after installing the base dependencies above:
+
+```sh
+sudo apt install python3-venv
+/usr/bin/python3 -m venv --system-site-packages .venv
+.venv/bin/python -m pip install webrtcvad-wheels
+.venv/bin/python -m hog --radio aiov2 --mode ADSB
+```
+
+Use that same environment to run hog. If the package is absent, `v` reports
+the missing dependency; ordinary listening and the `s` activity scan still
+work. No speech is uploaded or transcribed.
+
+Each speech-scan window captures 100 ms instead of the activity scan's 41 ms.
+The detector uses WebRTC mode 1 and requires two positive 20 ms frames among
+the latest three. A narrow-tone check also rejects frames whose speech-band
+power is concentrated around a single tone; nearly tonal voice can be rejected
+too. A selected channel plays its captured audio first, then
+continues from the same receiver frequency with digital channel selection.
+This avoids discarding the detection window and retuning before playback.
+Startup filter settling still affects the first samples; buffered audio can
+only recover what the tuner actually received.
+
+The scan stays on the selected channel until it has heard three seconds
+without confirmed speech by default. `d` changes this wait to 1, 3, 5 or
+10 seconds. The wait counts received audio samples, so a pause or slow read
+cannot consume it. Speech confirmation helps reject some interference, but
+it can reject weak calls or accept tones and noise. It does not identify a
+pilot, controller, aircraft or station, and ADS-B does not supply the voice
+channel to follow.
+
+Ten windows require at least one second of samples per pass, plus receiver
+settling and processing. Calls outside the current window, overlapping calls,
+and calls on other frequencies while this scan holds can still be missed.
+The single tuner also pauses 1090 MHz decoding throughout airband listening.
+See the [research and implementation plan](docs/airband-follow.md) for related
+projects, ATC papers, design choices and remaining coverage limits.
+
 While listening, the squelch compares the tuned channel with noise references
 40 and 70 kHz to either side and uses the quietest reference. This leaves a
 usable floor when nearby transmissions occupy both 40 kHz references.
@@ -315,8 +372,9 @@ The audio gate follows the speech filter's 5 ms delay, keeping the noise
 just before a transmission out of its opening syllable. A further 5 ms audio
 buffer compensates for the modulation detector's filter delay, preserving
 quiet syllables that start while the carrier is already on. AM level tracking
-also reduces clipping as a carrier arrives. Signal readings and the scan's
-reply wait use the detector state before these output delays.
+also reduces clipping as a carrier arrives. The activity scan's reply wait
+uses the modulation detector state before these output delays. Speech follow
+instead counts silence from VAD decisions on the demodulated audio.
 
 ```
 /usr/bin/python3 -m hog --radio aiov2 --mode ADSB --airband 121.5 --squelch 8

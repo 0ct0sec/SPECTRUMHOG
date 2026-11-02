@@ -463,7 +463,7 @@ class VideoOverlay(Overlay):
             "Gain %s / BW wide / 20 MS/s" % ("--" if gain is None else gain),
             "LO %s / dump source" % fmt_mhz(v.get("lo", mhz)),
         ]
-        pause_hint = ("Space resume" if paused else "Space pause", 0 if paused else 2)
+        pause_hint = ("Space resume" if paused else "Space pause", 0)
         if w >= 80:
             line(x + 2, y + 3, acquisition, w - 4)
             image_w = min((w - 6) // 2, int((h - 6) * 8 / 3))

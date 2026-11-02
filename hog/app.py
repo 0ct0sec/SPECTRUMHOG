@@ -755,6 +755,7 @@ class App:
     def _refresh_help_overlay(self):
         self._help_width = self.scr.w
         self._help_mode = self.state.mode
+        self._help_profile = self.state.profile.key
         if self.state.mode == "ADSB":
             self.overlay.title = "AIRCRAFT HELP"
             self.overlay.width = min(self.scr.w - 4, 82)
@@ -2003,9 +2004,11 @@ class App:
             if self.overlay_kind == "features":
                 self.overlay.refresh(self._feature_groups())
                 self._feature_context = (profile.key, mode)
-            elif self.overlay_kind == "help" and (self._help_width != scr.w or self._help_mode != mode):
+            elif self.overlay_kind == "help" and (self._help_width != scr.w or self._help_mode != mode
+                                                  or self._help_profile != profile.key):
                 # Two columns were chosen for the width at opening time; a
-                # narrower terminal clipped the right column.
+                # narrower terminal clipped the right column. Auto-detection
+                # can also change receivers while help is already open.
                 self._refresh_help_overlay()
             elif self.overlay_kind == "radio":
                 self.overlay.width = min(scr.w - 4, 66)

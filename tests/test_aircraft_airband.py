@@ -159,7 +159,7 @@ class AirbandEngineTests(unittest.TestCase):
         e.radio = Mock(bytes_in=0)
         tuned = {"mhz": 1090.0}
         e.radio.set_freq.side_effect = lambda mhz: tuned.__setitem__("mhz", mhz)
-        e.radio.read_stream.side_effect = lambda n, rate: Capture(
+        e.radio.read_stream.side_effect = lambda n, rate, prefetch=True: Capture(
             n, fm.SAMPLE_RATE, tuned["mhz"], b"\x00\x00" * n)
         decoder_patch = patch("hog.engine.aircraft.Decoder")
         self.decoder = decoder_patch.start().return_value

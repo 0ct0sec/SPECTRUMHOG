@@ -1589,9 +1589,12 @@ class Engine(threading.Thread):
     def _airband_speech_window(self):
         """Confirm speech in a wideband stream and preserve its captured onset.
 
-        This stream's 100 ms block size also applies after parking: changing
-        it would discard the AIO backend's prefetched block. A selected channel
-        uses a digital offset inside this same RF window, without a retune.
+        The probe block is read without the backend's prefetch: most windows
+        are misses, and stopping their stream used to wait for a second block
+        that was then discarded. On a hit the backend's asynchronous reader
+        has kept the following samples contiguous, so the same stream carries
+        on with the usual 100 ms blocks. A selected channel uses a digital
+        offset inside this same RF window, without a retune.
         """
         s = self.state
         if s.voice_squelch_db <= 0:
@@ -1612,7 +1615,7 @@ class Engine(threading.Thread):
         # Own the stream before the first read, including failed reads, so
         # every cancellation/error path can stop the worker and drop its tail.
         self._fm_key = ("AIRBAND_PROBE", centre, s.gain, s.bandwidth)
-        cap = self.radio.read_stream(fm.BLOCK_SAMPLES, 0)
+        cap = self.radio.read_stream(fm.BLOCK_SAMPLES, 0, prefetch=False)
         acquired_at = time.monotonic()
         if (cap.rate_hz != fm.SAMPLE_RATE or not math.isfinite(cap.mhz) or
                 abs(cap.mhz - centre) > 1e-6 or cap.n != fm.BLOCK_SAMPLES or

@@ -70,7 +70,7 @@ class AirbandSpeechEngineTests(unittest.TestCase):
         tuned = [1090.0]
         engine.radio.set_freq.side_effect = lambda mhz: tuned.__setitem__(0, mhz)
 
-        def capture(n, rate):
+        def capture(n, rate, prefetch=True):
             cap = Capture(n, fm.SAMPLE_RATE, tuned[0], b"\x00\x00" * n)
             if self.on_read is not None:
                 self.on_read()
@@ -181,6 +181,7 @@ class AirbandSpeechEngineTests(unittest.TestCase):
         self.assertEqual(demod.process.call_count, 1)
         self.assertEqual(detector.process.call_count, 1)
         e._comms_once()
+        # Playback after a hit reads on with the pipelined default.
         e.radio.read_stream.assert_called_once_with(fm.BLOCK_SAMPLES, 0)
         e.radio.set_freq.assert_not_called()
         e.radio.sync.assert_not_called()
@@ -290,7 +291,9 @@ class AirbandSpeechEngineTests(unittest.TestCase):
                 self.assertFalse(e.state.aircraft_scan_holding)
                 self.assertIsNone(e._fm_key)
                 self.assertIsNone(e._airband_pending_audio)
-                e.radio.read_stream.assert_called_once_with(fm.BLOCK_SAMPLES, 0)
+                # A miss stops the stream at once: the probe must not have
+                # queued a second block for the stop to wait on and discard.
+                e.radio.read_stream.assert_called_once_with(fm.BLOCK_SAMPLES, 0, prefetch=False)
                 e.radio.stop_stream.assert_called_once()
 
     def test_speech_silence_resumes_even_with_open_rf_and_does_not_use_wall_clock(self):
@@ -486,10 +489,10 @@ class AirbandSpeechEngineTests(unittest.TestCase):
                 e = self.engine()
                 original = e.radio.read_stream.side_effect
 
-                def malformed(*args):
+                def malformed(*args, **kwargs):
                     if isinstance(change, Exception):
                         raise change
-                    return replace(original(*args), **change)
+                    return replace(original(*args, **kwargs), **change)
 
                 e.radio.read_stream.side_effect = malformed
 

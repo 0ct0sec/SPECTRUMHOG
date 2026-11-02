@@ -263,6 +263,14 @@ class State:
     occupancy: measure.Occupancy = field(default_factory=measure.Occupancy)
 
 
+class _Command(tuple):
+    """A (name, args) request with acknowledgement after engine processing."""
+    def __new__(cls, name, args):
+        request = super().__new__(cls, (name, args))
+        request.done = threading.Event()
+        return request
+
+
 class Engine(threading.Thread):
     def __init__(self, radio_factory, state: State, lock: threading.Lock):
         super().__init__(daemon=True, name="hog-engine")
@@ -316,18 +324,27 @@ class Engine(threading.Thread):
             # Reads poll this flag even while a synchronous scan is waiting
             # for its first reply. The queue wakes a disconnected/paused wait.
             self.stop_flag = True
-        self.cmds.put((cmd, args))
+        request = _Command(cmd, args)
+        self.cmds.put(request)
+        return request.done
 
     def _drain_cmds(self, block: float = 0.0) -> bool:
         """Apply queued UI commands; returns True if the mode changed."""
         changed = False
         try:
             while not self.stop_flag:
-                cmd, args = self.cmds.get(block=block > 0, timeout=block if block > 0 else None)
+                request = self.cmds.get(block=block > 0, timeout=block if block > 0 else None)
+                cmd, args = request
                 if self.stop_flag:
                     break
                 block = 0.0
-                changed |= self._apply(cmd, args)
+                try:
+                    changed |= self._apply(cmd, args)
+                finally:
+                    # Rejections also finish the request: the UI must then
+                    # route input using the mode the engine actually kept.
+                    if isinstance(request, _Command):
+                        request.done.set()
         except queue.Empty:
             pass
         return changed

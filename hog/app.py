@@ -281,6 +281,7 @@ class App:
         self._sigwinch_installed = False
         self._plot = None          # (x, y, w, h, f0, f1) of the spectrum hit target
         self._pointer_mhz = None   # last click or drag this frame; posted once
+        self._mode_request = None  # intended input context until this command finishes
         self.signals: list = []
         self.channels: list = []
         self._menu_signals: list = []
@@ -492,7 +493,7 @@ class App:
         if self.overlay is not None or self.tune_entry is not None or not down:
             return
         kind = btn & ~0b11100  # drop shift, alt, ctrl
-        if self.state.mode == "ADSB":
+        if self._input_mode() == "ADSB":
             if kind in (64, 65):
                 self.handle_key("UP" if kind == 64 else "DOWN")
             elif kind in (0, 32):
@@ -526,6 +527,21 @@ class App:
             # must follow the tune. State may lag earlier queued commands.
             self.engine.post("centre", self._pointer_mhz)
             self._pointer_mhz = None
+
+    def _input_mode(self):
+        if self._mode_request is not None:
+            mode, done = self._mode_request
+            if not done.is_set():
+                return mode
+            self._mode_request = None
+        return self.state.mode
+
+    def _post_mode(self, mode, key=None):
+        # State can still describe the previous view while the receiver stops
+        # streaming. Retire this intent by acknowledgement, not by matching a
+        # mode value: a queued round trip can end at the already visible mode.
+        done = self.engine.post("control", key) if key else self.engine.post("mode", mode)
+        self._mode_request = (mode, done)
 
     # ------------------------------------------------------------ actions
     def say(self, text: str, seconds: float = 2.0):
@@ -608,7 +624,7 @@ class App:
             if "ADSB" not in s.profile.modes:
                 self.say("Airband listening needs AIO v2 RTL-SDR")
                 return
-            if s.mode != "ADSB":
+            if self._input_mode() != "ADSB":
                 self.say("Airband listening starts from the aircraft view (7)")
                 return
             self.engine.post("aircraft_listen", True)
@@ -713,7 +729,7 @@ class App:
             groups = self._feature_groups()
             current_action = next((candidate for name, actions in groups if name == menu.group_name
                                    for candidate in actions if candidate.key == action.key), None)
-            if (self._feature_context != (self.state.profile.key, self.state.mode)
+            if (self._feature_context != (self.state.profile.key, self._input_mode())
                     or current_action != action):
                 menu.refresh(groups)
                 self._feature_context = (self.state.profile.key, self.state.mode)
@@ -1049,6 +1065,7 @@ class App:
                 self.quit = True
             return
         self._flush_pointer_tune()
+        mode = self._input_mode()
         if self.tune_entry is not None and (self.overlay is None or self.overlay_kind in ("vtx", "airband")):
             if key == "ESC":
                 self.tune_entry = None
@@ -1184,7 +1201,7 @@ class App:
                         self.overlay.user_scrolled = False
             elif key == "ENTER":
                 if self.overlay_kind == "survey":
-                    e.post("mode", "WIFI")
+                    self._post_mode("WIFI")
                     self.say("Wi-Fi survey running...")
                 elif self.overlay_kind == "capture":
                     if s.connected:
@@ -1206,7 +1223,7 @@ class App:
                         self._tune_mhz(self._menu_channels[idx].mhz)
                 self.overlay = None
             return
-        if s.mode == "ADSB":
+        if mode == "ADSB":
             if key == "L":
                 self.open_overlay("airband")
                 return
@@ -1254,7 +1271,7 @@ class App:
                 self.open_overlay("aircraft")
                 return
             if key == "ESC":
-                e.post("mode", "LIVE")
+                self._post_mode("LIVE")
                 return
             if key in ("LEFT", "RIGHT", "r", "b", "n", "v", "t"):
                 # The engine ignores these while receiving aircraft, and
@@ -1280,39 +1297,39 @@ class App:
             self.open_overlay("survey")
         elif key == "1":
             e.post("band", s.profile.default_band)
-            e.post("mode", "PANO")
+            self._post_mode("PANO")
         elif key == "2":
             if s.profile.key == "aiov2":
                 e.post("band_next")
             else:
                 e.post("band", "5")
-            e.post("mode", "PANO")
+            self._post_mode("PANO")
         elif key in ("3", "ENTER"):
-            e.post("mode", "LIVE")
+            self._post_mode("LIVE")
         elif key == "4":
             if "FM" in s.profile.modes:
-                e.post("mode", "FM")
+                self._post_mode("FM")
             elif "BLE" in s.profile.modes:
-                e.post("mode", "BLE")
+                self._post_mode("BLE")
             else:
                 self.say("BLE decoding is unavailable on AIO v2")
         elif key == "5":
             if "NFM" in s.profile.modes:
-                e.post("mode", "NFM")
+                self._post_mode("NFM")
             elif "WIFI" in s.profile.modes:
-                e.post("mode", "WIFI")
+                self._post_mode("WIFI")
                 self.say("Wi-Fi survey running...")
             else:
                 self.say("Wi-Fi survey is unavailable on AIO v2")
         elif key == "6":
             if "AM" in s.profile.modes:
-                e.post("mode", "AM")
+                self._post_mode("AM")
             else:
                 self.open_overlay("vtx")
         elif key == "7":
             if "ADSB" in s.profile.modes:
                 self._pointer_mhz = None
-                e.post("mode", "ADSB")
+                self._post_mode("ADSB")
             else:
                 self.say("Aircraft reception needs AIO v2 RTL-SDR")
         elif key == "w":
@@ -1331,7 +1348,9 @@ class App:
         elif key == "o":
             self.open_overlay("channels")
         elif "FM" in s.profile.modes and key in ("j", "k"):
-            e.post("fm_seek", -1 if key == "j" else 1)
+            done = e.post("fm_seek", -1 if key == "j" else 1)
+            if mode not in VOICE_MODES:
+                self._mode_request = ("FM", done)
         elif "FM" in s.profile.modes and key == "ESC":
             e.post("fm_seek_stop")
         elif "FM" in s.profile.modes and key in ("-", "+", "="):
@@ -1340,6 +1359,10 @@ class App:
             e.post("fm_mute")
         elif "NFM" in s.profile.modes and key in (",", "."):
             e.post("voice_squelch", -1 if key == "," else 1)
+        elif key == "TAB":
+            modes = tuple(value for value in ("PANO", "LIVE", "BLE") if value in s.profile.modes)
+            target = modes[(modes.index(mode) + 1) % len(modes)] if mode in modes else "PANO"
+            self._post_mode(target, key)
         elif key in CONTROL_KEYS:
             e.post("control", key)
         elif key == "a":
@@ -1713,7 +1736,8 @@ class App:
         if survey_time and survey_time != getattr(self, "_seen_survey", 0.0):
             self._seen_survey = survey_time
             self.say("survey: %d networks" % len(aps))
-        if self.overlay is not None and self.overlay_kind == "airband" and mode != "ADSB":
+        if (self.overlay is not None and self.overlay_kind == "airband"
+                and mode != "ADSB" and self._input_mode() != "ADSB"):
             # The engine left aircraft mode (a queued command or a fault);
             # the panel must not claim a listen that is no longer running.
             self.overlay = None

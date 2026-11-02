@@ -12,6 +12,31 @@ from hog.radios import AIOV2_PROFILE
 
 
 class AircraftTableTests(unittest.TestCase):
+    def test_oversized_decoder_values_preserve_column_alignment_and_age(self):
+        snapshot = normalize_snapshot({
+            "now": 1000, "messages": 10, "aircraft": [{
+                "hex": "ABC123", "seen": 12.3, "flight": "TEST1234",
+                "alt_baro": 1e100, "gs": 1e100, "track": 1e100,
+                "baro_rate": -1e100, "squawk": "1200",
+                "lat": 50, "lon": 20, "seen_pos": 0,
+            }],
+        }, wall_time=1000, monotonic=100)
+        row = aircraft_view.rows(snapshot, 100, receiver=(51, 21))[0]
+        missing = {key: value for key, value in row.items()
+                   if key not in ("alt_baro", "gs", "track", "baro_rate")}
+        for receiver, widths in ((False, (32, 47, 64, 87)),
+                                  (True, (32, 48, 64, 81, 104))):
+            for width in widths:
+                with self.subTest(receiver=receiver, width=width):
+                    line = aircraft_view.table_row(row, width, receiver)
+                    self.assertEqual(len(line), len(aircraft_view.table_header(width, receiver)))
+                    self.assertEqual(line, aircraft_view.table_row(missing, width, receiver))
+                    self.assertIn("12.3", line)
+        # The compact display must not discard the original observation.
+        self.assertEqual(row["alt_baro"], 1e100)
+        self.assertIn("Barometric altitude: " + ("%.0f" % 1e100) + " ft",
+                      aircraft_view.detail_lines(row, 200))
+
     def test_layout_changes_when_complete_columns_fit(self):
         row = {"hex": "~ABC123", "flight": "TEST1234", "alt_baro": 33000,
                "gs": 412.8, "track": 270, "baro_rate": -1234,

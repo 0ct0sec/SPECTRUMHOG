@@ -644,9 +644,10 @@ reconnect.
 From the main view, `/` or F2 opens the feature menu. Left/Right or Tab changes
 the group; Up/Down selects an action and Enter runs it. The highlighted action
 shows its direct shortcut and a short explanation. Esc closes the menu without
-changing reception. The menu remembers the last group and retains each group's
-selected action while browsing. Wide terminals show a clickable category rail
-with action counts; compact terminals use clickable previous/next arrows.
+changing reception. The menu first opens on the active workflow, then remembers
+the last group and retains each group's selected action while browsing.
+Wide terminals show a clickable category rail with action counts; compact
+terminals use clickable previous/next arrows.
 At 40x12, the group name, complete action details and navigation hints stay
 visible while the action list scrolls. An asterisk marks a current mode or
 enabled setting; toggle labels describe the action that Enter will perform.

@@ -3,17 +3,30 @@
 from __future__ import annotations
 
 
+def active_workflow(profile_key, mode):
+    """Name the task group that owns the current receiver mode."""
+    if profile_key == "aiov2":
+        if mode in ("FM", "NFM", "AM"):
+            return "Audio"
+        if mode == "ADSB":
+            return "Aircraft"
+    elif mode == "WIFI":
+        return "Wi-Fi"
+    elif mode in ("BLE", "VTX"):
+        return "Decoders"
+    return "Spectrum"
+
+
 def mode_keys(profile_key, mode):
     """Keep the active workflow first after Menu when the bar must shorten."""
     spectrum = ("1/2/3", "Spectrum")
     if profile_key == "aiov2":
         groups = [spectrum, ("4/5/6", "Audio"), ("7", "Aircraft")]
-        active_key = "4/5/6" if mode in ("FM", "NFM", "AM") else "7" if mode == "ADSB" else "1/2/3"
     else:
         groups = [spectrum, ("5", "Wi-Fi"), ("4/6", "Decoders")]
-        active_key = "5" if mode == "WIFI" else "4/6" if mode in ("BLE", "VTX") else "1/2/3"
-    active = next(item for item in groups if item[0] == active_key)
-    return [("/", "Menu"), active, *(item for item in groups if item != active)], active_key
+    workflow = active_workflow(profile_key, mode)
+    active = next(item for item in groups if item[1] == workflow)
+    return [("/", "Menu"), active, *(item for item in groups if item != active)], active[0]
 
 
 def context_keys(profile_key, mode, *, spectrum_style="flat", show_spectrum=True,

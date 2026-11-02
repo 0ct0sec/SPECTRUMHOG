@@ -1992,13 +1992,16 @@ class Engine(threading.Thread):
         try:
             hdr = self.radio.cspec_start(rate, nfft, navg, 1, 1)
             fs = hdr["fs"] / 1e6
-            sh = max(0, int(np.log2(nfft)) - 6)
             started = time.monotonic()
             lines = 0
             for blk in self.radio.cspec_iter():
                 acquired_at = time.monotonic()
                 arr = np.frombuffer(blk.data, dtype=np.uint8).reshape(blk.lines, blk.nfft).astype(float)
-                arr = (arr - 12 * sh) / 2.0                     # 0.5 dB steps, minus the nfft offset
+                # 0.5 dB steps of |X|^2. The firmware's "+ 12*sh" only undoes
+                # its own pre-square shift for nfft > 64; subtracting it here
+                # again held a tone at the nfft-64 level while SPEC and the
+                # smaller sizes rise 6 dB per doubling.
+                arr /= 2.0
                 m = nfft // 2
                 arr[:, m - 1:m + 2] = np.minimum(arr[:, m - 1:m + 2], ((arr[:, m - 3] + arr[:, m + 3]) / 2.0)[:, None])
                 db = arr.max(axis=0)

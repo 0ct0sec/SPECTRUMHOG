@@ -180,6 +180,23 @@ class AcquisitionMeasurementsTests(unittest.TestCase):
         self.assertIn("50%", app.overlay.lines[app.overlay.selected])
         self.assertIn("2/8s spectra", app.overlay.title)
 
+    def test_continuous_levels_are_half_decibel_steps_at_every_fft_size(self):
+        # The firmware's u8 is |X|^2 in 0.5 dB at every size; its internal
+        # 12*sh term only undoes a pre-square shift. A tone at u8 171 (128
+        # points) or 183 (256 points) is 85.5 or 91.5 dB, 6 dB per doubling
+        # above the 79.5 dB it reads at 64 points, as the snapshot path does.
+        for nfft, level, expected in ((64, 159, 79.5), (128, 171, 85.5), (256, 183, 91.5)):
+            with self.subTest(nfft=nfft):
+                app = self.app()
+                app.state.rate, app.state.nfft, app.state.continuous = 3, nfft, True
+                app.engine.radio.cspec_start.return_value = {"fs": 10_000_000, "mhz": 2437}
+                rows = np.full((2, nfft), 24, dtype=np.uint8)
+                rows[:, nfft // 2 + nfft // 8] = level
+                app.engine.radio.cspec_iter.return_value = iter([CspecBlock(1, 0, 2, nfft, 1, 0, rows.tobytes())])
+                app.engine._live_continuous()
+                self.assertEqual(float(app.state.live.max()), expected)
+                self.assertEqual(float(app.state.live.min()), 12.0)
+
     def test_continuous_block_counts_busy_and_quiet_rows_separately(self):
         app = self.app()
         app.state.rate = 3

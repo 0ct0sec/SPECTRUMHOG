@@ -131,7 +131,7 @@ class CspecBlock:
     nfft: int
     mode: int
     gap: int
-    data: bytes            # lines x nfft u8, 0.5 dB steps (+ 12*sh offset for nfft > 64)
+    data: bytes            # lines x nfft u8, 0.5 dB steps of |X|^2 (no host offset to remove)
 
 
 @dataclass

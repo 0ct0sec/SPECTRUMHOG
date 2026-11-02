@@ -663,9 +663,8 @@ class App:
                                            width=min(self.scr.w - 4, 66), footer="Enter scan  Esc close")
         elif kind == "radio":
             self.engine.post("radio_status")
-            self.overlay = widgets.Overlay("RADIO DIAGNOSTICS", self._radio_lines(),
-                                           width=min(self.scr.w - 4, 66),
-                                           footer="r refresh  Esc close" if s.profile.key == "aiov2" else "r refresh  l LED  S survey  Esc")
+            self.overlay = widgets.Overlay("RADIO DIAGNOSTICS", [])
+            self._refresh_radio_overlay()
         elif kind == "aps":
             with self.lock:
                 aps = list(s.aps)
@@ -760,8 +759,7 @@ class App:
             # can also change receivers while help is already open.
             self._refresh_help_overlay()
         elif self.overlay_kind == "radio":
-            self.overlay.width = min(scr.w - 4, 66)
-            self.overlay.lines = self._radio_lines()
+            self._refresh_radio_overlay()
         elif self.overlay_kind == "survey":
             self.overlay.width = min(scr.w - 4, 66)
             self.overlay.lines = self._survey_lines()
@@ -783,6 +781,15 @@ class App:
             self._refresh_airband_overlay()
         elif self.overlay_kind == "aircraft":
             self._refresh_aircraft_overlay()
+
+    def _refresh_radio_overlay(self):
+        self.overlay.width = min(self.scr.w - 4, 66)
+        self.overlay.lines = self._radio_lines()
+        hints = [("r refresh", 0)]
+        if self.state.profile.key == "c5":
+            hints += [("l LED", 1), ("S survey", 2)]
+        hints.append(("Esc close", 0))
+        self.overlay.footer = widgets.fit_hints(hints, self.overlay.width - 8)
 
     def _refresh_log_overlay(self):
         with self.lock:
@@ -1306,10 +1313,13 @@ class App:
                 if self.overlay.selectable and 0 <= idx < len(self._menu_signals):
                     self.open_overlay("vtx", self._menu_signals[idx].mhz)
             elif self.overlay_kind == "radio" and key in ("r", "l", "S"):
-                if key == "S":
-                    self.open_overlay("survey")
-                else:
-                    e.post("radio_status" if key == "r" else "led_toggle")
+                if key == "r":
+                    e.post("radio_status")
+                elif s.profile.key == "c5":
+                    if key == "S":
+                        self.open_overlay("survey")
+                    else:
+                        e.post("led_toggle")
             elif self.overlay_kind == "survey" and key in ("b", "d", "LEFT", "RIGHT"):
                 e.post("survey_control", key)
             elif key in ("UP", "DOWN", "PGUP", "PGDN", "HOME", "END"):

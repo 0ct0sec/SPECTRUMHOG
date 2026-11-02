@@ -510,6 +510,21 @@ class AppTests(unittest.TestCase):
                 app.handle_key(key)
                 self.assertTrue(app.quit)
 
+    def test_linux_console_function_keys_are_recognised(self):
+        app = self.app()
+        for sequence, expected in ((b"\x1b[[A", "F1"), (b"\x1b[[B", "F2"), (b"\x1b[[E", "F5")):
+            with self.subTest(sequence=sequence):
+                app._keybuf = sequence + b"q"
+                self.assertEqual(app._pop_key(0), expected)
+                self.assertEqual(app._pop_key(0), "q")
+        # A truncated prefix waits for its final byte instead of leaking a letter.
+        app._keybuf = b"\x1b[["
+        self.assertIsNone(app._pop_key(0))
+        self.assertEqual(app._keybuf, b"\x1b[[")
+        app._keybuf = b"\x1b[[A"
+        app.handle_key(app._pop_key(0))
+        self.assertEqual(app.overlay_kind, "help")
+
     def test_unsupported_terminal_keys_do_not_become_app_commands(self):
         sequences = (b"\x1b[3~", b"\x1b[1;2C", b"\x1b[1;5D", b"\x1b[32;100R", b"\x1bO1;2P")
         for sequence in sequences:

@@ -37,6 +37,8 @@ KEYMAP = {
     "\x1b[13~": "F3", "\x1b[14~": "F4", "\x1b[15~": "F5", "\x1b[17~": "F6", "\x1b[18~": "F7", "\x1b[19~": "F8",
     "\x1b[20~": "F9", "\x1b[21~": "F10", "\x1b": "ESC", "\r": "ENTER", "\n": "ENTER", "\t": "TAB", "\x7f": "BACKSPACE",
     "\x03": "CTRL-C", "\x08": "BACKSPACE", " ": "SPACE",
+    # The Linux console sends F1 to F5 with a second bracket.
+    "\x1b[[A": "F1", "\x1b[[B": "F2", "\x1b[[C": "F3", "\x1b[[D": "F4", "\x1b[[E": "F5",
 }
 HELP = [
     ("MODES", theme.OVERLAY_TITLE),
@@ -413,6 +415,10 @@ class App:
         """
         buf = self._keybuf
         for i in range(2, len(buf)):
+            if i == 2 and buf[2:3] == b"[":
+                # Linux console function keys: the bracket is not the final
+                # byte, or F1 would open nothing and leave an 'A' behind.
+                continue
             if 0x40 <= buf[i] <= 0x7e:
                 self._keybuf = buf[i + 1:]
                 if buf[i] == ord("c") and buf[2:3] == b"?":

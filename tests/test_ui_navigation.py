@@ -48,24 +48,59 @@ class FeatureNavigationTests(unittest.TestCase):
         self.assertEqual(app.overlay.group_name, group)
 
     def test_first_menu_open_starts_in_the_active_workflow(self):
-        for profile, mode, group in (
-            (C5_PROFILE, "PANO", "Spectrum"),
-            (C5_PROFILE, "LIVE", "Spectrum"),
-            (C5_PROFILE, "WIFI", "Wi-Fi"),
-            (C5_PROFILE, "BLE", "Decoders"),
-            (AIOV2_PROFILE, "PANO", "Spectrum"),
-            (AIOV2_PROFILE, "LIVE", "Spectrum"),
-            (AIOV2_PROFILE, "FM", "Audio"),
-            (AIOV2_PROFILE, "NFM", "Audio"),
-            (AIOV2_PROFILE, "AM", "Audio"),
-            (AIOV2_PROFILE, "ADSB", "Aircraft"),
+        for profile, mode, band, group, key in (
+            (C5_PROFILE, "PANO", "2.4", "Spectrum", "1"),
+            (C5_PROFILE, "PANO", "5", "Spectrum", "2"),
+            (C5_PROFILE, "LIVE", "2.4", "Spectrum", "3"),
+            (C5_PROFILE, "WIFI", "2.4", "Wi-Fi", "5"),
+            (C5_PROFILE, "BLE", "2.4", "Decoders", "4"),
+            (AIOV2_PROFILE, "PANO", "fm", "Spectrum", "1"),
+            (AIOV2_PROFILE, "LIVE", "fm", "Spectrum", "3"),
+            (AIOV2_PROFILE, "FM", "fm", "Audio", "4"),
+            (AIOV2_PROFILE, "NFM", "fm", "Audio", "5"),
+            (AIOV2_PROFILE, "AM", "fm", "Audio", "6"),
+            (AIOV2_PROFILE, "ADSB", "fm", "Aircraft", "7"),
         ):
-            with self.subTest(profile=profile.key, mode=mode):
+            with self.subTest(profile=profile.key, mode=mode, band=band):
                 app = self.app(profile, mode=mode)
+                app.state.band = band
                 app.handle_key("/")
                 app.draw()
                 self.assertEqual(app.overlay.group_name, group)
+                self.assertEqual(app.overlay.action.key, key)
                 self.assertTrue(app.engine.cmds.empty())
+
+    def test_first_workflow_visit_selects_active_mode_without_overriding_user_selection(self):
+        app = self.app(AIOV2_PROFILE, mode="AM")
+        app._feature_group = "Spectrum"
+        app.handle_key("/")
+        app.handle_key("RIGHT")
+        self.assertEqual(app.overlay.group_name, "Audio")
+        self.assertEqual(app.overlay.action.key, "6")
+        app.handle_key("UP")
+        self.assertEqual(app.overlay.action.key, "5")
+        app.handle_key("LEFT")
+        app.handle_key("RIGHT")
+        self.assertEqual(app.overlay.action.key, "5")
+        app.state.fm_muted = True
+        app.draw()
+        self.assertEqual(app.overlay.action.key, "5")
+        app.handle_key("ENTER")
+        self.assertEqual(app.engine.cmds.get_nowait(), ("mode", ("NFM",)))
+        self.assertTrue(app.engine.cmds.empty())
+
+    def test_enabled_settings_do_not_change_first_selected_action(self):
+        app = self.app(mode="LIVE")
+        app.state.gain = None
+        app.state.peak_hold = True
+        for group, key in (("Receiver", "f"), ("Display", "V")):
+            with self.subTest(group=group):
+                app._feature_group = group
+                app.handle_key("/")
+                self.assertEqual(app.overlay.group_name, group)
+                self.assertEqual(app.overlay.action.key, key)
+                app.handle_key("ESC")
+        self.assertTrue(app.engine.cmds.empty())
 
     def test_remembered_workflow_takes_priority_after_a_mode_change(self):
         for group, key, activation in (("Spectrum", "3", "ESC"), ("Session", "h", "ENTER")):

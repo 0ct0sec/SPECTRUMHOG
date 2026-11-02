@@ -97,6 +97,29 @@ class CarrierUITests(unittest.TestCase):
             app.draw()
             self.assertIn(line, app.scr.dump_text())
 
+    def test_signal_info_returns_to_same_list_and_selection_after_resize(self):
+        for key in ("ESC", "q", "ENTER"):
+            with self.subTest(key=key):
+                app = self.app()
+                self.acquire(app, [(395.125, 0.025, -25), (395.5, 0.025, -35)])
+                app.handle_key("s")
+                app.handle_key("DOWN")
+                original = app.overlay
+                chosen = app._menu_signals[1].mhz
+                app.handle_key("i")
+                self.acquire(app, [])
+                app.scr.resize((40, 12))
+                app.draw()
+                app.handle_key(key)
+                app.draw()
+                self.assertIs(app.overlay, original)
+                self.assertEqual(app.overlay_kind, "signals")
+                self.assertEqual(app.overlay.selected, 2)
+                self.assertIn("%9.3f" % chosen, app.scr.dump_text())
+                self.assertTrue(app.engine.cmds.empty())
+                app.handle_key("ENTER")
+                self.assertEqual(app.engine.cmds.get_nowait(), ("tune", (round(chosen, 6),)))
+
     def test_survey_refresh_preserves_hint_on_the_same_acquisition(self):
         app = self.app(C5_PROFILE)
         self.acquire(app)

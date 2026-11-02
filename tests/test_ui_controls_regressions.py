@@ -5,6 +5,7 @@ import time
 from unittest.mock import patch
 
 from hog.app import App
+from hog.radios import AIOV2_PROFILE
 
 
 class UIControlsRegressionTests(unittest.TestCase):
@@ -78,6 +79,60 @@ class UIControlsRegressionTests(unittest.TestCase):
                 app._keybuf = backspace
                 app.handle_key(app._pop_key(0))
                 self.assertEqual(app.tune_entry, "245")
+
+    def test_f10_quits_from_panels_and_frequency_entry_without_tuning(self):
+        for panel in (None, "help", "capture", "vtx", "airband"):
+            for entering in (False, True):
+                with self.subTest(panel=panel, entering=entering):
+                    app = self.app()
+                    if panel == "airband":
+                        app.state.profile = AIOV2_PROFILE
+                        app.state.mode = "ADSB"
+                    if panel:
+                        app.open_overlay(panel)
+                    if entering:
+                        app.tune_entry = "121.5"
+                    before = list(app.engine.cmds.queue)
+                    app.handle_key("F10")
+                    self.assertTrue(app.quit)
+                    self.assertEqual(list(app.engine.cmds.queue), before)
+
+    def test_wheel_scrolls_help_without_tuning_the_hidden_plot(self):
+        app = self.app()
+        app.scr.resize((40, 12))
+        app._plot = (1, 1, 38, 10, 2400, 2500)
+        app.open_overlay("help")
+        app.draw()
+        app._handle_mouse(65, 10, 6, True)
+        app.draw()
+        self.assertEqual(app.overlay.scroll, 1)
+        app._handle_mouse(64 | 4, 10, 6, True)
+        app.draw()
+        self.assertEqual(app.overlay.scroll, 0)
+        self.assertTrue(app.engine.cmds.empty())
+        self.assertIsNone(app._pointer_mhz)
+
+    def test_wheel_selects_frozen_networks_and_tunes_the_selected_row(self):
+        app = self.app()
+        app.state.aps = [("aa:bb:cc:dd:ee:01", 2412, -30, 20, "First"),
+                         ("aa:bb:cc:dd:ee:02", 5180, -40, 80, "Second")]
+        app.open_overlay("aps")
+        app.draw()
+        app.state.aps.reverse()
+        app._handle_mouse(65, 10, 6, True)
+        app.draw()
+        self.assertEqual(app.overlay.selected, 2)
+        app.handle_key("ENTER")
+        self.assertEqual(app.engine.cmds.get_nowait(), ("tune", (5180.0,)))
+
+    def test_wheel_does_not_change_controls_during_frequency_entry(self):
+        app = self.app()
+        app.open_overlay("vtx")
+        app.tune_entry = "5880"
+        before = list(app.engine.cmds.queue)
+        app._handle_mouse(65, 10, 6, True)
+        self.assertEqual(list(app.engine.cmds.queue), before)
+        self.assertEqual(app.tune_entry, "5880")
 
     def test_end_resumes_following_new_log_entries(self):
         app = self.app()

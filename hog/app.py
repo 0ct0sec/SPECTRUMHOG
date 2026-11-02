@@ -70,6 +70,7 @@ HELP = [
     "  s  signals (Enter tunes, i explains type, 6 video)   o  channels",
     "  ? on a carrier label means a band/width candidate, not decoded identity",
     "  c  capture I/Q to captures/ (SigMF)   l  log   h or F1  this help   q  quit",
+    "  F10 / Ctrl-C quits from any panel or frequency entry",
 ]
 # Two columns for a wide, short terminal. The long form above is one column
 # and needs a scroll on 27 rows; these lines are short enough to sit side by
@@ -112,6 +113,7 @@ _HELP_RIGHT = [
     "  c          capture I/Q     l  log",
     "  i          radio: status and LED",
     "  h / F1     this help       q  quit",
+    "  F10/Ctrl-C quit from any panel",
 ]
 
 
@@ -166,6 +168,7 @@ def help_lines(width: int, aiov2: bool = False):
             "Carrier types use band/width; voice is not established.",
             "c  capture I/Q (SigMF)",
             "i  radio details   l  log   h  help   q  quit",
+            "F10 / Ctrl-C quits from any panel or frequency entry",
             "Startup: --serial SERIAL, --ppm N; --list-devices",
             "0.1-1740 MHz; HF uses direct sampling below 28.8 MHz.",
             "Levels are relative dB, not calibrated dBm.",
@@ -259,6 +262,7 @@ class App:
         self.signals: list = []
         self.channels: list = []
         self._menu_signals: list = []
+        self._signal_list_overlay = None
         self._menu_channels: list = []
         self._menu_aps: list = []
         self._aircraft_selected = None
@@ -452,10 +456,13 @@ class App:
     def _handle_mouse(self, btn: int, x: int, y: int, down: bool):
         if self.scr.w < 40 or self.scr.h < 12:
             return
-        if self.overlay is not None and self.overlay_kind == "airband" and self.tune_entry is None and down:
+        if self.overlay is not None and self.tune_entry is None and down:
             wheel = btn & ~0b11100
             if wheel in (64, 65):
-                self.handle_key("RIGHT" if wheel == 64 else "LEFT")
+                if self.overlay_kind == "airband":
+                    self.handle_key("RIGHT" if wheel == 64 else "LEFT")
+                elif self.overlay_kind != "vtx":
+                    self.handle_key("UP" if wheel == 64 else "DOWN")
             return
         if self.overlay is not None or self.tune_entry is not None or not down:
             return
@@ -582,6 +589,7 @@ class App:
                 "vtx": "VTX video", "survey": "Wi-Fi survey", "aps": "Wi-Fi survey", "channels": "Wi-Fi channel occupancy",
             }[kind])
             return
+        self._signal_list_overlay = None
         if kind == "airband":
             if "ADSB" not in s.profile.modes:
                 self.say("Airband listening needs AIO v2 RTL-SDR")
@@ -719,7 +727,9 @@ class App:
 
     def _open_signal_info(self, peak):
         self._signal_detail = peak
-        self.overlay = widgets.Overlay("CARRIER TYPE EVIDENCE", [], footer="Up/Down scroll  Esc close")
+        # Return to the displayed evidence, even if acquisition has moved on.
+        self._signal_list_overlay = self.overlay
+        self.overlay = widgets.Overlay("CARRIER TYPE EVIDENCE", [], footer="Up/Down scroll  Esc signals")
         self.overlay_kind = "signal_info"
         self._refresh_signal_info()
 
@@ -970,7 +980,7 @@ class App:
     def handle_key(self, key: str):
         s = self.state
         e = self.engine
-        if key == "CTRL-C":
+        if key in ("CTRL-C", "F10"):
             self.quit = True
             return
         if self.scr.w < 40 or self.scr.h < 12:
@@ -1059,7 +1069,13 @@ class App:
                 elif key == "a":
                     e.post("gain", None)
                 return
-            if key in ("ESC", "q"):
+            if (self.overlay_kind == "signal_info" and key in ("ESC", "q", "ENTER")
+                    and self._signal_list_overlay is not None):
+                self.overlay = self._signal_list_overlay
+                self._signal_list_overlay = None
+                self.overlay_kind = "signals"
+                self._refresh_signal_overlay()
+            elif key in ("ESC", "q"):
                 self.overlay = None
             elif self.overlay_kind == "aircraft" and key in ("[", "]", "{", "}", "\\"):
                 self._seek_aircraft(key)

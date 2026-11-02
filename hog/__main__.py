@@ -175,6 +175,8 @@ def main(argv=None):
     ap.add_argument("--airband", type=frequency_mhz, metavar="MHz",
                     help="aircraft-mode listening channel, AM voice 29.05-1740 MHz, opened with L "
                          "(AIO v2 only; default: 121.5)")
+    ap.add_argument("--airband-channels", type=path_argument, metavar="FILE",
+                    help="JSON list of named AM listening channels (AIO v2; default: user config or bundled Krakow list)")
     ap.add_argument("--band", choices=["2.4", "5", "5lo", "5hi", "fm", "air", "2m", "70cm", "ism"],
                     help="panorama MHz: C5 2.4 (2400-2520), 5 (5150-5910), 5lo (5150-5350), 5hi (5470-5910); "
                          "AIO v2 fm/air/2m/70cm/ism (default: 2.4 or fm)")
@@ -199,6 +201,7 @@ def main(argv=None):
                      ("--dump", a.dump is not None), ("--size", a.size is not None),
                      ("--mode", a.mode is not None), ("--band", a.band is not None),
                      ("--squelch", a.squelch is not None), ("--airband", a.airband is not None),
+                     ("--airband-channels", a.airband_channels is not None),
                      ("--survey", a.survey), ("--survey-band", a.survey_band != "all"),
                      ("--survey-dwell", a.survey_dwell != 120), ("--survey-channel", a.survey_channel != 0),
                      ("--fps", a.fps != 12.0))
@@ -255,7 +258,7 @@ def main(argv=None):
     for option, value in (("--device", a.device), ("--serial", a.serial), ("--ppm", a.ppm),
                           ("--receiver-lat", a.receiver_lat), ("--receiver-lon", a.receiver_lon),
                           ("--gpsd", a.gpsd), ("--no-gps", True if a.no_gps else None),
-                          ("--airband", a.airband)):
+                          ("--airband", a.airband), ("--airband-channels", a.airband_channels)):
         if value is not None and selected != "aiov2":
             ap.error("%s requires an AIO v2 RTL-SDR receiver; use --radio aiov2" % option)
     band = a.band or profile.default_band
@@ -295,6 +298,14 @@ def main(argv=None):
         if mode == "PANO" and not plan["f0"] <= a.frequency <= plan["f1"]:
             ap.error("--frequency is outside --band %s; use --mode LIVE or select another band" % band)
 
+    listening_channels = None
+    if selected == "aiov2":
+        from .listen_channels import load_channels
+        try:
+            listening_channels = load_channels(a.airband_channels)
+        except ValueError as exc:
+            ap.error("--airband-channels: %s" % clean_text(str(exc), 1000))
+
     from .app import App
     from .engine import configure_start
     if a.demo:
@@ -311,6 +322,9 @@ def main(argv=None):
     else:
         factory = lambda: C5Radio(a.port)  # noqa: E731
     app = App(factory, demo=a.demo, size=a.size, headless=headless)
+    if listening_channels is not None:
+        app.listen_channels = listening_channels
+        app.listen_channels_path = listening_channels.path if a.airband_channels is not None else None
     app.state.profile = profile
     app.gps_endpoint = None if a.no_gps else a.gpsd or ("127.0.0.1", 2947)
     if a.receiver_lat is not None:

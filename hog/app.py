@@ -19,7 +19,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import airband_view, aircraft, aircraft_history, aircraft_map, aircraft_map_data, aircraft_view, carriers, gps, measure, navigation, power, spectrum_view, theme, ui_controls, video, widgets
+from . import airband_view, aircraft, aircraft_history, aircraft_map, aircraft_map_data, aircraft_view, carriers, gps, listen_channels, measure, navigation, power, spectrum_view, theme, ui_controls, video, widgets
 from .engine import (AUDIO_MODES, BLE_ADV, CONTROL_KEYS, Engine, State, VOICE_MAX_MHZ, VOICE_MIN_MHZ, VOICE_MODES,
                      WIFI24, continuous_params, rx_tunable)
 from .proto import clean_text
@@ -169,6 +169,7 @@ def help_lines(width: int, aiov2: bool = False):
             "Airband: s squelch scan 118-137 MHz; n skips a channel; tuning stops it",
             "Airband: v speech scan/stop (optional WebRTC); s returns to activity scan",
             "Airband: N next without lockout; r clears lockouts; 1-8 recall hits",
+            "Airband: p saved channels; R reloads channel configuration",
             "Airband: d cycles scan reply wait (1/3/5/10 seconds; default 3)",
             "Airband: Tab pages through hits; ? shows all listening controls",
             "f  enter MHz (decimals accepted)",
@@ -304,8 +305,12 @@ class App:
         self._aircraft_table = None  # Last drawn list bounds and row addresses.
         self._aircraft_timeline = None
         self._airband_help = False
+        self._airband_saved = False
         self._airband_page = 0
         self._airband_recall = {}  # Keys refer to the channels on the last drawn page.
+        self.listen_channels = listen_channels.bundled_channels()
+        self.listen_channels_path = None
+        self._airband_channels_error = ""
         self.gps_endpoint = ("127.0.0.1", 2947)
         self._gps_client = None
         self._running = False
@@ -491,6 +496,9 @@ class App:
             if self.overlay_kind == "airband" and wheel == 0:
                 key = self.overlay.click(x - 1, y - 1, (self.scr.w, self.scr.h))
                 if key:
+                    if key == "p":
+                        self._set_airband_saved(self._airband_click_saved)
+                        return
                     command = self._airband_click_commands.get(key)
                     if command:
                         self.engine.post(command[0], command[1])
@@ -642,6 +650,7 @@ class App:
                 return
             self.engine.post("aircraft_listen", True)
             self._airband_help = False
+            self._airband_saved = False
             self._airband_page = 0
             self._airband_recall = {}
             self.toast = ""
@@ -925,6 +934,7 @@ class App:
             "s": ("aircraft_scan", not (scan and not speech_scan)),
             "v": ("aircraft_speech_scan", not speech_scan),
         }
+        self._airband_click_saved = not self._airband_saved
         panel.width = min(self.scr.w - 4, 96)
         columns, rows = panel.width - 4, min(21, self.scr.h - 6)
         wide = columns >= 60
@@ -962,6 +972,8 @@ class App:
         phase = "PAUSED" if paused else "OFFLINE" if not connected else (
             "SWEEP" if sweeping else "HOLD" if scan else "CHANNEL")
         heading = "%s  AM voice" % airband_text(mhz)
+        saved_channel = next((channel for channel in self.listen_channels.channels
+                              if channel.frequency_mhz == mhz), None)
         if wide and dashboard:
             heading += "  |  %s / %s" % (operation, phase)
             if sweeping:
@@ -971,6 +983,8 @@ class App:
         elif scan:
             heading += "  %s %d/%d%s" % (scan_label, scan_position, scan_total, " HOLD" if holding else "")
             heading += "  %d locked out" % len(skipped)
+        if wide and saved_channel and not sweeping:
+            heading += " | Saved: " + saved_channel.name
         panel.line(heading, theme.VALUE, "hero")
         self._airband_recall = {}
         if self._airband_help:
@@ -978,6 +992,12 @@ class App:
                 "TUNE A CHANNEL",
                 "Left/Right or wheel: 25 kHz", "Up/Down: 8.33 kHz", "PgUp/PgDn: -/+ 1 MHz",
                 "Home/End: 118 / 136.975 MHz", "f: enter carrier MHz",
+                "SAVED CHANNELS",
+                "p: saved channels / scan hits; 1-8 or click tunes a displayed row.",
+                "Tab: next page; R: reload channel JSON (keeps the last good list on error).",
+                "File: %s" % self.listen_channels.path,
+                "Custom file: --airband-channels FILE. Default user file: %s" % listen_channels.default_path(),
+                "Names are saved labels, not station identifications from received audio.",
                 "FIND ACTIVITY OR SPEECH",
                 "s: activity scan/stop 118-137 MHz", "v: speech scan/stop (needs WebRTC)",
                 "s/v switches between activity and speech scans.",
@@ -1004,6 +1024,39 @@ class App:
             for text in help_lines[page * capacity:(page + 1) * capacity]:
                 panel.line(text, theme.CYAN if text.isupper() else theme.OVERLAY_FG)
             panel.actions([("TAB", "keys %d/%d" % (page + 1, pages), False), ("?", "back", False)])
+        elif self._airband_saved:
+            listing = self.listen_channels
+            panel.line("SAVED CHANNELS | " + listing.name, theme.CYAN, "section")
+            panel.line(self._airband_channels_error or status,
+                       theme.YELLOW if self._airband_channels_error or error or paused or not current
+                       else theme.OVERLAY_FG)
+            if dashboard:
+                panel.line("File: %s" % listing.path, theme.MENU_FG)
+                panel.line("Saved labels; select a row to tune its carrier.", theme.MENU_FG)
+                panel.actions([("f", "Tune MHz", False), ("m", "Unmute" if muted else "Mute", muted),
+                               ("SPACE", "Resume" if paused else "Pause", paused)])
+                if wide:
+                    panel.line("   %-14s %-10s %s" % ("CARRIER MHz", "CHANNEL", "NAME"), theme.MENU_FG)
+            capacity = max(1, min(8, rows - len(panel.lines) - 2))
+            pages = max(1, math.ceil(len(listing.channels) / capacity))
+            page = self._airband_page % pages
+            start = page * capacity
+            for index, channel in enumerate(listing.channels[start:start + capacity], 1):
+                key = str(index)
+                self._airband_recall[key] = channel.frequency_mhz
+                tuned = channel.frequency_mhz == mhz
+                carrier = airband_text(channel.frequency_mhz).removesuffix(" MHz")
+                if wide:
+                    line = "%s%s %-14s %-10s %s" % (key, ">" if tuned else " ", carrier,
+                                                   channel.channel or "-", channel.name)
+                else:
+                    line = "%s%s %s %s" % (key, ">" if tuned else " ", carrier, channel.name)
+                panel.line(line, theme.VALUE if tuned else theme.OVERLAY_FG,
+                           "tuned" if tuned else None, key)
+            if not listing.channels:
+                panel.line("No saved channels. Edit JSON; R reloads.", theme.MENU_FG)
+            panel.actions([("TAB", "%d/%d" % (page + 1, pages), False), ("p", "Hits", False)])
+            panel.actions([("R", "Reload", False), ("?", "Help", False)])
         else:
             if dashboard:
                 panel.actions([("f", "Tune MHz" if wide else "Tune", not scan),
@@ -1102,10 +1155,10 @@ class App:
                 panel.line("One tuner: 1090 MHz decoding paused; aircraft keep aging." if wide else
                            "One tuner: ADS-B reception paused.", theme.MENU_FG)
             if hits:
-                panel.actions([("TAB", "hits %d/%d" % (page + 1, pages), False), ("?", "help", False)],
-                              prefix="1-8 / click tune" if wide and dashboard else "")
+                panel.actions([("p", "Saved", False), ("TAB", "%d/%d" % (page + 1, pages), False),
+                               ("?", "Help", False)], prefix="1-8 / click tune" if wide and dashboard else "")
             else:
-                panel.actions([("?", "All controls", False)])
+                panel.actions([("p", "Saved", False), ("?", "All controls" if wide else "Help", False)])
         panel.recall = dict(self._airband_recall)
         panel.height = len(panel.lines) + 4
         panel.footer = ("MHz %s_ Enter/Esc" % self.tune_entry if self.tune_entry is not None
@@ -1194,6 +1247,28 @@ class App:
         self.engine.post("aircraft_comms", mhz)
         self.say("listen %s" % airband_text(mhz))
 
+    def _reload_airband_channels(self):
+        try:
+            listing = listen_channels.load_channels(self.listen_channels_path)
+        except ValueError as exc:
+            detail = getattr(exc, "detail", str(exc))
+            self._airband_channels_error = "Reload failed: " + clean_text(detail, 1000)
+            self.say(self._airband_channels_error)
+        else:
+            self.listen_channels = listing
+            self._airband_channels_error = ""
+            self._airband_page = 0
+            self.say("Loaded %d saved channels" % len(listing.channels))
+        self._airband_help = False
+        self._airband_saved = True
+        self._airband_recall = {}
+
+    def _set_airband_saved(self, saved):
+        self._airband_saved = saved
+        self._airband_help = False
+        self._airband_page = 0
+        self._airband_recall = {}
+
     def handle_key(self, key: str):
         s = self.state
         e = self.engine
@@ -1251,9 +1326,14 @@ class App:
                     e.post("aircraft_scan_clear")
                 elif key == "d":
                     e.post("aircraft_scan_delay")
+                elif key == "p":
+                    self._set_airband_saved(not self._airband_saved)
+                elif key == "R":
+                    self._reload_airband_channels()
                 elif key in ("?", "h", "F1"):
                     self._airband_help = not self._airband_help
                     self._airband_page = 0
+                    self._airband_recall = {}
                 elif key == "TAB":
                     self._airband_page += 1
                 elif key in self._airband_recall:

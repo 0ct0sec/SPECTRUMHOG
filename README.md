@@ -268,11 +268,65 @@ labelled 127.830. `-`/`+` set volume, `m` mutes, `,`/`.` adjust squelch,
 the published aeronautical emergency frequency, so routine traffic there is
 rare; `--airband MHz` presets another channel at start, and `--squelch`
 applies here too. Use the published tower, approach or information
-frequency for the airfield you want to hear, or let the scan below find
-busy channels: hog has no airfield frequency database. The panel accepts
+frequency for the airfield you want to hear, choose a saved channel with `p`,
+or let the scan below find busy channels. The panel accepts
 the tuner's whole AM voice range, 29.05 to 1740 MHz. This is receive only
 and decodes analog AM; it does not decode digital voice or data links such
 as ACARS or VDL.
+
+#### Saved listening channels
+
+Press **`p` in the listening panel** to open the saved frequency list. Click
+a row or press its displayed **`1`–`8`** key to tune; **`Tab`** shows the next
+page and **`p`** returns to scan hits. Selecting a saved channel stops a running
+activity or speech scan and keeps AM listening open. The arrow keys still tune
+normally. The list and its controls also fit a 40×12 terminal.
+
+The bundled [Kraków/Balice list](hog/data/airband-channels.json) contains Tower,
+three Approach channels, Ground, Delivery, ATIS and both Kraków Information
+sectors. Its source links and verification date are saved with the entries.
+Names are saved labels, not identifications from received audio; assignments
+are not updated automatically. Wider panels show the published channel beside
+the carrier. For example, Tower's channel **123.255** tunes **123.250 MHz**.
+
+To keep your own list, copy the bundled file from the repository root:
+
+```sh
+mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/spectrumhog"
+cp -n hog/data/airband-channels.json "${XDG_CONFIG_HOME:-$HOME/.config}/spectrumhog/airband-channels.json"
+```
+
+Edit that JSON file, then press **`R`** in listen mode to reload it. A valid
+reload replaces the list without retuning or restarting reception. A failed
+reload reports the error and retains the last good list. `r` still clears scan
+lockouts. To use a different file:
+
+```sh
+/usr/bin/python3 -m hog --radio aiov2 --mode ADSB --airband-channels ./my-channels.json
+```
+
+The file format is:
+
+```json
+{
+  "name": "Local aircraft",
+  "channels": [
+    {"name": "Balice Tower", "frequency_mhz": 123.250, "channel": "123.255"},
+    {"name": "Krakow Approach", "frequency_mhz": 121.075}
+  ]
+}
+```
+
+`frequency_mhz` is the actual carrier, a number from 29.05 to 1740 MHz;
+`channel` is optional display text and never controls tuning. All entries use
+AM. Up to 256 entries are supported, in file order; an empty `channels` list
+disables the presets. An explicit `--airband-channels` file takes precedence
+over the user file, which takes precedence over the bundled list. The default
+user location is `~/.config/spectrumhog/airband-channels.json`, or under an
+absolute `$XDG_CONFIG_HOME`. Invalid configuration is reported before startup.
+`--airband MHz` still sets the initial listening frequency independently.
+
+#### Airband activity scan
 
 Press `s` in the panel to **scan the airband** for activity. One pass covers
 118.000 to 136.975 MHz in ten 2 MHz windows, each a single retune and a

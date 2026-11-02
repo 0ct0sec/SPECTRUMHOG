@@ -303,6 +303,22 @@ def _geography(lat, lon, radius):
     return aircraft_map_data.nearby((lat, lon), radius + 5)
 
 
+def _basemap_origin(receiver, east_scale, north_scale):
+    """The receiver snapped to a quarter of a map pixel.
+
+    The base layers are cached by their origin, and a live fix differs in
+    its sixth decimal every second. Re-projecting twenty thousand coastline
+    points for a shift the chart cannot show stalled the UI thread, and the
+    I/Q consumer behind the GIL, for up to a third of each second."""
+    lat, lon = receiver
+    north = 0.25 / north_scale / 60.0
+    lat = max(-90.0, min(90.0, round(lat / north) * north))
+    # The longitude step follows the snapped latitude, or its own jitter
+    # would move the snapped longitude by a few nanodegrees per report.
+    east = 0.25 / east_scale / (60.0 * max(math.cos(math.radians(lat)), 0.01))
+    return lat, (round(lon / east) * east + 180.0) % 360.0 - 180.0
+
+
 @lru_cache(maxsize=4)
 def _geography_raster(geography, receiver, columns, rows, scale, cell_px):
     """Keep detailed static geography out of the per-aircraft-frame work."""
@@ -467,11 +483,12 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         extent = math.hypot(pixels.w / 2 / east_scale, pixels.h / 2 / north_scale)
         geography = _geography(round(receiver[0], 1), round(receiver[1], 1), math.ceil(extent))
         map_error = geography.error
+        origin = _basemap_origin(receiver, east_scale, north_scale)
         if line_overlay is not None:
             line_overlay.raster.levels[:] = _geography_raster(
-                geography, tuple(receiver), mw, mh, scale, scr.cell_px)
+                geography, origin, mw, mh, scale, scr.cell_px)
         base_pixels, water_labels = _geography_pixels(
-            geography, tuple(receiver), mw, mh, scale, frozenset(reserved))
+            geography, origin, mw, mh, scale, frozenset(reserved))
         pixels.data = [list(row) for row in base_pixels]
         rank_limit = 10 if radius_nm <= 25 else 7 if radius_nm <= 100 else 4
         for landmark in geography.landmarks:

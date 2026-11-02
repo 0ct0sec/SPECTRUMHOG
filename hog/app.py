@@ -657,7 +657,7 @@ class App:
             self._menu_meas_key = self._visible_meas_key
             title, lines = self._channel_lines()
             self.overlay = widgets.Overlay(title, lines, width=min(self.scr.w - 4, 48),
-                                           footer="8 dB over the floor is busy   Enter tune  Esc",
+                                           footer="Enter tune  Esc close",
                                            selectable=bool(chans), select_min=1 if chans else 0)
         self.overlay_kind = kind
 
@@ -911,14 +911,20 @@ class App:
             mode = self.state.mode
         title = "CHANNELS (%d)  %d/%ds spectra%s" % (
             len(chans), count, int(measure.OCC_WINDOW_S), " incomplete" if incomplete else "")
+        compact = self.scr.w < 48
+        if compact:
+            title = "CHANNELS %d/%ds%s" % (count, int(measure.OCC_WINDOW_S),
+                                          " incomplete" if incomplete else " spectra")
         if not chans:
             lines = ["measured on the spectrum, not the catcher"] if mode == "BLE" else ["no channels in this span"]
         else:
-            lines = ["%4s %8s %7s %7s %5s" % ("ch", "MHz", "power", "peak", "occ")]
+            header = "%3s %4s %5s %5s %4s" if compact else "%4s %8s %7s %7s %5s"
+            row = "%3d %4.0f %+5.0f %+5.0f %4s" if compact else "%4d %8.0f %+7.0f %+7.0f %5s"
+            lines = [header % ("ch", "MHz", "power", "peak", "occ")]
             for c in chans:
                 frac = fractions.get(c.number)
                 occ = "--" if frac is None else "%3.0f%%" % (100.0 * frac)
-                lines.append("%4d %8.0f %+7.0f %+7.0f %5s" % (c.number, c.mhz, c.power_db, c.peak_db, occ))
+                lines.append(row % (c.number, c.mhz, c.power_db, c.peak_db, occ))
         return title, lines
 
     def _refresh_channel_overlay(self):
@@ -926,6 +932,9 @@ class App:
         number = self._menu_channels[selected].number if 0 <= selected < len(self._menu_channels) else None
         self._menu_channels = list(self.channels)
         self._menu_meas_key = self._visible_meas_key
+        self.overlay.width = min(self.scr.w - 4, 48)
+        self.overlay.footer = widgets.fit_hints(
+            (("Enter tune", 0), ("Esc close", 0), ("busy: floor+8dB", 1)), self.overlay.width - 4)
         self.overlay.title, self.overlay.lines = self._channel_lines()
         self.overlay.selectable = bool(self._menu_channels)
         self.overlay.select_min = 1 if self._menu_channels else 0
@@ -1115,7 +1124,9 @@ class App:
             elif self.overlay_kind == "survey" and key in ("b", "d", "LEFT", "RIGHT"):
                 e.post("survey_control", key)
             elif key in ("UP", "DOWN", "PGUP", "PGDN", "HOME", "END"):
-                step = {"UP": -1, "DOWN": 1, "PGUP": -8, "PGDN": 8, "HOME": -10 ** 9, "END": 10 ** 9}[key]
+                page = self.overlay.page_rows(self.scr)
+                step = {"UP": -1, "DOWN": 1, "PGUP": -page, "PGDN": page,
+                        "HOME": -10 ** 9, "END": 10 ** 9}[key]
                 if self.overlay.selectable:
                     self.overlay.move(step)
                 else:
@@ -1789,13 +1800,14 @@ class App:
         if last_capture and last_capture != getattr(self, "_seen_capture", ""):
             self._seen_capture = last_capture
             self.say("saved %s" % os.path.basename(last_capture), 3.0)
-        mode_items = [("1", "2.4G"), ("2", "5G"), ("3", "LIVE"), ("4", "BLE"), ("5", "WIFI"), ("6", "VTX"), ("i", "Radio"), ("h", "Help"), ("q", "Quit")]
+        mode_items = [("1", "2.4G"), ("2", "5G"), ("3", "LIVE"), ("4", "BLE"), ("5", "WIFI"), ("6", "VTX"), ("i", "Radio")]
         if profile.key == "aiov2":
-            mode_items = [("1", "FM"), ("2", "Band"), ("3", "LIVE"), ("4", "FM audio"), ("5", "NFM"), ("6", "AM"), ("7", "Aircraft"), ("8", "TETRA"), ("i", "Radio"), ("h", "Help"), ("q", "Quit")]
+            mode_items = [("1", "FM"), ("2", "Band"), ("3", "LIVE"), ("4", "FM audio"), ("5", "NFM"), ("6", "AM"), ("7", "Aircraft"), ("8", "TETRA"), ("i", "Radio")]
         cursor_txt = widgets.fmt_mhz(centre, max(1, profile.frequency_digits))
         if mode in ("PANO", "WIFI") and not (pano_f0 <= centre <= pano_f1):
             cursor_txt += " off"
-        widgets.draw_menu_bar(scr, 0, mode_items, right=cursor_txt, right_fg=theme.VALUE)
+        widgets.draw_menu_bar(scr, 0, mode_items, right=cursor_txt, right_fg=theme.VALUE,
+                              tail_items=(("h", "Help"), ("q", "Quit")))
         title = {"PANO": "%s PANORAMA" % profile.bands[band]["name"], "LIVE": "LIVE %s" % widgets.fmt_mhz(centre, max(1, profile.frequency_digits)),
                  "BLE": "BLE ADVERTISING CATCHER", "WIFI": "WI-FI SURVEY", "VTX": "ANALOG VIDEO", "ADSB": "ADS-B 1090 MHz",
                  "TETRA": "TETRA %s" % widgets.fmt_mhz(centre, profile.frequency_digits),

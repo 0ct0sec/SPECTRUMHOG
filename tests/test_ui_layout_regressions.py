@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Readable panels and intact frames across the supported terminal sizes."""
+import time
 import unittest
 from unittest.mock import patch
 
 import numpy as np
 
 from hog.app import App, HELP
-from hog.radios import AIOV2_PROFILE
+from hog.radios import AIOV2_PROFILE, C5_PROFILE
 
 
 class UiLayoutRegressions(unittest.TestCase):
@@ -104,6 +105,50 @@ class UiLayoutRegressions(unittest.TestCase):
         app.state.mode = "BLE"
         app.draw()
         self.assertIn("t hop", app.scr.dump_text())
+
+    def test_compact_mode_bar_keeps_help_quit_and_frequency_visible(self):
+        for profile, band, centre in ((C5_PROFILE, "2.4", 2437),
+                                      (AIOV2_PROFILE, "fm", 98.123456)):
+            for width in (40, 80, 124):
+                with self.subTest(profile=profile.key, width=width):
+                    app = self.app((width, 24))
+                    app.state.profile, app.state.band = profile, band
+                    app.state.mode, app.state.centre_mhz = "LIVE", centre
+                    app.draw()
+                    bar = app.scr.dump_text().splitlines()[0]
+                    for hint in ("h Help", "q Quit", "%s MHz" % centre):
+                        self.assertIn(hint, bar)
+                    app.handle_key("h")
+                    self.assertEqual(app.overlay_kind, "help")
+                    app.handle_key("ESC")
+                    app.handle_key("q")
+                    self.assertTrue(app.quit)
+
+    def test_channel_panel_preserves_occupancy_and_selection_after_resize(self):
+        app = self.app()
+        app.state.pano = np.full(600, -60.0)
+        app.state.pano[140:230] = -20.0
+        app.state.pano_rows = 1
+        app.state.pano_measurement = app.engine._measure_spectrum(
+            app.state.pano, app.state.pano_f0, app.state.pano_f1, "pano", time.monotonic())
+        app.draw()
+        app.open_overlay("channels")
+        app.overlay.selected = next(i for i, channel in enumerate(app._menu_channels, 1)
+                                    if channel.number == 6)
+        for size in ((40, 12), (124, 27), (40, 24)):
+            app.scr.resize(size)
+            app.draw()
+            channel = app._menu_channels[app.overlay.selected - 1]
+            self.assertEqual(channel.number, 6)
+            line = app.overlay.lines[app.overlay.selected]
+            self.assertIn("100%", line)
+            self.assertIn(line, app.scr.dump_text())
+            self.assertIn("Esc close", app.scr.dump_text())
+        with patch.object(app._occ, "snapshot", return_value=(2, {}, True)):
+            app.draw()
+        self.assertIn("incomplete", app.scr.dump_text())
+        app.handle_key("ENTER")
+        self.assertEqual(app.engine.cmds.get_nowait(), ("tune", (2437.0,)))
 
     def test_waterfall_retains_peaks_when_other_frames_have_missing_bins(self):
         app = self.app()

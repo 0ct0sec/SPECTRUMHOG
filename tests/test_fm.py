@@ -101,6 +101,29 @@ class DemodulatorTests(unittest.TestCase):
         expected_rms = (50_000 / 75_000) / np.sqrt(2 * (1 + (2 * np.pi * 1000 * 50e-6) ** 2))
         self.assertAlmostEqual(float(np.std(settled)), expected_rms, delta=0.015)
 
+    def test_fresh_demodulator_starts_silent_instead_of_clicking(self):
+        # An unmodulated, centred carrier should demodulate to silence. The
+        # empty FIR histories used to flip the first channel samples' phase,
+        # which produced a full-scale click on every tune, seek and resume.
+        t = np.arange(fm.BLOCK_SAMPLES) / fm.SAMPLE_RATE
+        carrier = iq_bytes(40 * np.exp(2j * np.pi * 250_000 * t))
+        audio = fm.Demodulator().process(carrier)
+        self.assertLess(float(np.abs(audio[:fm.AUDIO_RATE // 50]).max()), 0.01)
+        self.assertLess(float(np.abs(audio).max()), 0.01)
+        # A tuning error is a discriminator step. It must fade in, not thump.
+        detuned = iq_bytes(40 * np.exp(2j * np.pi * 260_000 * t))
+        audio = fm.Demodulator().process(detuned)
+        self.assertLess(float(np.abs(audio).max()), 0.05)
+        # The settle covers output samples, so the second block is untouched
+        # and the chunking of the first block does not matter.
+        whole = fm.Demodulator().process(broadcast(fm.BLOCK_SAMPLES * 2))
+        decoder = fm.Demodulator()
+        parts = [decoder.process(broadcast(fm.BLOCK_SAMPLES * 2)[lo:hi])
+                 for lo, hi in ((0, 2 * 777), (2 * 777, 2 * 120_000), (2 * 120_000, None))]
+        np.testing.assert_allclose(np.concatenate(parts), whole, atol=2e-7)
+        np.testing.assert_array_equal(whole[:fm.SETTLE_MUTE_SAMPLES], 0)
+        self.assertGreater(float(np.std(whole[fm.AUDIO_RATE // 10:])), 0.4)
+
     def test_arbitrary_chunk_boundaries_preserve_audio_and_decimator_phase(self):
         signal = broadcast(fm.BLOCK_SAMPLES + 421, tone=1700)
         whole = fm.Demodulator().process(signal)

@@ -38,7 +38,7 @@ hardware explicitly:
 | Optional function | Additional dependency |
 | --- | --- |
 | AIO v2 spectra and I/Q capture | `sudo apt install librtlsdr0` |
-| FM or AM/NFM playback | `sudo apt install alsa-utils` for `aplay` |
+| FM, AM/NFM or aircraft cue playback | `sudo apt install alsa-utils` for `aplay` |
 | Airband speech-follow scan | Optional `webrtcvad-wheels` in the Python environment running hog; [setup below](#airband-speech-follow) |
 | Aircraft decoding | [wiedehopf/readsb on `PATH`](#aircraft-and-airband) |
 | Aircraft GPS position | A working [gpsd service and receiver fix](#aircraft-map-and-rewind); manual coordinates also work |
@@ -236,6 +236,27 @@ or Esc from the aircraft view for live spectrum, or `1` for the FM panorama.
 Space pauses reception; `g`/`G` and `a` keep the usual gain controls.
 The telemetry panel's title shows the reception state, including pause,
 airband listening, stale data and decoder failure, while cached fields keep aging.
+
+Aircraft arrivals play **"Traffic, traffic"**; departures from the live list play
+**"Clear of conflict"**, using bundled synthesized voices and the existing
+`aplay` output. These are familiar [TCAS callouts](https://www.faa.gov/documentLibrary/media/Advisory_Circular/AC_90-120.pdf)
+used here only for list changes: hog does not assess collision risk, and a
+departure does not establish clear airspace. Cues are on by default; **`M`**
+mutes/unmutes them in the aircraft view and telemetry panel. They share mute
+and volume with the radio audio modes; adjust volume in the `L` listening panel.
+One cue covers each batch of arrivals or departures, including the first
+received contacts. Sorting, filtering, map changes and replay do not generate
+cues. Replay stays quiet while live membership continues updating.
+
+Paused, disconnected, stale or failed reception and airband listening cancel
+cues without announcing departures. After a decoder restart, contacts already
+known before the gap can reappear silently until their original 60-second
+message expiry. Playback runs separately from reception, coalesces pending
+cues, and releases the sound output between callouts. Audio failures appear in
+the `l` log and leave decoding running; mute then unmute with `M` to retry.
+The voices are bundled, so no speech service or runtime speech synthesizer is
+needed. [Audio provenance and regeneration](hog/data/aircraft-audio/README.txt)
+are included with the clips.
 
 To hear **pilot and controller voice** from the aircraft view, press `L`.
 The AIO v2 has one tuner, so it cannot receive 1090 MHz and a 118–137 MHz

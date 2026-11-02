@@ -70,6 +70,8 @@ def feature_groups(state, *, spectrum_style="flat", labels=True, map_mode=False)
                        "Switch between the aircraft map and telemetry list."),
                 Action("s", "Sort aircraft", "Cycle address, age, altitude, range or signal order."),
                 Action("f", "Filter aircraft", "Cycle all, positioned, airborne and ground reports."),
+                Action("M", "Unmute aircraft cues" if state.fm_muted else "Mute aircraft cues",
+                       "Toggle arrival/departure callouts; shares the audio mute and volume.", state.fm_muted),
             ]
             if map_mode:
                 aircraft += [

@@ -620,7 +620,7 @@ static bool vfm_run_p8(vf_t *s) {
     pc_level_robust = true;
     esp_err_t pe_err = pe_start(&e);
     pc_level_robust = false;
-    if (pe_err) { ring_close(); free(tab); free(out); free(bins); free(runs); reply("ERR vfm_parlio\n"); return false; }
+    if (pe_err) { ring_close(); free(tab); free(out); free(bins); free(runs); free(cout); reply("ERR vfm_parlio\n"); return false; }
     if (vc) {   /* colour: 4 more fields in the OK line (nseg, every or 0 = automatic, step, colour budget); own 1/8 of the USB budget */
         vc->rate = s->rate_Bps / 8;
         snprintf(h, sizeof(h), "OK VFM %u %u %u %u %u %u %u %u %u %u %u %" PRIu32 "\n", s->fin, s->D, s->px, s->std_force, s->pol_force, s->sel, s->rate_Bps, PE_BLK,

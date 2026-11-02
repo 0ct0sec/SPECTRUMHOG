@@ -47,6 +47,43 @@ class FeatureNavigationTests(unittest.TestCase):
         app.handle_key("F2")
         self.assertEqual(app.overlay.group_name, group)
 
+    def test_first_menu_open_starts_in_the_active_workflow(self):
+        for profile, mode, group in (
+            (C5_PROFILE, "PANO", "Spectrum"),
+            (C5_PROFILE, "LIVE", "Spectrum"),
+            (C5_PROFILE, "WIFI", "Wi-Fi"),
+            (C5_PROFILE, "BLE", "Decoders"),
+            (AIOV2_PROFILE, "PANO", "Spectrum"),
+            (AIOV2_PROFILE, "LIVE", "Spectrum"),
+            (AIOV2_PROFILE, "FM", "Audio"),
+            (AIOV2_PROFILE, "NFM", "Audio"),
+            (AIOV2_PROFILE, "AM", "Audio"),
+            (AIOV2_PROFILE, "ADSB", "Aircraft"),
+        ):
+            with self.subTest(profile=profile.key, mode=mode):
+                app = self.app(profile, mode=mode)
+                app.handle_key("/")
+                app.draw()
+                self.assertEqual(app.overlay.group_name, group)
+                self.assertTrue(app.engine.cmds.empty())
+
+    def test_remembered_workflow_takes_priority_after_a_mode_change(self):
+        for group, key, activation in (("Spectrum", "3", "ESC"), ("Session", "h", "ENTER")):
+            with self.subTest(group=group, activation=activation):
+                app = self.app(AIOV2_PROFILE, mode="FM")
+                app.handle_key("/")
+                self.select(app, group, key)
+                app.handle_key(activation)
+                if activation == "ENTER":
+                    self.assertEqual(app.overlay_kind, "help")
+                    app.handle_key("ESC")
+                self.assertIsNone(app.overlay)
+                app.state.mode = "ADSB"
+                app.handle_key("F2")
+                app.draw()
+                self.assertEqual(app.overlay.group_name, group)
+                self.assertTrue(app.engine.cmds.empty())
+
     def test_every_action_is_reachable_with_pinned_details_after_resize(self):
         for profile in (C5_PROFILE, AIOV2_PROFILE):
             for mode in profile.modes:

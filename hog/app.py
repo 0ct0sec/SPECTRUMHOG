@@ -253,7 +253,7 @@ class App:
         self.demo = demo
         self.overlay: Optional[widgets.Overlay] = None
         self.overlay_kind = ""
-        self._feature_group = "Spectrum"
+        self._feature_group = None
         self._feature_context = None
         self._feature_signature = None
         self._feature_catalogue = None
@@ -622,7 +622,8 @@ class App:
             self._refresh_airband_overlay()
             return
         if kind == "features":
-            self.overlay = navigation.FeatureMenu(self._feature_groups(), self._feature_group)
+            group = self._feature_group or ui_controls.active_workflow(s.profile.key, s.mode)
+            self.overlay = navigation.FeatureMenu(self._feature_groups(), group)
             self._feature_context = (s.profile.key, s.mode)
         elif kind == "vtx":
             self.overlay = widgets.VideoOverlay()

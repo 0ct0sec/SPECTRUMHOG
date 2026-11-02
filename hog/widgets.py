@@ -226,12 +226,14 @@ class Waterfall:
 
 
 def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=theme.MENU_BG, fg=theme.MENU_FG, hot=theme.MENU_HOT,
-                  right: str = "", right_fg=None, tail_items: Sequence[tuple] = (), gap: int = 2):
+                  right: str = "", right_fg=None, tail_items: Sequence[tuple] = (), gap: int = 2,
+                  active_key=None):
     """DOS-style key bar: (hotkey, label) pairs, hotkeys highlighted.
 
     `right` keeps a readout on the spare end of a wide bar. Items stop before
     they would run into it. `tail_items` reserve room for essential shortcuts
-    after the other items, so Help and Quit survive a compact terminal."""
+    after the other items, so Help and Quit survive a compact terminal.
+    `active_key` highlights the current workflow without adding columns."""
     scr.fill(0, y, scr.w, 1, " ", fg, bg)
     reserve = len(right) + 2 if right else 0
     x = 1
@@ -242,9 +244,12 @@ def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=theme.MENU_BG,
         for key, label in group:
             if x + len(key) + len(label) + padding > end:
                 break
-            scr.put(x, y, key, hot, bg, True)
+            active = key == active_key
+            item_bg = theme.SELECT_BG if active else bg
+            item_fg = theme.SELECT_FG if active else fg
+            scr.put(x, y, key, item_fg if active else hot, item_bg, True)
             x += len(key)
-            scr.put(x, y, " " + label + " " * gap, fg, bg)
+            scr.put(x, y, " " + label, item_fg, item_bg, active)
             x += len(label) + padding
     if right and reserve < scr.w:
         scr.put(scr.w - len(right) - 1, y, right, right_fg or hot, bg, True, maxw=len(right))

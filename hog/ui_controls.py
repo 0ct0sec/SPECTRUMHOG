@@ -1,10 +1,24 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Prioritized footer shortcuts for the active receiver workflow."""
+"""Workflow navigation and prioritized shortcuts for the active receiver."""
 from __future__ import annotations
 
 
+def mode_keys(profile_key, mode):
+    """Keep the active workflow first after Menu when the bar must shorten."""
+    spectrum = ("1/2/3", "Spectrum")
+    if profile_key == "aiov2":
+        groups = [spectrum, ("4/5/6", "Audio"), ("7", "Aircraft")]
+        active_key = "4/5/6" if mode in ("FM", "NFM", "AM") else "7" if mode == "ADSB" else "1/2/3"
+    else:
+        groups = [spectrum, ("5", "Wi-Fi"), ("4/6", "Decoders")]
+        active_key = "5" if mode == "WIFI" else "4/6" if mode in ("BLE", "VTX") else "1/2/3"
+    active = next(item for item in groups if item[0] == active_key)
+    return [("/", "Menu"), active, *(item for item in groups if item != active)], active_key
+
+
 def context_keys(profile_key, mode, *, spectrum_style="flat", show_spectrum=True,
-                 airband=False, map_mode=False, width=124):
+                 airband=False, map_mode=False, width=124, paused=False,
+                 muted=False, ble_hop=True):
     """Return active shortcuts in task, receiver, then display/session order.
 
     The key bar fits a prefix of these hints. The grouped menu exposes the
@@ -15,23 +29,25 @@ def context_keys(profile_key, mode, *, spectrum_style="flat", show_spectrum=True
     session = [("c", "cap"), ("l", "log")]
     display = [("V", "flat" if spectrum_style == "isometric" else "iso"),
                ("p", "peak"), ("w", "labels"), ("z", "auto"), ("x", "clr")]
+    pause = ("Space", "resume" if paused else "pause")
+    mute = ("m", "unmute" if muted else "mute")
 
     if mode == "BLE":
-        return [("←→", "chan"), ("t", "hop"), ("Space", "pause"),
+        return [("←→", "chan"), ("t", "hold" if ble_hop else "hop"), pause,
                 *receiver, ("l", "log")]
     if mode == "VTX":
-        return [("s", "scan/stop"), ("n", "next"), ("Space", "pause"),
+        return [("s", "scan/stop"), ("n", "next"), pause,
                 ("←→", "channel"), ("↑↓", "MHz"), ("f", "tune"),
                 ("d", "dwell"), ("Esc", "close"), *receiver]
     if mode == "ADSB":
         if airband:
             return [("s", "scan"), ("n", "lockout"), ("N", "next"),
-                    ("Space", "pause"), ("d", "wait"), ("Esc", "1090"),
+                    pause, ("d", "wait"), ("Esc", "1090"),
                     ("←→", "25kHz"), ("↑↓", "8.33kHz"), ("Pg", "±1MHz"),
-                    ("f", "MHz"), ("-/+", "vol"), ("m", "mute"), (",/.", "sql"),
+                    ("f", "MHz"), ("-/+", "vol"), mute, (",/.", "sql"),
                     *receiver]
         tasks = [("Up/Dn", "select"), ("Enter", "info"), ("3", "live"),
-                 ("L", "listen"), ("Space", "pause"),
+                 ("L", "listen"), pause,
                  ("m", "list" if map_mode else "map"), ("[ ]", "rewind"),
                  ("s", "sort"), ("f", "filter")]
         if map_mode and width < 74:
@@ -39,10 +55,10 @@ def context_keys(profile_key, mode, *, spectrum_style="flat", show_spectrum=True
             tasks = [("-/+", "range"), ("w", "labels"), tasks[1], tasks[0], *tasks[2:]]
         return [*tasks, *receiver, *session]
     if mode in ("FM", "NFM", "AM"):
-        tasks = ([("j/k", "seek"), ("-/+", "vol"), ("m", "mute")]
+        tasks = ([("j/k", "seek"), ("-/+", "vol"), mute]
                  if mode == "FM" else
-                 [("-/+", "vol"), (",/.", "sql"), ("m", "mute")])
-        tasks += [("Space", "pause"),
+                 [("-/+", "vol"), (",/.", "sql"), mute])
+        tasks += [pause,
                   ("←→", "100kHz" if mode == "FM" else "6.25kHz"),
                   ("f", "MHz"), ("3", "live")]
         if mode == "FM":
@@ -51,11 +67,13 @@ def context_keys(profile_key, mode, *, spectrum_style="flat", show_spectrum=True
 
     aio = profile_key == "aiov2"
     tasks = [("←→", "10kHz" if aio else "tune"),
-             ("f", "MHz" if aio else "mhz"), ("Space", "pause"), ("s", "sig")]
+             ("f", "MHz" if aio else "mhz"), pause, ("s", "sig")]
     if not aio:
         tasks += ([("W", "list"), ("S", "scan"), ("o", "ch")] if mode == "WIFI"
                   else [("o", "ch"), ("W", "list"), ("S", "scan")])
         receiver.append(("b", "bw"))
     if mode == "LIVE":
-        receiver += [("r", "rate"), ("n", "fft"), ("v", "avg"), ("t", "cont")]
+        receiver += [("r", "rate"), ("n", "fft"), ("v", "avg")]
+        if not aio:
+            receiver.append(("t", "cont"))
     return [*tasks, *receiver, *(display if show_spectrum else []), *session]

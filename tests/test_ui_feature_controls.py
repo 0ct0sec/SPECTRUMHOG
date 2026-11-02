@@ -5,7 +5,7 @@ import unittest
 
 from hog import widgets
 from hog.screen import Screen
-from hog.ui_controls import context_keys
+from hog.ui_controls import context_keys, mode_keys
 
 
 class FeatureControlsTests(unittest.TestCase):
@@ -31,9 +31,10 @@ class FeatureControlsTests(unittest.TestCase):
         for profile in ("c5", "aiov2"):
             with self.subTest(profile=profile):
                 keys = dict(context_keys(profile, "LIVE"))
-                for active in ("r", "n", "v", "t"):
+                for active in ("r", "n", "v"):
                     self.assertIn(active, keys)
                 self.assertEqual("b" in keys, profile == "c5")
+                self.assertEqual("t" in keys, profile == "c5")
                 for c5_only in ("S", "W", "o"):
                     self.assertEqual(c5_only in keys, profile == "c5")
 
@@ -48,7 +49,7 @@ class FeatureControlsTests(unittest.TestCase):
 
     def test_ble_footer_uses_packet_controls_without_spectrum_actions(self):
         keys = dict(context_keys("c5", "BLE"))
-        self.assertEqual(keys["t"], "hop")
+        self.assertEqual(keys["t"], "hold")
         for inactive in ("f", "p", "x", "c", "V", "s", "o"):
             self.assertNotIn(inactive, keys)
         self.assertIn("Space pause", self.bar("c5", "BLE"))
@@ -98,6 +99,58 @@ class FeatureControlsTests(unittest.TestCase):
         self.assertEqual(keys["Esc"], "close")
         for inactive in ("r", "t", "V", "c"):
             self.assertNotIn(inactive, keys)
+
+    def test_mode_bar_groups_match_tasks_and_keep_active_family_first(self):
+        profiles = {
+            "c5": ({("1/2/3", "Spectrum"), ("5", "Wi-Fi"), ("4/6", "Decoders")},
+                   {"PANO": "1/2/3", "LIVE": "1/2/3", "WIFI": "5", "BLE": "4/6", "VTX": "4/6"}),
+            "aiov2": ({("1/2/3", "Spectrum"), ("4/5/6", "Audio"), ("7", "Aircraft")},
+                      {"PANO": "1/2/3", "LIVE": "1/2/3", "FM": "4/5/6", "NFM": "4/5/6",
+                       "AM": "4/5/6", "ADSB": "7"}),
+        }
+        for profile, (expected_groups, modes) in profiles.items():
+            for mode, expected_active in modes.items():
+                with self.subTest(profile=profile, mode=mode):
+                    items, active = mode_keys(profile, mode)
+                    self.assertEqual(items[0], ("/", "Menu"))
+                    self.assertEqual(active, expected_active)
+                    self.assertEqual(items[1][0], expected_active)
+                    self.assertEqual(set(items[1:]), expected_groups)
+                    self.assertEqual(len(items), 4)
+
+    def test_mode_bar_preserves_default_order_for_spectrum_work(self):
+        self.assertEqual(mode_keys("c5", "LIVE")[0],
+                         [("/", "Menu"), ("1/2/3", "Spectrum"), ("5", "Wi-Fi"), ("4/6", "Decoders")])
+        self.assertEqual(mode_keys("aiov2", "PANO")[0],
+                         [("/", "Menu"), ("1/2/3", "Spectrum"), ("4/5/6", "Audio"), ("7", "Aircraft")])
+
+    def test_pause_hint_names_next_action_for_every_workflow(self):
+        for profile, modes in (("c5", ("PANO", "LIVE", "WIFI", "BLE", "VTX")),
+                               ("aiov2", ("PANO", "LIVE", "FM", "NFM", "AM", "ADSB"))):
+            for mode in modes:
+                with self.subTest(profile=profile, mode=mode):
+                    self.assertEqual(dict(context_keys(profile, mode, paused=True))["Space"], "resume")
+                    self.assertEqual(dict(context_keys(profile, mode, paused=False))["Space"], "pause")
+        for profile, mode in (("c5", "PANO"), ("aiov2", "LIVE"), ("c5", "BLE"), ("c5", "VTX")):
+            self.assertIn("Space resume", self.bar(profile, mode, paused=True))
+
+    def test_audio_mute_and_ble_hopping_hints_name_destinations(self):
+        for mode in ("FM", "NFM", "AM"):
+            with self.subTest(mode=mode):
+                self.assertIn("m unmute", self.bar("aiov2", mode, muted=True))
+                self.assertEqual(dict(context_keys("aiov2", mode, muted=False))["m"], "mute")
+        self.assertIn("t hold", self.bar("c5", "BLE", ble_hop=True))
+        self.assertIn("t hop", self.bar("c5", "BLE", ble_hop=False))
+
+    def test_stateful_hints_keep_airband_and_aircraft_keys_distinct(self):
+        keys = dict(context_keys("aiov2", "ADSB", airband=True, paused=True, muted=True))
+        self.assertEqual(keys["Space"], "resume")
+        self.assertEqual(keys["m"], "unmute")
+        self.assertEqual(keys["Esc"], "1090")
+        self.assertEqual(keys["n"], "lockout")
+        self.assertEqual(keys["N"], "next")
+        aircraft = dict(context_keys("aiov2", "ADSB", muted=True, map_mode=True))
+        self.assertEqual(aircraft["m"], "list")
 
 
 if __name__ == "__main__":

@@ -665,11 +665,14 @@ enabled setting; toggle labels describe the action that Enter will perform.
 Only controls that apply to the current radio and view appear in each group;
 empty groups are omitted. Mode launchers stay available in their task group.
 Browsing the menu sends no receiver commands. All existing direct shortcuts
-remain available; the top bar groups them into Spectrum, Audio or decoder
-features and always keeps the menu, help, quit and cursor frequency visible.
+remain available; the top bar uses the same task groups, puts the active
+workflow first and highlights it when space allows. Menu, help, quit and the
+cursor frequency stay visible at every supported size.
 The bottom bar prioritizes actions for the current view: tuning and pause for
 spectrum work, channel and hopping controls for BLE, and seek, volume, mute or
-squelch for audio. Live-only rate, FFT and averaging hints appear in live mode.
+squelch for audio. Pause/resume, mute/unmute and BLE hop/hold hints describe
+the next action. Live-only rate, FFT and averaging hints appear in live mode;
+the continuous acquisition hint appears only on the C5.
 Use the feature menu for actions that do not fit the bottom bar.
 
 C5 keys inside the app (AIO differences are listed above):

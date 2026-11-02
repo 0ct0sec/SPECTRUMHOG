@@ -225,22 +225,25 @@ class Waterfall:
 
 
 def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=theme.MENU_BG, fg=theme.MENU_FG, hot=theme.MENU_HOT,
-                  right: str = "", right_fg=None):
+                  right: str = "", right_fg=None, tail_items: Sequence[tuple] = ()):
     """DOS-style key bar: (hotkey, label) pairs, hotkeys highlighted.
 
     `right` keeps a readout on the spare end of a wide bar. Items stop before
-    they would run into it."""
+    they would run into it. `tail_items` reserve room for essential shortcuts
+    after the other items, so Help and Quit survive a compact terminal."""
     scr.fill(0, y, scr.w, 1, " ", fg, bg)
     reserve = len(right) + 2 if right else 0
     x = 1
     limit = scr.w - reserve
-    for key, label in items:
-        if x + len(key) + len(label) + 3 > limit:
-            break
-        scr.put(x, y, key, hot, bg, True)
-        x += len(key)
-        scr.put(x, y, " " + label + "  ", fg, bg)
-        x += len(label) + 3
+    tail_width = sum(len(key) + len(label) + 3 for key, label in tail_items)
+    for group, end in ((items, limit - tail_width), (tail_items, limit)):
+        for key, label in group:
+            if x + len(key) + len(label) + 3 > end:
+                break
+            scr.put(x, y, key, hot, bg, True)
+            x += len(key)
+            scr.put(x, y, " " + label + "  ", fg, bg)
+            x += len(label) + 3
     if right and reserve < scr.w:
         scr.put(scr.w - len(right) - 1, y, right, right_fg or hot, bg, True, maxw=len(right))
 
@@ -289,18 +292,22 @@ class Overlay:
         self.follow_end = follow_end
         self.user_scrolled = False
 
+    def page_rows(self, scr: Screen) -> int:
+        """Visible content rows at the current size, even before the next draw."""
+        h = self.height or min(scr.h - 4, len(self.lines) + 4)
+        return max(5, min(h, scr.h - 2)) - 4
+
     def draw(self, scr: Screen):
         inner = [_line_segments(ln) for ln in self.lines]
         texts = ["".join(t for t, _ in segs) for segs in inner]
         footer = self.footer
         w = self.width or min(scr.w - 6, max(len(self.title) + 6, max((len(t) for t in texts), default=20) + 4, len(footer) + 6))
         w = max(20, min(w, scr.w - 4))
-        h = self.height or min(scr.h - 4, len(inner) + 4)
-        h = max(5, min(h, scr.h - 2))
+        rows = self.page_rows(scr)
+        h = rows + 4
         x = (scr.w - w) // 2
         y = (scr.h - h) // 2
         scr.box(x, y, w, h, theme.OVERLAY_BORDER, theme.OVERLAY_BG, theme.DOUBLE, self.title, theme.OVERLAY_TITLE, shadow=True)
-        rows = h - 4
         max_scroll = max(0, len(inner) - rows)
         if self.selectable:
             if self.selected < self.scroll:

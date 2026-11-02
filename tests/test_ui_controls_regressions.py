@@ -148,6 +148,32 @@ class UIControlsRegressionTests(unittest.TestCase):
         app.draw()
         self.assertIn("New tail entry", app.scr.dump_text())
 
+    def test_page_keys_follow_visible_rows_and_do_not_skip_compact_help(self):
+        app = self.app()
+        app.open_overlay("help")
+        for size in ((40, 12), (80, 24), (124, 27)):
+            app.scr.resize(size)
+            app.handle_key("HOME")
+            app.draw()
+            page = app.overlay.page_rows(app.scr)
+            app.handle_key("PGDN")
+            app.draw()
+            self.assertEqual(app.overlay.scroll, min(page, max(0, len(app.overlay.lines) - page)))
+            app.handle_key("PGUP")
+            app.draw()
+            self.assertEqual(app.overlay.scroll, 0)
+
+    def test_page_keys_use_the_new_size_before_a_panel_has_been_drawn(self):
+        app = self.app()
+        app.state.aps = [("aa:bb:cc:dd:ee:%02x" % i, 2412 + i * 5, -40, 20, "AP %d" % i)
+                         for i in range(20)]
+        app.open_overlay("aps")
+        app.scr.resize((40, 12))
+        app.handle_key("PGDN")
+        self.assertEqual(app.overlay.selected, 5)
+        app.draw()
+        self.assertIn("AP 4", app.scr.dump_text())
+
     def test_ble_device_identity_and_level_fit_compact_and_wide_screens(self):
         for width in (40, 80, 124):
             with self.subTest(width=width):

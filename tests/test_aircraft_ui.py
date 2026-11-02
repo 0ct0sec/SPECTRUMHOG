@@ -179,13 +179,19 @@ class AircraftUITests(unittest.TestCase):
         self.assertIn("Address: 000007", self.app.overlay.lines)
 
     def test_detail_browsing_follows_sort_and_filter_and_keeps_scroll_at_edges(self):
+        self.app.scr.resize((80, 16))
         self.aircraft([{"hex": "AAAAAA", "seen": 4, "alt_baro": 1000},
                        {"hex": "BBBBBB", "seen": 0, "alt_baro": 2000},
                        {"hex": "CCCCCC", "seen": 1, "alt_baro": "ground"}])
         self.press("s", "f", "f", "HOME", "ENTER")
         self.assertEqual(self.app._aircraft_detail, "BBBBBB")
-        self.press("PGDN", "LEFT")
-        self.assertGreater(self.app.overlay.scroll, 0)
+        self.press("PGDN")
+        self.app.draw()
+        scroll = self.app.overlay.scroll
+        self.assertGreater(scroll, 0)
+        self.press("LEFT")
+        self.app.draw()
+        self.assertEqual(self.app.overlay.scroll, scroll)
         self.assertEqual(self.app._aircraft_detail, "BBBBBB")
         self.press("RIGHT")
         self.assertEqual(self.app._aircraft_detail, "AAAAAA")

@@ -322,8 +322,9 @@ Press `s` in the panel to **scan the airband** for activity. One pass covers
 118.000 to 136.975 MHz in ten 2 MHz windows, each a single retune and a
 41 ms I/Q capture. The scan checks the full 8.33 kHz carrier grid, including
 every 25 kHz channel. Each carrier is compared with the median power of its
-own 300 kHz surroundings. A channel whose power exceeds that floor by the
-squelch threshold is a hit.
+own 300 kHz surroundings. A hit must exceed that floor by the squelch threshold
+and contain AM modulation in the speech band. A strong silent carrier alone
+does not stop the sweep or outrank a weaker modulated channel.
 The scan parks on the strongest hit, plays it, and moves on once the squelch
 has been closed for three seconds by default. Press `d` to cycle the reply wait
 through 1, 3, 5 and 10 seconds; the panel shows the selected wait. A longer wait
@@ -345,23 +346,29 @@ hits survive stopping and restarting the scan until the listening panel closes.
 An audio-output failure leaves scanning available. Parked hits wait for `N`
 or `n` to move on; unheard audio cannot count as silence. Close and reopen the
 listening panel with `L` to retry playback after fixing the audio output.
-A hit is a signal/noise estimate from one short capture: it does not identify
-the station, and a transmission shorter than a pass can be missed. A
-channel that stays open with a steady level and no speech, often on a round
-frequency such as 120.000 or 125.000 MHz, may be a spur from the receiver or
-computer; lock it out with `n` to continue scanning. The scan needs a squelch
-above 0 dB; raise it with `.` if local noise keeps stopping it. Lowering squelch
-to 0 dB stops the scan and monitors the current channel.
+A hit is a signal/noise and modulation estimate from one short capture: it does
+not identify the station or distinguish speech from modulated interference or
+data. A transmission shorter than a pass, or sampled during a pause in speech,
+can be missed. Use `n` to lock out interference that still passes the detector.
+The scan needs a squelch above 0 dB; raise it with `.` if local noise keeps
+stopping it. Lowering squelch to 0 dB stops the scan and monitors the current
+channel.
 
 While listening, the squelch compares the tuned channel with noise references
-40 kHz to either side and uses the quieter reference. Activity on one reference
-therefore need not silence the wanted voice. Interference on both references
-can still hold the squelch closed; `,` lowers the threshold and 0 dB monitors
-continuously. These levels estimate signal/noise, not speech intelligibility.
+40 and 70 kHz to either side and uses the quietest reference. This leaves a
+usable floor when nearby transmissions occupy both 40 kHz references.
+Interference on all four references can still hold the squelch closed.
+The gate also checks AM modulation in the 300 Hz to 3 kHz speech band above
+the estimated noise, so a silent carrier cannot keep a parked scan open
+indefinitely. Its hold bridges short pauses between syllables. These checks
+estimate signal and modulation, not speech intelligibility. `,` lowers the RF
+threshold; 0 dB bypasses both checks and monitors continuously.
 The audio gate follows the speech filter's 5 ms delay, keeping the noise
-just before a transmission out of its opening syllable. AM level tracking
+just before a transmission out of its opening syllable. A further 5 ms audio
+buffer compensates for the modulation detector's filter delay, preserving
+quiet syllables that start while the carrier is already on. AM level tracking
 also reduces clipping as a carrier arrives. Signal readings and the scan's
-reply wait still use the received samples without that delay.
+reply wait use the detector state before these output delays.
 
 ```
 /usr/bin/python3 -m hog --radio aiov2 --mode ADSB --airband 121.5 --squelch 8

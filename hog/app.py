@@ -1480,7 +1480,7 @@ class App:
         # The generic overlay appends a scroll indicator to this footer.
         self.overlay.footer = widgets.fit_hints(
             [("Left/Right browse", 0), ("Up/Down scroll", 1), ("[/] rewind", 2),
-             ("\\ live", 2), ("Space pause", 3), ("Esc close", 0)], self.overlay.width - 8)
+             ("\\ live", 2), ("Esc close", 0)], self.overlay.width - 8)
         self.overlay.lines = replay_lines + aircraft_view.detail_lines(row, self.overlay.width - 4)
 
     def _draw_aircraft(self, x, y, w, h, snapshot, status, paused, connected, error, decoder_error,
@@ -1752,11 +1752,16 @@ class App:
             self._seen_capture = last_capture
             self.say("saved %s" % os.path.basename(last_capture), 3.0)
         mode_items, active_key = ui_controls.mode_keys(profile.key, mode)
+        tail_items = (("h", "Help"), ("q", "Quit"))
+        if self.overlay is not None or self.tune_entry is not None:
+            mode_items = [("Esc", "Cancel" if self.tune_entry is not None else "Back")]
+            tail_items = (("F10", "Quit"),)
+            active_key = None
         cursor_txt = widgets.fmt_mhz(centre, max(1, profile.frequency_digits))
         if scr.w >= 60 and mode in ("PANO", "WIFI") and not (pano_f0 <= centre <= pano_f1):
             cursor_txt += " off"
         widgets.draw_menu_bar(scr, 0, mode_items, right=cursor_txt, right_fg=theme.VALUE,
-                              tail_items=(("h", "Help"), ("q", "Quit")), gap=1 if scr.w < 60 else 2,
+                              tail_items=tail_items, gap=1 if scr.w < 60 else 2,
                               active_key=active_key)
         title = {"PANO": "%s PANORAMA" % profile.bands[band]["name"], "LIVE": "LIVE %s" % widgets.fmt_mhz(centre, max(1, profile.frequency_digits)),
                  "BLE": "BLE ADVERTISING CATCHER", "WIFI": "WI-FI SURVEY", "VTX": "ANALOG VIDEO", "ADSB": "ADS-B 1090 MHz",
@@ -1863,11 +1868,19 @@ class App:
                                                            "%.1f°C" % temperature if temperature is not None else "--°C", self.fps)
         widgets.draw_status_bar(scr, scr.h - 2, left, rightbar)
         show_spectrum = mode in ("PANO", "LIVE", "WIFI") or (mode in AUDIO_MODES and ih >= 9)
-        keys = [] if mode == "VTX" and self.overlay_kind == "vtx" else ui_controls.context_keys(
-            profile.key, mode, spectrum_style=self.spectrum_style, show_spectrum=show_spectrum,
-            airband=self.overlay is not None and self.overlay_kind == "airband",
-            map_mode=self._aircraft_map_mode, width=scr.w, paused=paused,
-            muted=fm_muted, ble_hop=ble_hop, continuous=continuous)
+        if self.tune_entry is not None:
+            keys = [("Enter", "tune"), ("Esc", "cancel"), ("Backspace", "delete")]
+        elif self.overlay is not None and self.overlay_kind == "aircraft":
+            keys = [("Space", "resume" if paused else "pause")]
+        elif self.overlay is not None and self.overlay_kind != "airband":
+            # Panels carry their own controls; main-view shortcuts do not run here.
+            keys = []
+        else:
+            keys = ui_controls.context_keys(
+                profile.key, mode, spectrum_style=self.spectrum_style, show_spectrum=show_spectrum,
+                airband=self.overlay is not None and self.overlay_kind == "airband",
+                map_mode=self._aircraft_map_mode, width=scr.w, paused=paused,
+                muted=fm_muted, ble_hop=ble_hop, continuous=continuous)
         widgets.draw_menu_bar(scr, scr.h - 1, keys, theme.MENU_BG, theme.MENU_FG, theme.CYAN)
         if self.tune_entry is not None:
             t = " tune %s_ MHz " % self.tune_entry

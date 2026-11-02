@@ -7,6 +7,7 @@ from unittest.mock import patch
 import numpy as np
 
 from hog.app import App, HELP
+from hog.aircraft import Snapshot
 from hog import theme
 from hog.radios import AIOV2_PROFILE, C5_PROFILE
 
@@ -167,6 +168,68 @@ class UiLayoutRegressions(unittest.TestCase):
                         start = row.index(label)
                         self.assertTrue(all(cell[2] == theme.SELECT_BG
                                             for cell in app.scr.cells[0][start:start + len(label)]))
+
+    def test_modal_bars_advertise_back_and_global_quit(self):
+        for kind in ("features", "help", "log", "survey", "radio", "aps", "capture", "vtx", "airband", "aircraft"):
+            for size in ((40, 12), (124, 27)):
+                with self.subTest(kind=kind, size=size):
+                    app = self.app(size)
+                    if kind in ("airband", "aircraft"):
+                        app.state.profile = AIOV2_PROFILE
+                        app.state.band, app.state.mode = "fm", "ADSB"
+                        app.state.centre_mhz = 1090
+                        app.state.aircraft_snapshot = Snapshot(
+                            ({"hex": "ABC123", "seen": 0},), 1, time.monotonic())
+                    app.open_overlay(kind)
+                    app.draw()
+                    header = app.scr.dump_text().splitlines()[0]
+                    footer = "".join(cell[0] for cell in app.scr.cells[-1])
+                    for hint in ("Esc Back", "F10 Quit", "MHz"):
+                        self.assertIn(hint, header)
+                    for inactive in ("/ Menu", "h Help", "q Quit", "Spectrum"):
+                        self.assertNotIn(inactive, header)
+                    if kind == "airband":
+                        self.assertIn("n lockout", footer)
+                    elif kind == "aircraft":
+                        self.assertIn("Space pause", footer)
+                        app.handle_key("SPACE")
+                        app.engine._drain_cmds()
+                        app.draw()
+                        self.assertIn("Space resume", app.scr.dump_text().splitlines()[-1])
+                    else:
+                        self.assertFalse(footer.strip())
+                    app.handle_key("ESC")
+                    self.assertIsNone(app.overlay)
+                    self.assertFalse(app.quit)
+                    app.open_overlay(kind)
+                    app.handle_key("F10")
+                    self.assertTrue(app.quit)
+
+    def test_frequency_entry_bars_follow_input_until_cancelled(self):
+        for kind in (None, "vtx", "airband"):
+            with self.subTest(kind=kind):
+                app = self.app((40, 12))
+                app.state.profile = AIOV2_PROFILE if kind != "vtx" else C5_PROFILE
+                app.state.band = app.state.profile.default_band
+                app.state.mode = "ADSB" if kind == "airband" else "LIVE"
+                app.state.centre_mhz = 1739.123456 if kind != "vtx" else 5880
+                if kind:
+                    app.open_overlay(kind)
+                panel = app.overlay
+                app.handle_key("f")
+                app.draw()
+                header, *_, footer = app.scr.dump_text().splitlines()
+                for hint in ("Esc Cancel", "F10 Quit", "MHz"):
+                    self.assertIn(hint, header)
+                for hint in ("Enter tune", "Esc cancel"):
+                    self.assertIn(hint, footer)
+                self.assertNotIn("Space", footer)
+                app.handle_key("ESC")
+                self.assertIsNone(app.tune_entry)
+                self.assertIs(app.overlay, panel)
+                app.draw()
+                header = app.scr.dump_text().splitlines()[0]
+                self.assertIn("Esc Back" if kind else "/ Menu", header)
 
     def test_footer_uses_the_drawn_pause_audio_and_hopping_state(self):
         app = self.app()

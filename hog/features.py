@@ -148,7 +148,8 @@ def feature_groups(state, *, spectrum_style="flat", labels=True, map_mode=False)
         ]))
     groups.append(("Session", [
         Action("SPACE", "Resume reception" if state.paused else "Pause reception",
-               "Pause or resume receiver acquisition.", state.paused),
+               ("Pause/resume the returning view; the survey still finishes." if mode == "WIFI" else
+                "Pause or resume receiver acquisition."), state.paused),
         Action("c", "Capture I/Q", "Review then save 16k I/Q samples (SigMF); briefly stops streams."),
         Action("l", "Event log", "Inspect recent receiver events and errors."),
         Action("h", "Keyboard help", "Read shortcuts and measurement limitations."),

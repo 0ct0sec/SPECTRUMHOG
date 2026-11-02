@@ -139,7 +139,7 @@ class Client:
                 self._status = Status(connected=True, text="GPS invalid position")
                 return
             epoch = data.get("time")
-            if epoch is not None and not isinstance(epoch, str):
+            if "time" in data and not isinstance(epoch, str):
                 self._status = Status(connected=True, text="GPS invalid time")
                 return
             if isinstance(epoch, str):

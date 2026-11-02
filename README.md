@@ -38,10 +38,9 @@ hardware explicitly:
 | Optional function | Additional dependency |
 | --- | --- |
 | AIO v2 spectra and I/Q capture | `sudo apt install librtlsdr0` |
-| FM, AM/NFM or TETRA playback | `sudo apt install alsa-utils` for `aplay` |
+| FM or AM/NFM playback | `sudo apt install alsa-utils` for `aplay` |
 | Aircraft decoding | [wiedehopf/readsb on `PATH`](#aircraft-and-airband) |
 | Aircraft GPS position | A working [gpsd service and receiver fix](#aircraft-map-and-rewind); manual coordinates also work |
-| TETRA decoding | Build the [optional decoder helper](#tetra-clear-voice) |
 | C5 reception | [Build and flash the C5 firmware](firmware/README.md) |
 
 Press `h` for controls, `q` to quit the main view, or F10 / Ctrl-C to quit
@@ -51,7 +50,7 @@ a terminal, use `--demo --frames 12 --size 124x27 --dump /tmp/hog-frame.txt`.
 
 Jump to [AIO receiver selection](#aio-v2-rtl-sdr),
 [FM audio](#fm-broadcast-audio), [analog voice](#analog-amnfm-voice),
-[TETRA](#tetra-clear-voice), [aircraft and airband](#aircraft-and-airband),
+[aircraft and airband](#aircraft-and-airband),
 [map and rewind](#aircraft-map-and-rewind),
 [C5 controls](#running-the-ui), [troubleshooting](#troubleshooting),
 [checks](#checks), or [firmware build](firmware/README.md).
@@ -211,64 +210,6 @@ calibrated signal level. `-`/`+` changes volume, `m` mutes, and Space pauses
 audio and acquisition. `j`/`k` station seek is available in broadcast FM only.
 Press `3` to return to live spectrum. Audio uses the same `aplay` output and
 continuous 2.4 MS/s stream as broadcast FM, with mono playback at 48 kHz.
-
-### TETRA clear voice
-
-For **digital TETRA downlinks**, press `8` at the selected frequency, or start
-with `--radio aiov2 --mode TETRA --frequency CHANNEL_MHZ`, replacing
-`CHANNEL_MHZ` with the channel you have identified. This experimental mode
-receives one carrier and plays clear speech. It does not follow calls to other
-carriers, receive direct-mode/uplink traffic, or decrypt encrypted speech.
-There is no police frequency preset.
-
-Build the optional decoder helper once from the repository root:
-
-```
-/usr/bin/python3 tools/build_tetra.py
-```
-
-The helper uses pinned community TETRA decoder sources and the ETSI speech
-codec. The [TETRA integration notes](docs/tetra.md) describe dependencies,
-source provenance, testing and limitations. Analog modes and aircraft reception
-remain usable without the helper.
-
-The TETRA view reports synchronization, decoded cell identifiers, voice-frame
-counts and CRC errors when available. The decoder acquires with a wider
-frequency loop, then narrows it after CRC-valid sync for stable speech. Rebuild
-the helper to pick up this change. `FLL offset` shows the tracked carrier error
-only after sync; `Sync bursts` counts valid synchronization bursts. `ADC clip`
-shows the percentage of I/Q components at the receiver's sample limits across
-the sampled span; lower gain with `g` if clipping persists. These readings help
-check tuning and gain; they do not measure channel SNR. Separate signalling,
-SYSINFO, RESOURCE and allocation counters show how far decoding gets beyond
-sync. A fresh SYSINFO downlink appears when decoded; rebuild the helper to
-enable these diagnostics. Encryption status
-applies to the selected audio slot; missing information stays unknown. Signal
-strength or a decoder lock does not establish intelligible speech or identify an agency.
-Left/Right and the wheel tune by 6.25 kHz; PgUp/PgDn step 1 MHz. `f` enters
-MHz, `-`/`+` changes volume, `m` mutes, and Space pauses reception. Press `3`
-for live spectrum, or `8` to retry a failed decoder. TETRA has no analog
-squelch or broadcast station seek.
-
-Hog supplies its continuous 2.4 MS/s I/Q to a private decoder process and
-plays the returned audio through `aplay`. Pausing, retuning or capturing I/Q
-resets decoding so samples from separate acquisitions cannot become one call.
-The mode does not save voice recordings.
-
-For a bounded reception check without audio playback, run:
-
-```sh
-/usr/bin/python3 tools/tetra_probe.py --frequency 392.4875 --seconds 10 --gain 28
-```
-
-Use a locally identified downlink; the frequency above is a previous session's
-observation. The command prints JSON measurements of sync, decoded identities,
-slot encryption, signalling, clipping and errors. It saves no I/Q or speech. See the
-[reception-check notes](docs/tetra.md#repeatable-reception-checks) for comparisons
-and receiver selection. The TETRA view now hides stale decoder evidence during
-stalls and keeps sync/error counters visible on small screens. Rebuild the
-helper after updating: an idle slot now revokes the previous call's speech
-classification, including when the next call reuses its usage marker.
 
 ### Aircraft and airband
 
@@ -533,12 +474,7 @@ documents these analog channels:
 ```
 
 Documented channel assignments do not establish current traffic or reception
-at the antenna. The [Polish Police's TETRA deployment announcement](https://www.policja.pl/pol/aktualnosci/178885%2CWdrozenie-systemu-TETRA-historyczne-wydarzenie-dla-polskiej-Policji.html)
-includes Kraków. TETRA is digital and cannot be heard with these AM/NFM
-demodulators. KWP Kraków's [October 2026 procurement, 142/AŁI/2026](https://malopolska-policja.ezamawiajacy.pl/pn/MLP-POLI/demand/notice/lowcost/during/list?USER_MENU_HOVER=lowcostDuringNoticePublicList)
-specifies TETRA TEA2 radios. This supports expecting encrypted traffic, but
-does not establish every channel's current configuration. The experimental
-TETRA mode cannot make encrypted police speech audible.
+at the antenna.
 
 ### Receiver limits and dependencies
 
@@ -720,7 +656,7 @@ reconnect. C5 keys inside the app (AIO differences are listed above):
 | `b`, `r`, `n`, `v`, `t` | bandwidth (0 is the widest), sample rate, FFT size, averages, continuous engine |
 | `p`, `x`, `[` `]` `{` `}`, `z` | peak hold, clear, dB floor/ceiling, auto range |
 | `V` | flat spectrum/waterfall or isometric spectrum history; keeps the receiver mode |
-| `s`, `o` | signal list (Enter tunes, `i` explains type, AIO `8` checks TETRA); channel power and 8 s occupancy |
+| `s`, `o` | signal list (Enter tunes, `i` explains type); channel power and 8 s occupancy |
 | `c` | capture 16k I/Q samples to `captures/` (SigMF) |
 | `l`, `h`, `q` | log, help, quit. F10 / Ctrl-C quits from an overlay or the frequency entry too |
 
@@ -739,16 +675,15 @@ was busy over the last 8 seconds. The gutter marks the middle of the
 waterfall and the oldest row, once those rows exist. Levels are relative,
 not dBm.
 
-Live spectra and panoramas also show `TETRA?` and `LoRa/ELRS?` above matching
-peaks. `w` toggles these labels together with the Wi-Fi labels. In the signal
-list, select a carrier and press `i` for the evidence and its limits. On AIO v2,
-`8` in that list tunes the selected carrier and starts the optional TETRA
-decoder. Compact lists keep frequency and type; the information panel retains
-level and width. Esc from the evidence panel returns to the same signal list
-and selected carrier, even if reception has changed meanwhile.
+Live spectra and panoramas also show `LoRa/ELRS?` above matching peaks. `w`
+toggles these labels together with the Wi-Fi labels. In the signal list, select
+a carrier and press `i` for the evidence and its limits. Compact lists keep
+frequency and type; the information panel retains level and width. Esc from the
+evidence panel returns to the same signal list and selected carrier, even if
+reception has changed meanwhile.
 
-These are band-and-width hints, not packet decoding. `TETRA?` does not establish
-voice, and `LoRa/ELRS?` does not identify a drone or prove frequency hopping.
+These are band-and-width hints, not packet decoding. `LoRa/ELRS?` does not
+identify a drone or prove frequency hopping.
 Weak, unresolved and edge-clipped peaks receive no hint. `--` means no supported
 match at the current resolution, not that the carrier is unknown to every
 decoder. The [carrier label notes](docs/carriers.md) describe supported bands,
@@ -917,8 +852,8 @@ host and the flashing procedure.
 
 AIO v2 RTL-SDR, measured 2026-10-30 on the same uConsole: FM panorama (20
 steps of 1 MHz) 0.9 sweeps/s, live 1024-point snapshots paced to 25 fps,
-ADS-B and TETRA streams at 2.4 MS/s through readsb and hog-tetra-rx. The
-per-step timing is in `the operator manual`.
+ADS-B streams at 2.4 MS/s through readsb. The per-step timing is in
+`the operator manual`.
 
 ## Licence
 

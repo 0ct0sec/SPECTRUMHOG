@@ -179,9 +179,9 @@ class SpectrumViewTests(unittest.TestCase):
                 screen = self.screen()
                 target = draw_isometric(screen, 1, 1, 90, 20, np.full(128, -50), Waterfall(128),
                                         -70, 0, 99, 101, cursor_mhz=frequency,
-                                        markers=[("TETRA?", 100, theme.ORANGE)], now=100)
+                                        markers=[("LoRa/ELRS?", 100, theme.ORANGE)], now=100)
                 self.assertIn(symbol, screen.dump_text().splitlines()[target[1]])
-                self.assertIn("TETRA?", screen.dump_text().splitlines()[target[1]])
+                self.assertIn("LoRa/ELRS?", screen.dump_text().splitlines()[target[1]])
 
 
 if __name__ == "__main__":

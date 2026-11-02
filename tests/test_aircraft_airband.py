@@ -691,9 +691,9 @@ class AirbandUITests(unittest.TestCase):
         self.app.draw()
         text = self.app.scr.dump_text()
         for expected in ("AIRBAND LISTEN", "121.500 MHz  AM voice", "Listening",
-                         "Squelch 8 dB OPEN | SNR 9.5 dB | volume 50%", "LISTEN 121.500 MHz AM",
-                         "LISTENING 121.500 MHz AM", "decoding paused", "ABC123", "-- msg/s",
-                         "25kHz", "8.33kHz", "48 kHz mono"):
+                         "Squelch 8 dB OPEN | SNR 9.5 dB | volume 50%", "MANUAL / CHANNEL",
+                         "ADS-B PAUSED", "decoding paused", "aircraft keep aging",
+                         "25kHz", "8.33kHz", "Esc / L resume 1090 MHz"):
             self.assertIn(expected, text)
         self.assertNotIn("2.4 MS/s readsb", text)
         self.assertIn("volume 50%", text)
@@ -743,6 +743,10 @@ class AirbandUITests(unittest.TestCase):
         self.press("L")
         self.app.draw()
         self.assertFalse(history.frame(history.latest_at).available)
+        self.assertEqual(self.app._aircraft_selected, "ABC123")
+        self.assertIn("ADS-B PAUSED", self.app.scr.dump_text())
+        self.press("L")
+        self.app.draw()
         self.assertIn("ABC123", self.app.scr.dump_text())
 
     def test_empty_list_explains_the_paused_decoder_while_listening(self):
@@ -754,8 +758,8 @@ class AirbandUITests(unittest.TestCase):
         self.press("L")
         self.app.draw()
         text = self.app.scr.dump_text()
-        self.assertIn("1090 MHz decoding paused for airband listening.", text)
-        self.assertIn("Esc or L resumes decoding.", text)
+        self.assertIn("1090 MHz decoding paused; aircraft keep aging.", text)
+        self.assertIn("Esc / L resume 1090 MHz", text)
         self.assertNotIn("No aircraft heard", text)
         self.assertNotIn("Waiting for fresh decoder", text)
 
@@ -808,9 +812,9 @@ class AirbandUITests(unittest.TestCase):
         s.aircraft_scan_skipped = (120.0, 125.0)
         self.app.draw()
         text = self.app.scr.dump_text()
-        for expected in ("SCAN 3/10  2 locked out", "window 3/10", "SCAN HITS", "1  121.525 MHz   14dB   3s",
-                         "2  118.100 MHz    9dB  41s",
-                         "SCANNING airband AM", "LISTEN 121.500 MHz AM  SCAN", "s scan", "n lockout", "N next"):
+        for expected in ("SCAN 3/10  2 locked out", "window 3/10", "SCAN HITS", "1  121.525 MHz      14dB    3s",
+                         "2  118.100 MHz       9dB   41s",
+                         "ACTIVITY / SWEEP", "last tuned", "s scan", "n lockout", "N next"):
             self.assertIn(expected, text)
         self.press("n")
         self.assertTrue(s.aircraft_scan)

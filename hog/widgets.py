@@ -325,7 +325,8 @@ class Overlay:
     (text, fg) tuples; an optional selectable list with a highlighted row."""
 
     def __init__(self, title: str, lines: Sequence, width: Optional[int] = None, height: Optional[int] = None,
-                 footer: str = "Esc close", selectable: bool = False, select_min: int = 0, follow_end: bool = False):
+                 footer: str = "Esc close", selectable: bool = False, select_min: int = 0, follow_end: bool = False,
+                 shadow: bool = True):
         self.title = title
         self.lines = list(lines)
         self.width = width
@@ -336,6 +337,7 @@ class Overlay:
         self.selected = select_min
         self.scroll = 0
         self.follow_end = follow_end
+        self.shadow = shadow
         self.user_scrolled = False
 
     def page_rows(self, scr: Screen) -> int:
@@ -353,7 +355,7 @@ class Overlay:
         h = rows + 4
         x = (scr.w - w) // 2
         y = (scr.h - h) // 2
-        scr.box(x, y, w, h, theme.OVERLAY_BORDER, theme.OVERLAY_BG, theme.DOUBLE, self.title, theme.OVERLAY_TITLE, shadow=True)
+        scr.box(x, y, w, h, theme.OVERLAY_BORDER, theme.OVERLAY_BG, theme.DOUBLE, self.title, theme.OVERLAY_TITLE, shadow=self.shadow)
         max_scroll = max(0, len(inner) - rows)
         if self.selectable:
             if self.selected < self.scroll:

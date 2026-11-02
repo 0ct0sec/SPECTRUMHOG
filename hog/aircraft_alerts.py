@@ -55,17 +55,29 @@ class Membership:
 class Alerts:
     """Report each live aircraft's broadcast emergency or IDENT once per episode.
 
-    Reception gaps keep the known episodes, so a decoder restart does not
-    repeat them. A contact that leaves the live list and later returns with
-    the same code is a new episode and is reported again.
+    Reception gaps and decoder restarts keep the known episodes for their
+    message expiry, so a rebuilt list does not repeat them. A contact that
+    leaves the live list and later returns with the same code is a new
+    episode and is reported again.
     """
 
     def __init__(self):
         self._active = {}
+        self._quiet_until = {}
+        self._session = None
 
-    def update(self, rows, *, available=True):
+    def _suspend(self, now):
+        for address in self._active:
+            self._quiet_until.setdefault(address, now + AIRCRAFT_TTL)
+
+    def update(self, rows, *, now=None, available=True, session=None):
+        now = time.monotonic() if now is None else now
         if not available:
+            self._suspend(now)
             return ()
+        if session != self._session:
+            self._suspend(now)
+            self._session = session
         events = []
         current = {}
         for row in rows:
@@ -74,7 +86,13 @@ class Alerts:
             if state is None or not isinstance(address, str):
                 continue
             current[address] = state
+            self._quiet_until.pop(address, None)
             if self._active.get(address) != state:
                 events.append((address, *state))
+        for address, until in list(self._quiet_until.items()):
+            if address in current or until < now:
+                self._quiet_until.pop(address, None)
+            elif address in self._active:
+                current[address] = self._active[address]
         self._active = current
         return tuple(events)

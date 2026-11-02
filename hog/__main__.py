@@ -330,15 +330,14 @@ def main(argv=None):
         factory = lambda: AIOV2Radio(**receiver_options)  # noqa: E731
     else:
         factory = lambda: C5Radio(a.port)  # noqa: E731
-    sighting_log = None
+    app = App(factory, demo=a.demo, size=a.size, headless=headless)
+    app.aircraft_log = None
     if a.aircraft_log is not None:
         from .aircraft_log import SightingLog
         try:
-            sighting_log = SightingLog(a.aircraft_log).open()
+            app.aircraft_log = SightingLog(a.aircraft_log).open()
         except HogError as exc:
             ap.error("--aircraft-log: %s" % clean_text(str(exc), 1000))
-    app = App(factory, demo=a.demo, size=a.size, headless=headless)
-    app.aircraft_log = sighting_log
     if listening_channels is not None:
         app.listen_channels = listening_channels
         app.listen_channels_path = listening_channels.path if a.airband_channels is not None else None

@@ -48,8 +48,11 @@ class SessionStatsTests(unittest.TestCase):
         self.assertEqual(session.messages, 160)
         for start in range(10, 80):
             session.observe([], now=start, snapshot=Snapshot((), 1, start, start, 1000 + start, decoder_started_at=start))
-        self.assertEqual(session.messages, 160 + 70)
-        self.assertLessEqual(len(session._messages), 64)
+        self.assertEqual((session.messages, session.decoder_restarts), (160 + 70, 71))
+        self.assertLessEqual(len(session._messages), aircraft_stats.MAX_SESSIONS)
+        # The live counter keeps growing after older sessions were retired.
+        session.observe([], now=80, snapshot=Snapshot((), 5, 80, 80, 1080, decoder_started_at=79))
+        self.assertEqual((session.messages, session.decoder_restarts), (160 + 69 + 5, 71))
 
     def test_sectors_keep_the_farthest_report_and_coverage_follows_bearing_order(self):
         session = aircraft_stats.Session()
@@ -97,6 +100,15 @@ class SessionStatsTests(unittest.TestCase):
         session.observe([], now=102, available=False, alerts=[(102, "BBBBBB", "IDENT")])
         self.assertEqual(session.alerts[-1], (101, "A00039", "IDENT"))
 
+    def test_session_starts_with_the_first_live_report(self):
+        session = aircraft_stats.Session()
+        session.observe([], now=100, available=False)
+        session.observe([row("AAAAAA")], now=110, available=False)
+        self.assertIsNone(session.started_at)
+        self.assertEqual(session.lines(60, now=120), [("No live aircraft telemetry observed yet.", None)])
+        session.observe([row("AAAAAA")], now=120)
+        self.assertEqual((session.started_at, session.gap_s, session.aircraft), (120, 0.0, 1))
+
     def test_time_moving_backwards_and_reset_clear_the_session(self):
         session = aircraft_stats.Session()
         session.observe([row("AAAAAA", alt_baro=1000)], now=100)
@@ -135,6 +147,9 @@ class SessionStatsTests(unittest.TestCase):
         self.assertIsNone(aircraft_stats.band_index(None))
         self.assertEqual([aircraft_stats.band_label(index) for index in range(7)],
                          ["ground", "<5k", "<10k", "<20k", "<30k", "<40k", "40k+"])
+        from hog import aircraft_view
+        self.assertEqual([label for label, _ in aircraft_view.altitude_legend()][1:],
+                         [aircraft_stats.band_label(index) for index in range(1, 7)])
 
 
 if __name__ == "__main__":

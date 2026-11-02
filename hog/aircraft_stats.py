@@ -15,8 +15,10 @@ from . import aircraft_view
 
 SECTOR_DEGREES = 10
 SECTORS = 360 // SECTOR_DEGREES
-ALTITUDE_BANDS = (5000, 10000, 20000, 30000, 40000)  # upper limits in ft; the last band is open
+# The map's altitude bands: upper limits in ft, the last band open.
+ALTITUDE_BANDS = tuple(limit for limit, _, _ in aircraft_view.ALTITUDE_PALETTE[:-1])
 MAX_TRACKED = 100_000
+MAX_SESSIONS = 64
 
 
 @dataclass(frozen=True)
@@ -41,11 +43,7 @@ def band_index(altitude):
 
 
 def band_label(index):
-    if index == 0:
-        return "ground"
-    if index <= len(ALTITUDE_BANDS):
-        return "<%dk" % (ALTITUDE_BANDS[index - 1] // 1000)
-    return "%dk+" % (ALTITUDE_BANDS[-1] // 1000)
+    return "ground" if index == 0 else aircraft_view.ALTITUDE_PALETTE[index - 1][1]
 
 
 def _clock(seconds):
@@ -70,6 +68,8 @@ class Session:
         self.peak_concurrent = 0
         self.peak_concurrent_at = None
         self._messages = {}       # decoder start -> latest message counter
+        self._retired_messages = 0  # totals of decoder sessions no longer tracked
+        self._retired_sessions = 0
         self.peak_rate = None
         self.farthest = None
         self.sectors = [None] * SECTORS
@@ -85,11 +85,11 @@ class Session:
 
     @property
     def messages(self):
-        return sum(self._messages.values())
+        return self._retired_messages + sum(self._messages.values())
 
     @property
     def decoder_restarts(self):
-        return max(0, len(self._messages) - 1)
+        return max(0, self._retired_sessions + len(self._messages) - 1)
 
     def altitude_histogram(self):
         counts = [0] * (len(ALTITUDE_BANDS) + 2)
@@ -109,6 +109,8 @@ class Session:
         if self.observed_at is not None and now < self.observed_at:
             self.reset()
         if self.started_at is None:
+            if not available:
+                return  # The session begins with the first live report.
             self.started_at = now
         if self.observed_at is not None:
             elapsed = now - self.observed_at
@@ -126,10 +128,11 @@ class Session:
         if snapshot is not None and type(snapshot.messages) is int and snapshot.messages >= 0:
             session = snapshot.decoder_started_at
             self._messages[session] = max(self._messages.get(session, 0), snapshot.messages)
-            if len(self._messages) > 64:
+            if len(self._messages) > MAX_SESSIONS:
                 # Keep the total; an old restart's counter cannot grow again.
                 oldest = next(iter(self._messages))
-                self._messages[session] += self._messages.pop(oldest)
+                self._retired_messages += self._messages.pop(oldest)
+                self._retired_sessions += 1
         if aircraft_view.number(rate) and (self.peak_rate is None or rate > self.peak_rate):
             self.peak_rate = rate
         live = 0

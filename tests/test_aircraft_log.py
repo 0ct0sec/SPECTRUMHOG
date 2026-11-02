@@ -30,11 +30,11 @@ class SightingLogTests(unittest.TestCase):
         self.assertTrue(log.active)
         log.observe([row("ABC123", 2.0, flight="LOT1 ", alt_baro=3000, gs=200, lat=1, lon=1,
                          _range_nm=12.34, messages=5, squawk="1000"),
-                     row("DEF456", alt_baro="ground")], now=100, wall=1_700_000_000)
+                     row("DEF456", alt_baro="ground")], wall=1_700_000_000)
         log.observe([row("ABC123", 0.0, flight="LOT1", alt_baro=35000, gs=450, _range_nm=60.0, messages=50,
                          squawk="7700", emergency="general", r="SP-LAA", t="B738", desc="Boeing 737"),
-                     row("DEF456", alt_baro="ground", messages=2)], now=130, wall=1_700_000_030)
-        log.observe([row("DEF456", alt_baro="ground")], now=131, wall=1_700_000_031)
+                     row("DEF456", alt_baro="ground", messages=2)], wall=1_700_000_030)
+        log.observe([row("DEF456", alt_baro="ground")], wall=1_700_000_031)
         self.assertEqual((log.written, log.pending), (1, 1))
         self.assertEqual(log.status(), "Aircraft log %s: 1 written, 1 open" % self.path)
         log.close()
@@ -65,12 +65,12 @@ class SightingLogTests(unittest.TestCase):
 
     def test_reception_gaps_neither_close_nor_extend_sightings(self):
         log = SightingLog(self.path).open()
-        log.observe([row("ABC123", alt_baro=1000)], now=100, wall=1000)
-        log.observe([], now=101, wall=1001, available=False)
-        log.observe([row("ZZZZZZ")], now=102, wall=1002, available=False)
+        log.observe([row("ABC123", alt_baro=1000)], wall=1000)
+        log.observe([], wall=1001, available=False)
+        log.observe([row("ZZZZZZ")], wall=1002, available=False)
         self.assertEqual((log.written, log.pending), (0, 1))
-        log.observe([row("ABC123", alt_baro=2000)], now=150, wall=1050)
-        log.observe([], now=151, wall=1051)
+        log.observe([row("ABC123", alt_baro=2000)], wall=1050)
+        log.observe([], wall=1051)
         self.assertEqual(log.written, 1)
         record = self.records()[0]
         self.assertEqual(record["duration_s"], 50.0)
@@ -78,12 +78,31 @@ class SightingLogTests(unittest.TestCase):
         log.close()
         self.assertEqual(len(self.records()), 1)
 
+    def test_decoder_restarts_suspend_sightings_until_message_expiry(self):
+        log = SightingLog(self.path).open()
+        log.observe([row("ABC123", alt_baro=1000), row("DEF456")], wall=1000, session=1)
+        # The restarted decoder's first documents list only part of the traffic.
+        log.observe([], wall=1001, available=False)
+        log.observe([row("DEF456")], wall=1002, session=2)
+        log.observe([row("ABC123", alt_baro=2000), row("DEF456")], wall=1010, session=2)
+        self.assertEqual((log.written, log.pending), (0, 2))
+        # Silence past the message expiry closes a suspended sighting.
+        log.observe([row("DEF456")], wall=1011, session=3)
+        log.observe([row("DEF456")], wall=1010 + 61, session=3)
+        self.assertEqual((log.written, log.pending), (1, 1))
+        record = self.records()[0]
+        self.assertEqual((record["hex"], record["duration_s"], record["max_alt_baro_ft"]), ("ABC123", 10.0, 2000))
+        # An ordinary departure still closes at once.
+        log.observe([], wall=1100, session=3)
+        self.assertEqual((log.written, log.pending), (2, 0))
+        log.close()
+
     def test_text_fields_are_cleaned_and_bounded(self):
         log = SightingLog(self.path).open()
         rows = [row("ABC123", flight="F%02d  " % n, squawk="%04d" % n) for n in range(12)]
         for n, item in enumerate(rows):
-            log.observe([item], now=100 + n, wall=1000 + n)
-        log.observe([], now=200, wall=1100)
+            log.observe([item], wall=1000 + n)
+        log.observe([], wall=1100)
         record = self.records()[0]
         self.assertEqual(len(record["flights"]), 8)
         self.assertEqual(record["flights"][0], "F00")
@@ -93,13 +112,13 @@ class SightingLogTests(unittest.TestCase):
 
     def test_write_failure_disables_the_log_and_reports_once(self):
         log = SightingLog(self.path).open()
-        log.observe([row("ABC123")], now=100, wall=1000)
+        log.observe([row("ABC123")], wall=1000)
         with patch.object(log._file, "write", side_effect=OSError("disk full")):
-            log.observe([], now=101, wall=1001)
+            log.observe([], wall=1001)
         self.assertFalse(log.active)
         self.assertIn("disk full", log.error)
         self.assertEqual(log.status(), log.error)
-        log.observe([row("DEF456")], now=102, wall=1002)
+        log.observe([row("DEF456")], wall=1002)
         self.assertEqual(log.pending, 0)
         log.close()
         self.assertEqual(log.written, 0)
@@ -113,13 +132,13 @@ class SightingLogTests(unittest.TestCase):
                 SightingLog(invalid)
         unopened = SightingLog(self.path)
         self.assertFalse(unopened.active)
-        unopened.observe([row("ABC123")], now=1, wall=1)
+        unopened.observe([row("ABC123")], wall=1)
         unopened.close()
         self.assertFalse(os.path.exists(self.path))
 
     def test_close_without_sightings_keeps_an_empty_file(self):
         log = SightingLog(self.path).open()
-        log.observe([], now=1, wall=1)
+        log.observe([], wall=1)
         log.close()
         log.close()
         self.assertEqual(self.records(), [])

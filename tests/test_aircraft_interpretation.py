@@ -24,27 +24,33 @@ class InterpretationTests(unittest.TestCase):
                          "adsb_icao (ADS-B, ICAO address)")
         self.assertEqual(aircraft_view.describe("", aircraft_view.SOURCE_MEANINGS), "--")
         self.assertEqual(aircraft_view.describe("  x  ", aircraft_view.SOURCE_MEANINGS), "x")
+        self.assertEqual(aircraft_view.describe("none", aircraft_view.EMERGENCY_MEANINGS), "none")
+        self.assertEqual(aircraft_view.describe("reserved", aircraft_view.EMERGENCY_MEANINGS),
+                         "reserved (reserved value)")
 
     def test_alert_prefers_emergency_squawk_then_status_then_ident(self):
         self.assertEqual(aircraft_view.alert({"squawk": "7500", "emergency": "none", "spi": True}),
                          ("emergency", "squawk 7500 (unlawful interference)"))
         self.assertEqual(aircraft_view.alert({"squawk": "1200", "emergency": "lifeguard"}),
                          ("emergency", "status lifeguard (lifeguard / medical)"))
-        self.assertEqual(aircraft_view.alert({"emergency": "custom"}), ("emergency", "status custom"))
         self.assertEqual(aircraft_view.alert({"squawk": "1200", "emergency": "none", "spi": True}),
                          ("ident", "IDENT"))
         for quiet in ({}, {"squawk": "1200"}, {"emergency": "none"}, {"emergency": " "},
+                      {"emergency": "reserved"}, {"emergency": "custom"},
                       {"spi": False}, {"spi": 1}, {"squawk": 7700}, {"emergency": None}):
             self.assertIsNone(aircraft_view.alert(quiet), quiet)
 
-    def test_trend_needs_a_reported_rate_above_the_threshold(self):
-        self.assertEqual(aircraft_view.trend({"baro_rate": 128}), "↑")
-        self.assertEqual(aircraft_view.trend({"baro_rate": -128}), "↓")
-        self.assertEqual(aircraft_view.trend({"baro_rate": 127}), "")
-        self.assertEqual(aircraft_view.trend({"baro_rate": -64, "geom_rate": -2000}), "")
-        self.assertEqual(aircraft_view.trend({"geom_rate": 640}), "↑")
-        for missing in ({}, {"baro_rate": float("nan")}, {"baro_rate": "fast"}, {"baro_rate": True}):
-            self.assertEqual(aircraft_view.trend(missing), "")
+    def test_trend_needs_a_reported_altitude_and_rate_above_the_threshold(self):
+        self.assertEqual(aircraft_view.trend({"alt_baro": 1000, "baro_rate": 128}), "↑")
+        self.assertEqual(aircraft_view.trend({"alt_baro": 1000, "baro_rate": -128}), "↓")
+        self.assertEqual(aircraft_view.trend({"alt_baro": 1000, "baro_rate": 127}), "")
+        self.assertEqual(aircraft_view.trend({"alt_baro": 1000, "baro_rate": -64, "geom_rate": -2000}), "")
+        self.assertEqual(aircraft_view.trend({"alt_baro": 1000, "geom_rate": 640}), "↑")
+        for missing in ({"alt_baro": 1000}, {"alt_baro": 1000, "baro_rate": float("nan")},
+                        {"alt_baro": 1000, "baro_rate": "fast"}, {"alt_baro": 1000, "baro_rate": True},
+                        {"baro_rate": 1000}, {"alt_baro": "ground", "baro_rate": -1000},
+                        {"alt_baro": float("nan"), "baro_rate": 1000}):
+            self.assertEqual(aircraft_view.trend(missing), "", missing)
 
     def test_look_angle_follows_a_curved_horizon(self):
         elevation, slant = aircraft_view.look_angle(0, 6076.11549)
@@ -66,7 +72,8 @@ class InterpretationTests(unittest.TestCase):
         elevation, slant = aircraft_view.look_angle(row["_range_nm"], 37000)
         self.assertEqual((row["_elevation_deg"], row["_slant_nm"]), (elevation, slant))
         self.assertNotIn("_elevation_deg", row_at(receiver=(0, 0), lat=0, lon=1, seen_pos=0))
-        self.assertNotIn("_elevation_deg", row_at(receiver=(0, 0), lat=0, lon=1, seen_pos=0, alt_baro="ground"))
+        ground = row_at(receiver=(0, 0), lat=0, lon=1, seen_pos=0, alt_baro="ground")
+        self.assertEqual((ground["_elevation_deg"], ground["_slant_nm"]), aircraft_view.look_angle(ground["_range_nm"], 0))
         self.assertNotIn("_elevation_deg", row_at(lat=0, lon=1, seen_pos=0, alt_baro=36000))
         # Stale derived keys in a source document never survive.
         row = row_at(receiver=(0, 0), _elevation_deg=12, _slant_nm=5)
@@ -102,7 +109,12 @@ class InterpretationTests(unittest.TestCase):
         ground = aircraft_view.rows(Snapshot(({"hex": "ABC123", "seen": 0, "lat": 0, "lon": 1,
                                                "seen_pos": 0, "alt_baro": "ground"},), 10, 100, 100, 1000),
                                     100, receiver=(0, 0))[0]
-        self.assertIn("Look direction (derived): --", aircraft_view.detail_lines(ground, 120))
+        text = "\n".join(aircraft_view.detail_lines(ground, 120))
+        self.assertIn("Look direction (derived): 90 deg true, 0.5 deg below horizon", text)
+        self.assertIn("Slant range (derived): 60.0 NM; sea-level receiver, ground report", text)
+        unaltitude = aircraft_view.rows(Snapshot(({"hex": "ABC123", "seen": 0, "lat": 0, "lon": 1,
+                                                   "seen_pos": 0},), 10, 100, 100, 1000), 100, receiver=(0, 0))[0]
+        self.assertIn("Look direction (derived): --", aircraft_view.detail_lines(unaltitude, 120))
         unplaced = aircraft_view.rows(Snapshot(({"hex": "ABC123", "seen": 0, "alt_baro": 1000},),
                                                10, 100, 100, 1000), 100)[0]
         self.assertNotIn("Look direction", "\n".join(aircraft_view.detail_lines(unplaced, 120)))
@@ -127,6 +139,10 @@ class InterpretationTests(unittest.TestCase):
         self.assertIn("12345678", descending)
         self.assertNotIn("↓", descending)
         self.assertEqual(len(descending), len(aircraft_view.table_header(32)))
+        ground = aircraft_view.table_row(row_at(alt_baro="ground", baro_rate=-900), 32)
+        self.assertIn("ground", ground)
+        self.assertNotIn("↓", ground)
+        self.assertEqual(len(ground), len(aircraft_view.table_header(32)))
 
     def test_altitude_colours_cover_ground_bands_and_missing_values(self):
         self.assertEqual(aircraft_view.altitude_colour({"alt_baro": "ground"}), theme.GROUND)

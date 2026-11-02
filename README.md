@@ -557,15 +557,17 @@ matching aircraft / all recent aircraft.
 #### Alerts, altitude colours and session statistics
 
 Squawk **7500**, **7600** and **7700**, a broadcast emergency or priority
-status (`general`, `lifeguard`, `minfuel`, `nordo`, `unlawful`, `downed`) and
-the **IDENT** pulse are highlighted as received: emergencies in red and IDENT
-in pink, in the list, the map sidebar, the map marker and a note beside the
-aircraft count. The map caption gains a `!` prefix. Each episode is written
-once to the `l` log and shown as a toast; a contact that leaves the list and
+status (`general`, `lifeguard`, `minfuel`, `nordo`, `unlawful`, `downed`; the
+`reserved` value is undefined and ignored) and the **IDENT** pulse are
+highlighted as received: emergencies in red and IDENT in pink, in the list,
+the map sidebar, the map marker and a note beside the aircraft count. The map
+caption gains a `!` prefix. Each episode is written once to the `l` log and
+shown as a toast, emergencies first; a contact that leaves the list and
 returns with the same code is reported again, while reception gaps and decoder
-restarts do not repeat it. These are the transponder's own codes, not an
-assessment: hog does not verify an emergency, and no audio cue is attached.
-Paused, stale or unavailable telemetry shows no alert colours.
+restarts keep the episode for the 60-second message expiry so a rebuilt list
+does not repeat it. These are the transponder's own codes, not an assessment:
+hog does not verify an emergency, and no audio cue is attached. Paused, stale
+or unavailable telemetry shows no alert colours.
 
 Press **`A`** to colour aircraft by reported barometric altitude band: ground
 grey, then orange below 5,000 ft, lime below 10,000, cyan below 20,000, blue
@@ -573,8 +575,8 @@ below 30,000, purple below 40,000 and magenta above. The map shows the swatches
 beside the range caption, or on its legend row when that is full; the list and
 sidebar rows use the same colours. The selected aircraft stays yellow and
 alerts keep their colours. Altitude captions and narrow list layouts add `↑`
-or `↓` for a reported climb or descent of at least 128 ft/min; wider layouts
-show the rate itself.
+or `↓` for a reported climb or descent of at least 128 ft/min with a numeric
+altitude; wider layouts show the rate itself.
 
 Press **`S`** for **session statistics**: time observed, with and without
 reception; aircraft seen and how many had a position; the peak number at once;
@@ -582,9 +584,10 @@ total decoded messages (summed across decoder restarts) and the peak message
 rate; the farthest report with its bearing, address and altitude; a histogram
 of each aircraft's highest reported altitude; the farthest report in every
 30-degree bearing sector; and the latest alerts. `x` in the panel resets the
-figures, which otherwise cover the run. Only live reports count: replay,
-sorting, filters and the map range do not change them. Ranges need a receiver
-position and are relative to the position at the time of each report.
+figures, which otherwise cover the run from its first live report. Only live
+reports count: replay, sorting, filters and the map range do not change them,
+and time in other modes counts as a gap. Ranges need a receiver position and
+are relative to the position at the time of each report.
 
 On the map, **`o`** draws the **coverage outline**: the farthest report in each
 10-degree sector, joined between adjacent sectors and dotted where a sector
@@ -623,9 +626,10 @@ ADS-B version. Undocumented codes stay bare. With a receiver position and a
 reported altitude, the panel adds a derived **look direction**: the true
 bearing and the elevation above the horizon, with the **slant range**. They
 assume a spherical Earth and a receiver at sea level, and use the geometric
-altitude when reported, otherwise the barometric one. Earth curvature is
-included, so a 35,000 ft aircraft reaches the horizon near 200 NM. They help
-point binoculars; they are not a measurement of where the aircraft is.
+altitude when reported, otherwise the barometric one; a ground report counts
+as that sea-level height. Earth curvature is included, so a 35,000 ft aircraft
+reaches the horizon near 200 NM. They help point binoculars; they are not a
+measurement of where the aircraft is.
 The list adds ground speed and track as soon as both columns fit, before the
 wider vertical-rate and squawk layout. With a receiver reference, range and
 bearing take priority, with motion columns added when space permits.
@@ -667,11 +671,13 @@ Times are the system clock in UTC; `first_seen` and `last_seen` subtract the
 decoder's message age. Values are the extremes of what was received, with up
 to eight callsigns and squawks in order of appearance, and `messages` is the
 decoder's highest per-aircraft count. Range needs a receiver position. A
-reception gap neither closes nor extends a sighting, so an aircraft heard
-before and after airband listening is one record. The file is opened before
-the receiver, so an unwritable path is reported at startup; a write failure
-later disables the log, reports it in the `S` panel and leaves reception
-running. Nothing is interpolated or looked up.
+reception gap or decoder restart neither closes nor extends a sighting: the
+aircraft has 60 seconds, its message expiry, to be heard again before the
+record is written, so an aircraft heard before and after airband listening is
+one record. The file is opened before the receiver, so an unwritable path is
+reported at startup; a write failure later disables the log, reports it in
+the `S` panel and leaves reception running. Nothing is interpolated or
+looked up.
 
 Aircraft mode needs the [wiedehopf/readsb executable](https://github.com/wiedehopf/readsb#how-to-install--build)
 on `PATH`. If it is missing, the app reports the dependency and keeps the

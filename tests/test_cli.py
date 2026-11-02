@@ -42,6 +42,17 @@ class LaunchTests(unittest.TestCase):
                 self.assertNotIn("Traceback", err.getvalue())
                 app.assert_not_called()
 
+    def test_mode_error_lists_only_modes_the_command_line_accepts(self):
+        err = io.StringIO()
+        with mock.patch("hog.app.App") as app, contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as raised:
+                main(["--demo", "--frames", "1", "--mode", "FM"])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("--mode FM is unavailable on c5; choose PANO, LIVE, BLE", err.getvalue())
+        self.assertNotIn("VTX", err.getvalue())
+        self.assertNotIn("WIFI", err.getvalue())
+        app.assert_not_called()
+
     def test_path_arguments_preserve_spaces(self):
         from hog.engine import State
         app = mock.Mock(state=State())

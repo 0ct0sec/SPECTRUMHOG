@@ -174,6 +174,25 @@ class IsometricUITests(unittest.TestCase):
             self.assertIn("V", text)
             self.assertIn("isometric", text)
 
+    def test_native_history_remains_visible_around_radio_popup(self):
+        app = self.app()
+        app.scr.sixel, app.scr.cell_px = True, (10, 22)
+        app.handle_key("V")
+        self.acquire(app, 100)
+        app.scr.flush()
+        self.assertEqual(len(app.scr._shown), 1)
+        unobscured = app.scr._shown[0][4]
+        app.handle_key("i")
+        app.draw()
+        app.scr.flush()
+        self.assertEqual(len(app.scr._shown), 1)
+        self.assertNotEqual(app.scr._shown[0][4], unobscured)
+        app.handle_key("ESC")
+        app.draw()
+        app.scr.flush()
+        self.assertEqual(len(app.scr._shown), 1)
+        self.assertEqual(app.scr._shown[0][4], unobscured)
+
 
 if __name__ == "__main__":
     unittest.main()

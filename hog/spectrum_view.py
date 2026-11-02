@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Isometric spectrum history, drawn on a clipped Braille pixel grid."""
+"""Isometric spectrum history with solid raster lines and block fallback."""
 from __future__ import annotations
 
 import math
@@ -7,57 +7,110 @@ import time
 
 import numpy as np
 
-from . import theme
+from . import graphics, theme
 from .widgets import fmt_mhz, resample_max
 
-_DOTS = ((1, 8), (2, 16), (4, 32), (64, 128))
+_SUBCOLS, _SUBROWS = 2, 3
 _HISTORY_ROWS = 64
 
 
 class _Pixels:
-    def __init__(self, width, height):
+    def __init__(self, width, height, cell_px=None):
         self.width, self.height = width, height
         self.rows = [[None] * width for _ in range(height)]
+        self.cell_px = cell_px
+        self.raster = None
+        if cell_px:
+            self.sx, self.sy = cell_px[0] / _SUBCOLS, cell_px[1] / _SUBROWS
+            self.stroke = max(1.5, cell_px[0] * .15)
+            palette = graphics.shades((*theme.TRACE_LUT, theme.PEAK, theme.GRID), steps=8)
+            self.raster = graphics.Raster(width // _SUBCOLS * cell_px[0],
+                                          height // _SUBROWS * cell_px[1], palette)
+
+    def _native(self, x, y):
+        return (x + .5) * self.sx, (y + .5) * self.sy
 
     def dot(self, x, y, color):
+        if self.raster is not None:
+            self.raster.dot(*self._native(x, y), color, width=self.stroke)
+        self._dot(x, y, color)
+
+    def _dot(self, x, y, color):
         x, y = round(x), round(y)
         if 0 <= x < self.width and 0 <= y < self.height:
             self.rows[y][x] = color
 
     def line(self, x0, y0, x1, y1, color):
+        if self.raster is not None:
+            self.raster.line(*self._native(x0, y0), *self._native(x1, y1), color, width=self.stroke)
         steps = max(1, math.ceil(max(abs(x1 - x0), abs(y1 - y0))))
         for step in range(steps + 1):
             fraction = step / steps
-            self.dot(x0 + (x1 - x0) * fraction, y0 + (y1 - y0) * fraction, color)
+            self._dot(x0 + (x1 - x0) * fraction, y0 + (y1 - y0) * fraction, color)
 
-    def draw(self, scr, x, y):
-        for top in range(0, self.height, 4):
-            for left in range(0, self.width, 2):
+    def clear_under(self, x0, y0, x1, y1, baseline):
+        """Hide older ridges beneath this segment, preserving missing bins."""
+        for xx in range(max(0, round(x0)), min(self.width, round(x1) + 1)):
+            fraction = (xx - x0) / (x1 - x0) if x1 != x0 else 0
+            top = round(y0 + fraction * (y1 - y0)) + 1
+            for yy in range(max(0, top), min(self.height, round(baseline) + 1)):
+                self.rows[yy][xx] = None
+        if self.raster is not None:
+            ax, ay = self._native(x0, y0)
+            bx, by = self._native(x1, y1)
+            if x0 == x1:
+                ax -= self.sx / 2
+                bx += self.sx / 2
+            bottom = math.ceil(self._native(0, baseline)[1]) + 1
+            for xx in range(max(0, math.ceil(ax - .5)), min(self.raster.levels.shape[1], math.floor(bx - .5) + 1)):
+                fraction = (xx + .5 - ax) / (bx - ax) if bx != ax else 0
+                top = max(0, math.floor(ay + fraction * (by - ay) - .5) + 1)
+                self.raster.levels[top:bottom, xx] = 0
+
+    def draw(self, scr, x, y, hidden=()):
+        hidden = set(hidden)
+        cells = []
+        for top in range(0, self.height, _SUBROWS):
+            for left in range(0, self.width, _SUBCOLS):
+                col, row = left // _SUBCOLS, top // _SUBROWS
+                if (col, row) in hidden:
+                    continue
                 mask, ink = 0, theme.BG
-                for yy in range(top, min(top + 4, self.height)):
-                    for xx in range(left, min(left + 2, self.width)):
+                for yy in range(top, min(top + _SUBROWS, self.height)):
+                    for xx in range(left, min(left + _SUBCOLS, self.width)):
                         color = self.rows[yy][xx]
                         if color is not None:
-                            mask |= _DOTS[yy % 4][xx % 2]
+                            mask |= 1 << ((yy % _SUBROWS) * _SUBCOLS + xx % _SUBCOLS)
                             if sum(color) > sum(ink):
                                 ink = color
-                scr.cell(x + left // 2, y + top // 4,
-                         chr(0x2800 + mask) if mask else " ", ink, theme.BG, False)
+                cells.append((x + col, y + row, graphics.sextant(mask), ink))
+        if self.raster is not None:
+            for xx, yy, _, _ in cells:
+                scr.cell(xx, yy, " ", theme.BG, theme.BG, False)
+            if self.raster.draw(scr, x, y, self.cell_px, hidden):
+                return
+        for xx, yy, glyph, ink in cells:
+            scr.cell(xx, yy, glyph, ink, theme.BG, False)
 
 
 def _trace(pixels, values, left, baseline, width, lift, lo_db, span, *, fade=1.0,
            color=None, occlude=True):
     values = resample_max(np.asarray(values, dtype=float), width)
     levels = np.clip((values - lo_db) / span, 0, 1)
+    points = [(left + index, baseline - level * lift) if np.isfinite(level) else None
+              for index, level in enumerate(levels)]
+    if occlude:
+        previous = None
+        for point in points:
+            if point is not None:
+                pixels.clear_under(*(previous or point), *point, baseline)
+            previous = point
     previous = None
     for index, level in enumerate(levels):
         if not np.isfinite(level):
             previous = None
             continue
-        px, py = round(left + index), round(baseline - level * lift)
-        if occlude and 0 <= px < pixels.width:
-            for yy in range(max(0, py + 1), min(pixels.height, round(baseline) + 1)):
-                pixels.rows[yy][px] = None
+        px, py = points[index]
         ink = color or theme.TRACE_LUT[round(level * (len(theme.TRACE_LUT) - 1))]
         ink = tuple(round(channel * fade) for channel in ink)
         if previous is None:
@@ -83,6 +136,7 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
     if not (math.isfinite(lo_db) and math.isfinite(hi_db) and hi_db > lo_db):
         lo_db, hi_db = -70.0, 0.0
     span = hi_db - lo_db
+    hidden = set()
 
     def label(left, top, text, color=theme.DIM, bold=False):
         if 0 <= top < h and left < w:
@@ -90,13 +144,15 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
             if left < 0:
                 text, left = text[-left:], 0
             scr.put(x + left, y + top, text, color, theme.BG, bold, maxw=w - left)
+            hidden.update((col, top - 1) for col in range(left, min(w, left + len(text))))
 
     shift = min(22, max(3, w // 6))
     front = 6
     columns = w - front - shift - 1
     axis_y = y + h - 2
-    graph_height = (h - 3) * 4
-    pixels = _Pixels(w * 2, graph_height)
+    graph_height = (h - 3) * _SUBROWS
+    cell_px = getattr(scr, "cell_px", None) if getattr(scr, "sixel", False) else None
+    pixels = _Pixels(w * _SUBCOLS, graph_height, cell_px)
     baseline = graph_height - 1
     depth = max(3, round(graph_height * 0.45))
     lift = max(2, baseline - depth - 1)
@@ -110,9 +166,9 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
                 right + shift * 2, baseline - depth, theme.GRID)
 
     count = min(history.count, _HISTORY_ROWS)
-    # More ridges than pixel rows add work and hide the shape. Keep both ends
-    # when reducing the visible history so its oldest-age caption stays exact.
-    layers = min(count, max(2, min(20, depth // 3)))
+    # Keep ridge density tied to terminal rows, including on pixel terminals.
+    # Keep both ends when reducing history so the oldest-age caption stays exact.
+    layers = min(count, max(2, min(20, int((h - 3) * .6))))
     ages = np.linspace(0, count - 1, layers).round().astype(int) if layers else []
     for age in reversed(ages):
         row = history.row_at(int(age))
@@ -130,14 +186,13 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
     for fraction in (0, 0.5, 1):
         level_y = baseline - lift * fraction
         pixels.line(left - 3, level_y, left - 1, level_y, theme.GRID)
-    pixels.draw(scr, x, y + 1)
 
     def db_label(value):
         text = "%4.0f" % value
         return text if len(text) <= 4 else "  --"
 
     label(0, 0, "dB", theme.LABEL)
-    label(0, 1 + (baseline - lift) // 4, db_label(hi_db))
+    label(0, 1 + (baseline - lift) // _SUBROWS, db_label(hi_db))
     label(0, h - 3, db_label(lo_db))
     if count:
         newest = history.age_at(0, now)
@@ -186,5 +241,7 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
             if all(end < start or pos > stop for start, stop in occupied):
                 label(pos, h - 2, text, color, True)
                 occupied.append((pos, end))
+        pixels.draw(scr, x, y + 1, hidden)
         return x + front, axis_y, columns, 2, f0, f1
+    pixels.draw(scr, x, y + 1, hidden)
     return None

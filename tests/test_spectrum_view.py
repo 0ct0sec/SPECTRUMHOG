@@ -5,7 +5,7 @@ import unittest
 
 import numpy as np
 
-from hog import theme
+from hog import graphics, theme
 from hog.screen import Screen
 from hog.spectrum_view import _Pixels, _trace, draw_isometric
 from hog.widgets import Waterfall
@@ -36,7 +36,8 @@ class SpectrumViewTests(unittest.TestCase):
         self.assertIn("▲", text)
         self.assertIn("99", text)
         self.assertIn("101", text)
-        self.assertTrue(any(0x2800 < ord(ch) <= 0x28ff for ch in text))
+        self.assertTrue(set(text) & {graphics.sextant(mask) for mask in range(1, 64)})
+        self.assertFalse(any(0x2800 <= ord(ch) <= 0x28ff for ch in text))
         self.assertEqual(target, (8, 19, 68, 2, 99, 101))
         self.assertEqual(screen.cells[target[1]][target[0]][0], "┼")
         self.assertEqual(screen.cells[target[1]][target[0] + target[2] - 1][0], "┼")
@@ -109,7 +110,57 @@ class SpectrumViewTests(unittest.TestCase):
         self.assertIn("history 6.2-10.0s ago", text)
         self.assertIn("124.613", text)
         self.assertIn("125.637", text)
-        self.assertTrue(any(0x2800 < ord(ch) <= 0x28ff for ch in text))
+        self.assertTrue(set(text) & {graphics.sextant(mask) for mask in range(1, 64)})
+        self.assertFalse(any(0x2800 <= ord(ch) <= 0x28ff for ch in text))
+
+    def test_sixel_history_preserves_labels_mouse_target_and_overlay_lifecycle(self):
+        history = self.history()
+        screen = self.screen()
+        screen.sixel, screen.cell_px = True, (10, 22)
+        target = draw_isometric(screen, 2, 2, 90, 19, history.row_at(0), history,
+                                -70, 0, 99, 101, cursor_mhz=100, now=110)
+        self.assertEqual(target, (8, 19, 68, 2, 99, 101))
+        self.assertEqual(len(screen.images), 1)
+        self.assertIn("history 6.2-10.0s ago", screen.dump_text())
+        self.assertFalse(set(screen.dump_text()) & {graphics.sextant(mask) for mask in range(1, 64)})
+        image = screen.images[0]
+        self.assertLessEqual(image[0] + image[2], 92)
+        self.assertLessEqual(image[1] + image[3], target[1])
+        self.assertTrue(image[4].startswith("\x1bP0;1;0q"))
+        screen.flush()
+        self.assertEqual(screen._shown, screen.images)
+        screen.clear()
+        screen.put(2, 2, "flat view")
+        screen.flush()
+        self.assertEqual(screen._shown, [])
+
+    def test_native_lines_connect_between_samples_without_bridging_missing_bins(self):
+        pixels = _Pixels(12, 12, (10, 22))
+        _trace(pixels, [-60, -50, -40, -30, np.nan, np.nan, np.nan,
+                        np.nan, -40, -30, -20, -10], 0, 11, 12, 9, -70, 70)
+        levels = pixels.raster.levels
+        # Every native pixel column between finite samples has ink; a missing
+        # run retains empty columns even with antialiased, round line ends.
+        self.assertTrue(levels[:, 3:17].any(axis=0).all())
+        self.assertFalse(levels[:, 20:39].any())
+        self.assertTrue(levels[:, 43:57].any(axis=0).all())
+
+    def test_sixel_without_cell_size_keeps_solid_fallback(self):
+        screen = self.screen()
+        screen.sixel = True
+        history = self.history()
+        draw_isometric(screen, 0, 0, 100, 24, history.row_at(0), history,
+                       -70, 0, 99, 101, now=110)
+        self.assertEqual(screen.images, [])
+        self.assertTrue(set(screen.dump_text()) & {graphics.sextant(mask) for mask in range(1, 64)})
+
+    def test_single_bin_occludes_native_history_but_missing_bins_leave_it_visible(self):
+        pixels = _Pixels(12, 12, (8, 16))
+        pixels.raster.levels[:] = 1
+        _trace(pixels, [np.nan, np.nan, -20, np.nan, np.nan, np.nan],
+               0, 11, 6, 9, -70, 70)
+        self.assertFalse(pixels.raster.levels[40:55, 8:12].any())
+        self.assertTrue(pixels.raster.levels[40:55, 16:20].all())
 
     def test_fractional_auto_range_labels_do_not_overwrite_the_db_axis_or_trace(self):
         history = Waterfall(32)

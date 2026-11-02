@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""North-up aircraft chart: solid quadrant pixels and triangle arrows for aircraft."""
+"""North-up aircraft chart: solid graphic lines and triangle arrows for aircraft."""
 import math
 from functools import lru_cache
 
 import numpy as np
 
-from . import aircraft_map_data, aircraft_motion, aircraft_view, sixel, theme
+from . import aircraft_map_data, aircraft_motion, aircraft_view, graphics, sixel, theme
 from .aircraft_motion import destination
 
 RANGES_NM = (5, 10, 25, 50, 100, 200)
@@ -15,22 +15,7 @@ SUBCOLS, SUBROWS = 2, 2          # map pixels across and down each terminal cell
 GLYPHS = tuple(" ▘▝▀▖▌▞▛▗▚▐▜▄▙▟█")
 
 
-def _sextant(mask):
-    """Solid glyph for a 2-by-3 mask, bit 1 top-left through bit 32 bottom-right.
-
-    Symbols for Legacy Computing leave out the four patterns that the older
-    block elements already provide. Terminals draw these themselves (foot,
-    kitty, WezTerm, recent VTE); no font is needed.
-    """
-    if mask == 0:
-        return " "
-    if mask == 63:
-        return "█"
-    if mask == 21:
-        return "▌"
-    if mask == 42:
-        return "▐"
-    return chr(0x1FB00 + mask - 1 - (mask > 21) - (mask > 42))
+_sextant = graphics.sextant
 
 
 # Aircraft arrows use a finer 2-by-3 grid inside their own cells, so their
@@ -272,10 +257,62 @@ class Pixels:
                 scr.cell(x + left // SUBCOLS, y + top // SUBROWS, GLYPHS[mask], ink, theme.BG, False)
 
 
+class _LineOverlay:
+    """Native terminal pixels for map vectors, using the aircraft image path."""
+
+    def __init__(self, columns, rows, cell_px):
+        self.columns, self.rows, self.cell_px = columns, rows, cell_px
+        cw, ch = cell_px
+        self.raster = graphics.Raster(columns * cw, rows * ch, graphics.shades(
+            (*_MAP_COLORS.values(), _TRAIL_COLOR, theme.GRID, theme.DIM, theme.PURPLE)))
+        self.stroke = max(1.5, cw * .15)
+
+    def point(self, x, y):
+        cw, ch = self.cell_px
+        return (x + .5) * cw / SUBCOLS, (y + .5) * ch / SUBROWS
+
+    def line(self, x0, y0, x1, y1, color):
+        self.raster.line(*self.point(x0, y0), *self.point(x1, y1), color, width=self.stroke)
+
+    def dot(self, x, y, color):
+        self.raster.dot(*self.point(x, y), color, width=max(3, self.cell_px[0] * .35))
+
+    def draw(self, scr, x, y, hidden):
+        # Replace coarse map glyphs, keeping text and fallback aircraft cells.
+        # Restore them if the graphic would scroll the terminal.
+        previous = []
+        for row in range(max(0, -y), min(self.rows, scr.h - y)):
+            for col in range(max(0, -x), min(self.columns, scr.w - x)):
+                if (col, row) not in hidden:
+                    previous.append((x + col, y + row, scr.cells[y + row][x + col]))
+                    scr.cell(x + col, y + row, " ", theme.BG, theme.BG)
+        if not self.raster.draw(scr, x, y, self.cell_px, hidden=hidden):
+            for col, row, cell in previous:
+                scr.cell(col, row, *cell)
+
+
 @lru_cache(maxsize=12)
 def _geography(lat, lon, radius):
     # Fetch a little extra around the quantized centre, then project precisely.
     return aircraft_map_data.nearby((lat, lon), radius + 5)
+
+
+@lru_cache(maxsize=4)
+def _geography_raster(geography, receiver, columns, rows, scale, cell_px):
+    """Keep detailed static geography out of the per-aircraft-frame work."""
+    overlay = _LineOverlay(columns, rows, cell_px)
+    cx, cy = (columns * SUBCOLS - 1) / 2, (rows * SUBROWS - 1) / 2
+    for feature in sorted(geography.polylines, key=lambda line: line.kind == "coast"):
+        previous = None
+        for lat, lon in feature.points:
+            offset = project(receiver, lat, lon)
+            current = None if offset is None else (cx + offset[0] * scale * SUBCOLS,
+                                                   cy - offset[1] * scale * SUBROWS / 2)
+            if previous is not None and current is not None:
+                overlay.line(*previous, *current, _MAP_COLORS.get(feature.kind, theme.GRID))
+            previous = current
+    overlay.raster.levels.flags.writeable = False
+    return overlay.raster.levels
 
 
 def _trail(pixels, segments, point):
@@ -356,6 +393,7 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
     sidebar, visible_rows = sidebar_size(w, h)
     mw, mh = w - sidebar - (1 if sidebar else 0), h - 2
     pixels = Pixels(mw * SUBCOLS, mh * SUBROWS)
+    line_overlay = _LineOverlay(mw, mh, scr.cell_px) if overlay else None
     cx, cy = (pixels.w - 1) / 2, (pixels.h - 1) / 2
     # Cell widths per nautical mile: the range radius fits the shorter map
     # side with the margins of the earlier grids. Pixels are not square, so
@@ -394,9 +432,11 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         extent = math.hypot(pixels.w / 2 / east_scale, pixels.h / 2 / north_scale)
         geography = _geography(round(receiver[0], 1), round(receiver[1], 1), math.ceil(extent))
         map_error = geography.error
-        # Draw coasts above inland detail. Detailed source geometry wanders
-        # within single pixels of a coarse view; drawing only from the last
-        # pixel actually left behind keeps the lines one pixel thin.
+        if line_overlay is not None:
+            line_overlay.raster.levels[:] = _geography_raster(
+                geography, tuple(receiver), mw, mh, scale, scr.cell_px)
+        # Draw coasts above inland detail. Native graphics retain fractional
+        # geometry; the block fallback skips movements within coarse pixels.
         for feature in sorted(geography.polylines, key=lambda line: line.kind == "coast"):
             previous, label_point = None, None
             for lat, lon in feature.points:
@@ -424,10 +464,15 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         # A selected aircraft may have left the map or lost its latest fix;
         # its observed path still provides useful context within this view.
         _trail(pixels, (trails or {}).get(selected, ()), point)
+        if line_overlay is not None:
+            _trail(line_overlay, (trails or {}).get(selected, ()), point)
     # A trail often passes directly through an airport. Keep the landmark
     # pixel visible even when its label has been switched off or crowded out.
     for landmark, p in landmarks:
-        pixels.dot(*p, theme.PURPLE if landmark.kind == "airport" else theme.DIM)
+        ink = theme.PURPLE if landmark.kind == "airport" else theme.DIM
+        pixels.dot(*p, ink)
+        if line_overlay is not None:
+            line_overlay.dot(*p, ink)
     visible = []
     for row in rows:
         pos = aircraft_motion.position(row, available=available, replay=replay)
@@ -477,8 +522,10 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         scr.cell(x + rx_cell[0], y + rx_cell[1], "+", theme.MAGENTA, theme.BG)
 
     occupied = set(reserved)
+    line_hidden = set(reserved)
     if receiver is not None:
         occupied.add(rx_cell)
+        line_hidden.add(rx_cell)
     occupied.update(cell for _, _, _, cells, _, _ in visible for cell in cells)
     targets = {}
 
@@ -491,6 +538,7 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
             return False
         scr.put(x + tx, y + ty, text, ink, theme.BG, bold)
         occupied.update(area)
+        line_hidden.update(area)
         if address is not None:
             targets.update({(x + col, y + ty): address for col in range(tx, tx + len(text))})
         return True
@@ -546,9 +594,13 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
                         break
     else:
         position_status = receiver_label if receiver_label and receiver_label != "GPS" else "No receiver position"
-        scr.put(x + 1, y + max(1, mh // 2), position_status, theme.YELLOW, theme.BG, maxw=mw - 2)
+        row = max(1, mh // 2)
+        scr.put(x + 1, y + row, position_status, theme.YELLOW, theme.BG, maxw=mw - 2)
+        line_hidden.update((col, row) for col in range(1, 1 + min(len(position_status), mw - 2)))
     if not rows and len(empty_lines) > 1 and receiver is not None:
-        scr.put(x + 1, y + max(1, mh // 2), empty_lines[1], theme.DIM, theme.BG, maxw=mw - 2)
+        row = max(1, mh // 2)
+        scr.put(x + 1, y + row, empty_lines[1], theme.DIM, theme.BG, maxw=mw - 2)
+        line_hidden.update((col, row) for col in range(1, 1 + min(len(empty_lines[1]), mw - 2)))
 
     # Draw and hit-test in the same order. Selected pixels win every overlap.
     # Estimate captions/badges reserve their own cells beside the arrows.
@@ -558,6 +610,7 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         for (px, py), mask in cells.items():
             if mask is not None:
                 scr.cell(x + px, y + py, ARROW_GLYPHS[mask] if mask else "✈", ink, theme.BG, row["hex"] == selected)
+                line_hidden.add((px, py))
             targets[x + px, y + py] = row["hex"]
         if image is not None:
             overlays.append(image)
@@ -619,6 +672,8 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
     if map_error:
         legend = map_error + " | -/+ range  m list"
     scr.put(x, y + h - 1, legend, theme.DIM, maxw=w)
+    if line_overlay is not None:
+        line_overlay.draw(scr, x, y, line_hidden)
     for col, line, cols, lines, spill, payload in overlays:
         scr.image(x + col, y + line, cols, lines, payload, spill)
     return [(tx, ty, address) for (tx, ty), address in targets.items()]

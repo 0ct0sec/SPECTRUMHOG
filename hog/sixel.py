@@ -33,13 +33,14 @@ def encode(levels, palette):
         out.append("#%d;2;%d;%d;%d" % (i, round(r * 100 / 255), round(g * 100 / 255), round(b * 100 / 255)))
     for top in range(0, height, BAND):
         band = levels[top:top + BAND]
-        for i in range(1, len(palette) + 1):
-            hits = band == i
-            if not hits.any():
+        row_bits = (1 << np.arange(len(band), dtype=np.uint8))[:, None]
+        # Large plots share a palette across many traces, but each band
+        # usually paints only a small part of it. Visit its actual inks.
+        for i in np.unique(band):
+            if i == 0 or i > len(palette):
                 continue
-            bits = np.zeros(width, dtype=np.int64)
-            for dy in range(len(hits)):
-                bits |= hits[dy].astype(np.int64) << dy
+            hits = band == i
+            bits = np.bitwise_or.reduce(hits * row_bits, axis=0)
             out.append("#%d%s$" % (i, _runs(bits)))
         if top + BAND < height:
             out.append("-")
@@ -53,7 +54,7 @@ def _runs(bits):
     if not len(last):
         return ""
     bits = bits[:last[-1] + 1]
-    edges = np.flatnonzero(np.diff(bits)) + 1
+    edges = np.flatnonzero(bits[1:] != bits[:-1]) + 1
     starts = np.concatenate(([0], edges))
     ends = np.concatenate((edges, [len(bits)]))
     pieces = []

@@ -4,6 +4,7 @@ import io
 import unittest
 
 from hog import widgets
+from hog.app import App
 from hog.screen import Screen
 from hog.ui_controls import context_keys, mode_keys
 
@@ -46,6 +47,31 @@ class FeatureControlsTests(unittest.TestCase):
                     self.assertIn("←→", bar)
                     self.assertIn("f ", bar)
                     self.assertIn("Space pause", bar)
+
+    def test_continuous_footer_omits_fixed_fft_and_averaging(self):
+        keys = dict(context_keys("c5", "LIVE", continuous=True))
+        self.assertNotIn("n", keys)
+        self.assertNotIn("v", keys)
+        self.assertIn("r", keys)
+        self.assertIn("t", keys)
+        for profile, continuous in (("c5", False), ("aiov2", False), ("aiov2", True)):
+            with self.subTest(profile=profile, continuous=continuous):
+                keys = dict(context_keys(profile, "LIVE", continuous=continuous))
+                self.assertTrue({"r", "n", "v"}.issubset(keys))
+
+    def test_footer_tracks_continuous_acquisition_changes(self):
+        app = App(lambda: None, headless=True, size=(200, 27))
+        self.addCleanup(app.scr.out.close)
+        app.state.mode = "LIVE"
+        for continuous in (False, True, False):
+            with self.subTest(continuous=continuous):
+                app.state.continuous = continuous
+                app.draw()
+                bar = app.scr.dump_text().splitlines()[-1]
+                self.assertEqual("n fft" in bar, not continuous)
+                self.assertEqual("v avg" in bar, not continuous)
+                self.assertIn("r rate", bar)
+                self.assertIn("t cont", bar)
 
     def test_ble_footer_uses_packet_controls_without_spectrum_actions(self):
         keys = dict(context_keys("c5", "BLE"))

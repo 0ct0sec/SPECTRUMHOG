@@ -1866,7 +1866,7 @@ class App:
             profile.key, mode, spectrum_style=self.spectrum_style, show_spectrum=show_spectrum,
             airband=self.overlay is not None and self.overlay_kind == "airband",
             map_mode=self._aircraft_map_mode, width=scr.w, paused=paused,
-            muted=fm_muted, ble_hop=ble_hop)
+            muted=fm_muted, ble_hop=ble_hop, continuous=continuous)
         widgets.draw_menu_bar(scr, scr.h - 1, keys, theme.MENU_BG, theme.MENU_FG, theme.CYAN)
         if self.tune_entry is not None:
             t = " tune %s_ MHz " % self.tune_entry

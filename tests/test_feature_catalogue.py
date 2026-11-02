@@ -66,6 +66,21 @@ class FeatureCatalogueTests(unittest.TestCase):
         self.assertNotIn("f", self.keys(groups["Receiver"]))
         self.assertTrue(all(groups.values()))
 
+    def test_continuous_acquisition_hides_fixed_fft_and_averaging(self):
+        state, _ = self.groups(mode="LIVE")
+        for continuous in (False, True, False):
+            with self.subTest(continuous=continuous):
+                state.continuous = continuous
+                keys = self.keys(dict(feature_groups(state))["Receiver"])
+                self.assertEqual("n" in keys, not continuous)
+                self.assertEqual("v" in keys, not continuous)
+                self.assertIn("r", keys)
+                self.assertIn("t", keys)
+        state, _ = self.groups(AIOV2_PROFILE, "LIVE")
+        state.continuous = True  # A receiver without this mode still uses snapshots.
+        keys = self.keys(dict(feature_groups(state))["Receiver"])
+        self.assertTrue({"r", "n", "v"}.issubset(keys))
+
     def test_mode_and_toggle_states_are_explicit_and_labels_name_destinations(self):
         state, _ = self.groups(AIOV2_PROFILE, "FM")
         state.fm_muted, state.paused, state.peak_hold = True, True, True

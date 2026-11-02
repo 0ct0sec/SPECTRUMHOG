@@ -18,7 +18,7 @@ def mode_keys(profile_key, mode):
 
 def context_keys(profile_key, mode, *, spectrum_style="flat", show_spectrum=True,
                  airband=False, map_mode=False, width=124, paused=False,
-                 muted=False, ble_hop=True):
+                 muted=False, ble_hop=True, continuous=False):
     """Return active shortcuts in task, receiver, then display/session order.
 
     The key bar fits a prefix of these hints. The grouped menu exposes the
@@ -73,7 +73,9 @@ def context_keys(profile_key, mode, *, spectrum_style="flat", show_spectrum=True
                   else [("o", "ch"), ("W", "list"), ("S", "scan")])
         receiver.append(("b", "bw"))
     if mode == "LIVE":
-        receiver += [("r", "rate"), ("n", "fft"), ("v", "avg")]
+        receiver.append(("r", "rate"))
+        if aio or not continuous:
+            receiver += [("n", "fft"), ("v", "avg")]
         if not aio:
             receiver.append(("t", "cont"))
     return [*tasks, *receiver, *(display if show_spectrum else []), *session]

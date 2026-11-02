@@ -40,7 +40,7 @@ KEYMAP = {
 }
 HELP = [
     ("MODES", theme.OVERLAY_TITLE),
-    "  / or F2     feature menu: Receive, Inspect, Receiver, Display, Session",
+    "  / or F2     feature menu: Spectrum, Wi-Fi, Decoders, Receiver, Display, Session",
     "  1 / 2       panorama 2.4 GHz / 5 GHz (device sweep, stitched)",
     "               the cursor is remembered for each band",
     "  3 / Enter   live spectrum at the cursor frequency",
@@ -141,7 +141,7 @@ def help_lines(width: int, aiov2: bool = False):
     if aiov2:
         lines = [
             ("AIO V2 / RTL-SDR", theme.OVERLAY_TITLE),
-            "/ or F2  feature menu: Receive, Inspect, Receiver, Display, Session",
+            "/ or F2  feature menu: Spectrum, Audio, Aircraft, Receiver, Display, Session",
             "1  FM panorama   2  next preset   3 / Enter  live",
             "4  FM audio (88-108 MHz, mono; needs aplay)",
             "5  NFM voice   6  AM voice (29.05-1740 MHz)",
@@ -253,8 +253,10 @@ class App:
         self.demo = demo
         self.overlay: Optional[widgets.Overlay] = None
         self.overlay_kind = ""
-        self._feature_group = 0
+        self._feature_group = "Spectrum"
         self._feature_context = None
+        self._feature_signature = None
+        self._feature_catalogue = None
         self._help_width = 0
         self.wf = widgets.Waterfall(10)
         self.spectrum_style = "flat"
@@ -677,13 +679,21 @@ class App:
         self.overlay_kind = kind
 
     def _feature_groups(self):
-        return navigation.feature_groups(self.state, spectrum_style=self.spectrum_style,
-                                         labels=self.show_labels, map_mode=self._aircraft_map_mode)
+        s = self.state
+        signature = (s.profile.key, s.mode, s.band, s.paused, s.fm_muted, s.peak_hold,
+                     s.continuous, s.gain is None, s.ble_hop, self.spectrum_style, self.show_labels,
+                     self._aircraft_map_mode)
+        if signature != self._feature_signature:
+            self._feature_catalogue = navigation.feature_groups(
+                s, spectrum_style=self.spectrum_style, labels=self.show_labels,
+                map_mode=self._aircraft_map_mode)
+            self._feature_signature = signature
+        return self._feature_catalogue
 
     def _handle_feature_key(self, key):
         menu = self.overlay
         if key in ("ESC", "q", "/", "F2"):
-            self._feature_group = menu.group
+            self._feature_group = menu.group_name
             self.overlay = None
             self.overlay_kind = ""
         elif key in ("LEFT", "RIGHT", "TAB"):
@@ -697,13 +707,17 @@ class App:
                 (action for action in menu.actions if action.key == key), None)
             if action is None:
                 return
-            # A queued mode change may finish between drawing and input.
-            # Do not interpret a stale 'f frequency' row as 'f filter'.
-            if self._feature_context != (self.state.profile.key, self.state.mode):
-                menu.refresh(self._feature_groups())
+            # Queued commands may change a mode or toggle after drawing.
+            # Never turn 'f frequency' into 'f filter', or 'Mute' into 'Unmute'.
+            groups = self._feature_groups()
+            current_action = next((candidate for name, actions in groups if name == menu.group_name
+                                   for candidate in actions if candidate.key == action.key), None)
+            if (self._feature_context != (self.state.profile.key, self.state.mode)
+                    or current_action != action):
+                menu.refresh(groups)
                 self._feature_context = (self.state.profile.key, self.state.mode)
                 return
-            self._feature_group = menu.group
+            self._feature_group = menu.group_name
             self.overlay = None
             self.overlay_kind = ""
             self.handle_key(action.key)

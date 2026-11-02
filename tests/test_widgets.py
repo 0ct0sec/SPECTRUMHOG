@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from hog import theme
-from hog.screen import Screen
+from hog.screen import Screen, rgb256
 from hog.widgets import Overlay, Waterfall, draw_spectrum, draw_status_bar, resample_max
 
 
@@ -22,6 +22,23 @@ class WidgetTests(unittest.TestCase):
         scr = self.screen()
         scr.put(5, 2, "visible", maxw=-1)
         self.assertEqual(scr.dump_text().strip(), "")
+
+    def test_256_colour_fallback_preserves_every_fixed_palette_colour(self):
+        levels = (0, 95, 135, 175, 215, 255)
+        for r, red in enumerate(levels):
+            for g, green in enumerate(levels):
+                for b, blue in enumerate(levels):
+                    self.assertEqual(rgb256((red, green, blue)), 16 + 36 * r + 6 * g + b)
+        for index in range(24):
+            self.assertEqual(rgb256((8 + 10 * index,) * 3), 232 + index)
+
+    def test_256_colour_fallback_keeps_dark_gray_and_uses_actual_cube_spacing(self):
+        scr = Screen(out=io.StringIO(), truecolor=False)
+        scr.resize((2, 1))
+        scr.put(0, 0, "AB", fg=(90, 0, 0), bg=(10, 10, 10))
+        scr.flush()
+        self.assertIn("38;5;52;48;5;232mAB", scr.out.getvalue())
+        self.assertNotIn("38;2;", scr.out.getvalue())
 
     def test_resize_honours_a_terminal_smaller_than_the_app_layout(self):
         scr = self.screen()

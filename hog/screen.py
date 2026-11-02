@@ -45,10 +45,18 @@ def cell_glyph(ch: str) -> str:
     return "?"
 
 
+_CUBE_LEVELS = (0, 95, 135, 175, 215, 255)
+_PALETTE_256 = tuple((r, g, b) for r in _CUBE_LEVELS for g in _CUBE_LEVELS for b in _CUBE_LEVELS) + tuple(
+    (v, v, v) for v in range(8, 239, 10))
+
+
+@lru_cache(maxsize=1024)
 def rgb256(c):
-    """Map an RGB tuple onto the xterm 256-colour cube for terminals without truecolor."""
-    r, g, b = (int(round(x / 255 * 5)) for x in c)
-    return 16 + 36 * r + 6 * g + b
+    """Choose the nearest fixed xterm colour, including its grayscale ramp."""
+    # The cube is not evenly spaced. The first sixteen colours depend on
+    # the terminal's theme, so use only the stable cube and grayscale entries.
+    return 16 + min(range(len(_PALETTE_256)), key=lambda i: sum(
+        (a - b) ** 2 for a, b in zip(c, _PALETTE_256[i])))
 
 
 class Screen:

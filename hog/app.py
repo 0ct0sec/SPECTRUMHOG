@@ -485,7 +485,7 @@ class App:
         if self.overlay is not None and self.tune_entry is None and down:
             wheel = btn & ~0b11100
             if self.overlay_kind == "features" and wheel == 0:
-                self.overlay.click(x - 1, y - 1)
+                self.overlay.click(x - 1, y - 1, (self.scr.w, self.scr.h))
                 return
             if self.overlay_kind == "airband" and wheel == 0:
                 key = self.overlay.click(x - 1, y - 1, (self.scr.w, self.scr.h))

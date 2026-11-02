@@ -16,6 +16,7 @@ class FeatureMenu(widgets.Overlay):
         self._positions = {}
         self._targets = []
         self._group_targets = []
+        self._size = None
         self._detail_cache = None
         self._restore()
 
@@ -81,7 +82,11 @@ class FeatureMenu(widgets.Overlay):
     def page_rows(self, scr):
         return self._layout(scr)[2]
 
-    def click(self, col, row):
+    def click(self, col, row, size=None):
+        # Resizing clears the screen before the menu is painted again. Match
+        # the listening panel: old pointer targets belong to the old frame.
+        if size is not None and size != self._size:
+            return
         for x, y, w, group in self._group_targets:
             if y == row and x <= col < x + w:
                 self.change_group(group - self.group)
@@ -163,3 +168,4 @@ class FeatureMenu(widgets.Overlay):
         scr.put(x + 2, y + h - 2, "Left/Right or Tab: group", theme.MENU_FG, maxw=body)
         scr.put(x + 2, y + h - 1, " Up/Dn select  Enter run  Esc ", theme.OVERLAY_TITLE,
                 theme.OVERLAY_BG, maxw=body)
+        self._size = (scr.w, scr.h)

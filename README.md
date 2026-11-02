@@ -644,18 +644,26 @@ reconnect.
 From the main view, `/` or F2 opens the feature menu. Left/Right or Tab changes
 the group; Up/Down selects an action and Enter runs it. The highlighted action
 shows its direct shortcut and a short explanation. Esc closes the menu without
-changing reception. The menu remembers the last group, and stays usable at
-40x12 with the group name, action details and navigation hints kept visible.
+changing reception. The menu remembers the last group and retains each group's
+selected action while browsing. Wide terminals show a clickable category rail
+with action counts; compact terminals use clickable previous/next arrows.
+At 40x12, the group name, complete action details and navigation hints stay
+visible while the action list scrolls. An asterisk marks a current mode or
+enabled setting; toggle labels describe the action that Enter will perform.
 
 | Group | Features |
 | --- | --- |
-| Receive | Spectrum panoramas and live view; C5 BLE, Wi-Fi survey and video; AIO FM/AM/NFM audio and aircraft |
-| Inspect | Signal candidates, Wi-Fi survey settings, networks and channel occupancy; aircraft telemetry, sorting and filtering |
+| Spectrum | Panoramas, live spectrum and signal candidates |
+| Wi-Fi (C5) | Run or configure a survey, inspect networks and compare channel occupancy |
+| Decoders (C5) | BLE advertisements and channel hopping; analog VTX video |
+| Audio (AIO) | FM/AM/NFM listening, volume, mute, station seek and voice squelch |
+| Aircraft (AIO) | ADS-B, airband listening, telemetry, sorting/filtering, map and history |
 | Receiver | Frequency, gain, acquisition settings for the current mode, and radio diagnostics |
-| Display | Spectrum style, peak hold, labels and dB range; aircraft map and history |
+| Display | Spectrum style, peak hold, labels and dB range |
 | Session | Pause/resume, I/Q capture, event log, keyboard help and quit |
 
-Only controls that apply to the current radio and view appear in each group.
+Only controls that apply to the current radio and view appear in each group;
+empty groups are omitted. Mode launchers stay available in their task group.
 Browsing the menu sends no receiver commands. All existing direct shortcuts
 remain available; the top bar groups them into Spectrum, Audio or decoder
 features and always keeps the menu, help, quit and cursor frequency visible.

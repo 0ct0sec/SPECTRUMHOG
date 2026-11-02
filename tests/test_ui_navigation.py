@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Feature discovery must preserve receiver control and compact navigation."""
+import textwrap
 import unittest
+from unittest.mock import patch
+
+from hog import navigation
 
 from hog.app import App
 from hog.radios import AIOV2_PROFILE, C5_PROFILE
@@ -36,36 +40,42 @@ class FeatureNavigationTests(unittest.TestCase):
         for key in ("RIGHT", "TAB", "DOWN", "PGDN", "HOME", "END", "UP"):
             app.handle_key(key)
         app.draw()
-        group = app.overlay.group
+        group = app.overlay.group_name
         app.handle_key("ESC")
         self.assertIsNone(app.overlay)
         self.assertTrue(app.engine.cmds.empty())
         app.handle_key("F2")
-        self.assertEqual(app.overlay.group, group)
+        self.assertEqual(app.overlay.group_name, group)
 
     def test_every_action_is_reachable_with_pinned_details_after_resize(self):
         for profile in (C5_PROFILE, AIOV2_PROFILE):
-            app = self.app(profile)
-            app.handle_key("/")
-            for size in ((124, 27), (40, 12), (80, 24), (40, 12)):
-                app.scr.resize(size)
-                for group in range(len(app.overlay.groups)):
-                    app.overlay.change_group(group - app.overlay.group)
-                    for index, action in enumerate(app.overlay.actions):
-                        app.overlay.selected = index
-                        app.draw()
-                        text = app.scr.dump_text()
-                        self.assertIn(action.label, text)
-                        self.assertIn("Enter run", text)
-                        self.assertIn("Esc", text)
-                        self.assertIn("Left/Right or Tab: group", text)
-                        self.assertIn("%d/%d" % (index + 1, len(app.overlay.actions)), text)
-            self.assertTrue(app.engine.cmds.empty())
+            for mode in profile.modes:
+                if mode == "VTX":
+                    continue  # The video panel owns input while it is open.
+                app = self.app(profile, mode=mode)
+                app.handle_key("/")
+                for size in ((124, 27), (40, 12), (80, 24), (40, 12)):
+                    with self.subTest(profile=profile.key, mode=mode, size=size):
+                        app.scr.resize(size)
+                        for group in range(len(app.overlay.groups)):
+                            app.overlay.change_group(group - app.overlay.group)
+                            for index, action in enumerate(app.overlay.actions):
+                                app.overlay.selected = index
+                                app.draw()
+                                text = app.scr.dump_text()
+                                self.assertIn(action.label, text)
+                                for line in textwrap.wrap(action.detail, min(size[0] - 8, 92)):
+                                    self.assertIn(line, text)
+                                self.assertIn("Enter run", text)
+                                self.assertIn("Esc", text)
+                                self.assertIn("Left/Right or Tab: group", text)
+                                self.assertIn("%d/%d" % (index + 1, len(app.overlay.actions)), text)
+                self.assertTrue(app.engine.cmds.empty())
 
     def test_enter_runs_existing_mode_action_once(self):
         app = self.app()
         app.handle_key("/")
-        self.select(app, "Receive", "4")
+        self.select(app, "Decoders", "4")
         app.handle_key("ENTER")
         self.assertIsNone(app.overlay)
         self.assertEqual(app.engine.cmds.get_nowait(), ("mode", ("BLE",)))
@@ -82,12 +92,12 @@ class FeatureNavigationTests(unittest.TestCase):
     def test_close_keys_and_selected_actions_keep_distinct_meanings(self):
         app = self.app(AIOV2_PROFILE, mode="FM")
         app.handle_key("/")
-        self.select(app, "Receiver", "ESC")
+        self.select(app, "Audio", "ESC")
         app.handle_key("ESC")
         self.assertIsNone(app.overlay)
         self.assertTrue(app.engine.cmds.empty())
         app.handle_key("/")
-        self.select(app, "Receiver", "ESC")
+        self.select(app, "Audio", "ESC")
         app.handle_key("ENTER")
         self.assertEqual(app.engine.cmds.get_nowait(), ("fm_seek_stop", ()))
         self.assertTrue(app.engine.cmds.empty())
@@ -110,7 +120,7 @@ class FeatureNavigationTests(unittest.TestCase):
         self.assertEqual(app.overlay_kind, "features")
         self.assertIsNone(app.tune_entry)
         self.assertEqual(app._aircraft_filter, "all")
-        self.select(app, "Inspect", "f")
+        self.select(app, "Aircraft", "f")
         app.draw()
         self.assertIn("Filter aircraft", app.scr.dump_text())
         app.handle_key("ENTER")
@@ -160,6 +170,183 @@ class FeatureNavigationTests(unittest.TestCase):
         self.assertTrue(app.engine.cmds.empty())
         app.handle_key("CTRL-C")
         self.assertTrue(app.quit)
+
+
+    def test_wide_menu_keeps_all_workflows_visible_and_clickable(self):
+        app = self.app()
+        app.handle_key("/")
+        app.draw()
+        menu = app.overlay
+        self.assertIn("WORKFLOWS", app.scr.dump_text())
+        for name, _ in menu.groups:
+            self.assertIn(name, app.scr.dump_text())
+        targets = list(menu._group_targets)
+        self.assertEqual(len(targets), len(menu.groups))
+        for x, y, _, index in targets:
+            app._handle_mouse(0, x + 1, y + 1, True)
+            self.assertEqual(menu.group, index)
+            app.draw()
+        self.assertTrue(app.engine.cmds.empty())
+
+    def test_compact_group_arrows_visit_every_workflow_without_running_it(self):
+        app = self.app(size=(40, 12))
+        app.handle_key("/")
+        menu = app.overlay
+        names = [name for name, _ in menu.groups]
+        for expected in names[1:] + names[:1]:
+            app.draw()
+            self.assertGreaterEqual(menu.page_rows(app.scr), 3)
+            x, y, _, _ = menu._group_targets[-1]
+            app._handle_mouse(0, x + 1, y + 1, True)
+            self.assertEqual(menu.group_name, expected)
+        app.draw()
+        x, y, _, _ = menu._group_targets[0]
+        app._handle_mouse(0, x + 1, y + 1, True)
+        self.assertEqual(menu.group_name, names[-1])
+        self.assertTrue(app.engine.cmds.empty())
+
+    def test_each_workflow_remembers_its_selected_action(self):
+        app = self.app(size=(40, 12), mode="LIVE")
+        app.handle_key("/")
+        self.select(app, "Display", "x")
+        app.draw()
+        display_scroll = app.overlay.scroll
+        self.select(app, "Receiver", "i")
+        app.draw()
+        receiver_scroll = app.overlay.scroll
+        app.handle_key("RIGHT")
+        self.assertEqual(app.overlay.group_name, "Display")
+        self.assertEqual(app.overlay.action.key, "x")
+        self.assertEqual(app.overlay.scroll, display_scroll)
+        app.handle_key("LEFT")
+        self.assertEqual(app.overlay.action.key, "i")
+        self.assertEqual(app.overlay.scroll, receiver_scroll)
+        self.assertTrue(app.engine.cmds.empty())
+
+    def test_group_identity_survives_removed_groups_and_reopening(self):
+        app = self.app(mode="LIVE")
+        app.handle_key("/")
+        self.select(app, "Session", "c")
+        app.state.mode = "BLE"
+        app.draw()
+        self.assertNotIn("Display", dict(app.overlay.groups))
+        self.assertEqual(app.overlay.group_name, "Session")
+        self.assertEqual(app.overlay.action.key, "c")
+        app.handle_key("ESC")
+        app.state.mode = "LIVE"
+        app.handle_key("/")
+        self.assertEqual(app.overlay.group_name, "Session")
+        self.assertTrue(app.engine.cmds.empty())
+
+    def test_removed_current_group_does_not_execute_its_replacement(self):
+        app = self.app(mode="LIVE")
+        app.state.peak_hold = False
+        app.handle_key("/")
+        self.select(app, "Display", "p")
+        app.state.mode = "BLE"
+        app.handle_key("ENTER")
+        self.assertEqual(app.overlay_kind, "features")
+        self.assertNotEqual(app.overlay.group_name, "Display")
+        self.assertTrue(app.engine.cmds.empty())
+        self.assertFalse(app.state.peak_hold)
+
+    def test_changed_toggle_refreshes_before_enter_or_shortcut_can_run(self):
+        for profile, mode, group, field, key, before, after, command in (
+            (AIOV2_PROFILE, "FM", "Audio", "fm_muted", "m", "Mute audio", "Unmute audio", ("fm_mute", ())),
+            (C5_PROFILE, "LIVE", "Session", "paused", "SPACE", "Pause reception", "Resume reception",
+             ("control", ("SPACE",))),
+        ):
+            for activation in ("ENTER", key):
+                with self.subTest(mode=mode, activation=activation):
+                    app = self.app(profile, mode=mode)
+                    setattr(app.state, field, False)
+                    app.handle_key("/")
+                    self.select(app, group, key)
+                    app.draw()
+                    self.assertEqual(app.overlay.action.label, before)
+                    setattr(app.state, field, True)  # A queued toggle finishes after drawing.
+                    app.handle_key(activation)
+                    self.assertEqual(app.overlay_kind, "features")
+                    self.assertEqual(app.overlay.action.label, after)
+                    self.assertTrue(app.engine.cmds.empty())
+                    app.draw()
+                    self.assertIn(after, app.scr.dump_text())
+                    app.handle_key("ENTER")
+                    self.assertIsNone(app.overlay)
+                    self.assertEqual(app.engine.cmds.get_nowait(), command)
+                    self.assertTrue(app.engine.cmds.empty())
+
+    def test_radio_change_cannot_reinterpret_wifi_scan_as_voice_mode(self):
+        for keep_open in (False, True):
+            with self.subTest(keep_open=keep_open):
+                app = self.app(mode="LIVE")
+                app.handle_key("/")
+                self.select(app, "Wi-Fi", "5")
+                app.draw()
+                if not keep_open:
+                    app.handle_key("ESC")
+                app.state.profile = AIOV2_PROFILE
+                app.state.band = AIOV2_PROFILE.default_band
+                app.state.centre_mhz = 98
+                app.handle_key("ENTER" if keep_open else "/")
+                self.assertEqual(app.overlay_kind, "features")
+                self.assertEqual(app.overlay.group_name, "Spectrum")
+                self.assertNotIn("Wi-Fi", dict(app.overlay.groups))
+                self.assertTrue(app.engine.cmds.empty())
+
+    def test_stale_click_coordinates_do_not_select_a_row_in_another_group(self):
+        app = self.app()
+        app.handle_key("/")
+        app.draw()
+        x, y, _, _ = app.overlay._targets[-1]
+        self.select(app, "Decoders", "4")
+        app._handle_mouse(0, x + 1, y + 1, True)
+        self.assertEqual(app.overlay.action.key, "4")
+        self.assertTrue(app.engine.cmds.empty())
+
+    def test_catalogue_reuses_unchanged_state_and_updates_visible_toggle_labels(self):
+        app = self.app(mode="LIVE")
+        app.state.peak_hold = False
+        with patch("hog.app.navigation.feature_groups", wraps=navigation.feature_groups) as catalogue:
+            app.handle_key("/")
+            app.draw()
+            app.draw()
+            app.state.centre_mhz += 1
+            app.draw()
+            self.assertEqual(catalogue.call_count, 1)
+            self.select(app, "Display", "p")
+            app.state.peak_hold = True
+            app.draw()
+            self.assertEqual(app.overlay.action.label, "Disable peak hold")
+            self.assertTrue(app.overlay.action.active)
+            app.show_labels = False
+            app.draw()
+            self.select(app, "Display", "w")
+            self.assertEqual(app.overlay.action.label, "Show labels")
+            app.state.paused = True
+            app.draw()
+            self.select(app, "Session", "SPACE")
+            self.assertEqual(app.overlay.action.label, "Resume reception")
+            self.assertEqual(catalogue.call_count, 4)
+        self.assertTrue(app.engine.cmds.empty())
+
+    def test_catalogue_updates_decoder_and_audio_state(self):
+        for profile, mode, group, field, key, label in (
+            (C5_PROFILE, "BLE", "Decoders", "ble_hop", "t", "Stop channel hopping"),
+            (AIOV2_PROFILE, "FM", "Audio", "fm_muted", "m", "Unmute audio"),
+        ):
+            with self.subTest(mode=mode):
+                app = self.app(profile, mode=mode)
+                setattr(app.state, field, False)
+                app.handle_key("/")
+                self.select(app, group, key)
+                app.draw()
+                setattr(app.state, field, True)
+                app.draw()
+                self.assertEqual(app.overlay.action.label, label)
+                self.assertTrue(app.overlay.action.active)
+                self.assertIn(label, app.scr.dump_text())
+                self.assertTrue(app.engine.cmds.empty())
 
 
 if __name__ == "__main__":

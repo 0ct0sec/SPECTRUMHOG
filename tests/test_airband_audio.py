@@ -12,6 +12,20 @@ from hog.proto import Capture, HogProtocolError, HogTimeout
 from hog.radios import AIOV2_PROFILE
 
 
+def airband_iq(modulation=0.0, amplitude=50.0, neighbors=False):
+    """One receive block with a carrier, optional speech tone and RF neighbors."""
+    t = np.arange(fm.BLOCK_SAMPLES) / fm.SAMPLE_RATE
+    signal = (amplitude * (1 + modulation * np.cos(2 * np.pi * 1000 * t))
+              * np.exp(2j * np.pi * 250_000 * t))
+    if neighbors:
+        for direction in (-1, 1):
+            signal += (30 * (1 + 0.3 * np.cos(2 * np.pi * 2000 * t))
+                       * np.exp(2j * np.pi * (250_000 + direction * 125_000 / 3) * t))
+    rng = np.random.default_rng(34)
+    signal += rng.normal(0, 2, len(t)) + 1j * rng.normal(0, 2, len(t))
+    return np.column_stack((signal.real, signal.imag)).round().clip(-128, 127).astype(np.int8).tobytes()
+
+
 class AirbandAudioTests(unittest.TestCase):
     def engine(self, delay=1.0):
         state = State(profile=AIOV2_PROFILE, mode="ADSB", connected=True,
@@ -110,6 +124,80 @@ class AirbandAudioTests(unittest.TestCase):
             self.assertLess(demod.squelch_closed_samples, fm.AUDIO_RATE)
         else:
             self.fail("scan did not resume after the transmission and reply wait")
+
+    def test_strong_silent_carrier_cannot_hold_the_scan_forever(self):
+        e = self.engine()
+        self.iq = airband_iq()
+        e._comms_once()
+        demod = e._fm_demod
+        self.assertGreater(demod.snr_db, 30)
+        for _ in range(20):
+            e._comms_once()
+            if not e.state.aircraft_scan_holding:
+                break
+        else:
+            self.fail("silent carrier kept the scan parked")
+        self.assertGreaterEqual(demod.squelch_closed_samples, fm.AUDIO_RATE)
+        self.assertEqual(e.state.fm_status, "Scanning airband 118-137 MHz")
+
+    def test_speech_on_an_existing_carrier_refreshes_the_reply_wait(self):
+        e = self.engine()
+        self.iq = airband_iq()
+        for _ in range(9):
+            e._comms_once()
+        demod = e._fm_demod
+        self.assertTrue(e.state.aircraft_scan_holding)
+        self.assertGreater(demod.squelch_closed_samples, fm.AUDIO_RATE * 0.4)
+        self.iq = airband_iq(modulation=0.3)
+        e._comms_once()
+        self.assertTrue(e.state.voice_squelch_open)
+        self.assertEqual(demod.squelch_closed_samples, 0)
+        self.assertEqual(e.state.fm_status, "Scan holding")
+        self.assertGreater(np.std(self.output.write.call_args.args[0]), 0.1)
+
+        # Key-up can outlast the speech. The same carrier must become quiet
+        # again and use the selected reply wait, without needing RF silence.
+        self.iq = airband_iq()
+        for _ in range(30):
+            e._comms_once()
+            if not e.state.aircraft_scan_holding:
+                self.assertGreaterEqual(demod.squelch_closed_samples, fm.AUDIO_RATE)
+                break
+            self.assertLess(demod.squelch_closed_samples, fm.AUDIO_RATE)
+        else:
+            self.fail("scan did not resume when speech ended on a keyed carrier")
+
+    def test_monitor_bypasses_speech_detection_without_restarting_audio(self):
+        e = self.engine()
+        self.iq = airband_iq()
+        for _ in range(3):
+            e._comms_once()
+        demod = e._fm_demod
+        self.assertFalse(e.state.voice_squelch_open)
+        e._apply("voice_squelch", (-8,))
+        self.iq = self.quiet_iq
+        e._comms_once()
+        self.assertIs(e._fm_demod, demod)
+        self.assertTrue(e.state.aircraft_listen)
+        self.assertFalse(e.state.aircraft_scan)
+        self.assertTrue(e.state.voice_squelch_open)
+        self.assertEqual(demod.squelch_closed_samples, 0)
+        self.assertGreater(np.std(self.output.write.call_args.args[0]), 0.01)
+
+    def test_speech_survives_both_nearby_reference_channels_being_occupied(self):
+        e = self.engine()
+        self.iq = airband_iq(modulation=0.5, amplitude=8, neighbors=True)
+        for _ in range(3):
+            e._comms_once()
+        self.assertTrue(e.state.aircraft_scan_holding)
+        self.assertTrue(e.state.voice_squelch_open)
+        self.assertGreater(e.state.fm_snr_db, 20)
+        self.assertEqual(e._fm_demod.squelch_closed_samples, 0)
+        audio = self.output.write.call_args.args[0]
+        self.assertGreater(np.std(audio), 0.2)
+        spectrum = np.abs(np.fft.rfft(audio))
+        peak_hz = np.fft.rfftfreq(len(audio), 1 / fm.AUDIO_RATE)[spectrum.argmax()]
+        self.assertAlmostEqual(peak_hz, 1000, delta=10)
 
     def test_parked_read_recovery_restarts_wait_only_after_a_valid_block(self):
         failures = (

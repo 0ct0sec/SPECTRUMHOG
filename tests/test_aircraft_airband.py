@@ -373,7 +373,8 @@ class AirbandEngineTests(unittest.TestCase):
         e._comms_once()
         self.assertEqual(e.radio.set_freq.call_args.args, (121.25,))
         self.assertEqual(e.radio.read_stream.call_args.args, (fm.BLOCK_SAMPLES, 0))
-        self.demod_class.assert_called_once_with("AM", fm.SAMPLE_RATE, 250000, 8)
+        self.demod_class.assert_called_once_with("AM", fm.SAMPLE_RATE, 250000, 8,
+                                                 speech_squelch=True)
         self.assertEqual(self.demod.process.call_args.kwargs, {"squelch_db": 8})
         self.assertEqual(self.output.write.call_count, 2)
         self.assertEqual(e.state.fm_status, "Listening")

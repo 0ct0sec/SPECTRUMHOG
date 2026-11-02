@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Streaming analog AM/NFM voice from the AIO's signed I/Q samples.
 
-The channel and two nearby noise-reference channels share the same filters.
+The channel and nearby noise-reference channels share the same filters.
 Squelch is a relative signal/noise estimate, not a calibrated RSSI or a
-digital-protocol detector. The quieter reference supplies the noise floor;
-interference in both references can still hold it closed.
+digital-protocol detector. The quietest reference supplies the noise floor;
+interference in every reference can still hold it closed.
 """
 from __future__ import annotations
 
@@ -30,8 +30,14 @@ class Demodulator:
     continuously; the gate has up to 3 dB hysteresis, a 100 ms hold and a short
     fade. Allow 20 ms for the power estimates to settle before opening on a
     new stream.
+    ``speech_squelch=True`` adds AM speech-band modulation detection and two
+    extra noise references for aircraft listening. A silent carrier cannot
+    sustain its gate; tones and modulated interference can still pass. RF
+    monitoring at 0 dB bypasses both checks. Ordinary AM/NFM stays RF gated.
+    Speech squelch buffers audio by another 5 ms to compensate for the
+    modulation filter's delay and retain the beginning of each syllable.
     The output gate follows the speech filter's 5 ms delay; ``snr_db`` and
-    ``squelch_open`` describe the latest sample before that delay.
+    ``squelch_open`` report detector state before output buffering.
     ``squelch_closed_samples`` counts consecutive closed-squelch samples at
     AUDIO_RATE, excluding startup settling. An open sample resets the count,
     including the gate's hold and continuous monitoring; empty input does
@@ -39,14 +45,17 @@ class Demodulator:
     """
 
     def __init__(self, mode="NFM", rate_hz=SAMPLE_RATE, offset_hz=250_000,
-                 squelch_db=8.0):
+                 squelch_db=8.0, *, speech_squelch=False):
         if mode not in ("NFM", "AM"):
             raise HogError("voice audio mode must be AM or NFM")
+        if speech_squelch and mode != "AM":
+            raise HogError("speech squelch needs AM audio")
         if rate_hz != SAMPLE_RATE:
             raise HogError("voice audio needs the 2.4 MS/s receiver rate")
         if not math.isfinite(offset_hz) or abs(offset_hz) > rate_hz / 2 - 120_000:
             raise HogError("voice channel is outside the sampled span")
         self.mode = mode
+        self.speech_squelch = bool(speech_squelch)
         self.rate_hz = rate_hz
         self.offset_hz = offset_hz
         self.squelch_db = self._threshold(squelch_db)
@@ -66,10 +75,24 @@ class Demodulator:
         # from silencing the wanted channel.
         self._noise_oscillator = np.exp(-2j * np.pi * np.arange(6) / 6).astype(np.complex64)
         self._noise_count = 0
+        # Airband's 8.33 kHz grid can put transmissions in both +/-40 kHz
+        # references. Two more independently filtered regions allow either
+        # of those neighbors to remain occupied without hiding wanted voice.
+        self._noise_outer = (tuple(fm._Decimator(channel_filter, 5, np.complex64)
+                                   for _ in range(2)) if speech_squelch else ())
+        self._outer_oscillator = np.exp(-2j * np.pi * np.arange(24) * 7 / 24).astype(np.complex64)
+        self._outer_count = 0
+        self._outer_power = (0.0, 0.0)
+        self._speech_power = 0.0
         speech_filter = (fm._lowpass(481, 3_000, AUDIO_RATE)
                          - fm._lowpass(481, 300, AUDIO_RATE))
         self._audio = fm._Decimator(speech_filter, 1, np.float32)
-        # The detector sees channel samples before the speech FIR delays
+        self._speech = fm._Decimator(speech_filter, 1, np.float32) if speech_squelch else None
+        # Modulation recognition has the same FIR delay as the output audio.
+        # Buffer audio by that additional 5 ms so recognition does not trim
+        # the beginning of a syllable on an already keyed, quiet carrier.
+        self._speech_delay = np.zeros((len(speech_filter) - 1) // 2, dtype=np.float32)
+        # The RF detector sees channel samples before the speech FIR delays
         # them. Delay its gain by the same amount, or an arriving carrier
         # opens the gate onto the preceding noise still inside that filter.
         self._gate_delay = np.full((len(speech_filter) - 1) // 2,
@@ -107,6 +130,12 @@ class Demodulator:
         noise = self._noise.process(wide * oscillator)
         noise_lower = self._noise_lower.process(wide * np.conj(oscillator))
         self._noise_count = (self._noise_count + len(wide)) % 6
+        if self.speech_squelch:
+            outer_indices = (np.arange(len(wide)) + self._outer_count) % 24
+            outer_oscillator = self._outer_oscillator[outer_indices]
+            noise_outer = np.abs(self._noise_outer[0].process(wide * outer_oscillator)) ** 2
+            noise_outer_lower = np.abs(self._noise_outer[1].process(wide * np.conj(outer_oscillator))) ** 2
+            self._outer_count = (self._outer_count + len(wide)) % 24
         channel = self._channel.process(wide)
         if not len(channel):
             return np.empty(0, dtype=np.float32)
@@ -120,8 +149,11 @@ class Demodulator:
             audio *= AUDIO_RATE / (2 * np.pi * 2_500)
         else:
             audio = np.abs(channel).astype(np.float32)
+        if self.speech_squelch:
+            modulation_power = self._speech.process(audio) ** 2
 
         smoothing = math.exp(-1 / (AUDIO_RATE * 0.020))
+        speech_smoothing = math.exp(-1 / (AUDIO_RATE * 0.010))
         deemphasis = math.exp(-1 / (AUDIO_RATE * 530e-6))
         dc = math.exp(-2 * np.pi * 30 / AUDIO_RATE)
         threshold_db = max(0.0, min(120.0, self.squelch_db))
@@ -133,6 +165,8 @@ class Demodulator:
         monitor = self.squelch_db <= 0
         power, background = self._signal_power, self._noise_power
         background_lower = self._noise_lower_power
+        outer, outer_lower = self._outer_power
+        speech_power = self._speech_power
         carrier, last = self._carrier, self._deemphasis
         xlast, ylast = self._dc_input, self._dc_output
         opened, hold, gate = self.squelch_open, self._hold, self._gate
@@ -146,8 +180,27 @@ class Demodulator:
             # Compare averaged power, not each sample's minimum: selecting
             # instantaneous minima would underestimate ordinary noise.
             reference = max(min(background, background_lower), 1e-12)
+            if self.speech_squelch:
+                outer = smoothing * outer + (1 - smoothing) * float(noise_outer[index])
+                outer_lower = smoothing * outer_lower + (1 - smoothing) * float(noise_outer_lower[index])
+                reference = max(min(background, background_lower, outer, outer_lower), 1e-12)
             above_open = power > reference * threshold
             above_close = power > reference * close_threshold
+            if self.speech_squelch:
+                # Measure unnormalized envelope modulation. Normalized audio
+                # alone makes a weak, noisy carrier look like loud speech.
+                # Use the output speech band: hum or a 4 kHz tone must not
+                # keep a channel open while its audible output is silent.
+                speech_power = (speech_smoothing * speech_power
+                                + (1 - speech_smoothing) * float(modulation_power[index]))
+                # Require modulation above envelope noise and a small
+                # fraction of RF power. Hysteresis and the existing hold
+                # bridge gaps between syllables; a silent carrier cannot
+                # keep refreshing that hold. Filtered envelope noise is
+                # roughly a third of reference RF power; require excess
+                # above it and at least 0.5% RMS modulation to open.
+                above_open &= speech_power > max(reference * 0.6, power * 0.005 ** 2)
+                above_close &= speech_power > max(reference * 0.45, power * 0.0035 ** 2)
             settling = settle > 0
             if settling:
                 # The first FIR transients can have a large power ratio even
@@ -186,14 +239,22 @@ class Demodulator:
 
         self._signal_power, self._noise_power = power, background
         self._noise_lower_power = background_lower
+        self._outer_power = outer, outer_lower
+        self._speech_power = speech_power
         self._carrier, self._deemphasis = carrier, last
         self._dc_input, self._dc_output = xlast, ylast
         self._hold, self._gate, self.squelch_open = hold, gate, opened
         self.squelch_closed_samples = closed_samples
         self._settle = settle
         reference = max(min(background, background_lower), 1e-12)
+        if self.speech_squelch:
+            reference = max(min(background, background_lower, outer, outer_lower), 1e-12)
         self.snr_db = max(-60.0, min(60.0, 10 * math.log10(max(power, 1e-18) / reference)))
         audio = self._audio.process(audio)
+        if self.speech_squelch:
+            pending_audio = np.concatenate((self._speech_delay, audio))
+            self._speech_delay = pending_audio[len(audio):].copy()
+            audio = pending_audio[:len(audio)]
         pending_gains = np.concatenate((self._gate_delay, gains))
         self._gate_delay = pending_gains[len(gains):].copy()
         return (np.clip(audio, -1, 1) * pending_gains[:len(gains)]).astype(np.float32)

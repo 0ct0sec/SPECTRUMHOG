@@ -4,8 +4,9 @@
 The scan covers 118.000 to 136.975 MHz on the 8.33 kHz carrier grid,
 including every 25 kHz channel. A scan pass tunes a few 2 MHz windows and compares
 every channel in each window with its own local noise floor from one short
-I/Q capture; it stops on channels above the squelch threshold. Activity above
-the threshold is a signal/noise estimate, not identification of a station.
+I/Q capture; it stops on channels above the squelch threshold with detectable
+AM audio modulation. This is an activity estimate, not station identification
+or speech recognition.
 """
 from __future__ import annotations
 
@@ -33,6 +34,7 @@ _GUARD_HZ = 6_000            # excluded from the local floor around the carrier
 _FLOOR_HZ = 150_000          # local floor window either side of the carrier
 _DC_HZ = 5_000               # tuner DC residue excluded from the floor
 _FFT_WINDOW = np.hanning(_NFFT).astype(np.float32)
+_FFT_WINDOW_POWER = float(np.dot(_FFT_WINDOW, _FFT_WINDOW))
 
 
 @lru_cache(maxsize=1)
@@ -83,13 +85,51 @@ def _channel_bins(rate_hz, centre_mhz, carriers):
     return tuple(bins)
 
 
+def _modulated(spectrum, rate_hz, offset_hz, noise, window_power):
+    """Require AM envelope energy above noise in the 300 Hz to 3 kHz band.
+
+    The full-capture Hann taper prevents an off-bin, unmodulated carrier's
+    spectral leakage from masquerading as audio. Extract just one channel
+    into a small inverse FFT; carrier tuning error then changes phase, not
+    its envelope. The surrounding noise estimate has the same units as the
+    scan's short FFT and is converted to expected real envelope-band power.
+    """
+    count = len(spectrum)
+    bin_hz = rate_hz / count
+    centre = round(offset_hz / bin_hz)
+    width = int(_SIGNAL_HZ / bin_hz)
+    bins = np.arange(-width, width + 1)
+    # Enough output bandwidth for the envelope, without a full-rate IFFT
+    # for every candidate. All retained RF bins fit below its Nyquist limit.
+    size = max(64, 1 << (4 * width + 1).bit_length())
+    channel = np.zeros(size, dtype=np.complex128)
+    channel[bins % size] = spectrum[(centre + bins) % count] * (size / count)
+    envelope = np.abs(np.fft.ifft(channel))
+    audio_power = np.abs(np.fft.rfft(envelope)) ** 2
+    frequencies = np.arange(len(audio_power)) * bin_hz
+    # Very short probes cannot resolve the lower speech frequencies from
+    # the taper itself. Exclude its first three bins as well as subaudio.
+    speech = (frequencies >= max(300, 3 * bin_hz)) & (frequencies <= 3_000)
+    if not np.any(speech):
+        return False
+    modulation = float(2 * audio_power[speech].sum() / size ** 2)
+    expected_noise = (noise / _FFT_WINDOW_POWER * speech.sum() * bin_hz
+                      / rate_hz * window_power)
+    # Noise contributes to the envelope even on a strong silent carrier.
+    # Require 3 dB above that expectation and at least 0.5% RMS modulation;
+    # a carrier's level alone must never establish speech activity.
+    return modulation > max(2 * expected_noise, float(np.mean(envelope ** 2)) * 0.005 ** 2)
+
+
 def activity(iq, rate_hz, centre_mhz, carriers, threshold_db):
     """Channels above threshold as (MHz, SNR dB), strongest first.
 
     Each channel's power is the mean within +-3.5 kHz of its carrier; its floor
     is the median power within +-150 kHz, excluding the channel itself and the
-    tuner DC residue. Noise alone measures about 0 dB. Channels outside the
-    sampled span are ignored.
+    tuner DC residue. Noise alone measures about 0 dB. Above-threshold
+    candidates also need AM envelope modulation above the estimated noise
+    in the speech band. This rejects silent carriers without identifying
+    speech or a station. Channels outside the sampled span are ignored.
     """
     if not math.isfinite(threshold_db) or not math.isfinite(rate_hz) or rate_hz <= 0:
         return []
@@ -100,10 +140,16 @@ def activity(iq, rate_hz, centre_mhz, carriers, threshold_db):
     blocks = samples[:count * _NFFT].reshape(count, _NFFT)
     power = np.mean(np.abs(np.fft.fftshift(np.fft.fft(blocks * _FFT_WINDOW, axis=1), axes=1)) ** 2, axis=0)
     hits = []
+    spectrum = None
     for carrier, signal, floor in _channel_bins(rate_hz, centre_mhz, tuple(carriers)):
         noise = max(float(np.median(power[floor])), 1e-12)
         snr_db = 10 * math.log10(max(float(power[signal].mean()), 1e-12) / noise)
         if snr_db >= threshold_db:
-            hits.append((carrier, round(snr_db, 1)))
+            if spectrum is None:
+                window = np.hanning(len(blocks) * _NFFT)
+                spectrum = np.fft.fft(samples[:len(window)] * window)
+                window_power = float(np.mean(window ** 2))
+            if _modulated(spectrum, rate_hz, (carrier - centre_mhz) * 1e6, noise, window_power):
+                hits.append((carrier, round(snr_db, 1)))
     hits.sort(key=lambda hit: (-hit[1], hit[0]))
     return hits

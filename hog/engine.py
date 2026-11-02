@@ -1508,7 +1508,7 @@ class Engine(threading.Thread):
                 self._fm_output.start()
             if self._fm_demod is None:
                 self._fm_demod = voice.Demodulator("AM", cap.rate_hz, -fm.LO_OFFSET_MHZ * 1e6,
-                                                   s.voice_squelch_db)
+                                                   s.voice_squelch_db, speech_squelch=True)
             audio = self._fm_demod.process(cap.iq, squelch_db=s.voice_squelch_db)
             resume = False
             with self.lock:

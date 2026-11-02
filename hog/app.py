@@ -746,6 +746,44 @@ class App:
             self.overlay_kind = ""
             self.handle_key(action.key)
 
+    def _refresh_overlay(self):
+        """Reflow panel content before drawing or applying scroll commands."""
+        scr, s = self.scr, self.state
+        profile, mode = s.profile, s.mode
+        if self.overlay_kind == "features":
+            self.overlay.refresh(self._feature_groups())
+            self._feature_context = (profile.key, mode)
+        elif self.overlay_kind == "help" and (self._help_width != scr.w or self._help_mode != mode
+                                              or self._help_profile != profile.key):
+            # Two columns were chosen for the width at opening time; a
+            # narrower terminal clipped the right column. Auto-detection
+            # can also change receivers while help is already open.
+            self._refresh_help_overlay()
+        elif self.overlay_kind == "radio":
+            self.overlay.width = min(scr.w - 4, 66)
+            self.overlay.lines = self._radio_lines()
+        elif self.overlay_kind == "survey":
+            self.overlay.width = min(scr.w - 4, 66)
+            self.overlay.lines = self._survey_lines()
+        elif self.overlay_kind == "log":
+            self._refresh_log_overlay()
+        elif self.overlay_kind == "aps":
+            self._refresh_ap_overlay()
+        elif self.overlay_kind == "capture":
+            self.overlay.lines = self._capture_lines()
+        elif self.overlay_kind == "channels":
+            self._refresh_channel_overlay()
+        elif self.overlay_kind == "signals":
+            self._refresh_signal_overlay()
+        elif self.overlay_kind == "signal_info":
+            self._refresh_signal_info()
+        elif self.overlay_kind == "vtx":
+            self._refresh_vtx_overlay()
+        elif self.overlay_kind == "airband":
+            self._refresh_airband_overlay()
+        elif self.overlay_kind == "aircraft":
+            self._refresh_aircraft_overlay()
+
     def _refresh_log_overlay(self):
         with self.lock:
             lines = list(self.state.log)[-60:]
@@ -1142,6 +1180,7 @@ class App:
         if key in ("CTRL-C", "F10"):
             self.quit = True
             return
+        self._apply_resize()
         if self.scr.w < 40 or self.scr.h < 12:
             if key in ("q", "F10"):
                 self.quit = True
@@ -1274,6 +1313,7 @@ class App:
             elif self.overlay_kind == "survey" and key in ("b", "d", "LEFT", "RIGHT"):
                 e.post("survey_control", key)
             elif key in ("UP", "DOWN", "PGUP", "PGDN", "HOME", "END"):
+                self._refresh_overlay()
                 page = self.overlay.page_rows(self.scr)
                 step = {"UP": -1, "DOWN": 1, "PGUP": -page, "PGDN": page,
                         "HOME": -10 ** 9, "END": 10 ** 9}[key]
@@ -1759,13 +1799,19 @@ class App:
             self.hi_db = max(0.85 * self.hi_db + 0.15 * hi, top + 1.0)
         return self.lo_db, self.hi_db
 
-    def draw(self):
+    def _apply_resize(self):
         if self.resized:
-            # Consume the request just before drawing, including a SIGWINCH
-            # delivered while waiting for input. A later signal stays pending
-            # for the next frame instead of being erased after flush().
+            # Update input bounds without refreshing actions the user has
+            # not seen yet. A later signal remains pending for the next frame.
             self.resized = False
             self.scr.resize()
+            self._plot = None
+            self._aircraft_targets = []
+            self._aircraft_table = None
+            self._aircraft_timeline = None
+
+    def draw(self):
+        self._apply_resize()
         scr, s = self.scr, self.state
         scr.clear()
         self._plot = None
@@ -2001,39 +2047,7 @@ class App:
             t = " %s " % self.toast
             scr.put(max(2, scr.w - 2 - len(t)), 2, t, theme.BLACK, theme.YELLOW, True, maxw=scr.w - 4)
         if self.overlay:
-            if self.overlay_kind == "features":
-                self.overlay.refresh(self._feature_groups())
-                self._feature_context = (profile.key, mode)
-            elif self.overlay_kind == "help" and (self._help_width != scr.w or self._help_mode != mode
-                                                  or self._help_profile != profile.key):
-                # Two columns were chosen for the width at opening time; a
-                # narrower terminal clipped the right column. Auto-detection
-                # can also change receivers while help is already open.
-                self._refresh_help_overlay()
-            elif self.overlay_kind == "radio":
-                self.overlay.width = min(scr.w - 4, 66)
-                self.overlay.lines = self._radio_lines()
-            elif self.overlay_kind == "survey":
-                self.overlay.width = min(scr.w - 4, 66)
-                self.overlay.lines = self._survey_lines()
-            elif self.overlay_kind == "log":
-                self._refresh_log_overlay()
-            elif self.overlay_kind == "aps":
-                self._refresh_ap_overlay()
-            elif self.overlay_kind == "capture":
-                self.overlay.lines = self._capture_lines()
-            elif self.overlay_kind == "channels":
-                self._refresh_channel_overlay()
-            elif self.overlay_kind == "signals":
-                self._refresh_signal_overlay()
-            elif self.overlay_kind == "signal_info":
-                self._refresh_signal_info()
-            elif self.overlay_kind == "vtx":
-                self._refresh_vtx_overlay()
-            elif self.overlay_kind == "airband":
-                self._refresh_airband_overlay()
-            elif self.overlay_kind == "aircraft":
-                self._refresh_aircraft_overlay()
+            self._refresh_overlay()
             self.overlay.draw(scr)
         scr.flush()
 

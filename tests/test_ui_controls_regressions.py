@@ -210,6 +210,69 @@ class UIControlsRegressionTests(unittest.TestCase):
         app.draw()
         self.assertIn("AP 4", app.scr.dump_text())
 
+    def test_scrolling_after_resize_matches_a_redraw_before_input(self):
+        for kind in ("help", "radio", "survey", "log"):
+            for keys in (("END",), ("END", "PGUP"), ("HOME", "PGDN")):
+                for size in ((40, 12), (80, 24), (124, 27)):
+                    with self.subTest(kind=kind, keys=keys, size=size):
+                        apps = [self.app(), self.app()]
+                        for app in apps:
+                            app.state.log.extend(
+                                "Receiver disconnected while waiting for a complete spectrum; reconnecting now."
+                                for _ in range(20))
+                            app.open_overlay(kind)
+                            app.draw()
+                            app.scr.resize(size)
+                        batched, redrawn = apps
+                        redrawn.draw()
+                        for key in keys:
+                            batched.handle_key(key)
+                            redrawn.handle_key(key)
+                        batched.draw()
+                        redrawn.draw()
+                        self.assertEqual(batched.overlay.scroll, redrawn.overlay.scroll)
+                        self.assertEqual(batched.overlay.lines, redrawn.overlay.lines)
+
+    def test_pending_terminal_resize_is_applied_before_scroll_input(self):
+        app = self.app()
+        app.open_overlay("help")
+        app.draw()
+        app.resized = True
+        with patch("hog.screen.os.get_terminal_size", return_value=(40, 12)):
+            app.handle_key("END")
+        app.draw()
+        self.assertEqual((app.scr.w, app.scr.h), (40, 12))
+        self.assertEqual(app.overlay.scroll, len(app.overlay.lines) - app.overlay.page_rows(app.scr))
+
+    def test_pending_resize_to_tiny_terminal_preserves_modal_input(self):
+        app = self.app()
+        app.open_overlay("survey")
+        panel = app.overlay
+        app.resized = True
+        with patch("hog.screen.os.get_terminal_size", return_value=(25, 8)):
+            app.handle_key("ENTER")
+        self.assertIs(app.overlay, panel)
+        self.assertTrue(app.engine.cmds.empty())
+        app.draw()
+        self.assertIn("Resize to at least 40x12", app.scr.dump_text())
+
+    def test_pending_resize_keeps_stale_feature_actions_from_running(self):
+        app = self.app()
+        app.state.profile = AIOV2_PROFILE
+        app.state.band, app.state.mode = "fm", "FM"
+        app.open_overlay("features")
+        menu = app.overlay
+        menu.selected = next(i for i, action in enumerate(menu.actions) if action.key == "m")
+        app.draw()
+        self.assertEqual(menu.action.label, "Mute audio")
+        app.state.fm_muted = True
+        app.resized = True
+        with patch("hog.screen.os.get_terminal_size", return_value=(80, 24)):
+            app.handle_key("ENTER")
+        self.assertIs(app.overlay, menu)
+        self.assertEqual(menu.action.label, "Unmute audio")
+        self.assertTrue(app.engine.cmds.empty())
+
     def test_ble_device_identity_and_level_fit_compact_and_wide_screens(self):
         for width in (40, 80, 124):
             with self.subTest(width=width):

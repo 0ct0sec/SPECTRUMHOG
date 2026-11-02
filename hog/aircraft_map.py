@@ -315,6 +315,35 @@ def _geography_raster(geography, receiver, columns, rows, scale, cell_px):
     return overlay.raster.levels
 
 
+@lru_cache(maxsize=4)
+def _geography_pixels(geography, receiver, columns, rows, scale, reserved):
+    """Cache the block basemap, also needed when a native overlay is refused."""
+    pixels = Pixels(columns * SUBCOLS, rows * SUBROWS)
+    cx, cy = (pixels.w - 1) / 2, (pixels.h - 1) / 2
+    east_scale, north_scale = scale * SUBCOLS, scale * SUBROWS / 2
+    water_labels = []
+    # Draw coasts above inland detail; skip movements within coarse pixels.
+    for feature in sorted(geography.polylines, key=lambda line: line.kind == "coast"):
+        previous, label_point = None, None
+        for lat, lon in feature.points:
+            offset = project(receiver, lat, lon)
+            current = None if offset is None else (
+                round(cx + offset[0] * east_scale), round(cy - offset[1] * north_scale))
+            if (current is not None and SUBCOLS <= current[0] < pixels.w - SUBCOLS
+                    and SUBROWS // 2 <= current[1] < pixels.h - SUBROWS // 2
+                    and _cell(current) not in reserved):
+                label_point = current
+            if current is None or previous is None:
+                previous = current
+            elif abs(current[0] - previous[0]) > 1 or abs(current[1] - previous[1]) > 1:
+                pixels.line(*previous, *current, _MAP_COLORS.get(feature.kind, theme.GRID))
+                previous = current
+        if feature.kind in ("river", "lake") and feature.name and label_point is not None:
+            water_labels.append((feature.name, label_point))
+    # Callers add changing trails and landmarks to independent mutable rows.
+    return tuple(tuple(row) for row in pixels.data), tuple(water_labels)
+
+
 def _trail(pixels, segments, point):
     """Only draw received observations; gaps stay separate."""
     for segment in segments:
@@ -435,23 +464,9 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         if line_overlay is not None:
             line_overlay.raster.levels[:] = _geography_raster(
                 geography, tuple(receiver), mw, mh, scale, scr.cell_px)
-        # Draw coasts above inland detail. Native graphics retain fractional
-        # geometry; the block fallback skips movements within coarse pixels.
-        for feature in sorted(geography.polylines, key=lambda line: line.kind == "coast"):
-            previous, label_point = None, None
-            for lat, lon in feature.points:
-                current = point(lat, lon)
-                if current is not None:
-                    current = tuple(map(round, current))
-                    if inside(current):
-                        label_point = current
-                if current is None or previous is None:
-                    previous = current
-                elif abs(current[0] - previous[0]) > 1 or abs(current[1] - previous[1]) > 1:
-                    pixels.line(*previous, *current, _MAP_COLORS.get(feature.kind, theme.GRID))
-                    previous = current
-            if feature.kind in ("river", "lake") and feature.name and label_point is not None:
-                water_labels.append((feature.name, label_point))
+        base_pixels, water_labels = _geography_pixels(
+            geography, tuple(receiver), mw, mh, scale, frozenset(reserved))
+        pixels.data = [list(row) for row in base_pixels]
         rank_limit = 10 if radius_nm <= 25 else 7 if radius_nm <= 100 else 4
         for landmark in geography.landmarks:
             p = point(landmark.lat, landmark.lon)

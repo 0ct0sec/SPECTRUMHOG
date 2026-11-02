@@ -609,7 +609,7 @@ class C5Radio:
         self.tickle = True
         self._quiet_since = None
 
-    def _stop_stream(self, end_token: str, frame_reader: Callable[[list], None], timeout: float = 5.0):
+    def _stop_stream(self, end_token: str, frame_reader: Callable[[list], object], timeout: float = 5.0):
         """Send a stop line, then consume frames until the END line."""
         if self._stream_end is not None and self._stream_end[0] == end_token:
             return self._stream_end[1]
@@ -636,7 +636,10 @@ class C5Radio:
                 # Once a frame header has declared a binary payload, a
                 # timeout leaves us inside that payload. Its remaining bytes
                 # cannot be searched for an END line; the link needs resync.
-                frame_reader(p)
+                if frame_reader(p) is None:
+                    # An unknown header may precede binary data. Searching
+                    # past it could promote payload bytes to an END reply.
+                    raise HogProtocolError("unexpected line while stopping %s: %s" % (end_token, line))
             raise HogTimeout("no END %s after STOP" % end_token)
         except HogCancelled:
             self._cancel_stream()

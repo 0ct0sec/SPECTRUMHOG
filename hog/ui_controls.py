@@ -62,7 +62,7 @@ def context_keys(profile_key, mode, *, spectrum_style="flat", show_spectrum=True
         tasks = [("Up/Dn", "select"), ("Enter", "info"), ("3", "live"),
                  ("L", "listen"), ("M", "unmute" if muted else "mute"), pause,
                  ("m", "list" if map_mode else "map"), ("[ ]", "rewind"),
-                 ("s", "sort"), ("f", "filter")]
+                 ("s", "sort"), ("f", "filter"), ("S", "stats"), ("A", "colours")]
         if map_mode and width < 74:
             # The compact map's footer has no room for its usual range hints.
             tasks = [("-/+", "range"), ("w", "labels"), tasks[1], tasks[0], *tasks[2:]]

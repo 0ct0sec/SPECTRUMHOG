@@ -11,7 +11,8 @@ class Action:
     active: bool = False
 
 
-def feature_groups(state, *, spectrum_style="flat", labels=True, map_mode=False):
+def feature_groups(state, *, spectrum_style="flat", labels=True, map_mode=False,
+                   altitude_colours=False, coverage=False):
     """Describe available tasks without changing receiver or display state.
 
     Mode launchers remain discoverable in their own task group. Controls for
@@ -72,6 +73,10 @@ def feature_groups(state, *, spectrum_style="flat", labels=True, map_mode=False)
                 Action("f", "Filter aircraft", "Cycle all, positioned, airborne and ground reports."),
                 Action("M", "Unmute aircraft cues" if state.fm_muted else "Mute aircraft cues",
                        "Toggle arrival/departure callouts; shares the audio mute and volume.", state.fm_muted),
+                Action("S", "Session statistics",
+                       "Totals, peaks, altitude bands and observed coverage for this run."),
+                Action("A", "Plain aircraft colours" if altitude_colours else "Colour by altitude",
+                       "Colour aircraft by reported altitude band; emergencies stay red.", altitude_colours),
             ]
             if map_mode:
                 aircraft += [
@@ -79,6 +84,8 @@ def feature_groups(state, *, spectrum_style="flat", labels=True, map_mode=False)
                     Action("+", "Zoom in", "Show a narrower aircraft map range."),
                     Action("w", "Hide map labels" if labels else "Show map labels",
                            "Toggle labels on the aircraft map.", labels),
+                    Action("o", "Hide coverage outline" if coverage else "Show coverage outline",
+                           "Outline this session's farthest report in each bearing sector.", coverage),
                 ]
             aircraft += [
                 Action("[", "Rewind 10 seconds", "Inspect retained aircraft history; reception continues."),

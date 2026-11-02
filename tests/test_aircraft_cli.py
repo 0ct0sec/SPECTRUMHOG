@@ -172,3 +172,33 @@ class AircraftLaunchTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AircraftLogLaunchTests(unittest.TestCase):
+    def test_aircraft_log_opens_before_launch_and_reaches_the_app(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "log.jsonl")
+            app = mock.Mock(state=State())
+            with mock.patch("hog.app.App", return_value=app):
+                self.assertEqual(main(["--frames", "1", "--radio", "aiov2", "--mode", "ADSB",
+                                       "--aircraft-log", path]), 0)
+            self.assertEqual(app.aircraft_log.path, path)
+            self.assertTrue(app.aircraft_log.active)
+            app.aircraft_log.close()
+            self.assertTrue(os.path.exists(path))
+            for args in (["--radio", "aiov2", "--aircraft-log", directory],
+                         ["--radio", "c5", "--aircraft-log", path],
+                         ["--demo", "--aircraft-log", path],
+                         ["--list-devices", "--aircraft-log", path]):
+                with self.subTest(args=args), mock.patch("hog.app.App") as unused, \
+                        contextlib.redirect_stderr(io.StringIO()) as stderr:
+                    with self.assertRaises(SystemExit):
+                        main(["--frames", "1", *args])
+                    unused.assert_not_called()
+                self.assertIn("--aircraft-log", stderr.getvalue())
+        app = mock.Mock(state=State())
+        with mock.patch("hog.app.App", return_value=app):
+            self.assertEqual(main(["--frames", "1", "--radio", "aiov2", "--mode", "ADSB"]), 0)
+        self.assertIsNone(app.aircraft_log)

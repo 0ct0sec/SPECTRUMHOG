@@ -82,6 +82,19 @@ class LaunchTests(unittest.TestCase):
         self.assertIn(directory, result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 
+    def test_runtime_file_errors_cannot_emit_terminal_controls(self):
+        from hog.engine import State
+        error = OSError("cannot save \x1b[2Jframe\nnext\x07")
+        with mock.patch("hog.app.App") as app, contextlib.redirect_stderr(io.StringIO()) as stderr:
+            app.return_value.state = State()
+            app.return_value.run.side_effect = error
+            self.assertEqual(main(["--demo", "--frames", "1"]), 1)
+        diagnostic = stderr.getvalue()
+        self.assertIn("cannot save", diagnostic)
+        self.assertNotIn("\x1b", diagnostic)
+        self.assertNotIn("\x07", diagnostic)
+        self.assertEqual(len(diagnostic.splitlines()), 1)
+
 
 class RadioSelectionTests(unittest.TestCase):
     def launch(self, args, port=None, count=1, detection_error=None):

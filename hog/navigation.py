@@ -17,7 +17,7 @@ class FeatureMenu(widgets.Overlay):
         self._targets = []
         self._group_targets = []
         self._detail_cache = None
-        self.lines = [action.label for action in self.actions]
+        self._restore()
 
     @property
     def group_name(self):
@@ -37,6 +37,11 @@ class FeatureMenu(widgets.Overlay):
 
     def _restore(self):
         key, scroll = self._positions.get(self.group_name, (None, 0))
+        if key is None:
+            # Start on the current mode, without jumping to enabled toggles
+            # such as automatic gain or peak hold in the settings groups.
+            key = next((action.key for action in self.actions
+                        if action.active and action.key.isdigit()), None)
         self.selected = next((i for i, action in enumerate(self.actions) if action.key == key), 0)
         self.scroll = scroll if key is not None else 0
         self.lines = [action.label for action in self.actions]

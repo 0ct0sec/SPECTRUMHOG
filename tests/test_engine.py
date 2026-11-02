@@ -774,6 +774,32 @@ class TuningKeyTests(unittest.TestCase):
         app.engine._drain_cmds()
         self.assertEqual(app.state.centre_mhz, 4790)
 
+    def test_averaging_cycle_keeps_c5_snapshots_inside_their_capture(self):
+        # SPEC takes nfft * navg <= 16380 samples; 1024 x 16 made the C5
+        # answer ERR spec_args to every live poll.
+        from hog.engine import snapshot_averages
+        from hog.radios import AIOV2_PROFILE
+        self.assertEqual(snapshot_averages(1024), (1, 2, 4, 8))
+        self.assertEqual(snapshot_averages(512), (1, 2, 4, 8, 16))
+        self.assertEqual(snapshot_averages(1024, AIOV2_PROFILE), (1, 2, 4, 8, 16))
+        app = self._app()
+        app.state.mode = "LIVE"
+        app.state.nfft, app.state.navg = 1024, 8
+        app.handle_key("v")
+        app.engine._drain_cmds()
+        self.assertEqual(app.state.navg, 1)
+        app.state.nfft, app.state.navg = 512, 16
+        app.handle_key("n")
+        app.engine._drain_cmds()
+        self.assertEqual((app.state.nfft, app.state.navg), (1024, 8))
+        self.assertFalse(app.engine._apply("navg", (16,)))
+        self.assertIn("at most 8 averages", app.state.error)
+        self.assertEqual(app.state.navg, 8)
+        app.state.profile = AIOV2_PROFILE
+        app.handle_key("v")
+        app.engine._drain_cmds()
+        self.assertEqual(app.state.navg, 16)
+
     def test_panorama_arrows_stay_in_the_band(self):
         app = self._app()
         app.state.mode = "PANO"

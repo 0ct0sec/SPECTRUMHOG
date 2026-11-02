@@ -23,6 +23,10 @@ class RadioProfile:
     # a few milliseconds and needs a limit, or the engine spins at hundreds of
     # spectra per second for a terminal that draws twelve frames.
     live_period_s: float = 0.0
+    # Largest nfft * navg one snapshot spectrum may take; zero is unlimited.
+    # The C5's three-argument SPEC captures at most 16380 samples and does
+    # not advertise that in LIMITS?; it answers ERR spec_args beyond it.
+    snapshot_samples: int = 0
 
 
 C5_BANDS = {
@@ -37,6 +41,7 @@ C5_PROFILE = RadioProfile(
     default_band="2.4", tune_step=1.0, frequency_digits=0,
     modes=("PANO", "LIVE", "BLE", "WIFI", "VTX"), continuous=True,
     capture_description="SPECTRUMHOG capture from XIAO ESP32-C5 (device I/Q orientation: negate Q)",
+    snapshot_samples=16380,
 )
 
 

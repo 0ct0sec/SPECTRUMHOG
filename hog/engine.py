@@ -44,6 +44,7 @@ WIFI24[14] = 2484
 BLE_ADV = {37: 2402, 38: 2426, 39: 2480}
 RATES = [0, 1, 2, 3, 4, 5]
 NFFTS = [256, 512, 1024]
+NAVGS = (1, 2, 4, 8, 16)
 BANDWIDTHS = [0, 11, 16, 24, 32, 40]
 SURVEY_DWELLS = (20, 60, 120, 250, 500, 1000, 1500)
 VTX_DWELLS = (0.8, 1.6, 3.2)
@@ -134,6 +135,16 @@ def airband_step(mhz: float, key: str) -> float:
     index = round((mhz - AIRBAND_MIN_MHZ) * grid) + delta
     value = AIRBAND_MIN_MHZ + index / grid
     return round(max(VOICE_MIN_MHZ, min(VOICE_MAX_MHZ, value)), 6)
+
+
+def snapshot_averages(nfft: int, profile=C5_PROFILE) -> tuple:
+    """Averaging choices a snapshot spectrum of this size may request.
+
+    The C5's SPEC takes nfft * navg <= 16380 samples, so 1024 points stop at
+    8 averages; sending 16 made the firmware answer ERR spec_args to every
+    live poll, and LIMITS? does not advertise the bound."""
+    limit = profile.snapshot_samples
+    return tuple(navg for navg in NAVGS if not limit or nfft * navg <= limit) or NAVGS[:1]
 
 
 def continuous_params(rate: int, nfft: int):
@@ -402,7 +413,7 @@ class Engine(threading.Thread):
             "b": ("bandwidth", s.profile.bandwidths, 0),
             "r": ("rate", tuple(s.profile.rates), 0),
             "n": ("nfft", NFFTS, 1024),
-            "v": ("navg", (1, 2, 4, 8, 16), 4),
+            "v": ("navg", snapshot_averages(s.nfft, s.profile), 4),
         }
         if key in cycles:
             field, values, fallback = cycles[key]
@@ -656,6 +667,9 @@ class Engine(threading.Thread):
                 raise HogError("unsupported sample rate for %s" % s.profile.key)
             if cmd == "bandwidth" and args[0] not in s.profile.bandwidths:
                 raise HogError("unsupported bandwidth for %s" % s.profile.key)
+            if cmd == "navg" and args[0] not in snapshot_averages(s.nfft, s.profile):
+                raise HogError("%s snapshots at %d points take at most %d averages" % (
+                    s.profile.key, s.nfft, max(snapshot_averages(s.nfft, s.profile))))
             if cmd == "vtx_open":
                 with self.lock:
                     if s.mode != "VTX":
@@ -882,6 +896,10 @@ class Engine(threading.Thread):
                     if cmd in ("rate", "nfft", "navg", "continuous") and getattr(s, cmd) != args[0] and s.mode == "LIVE":
                         s.wf_acc = None
                     setattr(s, cmd, args[0])
+                    if cmd == "nfft" and s.navg not in snapshot_averages(s.nfft, s.profile):
+                        # A larger FFT keeps the capture inside the receiver's
+                        # snapshot by taking fewer averages, not by failing.
+                        s.navg = max(snapshot_averages(s.nfft, s.profile))
                     if cmd in ("rate", "nfft", "continuous") or averaging_changed:
                         s.live_peak = None
                 return cmd in ("rate", "nfft", "navg", "continuous") and s.mode == "LIVE"
@@ -1074,6 +1092,8 @@ class Engine(threading.Thread):
                 configure_start(s, band, mode)
                 s.rate = s.rate if s.rate in profile.rates else next(iter(profile.rates))
                 s.bandwidth = s.bandwidth if s.bandwidth in profile.bandwidths else 0
+                if s.navg not in snapshot_averages(s.nfft, profile):
+                    s.navg = max(snapshot_averages(s.nfft, profile))
                 s.continuous = s.continuous and profile.continuous
                 s.pano = s.pano_peak = s.live = s.live_peak = s.wf_acc = None
                 s.pano_measurement = s.live_measurement = None

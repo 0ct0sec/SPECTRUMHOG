@@ -43,8 +43,12 @@ class BufferedControlTests(unittest.TestCase):
         self.assertEqual(self.app.state.gain, 56)
 
     def test_cycles_and_toggles_do_not_drop_repeats(self):
+        from hog.engine import snapshot_averages
+        # The C5 takes 8 averages at most with 1024 points, so that cycle has
+        # four entries rather than five.
+        averages = len(snapshot_averages(self.app.state.nfft, self.app.state.profile))
         for key, field, count in (("r", "rate", 6), ("n", "nfft", 3),
-                                  ("v", "navg", 5), ("b", "bandwidth", 6),
+                                  ("v", "navg", averages), ("b", "bandwidth", 6),
                                   ("TAB", "mode", 3)):
             with self.subTest(key=key):
                 before = getattr(self.app.state, field)

@@ -671,8 +671,10 @@ cursor frequency stay visible at every supported size.
 The bottom bar prioritizes actions for the current view: tuning and pause for
 spectrum work, channel and hopping controls for BLE, and seek, volume, mute or
 squelch for audio. Pause/resume, mute/unmute and BLE hop/hold hints describe
-the next action. Live-only rate, FFT and averaging hints appear in live mode;
-the continuous acquisition hint appears only on the C5.
+the next action. Rate, FFT and averaging hints appear only in live mode.
+C5 continuous acquisition fixes FFT size and averaging, so those two controls
+appear only for snapshots; its sample rate remains adjustable. The continuous
+acquisition hint appears only on the C5.
 Use the feature menu for actions that do not fit the bottom bar.
 
 C5 keys inside the app (AIO differences are listed above):

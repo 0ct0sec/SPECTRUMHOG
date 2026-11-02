@@ -119,11 +119,12 @@ def feature_groups(state, *, spectrum_style="flat", labels=True, map_mode=False)
     if not aio and mode in ("PANO", "LIVE", "WIFI"):
         receiver.append(Action("b", "Analog bandwidth", "Cycle analog bandwidth; zero selects the widest."))
     if mode == "LIVE":
-        receiver += [
-            Action("r", "Sample rate", "Cycle the live spectrum sample rate."),
-            Action("n", "FFT size", "Cycle the live spectrum FFT size."),
-            Action("v", "Spectrum averages", "Cycle the number of spectra averaged per result."),
-        ]
+        receiver.append(Action("r", "Sample rate", "Cycle the live spectrum sample rate."))
+        if not (profile.continuous and state.continuous):
+            receiver += [
+                Action("n", "FFT size", "Cycle the live spectrum FFT size."),
+                Action("v", "Spectrum averages", "Cycle the number of spectra averaged per result."),
+            ]
         if profile.continuous:
             receiver.append(Action("t", "Use snapshot acquisition" if state.continuous else "Use continuous acquisition",
                                    "Switch between snapshot and continuous live spectrum acquisition.", state.continuous))

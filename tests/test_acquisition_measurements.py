@@ -134,6 +134,35 @@ class AcquisitionMeasurementsTests(unittest.TestCase):
                 self.assertIn("0/8s spectra", app.overlay.title)
                 self.assertEqual(app._occ.count(101), 1)
 
+    def test_averaging_change_starts_a_new_peak_hold(self):
+        app = self.app()
+        self.snapshot(app, True, 100)
+        self.assertEqual(float(app.state.live_peak.max()), -20)
+        app.engine._apply("navg", (8,))
+        self.assertIsNone(app.state.live_peak)
+        self.snapshot(app, False, 101)
+        np.testing.assert_array_equal(app.state.live_peak, np.full(256, -60.0))
+        self.assertEqual(app.state.live_measurement.key[-1], 8)
+
+    def test_averaging_change_in_panorama_drops_only_the_saved_live_peak(self):
+        app = self.app()
+        self.snapshot(app, True, 100)
+        app.engine._apply("mode", ("PANO",))
+        app.state.pano_peak = np.full(256, -30.0)
+        app.engine._apply("navg", (8,))
+        self.assertIsNone(app.state.live_peak)
+        np.testing.assert_array_equal(app.state.pano_peak, np.full(256, -30.0))
+
+    def test_ineffective_averaging_changes_preserve_peak_hold(self):
+        app = self.app()
+        self.snapshot(app, True, 100)
+        held = app.state.live_peak.copy()
+        app.engine._apply("navg", (app.state.navg,))
+        np.testing.assert_array_equal(app.state.live_peak, held)
+        app.state.continuous = True
+        app.engine._apply("navg", (8,))
+        np.testing.assert_array_equal(app.state.live_peak, held)
+
     def test_channel_panel_refreshes_levels_and_keeps_selected_channel(self):
         app = self.app()
         self.snapshot(app, True, 100)

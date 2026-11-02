@@ -1827,12 +1827,12 @@ class App:
                 for offset, line in enumerate(status_lines):
                     scr.put(ix + 1, iy + offset, line, theme.YELLOW if fm_seeking else theme.CYAN, maxw=iw - 2)
                 iy, ih = iy + len(status_lines), ih - len(status_lines)
-            if mode not in AUDIO_MODES or ih >= 9:
-                self._draw_spectrum_area(ix, iy, iw, ih, mode, band, pano, pano_peak, live, live_peak,
-                                         pano_f0, pano_f1, live_f0, live_f1, wf_row, aps,
-                                         centre, peak_hold, connected, err, acquisition, wf_acquired_at, waiting,
-                                         row_current=(spec is not None and measurement is not None and
-                                                      wf_acquired_at == measurement.acquired_at))
+            self._draw_spectrum_area(ix, iy, iw, ih, mode, band, pano, pano_peak, live, live_peak,
+                                     pano_f0, pano_f1, live_f0, live_f1, wf_row, aps,
+                                     centre, peak_hold, connected, err, acquisition, wf_acquired_at, waiting,
+                                     row_current=(spec is not None and measurement is not None and
+                                                  wf_acquired_at == measurement.acquired_at),
+                                     visible=(mode not in AUDIO_MODES or ih >= 9))
         # status + key bars. Trailing fields are dropped by the bar when the line is short.
         left = "%s │ %s" % (device or "no device", fw) if connected else (err or "connecting...")
         # Each mode reports the measurement it is actually taking. A survey is
@@ -1927,7 +1927,7 @@ class App:
     def _draw_spectrum_area(self, x, y, w, h, mode, band, pano, pano_peak, live, live_peak,
                             pano_f0, pano_f1, live_f0, live_f1, wf_row, aps,
                             centre, peak_hold, connected, err, acquisition, acquired_at=None, waiting="",
-                            row_current=False):
+                            row_current=False, visible=True):
         scr = self.scr
         if mode in ("PANO", "WIFI"):
             data, peak, f0, f1 = pano, pano_peak, pano_f0, pano_f1
@@ -1936,17 +1936,22 @@ class App:
         cursor = centre
         isometric = self.spectrum_style == "isometric"
         spec_h = max(6, int(h * 0.48))
+        if h >= 7:
+            spec_h = min(spec_h, h - 2)  # Keep one waterfall line at the minimum terminal size.
         if h >= 16:
             spec_h = min(spec_h, h - 6)
         wf_y = y + spec_h + 1
         wf_h = h - spec_h - 1
         plot_w = w - 6
-        self._plot = None if isometric else (x + 6, y, plot_w, h, f0, f1)
         kind = "PANO" if mode in ("PANO", "WIFI") else mode
-        wf_key = (kind, band if kind == "PANO" else "", round(f0, 6), round(f1, 6), plot_w, acquisition)
+        # History belongs to the acquisition, not the terminal geometry. Keep
+        # source bins intact so resizing or switching views cannot erase rows
+        # or repeatedly widen narrow peaks through max-resampling.
+        source_width = len(data) if data is not None else self.wf.width
+        wf_key = (kind, band if kind == "PANO" else "", round(f0, 6), round(f1, 6), acquisition)
         if self.wf_mode != wf_key:
-            if self.wf.width != plot_w:
-                self.wf.resize(plot_w)
+            if self.wf.width != source_width:
+                self.wf.resize(source_width)
             else:
                 self.wf.clear()
             self._wf_pending = None
@@ -1957,12 +1962,16 @@ class App:
                 # Keep a first row only when its acquisition metadata matches
                 # the validated spectrum. Unattributed buffers may be stale.
                 wf_row = None
+        elif self.wf.width != source_width:
+            self.wf.resize(source_width)
+            self._wf_pending = None
+            self._wf_pending_time = None
         now = time.monotonic()
         if wf_row is not None:
             # Pace the waterfall at about five rows per second. The engine has
             # already max-held everything since the previous frame, so a burst
             # between draws is not dropped on the way to this slower pace.
-            r = widgets.resample_max(np.asarray(wf_row, dtype=float), plot_w)
+            r = widgets.resample_max(np.asarray(wf_row, dtype=float), self.wf.width)
             self._wf_pending = r if self._wf_pending is None or len(self._wf_pending) != len(r) else np.fmax(self._wf_pending, r)
             self._wf_pending_time = now if acquired_at is None else acquired_at
         if self._wf_pending is not None and now - self._wf_last >= WF_ROW_S:
@@ -1970,6 +1979,12 @@ class App:
             self._wf_pending = None
             self._wf_pending_time = None
             self._wf_last = now
+        # Compact audio layouts still acquire history while their status takes
+        # the plot's space. Restoring the plot must show those received rows.
+        if not visible:
+            return
+        if not isometric and data is not None:
+            self._plot = (x + 6, y, plot_w, h, f0, f1)
         readout = ""
         if data is None:
             msg = waiting or ("waiting for the radio..." if connected else (err or "connecting to the radio..."))
@@ -1980,9 +1995,8 @@ class App:
                 scr.put(x + max(1, (w - len(line)) // 2), top + offset, line, theme.DIM, maxw=w - 2)
             lo, hi = self.lo_db, self.hi_db
         else:
-            cols = widgets.resample_max(data, plot_w)
-            pk = widgets.resample_max(peak, plot_w) if peak is not None and peak_hold else None
-            lo, hi = self._range(cols, pk)
+            pk = peak if peak is not None and peak_hold else None
+            lo, hi = self._range(data, pk)
             markers = []
             carrier_markers = []
             if self.show_labels:
@@ -2003,19 +2017,24 @@ class App:
                     markers.append(("%s %s" % (name, rssi) if name else rssi, a[1], _BW_COLOR.get(a[3], theme.LIME)))
             if isometric:
                 self._plot = spectrum_view.draw_isometric(
-                    scr, x, y + 1, w, h - 1, cols, self.wf, lo, hi, f0, f1,
+                    scr, x, y + 1, w, h - 1, data, self.wf, lo, hi, f0, f1,
                     cursor_mhz=cursor, peak=pk, markers=[*carrier_markers, *markers],
                     frequency_digits=self.state.profile.frequency_digits, now=now)
             else:
-                widgets.draw_spectrum(scr, x, y, w, spec_h, cols, lo, hi, f0, f1, pk, cursor, markers,
+                cols = widgets.resample_max(data, plot_w)
+                peak_cols = widgets.resample_max(pk, plot_w) if pk is not None else None
+                widgets.draw_spectrum(scr, x, y, w, spec_h, cols, lo, hi, f0, f1, peak_cols, cursor, markers,
                                       marks=[p.mhz for p in self.signals[:measure.AXIS_MARKS]],
                                       frequency_digits=self.state.profile.frequency_digits,
                                       priority_markers=carrier_markers)
-            if f1 > f0 and plot_w > 1 and f0 <= cursor <= f1:
-                i = max(0, min(plot_w - 1, int((cursor - f0) / (f1 - f0) * (plot_w - 1))))
-                if np.isfinite(cols[i]):
-                    readout = "%s %+.0f dB" % (widgets.fmt_mhz(cursor, max(1, self.state.profile.frequency_digits)), cols[i])
-                    if pk is not None and np.isfinite(pk[i]):
+            if f1 > f0 and len(data) and f0 <= cursor <= f1:
+                # The displayed bars max-hold whole frequency intervals. The
+                # readout is the source bin at the cursor, not a nearby peak
+                # that happens to share its screen column.
+                i = min(len(data) - 1, int((cursor - f0) / (f1 - f0) * len(data)))
+                if np.isfinite(data[i]):
+                    readout = "%s %+.0f dB" % (widgets.fmt_mhz(cursor, max(1, self.state.profile.frequency_digits)), data[i])
+                    if pk is not None and i < len(pk) and np.isfinite(pk[i]):
                         readout += "  pk %+.0f" % pk[i]
             elif f1 > f0 and not (f0 <= cursor <= f1):
                 readout = "%s outside" % widgets.fmt_mhz(cursor, max(1, self.state.profile.frequency_digits))

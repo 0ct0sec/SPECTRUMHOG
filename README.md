@@ -149,14 +149,21 @@ Press uppercase `V` to switch between the flat spectrum/waterfall and an
 isometric spectrum history. The display names the active view and receiver
 mode; switching views keeps tuning, acquisition and audio running. Frequency
 runs across the front axis, level rises vertically, and older spectra recede
-into the background. History uses the waterfall's acquired, max-held rows;
-depth follows row order, and age labels continue to advance while paused
-without adding samples. Traces and the receding grid use solid, anti-aliased
+into the background. History uses the waterfall's acquired, max-held rows.
+Compact isometric ridges combine neighboring rows with max-hold so brief
+signals survive reducing the number of visible ridges. Depth follows row order,
+and age labels continue to advance while paused without adding samples.
+Resizing preserves the original history bins and acquisition times, including
+while a compact audio layout hides the plot. The cursor's level readout uses
+its source bin; the displayed bars retain the strongest signal in each screen
+column. Traces and the receding grid use solid, anti-aliased
 Sixel lines on supported terminals, through the same graphics path as the
 aircraft icons. Other terminals use solid sextant blocks. Click or drag the
 front frequency axis to tune; the wheel and keyboard tuning still work.
 `p` shows peak hold, `w` toggles carrier candidates, and `x` clears history
 in either view. Levels remain relative dB. The same view is available on C5.
+See the spectrum view audit for fixes, validation and
+rendering costs.
 
 ### FM broadcast audio
 

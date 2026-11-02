@@ -177,6 +177,36 @@ class SpectrumViewTests(unittest.TestCase):
         self.assertEqual(screen.images, [])
         self.assertTrue(set(screen.dump_text()) & {graphics.sextant(mask) for mask in range(1, 64)})
 
+    def test_compact_history_keeps_transients_between_visible_ridges(self):
+        history = Waterfall(32)
+        for step in range(64):
+            history.push(np.full(32, np.nan), timestamp=100 + step * .2)
+        for native in (False, True):
+            with self.subTest(native=native):
+                empty = self.screen(40, 12)
+                empty.sixel, empty.cell_px = native, (8, 16) if native else None
+                draw_isometric(empty, 1, 1, 38, 7, np.full(32, np.nan), history,
+                               -70, 0, 99, 101, now=120)
+                for age in (1, 17, 31, 48, 62):
+                    with self.subTest(age=age):
+                        history.row_at(age)[12] = 0
+                        # Invalid bins in neighbouring acquisitions must not
+                        # swallow the one valid observation when rows merge.
+                        history.row_at(age - 1)[12] = np.inf
+                        rows, times = history.rows.copy(), history.times.copy()
+                        screen = self.screen(40, 12)
+                        screen.sixel, screen.cell_px = native, (8, 16) if native else None
+                        draw_isometric(screen, 1, 1, 38, 7, np.full(32, np.nan), history,
+                                       -70, 0, 99, 101, now=120)
+                        self.assertIn("history 7.4-20.0s ago", screen.dump_text())
+                        actual = screen.images if native else screen.cells
+                        baseline = empty.images if native else empty.cells
+                        self.assertTrue(actual != baseline, "acquired transient disappeared")
+                        np.testing.assert_equal(history.rows, rows)
+                        np.testing.assert_equal(history.times, times)
+                        history.row_at(age)[12] = np.nan
+                        history.row_at(age - 1)[12] = np.nan
+
     def test_sixel_refused_at_scrolling_row_preserves_fallback_and_hidden_labels(self):
         screens = []
         for cell_px in (None, (10, 22)):

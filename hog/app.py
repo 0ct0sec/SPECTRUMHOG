@@ -19,7 +19,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import aircraft, aircraft_history, aircraft_map, aircraft_map_data, aircraft_view, carriers, gps, measure, spectrum_view, theme, video, widgets
+from . import aircraft, aircraft_history, aircraft_map, aircraft_map_data, aircraft_view, carriers, gps, measure, navigation, spectrum_view, theme, video, widgets
 from .engine import (AUDIO_MODES, BLE_ADV, CONTROL_KEYS, Engine, State, VOICE_MAX_MHZ, VOICE_MIN_MHZ, VOICE_MODES,
                      WIFI24, continuous_params, rx_tunable)
 from .proto import clean_text
@@ -40,6 +40,7 @@ KEYMAP = {
 }
 HELP = [
     ("MODES", theme.OVERLAY_TITLE),
+    "  / or F2     feature menu: Receive, Inspect, Receiver, Display, Session",
     "  1 / 2       panorama 2.4 GHz / 5 GHz (device sweep, stitched)",
     "               the cursor is remembered for each band",
     "  3 / Enter   live spectrum at the cursor frequency",
@@ -107,6 +108,7 @@ _HELP_RIGHT = [
     "  [ ]        dB floor     { } ceiling",
     "  z          auto range",
     ("TOOLS", theme.OVERLAY_TITLE),
+    "  / or F2    grouped feature menu",
     "  s / o      signals (i info) / channels",
     "  c          capture I/Q     l  log",
     "  i          radio: status and LED",
@@ -139,6 +141,7 @@ def help_lines(width: int, aiov2: bool = False):
     if aiov2:
         lines = [
             ("AIO V2 / RTL-SDR", theme.OVERLAY_TITLE),
+            "/ or F2  feature menu: Receive, Inspect, Receiver, Display, Session",
             "1  FM panorama   2  next preset   3 / Enter  live",
             "4  FM audio (88-108 MHz, mono; needs aplay)",
             "5  NFM voice   6  AM voice (29.05-1740 MHz)",
@@ -250,6 +253,8 @@ class App:
         self.demo = demo
         self.overlay: Optional[widgets.Overlay] = None
         self.overlay_kind = ""
+        self._feature_group = 0
+        self._feature_context = None
         self._help_width = 0
         self.wf = widgets.Waterfall(10)
         self.spectrum_style = "flat"
@@ -473,6 +478,9 @@ class App:
             return
         if self.overlay is not None and self.tune_entry is None and down:
             wheel = btn & ~0b11100
+            if self.overlay_kind == "features" and wheel == 0:
+                self.overlay.click(x - 1, y - 1)
+                return
             if wheel in (64, 65):
                 if self.overlay_kind == "airband":
                     self.handle_key("RIGHT" if wheel == 64 else "LEFT")
@@ -611,7 +619,10 @@ class App:
             self.overlay_kind = kind
             self._refresh_airband_overlay()
             return
-        if kind == "vtx":
+        if kind == "features":
+            self.overlay = navigation.FeatureMenu(self._feature_groups(), self._feature_group)
+            self._feature_context = (s.profile.key, s.mode)
+        elif kind == "vtx":
             self.overlay = widgets.VideoOverlay()
             self.engine.post("vtx_open", *(() if mhz is None else (mhz,)))
         elif kind == "help":
@@ -664,6 +675,38 @@ class App:
                                            footer="Enter tune  Esc close",
                                            selectable=bool(chans), select_min=1 if chans else 0)
         self.overlay_kind = kind
+
+    def _feature_groups(self):
+        return navigation.feature_groups(self.state, spectrum_style=self.spectrum_style,
+                                         labels=self.show_labels, map_mode=self._aircraft_map_mode)
+
+    def _handle_feature_key(self, key):
+        menu = self.overlay
+        if key in ("ESC", "q", "/", "F2"):
+            self._feature_group = menu.group
+            self.overlay = None
+            self.overlay_kind = ""
+        elif key in ("LEFT", "RIGHT", "TAB"):
+            menu.change_group(-1 if key == "LEFT" else 1)
+        elif key in ("UP", "DOWN", "PGUP", "PGDN", "HOME", "END"):
+            page = menu.page_rows(self.scr)
+            menu.move({"UP": -1, "DOWN": 1, "PGUP": -page, "PGDN": page,
+                       "HOME": -10 ** 9, "END": 10 ** 9}[key])
+        else:
+            action = menu.action if key == "ENTER" else next(
+                (action for action in menu.actions if action.key == key), None)
+            if action is None:
+                return
+            # A queued mode change may finish between drawing and input.
+            # Do not interpret a stale 'f frequency' row as 'f filter'.
+            if self._feature_context != (self.state.profile.key, self.state.mode):
+                menu.refresh(self._feature_groups())
+                self._feature_context = (self.state.profile.key, self.state.mode)
+                return
+            self._feature_group = menu.group
+            self.overlay = None
+            self.overlay_kind = ""
+            self.handle_key(action.key)
 
     def _refresh_log_overlay(self):
         with self.lock:
@@ -1013,6 +1056,9 @@ class App:
                     self.tune_entry += key
             return
         if self.overlay:
+            if self.overlay_kind == "features":
+                self._handle_feature_key(key)
+                return
             if self.overlay_kind == "airband":
                 if key in ("ESC", "q", "L"):
                     e.post("aircraft_listen", False)
@@ -1205,6 +1251,8 @@ class App:
                 return
         if key in ("q", "F10"):
             self.quit = True
+        elif key in ("/", "F2"):
+            self.open_overlay("features")
         elif key in ("h", "?", "F1"):
             self.open_overlay("help")
         elif key == "f":
@@ -1688,14 +1736,14 @@ class App:
         if last_capture and last_capture != getattr(self, "_seen_capture", ""):
             self._seen_capture = last_capture
             self.say("saved %s" % os.path.basename(last_capture), 3.0)
-        mode_items = [("1", "2.4G"), ("2", "5G"), ("3", "LIVE"), ("4", "BLE"), ("5", "WIFI"), ("6", "VTX"), ("i", "Radio")]
+        mode_items = [("/", "Menu"), ("1/2/3", "Spectrum"), ("4", "BLE"), ("5", "Wi-Fi"), ("6", "VTX")]
         if profile.key == "aiov2":
-            mode_items = [("1", "FM"), ("2", "Band"), ("3", "LIVE"), ("4", "FM audio"), ("5", "NFM"), ("6", "AM"), ("7", "Aircraft"), ("i", "Radio")]
+            mode_items = [("/", "Menu"), ("1/2/3", "Spectrum"), ("4/5/6", "Audio"), ("7", "Aircraft")]
         cursor_txt = widgets.fmt_mhz(centre, max(1, profile.frequency_digits))
-        if mode in ("PANO", "WIFI") and not (pano_f0 <= centre <= pano_f1):
+        if scr.w >= 60 and mode in ("PANO", "WIFI") and not (pano_f0 <= centre <= pano_f1):
             cursor_txt += " off"
         widgets.draw_menu_bar(scr, 0, mode_items, right=cursor_txt, right_fg=theme.VALUE,
-                              tail_items=(("h", "Help"), ("q", "Quit")))
+                              tail_items=(("h", "Help"), ("q", "Quit")), gap=1 if scr.w < 60 else 2)
         title = {"PANO": "%s PANORAMA" % profile.bands[band]["name"], "LIVE": "LIVE %s" % widgets.fmt_mhz(centre, max(1, profile.frequency_digits)),
                  "BLE": "BLE ADVERTISING CATCHER", "WIFI": "WI-FI SURVEY", "VTX": "ANALOG VIDEO", "ADSB": "ADS-B 1090 MHz",
                  "FM": "FM AUDIO %s" % widgets.fmt_mhz(centre, profile.frequency_digits)}.get(mode, mode)
@@ -1843,7 +1891,10 @@ class App:
             t = " %s " % self.toast
             scr.put(max(2, scr.w - 2 - len(t)), 2, t, theme.BLACK, theme.YELLOW, True, maxw=scr.w - 4)
         if self.overlay:
-            if self.overlay_kind == "help" and (self._help_width != scr.w or self._help_mode != mode):
+            if self.overlay_kind == "features":
+                self.overlay.refresh(self._feature_groups())
+                self._feature_context = (profile.key, mode)
+            elif self.overlay_kind == "help" and (self._help_width != scr.w or self._help_mode != mode):
                 # Two columns were chosen for the width at opening time; a
                 # narrower terminal clipped the right column.
                 self._refresh_help_overlay()

@@ -29,6 +29,7 @@ _RANGE_POSITION_HEADER = _RANGE_TELEMETRY_HEADER + " %10s %11s" % ("LAT deg", "L
 def help_lines(width):
     """Aircraft controls, wrapped to the overlay's actual body width."""
     lines = [
+        "/ or F2 opens the grouped feature menu; Left/Right or Tab changes groups.",
         "Up/Down or wheel selects; Enter opens telemetry.",
         "Click a list row, map arrow or caption to select it.",
         "PgUp/PgDn pages the list; Home/End selects its ends.",

@@ -639,10 +639,32 @@ Needs Python 3.11 with `pyserial` and `numpy` (both in Debian) and a
 truecolor terminal (falls back to 256 colours). If the radio is absent or
 the port stops answering, hog waits and opens it again, then puts the gain
 and bandwidth back. A command the firmware rejects is shown and does not
-reconnect. C5 keys inside the app (AIO differences are listed above):
+reconnect.
+
+From the main view, `/` or F2 opens the feature menu. Left/Right or Tab changes
+the group; Up/Down selects an action and Enter runs it. The highlighted action
+shows its direct shortcut and a short explanation. Esc closes the menu without
+changing reception. The menu remembers the last group, and stays usable at
+40x12 with the group name, action details and navigation hints kept visible.
+
+| Group | Features |
+| --- | --- |
+| Receive | Spectrum panoramas and live view; C5 BLE, Wi-Fi survey and video; AIO FM/AM/NFM audio and aircraft |
+| Inspect | Signal candidates, Wi-Fi survey settings, networks and channel occupancy; aircraft telemetry, sorting and filtering |
+| Receiver | Frequency, gain, acquisition settings for the current mode, and radio diagnostics |
+| Display | Spectrum style, peak hold, labels and dB range; aircraft map and history |
+| Session | Pause/resume, I/Q capture, event log, keyboard help and quit |
+
+Only controls that apply to the current radio and view appear in each group.
+Browsing the menu sends no receiver commands. All existing direct shortcuts
+remain available; the top bar groups them into Spectrum, Audio or decoder
+features and always keeps the menu, help, quit and cursor frequency visible.
+
+C5 keys inside the app (AIO differences are listed above):
 
 | Key | Action |
 | --- | --- |
+| `/` / F2 | grouped feature menu; arrows select a group/action, Enter runs it, Esc closes |
 | `1` / `2` | 2.4 GHz / 5 GHz panorama (device sweep, stitched on the uConsole) |
 | `3` / Enter | live spectrum and waterfall at the cursor frequency |
 | `4` | BLE advertising catcher; Left/Right locks a channel, `t` resumes hopping |

@@ -10,6 +10,20 @@ from hog import aircraft_map_data as maps
 
 
 class AircraftMapDataTests(unittest.TestCase):
+    def test_preload_keeps_map_cached_for_a_later_receiver_fix(self):
+        maps._load.cache_clear()
+        self.addCleanup(maps._load.cache_clear)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "map.gz"
+            path.write_bytes(gzip.compress(
+                b'{"version":1,"lines":[],"landmarks":[["city","Local",50,20,1,""]]}'))
+            with patch.object(maps, "_DATA_PATH", path):
+                maps.preload()
+                path.unlink()
+                data = maps.nearby((50, 20), 25)
+        self.assertEqual(data.error, "")
+        self.assertEqual([point.name for point in data.landmarks], ["Local"])
+
     def test_bundled_landmarks_and_river_are_real_local_features(self):
         data = maps.nearby((50.06, 19.94), 100)
         self.assertEqual(data.error, "")
@@ -106,6 +120,7 @@ class AircraftMapDataTests(unittest.TestCase):
                         path.write_bytes(content)
                     maps._load.cache_clear()
                     with patch.object(maps, "_DATA_PATH", path):
+                        maps.preload()
                         data = maps.nearby((0, 0), 25)
                     self.assertEqual(data.polylines, ())
                     self.assertEqual(data.error, "Offline map unavailable")

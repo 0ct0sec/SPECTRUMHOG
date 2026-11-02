@@ -29,7 +29,7 @@ from .radios import AIOV2_PROFILE
 MAX_SAMPLES = 262144
 STREAM_BUFFER_BYTES = 32768
 STREAM_USB_BUFFERS = 12
-STREAM_QUEUE_BLOCKS = 32
+STREAM_QUEUE_SECONDS = 1.0
 _RTLReadCallback = ct.CFUNCTYPE(None, ct.POINTER(ct.c_ubyte), ct.c_uint32, ct.c_void_p)
 
 
@@ -305,7 +305,12 @@ class _RTLDevice:
 
     def _start_stream(self):
         """Keep USB transfers queued while the parent demodulates/plays a block."""
-        self._async_queue = queue.Queue(maxsize=STREAM_QUEUE_BLOCKS)
+        # Budget in RF time, not callback count. The old 32-buffer queue held
+        # only 218 ms at 2.4 MS/s, less than the bounded decoder/audio writes
+        # in the consumer. A one-second reserve absorbs transient stalls;
+        # sustained overload still fails explicitly rather than dropping I/Q.
+        blocks = math.ceil(self.rate_hz * 2 * STREAM_QUEUE_SECONDS / STREAM_BUFFER_BYTES)
+        self._async_queue = queue.Queue(maxsize=max(1, blocks))
         self._async_done.clear()
         self._async_error = None
         self._async_stopping = False

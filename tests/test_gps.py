@@ -77,6 +77,32 @@ class GPSFixTests(unittest.TestCase):
         self.client._report(report, now=12, wall_time=1793318402)
         self.assertEqual(self.client.snapshot(12).fix.updated_at, 12)
 
+    def test_malformed_time_does_not_refresh_a_position(self):
+        for stamp in (False, True, 0, 1793318400, 1.5, [], {}):
+            with self.subTest(stamp=stamp):
+                self.client._report(tpv(), now=10)
+                self.client._report(tpv(time=stamp), now=14)
+                status = self.client.snapshot(14)
+                self.assertIsNone(status.fix)
+                self.assertEqual(status.text, "GPS invalid time")
+                # A malformed report does not prevent a later valid fix.
+                self.client._report(tpv(time="2026-10-30T00:00:00Z"),
+                                    now=15, wall_time=1793318400)
+                self.assertEqual(self.client.snapshot(15).fix.updated_at, 15)
+
+    def test_close_keeps_late_worker_events_from_reviving_status(self):
+        self.client._report(tpv(), now=10)
+        self.client.close()
+        for event in (self.client._connected,
+                      lambda: self.client._report(tpv(), now=11),
+                      lambda: self.client._report({"class": "ERROR", "message": "late"}),
+                      self.client._disconnected):
+            event()
+            self.assertEqual(self.client.snapshot(11), gps.Status(text="GPS stopped"))
+        self.client.close()
+        self.client.start()
+        self.assertIsNone(self.client._thread)
+
     def test_advancing_fixes_work_with_host_clock_ahead_or_behind(self):
         for offset in (-3600, 3600):
             with self.subTest(offset=offset):
@@ -181,7 +207,7 @@ class GPSWireTests(unittest.TestCase):
         client.close()
         self.assertLess(time.monotonic() - before, 1)
         self.assertFalse(client._thread.is_alive())
-        self.assertIsNone(client.snapshot().fix)
+        self.assertEqual(client.snapshot(), gps.Status(text="GPS stopped"))
 
     def test_connect_failure_retries_without_leaking_a_lock(self):
         client = gps.Client()

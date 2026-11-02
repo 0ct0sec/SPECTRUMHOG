@@ -5,7 +5,7 @@ from functools import lru_cache
 
 import numpy as np
 
-from . import aircraft_map_data, aircraft_motion, aircraft_view, graphics, sixel, theme
+from . import aircraft_map_data, aircraft_motion, aircraft_stats, aircraft_view, graphics, sixel, theme
 from .aircraft_motion import destination
 
 RANGES_NM = (5, 10, 25, 50, 100, 200)
@@ -26,10 +26,11 @@ PIXEL_GLYPHS = frozenset(GLYPHS[1:]) | frozenset(ARROW_GLYPHS[1:])
 _MAP_COLORS = {"border": (72, 62, 88), "river": (28, 80, 112),
                "lake": (40, 112, 144), "coast": (56, 144, 168)}
 _TRAIL_COLOR = (60, 82, 72)
+_COVERAGE_COLOR = (36, 118, 100)
 # A cell has one foreground. Preserve every pixel, using the most prominent
 # feature's ink where geography, trails and landmarks share a cell.
 _INK_PRIORITY = {ink: rank for rank, ink in enumerate(
-    (*_MAP_COLORS.values(), _TRAIL_COLOR, theme.DIM, theme.PURPLE), 1)}
+    (_COVERAGE_COLOR, *_MAP_COLORS.values(), _TRAIL_COLOR, theme.DIM, theme.PURPLE), 1)}
 
 # Solid triangle arrow in square units (one unit is an arrow pixel width,
 # half a cell), pointing forward with its centroid on the aircraft position:
@@ -270,7 +271,7 @@ class _LineOverlay:
         self.columns, self.rows, self.cell_px = columns, rows, cell_px
         cw, ch = cell_px
         self.raster = graphics.Raster(columns * cw, rows * ch, graphics.shades(
-            (*_MAP_COLORS.values(), _TRAIL_COLOR, theme.GRID, theme.DIM, theme.PURPLE)))
+            (*_MAP_COLORS.values(), _TRAIL_COLOR, _COVERAGE_COLOR, theme.GRID, theme.DIM, theme.PURPLE)))
         self.stroke = max(1.5, cw * .15)
 
     def point(self, x, y):
@@ -406,8 +407,28 @@ def _plane(p, angle, mw, mh, reserved):
     return cells
 
 
+def _coverage(canvas, coverage, receiver, point):
+    """Join the farthest reports of adjacent bearing sectors; lone sectors stay dots."""
+    points = []
+    for bearing, distance in coverage:
+        if (not aircraft_view.number(bearing) or not aircraft_view.number(distance)
+                or distance < 0 or distance > 2 * aircraft_view._EARTH_RADIUS_NM):
+            continue
+        bearing %= 360
+        p = point(*destination(receiver[0], receiver[1], bearing, distance))
+        if p is not None:
+            points.append((int(bearing // aircraft_stats.SECTOR_DEGREES), p))
+    if len(points) > 1:
+        for (sector_a, pa), (sector_b, pb) in zip(points, points[1:] + points[:1]):
+            if (sector_b - sector_a) % aircraft_stats.SECTORS == 1:
+                canvas.line(*pa, *pb, _COVERAGE_COLOR)
+    for _, p in points:
+        canvas.dot(*p, _COVERAGE_COLOR)
+
+
 def _telemetry_caption(row):
     altitude = "GND" if row.get("alt_baro") == "ground" else aircraft_view.value(row, "alt_baro", "%.0f") + "ft"
+    altitude += aircraft_view.trend(row)
     track = row.get("track")
     track_text = "%03dT" % (round(track) % 360) if aircraft_view.number(track) and 0 <= track <= 360 else "TRK --"
     return "%s %skt %s" % (altitude, aircraft_view.value(row, "gs", "%.0f"), track_text)
@@ -432,11 +453,15 @@ def sidebar_size(w, h):
 
 def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
          trails=None, available=True, receiver_label="GPS", labels=True,
-         sort=None, filter_mode=None, replay=False, empty_lines=()):
+         sort=None, filter_mode=None, replay=False, empty_lines=(),
+         altitude_colours=False, coverage=None):
     """Draw offline geography and captioned planes; return visible hit cells.
 
     Only the selected aircraft shows its observed trail. Live estimates are
     display-only and marked '~'/EST; replay always retains observations.
+    Broadcast emergencies are drawn in the alert colour and captioned '!';
+    altitude bands colour the other aircraft when `altitude_colours` is set.
+    `coverage` is (bearing, NM) pairs of this session's farthest reports.
     """
     if w < 10 or h < 3:
         return []
@@ -461,6 +486,32 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         scale_text = ""
     reserved = {(col, 0) for col in range(min(mw, len(caption)))}
     reserved.update((col, 0) for col in range(scale_x, mw) if scale_text)
+    legend_swatches, legend_x = [], None
+    if altitude_colours:
+        legend_swatches = [("ALT", theme.DIM)] + [("\u2586" + label, colour)
+                                                  for label, colour in aircraft_view.altitude_legend()]
+        legend_width = sum(len(text) + 1 for text, _ in legend_swatches) - 1
+        legend_x = len(caption) + 1
+        if legend_x + legend_width <= (scale_x if scale_text else mw) - 2:
+            reserved.update((col, 0) for col in range(legend_x, legend_x + legend_width))
+        else:
+            legend_x = None
+
+    def alert_kind(row):
+        state = aircraft_view.alert(row)
+        return None if state is None else state[0]
+
+    def row_ink(row):
+        if row["hex"] == selected:
+            return theme.YELLOW
+        if not available:
+            return color
+        kind = alert_kind(row)
+        if kind is not None:
+            return theme.ALERT if kind == "emergency" else theme.PINK
+        if altitude_colours:
+            return aircraft_view.altitude_colour(row) or color
+        return color
 
     def point(lat, lon):
         offset = project(receiver, lat, lon)
@@ -497,7 +548,12 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
                 landmarks.append((landmark, p))
 
     # Keep the receiver discreet. No scope rings, crosshairs or velocity lines.
+    # The coverage outline is observed data: the farthest report per bearing.
     rx_cell = _cell((cx, cy))
+    if receiver is not None and coverage:
+        _coverage(pixels, coverage, receiver, point)
+        if line_overlay is not None:
+            _coverage(line_overlay, coverage, receiver, point)
     if receiver is not None and any(row["hex"] == selected for row in rows):
         # A selected aircraft may have left the map or lost its latest fix;
         # its observed path still provides useful context within this view.
@@ -520,7 +576,7 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         if not inside(p):
             continue
         chosen = row["hex"] == selected
-        ink = theme.YELLOW if chosen else color
+        ink = row_ink(row)
         angle = _track_angle(receiver, pos, row.get("track"))
         image = None
         if overlay and angle is not None:
@@ -559,6 +615,11 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
     scr.put(x, y, caption, theme.CYAN, theme.BG, maxw=mw)
     if scale_text:
         scr.put(x + scale_x, y, scale_text, theme.DIM, theme.BG)
+    if legend_x is not None:
+        col = legend_x
+        for text, colour in legend_swatches:
+            scr.put(x + col, y, text, colour, theme.BG)
+            col += len(text) + 1
     if receiver is not None:
         scr.cell(x + rx_cell[0], y + rx_cell[1], "+", theme.MAGENTA, theme.BG)
 
@@ -587,10 +648,12 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
     for row, p, ink, cells, pos, _ in sorted(visible, key=lambda item: item[0]["hex"] != selected):
         px, py = _cell(p)
         chosen = row["hex"] == selected
+        emergency = alert_kind(row) == "emergency"
+        badge = "!" if emergency else "~" if pos.estimated else ""
         name = aircraft_view.value(row, "flight") if row.get("flight") else row["hex"]
-        name = ("~" if pos.estimated else "") + name[:8]
+        name = ("!" if emergency else "") + ("~" if pos.estimated else "") + name[:8]
         if not labels:
-            name = "~EST" if pos.estimated else ""
+            name = ("!" if emergency else "") + ("~EST" if pos.estimated else "")
         if not name:
             continue
         telemetry = _telemetry_caption(row)
@@ -603,7 +666,7 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
                     label(detail_x, ty + 1, telemetry, ink, False, row["hex"])
                 break
         else:
-            if pos.estimated and cells:
+            if badge and cells:
                 # A compact estimate badge must sit beside the arrow, never
                 # in a cell of it: the arrow spans several cells either way.
                 left = min(col for col, _ in cells)
@@ -615,7 +678,7 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
                               + [(col, top - 1) for col in range(left, right + 1)]
                               + [(col, bottom + 1) for col in range(left, right + 1)])
                 for tx, ty in sorted(candidates, key=lambda cell: abs(cell[0] - px) + 2 * abs(cell[1] - py)):
-                    if label(tx, ty, "~", ink, chosen, row["hex"]):
+                    if label(tx, ty, badge, ink, chosen, row["hex"]):
                         break
     if receiver is not None:
         label(rx_cell[0] + 2, rx_cell[1], "RX", theme.MAGENTA)
@@ -670,7 +733,7 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
                 ">" if chosen else " ", aircraft_view.value(row, "flight")[:8], row["hex"],
                 aircraft_view.column_value(row, "alt_baro", 6, "%.0f"),
                 aircraft_view.column_value(row, "_age", 4, "%.0f"))
-            scr.put(sx, y + 2 + i, line, theme.YELLOW if chosen else color, maxw=sidebar)
+            scr.put(sx, y + 2 + i, line, row_ink(row), maxw=sidebar)
             targets.update({(sx + col, y + 2 + i): row["hex"] for col in range(sidebar)})
         scr.put(sx, y + mh - 1, "Natural Earth / approximate", theme.DIM, maxw=sidebar)
 
@@ -710,7 +773,20 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
             legend = "~EST | " + legend
     if map_error:
         legend = map_error + " | -/+ range  m list"
-    scr.put(x, y + h - 1, legend, theme.DIM, maxw=w)
+    if altitude_colours and legend_x is None and not map_error:
+        # No room beside the range caption: the swatches replace the key
+        # hints, which the key bar and feature menu still provide.
+        scr.fill(x, y + h - 1, w, 1)
+        col = 0
+        for text, colour in legend_swatches:
+            if col + len(text) > w:
+                break
+            scr.put(x + col, y + h - 1, text, colour, maxw=w - col)
+            col += len(text) + 1
+        if sort is not None and filter_mode is not None and col + len(selection) + 2 <= w:
+            scr.put(x + col + 2, y + h - 1, selection, theme.DIM, maxw=w - col - 2)
+    else:
+        scr.put(x, y + h - 1, legend, theme.DIM, maxw=w)
     if line_overlay is not None:
         line_overlay.draw(scr, x, y, line_hidden)
     for col, line, cols, lines, spill, payload in overlays:

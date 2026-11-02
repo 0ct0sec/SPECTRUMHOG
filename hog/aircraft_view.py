@@ -4,6 +4,7 @@ import math
 import textwrap
 import time
 
+from . import theme
 from .proto import clean_text
 from .aircraft import AIRCRAFT_TTL, POSITION_TTL, SOURCE_TTL
 
@@ -24,6 +25,47 @@ _RANGE_MOTION_HEADER = "%-7s %-8s %8s %7s %7s %8s %7s %5s" % (
     "ICAO", "CALLSIGN", "ALT ft", "GS kt", "TRK deg", "RNG NM", "BRG deg", "AGE s")
 _RANGE_TELEMETRY_HEADER = _TELEMETRY_HEADER + " %8s %7s" % ("RNG NM", "BRG deg")
 _RANGE_POSITION_HEADER = _RANGE_TELEMETRY_HEADER + " %10s %11s" % ("LAT deg", "LON deg")
+_FEET_PER_NM = 1852.0 / 0.3048
+# Published Mode A meanings. Other codes are local ATC assignments and stay bare.
+SQUAWK_MEANINGS = {
+    "7500": "unlawful interference", "7600": "radio failure", "7700": "emergency",
+    "7000": "VFR conspicuity (ICAO)", "1200": "VFR (US)", "2000": "no assigned code",
+    "0000": "not assigned",
+}
+EMERGENCY_SQUAWKS = frozenset(("7500", "7600", "7700"))
+# readsb's emergency, type and category vocabularies (README-json.md; DO-260B).
+EMERGENCY_MEANINGS = {
+    "none": "none", "general": "general emergency", "lifeguard": "lifeguard / medical",
+    "minfuel": "minimum fuel", "nordo": "no radio", "unlawful": "unlawful interference",
+    "downed": "downed aircraft", "reserved": "reserved",
+}
+SOURCE_MEANINGS = {
+    "adsb_icao": "ADS-B, ICAO address", "adsb_icao_nt": "ADS-B, non-transponder",
+    "adsr_icao": "ADS-R, ICAO address", "tisb_icao": "TIS-B, ICAO address",
+    "adsc": "ADS-C", "mlat": "multilateration", "other": "other source",
+    "mode_s": "Mode S only", "adsb_other": "ADS-B, other address",
+    "adsr_other": "ADS-R, other address", "tisb_other": "TIS-B, other address",
+    "tisb_trackfile": "TIS-B track file", "unknown": "unknown source",
+}
+CATEGORY_MEANINGS = {
+    "A0": "no category information", "A1": "light, under 15,500 lb",
+    "A2": "small, 15,500 to 75,000 lb", "A3": "large, 75,000 to 300,000 lb",
+    "A4": "high vortex large", "A5": "heavy, over 300,000 lb",
+    "A6": "high performance, over 5 g and 400 kt", "A7": "rotorcraft",
+    "B0": "no category information", "B1": "glider / sailplane", "B2": "lighter-than-air",
+    "B3": "parachutist / skydiver", "B4": "ultralight / hang glider / paraglider",
+    "B5": "reserved", "B6": "unmanned aerial vehicle", "B7": "space / trans-atmospheric vehicle",
+    "C0": "no category information", "C1": "surface emergency vehicle",
+    "C2": "surface service vehicle", "C3": "point obstacle", "C4": "cluster obstacle",
+    "C5": "line obstacle", "C6": "reserved", "C7": "reserved",
+}
+VERSION_MEANINGS = {0: "DO-260", 1: "DO-260A", 2: "DO-260B"}
+# Warm to cool with altitude; yellow stays the selection colour and red the alert.
+ALTITUDE_PALETTE = ((5000, "<5k", theme.ORANGE), (10000, "<10k", theme.LIME),
+                    (20000, "<20k", theme.CYAN), (30000, "<30k", theme.BLUE),
+                    (40000, "<40k", theme.PURPLE), (math.inf, "40k+", theme.MAGENTA))
+TREND_FPM = 128.0  # two 64 ft/min Mode S steps before an arrow claims a climb or descent
+TREND_GLYPHS = {"climb": "\u2191", "descend": "\u2193"}
 
 
 def help_lines(width):
@@ -37,6 +79,9 @@ def help_lines(width):
         "Telemetry also accepts [ ] { } \\ for replay and Space to pause reception.",
         "s sorts: address, recent, altitude, range, signal.",
         "f filters: all, positioned, airborne, ground.",
+        "A colours aircraft by altitude band; S opens session statistics; o shows the observed coverage outline.",
+        "Squawk 7500/7600/7700, a broadcast emergency status and IDENT are highlighted and logged as sent.",
+        "Arrows mark a reported climb or descent of at least 128 ft/min.",
         "M mutes/unmutes arrival/departure callouts (also in telemetry); needs aplay.",
         "Traffic, traffic: new contact. Clear of conflict: contact left the live list.",
         "Cues use the audio volume/mute; list changes only, no collision assessment.",
@@ -61,10 +106,79 @@ def help_lines(width):
         "Other fields expire in the decoder. Signal is relative dBFS, not calibrated dBm.",
         "STALE means no fresh decoder telemetry for five seconds.",
         "Range/bearing use the receiver and last position; spherical ground distance, not slant range.",
+        "Look direction assumes a sea-level receiver; reported altitude, not an observation.",
+        "Statistics and coverage count this session's live reports; --aircraft-log FILE keeps sightings.",
         "The map is not a navigation chart.",
     ]
     return [part for line in lines
             for part in (textwrap.wrap(line, max(20, width), break_on_hyphens=False) or [""])]
+
+
+def describe(code, meanings):
+    """'code (meaning)' for a documented code; an undocumented code stays bare."""
+    meaning = meanings.get(code)
+    text = clean_text(str(code), 80).strip() or "--"
+    return "%s (%s)" % (text, meaning) if meaning else text
+
+
+def alert(row):
+    """An (kind, reason) pair for a broadcast emergency or IDENT, else None.
+
+    Emergency squawks and the ADS-B emergency/priority status are what the
+    transponder sent; neither is verified here. IDENT (SPI) is the pilot's
+    identification pulse, normally requested by ATC, and only lasts seconds.
+    """
+    squawk, emergency = row.get("squawk"), row.get("emergency")
+    if isinstance(squawk, str) and squawk in EMERGENCY_SQUAWKS:
+        return "emergency", "squawk " + describe(squawk, SQUAWK_MEANINGS)
+    if isinstance(emergency, str) and emergency.strip() not in ("", "none"):
+        return "emergency", "status " + describe(emergency.strip(), EMERGENCY_MEANINGS)
+    if row.get("spi") is True:
+        return "ident", "IDENT"
+    return None
+
+
+def altitude_colour(row):
+    """The band colour of a reported barometric altitude; None when unreported."""
+    altitude = row.get("alt_baro")
+    if altitude == "ground":
+        return theme.GROUND
+    if not number(altitude):
+        return None
+    return next(colour for limit, _, colour in ALTITUDE_PALETTE if altitude < limit)
+
+
+def altitude_legend():
+    return (("GND", theme.GROUND),) + tuple((label, colour) for _, label, colour in ALTITUDE_PALETTE)
+
+
+def trend(row):
+    """A climb/descent arrow from the reported vertical rate; level or unknown is empty."""
+    rate = row.get("baro_rate")
+    if not number(rate):
+        rate = row.get("geom_rate")
+    if not number(rate) or abs(rate) < TREND_FPM:
+        return ""
+    return TREND_GLYPHS["climb" if rate > 0 else "descend"]
+
+
+def look_angle(distance_nm, altitude_ft):
+    """Elevation above the horizon (deg) and slant range (NM) of a reported altitude.
+
+    A spherical Earth with the receiver at mean sea level: the curvature
+    term matters at range (a 35,000 ft aircraft reaches the horizon near
+    200 NM), while the receiver's own height above sea level is not known
+    here and is ignored. Altitude is the reported height, not an observation.
+    """
+    if not number(distance_nm) or not number(altitude_ft) or distance_nm < 0:
+        return None, None
+    radius = _EARTH_RADIUS_NM
+    angle = distance_nm / radius
+    reach = radius + altitude_ft / _FEET_PER_NM
+    across, up = reach * math.sin(angle), reach * math.cos(angle) - radius
+    if across < 1e-9 and abs(up) < 1e-9:
+        return None, None
+    return math.degrees(math.atan2(up, across)), math.hypot(across, up)
 
 
 def source_is_fresh(snapshot, now=None):
@@ -146,7 +260,7 @@ def rows(snapshot, now=None, *, receiver=None, sort="address", filter_mode="all"
             row.pop("lat", None)
             row.pop("lon", None)
         # Derived display fields never come from the decoder document.
-        for key in ("_receiver", "_range_nm", "_bearing_deg"):
+        for key in ("_receiver", "_range_nm", "_bearing_deg", "_elevation_deg", "_slant_nm"):
             row.pop(key, None)
         if receiver is not None:
             row["_receiver"] = tuple(receiver)
@@ -155,6 +269,11 @@ def rows(snapshot, now=None, *, receiver=None, sort="address", filter_mode="all"
                 row["_range_nm"] = distance
             if bearing is not None:
                 row["_bearing_deg"] = bearing
+            altitude = row.get("alt_geom") if number(row.get("alt_geom")) else row.get("alt_baro")
+            elevation, slant = look_angle(distance, altitude)
+            if elevation is not None:
+                row["_elevation_deg"] = elevation
+                row["_slant_nm"] = slant
         result.append(row)
     return select_rows(result, sort=sort, filter_mode=filter_mode)
 
@@ -211,9 +330,14 @@ def table_row(row, width, receiver=False):
     def cell(key, columns, fmt="%g"):
         return column_value(row, key, columns, fmt)
 
-    base = (value(row, "hex").upper()[:7], value(row, "flight")[:8], cell("alt_baro", 8, "%.0f"))
-    age = cell("_age", 5, "%.1f")
+    altitude = cell("alt_baro", 8, "%.0f")
     header = table_header(width, receiver)
+    if "V/S fpm" not in header and altitude != "--" and len(altitude) < 8:
+        # Narrow layouts have no vertical-rate column; the arrow stays
+        # inside the altitude column so the age column keeps its place.
+        altitude += trend(row)
+    base = (value(row, "hex").upper()[:7], value(row, "flight")[:8], altitude)
+    age = cell("_age", 5, "%.1f")
     if receiver and header == _RANGE_COMPACT_HEADER:
         return "%-7s %-8s %8s %8s %7s %5s" % (
             *base, cell("_range_nm", 8, "%.1f"), cell("_bearing_deg", 7, "%.0f"), age)
@@ -253,7 +377,7 @@ def detail_lines(row, width):
             lines.append(label + ": " + value(row, key))
     lines += [
         "Last message: " + value(row, "_age", "%.1f", " s ago"),
-        "Source: " + value(row, "type"),
+        "Source: " + (describe(row["type"], SOURCE_MEANINGS) if isinstance(row.get("type"), str) else "--"),
         "Barometric altitude: " + value(row, "alt_baro", "%.0f", " ft"),
         "Geometric altitude: " + value(row, "alt_geom", "%.0f", " ft"),
         "Ground speed: " + value(row, "gs", "%.1f", " kt"),
@@ -262,9 +386,11 @@ def detail_lines(row, width):
         "Geometric climb: " + value(row, "geom_rate", "%+.0f", " ft/min"),
         "Position (lat, lon): " + position,
         "Position age: " + position_age,
-        "Squawk: " + value(row, "squawk"),
-        "Emergency: " + value(row, "emergency"),
-        "Emitter category: " + value(row, "category"),
+        "Squawk: " + (describe(row["squawk"], SQUAWK_MEANINGS) if isinstance(row.get("squawk"), str) else "--"),
+        "Emergency: " + (describe(row["emergency"], EMERGENCY_MEANINGS)
+                         if isinstance(row.get("emergency"), str) else "--"),
+        "Emitter category: " + (describe(row["category"], CATEGORY_MEANINGS)
+                                if isinstance(row.get("category"), str) else "--"),
         "Messages: " + value(row, "messages", "%.0f"),
         "Signal: " + value(row, "rssi", "%.1f", " dBFS"),
     ]
@@ -284,6 +410,16 @@ def detail_lines(row, width):
         lines += ["Receiver (lat, lon): " + receiver_text,
                   "Ground range (derived): " + value(row, "_range_nm", "%.1f", " NM"),
                   "Initial bearing (derived): " + value(row, "_bearing_deg", "%.1f", " deg true")]
+        elevation = row.get("_elevation_deg")
+        if number(elevation):
+            horizon = "above" if elevation >= 0 else "below"
+            lines += ["Look direction (derived): %s deg true, %.1f deg %s horizon" % (
+                          value(row, "_bearing_deg", "%.0f"), abs(elevation), horizon),
+                      "Slant range (derived): " + value(row, "_slant_nm", "%.1f", " NM")
+                      + "; sea-level receiver, "
+                      + ("geometric" if number(row.get("alt_geom")) else "barometric") + " altitude"]
+        else:
+            lines.append("Look direction (derived): --")
     for key, label, fmt, unit in (
         ("ias", "Indicated airspeed", "%.0f", " kt"),
         ("tas", "True airspeed", "%.0f", " kt"),
@@ -296,7 +432,7 @@ def detail_lines(row, width):
         ("nav_altitude_mcp", "Selected MCP altitude", "%.0f", " ft"),
         ("nav_altitude_fms", "Selected FMS altitude", "%.0f", " ft"),
         ("nav_heading", "Selected heading", "%.1f", " deg"),
-        ("version", "ADS-B version", "%.0f", ""),
+        ("version", "ADS-B version", "%.0f", ""),  # described below
         ("nic", "NIC", "%.0f", ""),
         ("nac_p", "NACp", "%.0f", ""),
         ("nac_v", "NACv", "%.0f", ""),
@@ -314,7 +450,10 @@ def detail_lines(row, width):
         ("spi", "IDENT flag", "%.0f", ""),
     ):
         if key in row:
-            lines.append(label + ": " + value(row, key, fmt, unit))
+            text = value(row, key, fmt, unit)
+            if key == "version" and number(row[key]) and row[key] in VERSION_MEANINGS:
+                text += " (%s)" % VERSION_MEANINGS[row[key]]
+            lines.append(label + ": " + text)
     if isinstance(row.get("nav_modes"), (list, tuple)):
         modes = ", ".join(clean_text(str(item), 32) for item in row["nav_modes"])
         lines.append("Navigation modes: " + (modes or "--"))

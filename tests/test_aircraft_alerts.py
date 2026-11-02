@@ -118,3 +118,26 @@ class AircraftMembershipTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AircraftAlertTests(unittest.TestCase):
+    def test_each_episode_is_reported_once_and_survives_reception_gaps(self):
+        from hog.aircraft_alerts import Alerts
+        tracker = Alerts()
+        rows = [{"hex": "AAAAAA", "squawk": "7700"}, {"hex": "BBBBBB", "spi": True}, {"hex": "CCCCCC"}]
+        self.assertEqual(tracker.update(rows), (("AAAAAA", "emergency", "squawk 7700 (emergency)"),
+                                                ("BBBBBB", "ident", "IDENT")))
+        self.assertEqual(tracker.update(rows), ())
+        self.assertEqual(tracker.update([], available=False), ())
+        self.assertEqual(tracker.update(rows), ())
+        rows[0]["emergency"] = "general"
+        self.assertEqual(tracker.update(rows), ())  # The squawk still describes the same episode.
+        rows[0]["squawk"] = "1000"
+        self.assertEqual(tracker.update(rows), (("AAAAAA", "emergency", "status general (general emergency)"),))
+        self.assertEqual(tracker.update(rows[1:]), ())
+        self.assertEqual(tracker.update(rows), (("AAAAAA", "emergency", "status general (general emergency)"),))
+        rows[1]["spi"] = False
+        self.assertEqual(tracker.update(rows), ())
+        rows[1]["spi"] = True
+        self.assertEqual(tracker.update(rows), (("BBBBBB", "ident", "IDENT"),))
+        self.assertEqual(tracker.update([{"squawk": "7700"}, {"hex": 1, "spi": True}]), ())

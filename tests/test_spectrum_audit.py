@@ -1,0 +1,168 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Spectrum measurements and history survive changes in display geometry."""
+import unittest
+from unittest.mock import Mock, patch
+
+import numpy as np
+
+from hog.app import App
+from hog.engine import configure_start
+from hog.proto import Capture, Spectrum
+from hog.radios import AIOV2_PROFILE, C5_PROFILE
+
+
+class SpectrumAuditTests(unittest.TestCase):
+    def app(self, profile=AIOV2_PROFILE, size=(124, 27)):
+        app = App(lambda: None, headless=True, size=size)
+        self.addCleanup(app.scr.out.close)
+        app.state.profile = profile
+        configure_start(app.state, profile.default_band, "LIVE")
+        app.state.connected = True
+        app.engine.radio = Mock()
+        return app
+
+    def acquire(self, app, at, values=None):
+        s = app.state
+        if values is None:
+            values = np.full(s.nfft, -65.0)
+            values[17] = -20
+        app.engine.radio.spec.return_value = Spectrum(
+            s.centre_mhz, s.nfft, s.profile.rates[s.rate],
+            (values * 100).astype("<i2").tobytes())
+        with patch("hog.engine.time.monotonic", return_value=at):
+            app.engine._live_once()
+            app.draw()
+
+    def test_resize_and_view_switch_preserve_source_bins_and_acquisition_ages(self):
+        for profile in (AIOV2_PROFILE, C5_PROFILE):
+            for style in ("flat", "isometric"):
+                with self.subTest(profile=profile.key, style=style):
+                    app = self.app(profile)
+                    app.spectrum_style = style
+                    for at in (100, 100.3, 100.6):
+                        self.acquire(app, at)
+                    app.state.paused = True
+                    rows, times = app.wf.rows.copy(), app.wf.times.copy()
+                    head, count = app.wf.head, app.wf.count
+                    self.assertEqual(app.wf.width, app.state.nfft)
+                    self.assertEqual(np.count_nonzero(app.wf.row_at(0) == -20), 1)
+                    for size in ((40, 12), (160, 40), (80, 24), (124, 27)):
+                        app.scr.resize(size)
+                        app.handle_key("V")
+                        with patch("hog.app.time.monotonic", return_value=110):
+                            app.draw()
+                        self.assertEqual((app.wf.head, app.wf.count), (head, count))
+                        np.testing.assert_equal(app.wf.rows, rows)
+                        np.testing.assert_equal(app.wf.times, times)
+                        self.assertAlmostEqual(app.wf.age_at(0, 110), 9.4)
+                        self.assertIsNotNone(app._plot)
+
+    def test_resize_retains_pending_transient_and_its_original_timestamp(self):
+        app = self.app()
+        self.acquire(app, 100)
+        burst = np.full(app.state.nfft, -65.0)
+        burst[57] = -5
+        self.acquire(app, 100.1, burst)
+        app.state.paused = True
+        pending = app._wf_pending.copy()
+        app.scr.resize((40, 12))
+        with patch("hog.app.time.monotonic", return_value=100.15):
+            app.draw()
+        np.testing.assert_equal(app._wf_pending, pending)
+        self.assertEqual(app.wf.count, 1)
+        app.handle_key("V")
+        app.scr.resize((160, 40))
+        with patch("hog.app.time.monotonic", return_value=101):
+            app.draw()
+        self.assertEqual(app.wf.count, 2)
+        self.assertIsNone(app._wf_pending)
+        self.assertEqual(app.wf.row_at(0)[57], -5)
+        self.assertAlmostEqual(app.wf.age_at(0, 101), .9)
+
+    def test_cursor_reports_source_bin_instead_of_nearby_column_peak(self):
+        app = self.app()
+        values = np.full(app.state.nfft, -65.0)
+        values[app.state.nfft // 2 - 5] = -10
+        self.acquire(app, 100, values)
+        app.state.paused = True
+        for style in ("flat", "isometric"):
+            for size in ((80, 24), (124, 27), (200, 40)):
+                with self.subTest(style=style, size=size):
+                    app.spectrum_style = style
+                    app.scr.resize(size)
+                    app.draw()
+                    self.assertIn("98 MHz -65 dB  pk -65", app.scr.dump_text())
+        # Missing cursor data must not borrow a level from a nearby signal.
+        app.state.live[app.state.nfft // 2] = np.nan
+        for style in ("flat", "isometric"):
+            app.spectrum_style = style
+            app.draw()
+            self.assertNotIn("98 MHz -65 dB", app.scr.dump_text())
+
+    def test_auto_range_uses_source_distribution_at_every_terminal_width(self):
+        values = np.full(1024, -30.0)
+        values[::10] = -80
+        for style in ("flat", "isometric"):
+            for size in ((40, 12), (80, 24), (124, 27), (200, 40)):
+                with self.subTest(style=style, size=size):
+                    app = self.app(size=size)
+                    app.spectrum_style = style
+                    self.acquire(app, 100, values)
+                    self.assertEqual(app.lo_db, -86)
+                    self.assertEqual(app.hi_db, -22)
+
+    def test_compact_audio_keeps_acquiring_history_while_the_plot_is_hidden(self):
+        for mode in ("FM", "AM", "NFM"):
+            for style in ("flat", "isometric"):
+                with self.subTest(mode=mode, style=style):
+                    app = self.app()
+                    app.state.mode = mode
+                    app.spectrum_style = style
+                    s = app.state
+                    size = s.nfft * s.navg
+                    samples = np.zeros(size * 2, dtype=np.int8)
+                    samples[::4] = 32
+                    cap = Capture(size, 2400000, s.centre_mhz - .25, samples.tobytes())
+                    for at, dimensions in ((100, (124, 27)), (100.3, (40, 12)), (100.6, (40, 12))):
+                        app.scr.resize(dimensions)
+                        with patch("hog.app.time.monotonic", return_value=at):
+                            app.engine._fm_spectrum(cap, at, .1)
+                            app.draw()
+                    self.assertEqual(app.wf.count, 3)
+                    self.assertIsNone(app._plot)
+                    s.paused = True
+                    app.scr.resize((124, 27))
+                    with patch("hog.app.time.monotonic", return_value=110):
+                        app.draw()
+                    self.assertEqual(app.wf.count, 3)
+                    self.assertAlmostEqual(app.wf.age_at(0, 110), 9.4)
+                    self.assertIsNotNone(app._plot)
+
+    def test_waiting_after_retune_has_no_invisible_mouse_target(self):
+        for style in ("flat", "isometric"):
+            with self.subTest(style=style):
+                app = self.app()
+                app.spectrum_style = style
+                self.acquire(app, 100)
+                x, y, w, h, *_ = app._plot
+                app.state.paused = True
+                app.handle_key("RIGHT")
+                app.engine._drain_cmds()
+                app.draw()
+                self.assertIn("settings changed", app.scr.dump_text())
+                self.assertIsNone(app._plot)
+                app._handle_mouse(0, x + w, y + 1, True)
+                self.assertIsNone(app._pointer_mhz)
+
+    def test_minimum_normal_view_keeps_visible_waterfall_samples(self):
+        app = self.app(size=(40, 12))
+        self.acquire(app, 100)
+        text = app.scr.dump_text()
+        self.assertIn("WATERFALL", text)
+        self.assertIn("now", text)
+        self.assertIn("▀", text)
+        self.assertEqual((app.scr.cells[8][0][0], app.scr.cells[8][-1][0]), ("║", "║"))
+
+
+if __name__ == "__main__":
+    unittest.main()

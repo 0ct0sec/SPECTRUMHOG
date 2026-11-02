@@ -183,14 +183,18 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
 
     count = min(history.count, _HISTORY_ROWS)
     # Keep ridge density tied to terminal rows, including on pixel terminals.
-    # Keep both ends when reducing history so the oldest-age caption stays exact.
+    # Max-hold contiguous acquisition groups: selecting individual rows loses
+    # short bursts between ridges. Each group recedes to its oldest row's depth.
     layers = min(count, max(2, min(20, int((h - 3) * .6))))
-    ages = np.linspace(0, count - 1, layers).round().astype(int) if layers else []
-    for age in reversed(ages):
-        row = history.row_at(int(age))
-        if row is None:
+    edges = np.linspace(0, count, layers + 1).astype(int) if layers else []
+    for start, stop in reversed(list(zip(edges[:-1], edges[1:]))):
+        rows = [history.row_at(age) for age in range(int(start), int(stop))]
+        rows = [row for row in rows if row is not None]
+        if not rows:
             continue
-        distance = (int(age) + 1) / max(1, count)
+        samples = np.asarray(rows, dtype=float)
+        row = np.fmax.reduce(np.where(np.isfinite(samples), samples, np.nan), axis=0)
+        distance = int(stop) / count
         _trace(pixels, row, left + shift * 2 * distance,
                baseline - depth * distance, (columns - 1) * 2 + 1, lift,
                lo_db, span, fade=1 - distance * 0.58)

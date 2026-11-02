@@ -47,7 +47,7 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
                   peak: Optional[np.ndarray] = None, cursor_mhz: Optional[float] = None,
                   markers: Iterable = (), label_fg=theme.LABEL, marks: Iterable = (), frequency_digits: int = 0,
                   priority_markers: Iterable = ()):
-    """Bar spectrum inside the rectangle; values are per-column dB (len == w).
+    """Bar spectrum inside the rectangle; values are per-column dB (len == w - 6).
 
     Layout: 5-column dB axis on the left, one row of frequency labels at the
     bottom, markers (text, mhz, colour) as flags above the trace. `marks` are
@@ -58,12 +58,20 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
     plot_h = h - 2
     if plot_w < 8 or plot_h < 3:
         return
-    span = max(1e-9, hi_db - lo_db)
+    if not (math.isfinite(lo_db) and math.isfinite(hi_db) and hi_db > lo_db):
+        lo_db, hi_db = -70.0, 0.0
+    span = hi_db - lo_db
+
+    def level_row(value):
+        level = min(1.0, max(0.0, (value - lo_db) / span))
+        eighths = int(round(level * plot_h * 8))
+        return y + plot_h - 1 - (eighths - 1) // 8 if eighths else y + plot_h - 1
+
     # grid: horizontal lines every 10 dB where they land on whole rows
     for db in range(int(math.ceil(lo_db / 10.0)) * 10, int(hi_db) + 1, 10):
-        row = y + plot_h - 1 - int((db - lo_db) / span * (plot_h - 1))
+        row = level_row(db)
         if y <= row < y + plot_h:
-            scr.put(x, row, "%4d ┤" % db, theme.DIM)
+            scr.put(x, row, "%4d ┤" % db, theme.DIM, maxw=axis_w)
             scr.hline(plot_x, row, plot_w, "·", theme.GRID)
     scr.vline(x + axis_w - 1, y, plot_h, "│", theme.GRID)
     # peak hold first so the live bars draw over it
@@ -72,9 +80,7 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
             v = peak[i]
             if not np.isfinite(v):
                 continue
-            lvl = min(1.0, max(0.0, (v - lo_db) / span))
-            eighths = int(round(lvl * plot_h * 8))
-            row = y + plot_h - 1 - (eighths - 1) // 8 if eighths else y + plot_h - 1
+            row = level_row(v)
             if y <= row < y + plot_h:
                 scr.cell(plot_x + i, row, "▔", theme.PEAK)
     lut = theme.TRACE_LUT
@@ -91,24 +97,26 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
         if part:
             scr.cell(plot_x + i, y + plot_h - 1 - full, theme.EIGHTHS[part], color, theme.BG)
     # cursor
-    cursor_label = None
-    if cursor_mhz is not None and f1 > f0 and f0 <= cursor_mhz <= f1:
-        cx = plot_x + int((cursor_mhz - f0) / (f1 - f0) * (plot_w - 1))
+    cursor_x = None
+    valid_span = math.isfinite(f0) and math.isfinite(f1) and f1 > f0
+    valid_cursor = cursor_mhz is not None and math.isfinite(cursor_mhz)
+    if valid_cursor and valid_span and f0 <= cursor_mhz <= f1:
+        cx = plot_x + round((cursor_mhz - f0) / (f1 - f0) * (plot_w - 1))
         if plot_x <= cx < plot_x + plot_w:
             if 0 <= cx < scr.w:
                 for row in range(max(0, y), min(scr.h, y + plot_h)):
                     ch = scr.cells[row][cx][0]
                     scr.cell(cx, row, "┆" if ch in " ·" else ch, theme.CURSOR, None, True)
-            cursor_label = (cx, "▲" + fmt_mhz(cursor_mhz, frequency_digits).removesuffix(" MHz"))
+            cursor_x = cx
     # Flags sit above the trace. A short plot keeps two rows of them; a flag
     # that would still collide is dropped rather than drawn over another one.
     nmark = 1 if plot_h < 8 else 2 if plot_h < 12 else 3
     occupied = [[] for _ in range(nmark)]
     flags = []
     for text, mhz, color in [*priority_markers, *sorted(markers, key=lambda m: m[1])]:
-        if not (f1 > f0 and f0 <= mhz <= f1):
+        if not (valid_span and math.isfinite(mhz) and f0 <= mhz <= f1):
             continue
-        mx = plot_x + int((mhz - f0) / (f1 - f0) * (plot_w - 1))
+        mx = plot_x + round((mhz - f0) / (f1 - f0) * (plot_w - 1))
         label = " %s " % text[:12]
         lx = max(plot_x, min(mx - len(label) // 2, plot_x + plot_w - len(label)))
         for r in range(nmark):
@@ -126,27 +134,50 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
     # frequency axis
     axis_y = y + plot_h
     scr.hline(plot_x, axis_y, plot_w, "─", theme.GRID)
-    nlab = max(2, plot_w // 14)
-    for k in range(nlab + 1):
-        fx = f0 + (f1 - f0) * k / nlab
-        cx = plot_x + int(round((plot_w - 1) * k / nlab))
-        scr.cell(cx, axis_y, "┼", theme.GRID)
-        lbl = "%.0f" % fx if (f1 - f0) >= 20 else "%.1f" % fx
-        lx = min(max(plot_x, cx - len(lbl) // 2), plot_x + plot_w - len(lbl))
-        scr.put(lx, axis_y + 1, lbl, label_fg)
+    if math.isfinite(f0) and math.isfinite(f1):
+        nlab = max(1, plot_w // 14)
+        occupied_labels = []
+        # Reserve the endpoints before placing intermediate labels. Precision
+        # follows the receiver, and compact plots drop colliding labels.
+        for k in (0, nlab, *range(1, nlab)):
+            fx = f0 + (f1 - f0) * k / nlab
+            cx = plot_x + int(round((plot_w - 1) * k / nlab))
+            scr.cell(cx, axis_y, "┼", theme.GRID)
+            digits = max(frequency_digits, 1 if abs(f1 - f0) < 20 else 0)
+            lbl = fmt_mhz(fx, digits).removesuffix(" MHz")
+            while len(lbl) > plot_w and digits:
+                digits -= 1
+                lbl = fmt_mhz(fx, digits).removesuffix(" MHz")
+            if len(lbl) > plot_w:
+                continue
+            lx = max(plot_x, min(cx - len(lbl) // 2, plot_x + plot_w - len(lbl)))
+            end = lx + len(lbl)
+            if all(end < start or lx > stop for start, stop in occupied_labels):
+                scr.put(lx, axis_y + 1, lbl, label_fg, maxw=plot_x + plot_w - lx)
+                occupied_labels.append((lx, end))
     scr.put(x, axis_y + 1, "MHz", theme.DIM)
     # Diamonds before the cursor label, so the cursor text keeps the axis cell.
-    if f1 > f0:
+    if valid_span:
         for mhz in marks:
-            if f0 <= mhz <= f1:
-                mx = plot_x + int((mhz - f0) / (f1 - f0) * (plot_w - 1))
+            if math.isfinite(mhz) and f0 <= mhz <= f1:
+                mx = plot_x + round((mhz - f0) / (f1 - f0) * (plot_w - 1))
                 scr.cell(mx, axis_y, "◆", theme.ORANGE, None, True)
-    if cursor_label:
-        cx, text = cursor_label
-        text = text[:plot_w]
-        lx = min(max(plot_x, cx - 1), plot_x + plot_w - len(text))
-        scr.put(lx, axis_y, text, theme.BLACK, theme.CURSOR, True)
-    elif cursor_mhz is not None and f1 > f0 and not (f0 <= cursor_mhz <= f1):
+    if cursor_x is not None:
+        cx = cursor_x
+        left_room, right_room = cx - plot_x, plot_x + plot_w - 1 - cx
+        digits = frequency_digits
+        text = fmt_mhz(cursor_mhz, digits).removesuffix(" MHz")
+        while len(text) > max(left_room, right_room) and digits:
+            digits -= 1
+            text = fmt_mhz(cursor_mhz, digits).removesuffix(" MHz")
+        # Keep the arrow on its frequency even when the readout must move to
+        # its left. A compact plot may omit a label that cannot fit either side.
+        if len(text) <= right_room:
+            scr.put(cx + 1, axis_y, text, theme.BLACK, theme.CURSOR, True)
+        elif len(text) <= left_room:
+            scr.put(cx - len(text), axis_y, text, theme.BLACK, theme.CURSOR, True)
+        scr.cell(cx, axis_y, "▲", theme.BLACK, theme.CURSOR, True)
+    elif valid_cursor and valid_span and not (f0 <= cursor_mhz <= f1):
         # Off this span: mark the edge the cursor is past. The level at that
         # edge belongs to the edge, not to the cursor.
         if cursor_mhz < f0:
@@ -199,9 +230,13 @@ class Waterfall:
         return max(0.0, now - self.times[(self.head - 1 - row) % self.depth])
 
     def draw(self, scr: Screen, x: int, y: int, w: int, h: int, lo_db: float, hi_db: float):
+        if w <= 0 or h <= 0 or x >= scr.w or y >= scr.h or x + w <= 0 or y + h <= 0:
+            return
         lut = theme.WATERFALL
         n = len(lut) - 1
-        span = max(1e-9, hi_db - lo_db)
+        if not (math.isfinite(lo_db) and math.isfinite(hi_db) and hi_db > lo_db):
+            lo_db, hi_db = -70.0, 0.0
+        span = hi_db - lo_db
         floor = lut[0]
         for line in range(max(0, -y), min(h, scr.h - y)):
             top = self.row_at(2 * line)
@@ -209,6 +244,10 @@ class Waterfall:
             if top is None:
                 scr.fill(x, y + line, w, 1, " ", floor, floor)
                 continue
+            if len(top) != w:
+                top = resample_max(top, w)
+            if bot is not None and len(bot) != w:
+                bot = resample_max(bot, w)
             ti = np.clip((top - lo_db) / span, 0, 1)
             ti = np.where(np.isfinite(top), ti, 0)
             tidx = (ti * n).astype(int)
@@ -219,7 +258,7 @@ class Waterfall:
                 bi = np.where(np.isfinite(bot), bi, 0)
                 bidx = (bi * n).astype(int)
             row = scr.cells[y + line]
-            for i in range(max(0, -x), min(w, self.width, scr.w - x)):
+            for i in range(max(0, -x), min(w, scr.w - x)):
                 fg = lut[tidx[i]]
                 bg = floor if bidx is None else lut[bidx[i]]
                 row[x + i] = ("▀", fg, bg, False)

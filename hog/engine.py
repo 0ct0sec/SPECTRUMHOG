@@ -831,10 +831,11 @@ class Engine(threading.Thread):
                         return False
                     self._stop_streams()
                 with self.lock:
+                    averaging_changed = cmd == "navg" and s.navg != args[0] and not s.continuous
                     if cmd in ("rate", "nfft", "navg", "continuous") and getattr(s, cmd) != args[0] and s.mode == "LIVE":
                         s.wf_acc = None
                     setattr(s, cmd, args[0])
-                    if cmd in ("rate", "nfft", "continuous"):
+                    if cmd in ("rate", "nfft", "continuous") or averaging_changed:
                         s.live_peak = None
                 return cmd in ("rate", "nfft", "navg", "continuous") and s.mode == "LIVE"
             if cmd == "ble_channel":

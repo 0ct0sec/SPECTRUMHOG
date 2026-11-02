@@ -165,6 +165,101 @@ class WidgetTests(unittest.TestCase):
         for cell in scr.cells[0][:3]:
             self.assertEqual(cell[1:3], (theme.WATERFALL[0], theme.WATERFALL[0]))
 
+    def test_waterfall_resamples_for_display_without_changing_history(self):
+        waterfall = Waterfall(12, depth=4)
+        older = np.array([-60., -60., -60., -20., np.nan, np.nan] * 2)
+        newer = np.array([np.nan, np.nan, -10., -60., -60., -60.] * 2)
+        waterfall.push(older, timestamp=10)
+        waterfall.push(newer, timestamp=20)
+        rows, times = waterfall.rows.copy(), waterfall.times.copy()
+        for width in (3, 7, 24):
+            with self.subTest(width=width):
+                reference = Waterfall(width)
+                reference.push(resample_max(older, width))
+                reference.push(resample_max(newer, width))
+                expected, actual = self.screen(width, 2), self.screen(width, 2)
+                reference.draw(expected, 0, 0, width, 2, -70, 0)
+                waterfall.draw(actual, 0, 0, width, 2, -70, 0)
+                self.assertEqual(actual.cells, expected.cells)
+                clipped = self.screen(width - 1, 1)
+                waterfall.draw(clipped, -1, 0, width, 2, -70, 0)
+                self.assertEqual(clipped.cells[0], expected.cells[0][1:])
+        self.assertEqual((waterfall.width, waterfall.head, waterfall.count), (12, 2, 2))
+        np.testing.assert_equal(waterfall.rows, rows)
+        np.testing.assert_equal(waterfall.times, times)
+
+    def test_spectrum_grid_and_peak_use_the_live_bar_level_geometry(self):
+        for height in (6, 8, 13, 21):
+            with self.subTest(height=height):
+                grid = self.screen(40, height)
+                draw_spectrum(grid, 0, 0, 40, height, np.full(34, np.nan), -70, 0, 2400, 2520)
+                for row in range(height - 2):
+                    label = "".join(cell[0] for cell in grid.cells[row][:4]).strip()
+                    if not label or float(label) <= -70:
+                        continue
+                    level = float(label)
+                    bars = self.screen(40, height)
+                    draw_spectrum(bars, 0, 0, 40, height, np.full(34, level), -70, 0, 2400, 2520)
+                    occupied = [i for i in range(height - 2)
+                                if bars.cells[i][6][0] in theme.EIGHTHS[1:] + "█"]
+                    self.assertEqual(occupied[0], row, (height, level))
+                    peaks = self.screen(40, height)
+                    draw_spectrum(peaks, 0, 0, 40, height, np.full(34, np.nan),
+                                  -70, 0, 2400, 2520, peak=np.full(34, level))
+                    self.assertEqual(peaks.cells[row][6][0], "▔")
+
+    def test_spectrum_frequency_labels_keep_precision_and_avoid_collisions(self):
+        scr = self.screen(60, 12)
+        draw_spectrum(scr, 2, 1, 40, 8, np.full(34, -60.), -70, 0,
+                      145.123456, 145.223456, frequency_digits=6)
+        labels = "".join(cell[0] for cell in scr.cells[8])
+        self.assertIn("145.123456", labels)
+        self.assertIn("145.223456", labels)
+        self.assertNotIn("145.2 145.2", labels)
+        self.assertEqual(labels[42:], " " * 18)
+
+    def test_spectrum_compact_axis_rounds_to_fit_inside_rectangle(self):
+        scr = self.screen(40, 12)
+        scr.fill(0, 0, 40, 12, "!")
+        draw_spectrum(scr, 2, 1, 14, 8, np.full(8, -60.), -70, 0,
+                      1000.123456, 1000.223456, frequency_digits=6)
+        self.assertEqual("".join(cell[0] for cell in scr.cells[8][8:16]), "1000.123")
+        self.assertEqual(scr.cells[8][16][0], "!")
+        self.assertEqual(scr.cells[8][1][0], "!")
+
+    def test_nonfinite_cursor_does_not_claim_to_be_outside_the_span(self):
+        for cursor in (np.nan, np.inf, -np.inf):
+            with self.subTest(cursor=cursor):
+                scr = self.screen(40)
+                draw_spectrum(scr, 0, 0, 40, 8, np.full(34, -60.),
+                              -70, 0, 2400, 2520, cursor_mhz=cursor)
+                self.assertFalse(set(scr.dump_text()) & set("▲◀▶"))
+
+    def test_spectrum_cursor_flags_and_signal_marks_align_with_axis_ticks(self):
+        col = 6 + round(35 / 2)
+        for options, row, glyph in (({"cursor_mhz": 1.0}, 2, "┆"),
+                                    ({"marks": [1.0]}, 6, "◆"),
+                                    ({"markers": [("middle", 1.0, theme.CYAN)]}, 1, "╿")):
+            with self.subTest(options=options):
+                scr = self.screen(42, 8)
+                draw_spectrum(scr, 0, 0, 42, 8, np.full(36, np.nan),
+                              -70, 0, 0, 2, **options)
+                self.assertEqual(scr.cells[row][col][0], glyph)
+
+    def test_invalid_level_scales_use_the_same_safe_default_in_both_widgets(self):
+        for lo, hi in ((0, 0), (10, -10), (np.nan, 0), (-70, np.inf)):
+            with self.subTest(lo=lo, hi=hi):
+                values = np.full(34, -40.)
+                expected, actual = self.screen(40), self.screen(40)
+                draw_spectrum(expected, 0, 0, 40, 8, values, -70, 0, 2400, 2520)
+                draw_spectrum(actual, 0, 0, 40, 8, values, lo, hi, 2400, 2520)
+                self.assertEqual(actual.cells, expected.cells)
+                waterfall = Waterfall(34)
+                waterfall.push(values)
+                waterfall.draw(expected, 0, 10, 34, 3, -70, 0)
+                waterfall.draw(actual, 0, 10, 34, 3, lo, hi)
+                self.assertEqual(actual.cells, expected.cells)
+
     def test_spectrum_cursor_clips_with_the_rest_of_the_plot(self):
         for x, y in ((-20, -2), (30, 15)):
             with self.subTest(x=x, y=y):
@@ -185,7 +280,9 @@ class WidgetTests(unittest.TestCase):
         draw_spectrum(scr, 0, 0, 14, 8, np.full(8, -60.0), -70, 0, 1000, 1002,
                       cursor_mhz=1001.234567, frequency_digits=6)
         self.assertEqual(scr.cells[6][5][0], " ")
-        self.assertEqual(scr.cells[6][6][0], "▲")
+        self.assertEqual(scr.cells[6][10][0], "▲")
+        self.assertEqual("".join(cell[0] for cell in scr.cells[6][6:10]), "1001")
+        self.assertEqual(scr.cells[6][14][0], " ")
 
     def test_status_keeps_device_or_error_when_no_right_field_fits(self):
         for left in ("receiver unavailable", "a receiver error that exceeds the status line width"):
@@ -212,13 +309,44 @@ class WidgetTests(unittest.TestCase):
                 self.assertEqual(scr.cells[6][col][0], marker)
                 self.assertNotIn("▲", scr.dump_text())
 
-    def test_cursor_at_either_span_edge_remains_visible(self):
-        for mhz in (2400, 2520):
+    def test_cursor_arrow_and_stem_align_with_endpoint_and_centre_ticks(self):
+        for mhz, col in ((2400, 6), (2460, 24), (2520, 41)):
+            with self.subTest(mhz=mhz, col=col):
+                grid = self.screen(42)
+                draw_spectrum(grid, 0, 0, 42, 8, np.full(36, np.nan), -70, 0, 2400, 2520)
+                self.assertEqual(grid.cells[6][col][0], "┼")
+                scr = self.screen(42)
+                draw_spectrum(scr, 0, 0, 42, 8, np.full(36, np.nan),
+                              -70, 0, 2400, 2520, cursor_mhz=mhz)
+                self.assertEqual(scr.cells[6][col][0], "▲")
+                self.assertEqual(scr.cells[2][col][0], "┆")
+                self.assertIn(str(mhz), "".join(cell[0] for cell in scr.cells[6]))
+
+    def test_cursor_readout_keeps_precision_on_either_side_of_the_arrow(self):
+        for mhz, col in ((145.123456, 6), (145.173456, 22), (145.223456, 39)):
             with self.subTest(mhz=mhz):
                 scr = self.screen(40)
-                draw_spectrum(scr, 0, 0, 40, 8, np.full(34, -60.0),
-                              -70, 0, 2400, 2520, cursor_mhz=mhz)
-                self.assertIn("▲%d" % mhz, scr.dump_text())
+                draw_spectrum(scr, 0, 0, 40, 8, np.full(34, np.nan), -70, 0,
+                              145.123456, 145.223456, cursor_mhz=mhz, frequency_digits=6)
+                self.assertEqual(scr.cells[6][col][0], "▲")
+                self.assertIn("%.6f" % mhz, "".join(cell[0] for cell in scr.cells[6]))
+
+    def test_cursor_arrow_stays_on_the_clicked_frequency_column(self):
+        for col in (6, 7, 15, 24, 40, 41):
+            with self.subTest(col=col):
+                scr = self.screen(42)
+                # Mouse tuning interpolates the front-axis endpoints this way.
+                mhz = 145 + (col - 6) / 35 * 2
+                draw_spectrum(scr, 0, 0, 42, 8, np.full(36, np.nan), -70, 0,
+                              145, 147, cursor_mhz=mhz, frequency_digits=6)
+                self.assertEqual(scr.cells[6][col][0], "▲")
+
+    def test_cursor_keeps_the_arrow_when_no_numeric_label_fits(self):
+        scr = self.screen(30)
+        draw_spectrum(scr, 0, 0, 14, 8, np.full(8, np.nan), -70, 0,
+                      10000, 10002, cursor_mhz=10001, frequency_digits=6)
+        self.assertEqual(scr.cells[6][10][0], "▲")
+        self.assertEqual(sum(cell[2] == theme.CURSOR for cell in scr.cells[6]), 1)
 
 
 if __name__ == "__main__":

@@ -88,7 +88,7 @@ class UiLayoutRegressions(unittest.TestCase):
         app.draw()
         for word in ("Radio", "disconnected", "spectrum;", "reconnecting."):
             self.assertIn(word, app.scr.dump_text())
-        for row in app.scr.cells[2:8]:
+        for row in app.scr.cells[2:7]:
             self.assertEqual((row[0][0], row[-1][0]), ("║", "║"))
         app.state.profile = AIOV2_PROFILE
         app.state.band = "fm"
@@ -96,7 +96,8 @@ class UiLayoutRegressions(unittest.TestCase):
         app.state.live = np.full(1024, -60.0)
         app.state.live_f0, app.state.live_f1 = 145.123456, 147.523456
         app.draw()
-        self.assertEqual((app.scr.cells[8][0][0], app.scr.cells[8][-1][0]), ("╠", "╣"))
+        self.assertEqual((app.scr.cells[7][0][0], app.scr.cells[7][-1][0]), ("╠", "╣"))
+        self.assertEqual((app.scr.cells[8][0][0], app.scr.cells[8][-1][0]), ("║", "║"))
 
     def test_key_bars_show_the_actual_case_sensitive_shortcuts(self):
         app = self.app((200, 27))

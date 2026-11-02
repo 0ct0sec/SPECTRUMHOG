@@ -21,10 +21,17 @@ typedef struct {
 } uart_config_t;
 static const char *incoming;
 static size_t incoming_size;
+static bool endless_input;
+static unsigned endless_reads;
 static int64_t clock_us;
 static int64_t esp_timer_get_time(void) { return ++clock_us; }
 static int uart_read_bytes(int port, void *dest, size_t size, int ticks) {
     assert(port == UART_NUM_0 && ticks == 0);
+    if (endless_input) {
+        assert(++endless_reads < 50000);
+        memset(dest, 'x', size);
+        return (int)size;
+    }
     if (size > incoming_size) size = incoming_size;
     memcpy(dest, incoming, size);
     incoming += size;
@@ -105,6 +112,40 @@ static void test_zero_capacity(void) {
     assert(!strcmp(line, "STOP"));
 }
 
+static void test_embedded_nul_is_not_a_truncated_command(void) {
+    char line[48];
+    const char control[] = "CADJ 12\0garbage\n";
+    incoming = control;
+    incoming_size = sizeof(control) - 1;
+    assert(burst_serial_poll_run_line(line, sizeof(line)));
+    assert(!line[0]);
+    feed("CADJ -2\n");
+    assert(burst_serial_poll_run_line(line, sizeof(line)));
+    assert(!strcmp(line, "CADJ -2"));
+
+    const char command[] = "FREQ 2412\0garbage\n";
+    incoming = command;
+    incoming_size = sizeof(command) - 1;
+    assert(burst_serial_poll_line(line, sizeof(line)) == -1);
+    feed("INFO\n");
+    assert(burst_serial_poll_line(line, sizeof(line)) == 1);
+    assert(!strcmp(line, "INFO"));
+}
+
+static void test_stop_drain_is_bounded_with_continuous_input(void) {
+    endless_input = true;
+    endless_reads = 0;
+    int64_t start = clock_us;
+    burst_serial_drain_stop();
+    endless_input = false;
+    assert(endless_reads > 0);
+    assert(clock_us - start <= 20002);
+    feed("INFO\n");
+    char line[48];
+    assert(burst_serial_poll_line(line, sizeof(line)) == 1);
+    assert(!strcmp(line, "INFO"));
+}
+
 int main(void) {
     incoming = "";
     active_port = BURST_SERIAL_UART;
@@ -113,5 +154,7 @@ int main(void) {
     test_run_cleanup();
     test_overlong_control();
     test_zero_capacity();
+    test_embedded_nul_is_not_a_truncated_command();
+    test_stop_drain_is_bounded_with_continuous_input();
     puts("PASS serial run control boundaries and cleanup");
 }

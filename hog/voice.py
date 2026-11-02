@@ -62,7 +62,7 @@ class Demodulator:
         self.snr_db = 0.0
         self.squelch_open = self.squelch_db <= 0
         self.squelch_closed_samples = 0
-        self._phase = 0.0
+        self._mixer = fm._Mixer(rate_hz, offset_hz)
         self._wide = fm._Decimator(fm._lowpass(481, 100_000, rate_hz), 10, np.complex64)
         cutoff = 6_000 if mode == "NFM" else 4_000
         channel_filter = fm._lowpass(481, cutoff, rate_hz / 10)
@@ -120,10 +120,7 @@ class Demodulator:
         samples = fm._complex(iq)
         if not len(samples):
             return np.empty(0, dtype=np.float32)
-        increment = -2 * np.pi * self.offset_hz / self.rate_hz
-        phase = self._phase + increment * np.arange(len(samples))
-        samples *= np.exp(1j * phase).astype(np.complex64)
-        self._phase = (self._phase + increment * len(samples)) % (2 * np.pi)
+        self._mixer.process(samples)
         wide = self._wide.process(samples)
         noise_indices = (np.arange(len(wide)) + self._noise_count) % 6
         oscillator = self._noise_oscillator[noise_indices]

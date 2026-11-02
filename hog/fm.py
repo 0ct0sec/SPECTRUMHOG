@@ -28,14 +28,49 @@ def _complex(iq):
     """Decode the AIO backend's signed, standard-orientation I/Q bytes."""
     if len(iq) % 2:
         raise HogError("FM needs complete signed I/Q sample pairs")
-    pairs = np.frombuffer(iq, dtype=np.int8).reshape(-1, 2).astype(np.float32)
-    return (pairs[:, 0] + 1j * pairs[:, 1]) / 128.0
+    samples = np.frombuffer(iq, dtype=np.int8).astype(np.float32).view(np.complex64)
+    samples *= 1 / 128.0
+    return samples
 
 
 def _lowpass(taps, cutoff, sample_rate):
     position = np.arange(taps) - (taps - 1) / 2
     kernel = np.sinc(2 * cutoff / sample_rate * position) * np.blackman(taps)
     return (kernel / kernel.sum()).astype(np.float32)
+
+
+class _Mixer:
+    """Translate I/Q in place, retaining oscillator phase between chunks."""
+
+    def __init__(self, rate_hz, offset_hz):
+        self._increment = -2 * np.pi * offset_hz / rate_hz
+        self._phase = 0.0
+        self._position = 0
+        self._oscillator = None
+        # The normal 250 kHz offset at 2.4 MS/s repeats every 48 samples.
+        # Reuse short exact periods instead of computing 2.4 million complex
+        # exponentials per second. Other offsets keep the general oscillator;
+        # never allocate a table proportional to a long stream or RF period.
+        if offset_hz == int(offset_hz):
+            period = int(rate_hz) // math.gcd(int(rate_hz), int(offset_hz))
+            if period <= 4096:
+                self._oscillator = np.exp(
+                    1j * self._increment * np.arange(period)).astype(np.complex64)
+
+    def process(self, samples):
+        count = len(samples)
+        if not count:
+            return
+        if self._oscillator is not None:
+            period = len(self._oscillator)
+            end = self._position + count
+            oscillator = np.tile(self._oscillator, (end + period - 1) // period)
+            samples *= oscillator[self._position:end]
+            self._position = end % period
+        else:
+            phase = self._phase + self._increment * np.arange(count)
+            samples *= np.exp(1j * phase).astype(np.complex64)
+            self._phase = (self._phase + self._increment * count) % (2 * np.pi)
 
 
 class _Decimator:
@@ -69,7 +104,7 @@ class Demodulator:
             raise HogError("FM channel is outside the sampled span")
         self.rate_hz = rate_hz
         self.offset_hz = offset_hz
-        self._phase = 0.0
+        self._mixer = _Mixer(rate_hz, offset_hz)
         self._channel = _Decimator(_lowpass(481, 100_000, rate_hz), 10, np.complex64)
         self._audio = _Decimator(_lowpass(161, 15_000, rate_hz / 10), 5, np.float32)
         self._previous = np.complex64(0)
@@ -81,10 +116,7 @@ class Demodulator:
         samples = _complex(iq)
         if not len(samples):
             return np.empty(0, dtype=np.float32)
-        increment = -2 * np.pi * self.offset_hz / self.rate_hz
-        phase = self._phase + increment * np.arange(len(samples))
-        samples *= np.exp(1j * phase).astype(np.complex64)
-        self._phase = (self._phase + increment * len(samples)) % (2 * np.pi)
+        self._mixer.process(samples)
         channel = self._channel.process(samples)
         if not len(channel):
             return np.empty(0, dtype=np.float32)

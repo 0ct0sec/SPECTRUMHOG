@@ -154,6 +154,19 @@ class SpectrumViewTests(unittest.TestCase):
         self.assertEqual(screen.images, [])
         self.assertTrue(set(screen.dump_text()) & {graphics.sextant(mask) for mask in range(1, 64)})
 
+    def test_sixel_refused_at_scrolling_row_preserves_fallback_and_hidden_labels(self):
+        screens = []
+        for cell_px in (None, (10, 22)):
+            screen = self.screen(6, 4)
+            screen.put(1, 1, "label")
+            pixels = _Pixels(12, 9, cell_px)
+            pixels.line(0, 0, 11, 8, theme.PINK)
+            pixels.draw(screen, 0, 1, hidden={(col, 0) for col in range(1, 6)})
+            self.assertEqual(screen.images, [])
+            self.assertIn("label", screen.dump_text())
+            screens.append(screen)
+        self.assertEqual(screens[0].cells, screens[1].cells)
+
     def test_single_bin_occludes_native_history_but_missing_bins_leave_it_visible(self):
         pixels = _Pixels(12, 12, (8, 16))
         pixels.raster.levels[:] = 1

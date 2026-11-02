@@ -362,6 +362,55 @@ class MapGeometryTests(unittest.TestCase):
                                     for row in scr.cells for char, ink, _, _ in row))
 
 
+class BasemapCacheTests(unittest.TestCase):
+    def setUp(self):
+        aircraft_map._geography_pixels.cache_clear()
+        aircraft_map._geography_raster.cache_clear()
+        self.addCleanup(aircraft_map._geography_pixels.cache_clear)
+        self.addCleanup(aircraft_map._geography_raster.cache_clear)
+        self.geography = aircraft_map_data.MapData(polylines=(
+            aircraft_map_data.Polyline("coast", ((-.7, -.7), (.7, .7))),
+            aircraft_map_data.Polyline("river", ((-.3, -.6), (-.3, .6)), "River")))
+        self.scr = Screen(out=io.StringIO())
+        self.addCleanup(self.scr.out.close)
+        self.scr.resize((80, 26))
+
+    def draw(self, *, receiver=(0, 0), width=80, height=24, radius=50, trails=None):
+        self.scr.clear()
+        with patch("hog.aircraft_map._geography", return_value=self.geography):
+            aircraft_map.draw(self.scr, 0, 0, width, height, receiver=receiver,
+                              rows=[{"hex": "ABC123"}], selected="ABC123",
+                              radius_nm=radius, trails=trails)
+        return tuple(tuple(row) for row in self.scr.cells), tuple(self.scr.images)
+
+    def test_redraws_reuse_basemap_without_retaining_trails(self):
+        trail = ((TrailPoint(100, .3, -.6), TrailPoint(101, .3, .6)),)
+        for native in (False, True):
+            with self.subTest(native=native):
+                self.scr.sixel, self.scr.cell_px = native, (8, 16)
+                original = self.draw()
+                with patch("hog.aircraft_map.project", wraps=aircraft_map.project) as project:
+                    self.assertEqual(self.draw(), original)
+                    project.assert_not_called()
+                    self.assertNotEqual(self.draw(trails={"ABC123": trail}), original)
+                    self.assertTrue(project.called)
+                self.assertEqual(self.draw(), original)
+
+    def test_basemap_follows_receiver_zoom_and_chart_size(self):
+        previous = self.draw()
+        for parameters in ({"receiver": (.2, .2)}, {"radius": 25},
+                           {"width": 70, "height": 20}):
+            with self.subTest(parameters=parameters), \
+                    patch("hog.aircraft_map.project", wraps=aircraft_map.project) as project:
+                changed = self.draw(**parameters)
+                self.assertTrue(project.called)
+                self.assertNotEqual(changed, previous)
+                project.reset_mock()
+                self.assertEqual(self.draw(**parameters), changed)
+                project.assert_not_called()
+                previous = changed
+
+
 class AircraftMapUITests(unittest.TestCase):
     def setUp(self):
         self.app = App(lambda: None, headless=True, size=(124, 27))

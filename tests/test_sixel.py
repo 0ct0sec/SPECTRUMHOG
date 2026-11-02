@@ -100,6 +100,41 @@ class EncoderTests(unittest.TestCase):
                                   for x in range(31) if image[y, x]})
         self.assertEqual(payload.count("-"), 3)
 
+    def test_run_lengths_cover_every_sixel_pattern_and_compression_boundary(self):
+        for leading in (0, 1, 3, 4, 250):
+            for count in (1, 2, 3, 4, 5, 130):
+                with self.subTest(leading=leading, count=count):
+                    bits = np.concatenate((np.zeros(leading, dtype=np.uint8),
+                                           np.repeat(np.arange(1, 64, dtype=np.uint8), count),
+                                           np.zeros(20, dtype=np.uint8)))
+                    prefix = "!%d?" % leading if leading > 3 else "?" * leading
+                    expected = prefix + "".join("!%d%s" % (count, chr(63 + value))
+                                               if count > 3 else chr(63 + value) * count
+                                               for value in range(1, 64))
+                    self.assertEqual(sixel._runs(bits), expected)
+        for bits in (np.zeros(100, dtype=np.uint8), np.empty(0, dtype=np.uint8)):
+            self.assertEqual(sixel._runs(bits), "")
+        self.assertEqual(sixel._runs(np.array([1, 0, 0, 0, 0, 1], dtype=np.uint8)), "@!4?@")
+
+    def test_many_inks_preserve_partial_bands_strides_and_undefined_colours(self):
+        rng = np.random.default_rng(31)
+        # Noncontiguous input, every byte value, an empty band, and a final
+        # partial band exercise dense packing and transparency together.
+        image = rng.integers(0, 256, size=(257, 19), dtype=np.uint8).T
+        image[0] = np.arange(257) % 256
+        image[6:12] = 0
+        for colours in (3, 17, 255):
+            with self.subTest(colours=colours):
+                palette = [(i, 255 - i, i // 2) for i in range(colours)]
+                payload = sixel.encode(image, palette)
+                levels, size, _, transparent = decode(payload)
+                expected = {(x, y): int(image[y, x]) for y in range(19) for x in range(257)
+                            if 0 < image[y, x] <= colours}
+                self.assertEqual(levels, expected)
+                self.assertEqual(size, (257, 19))
+                self.assertTrue(transparent)
+                self.assertEqual(payload.count("-"), 3)
+
 
 class ScreenOverlayTests(unittest.TestCase):
     def screen(self):

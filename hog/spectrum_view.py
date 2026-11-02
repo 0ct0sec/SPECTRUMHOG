@@ -69,7 +69,15 @@ class _Pixels:
 
     def draw(self, scr, x, y, hidden=()):
         hidden = set(hidden)
-        cells = []
+        if self.raster is not None:
+            for top in range(0, self.height, _SUBROWS):
+                for left in range(0, self.width, _SUBCOLS):
+                    col, row = left // _SUBCOLS, top // _SUBROWS
+                    if (col, row) not in hidden:
+                        scr.cell(x + col, y + row, " ", theme.BG, theme.BG, False)
+            if self.raster.draw(scr, x, y, self.cell_px, hidden):
+                return
+        # Convert the coarse pixels to glyphs only when they will be shown.
         for top in range(0, self.height, _SUBROWS):
             for left in range(0, self.width, _SUBCOLS):
                 col, row = left // _SUBCOLS, top // _SUBROWS
@@ -83,21 +91,16 @@ class _Pixels:
                             mask |= 1 << ((yy % _SUBROWS) * _SUBCOLS + xx % _SUBCOLS)
                             if sum(color) > sum(ink):
                                 ink = color
-                cells.append((x + col, y + row, graphics.sextant(mask), ink))
-        if self.raster is not None:
-            for xx, yy, _, _ in cells:
-                scr.cell(xx, yy, " ", theme.BG, theme.BG, False)
-            if self.raster.draw(scr, x, y, self.cell_px, hidden):
-                return
-        for xx, yy, glyph, ink in cells:
-            scr.cell(xx, yy, glyph, ink, theme.BG, False)
+                scr.cell(x + col, y + row, graphics.sextant(mask), ink, theme.BG, False)
 
 
 def _trace(pixels, values, left, baseline, width, lift, lo_db, span, *, fade=1.0,
            color=None, occlude=True):
     values = resample_max(np.asarray(values, dtype=float), width)
-    levels = np.clip((values - lo_db) / span, 0, 1)
-    points = [(left + index, baseline - level * lift) if np.isfinite(level) else None
+    # The remaining work is scalar geometry; Python floats avoid dispatching
+    # NumPy scalar operations for every segment and every covered pixel.
+    levels = np.clip((values - lo_db) / span, 0, 1).tolist()
+    points = [(left + index, baseline - level * lift) if math.isfinite(level) else None
               for index, level in enumerate(levels)]
     if occlude:
         previous = None
@@ -107,7 +110,7 @@ def _trace(pixels, values, left, baseline, width, lift, lo_db, span, *, fade=1.0
             previous = point
     previous = None
     for index, level in enumerate(levels):
-        if not np.isfinite(level):
+        if not math.isfinite(level):
             previous = None
             continue
         px, py = points[index]

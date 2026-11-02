@@ -26,18 +26,19 @@ def resample_max(values: np.ndarray, width: int) -> np.ndarray:
     n = len(values)
     if width <= 0 or n == 0:
         return np.full(max(width, 0), np.nan)
+    # A view of the engine's spectrum must not become the waterfall's buffer.
+    clean = np.array(values, dtype=float, copy=True)
+    clean[~np.isfinite(clean)] = np.nan
     if n == width:
-        # A view of the engine's spectrum must not become the waterfall's buffer.
-        out = np.array(values, dtype=float, copy=True)
-        out[~np.isfinite(out)] = np.nan
-        return out
+        return clean
     edges = np.linspace(0, n, width + 1)
-    out = np.empty(width)
-    for i in range(width):
-        a, b = int(edges[i]), int(math.ceil(edges[i + 1]))
-        bins = values[a:max(b, a + 1)]
-        valid = bins[np.isfinite(bins)]
-        out[i] = valid.max() if valid.size else np.nan
+    starts = edges[:-1].astype(np.intp)
+    # Reduce all spans at once. Repeated starts when stretching select one
+    # sample, as required. A fractional boundary belongs to both adjacent
+    # columns, so include that extra bin after the non-overlapping reduction.
+    out = np.fmax.reduceat(clean, starts)
+    overlap = edges[1:-1] > starts[1:]
+    np.fmax(out[:-1], np.where(overlap, clean[starts[1:]], np.nan), out=out[:-1])
     return out
 
 

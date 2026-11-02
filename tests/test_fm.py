@@ -20,6 +20,37 @@ def broadcast(n, tone=1000, deviation=50_000, offset=250_000):
     return iq_bytes(65 * np.exp(1j * phase))
 
 
+class SampleConversionTests(unittest.TestCase):
+    def test_signed_iq_values_keep_orientation_and_input_is_unchanged(self):
+        values = np.arange(-128, 128, dtype=np.int8)
+        raw = np.column_stack((values, values[::-1])).tobytes()
+        samples = fm._complex(raw)
+        self.assertEqual(samples.dtype, np.complex64)
+        np.testing.assert_array_equal(samples.real, values.astype(np.float32) / 128)
+        np.testing.assert_array_equal(samples.imag, values[::-1].astype(np.float32) / 128)
+        samples[:] = 0
+        self.assertEqual(raw, np.column_stack((values, values[::-1])).tobytes())
+
+
+class MixerTests(unittest.TestCase):
+    def test_translation_matches_phase_rotation_across_uneven_chunks(self):
+        rng = np.random.default_rng(91)
+        samples = (rng.normal(size=fm.BLOCK_SAMPLES + 421)
+                   + 1j * rng.normal(size=fm.BLOCK_SAMPLES + 421)).astype(np.complex64)
+        # Exercise repeating tables, both signs, zero offset, and general
+        # oscillators whose periods are fractional or too long to cache.
+        for offset in (250_000, -250_000, 0, 249_999, 250_000.5):
+            with self.subTest(offset=offset):
+                phase = -2 * np.pi * offset / fm.SAMPLE_RATE * np.arange(len(samples))
+                expected = samples * np.exp(1j * phase).astype(np.complex64)
+                mixed = samples.copy()
+                mixer = fm._Mixer(fm.SAMPLE_RATE, offset)
+                boundaries = (0, 1, 48, 48, 113, 29001, 40000, 240017, len(samples))
+                for lo, hi in zip(boundaries, boundaries[1:]):
+                    mixer.process(mixed[lo:hi])
+                np.testing.assert_allclose(mixed, expected, atol=5e-7, rtol=2e-7)
+
+
 class DemodulatorTests(unittest.TestCase):
     def test_offset_fm_recovers_audio_frequency_and_expected_deemphasized_level(self):
         audio = fm.Demodulator().process(broadcast(fm.BLOCK_SAMPLES * 3))

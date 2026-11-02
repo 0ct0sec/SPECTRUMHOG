@@ -113,6 +113,32 @@ class WidgetTests(unittest.TestCase):
         self.assertTrue(np.isposinf(values[3]))
         self.assertTrue(np.isnan(resample_max(np.array([]), 4)).all())
 
+    def test_resampling_matches_column_spans_when_shrinking_and_stretching(self):
+        rng = np.random.default_rng(42)
+        for size in (1, 2, 7, 31, 116, 1024):
+            values = rng.normal(size=size)
+            values[::5], values[::11], values[::17] = np.nan, np.inf, -np.inf
+            original = values.copy()
+            # Include a strided input, fractional boundaries, repeated starts,
+            # and exact divisors. Missing-only spans must stay missing.
+            for source in (values, values[::-2]):
+                for width in (0, 1, 2, 3, 7, 58, 116, 193):
+                    with self.subTest(size=len(source), width=width):
+                        edges = np.linspace(0, len(source), width + 1)
+                        expected = []
+                        for left, right in zip(edges[:-1], edges[1:]):
+                            bins = source[int(left):int(np.ceil(right))]
+                            valid = bins[np.isfinite(bins)]
+                            expected.append(valid.max() if valid.size else np.nan)
+                        result = resample_max(source, width)
+                        np.testing.assert_equal(result, expected)
+                        self.assertFalse(np.shares_memory(result, source))
+            np.testing.assert_equal(values, original)
+
+    def test_resampling_keeps_peak_in_both_columns_at_fractional_boundary(self):
+        np.testing.assert_equal(resample_max(np.array([-60., 0., -60.]), 2), [0, 0])
+        np.testing.assert_equal(resample_max(np.array([-60., 0.]), 3), [-60, 0, 0])
+
     def test_waterfall_clips_without_wrapping_and_keeps_source_offsets(self):
         waterfall = Waterfall(6)
         for i in range(8):

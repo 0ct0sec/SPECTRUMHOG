@@ -241,10 +241,15 @@ To hear **pilot and controller voice** from the aircraft view, press `L`.
 The AIO v2 has one tuner, so it cannot receive 1090 MHz and a 118–137 MHz
 voice channel at the same time: hog closes the decoder, retunes to the
 listening channel and plays AM audio through the same `aplay` output as the
-other audio modes. The aircraft already on screen keep aging, the status
-line says that decoding is paused, and the rewind history records a
-reception gap. Esc or `L` closes the panel and restarts 1090 MHz decoding
-from a fresh stream; aircraft reappear as new messages arrive. The panel
+other audio modes. Cached aircraft keep aging while the listening panel is
+open, and the rewind history records a reception gap. Esc or `L` closes
+the panel and restarts 1090 MHz decoding
+from a fresh stream; aircraft reappear as new messages arrive.
+
+The dedicated listening panel keeps `ADS-B PAUSED` visible. Larger terminals
+show `MANUAL`, `ACTIVITY` or `SPEECH`, distinguish a scan's `SWEEP` from a
+channel `HOLD`, and group tuning, scan and audio controls beside their readings.
+Click a bracketed control to use its displayed keyboard action. The panel
 shows the channel, squelch state, estimated SNR, volume and receiver gain
 (in dB for manual gain, or `AGC` for automatic gain); paused or
 disconnected reception hides old signal readings. Readings also disappear
@@ -288,8 +293,10 @@ or busy CPU cannot consume the reply wait. The setting lasts until hog exits.
 locking it out, and `r` clears all lockouts.
 `s` or any manual tuning stops scanning on the current channel. The panel shows
 the sweep position, lockout count, detected carriers with their level and age,
-and the hold countdown. Press `1`–`8` to tune a displayed hit, or `Tab` to page
-through the list on a small terminal. `>` marks the tuned channel and `x` marks
+and the hold countdown. Wider panels label the carrier, level, age and channel
+state in a table. Click a hit row or press its displayed `1`–`8` key to tune it;
+`Tab` pages through hits on a small terminal, and `?` opens paged help.
+`>` marks the tuned channel and `x` marks
 a lockout; manual recall can still tune a locked-out channel. The last eight
 hits survive stopping and restarting the scan until the listening panel closes.
 An audio-output failure leaves scanning available. Parked hits wait for `N`

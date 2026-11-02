@@ -176,7 +176,7 @@ class ProbeTests(unittest.TestCase):
                                ("--seconds", ("nan", "inf", "0", "-1", "301")),
                                ("--gain", ("nan", "inf", "-1", "101")),
                                ("--ppm", ("1.5", "1001")), ("--device", ("-1", "1.5")),
-                               ("--serial", ("",)), ("--helper", ("",))):
+                               ("--serial", ("",)), ("--helper", ("", "\0"))):
             for value in values:
                 cases.append(["--frequency", "392", option, value])
         for argv in cases:

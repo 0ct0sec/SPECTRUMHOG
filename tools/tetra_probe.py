@@ -20,7 +20,7 @@ import time
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from hog.__main__ import device_index, device_serial, frequency_correction  # noqa: E402
+from hog.__main__ import device_index, device_serial, frequency_correction, path_argument  # noqa: E402
 from hog.aiov2 import AIOV2Radio  # noqa: E402
 from hog.proto import HogError  # noqa: E402
 from hog.tetra import BLOCK_SAMPLES, Decoder, LO_OFFSET_MHZ, SAMPLE_RATE, SIGNALLING_COUNTERS  # noqa: E402
@@ -52,7 +52,8 @@ def parser():
     receiver.add_argument("--device", type=device_index, metavar="N")
     receiver.add_argument("--serial", type=device_serial, metavar="SERIAL")
     ap.add_argument("--ppm", type=frequency_correction, default=0, metavar="N")
-    ap.add_argument("--helper", default="hog-tetra-rx", help="native decoder executable or path")
+    ap.add_argument("--helper", type=path_argument, default="hog-tetra-rx",
+                    help="native decoder executable or path")
     return ap
 
 
@@ -184,8 +185,6 @@ def probe(radio, frequency, seconds, gain=None, helper="hog-tetra-rx"):
 def main(argv=None):
     ap = parser()
     args = ap.parse_args(argv)
-    if not args.helper:
-        ap.error("--helper needs a non-empty executable name or path")
     radio = AIOV2Radio(device=args.device if args.device is not None else 0,
                       serial=args.serial, ppm=args.ppm)
     try:

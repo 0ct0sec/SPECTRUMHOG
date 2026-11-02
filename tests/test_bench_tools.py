@@ -16,6 +16,21 @@ from hog.proto import DeviceInfo, HogError
 from tools import c5_radio_check, c5_smoke
 
 
+class BenchArgumentTests(unittest.TestCase):
+    def test_invalid_port_is_rejected_before_constructing_receiver(self):
+        for tool, option in ((c5_smoke, []), (c5_radio_check, ["--port"])):
+            for port in ("", "\0"):
+                with self.subTest(tool=tool.__name__, port=port), \
+                        patch.object(tool, "C5Radio") as radio, \
+                        patch.object(tool.sys, "argv", [tool.__name__, *option, port]), \
+                        patch("sys.stderr", io.StringIO()) as errors:
+                    with self.assertRaises(SystemExit) as raised:
+                        tool.main()
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn("non-empty path", errors.getvalue())
+                radio.assert_not_called()
+
+
 class SmokeTests(unittest.TestCase):
     def setUp(self):
         self.radio = Mock()

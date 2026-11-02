@@ -54,7 +54,7 @@ def context_keys(profile_key, mode, *, spectrum_style="flat", show_spectrum=True
                 ("d", "dwell"), ("Esc", "close"), *receiver]
     if mode == "ADSB":
         if airband:
-            return [("s", "scan"), ("n", "lockout"), ("N", "next"), ("v", "speech"),
+            return [("p", "saved"), ("s", "scan"), ("n", "lockout"), ("N", "next"), ("v", "speech"),
                     pause, ("d", "wait"), ("Esc", "1090"),
                     ("←→", "25kHz"), ("↑↓", "8.33kHz"), ("Pg", "±1MHz"),
                     ("f", "MHz"), ("-/+", "vol"), mute, (",/.", "sql"),

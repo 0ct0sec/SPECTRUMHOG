@@ -19,7 +19,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import airband_view, aircraft, aircraft_history, aircraft_map, aircraft_map_data, aircraft_view, carriers, gps, measure, navigation, spectrum_view, theme, ui_controls, video, widgets
+from . import airband_view, aircraft, aircraft_history, aircraft_map, aircraft_map_data, aircraft_view, carriers, gps, measure, navigation, power, spectrum_view, theme, ui_controls, video, widgets
 from .engine import (AUDIO_MODES, BLE_ADV, CONTROL_KEYS, Engine, State, VOICE_MAX_MHZ, VOICE_MIN_MHZ, VOICE_MODES,
                      WIFI24, continuous_params, rx_tunable)
 from .proto import clean_text
@@ -252,6 +252,7 @@ class App:
             self.scr.resize(size)
         self.headless = headless
         self.demo = demo
+        self._battery = power.BatteryMonitor()
         self.overlay: Optional[widgets.Overlay] = None
         self.overlay_kind = ""
         self._feature_group = None
@@ -1832,6 +1833,28 @@ class App:
             self._aircraft_table = None
             self._aircraft_timeline = None
 
+    def _header_readouts(self, frequency):
+        battery = self._battery.snapshot()
+        colour = theme.DIM
+        full = compact = "BAT --"
+        if battery.present:
+            capacity = "--" if battery.capacity is None else str(battery.capacity)
+            state = {"Charging": "CHG", "Discharging": "", "Full": "FULL",
+                     "Not charging": "IDLE"}.get(battery.status, "?")
+            compact = ("BAT %s%% %s" % (capacity, state)).rstrip()
+            watts = "--W" if battery.watts is None else "%.1fW" % battery.watts
+            full = compact + " " + watts
+            colour = theme.CYAN if battery.status == "Charging" else theme.LIME
+            if battery.capacity is None or battery.status == "Unknown":
+                colour = theme.DIM
+            elif battery.status != "Charging" and battery.capacity <= 20:
+                colour = theme.PINK if battery.capacity <= 10 else theme.WARN
+        clock = ("  " + time.strftime("%H:%M"), theme.CYAN)
+        cursor = (frequency, theme.VALUE)
+        return [[cursor, ("  " + full, colour), clock],
+                [cursor, ("  " + compact, colour), clock],
+                [cursor, clock]]
+
     def draw(self):
         self._apply_resize()
         scr, s = self.scr, self.state
@@ -1940,7 +1963,7 @@ class App:
             cursor_txt += " off"
         widgets.draw_menu_bar(scr, 0, mode_items, right=cursor_txt, right_fg=theme.VALUE,
                               tail_items=tail_items, gap=1 if scr.w < 60 else 2,
-                              active_key=active_key)
+                              active_key=active_key, right_options=self._header_readouts(cursor_txt))
         title = {"PANO": "%s PANORAMA" % profile.bands[band]["name"], "LIVE": "LIVE %s" % widgets.fmt_mhz(centre, max(1, profile.frequency_digits)),
                  "BLE": "BLE ADVERTISING CATCHER", "WIFI": "WI-FI SURVEY", "VTX": "ANALOG VIDEO", "ADSB": "ADS-B 1090 MHz",
                  "FM": "FM AUDIO %s" % widgets.fmt_mhz(centre, profile.frequency_digits)}.get(mode, mode)

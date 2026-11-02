@@ -661,16 +661,21 @@ class AIOV2Radio:
     def capture(self, n, rate):
         return self._request("capture", n, rate)
 
-    def read_stream(self, n, rate):
+    def read_stream(self, n, rate, *, prefetch=True):
         # Prepare the following block while the parent demodulates this one.
-        # Native asynchronous USB acquisition also continues between requests.
+        # Native asynchronous USB acquisition also continues between requests,
+        # so a caller that may stop the stream after one block, such as a
+        # speech-scan probe, skips the prefetch: the stop that follows a miss
+        # would otherwise wait for a whole block it then throws away, while a
+        # hit still reads on contiguously from the worker's queue.
         self._check_cancelled()
         if self._stream_pending == (n, rate):
             result = self._drain_stream()
         else:
             result = self._request("read_stream", n, rate)
-        self._send("read_stream", n, rate)
-        self._stream_pending = (n, rate)
+        if prefetch:
+            self._send("read_stream", n, rate)
+            self._stream_pending = (n, rate)
         return result
 
     def stop_stream(self):

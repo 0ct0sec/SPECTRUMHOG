@@ -604,6 +604,26 @@ class WorkerTransportTests(unittest.TestCase):
         self.assertIs(radio.read_stream(129, 0), capture)
         radio._connection.send.assert_called_once_with(("read_stream", (129, 0)))
 
+    def test_probe_read_without_prefetch_stops_at_once_and_later_reads_pipeline_again(self):
+        radio = self.radio()
+        connection = radio._connection
+        connection.poll.return_value = True
+        capture = Capture(129, 2400000, 97.75, bytes(258))
+        connection.recv.side_effect = [("ok", capture, 512), ("ok", None, 512),
+                                       ("ok", capture, 1024), ("ok", capture, 1536)]
+        self.assertIs(radio.read_stream(129, 0, prefetch=False), capture)
+        self.assertIsNone(radio._stream_pending)
+        connection.send.assert_called_once_with(("read_stream", (129, 0)))
+        # The stop does not wait for a block that would only be discarded.
+        radio.stop_stream()
+        self.assertEqual(connection.recv.call_count, 2)
+        self.assertEqual(connection.send.call_args.args[0], ("stop_stream", ()))
+        connection.send.reset_mock()
+        self.assertIs(radio.read_stream(129, 0), capture)
+        self.assertEqual([call.args[0] for call in connection.send.call_args_list],
+                         [("read_stream", (129, 0)), ("read_stream", (129, 0))])
+        self.assertEqual(radio._stream_pending, (129, 0))
+
     def test_prefetched_audio_reply_is_drained_before_control_or_snapshot(self):
         for operation in ("set_freq", "capture", "sync", "stop_stream"):
             with self.subTest(operation=operation):

@@ -147,7 +147,7 @@ class VtxUiTests(unittest.TestCase):
         self.assertEqual(fit_hints(hints, 80), "s scan/stop  n next  d dwell  Esc close")
         self.assertEqual(fit_hints(hints, 30), "s scan/stop  n next  Esc close")
         self.assertEqual(fit_hints(hints, 22), "s scan/stop  Esc close")
-        for width in (50, 60, 84, 88, 96, 124):
+        for width in (40, 50, 60, 84, 88, 96, 124):
             with self.subTest(width=width):
                 app = self.video_app((width, 24))
                 with patch("hog.widgets.time.monotonic", return_value=100.2):
@@ -155,6 +155,15 @@ class VtxUiTests(unittest.TestCase):
                 footer = app.scr.dump_text().splitlines()[app.scr.h - 3]
                 self.assertIn("s scan", footer)
                 self.assertIn("n next", footer)
+                self.assertIn("Esc close ═", footer)
+                app.engine.cmds.get_nowait()  # Discard the video open command.
+                app.handle_key("SPACE")
+                app.engine._drain_cmds()
+                app.draw()
+                footer = app.scr.dump_text().splitlines()[app.scr.h - 3]
+                self.assertIn("Space resume", footer)
+                self.assertNotIn("Space pause", footer)
+                self.assertIn("s scan", footer)
                 self.assertIn("Esc close ═", footer)
 
     def test_live_video_and_telemetry_render_together(self):

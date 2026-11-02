@@ -463,6 +463,7 @@ class VideoOverlay(Overlay):
             "Gain %s / BW wide / 20 MS/s" % ("--" if gain is None else gain),
             "LO %s / dump source" % fmt_mhz(v.get("lo", mhz)),
         ]
+        pause_hint = ("Space resume" if paused else "Space pause", 0 if paused else 2)
         if w >= 80:
             line(x + 2, y + 3, acquisition, w - 4)
             image_w = min((w - 6) // 2, int((h - 6) * 8 / 3))
@@ -473,8 +474,8 @@ class VideoOverlay(Overlay):
             for i, text in enumerate(telemetry[:h - 5]):
                 line(text_x, y + 4 + i, text, text_w,
                      theme.OVERLAY_TITLE if i == 0 else theme.OVERLAY_FG)
-            footer = fit_hints((("s scan/stop", 0), ("n next", 1), ("d dwell", 3), ("←→ channel", 2),
-                                ("↑↓ MHz", 4), ("f tune", 3), ("g/G gain", 5), ("Space pause", 6),
+            footer = fit_hints((("s scan/stop", 0), ("n next", 1), pause_hint, ("d dwell", 3), ("←→ channel", 2),
+                                ("↑↓ MHz", 4), ("f tune", 3), ("g/G gain", 5),
                                 ("Esc close", 0)), w - 6)
         else:
             summary = "rows %.0f%% / sync %d / %.1fs (d)" % (
@@ -484,7 +485,7 @@ class VideoOverlay(Overlay):
             compact_rf = "RF snapshot: --" if level is None else "RF snap %+.0fdB SNR%.0f %.1fs old" % (
                 level, snr or 0.0, max(0.0, now - measured))
             line(x + 2, y + h - 2, compact_rf, w - 4)
-            footer = fit_hints((("s scan", 0), ("n next", 1), ("d dwell", 3), ("←→ ch", 2), ("↑↓ MHz", 4),
+            footer = fit_hints((("s scan", 0), ("n next", 1), pause_hint, ("d dwell", 3), ("←→ ch", 2), ("↑↓ MHz", 4),
                                 ("f tune", 3), ("Esc close", 0)), w - 6, "  " if w >= 60 else " ")
         if v.get("tune_entry") is not None:
             prompt = "Tune %s_ MHz / Enter OK / Esc cancel" % v["tune_entry"]

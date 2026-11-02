@@ -764,12 +764,18 @@ class Engine(threading.Thread):
                         raise HogError("FM audio tunes 88 to 108 MHz")
                 if s.mode in VOICE_MODES and not VOICE_MIN_MHZ <= float(args[0]) <= VOICE_MAX_MHZ:
                     raise HogError("AM/NFM audio tunes 29.05 to 1740 MHz")
+                mhz = tuned_mhz(args[0], s.profile)
+                if s.mode in AUDIO_MODES and mhz == s.centre_mhz and not s.fm_seeking:
+                    # Tuning keys clamp at the band edges. A repeated edge
+                    # must not interrupt sound or discard the DSP history.
+                    # Selecting a seek candidate still cancels the seek below.
+                    return False
                 if s.mode in AUDIO_MODES:
                     self._stop_streams()
                 with self.lock:
                     if s.centre_mhz != float(args[0]) and s.mode in ("LIVE",) + AUDIO_MODES:
                         s.wf_acc = None
-                    s.centre_mhz = tuned_mhz(args[0], s.profile)
+                    s.centre_mhz = mhz
                     if s.mode == "VTX":
                         self._reset_video_scan()
                         self._clear_video()

@@ -116,6 +116,20 @@ class VoiceEngineTests(unittest.TestCase):
         self.output.write.assert_not_called()
         self.assertEqual(e.state.mode, "AM")
 
+    def test_tuning_at_voice_limits_preserves_demodulator_and_audio(self):
+        for mode in ("AM", "NFM"):
+            for mhz, key in ((29.05, "LEFT"), (1740.0, "RIGHT")):
+                with self.subTest(mode=mode, mhz=mhz, key=key):
+                    e = self.engine(mode, centre_mhz=mhz)
+                    e._fm_once()
+                    self.assertFalse(e._apply("control", (key,)))
+                    e._fm_once()
+                    self.demod_class.assert_called_once()
+                    self.output.close.assert_not_called()
+                    e.radio.stop_stream.assert_not_called()
+                    self.assertEqual(self.output.write.call_count, 2)
+                    e.radio.set_freq.assert_called_once_with(mhz + fm.LO_OFFSET_MHZ)
+
     def test_hf_entry_and_c5_voice_modes_rejected(self):
         e = self.engine("LIVE", centre_mhz=10)
         e._apply("mode", ("AM",))

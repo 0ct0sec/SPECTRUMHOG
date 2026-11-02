@@ -383,6 +383,100 @@ class AirbandSpeechEngineTests(unittest.TestCase):
         self.assertFalse(e.state.aircraft_scan_holding)
         self.assertEqual(e.state.error, error)
 
+    def test_failed_speech_follow_waits_for_operator_then_recovers_ordinary_playback(self):
+        for action in ("stop", "activity", "tune", "same_channel", "monitor", "restart"):
+            with self.subTest(action=action):
+                e = self.engine()
+                self.park(e)
+                e._comms_once()
+                error = "Speech detection failed: backend error"
+                e._airband_speech.process.side_effect = HogError(error)
+                writes = self.output.write.call_count
+                e._comms_once()
+                self.assertEqual(e._airband_speech_error, error)
+                self.assertEqual(e._fm_audio_error, "")
+                self.assertEqual(e.state.error, error)
+                self.assertTrue(e.state.aircraft_scan_speech)
+                self.assertIsNone(e._fm_key)
+                reads = e.radio.read_stream.call_count
+                with patch.object(e, "_drain_cmds"):
+                    e._comms_once()
+                self.assertEqual(e.radio.read_stream.call_count, reads)
+                self.assertEqual(self.output.write.call_count, writes)
+
+                if action in ("stop", "restart"):
+                    e._apply("aircraft_speech_scan", (False,))
+                    if action == "restart":
+                        e._apply("aircraft_speech_scan", (True,))
+                elif action == "activity":
+                    e._apply("aircraft_scan", (True,))
+                elif action in ("tune", "same_channel"):
+                    mhz = 125.0 if action == "tune" else e.state.aircraft_comms_mhz
+                    e._apply("aircraft_comms", (mhz,))
+                else:
+                    e._apply("voice_squelch", (-40,))
+                if e.state.aircraft_scan:
+                    e._comms_once()
+                e._comms_once()
+                self.assertEqual(e._airband_speech_error, "")
+                self.assertEqual(e.state.error, "")
+                self.assertEqual(self.output.write.call_count, writes + 1)
+
+    def test_speech_probe_backend_failure_does_not_retry_or_advance_without_operator(self):
+        for stage in ("construct", "process"):
+            with self.subTest(stage=stage):
+                e = self.engine()
+                error = "Cannot start speech detector" if stage == "construct" else "Speech detection failed"
+                if stage == "construct":
+                    self.vad_factory.side_effect = HogError(error)
+                else:
+                    def broken_detector():
+                        detector = self.make_detector()
+                        detector.process.side_effect = HogError(error)
+                        return detector
+                    self.vad_factory.side_effect = broken_detector
+                e._comms_once()
+                self.assertEqual(e.state.error, error)
+                self.assertEqual(e._fm_audio_error, "")
+                self.assertFalse(e.state.aircraft_scan_holding)
+                self.assertIsNone(e._fm_key)
+                self.assertIsNone(e._airband_pending_audio)
+                e.radio.stop_stream.assert_called_once()
+                with patch.object(e, "_drain_cmds"):
+                    e._comms_once()
+                self.assertEqual(e.radio.read_stream.call_count, 1)
+                self.assertEqual(e.state.aircraft_scan_position, 0)
+                self.vad_factory.side_effect = self.make_detector
+                e._apply("aircraft_speech_scan", (False,))
+                e._apply("aircraft_speech_scan", (True,))
+                self.park(e)
+                e._comms_once()
+                self.assertEqual(e.state.error, "")
+
+    def test_leaving_failed_speech_preserves_real_output_and_unrelated_errors(self):
+        e = self.engine()
+        self.park(e)
+        output_error = "Audio output stopped; check the default ALSA sound device"
+        self.output.start.side_effect = HogError(output_error)
+        e._comms_once()
+        self.assertEqual(e._fm_audio_error, output_error)
+        e._apply("aircraft_scan_next", ())
+        speech_error = "Cannot start speech detector"
+        self.vad_factory.side_effect = HogError(speech_error)
+        e._comms_once()
+        self.assertEqual(e._airband_speech_error, speech_error)
+        unrelated = "cannot save capture: permission denied"
+        e.state.error = unrelated
+        e._apply("aircraft_speech_scan", (False,))
+        self.assertEqual(e._airband_speech_error, "")
+        self.assertEqual(e._fm_audio_error, output_error)
+        self.assertEqual(e.state.error, unrelated)
+        with patch.object(e, "_drain_cmds"):
+            e._comms_once()
+        self.output.write.assert_not_called()
+        self.assertEqual(e.state.fm_status, output_error)
+        self.assertEqual(e.state.error, unrelated)
+
     def test_malformed_probe_and_failed_read_are_cleaned_up_by_serve(self):
         changes = ({"rate_hz": 1}, {"mhz": float("nan")}, {"mhz": 125.0},
                    {"n": 1}, {"iq": b"short"}, {"iq": bytearray(480_000)})

@@ -30,7 +30,7 @@ def _narrow_tone(frame):
     """
     power = (np.abs(np.fft.rfft(frame * _TONE_WINDOW)) ** 2)[_SPEECH_BINS]
     total = float(power.sum())
-    if total <= 1e-10:  # Numerical silence is left to the VAD.
+    if total <= 1e-10:  # Numerical silence supplies no tone evidence.
         return False
     peak = int(power.argmax())
     return float(power[max(0, peak - 1):peak + 2].sum()) >= 0.9 * total
@@ -43,7 +43,9 @@ class SpeechDetector:
     among the latest three confirm activity; an isolated positive cannot open
     the detector. A frame with at least 90% of its 300-3000 Hz power in three
     adjacent 50 Hz bins is vetoed as a narrow tone. Nearly tonal voices can
-    also be rejected. Each instance owns its backend state and frame history.
+    also be rejected. Digital silence cannot cast a positive vote, including
+    backend hangover after a rejected tone. Each instance owns its backend
+    state and frame history.
 
     ``process`` returns whether any newly completed frame confirmed speech.
     ``speech_open`` is the latest completed frame's confirmed decision;
@@ -93,14 +95,18 @@ class SpeechDetector:
             frame = np.clip(pending[index * FRAME_SAMPLES:(index + 1) * FRAME_SAMPLES], -1.0, 1.0)
             # Explicit little endian keeps the byte contract independent of
             # NumPy's native dtype. Clip before conversion to prevent wrap.
-            pcm = np.rint(frame * 32767).astype("<i2").tobytes()
+            pcm_samples = np.rint(frame * 32767).astype("<i2")
+            pcm = pcm_samples.tobytes()
             try:
                 positive = bool(self._vad.is_speech(pcm, AUDIO_RATE))
             except Exception as exc:
                 raise HogError("Speech detection failed: %s" % exc) from exc
             # Always feed WebRTC, even when vetoing: its internal timing and
             # noise estimates must follow every frame in the same stream.
-            positive = positive and not _narrow_tone(frame)
+            # WebRTC's hangover can keep voting for speech after a rejected
+            # tone ends. Quantized silence supplies no new speech evidence;
+            # accepting those votes would turn the rejected tone into a hit.
+            positive = positive and bool(np.any(pcm_samples)) and not _narrow_tone(frame)
             self._votes.append(positive)
             self.speech_open = sum(self._votes) >= 2
             if self.speech_open:

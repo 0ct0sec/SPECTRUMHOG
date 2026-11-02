@@ -23,7 +23,7 @@ class SpeechDetectorTests(unittest.TestCase):
 
     @staticmethod
     def frames(count=1):
-        return np.zeros(count * speech.FRAME_SAMPLES, dtype=np.float32)
+        return np.random.default_rng(47).normal(0, 0.1, count * speech.FRAME_SAMPLES).astype(np.float32)
 
     def test_two_of_three_confirms_but_an_isolated_positive_does_not(self):
         detector, _ = self.detector((False, True, False, False, True, False, True,
@@ -111,19 +111,32 @@ class SpeechDetectorTests(unittest.TestCase):
                 self.assertEqual(detector.closed_samples, len(audio))
                 self.assertEqual(backend.is_speech.call_count, 5)
 
-    def test_tone_veto_leaves_silence_noise_and_spread_harmonics_to_backend(self):
+    def test_tone_veto_leaves_noise_and_spread_harmonics_to_backend(self):
         t = np.arange(5 * speech.FRAME_SAMPLES) / speech.AUDIO_RATE
         rng = np.random.default_rng(46)
         # A changing fundamental and several substantial harmonics spread
         # power across the speech band. This is a shape vector, not speech.
         phase = 2 * np.pi * (145 * t + 40 * t ** 2)
         harmonics = sum(np.cos(harmonic * phase) / 8 for harmonic in range(3, 9))
-        for audio in (self.frames(5), rng.normal(0, 0.1, len(t)), harmonics):
+        for audio in (rng.normal(0, 0.1, len(t)), harmonics):
             with self.subTest(rms=float(np.std(audio))):
                 for decision in (False, True):
                     detector, _ = self.detector([decision] * 5)
                     self.assertEqual(detector.process(audio), decision)
                     self.assertEqual(detector.has_speech, decision)
+
+    def test_silence_after_vetoed_tone_cannot_confirm_backend_hangover(self):
+        n = speech.FRAME_SAMPLES
+        for silence_level in (0.0, 0.1 / 32767):
+            with self.subTest(silence_level=silence_level):
+                detector, backend = self.detector([True] * 5)
+                audio = np.full(5 * n, silence_level, dtype=np.float32)
+                audio[:n] = 0.3 * np.cos(2 * np.pi * 1000 * np.arange(n) / speech.AUDIO_RATE)
+                self.assertFalse(detector.process(audio))
+                self.assertFalse(detector.has_speech)
+                self.assertFalse(detector.speech_open)
+                self.assertEqual(detector.closed_samples, len(audio))
+                self.assertEqual(backend.is_speech.call_count, 5)
 
     def test_demodulated_am_tones_are_vetoed_on_and_between_fft_bins(self):
         t = np.arange(fm.BLOCK_SAMPLES) / fm.SAMPLE_RATE
@@ -183,9 +196,23 @@ class SpeechDetectorTests(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec("webrtcvad"), "optional webrtcvad is not installed")
     def test_real_backend_accepts_frames_and_rejects_silence(self):
         detector = speech.SpeechDetector()
-        self.assertFalse(detector.process(self.frames(10)))
+        self.assertFalse(detector.process(np.zeros(10 * speech.FRAME_SAMPLES)))
         self.assertFalse(detector.has_speech)
         self.assertEqual(detector.closed_samples, 10 * speech.FRAME_SAMPLES)
+
+    @unittest.skipUnless(importlib.util.find_spec("webrtcvad"), "optional webrtcvad is not installed")
+    def test_real_backend_tone_hangover_does_not_select_silent_channel(self):
+        n = speech.FRAME_SAMPLES
+        for frequency in (350, 375, 1000, 1025, 2700, 2725):
+            for tone_frames in (1, 2, 3):
+                with self.subTest(frequency=frequency, tone_frames=tone_frames):
+                    audio = np.zeros(5 * n, dtype=np.float32)
+                    t = np.arange(tone_frames * n) / speech.AUDIO_RATE
+                    audio[:len(t)] = 0.3 * np.cos(2 * np.pi * frequency * t)
+                    detector = speech.SpeechDetector()
+                    self.assertFalse(detector.process(audio))
+                    self.assertFalse(detector.has_speech)
+                    self.assertEqual(detector.closed_samples, len(audio))
 
 
 if __name__ == "__main__":

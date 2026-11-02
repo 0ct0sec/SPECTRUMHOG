@@ -42,6 +42,7 @@ hardware explicitly:
 | Airband speech-follow scan | Optional `webrtcvad-wheels` in the Python environment running hog; [setup below](#airband-speech-follow) |
 | Aircraft decoding | [wiedehopf/readsb on `PATH`](#aircraft-and-airband) |
 | Aircraft GPS position | A working [gpsd service and receiver fix](#aircraft-map-and-rewind); manual coordinates also work |
+| Aircraft sighting log | None; `--aircraft-log FILE` writes [JSON lines](#sighting-log) |
 | C5 reception | [Build and flash the C5 firmware](firmware/README.md) |
 
 Press `h` for controls, `q` to quit the main view, or F10 / Ctrl-C to quit
@@ -553,6 +554,44 @@ telemetry, and filters with no matches, just as the list does.
 The footer shows the current sort and filter, and a filtered count shows
 matching aircraft / all recent aircraft.
 
+#### Alerts, altitude colours and session statistics
+
+Squawk **7500**, **7600** and **7700**, a broadcast emergency or priority
+status (`general`, `lifeguard`, `minfuel`, `nordo`, `unlawful`, `downed`) and
+the **IDENT** pulse are highlighted as received: emergencies in red and IDENT
+in pink, in the list, the map sidebar, the map marker and a note beside the
+aircraft count. The map caption gains a `!` prefix. Each episode is written
+once to the `l` log and shown as a toast; a contact that leaves the list and
+returns with the same code is reported again, while reception gaps and decoder
+restarts do not repeat it. These are the transponder's own codes, not an
+assessment: hog does not verify an emergency, and no audio cue is attached.
+Paused, stale or unavailable telemetry shows no alert colours.
+
+Press **`A`** to colour aircraft by reported barometric altitude band: ground
+grey, then orange below 5,000 ft, lime below 10,000, cyan below 20,000, blue
+below 30,000, purple below 40,000 and magenta above. The map shows the swatches
+beside the range caption, or on its legend row when that is full; the list and
+sidebar rows use the same colours. The selected aircraft stays yellow and
+alerts keep their colours. Altitude captions and narrow list layouts add `↑`
+or `↓` for a reported climb or descent of at least 128 ft/min; wider layouts
+show the rate itself.
+
+Press **`S`** for **session statistics**: time observed, with and without
+reception; aircraft seen and how many had a position; the peak number at once;
+total decoded messages (summed across decoder restarts) and the peak message
+rate; the farthest report with its bearing, address and altitude; a histogram
+of each aircraft's highest reported altitude; the farthest report in every
+30-degree bearing sector; and the latest alerts. `x` in the panel resets the
+figures, which otherwise cover the run. Only live reports count: replay,
+sorting, filters and the map range do not change them. Ranges need a receiver
+position and are relative to the position at the time of each report.
+
+On the map, **`o`** draws the **coverage outline**: the farthest report in each
+10-degree sector, joined between adjacent sectors and dotted where a sector
+stands alone. It is observed data for judging antenna placement, not a range
+prediction; sectors without reports stay open, and `x` in the statistics panel
+clears it with the rest of the session.
+
 For a fixed receiver without GPS, supply its latitude and longitude in decimal
 degrees. This also enables the map, range and bearing. Manual coordinates take
 precedence over GPS. For example, using an illustrative location:
@@ -577,6 +616,16 @@ squawk, emergency status, message count and signal level when available.
 The detail panel also shows registration, aircraft type and description when
 the decoder supplies them, plus MLAT/TIS-B field provenance for values still
 present. These are decoder-provided metadata, not an independent identity check.
+Documented codes are explained beside their values: emergency squawks and the
+VFR conspicuity codes, readsb's source types, the DO-260B emitter categories
+(for example `A3 (large, 75,000 to 300,000 lb)`), emergency states and the
+ADS-B version. Undocumented codes stay bare. With a receiver position and a
+reported altitude, the panel adds a derived **look direction**: the true
+bearing and the elevation above the horizon, with the **slant range**. They
+assume a spherical Earth and a receiver at sea level, and use the geometric
+altitude when reported, otherwise the barometric one. Earth curvature is
+included, so a 35,000 ft aircraft reaches the horizon near 200 NM. They help
+point binoculars; they are not a measurement of where the aircraft is.
 The list adds ground speed and track as soon as both columns fit, before the
 wider vertical-rate and squawk layout. With a receiver reference, range and
 bearing take priority, with motion columns added when space permits.
@@ -596,6 +645,33 @@ pause, lost telemetry, or decoder restart. A fresh measurement window with no
 new messages shows `0.0`. Decoder age is shown separately from each aircraft's
 message age; telemetry older than five seconds is marked `STALE` even while old
 rows remain visible. Press `7` to retry a stopped decoder.
+
+#### Sighting log
+
+`--aircraft-log FILE` appends one JSON line per aircraft sighting, written
+when the aircraft leaves the live list and for every open sighting when hog
+exits:
+
+```
+/usr/bin/python3 -m hog --radio aiov2 --mode ADSB --aircraft-log ~/sightings.jsonl
+```
+
+```json
+{"hex":"4CA1B2","flight":"RYR12AB","flights":["RYR12AB"],"first_seen":"2026-11-02T21:04:11Z",
+ "last_seen":"2026-11-02T21:19:48Z","duration_s":937.0,"messages":812,"max_alt_baro_ft":37000,
+ "min_alt_baro_ft":35975,"ground":false,"max_gs_kt":463,"positioned":true,"min_range_nm":18.4,
+ "max_range_nm":96.2,"squawks":["1000"],"emergency":[],"registration":null,"type":null,"description":null}
+```
+
+Times are the system clock in UTC; `first_seen` and `last_seen` subtract the
+decoder's message age. Values are the extremes of what was received, with up
+to eight callsigns and squawks in order of appearance, and `messages` is the
+decoder's highest per-aircraft count. Range needs a receiver position. A
+reception gap neither closes nor extends a sighting, so an aircraft heard
+before and after airband listening is one record. The file is opened before
+the receiver, so an unwritable path is reported at startup; a write failure
+later disables the log, reports it in the `S` panel and leaves reception
+running. Nothing is interpolated or looked up.
 
 Aircraft mode needs the [wiedehopf/readsb executable](https://github.com/wiedehopf/readsb#how-to-install--build)
 on `PATH`. If it is missing, the app reports the dependency and keeps the

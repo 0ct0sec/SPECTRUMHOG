@@ -56,6 +56,29 @@ class AIOPowerTests(unittest.TestCase):
             with self.subTest(result=result), mock.patch.object(power.subprocess, "run", return_value=result):
                 self.assertEqual(self.controller.read_status(), dict.fromkeys(power.RAILS))
 
+    def test_input_and_alternate_function_pins_do_not_confirm_power(self):
+        for configuration, level, enabled in (("ip pu", "hi", True), ("ip pd", "lo", False),
+                                               ("a0 pu", "hi", True), ("no pd", "lo", False)):
+            result = subprocess.CompletedProcess(
+                [], 0, "7: %s | %s // GPIO7\n27: op dl | lo\n16: op dh | hi\n23: op dh | hi"
+                % (configuration, level), "")
+            with self.subTest(configuration=configuration), \
+                    mock.patch.object(power.subprocess, "run", return_value=result):
+                self.assertIsNone(self.controller.read_status()["SDR"])
+                with self.assertRaisesRegex(power.PowerError, "reported unknown"):
+                    self.controller.set_rail("SDR", enabled)
+                with self.assertRaisesRegex(power.PowerError, "Cannot read all"):
+                    self.controller.save_energy()
+                self.assertFalse(self.controller.snapshot_path.exists())
+
+    def test_conflicting_pin_modes_remain_unknown_in_either_order(self):
+        for lines in (("7: ip pu | hi", "7: op dh | hi"),
+                      ("7: op dh | hi", "7: ip pu | hi")):
+            result = subprocess.CompletedProcess([], 0, "\n".join(lines), "")
+            with self.subTest(lines=lines), \
+                    mock.patch.object(power.subprocess, "run", return_value=result):
+                self.assertIsNone(self.controller.read_status()["SDR"])
+
     def test_toggle_confirms_observed_state(self):
         self.assertFalse(self.controller.set_rail("SDR", False)["SDR"])
         self.assertEqual(self.commands, [("SDR", "off")])

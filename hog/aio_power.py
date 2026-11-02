@@ -53,7 +53,7 @@ class Controller:
         by_pin = {pin: name for name, pin in PINS.items()}
         seen = set()
         for line in result.stdout.splitlines():
-            match = re.match(r"^\s*(\d+):[^|]*\|\s*(hi|lo|--)(?:\s|$)", line)
+            match = re.match(r"^\s*(\d+):([^|]*)\|\s*(hi|lo|--)(?:\s|$)", line)
             if not match:
                 continue
             pin = int(match[1])
@@ -65,7 +65,10 @@ class Controller:
                 states[name] = None
                 continue
             seen.add(pin)
-            states[name] = {"hi": True, "lo": False, "--": None}[match[2]]
+            # Input pull-ups and alternate functions can also read high/low;
+            # only GPIO output mode provides a controlled power-rail state.
+            if "op" in match[2].split():
+                states[name] = {"hi": True, "lo": False, "--": None}[match[3]]
         return states
 
     @contextmanager

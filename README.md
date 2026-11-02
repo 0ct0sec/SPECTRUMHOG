@@ -16,6 +16,29 @@ uConsole, draws the 2.4 and 5 GHz bands in DOS-overlay style with neon colours.
  └──────────────────────┘                                   └─────────────────────────┘
 ```
 
+## Quick start
+
+From this checkout, use Python 3.11 or later with `numpy` and `pyserial`
+(Debian packages `python3-numpy` and `python3-serial`). Try the display without
+a receiver, or select the hardware explicitly:
+
+```sh
+/usr/bin/python3 -m hog --demo
+/usr/bin/python3 -m hog --radio aiov2     # needs librtlsdr0
+/usr/bin/python3 -m hog --radio c5        # needs flashed C5 firmware
+```
+
+Press `h` for controls, `q` to quit the main view, or F10 / Ctrl-C to quit
+from any panel. The wheel scrolls panels and selects rows in lists; in the
+airband listening panel it tunes the channel. For scripts or a shell without
+a terminal, use `--demo --frames 12 --size 124x27 --dump /tmp/hog-frame.txt`.
+
+Jump to [AIO receiver selection](#aio-v2-rtl-sdr),
+[FM audio](#fm-broadcast-audio), [analog voice](#analog-amnfm-voice),
+[TETRA](#tetra-clear-voice), [aircraft and airband](#aircraft-and-airband),
+[map and rewind](#aircraft-map-and-rewind), or the
+[C5 controls](#running-the-ui) and [firmware build](firmware/README.md).
+
 ## What it does
 
 With the C5 receiver:
@@ -94,6 +117,8 @@ the applied correction, and saved SigMF descriptions record it alongside the
 receiver identity in `core:hw`. Capture frequencies remain the requested tuning
 frequencies; the driver applies the correction to the receiver clocks.
 
+### Spectrum views and tuning
+
 `--frequency` accepts MHz with decimals and starts the live view unless an
 explicit `--mode PANO` is given. In a panorama, the starting frequency must
 be inside the selected preset. The AIO presets are `fm` (88–108 MHz),
@@ -114,6 +139,8 @@ without adding samples. Click or drag the front frequency axis to tune;
 the wheel and keyboard tuning still
 work. `p` shows peak hold, `w` toggles carrier candidates, and `x` clears history
 in either view. Levels remain relative dB. The same view is available on C5.
+
+### FM broadcast audio
 
 Press `4` for FM broadcast audio at the cursor (88–108 MHz); from another
 band it starts at 98 MHz. `--mode FM --frequency 98.0` starts listening
@@ -136,6 +163,8 @@ FM playback is mono at 48 kHz with 50 microsecond de-emphasis, using continuous
 from the DC notch. It does not decode stereo or RDS. Audio output failures
 appear on screen; the receiver remains connected. The C5 cannot tune the
 broadcast FM band and does not provide this mode.
+
+### Analog AM/NFM voice
 
 For **analog voice**, press `5` for narrow FM (`NFM`) or `6` for `AM` at the
 cursor, then `f` to enter the channel frequency. These modes use the AIO v2
@@ -163,6 +192,8 @@ calibrated signal level. `-`/`+` changes volume, `m` mutes, and Space pauses
 audio and acquisition. `j`/`k` station seek is available in broadcast FM only.
 Press `3` to return to live spectrum. Audio uses the same `aplay` output and
 continuous 2.4 MS/s stream as broadcast FM, with mono playback at 48 kHz.
+
+### TETRA clear voice
 
 For **digital TETRA downlinks**, press `8` at the selected frequency, or start
 with `--radio aiov2 --mode TETRA --frequency CHANNEL_MHZ`, replacing
@@ -219,6 +250,8 @@ and receiver selection. The TETRA view now hides stale decoder evidence during
 stalls and keeps sync/error counters visible on small screens. Rebuild the
 helper after updating: an idle slot now revokes the previous call's speech
 classification, including when the next call reuses its usage marker.
+
+### Aircraft and airband
 
 For **aircraft transponders**, press `7` or start with
 `--radio aiov2 --mode ADSB`. The receiver stays at 1090 MHz and decodes
@@ -314,6 +347,8 @@ reply wait still use the received samples without that delay.
 ```
 /usr/bin/python3 -m hog --radio aiov2 --mode ADSB --airband 121.5 --squelch 8
 ```
+
+### Aircraft map and rewind
 
 With a fresh GPS fix, aircraft mode opens a north-up **aircraft map** in
 the same neon terminal palette. A local `gpsd` service supplies the receiver
@@ -455,6 +490,8 @@ using the RTL-SDR before starting hog. The selected device, serial and PPM
 correction remain those of hog's AIO backend. Tuning and sample-rate controls
 are fixed in aircraft mode, and I/Q capture uses 1090 MHz at 2.4 MS/s.
 
+### Local channel notes
+
 For Kraków, the [LPR Małopolska guide dated 9 December 2025](https://bip.lpr.com.pl/download/456%2Cfaq%2C04e848d3949a51d174b9affd6186f03b)
 documents these analog channels:
 
@@ -474,6 +511,8 @@ demodulators. KWP Kraków's [October 2026 procurement, 142/AŁI/2026](https://ma
 specifies TETRA TEA2 radios. This supports expecting encrypted traffic, but
 does not establish every channel's current configuration. The experimental
 TETRA mode cannot make encrypted police speech audible.
+
+### Receiver limits and dependencies
 
 The [manufacturer specifies 0.1–1740 MHz reception](https://hackergadgets.com/products/uconsole-aio-v2),
 with HF direct sampling below 28.8 MHz. The backend selects the Q input for
@@ -500,6 +539,8 @@ check its power with the installed `aiov2_ctl` helper and enable it with
 `aiov2_ctl SDR on`. See the [AIO setup guide](https://hackergadgets.com/pages/hackergadgets-uconsole-rtl-sdr-lora-gps-rtc-usb-hub-all-in-one-extension-board-setup-guide).
 If opening it reports busy, close SDR++, `readsb`, or another program using
 the RTL-SDR before retrying.
+
+### Hardware validation
 
 Verified on the installed AIO v2 on 2026-10-28: all five panorama presets,
 all three sample rates, fractional tuning, HF/tuner transitions, gain
@@ -653,7 +694,7 @@ reconnect. C5 keys inside the app (AIO differences are listed above):
 | `V` | flat spectrum/waterfall or isometric spectrum history; keeps the receiver mode |
 | `s`, `o` | signal list (Enter tunes, `i` explains type, AIO `8` checks TETRA); channel power and 8 s occupancy |
 | `c` | capture 16k I/Q samples to `captures/` (SigMF) |
-| `l`, `h`, `q` | log, help, quit. Ctrl-C quits from an overlay or the frequency entry too |
+| `l`, `h`, `q` | log, help, quit. F10 / Ctrl-C quits from an overlay or the frequency entry too |
 
 The waterfall separator shows the level at the cursor, on the same relative
 dB scale as the axis, and the left edge of the waterfall is how far back the
@@ -675,7 +716,8 @@ peaks. `w` toggles these labels together with the Wi-Fi labels. In the signal
 list, select a carrier and press `i` for the evidence and its limits. On AIO v2,
 `8` in that list tunes the selected carrier and starts the optional TETRA
 decoder. Compact lists keep frequency and type; the information panel retains
-level and width.
+level and width. Esc from the evidence panel returns to the same signal list
+and selected carrier, even if reception has changed meanwhile.
 
 These are band-and-width hints, not packet decoding. `TETRA?` does not establish
 voice, and `LoRa/ELRS?` does not identify a drone or prove frequency hopping.

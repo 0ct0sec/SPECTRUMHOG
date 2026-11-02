@@ -89,6 +89,8 @@ class Client:
 
     def _connected(self):
         with self._lock:
+            if self._stop.is_set():
+                return
             self._epoch = None
             self._epoch_at = None
             self._candidate_epoch = self._candidate_at = None
@@ -100,7 +102,8 @@ class Client:
             self._epoch = None
             self._epoch_at = None
             self._candidate_epoch = self._candidate_at = None
-            self._status = Status(text="GPS unavailable - waiting for gpsd")
+            self._status = Status(text="GPS stopped" if self._stop.is_set()
+                                  else "GPS unavailable - waiting for gpsd")
 
     def _report(self, data, *, now=None, wall_time=None):
         """Ignore ancillary reports; never let a SKY heartbeat renew a fix."""
@@ -109,7 +112,8 @@ class Client:
         kind = data.get("class")
         if kind == "ERROR":
             with self._lock:
-                self._status = Status(connected=True, text="GPS gpsd error")
+                if not self._stop.is_set():
+                    self._status = Status(connected=True, text="GPS gpsd error")
             return
         if kind != "TPV":
             return
@@ -117,6 +121,10 @@ class Client:
         wall_time = time.time() if wall_time is None else wall_time
         mode, lat, lon = data.get("mode"), data.get("lat"), data.get("lon")
         with self._lock:
+            # close() revokes the fix before joining. A report already read
+            # by the worker must not revive it while shutdown is in progress.
+            if self._stop.is_set():
+                return
             if type(mode) is not int or mode not in (2, 3):
                 self._epoch = None
                 self._epoch_at = None
@@ -131,6 +139,9 @@ class Client:
                 self._status = Status(connected=True, text="GPS invalid position")
                 return
             epoch = data.get("time")
+            if epoch is not None and not isinstance(epoch, str):
+                self._status = Status(connected=True, text="GPS invalid time")
+                return
             if isinstance(epoch, str):
                 try:
                     stamp = datetime.fromisoformat(epoch.replace("Z", "+00:00"))

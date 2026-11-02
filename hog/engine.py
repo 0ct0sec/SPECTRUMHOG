@@ -1138,7 +1138,7 @@ class Engine(threading.Thread):
         while not self.stop_flag:
             aircraft_mode = s.mode == "ADSB"
             aircraft_acquisition = False
-            spectrum_mode = s.mode in ("PANO", "LIVE")
+            spectrum_mode = s.mode in ("PANO", "LIVE", *AUDIO_MODES)
             spectrum_acquisition = False
             try:
                 if self._needs_sync:
@@ -1166,6 +1166,7 @@ class Engine(threading.Thread):
                 elif mode == "VTX":
                     self._vtx_round()
                 elif mode in AUDIO_MODES:
+                    spectrum_acquisition = True
                     self._fm_once()
                 elif mode == "ADSB":
                     aircraft_acquisition = True
@@ -1574,7 +1575,6 @@ class Engine(threading.Thread):
         key = (mode, s.centre_mhz, s.gain, s.bandwidth)
         lo = round(s.centre_mhz + fm.LO_OFFSET_MHZ, 6)
         starting = key != self._fm_key
-        previous_error = s.error
         if starting:
             self._stop_streams()
             if self._needs_sync:
@@ -1600,12 +1600,6 @@ class Engine(threading.Thread):
             with self.lock:
                 s.fm_snr_db = snr
         self._fm_spectrum(cap, acquired_at, acquired_at - started)
-        if starting and not self._fm_audio_error:
-            with self.lock:
-                if s.error == previous_error:
-                    # A good block also confirms recovery while seek is still
-                    # checking a candidate and intentionally withholding audio.
-                    s.error = ""
         if mode == "FM" and s.fm_seeking:
             if not found:
                 with self.lock:
@@ -1794,8 +1788,8 @@ class Engine(threading.Thread):
             s.occupancy.update(key, [(c.number, c.power_db >= floor + measure.SNR_DB) for c in channels], acquired_at)
         else:
             s.occupancy.update_counts(key, measure.channel_busy_counts(rows, f0, f1, plan, floor), acquired_at)
-        # A current spectrum confirms receiver recovery. It says nothing about
-        # a failed capture save
+        # A current spectrum confirms receiver recovery, including while FM
+        # seek withholds playback. It says nothing about a failed capture save
         # or rejected control, which must keep their own visible error.
         if self._spectrum_acquisition_error and s.error == self._spectrum_acquisition_error:
             s.error = ""

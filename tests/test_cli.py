@@ -27,6 +27,7 @@ class LaunchTests(unittest.TestCase):
             ("--serial", ""), ("--ppm", "-1001"), ("--ppm", "1001"),
             ("--ppm", "1.5"), ("--ppm", "nan"), ("--ppm", "auto"),
             ("--frequency", "nan"), ("--frequency", "inf"), ("--frequency", "station"),
+            ("--port", ""), ("--port", "\0"), ("--dump", ""), ("--dump", "\0"),
         ]
         for option, value in cases:
             with self.subTest(option=option, value=value):
@@ -39,6 +40,17 @@ class LaunchTests(unittest.TestCase):
                 self.assertIn("error:", err.getvalue())
                 self.assertNotIn("Traceback", err.getvalue())
                 app.assert_not_called()
+
+    def test_path_arguments_preserve_spaces(self):
+        from hog.engine import State
+        app = mock.Mock(state=State())
+        port, dump = "/dev/a serial port", "/tmp/a saved frame.txt"
+        with mock.patch("hog.app.App", return_value=app) as make_app, \
+                mock.patch("hog.proto.C5Radio") as radio:
+            self.assertEqual(main(["--frames", "1", "--port", port, "--dump", dump]), 0)
+            make_app.call_args.args[0]()
+        radio.assert_called_once_with(port)
+        self.assertEqual(app.run.call_args.kwargs["dump"], dump)
 
     def test_interactive_mode_requires_input_and_output_terminals(self):
         for input_tty, output_tty in ((False, False), (False, True), (True, False)):

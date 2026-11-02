@@ -33,6 +33,12 @@ def device_serial(text):
     return text
 
 
+def path_argument(text):
+    if not text or "\0" in text:
+        raise argparse.ArgumentTypeError("use a non-empty path without NUL characters")
+    return text
+
+
 def frequency_correction(text):
     try:
         value = int(text)
@@ -139,7 +145,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="hog", description="SPECTRUMHOG: uConsole spectrum display for XIAO ESP32-C5 and AIO v2 RTL-SDR")
     ap.add_argument("--radio", choices=["auto", "c5", "aiov2"], default="auto",
                     help="receiver (default: auto; prefer C5, then AIO v2 RTL-SDR)")
-    ap.add_argument("--port", help="serial port of the C5 (default: auto-detect)")
+    ap.add_argument("--port", type=path_argument, help="serial port of the C5 (default: auto-detect)")
     receiver = ap.add_mutually_exclusive_group()
     receiver.add_argument("--device", type=device_index, metavar="N", help="RTL-SDR device index, starting at 0 (AIO v2 only)")
     receiver.add_argument("--serial", type=device_serial, metavar="SERIAL",
@@ -159,7 +165,7 @@ def main(argv=None):
     gps.add_argument("--no-gps", action="store_true", help="disable the aircraft gpsd watcher (AIO v2)")
     ap.add_argument("--demo", action="store_true", help="synthetic radio, no hardware")
     ap.add_argument("--frames", type=positive_int, metavar="N", help="draw N frames without a terminal, then exit (N > 0)")
-    ap.add_argument("--dump", help="write the last frame as text")
+    ap.add_argument("--dump", type=path_argument, help="write the last frame as text")
     ap.add_argument("--size", type=terminal_size, metavar="WxH", help="terminal size WxH, for a headless run (minimum: 40x12)")
     ap.add_argument("--fps", type=frame_rate, default=12.0, help="UI frames per second (default: %(default)s)")
     ap.add_argument("--mode", choices=["PANO", "LIVE", "BLE", "FM", "NFM", "AM", "ADSB", "TETRA"],

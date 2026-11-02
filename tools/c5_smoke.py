@@ -12,6 +12,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from hog.__main__ import path_argument  # noqa: E402
 from hog.proto import C5Radio, HogError  # noqa: E402
 
 
@@ -28,7 +29,8 @@ def cleanup(action, label):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("port", nargs="?", help="C5 serial port (default: auto-detect)")
+    parser.add_argument("port", nargs="?", type=path_argument,
+                        help="C5 serial port (default: auto-detect)")
     args = parser.parse_args()
     r = C5Radio(args.port)
     try:

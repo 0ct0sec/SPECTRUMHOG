@@ -11,6 +11,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from hog.__main__ import path_argument  # noqa: E402
 from hog.proto import C5Radio, HogError  # noqa: E402
 
 
@@ -21,7 +22,7 @@ def require(condition, message):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--port", default=None, help="C5 serial port (default: auto-detect)")
+    ap.add_argument("--port", type=path_argument, help="C5 serial port (default: auto-detect)")
     args = ap.parse_args()
     radio = C5Radio(args.port)
     original_led = None

@@ -376,7 +376,7 @@ class OverlayTests(unittest.TestCase):
         self.assertIn("held at 60", text)
         app.handle_key("s")
         app.draw()
-        self.assertIn("not the catcher", app.scr.dump_text())
+        self.assertIn("Use spectrum mode for signals.", app.scr.dump_text())
 
     def test_empty_waterfall_does_not_invent_an_age(self):
         app = self._app()

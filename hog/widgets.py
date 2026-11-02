@@ -424,7 +424,7 @@ class VideoOverlay(Overlay):
         x, y = (scr.w - w) // 2, (scr.h - h) // 2
         if live and w < 80:
             status = "DETECTED %s / H+V sync" % snap.standard
-        title = "ANALOG VTX - DEMO / SYNTHETIC" if v.get("demo") else "ANALOG VTX - GRAYSCALE"
+        title = "ANALOG VTX - DEMO / SYNTHETIC" if v.get("demo") else "ANALOG VTX"
         scr.box(x, y, w, h, theme.OVERLAY_BORDER, theme.OVERLAY_BG, theme.DOUBLE,
                 title, theme.OVERLAY_TITLE, shadow=True)
 
@@ -436,20 +436,16 @@ class VideoOverlay(Overlay):
         line(x + 2, y + 1, "%s  %s" % (fmt_mhz(mhz), label), w - 4, theme.VALUE)
         line(x + 2, y + 2, status, w - 4, theme.LIME if live else theme.WARN)
         dwell = "dwell %.1fs (d)" % v.get("dwell_s", 0.8)
-        scan_total = v.get("scan_total", 0)
-        scan = "Scan %d/%d / " % (v.get("scan_position", 0), scan_total) if scan_total else ""
-        acquisition = "%ssync rows %d/%d / %s" % (scan, sync_rows, MIN_SYNC_ROWS, dwell)
+        acquisition = "sync rows %d/%d / %s" % (sync_rows, MIN_SYNC_ROWS, dwell)
         level, snr, measured = v.get("level"), v.get("snr"), v.get("measured_at", 0.0)
         if level is None or snr is None or not measured:
-            rf = "RF before stream: --"
+            rf = "RF snapshot: --"
         else:
-            rf = "RF before stream: %+.1f dB / est SNR %.1f dB" % (level, snr)
-        age = "age %.1fs; relative dB, not dBm" % max(0.0, now - measured) if measured else "relative dB, not dBm"
+            rf = "RF snapshot: %+.1f dB / est SNR %.1f dB" % (level, snr)
+        age = "age %.1fs" % max(0.0, now - measured) if measured else ""
         gain = v.get("gain")
         telemetry = [
             "DECODER TELEMETRY",
-            "%s / sync %s" % (snap.standard if snap and snap.standard else "PAL/NTSC auto", "locked" if live else "searching"),
-            "Measured sync rows: %d (need %d)" % (sync_rows, MIN_SYNC_ROWS),
             "Rows received: %.0f%%" % (100 * snap.coverage if live else 0),
             "Lines/s: %.0f" % (snap.lines_per_s if live else 0),
             "Preview field pairs/s: %.1f" % (snap.frames_per_s if live else 0),
@@ -459,7 +455,6 @@ class VideoOverlay(Overlay):
             "", rf, age,
             "Gain %s / BW wide / 20 MS/s" % ("--" if gain is None else gain),
             "LO %s / dump source" % fmt_mhz(v.get("lo", mhz)),
-            "Grayscale; no audio",
         ]
         if w >= 80:
             line(x + 2, y + 3, acquisition, w - 4)
@@ -479,7 +474,7 @@ class VideoOverlay(Overlay):
                 100 * snap.coverage if live else 0, sync_rows, v.get("dwell_s", 0.8))
             line(x + 2, y + 3, summary, w - 4)
             image_x, image_y, image_w, image_h = x + 2, y + 4, w - 4, h - 7
-            compact_rf = "RF -- (before stream)" if level is None else "RF snap %+.0fdB SNR%.0f %.1fs old" % (
+            compact_rf = "RF snapshot: --" if level is None else "RF snap %+.0fdB SNR%.0f %.1fs old" % (
                 level, snr or 0.0, max(0.0, now - measured))
             line(x + 2, y + h - 2, compact_rf, w - 4)
             footer = fit_hints((("s scan", 0), ("n next", 1), ("d dwell", 3), ("←→ ch", 2), ("↑↓ MHz", 4),

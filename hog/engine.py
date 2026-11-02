@@ -1521,7 +1521,7 @@ class Engine(threading.Thread):
                     remaining_samples = (round(s.aircraft_scan_delay_s * voice.AUDIO_RATE)
                                          - self._fm_demod.squelch_closed_samples)
                     if s.voice_squelch_open:
-                        s.fm_status = "Scan holding - airband AM voice"
+                        s.fm_status = "Scan holding"
                     elif remaining_samples <= 0:
                         resume = True
                         s.aircraft_scan_holding = False
@@ -1531,8 +1531,7 @@ class Engine(threading.Thread):
                         remaining = remaining_samples / voice.AUDIO_RATE
                         s.fm_status = "Squelch closed - scan resumes in %d s" % max(1, math.ceil(remaining))
                 else:
-                    s.fm_status = ("Listening - airband AM voice" if s.voice_squelch_open else
-                                   "Squelch closed - no signal above threshold")
+                    s.fm_status = "Listening" if s.voice_squelch_open else "Squelch closed"
             if resume:
                 self._stop_streams()
                 return
@@ -1738,14 +1737,13 @@ class Engine(threading.Thread):
                 with self.lock:
                     s.fm_snr_db = self._fm_demod.snr_db
                     s.voice_squelch_open = self._fm_demod.squelch_open
-                    s.fm_status = ("Listening - %s analog voice" % mode if s.voice_squelch_open else
-                                   "Squelch closed - no signal above threshold")
+                    s.fm_status = "Listening" if s.voice_squelch_open else "Squelch closed"
             else:
                 audio = self._fm_demod.process(cap.iq)
             self._fm_output.write(audio, s.fm_volume, s.fm_muted)
             with self.lock:
                 if mode == "FM" and (s.fm_status.startswith(("Starting", "Tuning")) or not s.fm_status):
-                    s.fm_status = "Listening - mono, 50 us de-emphasis"
+                    s.fm_status = "Listening"
         except HogError as exc:
             # Sound-device errors do not imply a broken radio. Report once,
             # preserve tuning/seek, and retry audio on the next mode entry.

@@ -18,7 +18,7 @@ class AirbandPanelTests(unittest.TestCase):
         app.state.connected = True
         app.handle_key("L")
         app.engine._drain_cmds()
-        app.state.fm_status = "Listening - airband AM voice"
+        app.state.fm_status = "Listening"
         app.state.voice_squelch_open = True
         app.state.fm_snr_db = 12.5
         now = time.monotonic()
@@ -133,7 +133,7 @@ class AirbandPanelTests(unittest.TestCase):
             app.state.aircraft_audio_at = 106
             app.draw()
         panel = "\n".join(line for line, _ in app.overlay.lines)
-        self.assertIn("Listening - airband AM voice", panel)
+        self.assertIn("Listening", panel)
         self.assertIn("OPEN | SNR 12.5 dB", panel)
         self.assertNotIn("STALE", panel)
 

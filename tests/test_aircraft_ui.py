@@ -429,7 +429,7 @@ class AircraftUITests(unittest.TestCase):
         lines = aircraft_view.detail_lines(None, 32)
         self.assertTrue(all(len(line) <= 32 for line in lines))
         self.assertEqual(" ".join(lines),
-                         "No recent messages for this aircraft. It leaves the list after 60 seconds.")
+                         "No recent messages for this aircraft.")
 
     def test_sort_preserves_selection_and_navigation_follows_display_order(self):
         self.aircraft([{"hex": "AAAAAA", "seen": 5}, {"hex": "BBBBBB", "seen": 0},

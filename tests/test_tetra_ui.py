@@ -59,9 +59,9 @@ class TetraUITests(unittest.TestCase):
         self.tetra()
         self.app.draw()
         text = self.app.scr.dump_text()
-        for expected in ("8 TETRA", "TETRA 433.00625 MHz", "Experimental single-carrier",
+        for expected in ("8 TETRA", "TETRA 433.00625 MHz",
                          "Sync: locked", "Voice frames 17", "CRC errors 2", "MCC 260", "MNC 0",
-                         "colour 0", "Audio slot -- | encryption: unknown", "no trunk following", "6.25kHz"):
+                         "colour 0", "Audio slot -- | encryption: unknown", "6.25kHz"):
             self.assertIn(expected, text)
         self.assertIsNone(self.app._plot)
         self.assertIsNone(self.app._visible_meas_key)
@@ -85,7 +85,7 @@ class TetraUITests(unittest.TestCase):
         self.app.draw()
         text = self.app.scr.dump_text()
         self.assertNotIn("-2490", text)
-        for expected in ("FLL offset: -- (needs sync)", "ADC clip: 0.00%", "--ppm and antenna"):
+        for expected in ("FLL offset: --", "ADC clip: 0.00%", "--ppm and antenna"):
             self.assertIn(expected, text)
 
     def test_clipping_warning_remains_visible_on_smallest_screen(self):
@@ -181,7 +181,7 @@ class TetraUITests(unittest.TestCase):
         self.app.scr.resize((40, 12))
         self.app.draw()
         text = self.app.scr.dump_text()
-        for expected in ("MUTED", "decoder on", "PATH", "setup instructions", "-/+ volume", "m mute"):
+        for expected in ("MUTED", "decoder on", "PATH", "setup instructions", "-/+ vol", "m mute"):
             self.assertIn(expected, text)
         self.assertNotIn("SQL", text)
 

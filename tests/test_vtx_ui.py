@@ -134,10 +134,8 @@ class VtxUiTests(unittest.TestCase):
         text = app.scr.dump_text()
         self.assertIn("SCANNING 4/39 - waiting for H+V sync", text)
         self.assertNotIn("scanning 4/39", text)
-        self.assertIn("Scan 4/39", text)
         self.assertIn("sync rows 5/8", text)
         self.assertIn("dwell 3.2s (d)", text)
-        self.assertIn("Measured sync rows: 5 (need 8)", text)
         self.assertIn("NO VIDEO", text)
         self.assertNotIn("VIDEO DETECTED", text)
         with patch("hog.widgets.time.monotonic", return_value=100.7):
@@ -154,7 +152,7 @@ class VtxUiTests(unittest.TestCase):
                 app = self.video_app((width, 24))
                 with patch("hog.widgets.time.monotonic", return_value=100.2):
                     app.draw()
-                footer = app.scr.dump_text().splitlines()[-3]
+                footer = app.scr.dump_text().splitlines()[app.scr.h - 3]
                 self.assertIn("s scan", footer)
                 self.assertIn("n next", footer)
                 self.assertIn("Esc close ═", footer)
@@ -166,7 +164,7 @@ class VtxUiTests(unittest.TestCase):
         text = app.scr.dump_text()
         for fragment in ("DEMO / SYNTHETIC", "5880 MHz", "F8/R7", "H+V sync", "Rows received: 75%",
                          "Lines/s: 7200", "Stream gaps: 3", "Input lost samples: 15",
-                         "RF before stream: -30.0 dB", "relative dB, not dBm", "Gain 60", "LO 5878 MHz"):
+                         "RF snapshot: -30.0 dB", "age 1.2s", "Gain 60", "LO 5878 MHz"):
             self.assertIn(fragment, text)
         self.assertTrue(any(cell[0] == "▀" for row in app.scr.cells for cell in row))
         self.assertNotIn("AGC", text)

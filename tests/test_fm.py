@@ -51,6 +51,43 @@ class MixerTests(unittest.TestCase):
                 np.testing.assert_allclose(mixed, expected, atol=5e-7, rtol=2e-7)
 
 
+class DecimatorTests(unittest.TestCase):
+    def test_real_and_complex_filters_match_causal_convolution_across_chunks(self):
+        rng = np.random.default_rng(110)
+        # Asymmetric taps catch reversal errors hidden by the audio filters'
+        # symmetric kernels. Strided inputs also exercise the real-plane copy.
+        taps = (rng.normal(size=481) / 481).astype(np.float32)
+        values = rng.normal(size=6422) + 1j * rng.normal(size=6422)
+        for dtype in (np.float32, np.float64, np.complex64, np.complex128):
+            samples = (values if np.issubdtype(dtype, np.complexfloating)
+                       else values.real).astype(dtype)[::2]
+            original = samples.copy()
+            reference_dtype = np.complex128 if np.iscomplexobj(samples) else np.float64
+            reference = np.convolve(samples.astype(reference_dtype), taps, mode="full")[:len(samples)]
+            for factor in (1, 5, 10):
+                with self.subTest(dtype=dtype, factor=factor):
+                    decoder = fm._Decimator(taps, factor, dtype)
+                    boundaries = (0, 0, 1, 2, 19, 25, 113, 480, 481, 2001, len(samples))
+                    chunks = [decoder.process(samples[lo:hi])
+                              for lo, hi in zip(boundaries, boundaries[1:])]
+                    actual = np.concatenate(chunks)
+                    self.assertEqual(actual.dtype, np.result_type(dtype, taps.dtype))
+                    np.testing.assert_allclose(actual, reference[::factor], atol=5e-8, rtol=2e-6)
+                    np.testing.assert_array_equal(samples, original)
+
+    def test_complex_filter_preserves_tap_precision_and_quiet_signals(self):
+        rng = np.random.default_rng(111)
+        samples = (rng.normal(size=1024) + 1j * rng.normal(size=1024)).astype(np.complex64)
+        taps = rng.normal(size=161) / 161
+        for scale in (0.0, 1e-12, 1.0):
+            with self.subTest(scale=scale):
+                signal = samples * scale
+                expected = np.convolve(signal, taps, mode="full")[:len(signal):5]
+                actual = fm._Decimator(taps, 5, np.complex64).process(signal)
+                self.assertEqual(actual.dtype, np.complex128)
+                np.testing.assert_allclose(actual, expected, atol=1e-15 * scale, rtol=2e-13)
+
+
 class DemodulatorTests(unittest.TestCase):
     def test_offset_fm_recovers_audio_frequency_and_expected_deemphasized_level(self):
         audio = fm.Demodulator().process(broadcast(fm.BLOCK_SAMPLES * 3))

@@ -534,6 +534,45 @@ class AircraftMapUITests(unittest.TestCase):
         self.press("ENTER", 101)
         self.assertIn("Position (lat, lon): --", self.app.overlay.lines)
 
+    def test_map_limits_trails_to_selection_and_rebuilds_for_replay(self):
+        with patch("hog.aircraft_map.draw", wraps=aircraft_map.draw) as draw_map:
+            for at in (100, 101):
+                rows = tuple({"hex": address, "seen": 0, "seen_pos": 0,
+                              "lat": 50.1, "lon": 20 + (at - 99) * .1 + index * .2}
+                             for index, address in enumerate(("AAAAAA", "BBBBBB")))
+                self.app.state.aircraft_snapshot = Snapshot(rows, at, at, at, at + 1000, 90)
+                self.draw(at)
+            trails = draw_map.call_args.kwargs["trails"]
+            self.assertEqual(set(trails), {"AAAAAA"})
+            self.assertEqual([point.at for point in trails["AAAAAA"][0]], [100, 101])
+            self.assertEqual(len(draw_map.call_args.kwargs["rows"]), 2)
+
+            self.press("DOWN", 101)
+            self.draw(101)
+            trails = draw_map.call_args.kwargs["trails"]
+            self.assertEqual(set(trails), {"BBBBBB"})
+            self.assertEqual([point.at for point in trails["BBBBBB"][0]], [100, 101])
+
+            self.app._aircraft_replay_at = 100
+            self.draw(102)
+            trails = draw_map.call_args.kwargs["trails"]
+            self.assertEqual(set(trails), {"BBBBBB"})
+            self.assertEqual([point.at for point in trails["BBBBBB"][0]], [100])
+
+    def test_map_without_receiver_skips_trails_but_preserves_history(self):
+        self.report(100)
+        self.app.state.aircraft_receiver = None
+        self.app.gps_endpoint = None
+        with patch.object(self.app._aircraft_history, "trails") as trails:
+            self.report(101, lat=50.2)
+            trails.assert_not_called()
+        self.assertEqual(self.app._aircraft_history.latest_at, 101)
+        self.app.state.aircraft_receiver = (50, 20)
+        with patch("hog.aircraft_map.draw", wraps=aircraft_map.draw) as draw_map:
+            self.draw(102)
+        trail = draw_map.call_args.kwargs["trails"]["ABC123"][0]
+        self.assertEqual([point.at for point in trail], [100, 101])
+
     def test_historical_empty_frame_is_independent_of_current_pause(self):
         self.app._aircraft_map_mode = False
         self.app.state.aircraft_snapshot = Snapshot((), 1, 100, 100, 1100, 90)

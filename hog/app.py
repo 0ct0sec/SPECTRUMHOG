@@ -2285,6 +2285,18 @@ class App:
             lx += len(chunk)
 
     def _draw_ble(self, x, y, w, h, devices, channel, packets, hop, gain):
+        def count_text(value, columns):
+            text = str(value)
+            if len(text) <= columns:
+                return text
+            # Packet totals keep growing; keep abbreviated counts inside
+            # their columns so device names and CRC totals stay aligned.
+            for scale, suffix in ((1000, "k"), (10 ** 6, "M"), (10 ** 9, "G"), (10 ** 12, "T")):
+                text = "%d%s" % (value // scale, suffix)
+                if value < scale * 1000 and len(text) <= columns:
+                    return text
+            return "--"
+
         scr = self.scr
         rows = sorted(devices.values(), key=lambda d: -d.get("rssi", -99))
         wide = w >= 96
@@ -2307,10 +2319,12 @@ class App:
             vendor = clean_text(d.get("vendor", ""), 10)
             name = clean_text(d.get("name", ""), 24)
             if wide:
-                line = "%-17s %-12s %6.1f %5d %4d  %-10s %s" % (d["addr"], d.get("type", ""), d.get("rssi", 0), d.get("count", 0),
-                                                               d.get("crc_ok", 0), vendor, name)
+                line = "%-17s %-12s %6.1f %5s %4s  %-10s %s" % (
+                    d["addr"], d.get("type", ""), d.get("rssi", 0), count_text(d.get("count", 0), 5),
+                    count_text(d.get("crc_ok", 0), 4), vendor, name)
             elif counted:
-                line = "%-17s %6.1f %5d %s" % (d["addr"], d.get("rssi", 0), d.get("count", 0), name)
+                line = "%-17s %6.1f %5s %s" % (
+                    d["addr"], d.get("rssi", 0), count_text(d.get("count", 0), 5), name)
             else:
                 line = "%-17s %6.1f %s" % (d["addr"], d.get("rssi", 0), name)
             scr.put(x + 1, y + 2 + i, line, fg, None, maxw=(w - 12) if wide else (w - 2))

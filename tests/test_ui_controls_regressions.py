@@ -297,6 +297,29 @@ class UIControlsRegressionTests(unittest.TestCase):
                     self.assertIn("99", row)
                     self.assertIn("█", row)
 
+    def test_ble_growing_packet_counts_do_not_shift_device_columns(self):
+        for width in (80, 124):
+            for count, expected in ((9999, "9999"), (99999, "99999"), (100000, "100k"),
+                                    (1000000, "1M"), (10 ** 12, "1T")):
+                with self.subTest(width=width, count=count):
+                    app = self.app()
+                    app.scr.resize((width, 24))
+                    app.state.mode = "BLE"
+                    app.state.ble_devices = {("aa:bb:cc:dd:ee:ff", "public"): {
+                        "addr": "aa:bb:cc:dd:ee:ff", "type": "ADV_IND", "rssi": -40,
+                        "count": count, "crc_ok": count, "vendor": "Acme", "name": "Headphones",
+                    }}
+                    app.draw()
+                    header, row = (app.scr.dump_text().splitlines()[n] for n in (2, 4))
+                    self.assertEqual(row.index("Headphones"), header.index("NAME"))
+                    self.assertIn(expected, row)
+                    if width == 124:
+                        self.assertEqual(row.index("Acme"), header.index("VENDOR"))
+                        crc_end = header.index("CRC") + 3
+                        self.assertEqual(row[crc_end - 4:crc_end].strip(),
+                                         "99k" if count == 99999 else expected)
+                    self.assertEqual(app.state.ble_devices[("aa:bb:cc:dd:ee:ff", "public")]["count"], count)
+
 
 if __name__ == "__main__":
     unittest.main()

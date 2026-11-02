@@ -19,7 +19,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import aircraft, aircraft_history, aircraft_map, aircraft_map_data, aircraft_view, carriers, gps, measure, navigation, spectrum_view, theme, video, widgets
+from . import aircraft, aircraft_history, aircraft_map, aircraft_map_data, aircraft_view, carriers, gps, measure, navigation, spectrum_view, theme, ui_controls, video, widgets
 from .engine import (AUDIO_MODES, BLE_ADV, CONTROL_KEYS, Engine, State, VOICE_MAX_MHZ, VOICE_MIN_MHZ, VOICE_MODES,
                      WIFI24, continuous_params, rx_tunable)
 from .proto import clean_text
@@ -1848,40 +1848,11 @@ class App:
         rightbar = "%s%s │ %.0f kB/s │ %s │ ui %.0f fps" % (rates, extra, bytes_per_s / 1000.0,
                                                            "%.1f°C" % temperature if temperature is not None else "--°C", self.fps)
         widgets.draw_status_bar(scr, scr.h - 2, left, rightbar)
-        if mode == "BLE":
-            keys = [("←→", "chan"), ("t", "hop"), ("f", "mhz"), ("g/G", "gain"), ("a", "agc"), ("p", "peak"),
-                    ("x", "clr"), ("c", "cap"), ("l", "log")]
-        elif mode == "VTX":
-            keys = [] if self.overlay_kind == "vtx" else [
-                    ("s", "scan/stop"), ("n", "next"), ("d", "dwell"), ("←→", "channel"),
-                    ("↑↓", "MHz"), ("f", "tune"), ("g/G", "gain"), ("Space", "pause"), ("Esc", "close")]
-        else:
-            keys = [("←→", "tune"), ("f", "mhz"), ("s", "sig"), ("S", "scan"), ("o", "ch"), ("Pg", "±20"), ("g/G", "gain"), ("a", "agc"),
-                    ("b", "bw"), ("r", "rate"), ("n", "fft"), ("t", "cont"), ("p", "peak"), ("x", "clr"), ("c", "cap"),
-                    ("W", "list"), ("l", "log")]
-        if mode == "FM":
-            keys = [("j/k", "seek"), ("Esc", "stop"), ("-/+", "vol"), ("m", "mute"), ("←→", "100kHz"),
-                    ("f", "MHz"), ("g/G", "gain"), ("Space", "pause"), ("3", "live")]
-        elif mode in VOICE_MODES:
-            keys = [("-/+", "vol"), (",/.", "sql"), ("m", "mute"), ("←→", "6.25kHz"),
-                    ("f", "MHz"), ("g/G", "gain"), ("Space", "pause"), ("3", "live")]
-        elif mode == "ADSB" and self.overlay is not None and self.overlay_kind == "airband":
-            keys = [("s", "scan"), ("n", "lockout"), ("N", "next"), ("d", "wait"), ("←→", "25kHz"), ("↑↓", "8.33kHz"), ("Pg", "±1MHz"), ("f", "MHz"),
-                    ("-/+", "vol"), ("m", "mute"), (",/.", "sql"), ("g/G", "gain"), ("Space", "pause"), ("Esc", "1090")]
-        elif mode == "ADSB":
-            keys = [("Up/Dn", "select"), ("Enter", "info"), ("3", "live"), ("L", "listen"), ("m", "map"), ("[ ]", "rewind"),
-                    ("g/G", "gain"), ("s", "sort"), ("f", "filter"), ("a", "agc"), ("Space", "pause"), ("c", "cap"), ("l", "log")]
-            if self._aircraft_map_mode:
-                keys[4] = ("m", "list")
-            if self._aircraft_map_mode and scr.w < 74:
-                # The compact map footer holds sort/filter state. Keep its
-                # range and label controls discoverable in the key bar.
-                keys = [("-/+", "range"), ("w", "labels"), keys[1], keys[0], *keys[2:]]
-        elif profile.key == "aiov2":
-            keys = [("←→", "10kHz"), ("f", "MHz"), ("s", "sig"), ("g/G", "gain"), ("a", "agc"),
-                    ("r", "rate"), ("n", "fft"), ("v", "avg"), ("p", "peak"), ("x", "clr"), ("c", "cap"), ("l", "log")]
-        if mode in ("PANO", "LIVE", "WIFI") or (mode in AUDIO_MODES and ih >= 9):
-            keys.insert(0, ("V", "flat" if self.spectrum_style == "isometric" else "iso"))
+        show_spectrum = mode in ("PANO", "LIVE", "WIFI") or (mode in AUDIO_MODES and ih >= 9)
+        keys = [] if mode == "VTX" and self.overlay_kind == "vtx" else ui_controls.context_keys(
+            profile.key, mode, spectrum_style=self.spectrum_style, show_spectrum=show_spectrum,
+            airband=self.overlay is not None and self.overlay_kind == "airband",
+            map_mode=self._aircraft_map_mode, width=scr.w)
         widgets.draw_menu_bar(scr, scr.h - 1, keys, theme.MENU_BG, theme.MENU_FG, theme.CYAN)
         if self.tune_entry is not None:
             t = " tune %s_ MHz " % self.tune_entry

@@ -98,6 +98,7 @@ class UiLayoutRegressions(unittest.TestCase):
 
     def test_key_bars_show_the_actual_case_sensitive_shortcuts(self):
         app = self.app((200, 27))
+        app.state.mode = "LIVE"
         app.draw()
         text = app.scr.dump_text()
         for hint in ("h Help", "q Quit", "f mhz", "g/G gain", "a agc", "r rate", "c cap", "W list", "S scan"):
@@ -105,6 +106,27 @@ class UiLayoutRegressions(unittest.TestCase):
         app.state.mode = "BLE"
         app.draw()
         self.assertIn("t hop", app.scr.dump_text())
+
+    def test_compact_key_bar_prioritizes_current_task_and_pause(self):
+        for profile in (C5_PROFILE, AIOV2_PROFILE):
+            app = self.app((40, 12))
+            app.state.profile = profile
+            app.state.band = profile.default_band
+            for mode in ("PANO", "LIVE"):
+                app.state.mode = mode
+                app.draw()
+                bar = app.scr.dump_text().splitlines()[-1]
+                for hint in ("f ", "Space pause"):
+                    self.assertIn(hint, bar)
+            app.scr.resize((200, 27))
+            app.state.mode = "PANO"
+            app.draw()
+            bar = app.scr.dump_text().splitlines()[-1]
+            for inactive in ("r rate", "n fft", "v avg", "t cont"):
+                self.assertNotIn(inactive, bar)
+            app.state.mode = "LIVE"
+            app.draw()
+            self.assertIn("r rate", app.scr.dump_text().splitlines()[-1])
 
     def test_compact_mode_bar_keeps_help_quit_and_frequency_visible(self):
         for profile, band, centre in ((C5_PROFILE, "2.4", 2437),

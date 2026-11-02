@@ -659,6 +659,10 @@ Only controls that apply to the current radio and view appear in each group.
 Browsing the menu sends no receiver commands. All existing direct shortcuts
 remain available; the top bar groups them into Spectrum, Audio or decoder
 features and always keeps the menu, help, quit and cursor frequency visible.
+The bottom bar prioritizes actions for the current view: tuning and pause for
+spectrum work, channel and hopping controls for BLE, and seek, volume, mute or
+squelch for audio. Live-only rate, FFT and averaging hints appear in live mode.
+Use the feature menu for actions that do not fit the bottom bar.
 
 C5 keys inside the app (AIO differences are listed above):
 

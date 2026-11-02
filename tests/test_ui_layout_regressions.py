@@ -7,6 +7,7 @@ from unittest.mock import patch
 import numpy as np
 
 from hog.app import App, HELP
+from hog import theme
 from hog.radios import AIOV2_PROFILE, C5_PROFILE
 
 
@@ -105,7 +106,7 @@ class UiLayoutRegressions(unittest.TestCase):
             self.assertIn(hint, text)
         app.state.mode = "BLE"
         app.draw()
-        self.assertIn("t hop", app.scr.dump_text())
+        self.assertIn("t hold", app.scr.dump_text())
 
     def test_compact_key_bar_prioritizes_current_task_and_pause(self):
         for profile in (C5_PROFILE, AIOV2_PROFILE):
@@ -145,6 +146,45 @@ class UiLayoutRegressions(unittest.TestCase):
                     app.handle_key("ESC")
                     app.handle_key("q")
                     self.assertTrue(app.quit)
+
+    def test_mode_bar_prioritizes_and_highlights_current_workflow(self):
+        for profile, mode, label in ((C5_PROFILE, "LIVE", "Spectrum"),
+                                     (C5_PROFILE, "WIFI", "Wi-Fi"),
+                                     (C5_PROFILE, "BLE", "Decoders"),
+                                     (AIOV2_PROFILE, "FM", "Audio"),
+                                     (AIOV2_PROFILE, "ADSB", "Aircraft")):
+            for width in (40, 60, 80, 124):
+                with self.subTest(mode=mode, width=width):
+                    app = self.app((width, 24))
+                    app.state.profile, app.state.band = profile, profile.default_band
+                    app.state.mode = mode
+                    app.draw()
+                    row = app.scr.dump_text().splitlines()[0]
+                    for hint in ("/ Menu", "h Help", "q Quit", "2437 MHz"):
+                        self.assertIn(hint, row)
+                    if width >= 60:
+                        self.assertIn(label, row)
+                        start = row.index(label)
+                        self.assertTrue(all(cell[2] == theme.SELECT_BG
+                                            for cell in app.scr.cells[0][start:start + len(label)]))
+
+    def test_footer_uses_the_drawn_pause_audio_and_hopping_state(self):
+        app = self.app()
+        app.state.paused = True
+        app.draw()
+        self.assertIn("Space resume", app.scr.dump_text().splitlines()[-1])
+        app.state.mode = "BLE"
+        for hopping, label in ((False, "t hop"), (True, "t hold")):
+            app.state.ble_hop = hopping
+            app.draw()
+            self.assertIn(label, app.scr.dump_text().splitlines()[-1])
+        app.state.profile, app.state.band, app.state.mode = AIOV2_PROFILE, "fm", "FM"
+        app.state.centre_mhz = 98
+        app.scr.resize((40, 12))
+        for muted, label in ((True, "m unmute"), (False, "m mute")):
+            app.state.fm_muted = muted
+            app.draw()
+            self.assertIn(label, app.scr.dump_text().splitlines()[-1])
 
     def test_channel_panel_preserves_occupancy_and_selection_after_resize(self):
         app = self.app()

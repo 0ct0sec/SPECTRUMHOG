@@ -1750,14 +1750,13 @@ class App:
         if last_capture and last_capture != getattr(self, "_seen_capture", ""):
             self._seen_capture = last_capture
             self.say("saved %s" % os.path.basename(last_capture), 3.0)
-        mode_items = [("/", "Menu"), ("1/2/3", "Spectrum"), ("4", "BLE"), ("5", "Wi-Fi"), ("6", "VTX")]
-        if profile.key == "aiov2":
-            mode_items = [("/", "Menu"), ("1/2/3", "Spectrum"), ("4/5/6", "Audio"), ("7", "Aircraft")]
+        mode_items, active_key = ui_controls.mode_keys(profile.key, mode)
         cursor_txt = widgets.fmt_mhz(centre, max(1, profile.frequency_digits))
         if scr.w >= 60 and mode in ("PANO", "WIFI") and not (pano_f0 <= centre <= pano_f1):
             cursor_txt += " off"
         widgets.draw_menu_bar(scr, 0, mode_items, right=cursor_txt, right_fg=theme.VALUE,
-                              tail_items=(("h", "Help"), ("q", "Quit")), gap=1 if scr.w < 60 else 2)
+                              tail_items=(("h", "Help"), ("q", "Quit")), gap=1 if scr.w < 60 else 2,
+                              active_key=active_key)
         title = {"PANO": "%s PANORAMA" % profile.bands[band]["name"], "LIVE": "LIVE %s" % widgets.fmt_mhz(centre, max(1, profile.frequency_digits)),
                  "BLE": "BLE ADVERTISING CATCHER", "WIFI": "WI-FI SURVEY", "VTX": "ANALOG VIDEO", "ADSB": "ADS-B 1090 MHz",
                  "FM": "FM AUDIO %s" % widgets.fmt_mhz(centre, profile.frequency_digits)}.get(mode, mode)
@@ -1866,7 +1865,8 @@ class App:
         keys = [] if mode == "VTX" and self.overlay_kind == "vtx" else ui_controls.context_keys(
             profile.key, mode, spectrum_style=self.spectrum_style, show_spectrum=show_spectrum,
             airband=self.overlay is not None and self.overlay_kind == "airband",
-            map_mode=self._aircraft_map_mode, width=scr.w)
+            map_mode=self._aircraft_map_mode, width=scr.w, paused=paused,
+            muted=fm_muted, ble_hop=ble_hop)
         widgets.draw_menu_bar(scr, scr.h - 1, keys, theme.MENU_BG, theme.MENU_FG, theme.CYAN)
         if self.tune_entry is not None:
             t = " tune %s_ MHz " % self.tune_entry

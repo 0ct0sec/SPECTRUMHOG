@@ -9,7 +9,8 @@ import numpy as np
 
 from hog import theme
 from hog.screen import Screen, rgb256
-from hog.widgets import Overlay, Waterfall, draw_menu_bar, draw_spectrum, draw_status_bar, resample_max
+from hog.widgets import (Overlay, Waterfall, axis_ticks, draw_menu_bar, draw_spectrum, draw_status_bar,
+                         resample_max)
 
 
 class WidgetTests(unittest.TestCase):
@@ -208,22 +209,44 @@ class WidgetTests(unittest.TestCase):
                                   -70, 0, 2400, 2520, peak=np.full(34, level))
                     self.assertEqual(peaks.cells[row][6][0], "▔")
 
-    def test_spectrum_frequency_labels_keep_precision_and_avoid_collisions(self):
+    def test_axis_ticks_land_on_round_frequencies(self):
+        # The AIO live span is shifted by half a bin so bin centres align
+        # with columns; its labels must still read as round frequencies.
+        decimals, ticks = axis_ticks(98.798828125, 101.198828125, 8)
+        self.assertEqual((decimals, ticks), (2, [99, 99.25, 99.5, 99.75, 100, 100.25, 100.5, 100.75, 101]))
+        self.assertEqual(axis_ticks(2400, 2520, 8), (0, [2400 + 10 * k for k in range(13)]))
+        self.assertEqual(axis_ticks(2397, 2477, 2), (0, [2400, 2450]))
+        self.assertEqual(axis_ticks(88, 108, 8), (1, [90 + 2.5 * k for k in range(8)]))
+        self.assertEqual(axis_ticks(145.123456, 145.223456, 2), (2, [145.15, 145.2]))
+        self.assertEqual(axis_ticks(0.1, 0.2, 1), (1, [0.1, 0.2]))
+        for f0, f1 in ((2400, 2400), (2520, 2400), (np.nan, 2400), (2400, np.inf)):
+            self.assertEqual(axis_ticks(f0, f1, 8), (0, []))
+        self.assertEqual(axis_ticks(2400, 2520, 0), (0, []))
+        self.assertLessEqual(len(axis_ticks(0, 1e9, 10 ** 9)[1]), 65)
+
+    def test_spectrum_frequency_labels_sit_on_round_frequencies_and_avoid_collisions(self):
         scr = self.screen(60, 12)
         draw_spectrum(scr, 2, 1, 40, 8, np.full(34, -60.), -70, 0,
                       145.123456, 145.223456, frequency_digits=6)
         labels = "".join(cell[0] for cell in scr.cells[8])
-        self.assertIn("145.123456", labels)
-        self.assertIn("145.223456", labels)
-        self.assertNotIn("145.2 145.2", labels)
+        self.assertIn("145.15", labels)
+        self.assertIn("145.2 ", labels)
+        self.assertNotIn("145.123456", labels)
         self.assertEqual(labels[42:], " " * 18)
+        scr = self.screen(124, 12)
+        draw_spectrum(scr, 0, 1, 124, 8, np.full(118, -60.), -70, 0,
+                      98.798828125, 101.198828125, frequency_digits=6)
+        labels = "".join(cell[0] for cell in scr.cells[8])
+        self.assertEqual(labels.split(), ["MHz", "99", "99.25", "99.5", "99.75", "100",
+                                          "100.25", "100.5", "100.75", "101"])
+        self.assertEqual(scr.cells[7][6 + round((99 - 98.798828125) / 2.4 * 117)][0], "┼")
 
     def test_spectrum_compact_axis_rounds_to_fit_inside_rectangle(self):
         scr = self.screen(40, 12)
         scr.fill(0, 0, 40, 12, "!")
         draw_spectrum(scr, 2, 1, 14, 8, np.full(8, -60.), -70, 0,
-                      1000.123456, 1000.223456, frequency_digits=6)
-        self.assertEqual("".join(cell[0] for cell in scr.cells[8][8:16]), "1000.123")
+                      1000000.12, 1000000.22, frequency_digits=6)
+        self.assertEqual("".join(cell[0] for cell in scr.cells[8][9:16]), "1000000")
         self.assertEqual(scr.cells[8][16][0], "!")
         self.assertEqual(scr.cells[8][1][0], "!")
 
@@ -376,8 +399,8 @@ class WidgetTests(unittest.TestCase):
                 self.assertEqual(scr.cells[6][col][0], marker)
                 self.assertNotIn("▲", scr.dump_text())
 
-    def test_cursor_arrow_and_stem_align_with_endpoint_and_centre_ticks(self):
-        for mhz, col in ((2400, 6), (2460, 24), (2520, 41)):
+    def test_cursor_arrow_and_stem_align_with_axis_ticks(self):
+        for mhz, col in ((2400, 6), (2450, 21), (2500, 35)):
             with self.subTest(mhz=mhz, col=col):
                 grid = self.screen(42)
                 draw_spectrum(grid, 0, 0, 42, 8, np.full(36, np.nan), -70, 0, 2400, 2520)

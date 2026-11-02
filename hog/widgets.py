@@ -20,6 +20,28 @@ def fmt_mhz(mhz: float, digits: int = 1) -> str:
     return (value.rstrip("0").rstrip(".") if digits else value) + " MHz"
 
 
+def axis_ticks(f0: float, f1: float, count: int):
+    """Round frequencies inside [f0, f1] for an axis with about `count` labels.
+
+    Returns (decimals, frequencies). The step is the 1-2-2.5-5 value nearest
+    the span divided by count, so a 2.4 MS/s live view reads 99, 99.25, 99.5
+    rather than its half-bin-shifted edges to six decimals."""
+    span = f1 - f0
+    if not (math.isfinite(span) and span > 0) or count < 1:
+        return 0, []
+    raw = span / count
+    exponent = math.floor(math.log10(raw))
+    base = 10.0 ** exponent
+    mantissa = min((1, 2, 2.5, 5, 10), key=lambda m: abs(m * base - raw))
+    if mantissa == 10:
+        mantissa, exponent, base = 1, exponent + 1, base * 10
+    step = mantissa * base
+    decimals = max(0, -exponent) + (1 if mantissa == 2.5 else 0)
+    first = math.ceil(f0 / step - 1e-9)
+    last = math.floor(f1 / step + 1e-9)
+    return decimals, [round(k * step, 9) for k in range(first, min(last, first + 64) + 1)]
+
+
 def resample_max(values: np.ndarray, width: int) -> np.ndarray:
     """Reduce (or stretch) a 1-D array to `width` columns keeping the maximum of
     each column's span, so narrow peaks survive on a narrow screen."""
@@ -134,16 +156,16 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
     # frequency axis
     axis_y = y + plot_h
     scr.hline(plot_x, axis_y, plot_w, "─", theme.GRID)
-    if math.isfinite(f0) and math.isfinite(f1):
-        nlab = max(1, plot_w // 14)
+    if valid_span:
+        # Ticks sit on round frequencies and share the cursor's and markers'
+        # nearest-column geometry. Compact plots drop colliding labels; the
+        # exact span edges stay in the waterfall heading and cursor readout.
+        decimals, ticks = axis_ticks(f0, f1, max(1, plot_w // 14))
         occupied_labels = []
-        # Reserve the endpoints before placing intermediate labels. Precision
-        # follows the receiver, and compact plots drop colliding labels.
-        for k in (0, nlab, *range(1, nlab)):
-            fx = f0 + (f1 - f0) * k / nlab
-            cx = plot_x + int(round((plot_w - 1) * k / nlab))
+        for fx in ticks:
+            cx = plot_x + round((fx - f0) / (f1 - f0) * (plot_w - 1))
             scr.cell(cx, axis_y, "┼", theme.GRID)
-            digits = max(frequency_digits, 1 if abs(f1 - f0) < 20 else 0)
+            digits = decimals
             lbl = fmt_mhz(fx, digits).removesuffix(" MHz")
             while len(lbl) > plot_w and digits:
                 digits -= 1

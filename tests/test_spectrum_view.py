@@ -109,8 +109,9 @@ class SpectrumViewTests(unittest.TestCase):
         self.assertEqual(target[1:4], (4, 25, 2))
         text = screen.dump_text()
         self.assertIn("history 6.2-10.0s ago", text)
-        self.assertIn("124.613", text)
-        self.assertIn("125.637", text)
+        self.assertIn("125 ", text)
+        self.assertIn("125.5", text)
+        self.assertNotIn("124.613", text)
         self.assertTrue(set(text) & {graphics.sextant(mask) for mask in range(1, 64)})
         self.assertFalse(any(0x2800 <= ord(ch) <= 0x28ff for ch in text))
 

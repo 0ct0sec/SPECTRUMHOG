@@ -1280,7 +1280,7 @@ class App:
                 if self.overlay.selectable:
                     self.overlay.move(step)
                 else:
-                    self.overlay.scroll_by(step)
+                    self.overlay.scroll_by(step, page_rows=page)
                     if self.overlay_kind == "log" and key == "END":
                         self.overlay.user_scrolled = False
             elif key == "ENTER":

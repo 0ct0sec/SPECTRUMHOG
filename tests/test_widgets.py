@@ -329,6 +329,44 @@ class WidgetTests(unittest.TestCase):
         self.assertTrue(row.endswith("║"), row)
         self.assertNotIn("B", row)
 
+    def test_overlay_reverses_scroll_at_the_end_before_the_next_draw(self):
+        scr = self.screen(40, 12)
+        overlay = Overlay("log", ["event %02d" % i for i in range(20)])
+        overlay.draw(scr)
+        end = len(overlay.lines) - overlay.page_rows(scr)
+        for overshoot in (10 ** 9, 1, 8):
+            with self.subTest(overshoot=overshoot):
+                overlay.scroll = end
+                overlay.scroll_by(overshoot)
+                overlay.scroll_by(-1)
+                self.assertEqual(overlay.scroll, end - 1)
+                scr.clear()
+                overlay.draw(scr)
+                self.assertIn("event %02d" % (end - 1), scr.dump_text())
+                self.assertNotIn("event 19", scr.dump_text())
+
+    def test_overlay_scroll_uses_the_resized_capacity_before_drawing(self):
+        scr = self.screen(80, 24)
+        overlay = Overlay("log", ["event %02d" % i for i in range(40)])
+        overlay.draw(scr)
+        scr.resize((40, 12))
+        page = overlay.page_rows(scr)
+        overlay.scroll_by(10 ** 9, page_rows=page)
+        overlay.scroll_by(-page, page_rows=page)
+        self.assertEqual(overlay.scroll, len(overlay.lines) - 2 * page)
+        overlay.draw(scr)
+        self.assertIn("event 32", scr.dump_text())
+        self.assertIn("event 35", scr.dump_text())
+
+    def test_overlay_can_scroll_back_after_the_content_shrinks(self):
+        scr = self.screen(40, 12)
+        overlay = Overlay("log", list(range(40)))
+        overlay.draw(scr)
+        overlay.scroll_by(10 ** 9)
+        overlay.lines = overlay.lines[:10]
+        overlay.scroll_by(-1)
+        self.assertEqual(overlay.scroll, 5)
+
     def test_cursor_just_outside_the_span_marks_the_edge(self):
         for mhz, marker, col in ((2399, "◀", 6), (2521, "▶", 39)):
             with self.subTest(mhz=mhz):

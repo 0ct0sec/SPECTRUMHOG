@@ -350,6 +350,7 @@ class Overlay:
         self.follow_end = follow_end
         self.shadow = shadow
         self.user_scrolled = False
+        self._visible_rows = 1
 
     def page_rows(self, scr: Screen) -> int:
         """Visible content rows at the current size, even before the next draw."""
@@ -363,6 +364,7 @@ class Overlay:
         w = self.width or min(scr.w - 6, max(len(self.title) + 6, max((len(t) for t in texts), default=20) + 4, len(footer) + 6))
         w = max(20, min(w, scr.w - 4))
         rows = self.page_rows(scr)
+        self._visible_rows = rows
         h = rows + 4
         x = (scr.w - w) // 2
         y = (scr.h - h) // 2
@@ -403,9 +405,14 @@ class Overlay:
         if self.selectable and self.lines:
             self.selected = max(self.select_min, min(len(self.lines) - 1, self.selected + delta))
 
-    def scroll_by(self, delta: int):
+    def scroll_by(self, delta: int, page_rows: Optional[int] = None):
         self.user_scrolled = True
-        self.scroll = max(0, self.scroll + delta)
+        rows = self._visible_rows if page_rows is None else max(1, page_rows)
+        max_scroll = max(0, len(self.lines) - rows)
+        # Clamp each input event, not just draw(): an overshoot followed by
+        # Up in the same frame must still move one row away from the end.
+        current = max(0, min(self.scroll, max_scroll))
+        self.scroll = max(0, min(current + delta, max_scroll))
 
 
 def draw_video_image(scr: Screen, x: int, y: int, w: int, h: int, pixels: np.ndarray):

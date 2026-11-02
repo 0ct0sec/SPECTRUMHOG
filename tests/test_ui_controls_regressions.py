@@ -148,6 +148,42 @@ class UIControlsRegressionTests(unittest.TestCase):
         app.draw()
         self.assertIn("New tail entry", app.scr.dump_text())
 
+    def test_batched_scroll_keys_match_keys_separated_by_redraws(self):
+        for kind in ("help", "log"):
+            for size in ((40, 12), (80, 24), (124, 27)):
+                for keys in (("END", "UP"), ("END", "PGUP"),
+                             ("END", "DOWN", "DOWN", "UP"),
+                             ("HOME", "PGDN", "PGDN", "UP")):
+                    with self.subTest(kind=kind, size=size, keys=keys):
+                        apps = [self.app(), self.app()]
+                        for app in apps:
+                            app.scr.resize(size)
+                            app.state.log.extend("Event %02d" % n for n in range(50))
+                            app.open_overlay(kind)
+                            app.draw()
+                        batched, separate = apps
+                        for key in keys:
+                            batched.handle_key(key)
+                            separate.handle_key(key)
+                            separate.draw()
+                        batched.draw()
+                        self.assertEqual(batched.overlay.scroll, separate.overlay.scroll)
+                        self.assertEqual(batched.scr.dump_text(), separate.scr.dump_text())
+
+    def test_scroll_keys_use_resized_page_capacity_before_redraw(self):
+        app = self.app()
+        app.state.log.extend("Event %02d" % n for n in range(50))
+        app.open_overlay("log")
+        app.draw()
+        for size in ((40, 12), (124, 27)):
+            with self.subTest(size=size):
+                app.scr.resize(size)
+                page = app.overlay.page_rows(app.scr)
+                app.handle_key("END")
+                app.handle_key("PGUP")
+                app.draw()
+                self.assertEqual(app.overlay.scroll, max(0, len(app.overlay.lines) - 2 * page))
+
     def test_page_keys_follow_visible_rows_and_do_not_skip_compact_help(self):
         app = self.app()
         app.open_overlay("help")

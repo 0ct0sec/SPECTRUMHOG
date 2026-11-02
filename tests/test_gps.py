@@ -78,7 +78,7 @@ class GPSFixTests(unittest.TestCase):
         self.assertEqual(self.client.snapshot(12).fix.updated_at, 12)
 
     def test_malformed_time_does_not_refresh_a_position(self):
-        for stamp in (False, True, 0, 1793318400, 1.5, [], {}):
+        for stamp in (None, False, True, 0, 1793318400, 1.5, [], {}):
             with self.subTest(stamp=stamp):
                 self.client._report(tpv(), now=10)
                 self.client._report(tpv(time=stamp), now=14)

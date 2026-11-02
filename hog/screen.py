@@ -289,16 +289,19 @@ class Screen:
                     out.append(ch)
                     x += 1
                 runs.append((y, start, x))
-        shown = {img[:5] for img in self._shown}
+        shown = {img[:5]: i for i, img in enumerate(self._shown)}
         repaint = [full or img[:5] not in shown
                    or any(img[1] <= ry < img[1] + img[3] and rx0 < img[0] + img[2] and rx1 > img[0]
                           for ry, rx0, rx1 in runs)
                    for img in images]
-        # Repainting one overlay puts it above those registered after it, so
-        # every later overlapping overlay is repainted too, in order.
+        # An unchanged image can move above another without changing cells
+        # or payload. Restore those reversed overlaps in the new draw order.
+        # A repaint also puts the image above every later overlapping image,
+        # so propagate that repaint through the remaining stack.
+        old_order = [shown.get(img[:5], -1) for img in images]
         for i, (x, y, w, h, _, _) in enumerate(images):
-            if repaint[i]:
-                for j in range(i + 1, len(images)):
+            for j in range(i + 1, len(images)):
+                if repaint[i] or old_order[i] > old_order[j]:
                     jx, jy, jw, jh = images[j][:4]
                     if jx < x + w and jx + jw > x and jy < y + h and jy + jh > y:
                         repaint[j] = True

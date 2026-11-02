@@ -241,6 +241,43 @@ class ScreenOverlayTests(unittest.TestCase):
         self.assertIn("far", out)
         self.assertNotIn("PAYLOAD", out)
 
+    def test_reordered_overlapping_images_follow_the_new_draw_order(self):
+        scr = self.screen()
+        lower = (1, 1, 4, 2, "LOWER")
+        upper = (3, 2, 4, 2, "UPPER")
+        top = (1, 1, 1, 1, "TOP")
+        apart = (12, 1, 2, 2, "APART")
+        for image in (lower, upper, top, apart):
+            scr.image(*image)
+        scr.flush()
+        self.take(scr)
+
+        scr.clear()
+        for image in (upper, lower, top, apart):
+            scr.image(*image)
+        scr.flush()
+        out = self.take(scr)
+        # LOWER now covers UPPER, and repainting it must restore TOP too.
+        self.assertLess(out.index("LOWER"), out.index("TOP"))
+        self.assertNotIn("UPPER", out)
+        self.assertNotIn("APART", out)
+        scr.flush()
+        self.assertEqual(self.take(scr), "")
+
+    def test_reordered_disjoint_images_do_not_need_repainting(self):
+        scr = self.screen()
+        left = (1, 1, 4, 2, "LEFT")
+        right = (5, 1, 4, 2, "RIGHT")
+        for image in (left, right):
+            scr.image(*image)
+        scr.flush()
+        self.take(scr)
+        scr.clear()
+        for image in (right, left):
+            scr.image(*image)
+        scr.flush()
+        self.assertEqual(self.take(scr), "")
+
     def test_moved_or_vanished_overlay_rewrites_the_cells_it_covered(self):
         scr = self.screen()
         scr.image(2, 1, 3, 2, "ONE")

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Offline geography provenance, locality, and defensive viewport queries."""
 import gzip
+from dataclasses import replace
 from pathlib import Path
 import tempfile
 import unittest
@@ -10,6 +11,23 @@ from hog import aircraft_map_data as maps
 
 
 class AircraftMapDataTests(unittest.TestCase):
+    def test_geography_hash_is_reused_without_changing_value_equality(self):
+        line = maps.Polyline("river", ((0, -1), (0, 1)), "River")
+        data = maps.MapData(polylines=(line,))
+        original_hash = maps.Polyline.__hash__
+        with patch.object(maps.Polyline, "__hash__", autospec=True,
+                          side_effect=original_hash) as line_hash:
+            first = hash(data)
+            self.assertEqual(hash(data), first)
+            line_hash.assert_called_once_with(line)
+        same = replace(data)
+        changed = replace(data, polylines=(replace(line, name="Other"),))
+        self.assertEqual(same, data)
+        self.assertEqual(hash(same), first)
+        self.assertEqual({data: "cached"}[same], "cached")
+        self.assertNotEqual(changed, data)
+        self.assertNotIn(changed, {data: "cached"})
+
     def test_preload_keeps_map_cached_for_a_later_receiver_fix(self):
         maps._load.cache_clear()
         self.addCleanup(maps._load.cache_clear)

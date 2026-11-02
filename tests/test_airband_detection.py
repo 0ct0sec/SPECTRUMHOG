@@ -79,6 +79,24 @@ class AirbandDetectionTests(unittest.TestCase):
                 speech = capture(self.centre, ((121.5, 2, 0.5, 113),), noise=8, seed=seed)
                 self.assertEqual([mhz for mhz, _ in self.hits(speech)], [121.5])
 
+    def test_channel_selection_preserves_levels_near_dc_and_window_edges(self):
+        selected = (self.carriers[0], self.carriers[118], self.carriers[-1])
+        raw = capture(self.centre, tuple((mhz, 8, 0.3, 0) for mhz in selected))
+        expected = self.hits(raw)
+        self.assertEqual({mhz for mhz, _ in expected}, set(selected))
+        for carriers in (self.carriers[::-1], selected[::-1],
+                         (self.centre - 2, *selected, self.centre + 2)):
+            with self.subTest(carriers=len(carriers)):
+                hits = airband.activity(raw, fm.SAMPLE_RATE, self.centre, carriers, 8)
+                self.assertEqual(hits, expected)
+        # Smaller caller-supplied channel sets retain the same local noise
+        # regions and level estimates, including the DC-adjacent channel.
+        for mhz, level in expected:
+            self.assertEqual(airband.activity(raw, fm.SAMPLE_RATE, self.centre, (mhz,), 8),
+                             [(mhz, level)])
+        for carriers in ((), (self.centre - 2, self.centre + 2)):
+            self.assertEqual(airband.activity(raw, fm.SAMPLE_RATE, self.centre, carriers, 8), [])
+
 
 if __name__ == "__main__":
     unittest.main()

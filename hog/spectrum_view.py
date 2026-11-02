@@ -43,10 +43,28 @@ class _Pixels:
     def line(self, x0, y0, x1, y1, color):
         if self.raster is not None:
             self.raster.line(*self._native(x0, y0), *self._native(x1, y1), color, width=self.stroke)
+        self._line(x0, y0, x1, y1, color)
+
+    def _line(self, x0, y0, x1, y1, color):
         steps = max(1, math.ceil(max(abs(x1 - x0), abs(y1 - y0))))
         for step in range(steps + 1):
             fraction = step / steps
             self._dot(x0 + (x1 - x0) * fraction, y0 + (y1 - y0) * fraction, color)
+
+    def trace(self, points, colors):
+        segments = []
+        previous = None
+        for point, color in zip(points, colors):
+            if point is not None:
+                if previous is None:
+                    self._dot(*point, color)
+                else:
+                    self._line(*previous, *point, color)
+                if self.raster is not None:
+                    segments.append((*self._native(*(previous or point)), *self._native(*point), color))
+            previous = point
+        if segments:
+            self.raster.lines(segments, width=self.stroke)
 
     def clear_under(self, x0, y0, x1, y1, baseline):
         """Hide older ridges beneath this segment, preserving missing bins."""
@@ -108,19 +126,14 @@ def _trace(pixels, values, left, baseline, width, lift, lo_db, span, *, fade=1.0
             if point is not None:
                 pixels.clear_under(*(previous or point), *point, baseline)
             previous = point
-    previous = None
-    for index, level in enumerate(levels):
+    colors = []
+    for level in levels:
         if not math.isfinite(level):
-            previous = None
+            colors.append(None)
             continue
-        px, py = points[index]
         ink = color or theme.TRACE_LUT[round(level * (len(theme.TRACE_LUT) - 1))]
-        ink = tuple(round(channel * fade) for channel in ink)
-        if previous is None:
-            pixels.dot(px, py, ink)
-        else:
-            pixels.line(*previous, px, py, ink)
-        previous = px, py
+        colors.append(tuple(round(channel * fade) for channel in ink))
+    pixels.trace(points, colors)
 
 
 def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,

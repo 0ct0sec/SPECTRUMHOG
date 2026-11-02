@@ -99,6 +99,66 @@ class Raster:
     def dot(self, x, y, color, width=1.5):
         self.line(x, y, x, y, color, width)
 
+    def lines(self, segments, width=1.5):
+        """Paint ordered short segments with one shared stroke width.
+
+        Each segment is (x0, y0, x1, y1, color). Sampling batches avoids
+        dispatching dozens of small NumPy operations for every spectrum bin;
+        compositing still follows segment order, including rounded joins.
+        """
+        if width <= 0 or not math.isfinite(width):
+            return
+        height, columns = self.levels.shape
+        reach = width / 2 + .5
+        for start in range(0, len(segments), 32):
+            batch = segments[start:start + 32]
+            geometry = np.asarray([segment[:4] for segment in batch], dtype=float)
+            x0, y0, x1, y1 = geometry.T
+            if not np.isfinite(geometry).all():
+                for segment in batch:
+                    self.line(*segment, width=width)
+                continue
+            left = np.clip(np.floor(np.minimum(x0, x1) - reach), 0, columns).astype(int)
+            right = np.clip(np.ceil(np.maximum(x0, x1) + reach), 0, columns).astype(int)
+            top = np.clip(np.floor(np.minimum(y0, y1) - reach), 0, height).astype(int)
+            bottom = np.clip(np.ceil(np.maximum(y0, y1) + reach), 0, height).astype(int)
+            widths, heights = np.maximum(0, right - left), np.maximum(0, bottom - top)
+            sizes = widths * heights
+            total = int(sizes.sum())
+            if total > 65536:
+                # Long diagonals are cheaper to sample individually, without
+                # allocating coordinates for many large rectangles together.
+                for segment in batch:
+                    self.line(*segment, width=width)
+                continue
+            if not total:
+                continue
+            ends = sizes.cumsum()
+            owner = np.repeat(np.arange(len(batch)), sizes)
+            offset = np.arange(total) - np.repeat(ends - sizes, sizes)
+            xx = left[owner] + offset % widths[owner] + .5
+            yy = top[owner] + offset // widths[owner] + .5
+            dx, dy = (x1 - x0)[owner], (y1 - y0)[owner]
+            ax, ay = x0[owner], y0[owner]
+            length = dx * dx + dy * dy
+            along = np.zeros(total)
+            np.divide((xx - ax) * dx + (yy - ay) * dy, length,
+                      out=along, where=length != 0)
+            np.maximum(along, 0, out=along)
+            np.minimum(along, 1, out=along)
+            coverage = reach - np.hypot(xx - (ax + along * dx), yy - (ay + along * dy))
+            np.maximum(coverage, 0, out=coverage)
+            np.minimum(coverage, 1, out=coverage)
+            coverage = np.rint(coverage * _STEPS).astype(np.uint8)
+            for index, segment in enumerate(batch):
+                if not sizes[index]:
+                    continue
+                level = coverage[ends[index] - sizes[index]:ends[index]].reshape(heights[index], widths[index])
+                target = self.levels[top[index]:bottom[index], left[index]:right[index]]
+                ramp, ranks = self._ramp(segment[4])
+                paint = (level > 0) & (level >= ranks[target])
+                target[paint] = ramp[level[paint]]
+
     def clear(self, x0, y0, x1, y1):
         """Clear an integer rectangle with exclusive right and bottom edges."""
         height, width = self.levels.shape

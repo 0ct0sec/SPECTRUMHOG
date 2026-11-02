@@ -71,6 +71,47 @@ class RasterTests(unittest.TestCase):
         joined.line(16.5, 10.5, 30.5, 10.5, theme.LIME)
         np.testing.assert_array_equal(joined.levels, whole.levels)
 
+    def test_batched_lines_match_ordered_strokes_across_colors_and_clipping(self):
+        rng = np.random.default_rng(912)
+        for palette in (graphics.shades((theme.LIME, theme.PINK)),
+                        ((0, 0, 0), theme.LIME)):
+            for width in (.25, 1.5, 4):
+                with self.subTest(palette=palette, width=width):
+                    expected = graphics.Raster(40, 30, palette)
+                    actual = graphics.Raster(40, 30, palette)
+                    segments = []
+                    point = (-4.5, 8.5)
+                    for index in range(75):
+                        next_point = tuple(rng.uniform((-10, -10), (50, 40)))
+                        # Dots, connected caps, crossings and different colors
+                        # exercise coverage preservation and painting order.
+                        if index % 9 == 0:
+                            next_point = point
+                        color = theme.LIME if index % 3 else theme.PINK
+                        segments.append((*point, *next_point, color))
+                        point = next_point
+                    for segment in segments:
+                        expected.line(*segment, width=width)
+                    actual.lines(segments, width=width)
+                    np.testing.assert_array_equal(actual.levels, expected.levels)
+
+    def test_batched_lines_bound_large_rectangles_and_skip_invalid_strokes(self):
+        segments = [(0, 0, 599, 499, theme.LIME),
+                    (599, 0, 0, 499, theme.PINK),
+                    (10, 20, 15, 20, theme.LIME),
+                    (-1e30, -1e30, -1e20, -1e20, theme.PINK)]
+        for tail in ([], [(np.nan, 0, 5, 10, theme.PINK)]):
+            expected, actual = self.canvas(600, 500), self.canvas(600, 500)
+            for segment in segments + tail:
+                expected.line(*segment)
+            actual.lines(segments + tail)
+            np.testing.assert_array_equal(actual.levels, expected.levels)
+        before = actual.levels.copy()
+        actual.lines([])
+        for width in (0, -1, np.nan, np.inf):
+            actual.lines(segments, width=width)
+        np.testing.assert_array_equal(actual.levels, before)
+
     def test_dot_and_clear_clip_without_wrapping_negative_slices(self):
         raster = self.canvas()
         raster.dot(.5, .5, theme.PINK)

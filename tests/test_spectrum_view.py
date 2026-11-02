@@ -2,6 +2,7 @@
 """Isometric history retains acquisition ages, missing bins and plot bounds."""
 import io
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -144,6 +145,28 @@ class SpectrumViewTests(unittest.TestCase):
         self.assertTrue(levels[:, 3:17].any(axis=0).all())
         self.assertFalse(levels[:, 20:39].any())
         self.assertTrue(levels[:, 43:57].any(axis=0).all())
+
+    def test_native_history_batches_preserve_exact_image_and_fallback_cells(self):
+        def individual_lines(raster, segments, width=1.5):
+            for segment in segments:
+                raster.line(*segment, width=width)
+
+        history = self.history()
+        values = history.row_at(0).copy()
+        values[20:27] = np.nan
+        values[70:80] = np.inf
+        for rect, cell_px in (((2, 2, 90, 19), (10, 22)),
+                              ((-4, 1, 38, 7), (8, 16))):
+            with self.subTest(rect=rect, cell_px=cell_px):
+                expected, actual = self.screen(), self.screen()
+                for screen in (expected, actual):
+                    screen.sixel, screen.cell_px = True, cell_px
+                args = (*rect, values, history, -70, 0, 99, 101)
+                with patch.object(graphics.Raster, "lines", individual_lines):
+                    draw_isometric(expected, *args, peak=values + 10, now=110)
+                draw_isometric(actual, *args, peak=values + 10, now=110)
+                self.assertEqual(actual.cells, expected.cells)
+                self.assertEqual(actual.images, expected.images)
 
     def test_sixel_without_cell_size_keeps_solid_fallback(self):
         screen = self.screen()

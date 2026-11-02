@@ -185,8 +185,18 @@ def _cell(point):
     return round(point[0]) // SUBCOLS, round(point[1]) // SUBROWS
 
 
-def _pixel_bit(x, y):
-    return 1 << ((y % SUBROWS) * SUBCOLS + x % SUBCOLS)
+@lru_cache(maxsize=4096)
+def _pixel_cell(top_left, top_right, bottom_left, bottom_right):
+    # Map frames reuse a small palette and mostly unchanged quadrant cells.
+    # Resolve their shared foreground only when a color combination changes.
+    mask, ink, priority = 0, theme.BG, (-1, 0)
+    for bit, color in enumerate((top_left, top_right, bottom_left, bottom_right)):
+        if color != theme.BG:
+            mask |= 1 << bit
+            rank = (_INK_PRIORITY.get(color, 0), sum(color))
+            if rank > priority:
+                ink, priority = color, rank
+    return GLYPHS[mask], ink
 
 
 def _line_points(x0, y0, x1, y1):
@@ -242,19 +252,15 @@ class Pixels:
             self.dot(xx, yy, color)
 
     def draw(self, scr, x, y):
+        empty = [theme.BG] * self.w
         for top in range(0, self.h, SUBROWS):
+            upper = self.data[top]
+            lower = self.data[top + 1] if top + 1 < self.h else empty
             for left in range(0, self.w, SUBCOLS):
-                mask, ink, priority = 0, theme.BG, (-1, 0)
-                for yy in range(top, min(top + SUBROWS, self.h)):
-                    for xx in range(left, min(left + SUBCOLS, self.w)):
-                        color = self.data[yy][xx]
-                        if color == theme.BG:
-                            continue
-                        mask |= _pixel_bit(xx, yy)
-                        rank = (_INK_PRIORITY.get(color, 0), sum(color))
-                        if rank > priority:
-                            ink, priority = color, rank
-                scr.cell(x + left // SUBCOLS, y + top // SUBROWS, GLYPHS[mask], ink, theme.BG, False)
+                right = left + 1
+                glyph, ink = _pixel_cell(upper[left], upper[right] if right < self.w else theme.BG,
+                                         lower[left], lower[right] if right < self.w else theme.BG)
+                scr.cell(x + left // SUBCOLS, y + top // SUBROWS, glyph, ink, theme.BG, False)
 
 
 class _LineOverlay:

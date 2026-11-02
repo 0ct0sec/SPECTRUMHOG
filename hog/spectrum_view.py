@@ -8,7 +8,7 @@ import time
 import numpy as np
 
 from . import graphics, theme
-from .widgets import fmt_mhz, resample_max
+from .widgets import axis_ticks, fmt_mhz, resample_max
 
 _SUBCOLS, _SUBROWS = 2, 3
 _HISTORY_ROWS = 64
@@ -228,17 +228,15 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
     # cursor use identical geometry, including exact endpoints on narrow plots.
     label(0, h - 1, "MHz", theme.DIM)
     scr.hline(x + front, axis_y, columns, "─", theme.GRID)
-    if math.isfinite(f0) and math.isfinite(f1):
-        ticks = 2 if columns >= 40 else 1
-        digits = max(frequency_digits, 1 if abs(f1 - f0) < 20 else 0)
+    if math.isfinite(f0) and math.isfinite(f1) and f1 > f0:
+        decimals, ticks = axis_ticks(f0, f1, 3 if columns >= 40 else 2)
         previous_end = -1
-        for tick in range(ticks + 1):
-            frequency = f0 + (f1 - f0) * tick / ticks
-            offset = round((columns - 1) * tick / ticks)
-            text = fmt_mhz(frequency, digits).removesuffix(" MHz")
+        for frequency in ticks:
+            offset = round((frequency - f0) / (f1 - f0) * (columns - 1))
+            text = fmt_mhz(frequency, decimals).removesuffix(" MHz")
             pos = max(front, min(front + offset - len(text) // 2, front + columns - len(text)))
             scr.cell(x + front + offset, axis_y, "┼", theme.GRID)
-            if pos > previous_end:
+            if pos > previous_end and len(text) <= columns:
                 label(pos, h - 1, text, theme.LABEL)
                 previous_end = pos + len(text)
 

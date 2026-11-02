@@ -278,6 +278,31 @@ class ScreenOverlayTests(unittest.TestCase):
         scr.flush()
         self.assertEqual(self.take(scr), "")
 
+    def test_repeated_identical_images_do_not_repaint_an_unchanged_stack(self):
+        scr = self.screen()
+        plane = (1, 1, 4, 2, "PLANE")
+        crossing = (3, 2, 4, 2, "CROSSING")
+        # Co-located aircraft can register the same sprite on either side
+        # of another overlapping aircraft. The last copy determines depth.
+        for image in (plane, crossing, plane):
+            scr.image(*image)
+        scr.flush()
+        self.take(scr)
+        scr.flush()
+        self.assertEqual(self.take(scr), "")
+
+        # Removing the top copy exposes the crossing aircraft, even though
+        # both payloads still appear in the frame.
+        scr.clear()
+        for image in (plane, crossing):
+            scr.image(*image)
+        scr.flush()
+        out = self.take(scr)
+        self.assertIn("CROSSING", out)
+        self.assertNotIn("PLANE", out)
+        scr.flush()
+        self.assertEqual(self.take(scr), "")
+
     def test_moved_or_vanished_overlay_rewrites_the_cells_it_covered(self):
         scr = self.screen()
         scr.image(2, 1, 3, 2, "ONE")

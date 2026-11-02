@@ -259,6 +259,11 @@ class Screen:
                 payload = self._image_masks[index](hidden)
                 if payload is not None:
                     images.append((*img[:4], payload, under))
+        # Identical sprites can be registered by co-located aircraft. Only
+        # their last paint contributes to the stack; retaining earlier
+        # copies makes an unchanged overlap appear to reverse every frame.
+        last_image = {img[:5]: index for index, img in enumerate(images)}
+        images = [img for index, img in enumerate(images) if last_image[img[:5]] == index]
         # Rewrite cells under overlays that went away to erase their pixels.
         keys = {img[:5] for img in images}
         erase = {}

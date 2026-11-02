@@ -1012,6 +1012,35 @@ class OverlayArrowTests(unittest.TestCase):
                     self.assertNotIn(marker, painted)
                     self.assertTrue(all((px, py, "BBBBBB") in targets for px, py in painted))
 
+    def test_arrow_covered_by_higher_priority_markers_keeps_a_glyph_arrow(self):
+        # Dense traffic without a ground track can claim every cell of a
+        # sixel arrow. The hole-cutting pass then has no image; the aircraft
+        # must fall back to its glyph arrow instead of vanishing from the
+        # chart while still counting as in view.
+        scr = self.screen()
+        east_scale, north_scale = 8.2, 4.1   # 80x24 chart at 5 NM: 160x44 map pixels
+
+        def position(px, py):
+            east, north = (px - 79.5) / east_scale, (21.5 - py) / north_scale
+            return aircraft_map.destination(0, 0, aircraft_map.math.degrees(
+                aircraft_map.math.atan2(east, north)), aircraft_map.math.hypot(east, north))
+
+        covered, image = aircraft_map._overlay_plane((60, 20.2), 0, 80, 22, set(), scr.cell_px, theme.LIME)
+        self.assertTrue(covered and image)
+        rows = [dict(zip(("lat", "lon"), position(60, 20.2)), hex="AAAAAA", track=0)]
+        rows += [dict(zip(("lat", "lon"), position(2 * col + .5, 2 * row + .5)), hex="B%05d" % index)
+                 for index, (col, row) in enumerate(sorted(covered))]
+        with patch("hog.aircraft_map._geography", return_value=aircraft_map_data.MapData()):
+            targets = aircraft_map.draw(scr, 0, 0, 80, 24, receiver=(0, 0), rows=rows, selected=None,
+                                        radius_nm=5, labels=False)
+        self.assertEqual(scr.images, [])
+        arrow = [(x, y) for x, y, address in targets if address == "AAAAAA"]
+        self.assertTrue(arrow)
+        self.assertTrue(all(scr.cells[y][x][0] in aircraft_map.PIXEL_GLYPHS for x, y in arrow))
+        self.assertFalse(set(arrow) & set(covered))
+        addresses = {address for _, _, address in targets}
+        self.assertTrue(all("B%05d" % index in addresses for index in range(len(covered))))
+
     def test_overlay_that_would_scroll_the_terminal_falls_back_to_glyphs(self):
         # A map running off the bottom of the screen: a plane along its lowest
         # rows keeps a glyph arrow, one in the middle keeps its overlay.

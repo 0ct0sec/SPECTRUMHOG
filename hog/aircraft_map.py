@@ -530,7 +530,10 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
             cells, image = _overlay_plane(p, angle, mw, mh, reserved | glyph_cells, scr.cell_px, ink)
             # Cropping its top changes the sixel band alignment, so even a
             # smaller footprint can spill farther down than the original.
-            if image is not None and not image_fits(image):
+            # Markers can also cover every pixel of the arrow; the glyph
+            # arrow has its own footprint, so draw and hit-test that rather
+            # than keeping an aircraft that is neither drawn nor clickable.
+            if image is None or not image_fits(image):
                 cells, image = _plane(p, angle, mw, mh, reserved), None
                 glyph_cells.update(cells)
             visible[i] = row, p, ink, cells, pos, image

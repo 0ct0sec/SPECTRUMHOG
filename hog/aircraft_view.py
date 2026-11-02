@@ -199,27 +199,33 @@ def table_header(width, receiver=False):
 
 
 def table_row(row, width, receiver=False):
-    base = (value(row, "hex").upper()[:7], value(row, "flight")[:8], value(row, "alt_baro", "%.0f"))
-    age = value(row, "_age", "%.1f")
+    def cell(key, columns, fmt="%g"):
+        text = value(row, key, fmt)
+        # Decoder numbers are finite, but need not fit a table column. Do not
+        # shift later telemetry or truncate digits into a different reading.
+        return text if len(text) <= columns else "--"
+
+    base = (value(row, "hex").upper()[:7], value(row, "flight")[:8], cell("alt_baro", 8, "%.0f"))
+    age = cell("_age", 5, "%.1f")
     header = table_header(width, receiver)
     if receiver and header == _RANGE_COMPACT_HEADER:
         return "%-7s %-8s %8s %8s %7s %5s" % (
-            *base, value(row, "_range_nm", "%.1f"), value(row, "_bearing_deg", "%.0f"), age)
+            *base, cell("_range_nm", 8, "%.1f"), cell("_bearing_deg", 7, "%.0f"), age)
     if header in (_MOTION_HEADER, _RANGE_MOTION_HEADER):
         line = "%-7s %-8s %8s %7s %7s" % (
-            *base, value(row, "gs", "%.1f"), value(row, "track", "%.0f"))
+            *base, cell("gs", 7, "%.1f"), cell("track", 7, "%.0f"))
         if header == _RANGE_MOTION_HEADER:
-            line += " %8s %7s" % (value(row, "_range_nm", "%.1f"), value(row, "_bearing_deg", "%.0f"))
+            line += " %8s %7s" % (cell("_range_nm", 8, "%.1f"), cell("_bearing_deg", 7, "%.0f"))
         return line + " %5s" % age
     if "GS kt" in header:
-        vertical = value(row, "baro_rate", "%+.0f")
+        vertical = cell("baro_rate", 9, "%+.0f")
         line = "%-7s %-8s %8s %7s %7s %9s %6s %5s" % (
-            *base, value(row, "gs", "%.1f"), value(row, "track", "%.0f"),
-            vertical, value(row, "squawk"), age)
+            *base, cell("gs", 7, "%.1f"), cell("track", 7, "%.0f"),
+            vertical, cell("squawk", 6), age)
         if receiver:
-            line += " %8s %7s" % (value(row, "_range_nm", "%.1f"), value(row, "_bearing_deg", "%.0f"))
+            line += " %8s %7s" % (cell("_range_nm", 8, "%.1f"), cell("_bearing_deg", 7, "%.0f"))
         if "LAT deg" in header:
-            line += " %10s %11s" % (value(row, "lat", "%.5f"), value(row, "lon", "%.5f"))
+            line += " %10s %11s" % (cell("lat", 10, "%.5f"), cell("lon", 11, "%.5f"))
         return line
     return "%-7s %-8s %8s %5s" % (*base, age)
 

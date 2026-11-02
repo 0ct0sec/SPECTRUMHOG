@@ -19,7 +19,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import aircraft, aircraft_history, aircraft_map, aircraft_view, carriers, gps, measure, spectrum_view, tetra, theme, video, widgets
+from . import aircraft, aircraft_history, aircraft_map, aircraft_map_data, aircraft_view, carriers, gps, measure, spectrum_view, tetra, theme, video, widgets
 from .engine import (AUDIO_MODES, BLE_ADV, CONTROL_KEYS, Engine, State, VOICE_MAX_MHZ, VOICE_MIN_MHZ, VOICE_MODES,
                      WIFI24, continuous_params, rx_tunable)
 from .proto import clean_text
@@ -2253,6 +2253,10 @@ class App:
             cleanup.callback(self._close_gps)
             if self._owned_output is not None:
                 cleanup.callback(self._owned_output.close)
+            if "ADSB" in self.state.profile.modes:
+                # A later mode switch or first GPS fix can open the map while
+                # streaming. Finish its GIL-holding JSON decode beforehand.
+                aircraft_map_data.preload()
             self.engine.start()
             cleanup.callback(self.engine.join, timeout=3.0)
             try:

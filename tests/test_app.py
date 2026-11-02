@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from hog.app import App, KEYMAP
+from hog.radios import AIOV2_PROFILE
 
 
 class AppTests(unittest.TestCase):
@@ -133,6 +134,33 @@ class AppTests(unittest.TestCase):
         self.assertTrue(app.scr.out.closed)
         app.engine.post.assert_called_once_with("quit")
         app.engine.join.assert_called_once_with(timeout=3.0)
+
+    def test_aio_preloads_map_before_acquisition_in_every_startup_mode(self):
+        # No receiver position is available yet. A first GPS fix, or a later
+        # switch from audio to aircraft, must not decode the large map JSON
+        # while the receiver's bounded I/Q queue is filling.
+        for mode in AIOV2_PROFILE.modes:
+            with self.subTest(mode=mode):
+                app = self.app()
+                app.state.profile = AIOV2_PROFILE
+                app.state.mode = mode
+                app.engine = Mock()
+                app.draw = Mock()
+                events = []
+                app.engine.start.side_effect = lambda: events.append("acquire")
+                with patch("hog.app.aircraft_map_data.preload", side_effect=lambda: events.append("map")), \
+                        patch("hog.app.time.sleep"):
+                    app.run(frames=1)
+                self.assertEqual(events, ["map", "acquire"])
+
+    def test_c5_starts_without_loading_the_aircraft_map(self):
+        app = self.app()
+        app.engine = Mock()
+        app.draw = Mock()
+        with patch("hog.app.aircraft_map_data.preload") as preload, patch("hog.app.time.sleep"):
+            app.run(frames=1)
+        preload.assert_not_called()
+        app.engine.start.assert_called_once_with()
 
     def test_terminal_settings_and_existing_resize_handler_are_restored(self):
         app = self.app()

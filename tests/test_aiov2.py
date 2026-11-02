@@ -1,14 +1,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """RTL-SDR binding, spectral orientation and bounded transport without USB."""
 import ctypes as ct
+import math
 import threading
 import unittest
 from unittest.mock import Mock, patch
 
 import numpy as np
 
-from hog.aiov2 import AIOV2Radio, RTLDeviceInfo, _RTLDevice, device_count, list_devices
+from hog.aiov2 import (AIOV2Radio, RTLDeviceInfo, STREAM_BUFFER_BYTES, _RTLDevice,
+                       device_count, list_devices)
 from hog.proto import Capture, DeviceInfo, HogCancelled, HogError
+from hog.radios import AIOV2_PROFILE
 
 
 class FakeRTL:
@@ -435,6 +438,49 @@ class NativeBindingTests(unittest.TestCase):
         self.assertTrue(radio._async_done.wait(1))
         with self.assertRaisesRegex(OSError, "failed.*-7"):
             radio._read_async(2)
+
+    def test_stream_buffers_decoder_write_delay_without_losing_iq(self):
+        # Model the maximum decoder write delay without wall-clock sleeps.
+        # This also covers the shorter audio-write and UI scheduling stalls.
+        for rate, rate_hz in AIOV2_PROFILE.rates.items():
+            with self.subTest(rate=rate):
+                radio, lib = self.driver()
+                radio._set_rate(rate)
+                radio.settle = False
+                thread = Mock()
+                thread.is_alive.return_value = False
+                with patch("hog.aiov2.threading.Thread", return_value=thread):
+                    radio._start_stream()
+                buffers = math.ceil(0.75 * rate_hz * 2 / STREAM_BUFFER_BYTES)
+                chunks = []
+                for index in range(buffers):
+                    raw = bytes((index, 255 - index)) * (STREAM_BUFFER_BYTES // 2)
+                    chunks.append(raw)
+                    buffer = (ct.c_ubyte * len(raw)).from_buffer_copy(raw)
+                    radio._async_callback(buffer, len(raw), None)
+                self.assertIsNone(radio._async_error)
+                self.assertNotIn(("cancel_async",), lib.calls)
+                # Vary consumer block boundaries (aircraft, audio, then tail)
+                # to detect dropped, duplicated, or reordered samples.
+                remaining = buffers * STREAM_BUFFER_BYTES // 2
+                received = []
+                for size in (131_072, 240_000):
+                    count = min(size, remaining)
+                    received.append(radio.read_stream(count, rate).iq)
+                    remaining -= count
+                while remaining:
+                    count = min(129_001, remaining)
+                    received.append(radio.read_stream(count, rate).iq)
+                    remaining -= count
+                expected = b"".join(chunks).translate(bytes(value ^ 128 for value in range(256)))
+                self.assertEqual(b"".join(received), expected)
+                # The reserve remains bounded: prolonged starvation must be
+                # visible, never silently discard samples and join timelines.
+                for _ in range(2 * buffers + 1):
+                    radio._async_callback(buffer, len(raw), None)
+                with self.assertRaisesRegex(OSError, "overflowed"):
+                    radio.read_stream(129, rate)
+                self.assertIn(("cancel_async",), lib.calls)
 
     def test_async_malformed_callback_is_rejected(self):
         radio, lib = self.driver()

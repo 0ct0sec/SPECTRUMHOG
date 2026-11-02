@@ -98,6 +98,17 @@ def _load():
         return (), (), "Offline map unavailable"
 
 
+def preload():
+    """Cache the basemap before starting continuous receiver acquisition.
+
+    Decoding the complete JSON document holds Python's GIL long enough to
+    starve the I/Q consumer. A background loading thread has the same problem;
+    do this before the engine starts, including when the map opens later.
+    Missing or damaged assets retain the normal unavailable-map fallback.
+    """
+    _load()
+
+
 def _bounds(receiver, radius_nm):
     lat, lon = receiver
     angle = min(math.pi, radius_nm / _EARTH_NM)

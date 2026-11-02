@@ -22,13 +22,15 @@ import time
 
 import serial
 
+FLASH_ERRORS = (OSError,)
 try:
     import esptool
     from esptool.cmds import attach_flash, flash_id, reset_chip, run_stub, write_flash
     from esptool.targets import ESP32C5ROM
 except ImportError:
-    print("esptool not importable: source ~/esp/esp-idf/export.sh first", file=sys.stderr)
-    sys.exit(2)
+    esptool = None
+else:
+    FLASH_ERRORS += (esptool.FatalError,)
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
@@ -103,15 +105,18 @@ def load_build(build):
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--port", default="/dev/ttyACM0")
-    ap.add_argument("--build", default=os.path.join(ROOT, "firmware", "build"))
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
+    ap.add_argument("--port", default="/dev/ttyACM0", help="C5 serial port (default: %(default)s)")
+    ap.add_argument("--build", default=os.path.join(ROOT, "firmware", "build"),
+                    help="ESP-IDF build directory (default: firmware/build in this checkout)")
     ap.add_argument("--no-stub", action="store_true", help="use the ROM loader only")
     ap.add_argument("--info", action="store_true", help="identify the chip and flash, do not write")
-    ap.add_argument("--baud", type=int, default=115200)
+    ap.add_argument("--baud", type=int, default=115200, help="serial baud rate (default: %(default)s)")
     a = ap.parse_args()
     if a.baud <= 0:
         ap.error("--baud must be positive")
+    if esptool is None:
+        ap.error("esptool not importable: source ~/esp/esp-idf/export.sh first")
 
     try:
         images = None if a.info else load_build(a.build)
@@ -161,7 +166,7 @@ def flash(port, a, images=None):
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (esptool.FatalError, OSError) as e:
+    except FLASH_ERRORS as e:
         print("FATAL:", e, file=sys.stderr)
         sys.exit(1)
     except KeyboardInterrupt:

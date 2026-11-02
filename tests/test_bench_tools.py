@@ -159,10 +159,11 @@ class SmokeTests(unittest.TestCase):
         self.radio.close.assert_called_once()
 
 
-def load_flash_tool():
+def load_flash_tool(*, sdk_available=True):
     # The serial timeout shim itself has no esptool dependency. Supply only
     # import names so the ordinary host test suite needs no flashing SDK.
     esptool = types.ModuleType("esptool")
+    esptool.FatalError = type("FatalError", (Exception,), {})
     commands = types.ModuleType("esptool.cmds")
     for name in ("attach_flash", "flash_id", "reset_chip", "run_stub", "write_flash"):
         setattr(commands, name, Mock())
@@ -171,7 +172,7 @@ def load_flash_tool():
     path = Path(__file__).resolve().parents[1] / "tools/c5_flash.py"
     spec = importlib.util.spec_from_file_location("bench_flash_test", path)
     module = importlib.util.module_from_spec(spec)
-    with patch.dict("sys.modules", {"esptool": esptool, "esptool.cmds": commands,
+    with patch.dict("sys.modules", {"esptool": esptool if sdk_available else None, "esptool.cmds": commands,
                                     "esptool.targets": targets}):
         spec.loader.exec_module(module)
     return module
@@ -280,6 +281,29 @@ class WakeSerialTests(unittest.TestCase):
 
 
 class FlashLifecycleTests(unittest.TestCase):
+    def test_help_is_available_without_the_optional_flashing_sdk(self):
+        flash = load_flash_tool(sdk_available=False)
+        with patch.object(flash, "WakeSerial") as serial_port, \
+                patch.object(flash.sys, "argv", ["c5_flash.py", "--help"]), \
+                patch("sys.stdout", io.StringIO()) as output:
+            with self.assertRaises(SystemExit) as raised:
+                flash.main()
+        self.assertEqual(raised.exception.code, 0)
+        self.assertIn("--build", output.getvalue())
+        self.assertIn("identify the chip and flash, do not write", output.getvalue())
+        serial_port.assert_not_called()
+
+    def test_missing_sdk_fails_before_opening_the_port(self):
+        flash = load_flash_tool(sdk_available=False)
+        with patch.object(flash, "WakeSerial") as serial_port, \
+                patch.object(flash.sys, "argv", ["c5_flash.py", "--info"]), \
+                patch("sys.stderr", io.StringIO()) as errors:
+            with self.assertRaises(SystemExit) as raised:
+                flash.main()
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("source ~/esp/esp-idf/export.sh first", errors.getvalue())
+        serial_port.assert_not_called()
+
     def test_overlapping_erase_sectors_are_rejected_before_opening_the_port(self):
         cases = (
             ("0x10000", 32, "0x10010", 16),  # overlapping bytes

@@ -98,6 +98,40 @@ class InstallationTests(unittest.TestCase):
         self.assertIsNone(installer.install(self.home, self.source, reload=False))
         self.assertEqual(self.config.read_text(), first_config)
 
+    def test_symlinked_waybar_files_are_updated_through_their_links(self):
+        # A dotfiles repository links the Waybar config and style into place.
+        # Replacing the links with plain files would silently detach them.
+        dots = self.root / "dots"
+        dots.mkdir()
+        for path in (self.config, self.style):
+            path.rename(dots / path.name)
+            path.symlink_to(Path("../../../dots") / path.name)
+        self.assertEqual(self.config.read_text(), self.original_config)
+        backup = installer.install(self.home, self.source, reload=False)
+        self.assertEqual((backup / ".config/waybar/config.jsonc").read_text(), self.original_config)
+        for path in (self.config, self.style):
+            self.assertTrue(path.is_symlink())
+            self.assertEqual(path.read_bytes(), (dots / path.name).read_bytes())
+        self.assertIn("aiov2", (dots / "config.jsonc").read_text())
+        self.assertIn(installer.CSS_START, (dots / "style.css").read_text())
+        self.assertIsNone(installer.install(self.home, self.source, reload=False))
+        # A failed write restores the linked content, not a plain file.
+        original_write = installer.atomic_write
+
+        def fail_at_style(path, content, mode):
+            if path == self.style:
+                raise OSError("write failed")
+            original_write(path, content, mode)
+
+        (dots / "config.jsonc").write_text(self.original_config)
+        (dots / "style.css").write_text("#clock { color: white; }\n")
+        with patch.object(installer, "atomic_write", side_effect=fail_at_style):
+            with self.assertRaisesRegex(OSError, "write failed"):
+                installer.install(self.home, self.source, reload=False)
+        self.assertTrue(self.config.is_symlink() and self.style.is_symlink())
+        self.assertEqual((dots / "config.jsonc").read_text(), self.original_config)
+        self.assertEqual((dots / "style.css").read_text(), "#clock { color: white; }\n")
+
     def test_invalid_or_missing_config_leaves_home_untouched(self):
         for invalid in ("broken", None):
             with self.subTest(invalid=invalid):

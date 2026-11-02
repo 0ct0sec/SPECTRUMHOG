@@ -304,6 +304,7 @@ class Engine(threading.Thread):
         self._fm_demod = None
         self._fm_key = None
         self._fm_audio_error = ""
+        self._spectrum_acquisition_error = ""  # receiver failure a fresh spectrum can clear
         self._fm_scan_plan = collections.deque()
         self._fm_seek_origin = None
         self._fm_candidate = False
@@ -1060,6 +1061,7 @@ class Engine(threading.Thread):
             s.connected = True
             s.error = ""
             s.aircraft_error = ""
+            self._spectrum_acquisition_error = ""
             s.device = "%s on %s" % (info.family, getattr(self.radio, "port_name", "demo"))
             s.fw = " ".join((info.hog or info.fwopt or "esp-sdr").replace("FWOPT ", "").replace("HOG ", "hog ").split()[:3])
             s.temperature = temp
@@ -1136,6 +1138,8 @@ class Engine(threading.Thread):
         while not self.stop_flag:
             aircraft_mode = s.mode == "ADSB"
             aircraft_acquisition = False
+            spectrum_mode = s.mode in ("PANO", "LIVE")
+            spectrum_acquisition = False
             try:
                 if self._needs_sync:
                     raise HogTimeout("radio reply still needs resync")
@@ -1149,8 +1153,10 @@ class Engine(threading.Thread):
                     continue
                 mode = s.mode
                 if mode == "PANO":
+                    spectrum_acquisition = True
                     self._pano_once()
                 elif mode == "LIVE":
+                    spectrum_acquisition = True
                     if s.continuous:
                         self._live_continuous()
                     else:
@@ -1176,6 +1182,7 @@ class Engine(threading.Thread):
                             s.mode = self._prev_mode
                 else:
                     time.sleep(0.05)
+                spectrum_acquisition = False
                 if time.monotonic() - last_temp > 10:
                     try:
                         t = self.radio.temperature()
@@ -1202,6 +1209,8 @@ class Engine(threading.Thread):
                     s.error = msg
                     if aircraft_mode:
                         self._aircraft_acquisition_error = s.error
+                    if spectrum_mode:
+                        self._spectrum_acquisition_error = s.error
                 try:
                     self.radio.sync()
                     self.radio.mhz = -1
@@ -1218,6 +1227,8 @@ class Engine(threading.Thread):
                         s.error = "resync failed: %s" % e2
                         if aircraft_mode:
                             self._aircraft_acquisition_error = s.error
+                        if spectrum_mode:
+                            self._spectrum_acquisition_error = s.error
                         if self._link_failures >= 3:
                             s.connected = False
                     if self._link_failures >= 3:
@@ -1230,6 +1241,8 @@ class Engine(threading.Thread):
                     s.error = str(e)
                     if aircraft_acquisition:
                         self._aircraft_acquisition_error = s.error
+                    if spectrum_acquisition:
+                        self._spectrum_acquisition_error = s.error
                 self._wait(0.2)
             except OSError as e:
                 self._stop_streams()
@@ -1781,6 +1794,12 @@ class Engine(threading.Thread):
             s.occupancy.update(key, [(c.number, c.power_db >= floor + measure.SNR_DB) for c in channels], acquired_at)
         else:
             s.occupancy.update_counts(key, measure.channel_busy_counts(rows, f0, f1, plan, floor), acquired_at)
+        # A current spectrum confirms receiver recovery. It says nothing about
+        # a failed capture save
+        # or rejected control, which must keep their own visible error.
+        if self._spectrum_acquisition_error and s.error == self._spectrum_acquisition_error:
+            s.error = ""
+        self._spectrum_acquisition_error = ""
         return measure.SpectrumMeasurement(key, acquired_at, floor, channels)
 
     def _push_row(self, db: np.ndarray, acquired_at: Optional[float] = None):

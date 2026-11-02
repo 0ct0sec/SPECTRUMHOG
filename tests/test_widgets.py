@@ -9,7 +9,7 @@ import numpy as np
 
 from hog import theme
 from hog.screen import Screen, rgb256
-from hog.widgets import Overlay, Waterfall, draw_spectrum, draw_status_bar, resample_max
+from hog.widgets import Overlay, Waterfall, draw_menu_bar, draw_spectrum, draw_status_bar, resample_max
 
 
 class WidgetTests(unittest.TestCase):
@@ -290,6 +290,35 @@ class WidgetTests(unittest.TestCase):
                 scr = self.screen(30)
                 draw_status_bar(scr, 0, left, "20 sweeps/s │ bw wide │ 12 fps")
                 self.assertEqual(scr.dump_text().splitlines()[0].strip(), left[:28])
+
+    def test_menu_bar_keeps_complete_shortcuts_at_the_width_boundary(self):
+        scr = self.screen(19)
+        draw_menu_bar(scr, 0, (("a", "first"), ("b", "second")))
+        self.assertEqual(scr.dump_text().splitlines()[0], " a first  b second")
+        self.assertEqual(scr.cells[0][-1][0], " ")
+
+    def test_menu_bar_reserves_only_the_gaps_between_essential_shortcuts(self):
+        scr = self.screen(24)
+        draw_menu_bar(scr, 0, (("/", "Menu"),), tail_items=(("h", "Help"), ("q", "Quit")))
+        self.assertEqual(scr.dump_text().splitlines()[0], " / Menu  h Help  q Quit")
+        self.assertEqual(scr.cells[0][-1][0], " ")
+
+    def test_menu_bar_readout_yields_to_menu_and_essential_shortcuts(self):
+        scr = self.screen(40)
+        for right in ("a long receiver readout", "R" * 50):
+            with self.subTest(right=right):
+                draw_menu_bar(scr, 0, (("/", "Menu"), ("1/2/3", "Spectrum")),
+                              right=right, tail_items=(("h", "Help"), ("q", "Quit")))
+                row = scr.dump_text().splitlines()[0]
+                for hint in ("/ Menu", "h Help", "q Quit"):
+                    self.assertIn(hint, row)
+                self.assertNotIn(right, row)
+
+    def test_menu_bar_readout_and_shortcuts_keep_separate_cells(self):
+        scr = self.screen(24)
+        draw_menu_bar(scr, 0, (("/", "Menu"),), right="2437 MHz", tail_items=(("q", "Quit"),), gap=1)
+        row = "".join(cell[0] for cell in scr.cells[0])
+        self.assertEqual(row, " / Menu q Quit 2437 MHz ")
 
     def test_segmented_overlay_text_stops_at_the_dialog_border(self):
         scr = self.screen()

@@ -274,14 +274,25 @@ def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=theme.MENU_BG,
     after the other items, so Help and Quit survive a compact terminal.
     `active_key` highlights the current workflow without adding columns."""
     scr.fill(0, y, scr.w, 1, " ", fg, bg)
-    reserve = len(right) + 2 if right else 0
+
+    def item_width(item):
+        key, label = item
+        return len(key) + 1 + len(label)
+
+    tail_width = sum(map(item_width, tail_items)) + gap * max(0, len(tail_items) - 1)
+    essential_width = tail_width
+    if items:
+        essential_width += item_width(items[0]) + (gap if tail_items else 0)
+    # A readout only uses spare room. Never hide Menu or the essential tail
+    # shortcuts to reserve space for a readout that cannot fit beside them.
+    if right and len(right) + essential_width + 3 > scr.w:
+        right = ""
+    limit = scr.w - len(right) - 2 if right else scr.w - 1
     x = 1
-    limit = scr.w - reserve
-    padding = 1 + gap
-    tail_width = sum(len(key) + len(label) + padding for key, label in tail_items)
-    for group, end in ((items, limit - tail_width), (tail_items, limit)):
+    body_limit = limit - tail_width - gap if tail_items else limit
+    for group, end in ((items, body_limit), (tail_items, limit)):
         for key, label in group:
-            if x + len(key) + len(label) + padding > end:
+            if x + item_width((key, label)) > end:
                 break
             active = key == active_key
             item_bg = theme.SELECT_BG if active else bg
@@ -289,8 +300,8 @@ def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=theme.MENU_BG,
             scr.put(x, y, key, item_fg if active else hot, item_bg, True)
             x += len(key)
             scr.put(x, y, " " + label, item_fg, item_bg, active)
-            x += len(label) + padding
-    if right and reserve < scr.w:
+            x += len(label) + 1 + gap
+    if right:
         scr.put(scr.w - len(right) - 1, y, right, right_fg or hot, bg, True, maxw=len(right))
 
 

@@ -229,14 +229,24 @@ class C5Radio:
         the USB Serial/JTAG peripheral). If the firmware does not answer, pulse
         a reset and try again."""
         self._check_cancelled()
+        self.close()
         self._ser = serial.Serial(self.port_name, 115200, timeout=0.05, write_timeout=2.0)
         self._buf.clear()
         try:
-            self.sync()
-        except HogError:
-            self.reset()
-            self.sync()
-        return self.identify()
+            try:
+                self.sync()
+            except HogError:
+                self.reset()
+                self.sync()
+            return self.identify()
+        except BaseException:
+            # Failed handshakes and cancellation must release the port even
+            # for callers that never reached their normal cleanup block.
+            try:
+                self.close()
+            except OSError:
+                pass
+            raise
 
     def reset(self):
         """Hard reset through the USB Serial/JTAG DTR/RTS logic, then wait for boot."""
@@ -259,11 +269,13 @@ class C5Radio:
         self.mhz = -1
 
     def close(self):
-        if self._ser:
+        if self._ser is not None:
             try:
-                if self.cancelled() and self._stream_kind is not None:
-                    self._cancel_stream()
-                self._ser.close()
+                try:
+                    if self._stream_kind is not None:
+                        self._cancel_stream()
+                finally:
+                    self._ser.close()
             finally:
                 self._ser = None
 

@@ -226,7 +226,7 @@ class Waterfall:
 
 
 def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=theme.MENU_BG, fg=theme.MENU_FG, hot=theme.MENU_HOT,
-                  right: str = "", right_fg=None, tail_items: Sequence[tuple] = ()):
+                  right: str = "", right_fg=None, tail_items: Sequence[tuple] = (), gap: int = 2):
     """DOS-style key bar: (hotkey, label) pairs, hotkeys highlighted.
 
     `right` keeps a readout on the spare end of a wide bar. Items stop before
@@ -236,15 +236,16 @@ def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=theme.MENU_BG,
     reserve = len(right) + 2 if right else 0
     x = 1
     limit = scr.w - reserve
-    tail_width = sum(len(key) + len(label) + 3 for key, label in tail_items)
+    padding = 1 + gap
+    tail_width = sum(len(key) + len(label) + padding for key, label in tail_items)
     for group, end in ((items, limit - tail_width), (tail_items, limit)):
         for key, label in group:
-            if x + len(key) + len(label) + 3 > end:
+            if x + len(key) + len(label) + padding > end:
                 break
             scr.put(x, y, key, hot, bg, True)
             x += len(key)
-            scr.put(x, y, " " + label + "  ", fg, bg)
-            x += len(label) + 3
+            scr.put(x, y, " " + label + " " * gap, fg, bg)
+            x += len(label) + padding
     if right and reserve < scr.w:
         scr.put(scr.w - len(right) - 1, y, right, right_fg or hot, bg, True, maxw=len(right))
 

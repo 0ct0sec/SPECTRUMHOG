@@ -168,6 +168,36 @@ class FMEngineTests(unittest.TestCase):
                 self.assertEqual(self.output.write.call_count, 2)
                 e.radio.set_freq.assert_called_once_with(97.75)
 
+    def test_tuning_at_band_limits_preserves_audio_stream_and_peak(self):
+        for mhz, key in ((88.0, "LEFT"), (88.0, "HOME"),
+                         (108.0, "RIGHT"), (108.0, "END")):
+            with self.subTest(mhz=mhz, key=key):
+                e = self.engine(centre_mhz=mhz)
+                e._fm_once()
+                peak = e.state.live_peak
+                self.assertFalse(e._apply("control", (key,)))
+                self.assertIs(e.state.live_peak, peak)
+                self.assertEqual(e.state.fm_status, "Listening")
+                e._fm_once()
+                self.output.close.assert_not_called()
+                e.radio.stop_stream.assert_not_called()
+                self.assertEqual(self.output.write.call_count, 2)
+                e.radio.set_freq.assert_called_once_with(mhz + fm.LO_OFFSET_MHZ)
+
+    def test_tuning_to_current_seek_candidate_still_stops_seek(self):
+        e = self.engine()
+        e._apply("fm_seek", (1,))
+        self.quality.return_value = (True, 25)
+        e._fm_once()
+        self.assertTrue(e.state.fm_seeking)
+        candidate = e.state.centre_mhz
+        self.assertTrue(e._apply("tune", (candidate,)))
+        self.assertFalse(e.state.fm_seeking)
+        self.assertFalse(e._fm_candidate)
+        e._fm_once()
+        self.output.write.assert_called_once()
+        self.assertEqual(e.state.centre_mhz, candidate)
+
     def test_failed_stream_stop_defers_gain_until_resync(self):
         e = self.engine()
         e._fm_once()

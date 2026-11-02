@@ -630,7 +630,6 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
                 aircraft_view.value(row, "alt_baro", "%.0f"), aircraft_view.value(row, "_age", "%.0f"))
             scr.put(sx, y + 2 + i, line, theme.YELLOW if chosen else color, maxw=sidebar)
             targets.update({(sx + col, y + 2 + i): row["hex"] for col in range(sidebar)})
-        scr.put(sx, y + mh - 2, "~ EST | range/details observed", theme.DIM, maxw=sidebar)
         scr.put(sx, y + mh - 1, "Natural Earth / approximate", theme.DIM, maxw=sidebar)
 
     chosen = next((row for row in rows if row["hex"] == selected), None)
@@ -661,9 +660,7 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
     if estimate is not None and estimate.estimated:
         info = "EST %.1fs | " % estimate.seconds + info
     scr.put(x, y + h - 2, info, theme.YELLOW, maxw=w)
-    legend = "-/+ range  m list  w labels | ~ EST <=15s | selected trail 5m"
-    if not sidebar:
-        legend = "-/+ range  m list  w labels | ~ EST"
+    legend = "-/+ range  m list  w labels | ~ EST"
     if sort is not None and filter_mode is not None:
         selection = "s:%s f:%s" % (sort, filter_mode)
         legend = legend + " | " + selection if w >= 70 else "m list | " + selection

@@ -6,7 +6,7 @@ import unittest
 import numpy as np
 
 from hog import measure, theme, widgets
-from hog.app import App
+from hog.app import App, help_lines
 from hog.engine import configure_start
 from hog.radios import AIOV2_PROFILE, C5_PROFILE
 from hog.tetra import Snapshot
@@ -79,23 +79,25 @@ class CarrierUITests(unittest.TestCase):
                 app.draw()
                 text = app.scr.dump_text()
                 self.assertIn(label, text)
-                self.assertIn("? candidate", text)
                 self.assertIn("i info", text)
 
-    def test_signal_info_explains_evidence_and_levels_without_clipping(self):
+    def test_signal_info_shows_evidence_and_help_explains_limits_without_clipping(self):
         app = self.app(size=(40, 12))
         self.acquire(app)
         app.handle_key("s")
         app.handle_key("i")
         self.assertEqual(app.overlay_kind, "signal_info")
         full_text = " ".join(app.overlay.lines)
-        for text in ("TETRA?", "roughly 25 kHz width", "unconfirmed",
-                     "Levels are relative, not dBm", "not a decoded identity"):
+        for text in ("TETRA?", "roughly 25 kHz width", "unconfirmed"):
             self.assertIn(text, full_text)
         for index, line in enumerate(app.overlay.lines):
             app.overlay.scroll = index
             app.draw()
             self.assertIn(line, app.scr.dump_text())
+        help_text = " ".join(line if isinstance(line, str) else line[0]
+                             for line in help_lines(40, True))
+        for text in ("relative dB", "not calibrated dBm", "not decoded identities"):
+            self.assertIn(text, help_text)
 
     def test_signal_info_returns_to_same_list_and_selection_after_resize(self):
         for key in ("ESC", "q", "ENTER"):

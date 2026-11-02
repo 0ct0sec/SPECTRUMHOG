@@ -42,7 +42,7 @@ def help_lines(width):
         "Map and range need GPS or --receiver-lat/--receiver-lon.",
         "~ marks a position estimate, up to 15 s; details use observations.",
         "[ / ] seeks back/forward 10 s; { / } seeks 60 s; \\ returns live.",
-        "Click the map timeline to seek; rewind keeps up to five minutes in RAM.",
+        "Click the map timeline to seek; rewind and selected trails keep up to five minutes in RAM.",
         "Reception continues during replay; gaps stay gaps.",
         "",
         "L opens airband AM listening; ? in that panel shows its controls.",
@@ -52,10 +52,12 @@ def help_lines(width):
         "3 or Esc opens live spectrum; 1 FM panorama; q quits.",
         "F10 / Ctrl-C quits from any panel or frequency entry.",
         "",
-        "1090 MHz Mode S / ADS-B via readsb; fixed 2.4 MS/s.",
-        "-- means unavailable. Messages and positions expire after 60 s.",
+        "1090 MHz Mode S / ADS-B via readsb; fixed 2.4 MS/s; no 978 MHz UAT.",
+        "-- means unavailable. Age is time since the last message; messages and positions expire after 60 s.",
+        "Other fields expire in the decoder. Signal is relative dBFS, not calibrated dBm.",
         "STALE means no fresh decoder telemetry for five seconds.",
-        "Range uses the last position; this map is not a navigation chart.",
+        "Range/bearing use the receiver and last position; spherical ground distance, not slant range.",
+        "The map is not a navigation chart.",
     ]
     return [part for line in lines
             for part in (textwrap.wrap(line, max(20, width), break_on_hyphens=False) or [""])]
@@ -223,7 +225,7 @@ def table_row(row, width, receiver=False):
 
 def detail_lines(row, width):
     if row is None:
-        lines = ["No recent messages for this aircraft.", "It leaves the list after 60 seconds."]
+        lines = ["No recent messages for this aircraft."]
         return [part for line in lines for part in textwrap.wrap(line, max(20, width))]
     position = ("%s, %s" % (value(row, "lat", "%.6f"), value(row, "lon", "%.6f"))
                 if number(row.get("lat")) and number(row.get("lon")) else "--")
@@ -303,9 +305,4 @@ def detail_lines(row, width):
     if isinstance(row.get("nav_modes"), (list, tuple)):
         modes = ", ".join(clean_text(str(item), 32) for item in row["nav_modes"])
         lines.append("Navigation modes: " + (modes or "--"))
-    lines += ["", "-- means unavailable; fields expire in the decoder.",
-              "1090 MHz Mode S / ADS-B reception; no 978 MHz UAT.",
-              "Signal is relative dBFS, not calibrated dBm."]
-    if "_receiver" in row:
-        lines.append("Range/bearing use the configured receiver and last position; spherical ground distance, not slant range.")
     return [part for line in lines for part in (textwrap.wrap(line, max(20, width)) or [""])]

@@ -68,7 +68,6 @@ HELP = [
     ("TOOLS", theme.OVERLAY_TITLE),
     "  i  radio diagnostics (r refresh, l LED)   S  survey settings",
     "  s  signals (Enter tunes, i explains type, 6 video)   o  channels",
-    "  ? on a carrier label means a band/width candidate, not decoded identity",
     "  c  capture I/Q to captures/ (SigMF)   l  log   h or F1  this help   q  quit",
     "  F10 / Ctrl-C quits from any panel or frequency entry",
 ]
@@ -109,12 +108,30 @@ _HELP_RIGHT = [
     "  z          auto range",
     ("TOOLS", theme.OVERLAY_TITLE),
     "  s / o      signals (i info) / channels",
-    "  ? labels   candidates, not decoded",
     "  c          capture I/Q     l  log",
     "  i          radio: status and LED",
     "  h / F1     this help       q  quit",
     "  F10/Ctrl-C quit from any panel",
 ]
+
+_SPECTRUM_NOTES = [
+    "Levels are relative dB, not calibrated dBm.",
+    "? labels are band/width candidates, not decoded identities.",
+    "Spectrum width does not establish voice traffic or a drone.",
+    "No matching label does not rule out a protocol.",
+]
+_C5_NOTES = [
+    ("NOTES", theme.OVERLAY_TITLE),
+    *_SPECTRUM_NOTES,
+    "VTX: grayscale preview, no audio. RF snapshot is measured before streaming.",
+    "Channels: occupancy counts spectra above the noise floor + 8 dB.",
+    "Signals and channel power need spectrum mode; BLE uses the packet catcher.",
+    "Survey: b band, Left/Right channel, d dwell; Enter scans. Key 5 reuses settings.",
+    "Stepping channels from both bands selects 2.4 GHz. Radio country limits channels.",
+    "Scanning all channels at 1500 ms dwell can take over a minute.",
+    "Radio diagnostics briefly stop streams while querying status.",
+]
+HELP += _C5_NOTES
 
 
 def help_lines(width: int, aiov2: bool = False):
@@ -127,7 +144,7 @@ def help_lines(width: int, aiov2: bool = False):
             "5  NFM voice   6  AM voice (29.05-1740 MHz)",
             "7  aircraft: 1090 MHz Mode S / ADS-B (needs readsb)",
             "8  TETRA: experimental single carrier, clear voice",
-            "TETRA: tune a downlink; no trunk following or decryption",
+            "TETRA: tune a downlink; no trunk following",
             "TETRA: 8 retries a stopped decoder",
             "TETRA: FLL offset after sync; ADC clip helps set g/G gain",
             "Aircraft: Up/Down select; Enter telemetry; 3/Esc live",
@@ -154,7 +171,6 @@ def help_lines(width: int, aiov2: bool = False):
             "Airband: N next without lockout; r clears lockouts; 1-8 recall hits",
             "Airband: d cycles scan reply wait (1/3/5/10 seconds; default 3)",
             "Airband: Tab pages through hits; ? shows all listening controls",
-            "TETRA: encrypted voice unavailable; sync is not speech.",
             "f  enter MHz (decimals accepted)",
             "Spectrum: PgUp/PgDn -/+ 20 MHz; Home/End edges",
             "Trackball  click or drag the plot to tune",
@@ -163,15 +179,19 @@ def help_lines(width: int, aiov2: bool = False):
             "V  flat / isometric spectrum history; receiver mode stays",
             "p  peak hold   x  clear peaks and waterfall",
             "[ / ]  dB floor   { / }  dB ceiling   z  auto range",
-            "w  carrier labels on/off (? means candidate)",
+            "w  carrier labels on/off",
             "s  signals: Enter tune, i type evidence, 8 TETRA check",
-            "Carrier types use band/width; voice is not established.",
             "c  capture I/Q (SigMF)",
             "i  radio details   l  log   h  help   q  quit",
             "F10 / Ctrl-C quits from any panel or frequency entry",
             "Startup: --serial SERIAL, --ppm N; --list-devices",
+            ("NOTES", theme.OVERLAY_TITLE),
+            *_SPECTRUM_NOTES,
+            "FM: mono, 50 us de-emphasis; no stereo or RDS.",
+            "TETRA: encrypted voice unavailable; CRC-valid sync confirms a carrier, not speech.",
+            "TETRA air encryption: Y indicated / N not indicated / ? unknown.",
             "0.1-1740 MHz; HF uses direct sampling below 28.8 MHz.",
-            "Levels are relative dB, not calibrated dBm.",
+            "HF direct sampling bypasses tuner gain.",
             "Wi-Fi survey, BLE and VTX decoding need the C5.",
         ]
         # The generic overlay scrolls vertically, but does not wrap. Reserve
@@ -201,7 +221,7 @@ def help_lines(width: int, aiov2: bool = False):
             text, fg = (ln[0], ln[1]) if isinstance(ln, tuple) else (ln, theme.OVERLAY_FG)
             segs.append((text, fg))
         rows.append(segs)
-    return rows
+    return rows + wrap_lines(_C5_NOTES, max(20, width - 10))
 
 
 def airband_text(mhz: float) -> str:
@@ -519,12 +539,10 @@ class App:
             "Channel:  %s" % (str(channel) if channel else "all"),
             "Dwell:    %d ms per channel" % dwell,
             "", "b band   Left/Right channel   d dwell",
-            "Channel steps from both bands select 2.4 GHz.",
-            "Passive scan; available channels follow the radio country.",
-            "All-channel scans can take over a minute at 1500 ms.",
-            "Single-channel scan needs SURVEYCHAN firmware." if connected and not supported else "Enter runs the scan; settings also apply to key 5.",
             "Last scan: %s" % (scope or "none"),
         ]
+        if connected and not supported:
+            lines.append("Single-channel scan needs SURVEYCHAN firmware.")
         return wrap_lines(lines, max(20, min(self.scr.w - 4, 66) - 4))
 
     def _radio_lines(self):
@@ -541,15 +559,7 @@ class App:
                      "Receiver: 0.1-1740 MHz; " + ("HF direct sampling below 28.8 MHz" if direct else "HF through tuner/upconverter"),
                      "Sample rates: 2.4 / 2.048 / 1.024 MS/s",
                      "Frequency correction: %s" % ("%+d ppm" % ppm if connected and ppm is not None else "-- (receiver not ready)"),
-                     "Spectrum, waterfall, peaks and signed 8-bit I/Q capture.",
-                     "FM audio: 88-108 MHz mono; j/k seeks stations; needs aplay.",
-                     "NFM / AM: analog voice, 29.05-1740 MHz; adjustable squelch.",
-                     "Aircraft: 1090 MHz Mode S / ADS-B telemetry; needs readsb.",
-                     "TETRA: experimental single-carrier clear voice.",
-                     "No trunk following or encrypted voice decoding.",
-                     "Tuner gain has %d steps%s." % (len(gain_values), "; HF bypasses tuner gain" if direct else ""),
-                     "Levels are relative dB, not calibrated dBm.",
-                     "", "r refresh   Esc close"]
+                     "Tuner gain: %d steps" % len(gain_values)]
             if error:
                 lines += [clean_text(error, 100)]
             return wrap_lines(lines, max(20, min(self.scr.w - 4, 66) - 4))
@@ -562,12 +572,11 @@ class App:
                       "Minimum heap:  %s bytes" % format(status["min_heap"], ","),
                       "Largest block: %s bytes" % format(status["largest"], ",")]
         elif "HOGSTAT" in caps:
-            lines += ["Device status pending; streams stop briefly for a query."]
+            lines += ["Device status pending."]
         else:
             lines += ["Uptime and heap need HOGSTAT firmware."]
         lines += ["LED: %s" % ("unsupported" if "LED" not in caps else "unknown" if led is None else "on" if led else "off"),
-                  "Status sampled: %s" % (time.strftime("%H:%M:%S", time.localtime(updated)) if updated else "--"),
-                  "", "r refresh status   l toggle board LED", "S survey settings   Esc close"]
+                  "Status sampled: %s" % (time.strftime("%H:%M:%S", time.localtime(updated)) if updated else "--")]
         if error:
             lines += [clean_text(error, 100)]
         return wrap_lines(lines, max(20, min(self.scr.w - 4, 66) - 4))
@@ -579,7 +588,7 @@ class App:
             self._capture_settings = (round(self.state.centre_mhz, profile.frequency_digits), rate)
         centre, rate = self._capture_settings
         lines = ["Snapshot at %s, rate %g MS/s" % (widgets.fmt_mhz(centre, profile.frequency_digits), profile.rates[rate] / 1_000_000),
-                 "16384 samples -> captures/*.cs8 + .sigmf-meta", "", "Enter capture   Esc cancel"]
+                 "16384 samples -> captures/*.cs8 + .sigmf-meta"]
         return wrap_lines(lines, max(20, self.scr.w - 10))
 
     def open_overlay(self, kind: str, mhz: Optional[float] = None):
@@ -624,7 +633,7 @@ class App:
             self.engine.post("radio_status")
             self.overlay = widgets.Overlay("RADIO DIAGNOSTICS", self._radio_lines(),
                                            width=min(self.scr.w - 4, 66),
-                                           footer="r refresh  Esc close" if s.profile.key == "aiov2" else "r refresh  l LED  Esc close")
+                                           footer="r refresh  Esc close" if s.profile.key == "aiov2" else "r refresh  l LED  S survey  Esc")
         elif kind == "aps":
             with self.lock:
                 aps = list(s.aps)
@@ -634,7 +643,7 @@ class App:
             self._refresh_ap_overlay()
         elif kind == "capture":
             self.overlay = widgets.Overlay("CAPTURE I/Q", self._capture_lines(),
-                footer="Enter / Esc")
+                footer="Enter capture  Esc cancel")
         elif kind == "aircraft":
             rows = self._aircraft_rows()
             self._select_aircraft(rows)
@@ -698,11 +707,11 @@ class App:
         width = min(self.scr.w - 4, 96)
         body = width - 4
         self.overlay.width = width
-        hints = [("? candidate", 0), ("i info", 0), ("Enter tune", 1), ("Esc", 0),
+        hints = [("i info", 0), ("Enter tune", 1), ("Esc", 0),
                  ("8 TETRA" if self.state.profile.key == "aiov2" else "6 video", 2)]
         self.overlay.footer = widgets.fit_hints(hints, width - 4)
         if not self._menu_signals:
-            text = "measured on the spectrum, not the catcher" if self.state.mode == "BLE" else "nothing above the noise floor"
+            text = "Use spectrum mode for signals." if self.state.mode == "BLE" else "nothing above the noise floor"
             self.overlay.lines = wrap_lines([text], body)
             return
         header = "%2s %9s %-10s" % ("#", "MHz", "type")
@@ -739,17 +748,12 @@ class App:
         lines = [widgets.fmt_mhz(p.mhz, 6),
                  "Level %+.0f dB | SNR %.0f dB | width %.1f kHz" % (
                      p.level_db, p.snr_db, p.width_mhz * 1000),
-                 "Levels are relative, not dBm.", "",
+                 "",
                  "Type: " + (p.hint.label if p.hint else "unclassified"),
                  p.hint.reason if p.hint else
-                 "No supported band/width match at this resolution. This does not rule out a protocol.",
-                 "", "? marks a spectrum candidate, not a decoded identity.",
-                 "Spectrum width does not establish voice traffic or a drone."]
+                 "No band/width match at this resolution."]
         if p.near:
             lines.extend(["", "Nearby surveyed network: " + p.near])
-        if self.state.profile.key == "aiov2":
-            lines.extend(["", "In the signal list, 8 tunes the selected carrier and starts the optional TETRA decoder.",
-                          "TETRA confirmation needs CRC-valid sync; speech needs separate decoder evidence."])
         self.overlay.lines = wrap_lines(lines, self.overlay.width - 4)
 
     def _refresh_vtx_overlay(self):
@@ -853,7 +857,8 @@ class App:
                 "Hits: > tuned, x locked out; age is time since the scan heard it.",
                 "-/+: volume   m: mute", ",/.: squelch (0 dB monitors)", "g/G: gain   a: auto gain",
                 "Space: pause/resume audio", "Esc/L: resume 1090 MHz",
-                "Scan hits estimate signal/noise; they do not identify a station.",
+                "One tuner: 1090 MHz decoding pauses while listening; aircraft keep aging.",
+                "Scan hits are channels heard above squelch; they do not identify a station.",
                 "121.500 MHz is the emergency channel; routine traffic is rare.",
                 "Enter carrier frequencies for 8.33 kHz channels, e.g. 127.833333.",
             ], columns)
@@ -863,17 +868,10 @@ class App:
             lines += help_lines[page * capacity:(page + 1) * capacity]
             lines.append(("KEYS %d/%d  Tab more  ? back" % (page + 1, pages), theme.CYAN))
         else:
-            controls = ["1-8 tune  s scan  ? keys  Tab"]
-            if wide and rows >= 14:
-                controls = ["s scan/stop  n lockout  N next  r clear  1-8 tune hit",
-                            "Left/Right 25 kHz  Up/Down 8.33 kHz  PgUp/PgDn 1 MHz",
-                            "f MHz  -/+ volume  m mute  ,/. squelch  Space pause  ? keys  Tab more"]
+            controls = ["1-8 tune  Tab more  ? help"]
             available = rows - len(lines) - len(controls)
-            if wide and available >= 4:
-                lines.append(("One tuner: 1090 MHz decoding paused; aircraft keep aging.", theme.DIM))
-                available -= 1
             if available >= 3:
-                lines.append(("HEARD ABOVE SQUELCH - 1-8 tune; Tab more", theme.CYAN))
+                lines.append(("SCAN HITS", theme.CYAN))
                 available -= 1
             capacity = max(1, available)
             pages = max(1, math.ceil(len(hits) / capacity))
@@ -889,7 +887,7 @@ class App:
                 line = "%s%s %s %4.0fdB %4s" % (key, marker, airband_text(channel), strength, age_text)
                 lines.append((line, theme.DIM if channel in skipped else theme.VALUE if channel == mhz else theme.OVERLAY_FG))
             if not hits:
-                lines.append("No hits yet; s scans 118-137 MHz")
+                lines.append("No scan hits")
             lines += [(control, theme.CYAN) for control in controls]
         # This panel uses arrows for tuning. Fit its content explicitly so the
         # generic overlay never advertises an unreachable arrow-scroll region.
@@ -916,7 +914,7 @@ class App:
             title = "CHANNELS %d/%ds%s" % (count, int(measure.OCC_WINDOW_S),
                                           " incomplete" if incomplete else " spectra")
         if not chans:
-            lines = ["measured on the spectrum, not the catcher"] if mode == "BLE" else ["no channels in this span"]
+            lines = ["Use spectrum mode for channels."] if mode == "BLE" else ["no channels in this span"]
         else:
             header = "%3s %4s %5s %5s %4s" if compact else "%4s %8s %7s %7s %5s"
             row = "%3d %4.0f %+5.0f %+5.0f %4s" if compact else "%4d %8.0f %+7.0f %+7.0f %5s"
@@ -934,7 +932,7 @@ class App:
         self._menu_meas_key = self._visible_meas_key
         self.overlay.width = min(self.scr.w - 4, 48)
         self.overlay.footer = widgets.fit_hints(
-            (("Enter tune", 0), ("Esc close", 0), ("busy: floor+8dB", 1)), self.overlay.width - 4)
+            (("Enter tune", 0), ("Esc close", 0)), self.overlay.width - 4)
         self.overlay.title, self.overlay.lines = self._channel_lines()
         self.overlay.selectable = bool(self._menu_channels)
         self.overlay.select_min = 1 if self._menu_channels else 0
@@ -1559,10 +1557,6 @@ class App:
             self.scr.put(x + 1, y + 3 + i,
                          aircraft_view.table_row(row, w - 2, receiver=receiver is not None), fg, bg, maxw=w - 2)
         footer = "s:%s f:%s" % (self._aircraft_sort, self._aircraft_filter)
-        if w >= 72:
-            footer += " | -- unavailable | Age: last message"
-        if receiver is not None and w >= 100:
-            footer += " | range: ground NM"
         if rows and len(rows) > visible:
             footer = "%d/%d | %s" % (index + 1, len(rows), footer)
         self.scr.put(x + 1, y + h - 1, footer, theme.DIM, maxw=w - 2)
@@ -1573,7 +1567,6 @@ class App:
     def _draw_tetra(self, x, y, w, h, snapshot, status, paused, connected, error, decoder_error):
         width = w - 2
         compact = width < 70
-        self.scr.put(x + 1, y, "Experimental single-carrier TETRA", theme.CYAN, maxw=width)
         # The UI keeps drawing while the engine waits for USB or the helper.
         # A cached lock is not current reception evidence during that wait.
         received_at = getattr(snapshot, "received_at", 0.0)
@@ -1596,9 +1589,9 @@ class App:
                 status = "Synced - clear speech unconfirmed"
         else:
             status = status or "Waiting for TETRA decoder..."
-        status_lines = wrap_lines([clean_text(status, 240)], width)[:max(1, h - 3)]
+        status_lines = wrap_lines([clean_text(status, 240)], width)[:max(1, h - 1)]
         for index, line in enumerate(status_lines):
-            self.scr.put(x + 1, y + 1 + index, line, theme.YELLOW, maxw=width)
+            self.scr.put(x + 1, y + index, line, theme.YELLOW, maxw=width)
         details = []
         if available and snapshot is not None:
             def field(name):
@@ -1631,17 +1624,15 @@ class App:
                 if compact:
                     details.append("MCC %s MNC %s CC %s | CRC %s" % (
                         field("mcc"), field("mnc"), field("colour_code"), field("crc_errors")))
-                else:
-                    details.append("Air encryption: Y indicated / N not indicated / ? unknown")
             offset = getattr(snapshot, "frequency_error_hz", None) if sync else None
-            details.append("FLL offset: %s" % ("%+.0f Hz" % offset if offset is not None else "-- (needs sync)"))
+            details.append("FLL offset: %s" % ("%+.0f Hz" % offset if offset is not None else "--"))
             if bursts is not None and not compact:
                 details[-1] += " | Sync bursts %d" % bursts
             if compact and bursts is not None:
                 details.append("Voice frames %s" % field("frames"))
             if clipped is not None and not clip_warning:
                 details.append("ADC clip: %.2f%%%s" % (clipped,
-                    " - lower gain with g" if clipped >= 1 else " | g/G gain"))
+                    " - lower gain with g" if clipped >= 1 else ""))
             if any(getattr(snapshot, name, None) is not None for name in tetra.SIGNALLING_COUNTERS):
                 labels = ("SIG %s SYS %s RES %s ALLOC %s" if compact else
                           "Signalling blocks %s | SYSINFO %s | RESOURCE %s | Allocations %s")
@@ -1653,14 +1644,12 @@ class App:
                 details.append("Check downlink, --ppm and antenna; 3 shows spectrum.")
         elif connected and decoder_error:
             details.append("Resolve the error; press 8 to retry.")
-        details.append("Clear voice only; no trunk following.")
-        row = y + 1 + len(status_lines)
+        row = y + len(status_lines)
         for line in wrap_lines(details, width):
-            if row >= y + h - 1:
+            if row >= y + h:
                 break
             self.scr.put(x + 1, row, line, theme.DIM, maxw=width)
             row += 1
-        self.scr.put(x + 1, y + h - 1, "f tune  -/+ volume  m mute  3 live", theme.DIM, maxw=width)
 
     # ------------------------------------------------------------ drawing
     def _draw_size_warning(self):
@@ -1850,7 +1839,7 @@ class App:
             self._wf_pending = None
             self._wf_pending_time = None
             if self.overlay is None or self.overlay_kind != "vtx":
-                scr.put(ix + 2, iy + 2, "Analog video owns the receiver; spectrum resumes on close.",
+                scr.put(ix + 2, iy + 2, "VTX active",
                         theme.DIM, maxw=iw - 4)
         else:
             acquisition = (gain, bandwidth)
@@ -1884,9 +1873,6 @@ class App:
                                          centre, peak_hold, connected, err, acquisition, wf_acquired_at, waiting,
                                          row_current=(spec is not None and measurement is not None and
                                                       wf_acquired_at == measurement.acquired_at))
-            else:
-                controls = ",/. squelch  -/+ volume  m mute" if mode in VOICE_MODES else "j/k seek  Esc stop  -/+ volume  m mute"
-                scr.put(ix + 1, iy + 1, controls, theme.DIM, maxw=iw - 2)
         # status + key bars. Trailing fields are dropped by the bar when the line is short.
         left = "%s │ %s" % (device or "no device", fw) if connected else (err or "connecting...")
         # Each mode reports the measurement it is actually taking. A survey is
@@ -1928,7 +1914,8 @@ class App:
             keys = [("←→", "chan"), ("t", "hop"), ("f", "mhz"), ("g/G", "gain"), ("a", "agc"), ("p", "peak"),
                     ("x", "clr"), ("c", "cap"), ("l", "log")]
         elif mode == "VTX":
-            keys = [("s", "scan/stop"), ("n", "next"), ("d", "dwell"), ("←→", "channel"),
+            keys = [] if self.overlay_kind == "vtx" else [
+                    ("s", "scan/stop"), ("n", "next"), ("d", "dwell"), ("←→", "channel"),
                     ("↑↓", "MHz"), ("f", "tune"), ("g/G", "gain"), ("Space", "pause"), ("Esc", "close")]
         else:
             keys = [("←→", "tune"), ("f", "mhz"), ("s", "sig"), ("S", "scan"), ("o", "ch"), ("Pg", "±20"), ("g/G", "gain"), ("a", "agc"),

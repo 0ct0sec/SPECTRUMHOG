@@ -183,7 +183,7 @@ class AircraftNavigationTests(unittest.TestCase):
         self.assertIn("Receiver (lat, lon): 0.000000, 0.000000", text)
         self.assertIn("Ground range (derived): 60.0 NM", text)
         self.assertIn("Initial bearing (derived): 90.0 deg true", text)
-        self.assertIn("spherical ground distance", text)
+        self.assertIn("spherical ground distance", " ".join(aircraft_view.help_lines(80)))
         text = "\n".join(aircraft_view.detail_lines(rows[1], 120))
         self.assertIn("Receiver (lat, lon): 0.000000, 0.000000", text)
         self.assertIn("Ground range (derived): --", text)

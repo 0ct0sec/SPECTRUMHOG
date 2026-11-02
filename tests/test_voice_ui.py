@@ -116,7 +116,7 @@ class VoiceUITests(unittest.TestCase):
                 s.fm_status = "Audio playback needs aplay (install alsa-utils)"
                 self.app.draw()
                 text = self.app.scr.dump_text()
-                for expected in ("aplay", "alsa-utils", "-/+ volume", "m mute"):
+                for expected in ("aplay", "alsa-utils", "-/+ vol", "m mute"):
                     self.assertIn(expected, text)
                 if mode != "FM":
                     self.assertIn("SQL 8 dB closed", text)

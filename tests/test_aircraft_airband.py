@@ -234,7 +234,7 @@ class AirbandEngineTests(unittest.TestCase):
         self.activity.assert_not_called()
         self.assertEqual(e.radio.set_freq.call_args.args, (123.2,))
         self.assertEqual(self.output.write.call_count, 2)
-        self.assertEqual(e.state.fm_status, "Scan holding - airband AM voice")
+        self.assertEqual(e.state.fm_status, "Scan holding")
         self.assertTrue(e.state.aircraft_scan_holding)
         self.assertEqual(e.state.centre_mhz, 1090)
         self.decoder.start.assert_not_called()
@@ -313,7 +313,7 @@ class AirbandEngineTests(unittest.TestCase):
         created = self.demod_class.call_count
         e._comms_once()
         self.assertEqual(self.demod_class.call_count, created)
-        self.assertEqual(e.state.fm_status, "Listening - airband AM voice")
+        self.assertEqual(e.state.fm_status, "Listening")
         self.assertEqual(e.state.aircraft_comms_mhz, 123.45)
         for command, args in (("aircraft_listen", (False,)), ("mode", ("LIVE",))):
             with self.subTest(command=command):
@@ -376,7 +376,7 @@ class AirbandEngineTests(unittest.TestCase):
         self.demod_class.assert_called_once_with("AM", fm.SAMPLE_RATE, 250000, 8)
         self.assertEqual(self.demod.process.call_args.kwargs, {"squelch_db": 8})
         self.assertEqual(self.output.write.call_count, 2)
-        self.assertEqual(e.state.fm_status, "Listening - airband AM voice")
+        self.assertEqual(e.state.fm_status, "Listening")
         self.assertEqual(e.state.fm_snr_db, 12.5)
         self.assertTrue(e.state.voice_squelch_open)
         # The aircraft frequency and the last telemetry stay for the display.
@@ -508,7 +508,7 @@ class AirbandEngineTests(unittest.TestCase):
         e._apply("aircraft_listen", (False,))
         e._apply("aircraft_listen", (True,))
         e._comms_once()
-        self.assertEqual(e.state.fm_status, "Listening - airband AM voice")
+        self.assertEqual(e.state.fm_status, "Listening")
         self.assertEqual(e.state.error, "")
 
     def test_gain_change_restarts_audio_without_touching_the_decoder(self):
@@ -530,7 +530,7 @@ class AirbandEngineTests(unittest.TestCase):
         e._apply("gain", (4,))
         e._comms_once()
         self.assertEqual(e.state.error, "cannot save capture: disk full")
-        self.assertEqual(e.state.fm_status, "Listening - airband AM voice")
+        self.assertEqual(e.state.fm_status, "Listening")
         self.assertEqual(self.output.write.call_count, 2)
 
     def test_listening_handover_preserves_unrelated_errors_in_both_directions(self):
@@ -683,13 +683,13 @@ class AirbandUITests(unittest.TestCase):
         self.assertEqual(self.app.overlay_kind, "airband")
         self.assertTrue(s.aircraft_listen)
         self.assertEqual((s.mode, s.centre_mhz), ("ADSB", 1090))
-        s.fm_status = "Listening - airband AM voice"
+        s.fm_status = "Listening"
         s.fm_snr_db = 9.5
         s.aircraft_audio_at = time.monotonic()
         s.voice_squelch_open = True
         self.app.draw()
         text = self.app.scr.dump_text()
-        for expected in ("AIRBAND LISTEN", "121.500 MHz  AM voice", "Listening - airband AM voice",
+        for expected in ("AIRBAND LISTEN", "121.500 MHz  AM voice", "Listening",
                          "Squelch 8 dB OPEN | SNR 9.5 dB | volume 50%", "LISTEN 121.500 MHz AM",
                          "LISTENING 121.500 MHz AM", "decoding paused", "ABC123", "-- msg/s",
                          "25kHz", "8.33kHz", "48 kHz mono"):
@@ -807,7 +807,7 @@ class AirbandUITests(unittest.TestCase):
         s.aircraft_scan_skipped = (120.0, 125.0)
         self.app.draw()
         text = self.app.scr.dump_text()
-        for expected in ("SCAN 3/10  2 locked out", "window 3/10", "HEARD ABOVE SQUELCH", "1  121.525 MHz   14dB   3s",
+        for expected in ("SCAN 3/10  2 locked out", "window 3/10", "SCAN HITS", "1  121.525 MHz   14dB   3s",
                          "2  118.100 MHz    9dB  41s",
                          "SCANNING airband AM", "LISTEN 121.500 MHz AM  SCAN", "s scan", "n lockout", "N next"):
             self.assertIn(expected, text)

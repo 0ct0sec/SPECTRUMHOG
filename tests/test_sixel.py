@@ -85,6 +85,21 @@ class EncoderTests(unittest.TestCase):
         self.assertEqual(decode(payload)[0], {(x, y): 1 for x in range(2, 30) for y in range(6)})
         self.assertNotIn("-", payload)
 
+    def test_sparse_large_palette_keeps_empty_and_partial_bands(self):
+        image = np.zeros((20, 31), dtype=np.uint8)
+        image[0, :8] = 255
+        image[5, 10:20] = 127
+        image[18:, 23:28] = 1
+        palette = [(index, 255 - index, index // 2) for index in range(255)]
+        payload = sixel.encode(image, palette)
+        levels, size, encoded_palette, transparent = decode(payload)
+        self.assertTrue(transparent)
+        self.assertEqual(size, (31, 20))
+        self.assertEqual(len(encoded_palette), 255)
+        self.assertEqual(levels, {(x, y): int(image[y, x]) for y in range(20)
+                                  for x in range(31) if image[y, x]})
+        self.assertEqual(payload.count("-"), 3)
+
 
 class ScreenOverlayTests(unittest.TestCase):
     def screen(self):
@@ -218,6 +233,33 @@ class ScreenOverlayTests(unittest.TestCase):
         scr.flush()
         self.assertNotIn("UNDER", self.take(scr))
         self.assertEqual(scr._shown, [])
+
+    def test_masked_image_keeps_bounds_and_receives_only_changed_relative_cells(self):
+        scr = self.screen()
+        mask = unittest.mock.Mock(return_value="MASKED")
+        scr.image(2, 1, 5, 3, "ORIGINAL", mask=mask)
+        scr.put(3, 2, "hi")
+        scr.shadow(6, 3, 1, 1)
+        scr.flush()
+        mask.assert_called_once_with(((1, 1), (2, 1), (4, 2)))
+        self.assertEqual(scr._shown[0][:5], (2, 1, 5, 3, "MASKED"))
+        self.assertTrue(self.take(scr).endswith("MASKED"))
+        # Registered bounds and the original payload remain reusable.
+        self.assertEqual(scr.images[0][:5], (2, 1, 5, 3, "ORIGINAL"))
+
+    def test_clear_and_resize_discard_old_image_masks(self):
+        for reset in (lambda scr: scr.clear(), lambda scr: scr.resize((20, 8))):
+            with self.subTest(reset=reset):
+                scr = self.screen()
+                mask = unittest.mock.Mock(return_value="OLD MASK")
+                scr.image(2, 1, 3, 2, "ORIGINAL", mask=mask)
+                reset(scr)
+                scr.image(2, 1, 3, 2, "ICON")
+                scr.put(3, 2, "popup")
+                scr.flush()
+                mask.assert_not_called()
+                self.assertEqual(scr._shown, [])
+                self.assertNotIn("ICON", self.take(scr))
 
     def test_overlays_never_touch_the_last_row_or_leave_the_screen(self):
         scr = self.screen()

@@ -71,6 +71,7 @@ class Screen:
         self.cell_px = None   # (width, height) of a cell in pixels, when the terminal reports it
         self.sixel = False    # the terminal advertised sixel graphics
         self.images = []      # overlays composed for this frame
+        self._image_masks = {}  # optional callbacks for clipping later text
         self._shown = []      # overlays the terminal currently displays
         self.resize()
 
@@ -95,6 +96,7 @@ class Screen:
         self.cells = [[blank] * self.w for _ in range(self.h)]
         self.prev = []   # forces a full redraw
         self.images = []
+        self._image_masks = {}
         self._shown = []
         self.cell_px = self._cell_pixels()
 
@@ -126,6 +128,7 @@ class Screen:
         for row in self.cells:
             row[:] = [blank] * self.w
         self.images = []
+        self._image_masks = {}
 
     # ------------------------------------------------------------ drawing
     def put(self, x: int, y: int, text: str, fg=theme.TEXT, bg=None, bold=False, maxw: Optional[int] = None):
@@ -212,7 +215,7 @@ class Screen:
                 ch, _fg, _bg, _b = row[xx]
                 row[xx] = (ch, theme.SHADOW, theme.BLACK, False)
 
-    def image(self, x: int, y: int, w: int, h: int, payload: str, spill: int = 0) -> bool:
+    def image(self, x: int, y: int, w: int, h: int, payload: str, spill: int = 0, *, mask=None) -> bool:
         """Overlay a sixel `payload` with its top-left pixel in cell (x, y), painting w by h cells.
 
         Register it after the cells it floats over: anything drawn across
@@ -220,9 +223,14 @@ class Screen:
         below the painted ones that the image data still reaches with
         transparent pixels; they need no repainting, but an image touching
         the last row would scroll the terminal, so such an overlay is refused.
+        With `mask`, later cell changes hide only those cells: the callback
+        receives their relative (column, row) pairs and returns a replacement
+        payload with the same bounds, or None when nothing remains visible.
         """
         if w < 1 or h < 1 or x < 0 or y < 0 or x + w > self.w or y + h + max(0, spill) >= self.h:
             return False
+        if mask is not None:
+            self._image_masks[len(self.images)] = mask
         self.images.append((x, y, w, h, payload, self._under(x, y, w, h)))
         return True
 
@@ -238,9 +246,20 @@ class Screen:
     def flush(self, force: bool = False):
         out = []
         full = force or not self.prev or len(self.prev) != self.h or len(self.prev[0]) != self.w
-        # Overlays drawn over since they were registered stay hidden. Cells
-        # under overlays that went away are rewritten to erase their pixels.
-        images = [img for img in self.images if self._under(*img[:4]) == img[5]]
+        # Small overlays drawn over later stay hidden. Larger raster layers
+        # can mask changed cells so a popup leaves the surrounding plot intact.
+        images = []
+        for index, img in enumerate(self.images):
+            under = self._under(*img[:4])
+            if under == img[5]:
+                images.append(img)
+            elif index in self._image_masks:
+                hidden = tuple((col, row) for row, (current, previous) in enumerate(zip(under, img[5]))
+                               for col, (cell, old) in enumerate(zip(current, previous)) if cell != old)
+                payload = self._image_masks[index](hidden)
+                if payload is not None:
+                    images.append((*img[:4], payload, under))
+        # Rewrite cells under overlays that went away to erase their pixels.
         keys = {img[:5] for img in images}
         erase = {}
         for img in self._shown:

@@ -1,0 +1,159 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Solid terminal graphics: native-pixel lines with a sextant fallback alphabet."""
+import math
+from functools import lru_cache
+
+import numpy as np
+
+from . import sixel, theme
+
+_STEPS = 4
+
+
+def sextant(mask):
+    """Solid glyph for a 2-by-3 mask, from top-left to bottom-right."""
+    if mask == 0:
+        return " "
+    if mask == 63:
+        return "█"
+    if mask == 21:
+        return "▌"
+    if mask == 42:
+        return "▐"
+    return chr(0x1FB00 + mask - 1 - (mask > 21) - (mask > 42))
+
+
+def shades(colors, steps=_STEPS):
+    """Deduplicated palette of coverage shades, including each full ink."""
+    if steps < 1:
+        raise ValueError("Coverage steps must be positive")
+    return tuple(dict.fromkeys(
+        tuple(round(bg + (channel - bg) * level / steps)
+              for bg, channel in zip(theme.BG, color))
+        for color in colors for level in range(1, steps + 1)))
+
+
+class Raster:
+    """Transparent indexed canvas; coordinates locate native pixel edges.
+
+    Lines have rounded caps and four coverage levels. Only their clipped
+    bounding rectangle is sampled, with pixel centres at half coordinates.
+    """
+
+    def __init__(self, width, height, palette):
+        self.palette = tuple(tuple(color) for color in palette)
+        if not 1 <= len(self.palette) <= 255:
+            raise ValueError("Raster needs between 1 and 255 palette colors")
+        if width < 0 or height < 0:
+            raise ValueError("Raster dimensions cannot be negative")
+        self.levels = np.zeros((height, width), dtype=np.uint8)
+        self._palette = np.asarray(self.palette, dtype=float)
+        self._ramps = {}
+
+    def _ramp(self, color):
+        color = tuple(color)
+        if color not in self._ramps:
+            targets = np.asarray([
+                [bg + (channel - bg) * level / _STEPS
+                 for bg, channel in zip(theme.BG, color)]
+                for level in range(1, _STEPS + 1)])
+            indices = np.argmin(((targets[:, None] - self._palette) ** 2).sum(axis=2), axis=1) + 1
+            ramp = np.concatenate(([0], indices)).astype(np.uint8)
+            # Preserve stronger coverage where two pieces of the same line
+            # meet; drawing the next rounded cap must not dim the old one.
+            ranks = np.zeros(256, dtype=np.uint8)
+            for level, index in enumerate(ramp[1:], 1):
+                ranks[index] = level
+            self._ramps[color] = ramp, ranks
+        return self._ramps[color]
+
+    def line(self, x0, y0, x1, y1, color, width=1.5):
+        if width <= 0 or not all(math.isfinite(value) for value in (x0, y0, x1, y1, width)):
+            return
+        height, columns = self.levels.shape
+        reach = width / 2 + .5
+        left = max(0, math.floor(min(x0, x1) - reach))
+        right = min(columns, math.ceil(max(x0, x1) + reach))
+        top = max(0, math.floor(min(y0, y1) - reach))
+        bottom = min(height, math.ceil(max(y0, y1) + reach))
+        if left >= right or top >= bottom:
+            return
+        xx = np.arange(left, right, dtype=float)[None, :] + .5
+        yy = np.arange(top, bottom, dtype=float)[:, None] + .5
+        dx, dy = x1 - x0, y1 - y0
+        length = dx * dx + dy * dy
+        along = ((xx - x0) * dx + (yy - y0) * dy) / length if length else 0
+        if length:
+            np.maximum(along, 0, out=along)
+            np.minimum(along, 1, out=along)
+        distance = np.hypot(xx - (x0 + along * dx), yy - (y0 + along * dy))
+        coverage = reach - distance
+        np.maximum(coverage, 0, out=coverage)
+        np.minimum(coverage, 1, out=coverage)
+        coverage = np.rint(coverage * _STEPS).astype(np.uint8)
+        target = self.levels[top:bottom, left:right]
+        ramp, ranks = self._ramp(color)
+        paint = (coverage > 0) & (coverage >= ranks[target])
+        target[paint] = ramp[coverage[paint]]
+
+    def dot(self, x, y, color, width=1.5):
+        self.line(x, y, x, y, color, width)
+
+    def clear(self, x0, y0, x1, y1):
+        """Clear an integer rectangle with exclusive right and bottom edges."""
+        height, width = self.levels.shape
+        left, top = max(0, int(x0)), max(0, int(y0))
+        right, bottom = min(width, int(x1)), min(height, int(y1))
+        if left < right and top < bottom:
+            self.levels[top:bottom, left:right] = 0
+
+    def draw(self, scr, x, y, cell_px, hidden=()):
+        """Register after text, with holes for relative `hidden` cells.
+
+        Offscreen cells are cropped away. False means the visible image
+        would touch the terminal's scrolling row; an empty image succeeds.
+        The caller can keep solid text pixels as a fallback when refused.
+        """
+        cw, ch = cell_px
+        height, width = self.levels.shape
+        if cw < 1 or ch < 1 or width % cw or height % ch:
+            raise ValueError("Raster dimensions must contain whole terminal cells")
+        left, top = max(0, -x), max(0, -y)
+        right, bottom = min(width // cw, scr.w - x), min(height // ch, scr.h - y)
+        if left >= right or top >= bottom:
+            return True
+        levels = self.levels[top * ch:bottom * ch, left * cw:right * cw]
+        hidden = tuple((col - left, row - top) for col, row in hidden
+                       if left <= col < right and top <= row < bottom)
+        if hidden:
+            levels = levels.copy()
+            for col, row in hidden:
+                levels[row * ch:(row + 1) * ch, col * cw:(col + 1) * cw] = 0
+        ys = np.flatnonzero(levels.any(axis=1))
+        if not len(ys):
+            return True
+        xs = np.flatnonzero(levels.any(axis=0))
+        c0, c1 = int(xs[0]) // cw, int(xs[-1]) // cw + 1
+        r0, r1 = int(ys[0]) // ch, int(ys[-1]) // ch + 1
+        painted_rows = int(ys[-1]) + 1 - r0 * ch
+        bands_height = -(-painted_rows // sixel.BAND) * sixel.BAND
+        crop = levels[r0 * ch:min(r0 * ch + bands_height, len(levels)), c0 * cw:c1 * cw]
+        if len(crop) < bands_height:
+            crop = np.pad(crop, ((0, bands_height - len(crop)), (0, 0)))
+        cols, rows = c1 - c0, r1 - r0
+        ix, iy = x + left + c0, y + top + r0
+        spill = max(0, sixel.rows_covered(crop, ch) - rows)
+        if iy + rows + spill >= scr.h:
+            return False
+        # Keep this frame immutable even if the caller reuses the canvas.
+        # Later panels and shadows cut holes without hiding the whole chart.
+        crop = crop.copy()
+
+        @lru_cache(maxsize=1)
+        def mask(cells):
+            masked = crop.copy()
+            for col, row in cells:
+                masked[row * ch:(row + 1) * ch, col * cw:(col + 1) * cw] = 0
+            return sixel.encode(masked, self.palette) if masked.any() else None
+
+        return scr.image(ix, iy, cols, rows, sixel.encode(crop, self.palette), spill=spill, mask=mask)

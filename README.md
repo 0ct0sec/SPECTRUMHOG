@@ -152,9 +152,11 @@ mode; switching views keeps tuning, acquisition and audio running. Frequency
 runs across the front axis, level rises vertically, and older spectra recede
 into the background. History uses the waterfall's acquired, max-held rows;
 depth follows row order, and age labels continue to advance while paused
-without adding samples. Click or drag the front frequency axis to tune;
-the wheel and keyboard tuning still
-work. `p` shows peak hold, `w` toggles carrier candidates, and `x` clears history
+without adding samples. Traces and the receding grid use solid, anti-aliased
+Sixel lines on supported terminals, through the same graphics path as the
+aircraft icons. Other terminals use solid sextant blocks. Click or drag the
+front frequency axis to tune; the wheel and keyboard tuning still work.
+`p` shows peak hold, `w` toggles carrier candidates, and `x` clears history
 in either view. Levels remain relative dB. The same view is available on C5.
 
 ### FM broadcast audio
@@ -392,16 +394,18 @@ at unchanged coordinates preserve continuity. Millisecond rounding of a
 cached position's age does not split the trail or renew that position;
 missing or expired positions and tracks omitted from a recorded snapshot
 break the trail. Every recorded
-turn is kept when drawing the trail. Map lines, trails and landmark dots are
-solid: each terminal cell holds a 2-by-2 grid of quadrant block pixels, drawn
-as unbroken strokes one pixel thin. On a terminal with
-sixel graphics (foot, WezTerm, xterm, recent VTE) each arrow is a small
-anti-aliased image turned to its exact track and floated over the map, so
+turn is kept when drawing the trail. On a terminal with
+sixel graphics (foot, WezTerm, xterm, recent VTE), map lines and trails use
+solid, anti-aliased pixel strokes, with landmark dots drawn over them.
+Each arrow is a small anti-aliased image turned to its exact track and
+floated over the map, so
 every heading shows the same shape with the geography visible around it;
 the terminal is asked at start-up and `SPECTRUMHOG_SIXEL=0` or `=1` in the
 environment overrides its answer (overlays also need the terminal to report
-its cell size in pixels, which multiplexers may not). Elsewhere arrows are filled on a finer
-2-by-3 sextant grid within their cells; that terminal must draw Unicode 13
+its cell size in pixels, which multiplexers may not). Elsewhere map lines,
+trails and landmarks use a 2-by-2 grid of solid quadrant blocks, and arrows
+are filled on a finer 2-by-3 sextant grid within their cells; that terminal
+must draw Unicode 13
 sextants (foot, kitty, WezTerm and recent VTE do so without font support).
 Labels remain ordinary terminal text.
 

@@ -702,20 +702,20 @@ class OverlayArrowTests(unittest.TestCase):
                 glyph_cells = {(x, y) for x, y, _ in targets if scr.cells[y][x][0] in aircraft_map.PIXEL_GLYPHS
                                and scr.cells[y][x][1] in (theme.YELLOW, theme.LIME)}
                 if sixel_on:
-                    self.assertEqual(len(scr.images), 2)
-                    for x, y, w, h, payload, _ in scr.images:
+                    self.assertEqual(len(scr.images), 3)
+                    # The chart is one native-pixel layer below both arrows.
+                    for x, y, w, h, payload, _ in scr.images[1:]:
                         rect = {(x + i, y + j) for i in range(w) for j in range(h)}
                         self.assertTrue(rect <= {(col, line) for col in range(80) for line in range(22)})
                         # Every overlay sits on hit cells of a plane with a track.
                         owners = {a for cx, cy, a in targets if (cx, cy) in rect}
                         self.assertTrue(owners & {"AAAAAA", "BBBBBB"})
                         self.assertTrue(payload.startswith("\x1bP0;1;0q"))
-                    # No arrow glyphs: the cells under the overlay keep the map.
+                    # Neither map lines nor arrows leave coarse glyphs behind.
                     self.assertFalse(glyph_cells)
-                    x, y, w, h = scr.images[-1][:4]
-                    self.assertTrue(any(scr.cells[y + j][x + i][0] in aircraft_map.PIXEL_GLYPHS
-                                        and scr.cells[y + j][x + i][1] == aircraft_map._MAP_COLORS["coast"]
-                                        for i in range(w) for j in range(h)))
+                    self.assertFalse(any(char in aircraft_map.PIXEL_GLYPHS
+                                         and ink == aircraft_map._MAP_COLORS["coast"]
+                                         for row in scr.cells for char, ink, _, _ in row))
                     text = scr.dump_text()
                     self.assertIn("NORTH", text)
                     self.assertIn("EAST", text)
@@ -724,6 +724,111 @@ class OverlayArrowTests(unittest.TestCase):
                     self.assertTrue(glyph_cells)
                 unknown = [(x, y) for x, y, a in targets if a == "CCCCCC" and scr.cells[y][x][0] == "✈"]
                 self.assertEqual(len(unknown), 1)
+
+    def test_native_trail_is_continuous_and_preserves_gaps_and_landmarks(self):
+        scr = self.screen()
+        trail = ((TrailPoint(100, .2, -.6), TrailPoint(101, .4, -.2)),
+                 (TrailPoint(103, .2, .2), TrailPoint(104, .4, .6)))
+        landmark = aircraft_map_data.Landmark("airport", "Crossing", .3, -.4, 1)
+        geography = aircraft_map_data.MapData(landmarks=(landmark,))
+        encoded = {}
+        encode = aircraft_map.sixel.encode
+
+        def record(levels, palette):
+            payload = encode(levels, palette)
+            encoded[payload] = levels.copy(), tuple(palette)
+            return payload
+
+        with patch("hog.aircraft_map._geography", return_value=geography), \
+                patch("hog.aircraft_map.sixel.encode", side_effect=record):
+            aircraft_map.draw(scr, 0, 0, 80, 24, receiver=(0, 0),
+                              rows=[{"hex": "ABC123"}], selected="ABC123",
+                              trails={"ABC123": trail}, labels=False)
+        self.assertEqual(len(scr.images), 1)
+        x, y, _, _, payload, _ = scr.images[0]
+        levels, palette = encoded[payload]
+        ys, xs = np.nonzero(levels)
+        columns = np.unique(xs + x * self.CELL[0])
+        groups = np.split(columns, np.flatnonzero(np.diff(columns) > 1) + 1)
+        self.assertEqual(len(groups), 2)   # no line across the observation gap
+        self.assertTrue(all(len(group) > 80 for group in groups))
+        # A sloping line advances through native rows between the block grid.
+        self.assertGreater(len(np.unique(ys)), self.CELL[1])
+        self.assertIn(palette.index(theme.PURPLE) + 1, levels)
+        self.assertFalse(any(char in aircraft_map.PIXEL_GLYPHS
+                             for row in scr.cells for char, *_ in row))
+        scr.flush()
+        self.assertEqual(scr._shown, scr.images)
+
+    def test_native_map_hides_text_and_unknown_track_aircraft_cells(self):
+        scr = self.screen()
+        # Dense crossing geometry must not paint through any chart text.
+        lines = tuple(aircraft_map_data.Polyline("coast", ((lat, -.8), (lat, .8)))
+                      for lat in np.linspace(-.8, .8, 90))
+        geography = aircraft_map_data.MapData(polylines=lines)
+        encoded = {}
+        encode = aircraft_map.sixel.encode
+
+        def record(levels, palette):
+            payload = encode(levels, palette)
+            encoded[payload] = levels.copy()
+            return payload
+
+        with patch("hog.aircraft_map._geography", return_value=geography), \
+                patch("hog.aircraft_map.sixel.encode", side_effect=record):
+            targets = aircraft_map.draw(scr, 0, 0, 80, 24, receiver=(0, 0),
+                                        rows=[{"hex": "ABC123", "flight": "UNKNOWN", "lat": .2, "lon": .2}],
+                                        selected="ABC123")
+        self.assertEqual(len(scr.images), 1)
+        x, y, _, _, payload, _ = scr.images[0]
+        ys, xs = np.nonzero(encoded[payload])
+        painted = {(x + int(px) // self.CELL[0], y + int(py) // self.CELL[1])
+                   for px, py in zip(xs, ys)}
+        self.assertTrue(painted)
+        self.assertTrue(targets)
+        self.assertIn("UNKNOWN", scr.dump_text())
+        self.assertTrue(all(scr.cells[py][px][0] == " " for px, py in painted))
+        self.assertFalse(painted.intersection((px, py) for px, py, _ in targets))
+
+    def test_refused_native_lines_restore_the_solid_fallback(self):
+        geography = aircraft_map_data.MapData(polylines=(
+            aircraft_map_data.Polyline("coast", ((-.7, -.7), (.7, .7))),))
+        trail = ((TrailPoint(100, .3, -.6), TrailPoint(101, .3, .6)),)
+        screens = []
+        for sixel_on in (False, True):
+            scr = self.screen()
+            scr.sixel = sixel_on
+            with patch("hog.aircraft_map._geography", return_value=geography), \
+                    patch("hog.aircraft_map.graphics.Raster.draw", return_value=False):
+                aircraft_map.draw(scr, 0, 0, 80, 24, receiver=(0, 0),
+                                  rows=[{"hex": "ABC123"}], selected="ABC123", trails={"ABC123": trail})
+            screens.append(scr)
+        self.assertEqual(screens[1].cells, screens[0].cells)
+        self.assertEqual(screens[1].images, [])
+
+    def test_cached_geography_does_not_retain_trails_or_stale_cell_geometry(self):
+        scr = self.screen()
+        geography = aircraft_map_data.MapData(polylines=(
+            aircraft_map_data.Polyline("coast", ((-.7, -.7), (.7, .7))),))
+        trail = ((TrailPoint(100, .3, -.6), TrailPoint(101, .3, .6)),)
+        aircraft_map._geography_raster.cache_clear()
+        payloads = []
+        with patch("hog.aircraft_map._geography", return_value=geography):
+            for trails in ({}, {"ABC123": trail}, {}):
+                scr.clear()
+                aircraft_map.draw(scr, 0, 0, 80, 24, receiver=(0, 0),
+                                  rows=[{"hex": "ABC123"}], selected="ABC123", trails=trails)
+                payloads.append(scr.images[0][4])
+            stats = aircraft_map._geography_raster.cache_info()
+            self.assertEqual((stats.hits, stats.misses), (2, 1))
+            self.assertEqual(payloads[0], payloads[2])
+            self.assertNotEqual(payloads[0], payloads[1])
+            scr.clear()
+            scr.cell_px = (8, 16)
+            aircraft_map.draw(scr, 0, 0, 80, 24, receiver=(0, 0),
+                              rows=[{"hex": "ABC123"}], selected="ABC123")
+        self.assertEqual(aircraft_map._geography_raster.cache_info().misses, 2)
+        self.assertNotEqual(scr.images[0][4], payloads[0])
 
     def test_selected_overlay_is_painted_last_and_tiny_maps_fall_back(self):
         rows = [{"hex": "AAAAAA", "lat": .1, "lon": .1, "track": 0},

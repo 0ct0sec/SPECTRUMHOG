@@ -154,7 +154,9 @@ class VtxUiTests(unittest.TestCase):
                     app.draw()
                 footer = app.scr.dump_text().splitlines()[app.scr.h - 3]
                 self.assertIn("s scan", footer)
-                self.assertIn("n next", footer)
+                self.assertIn("Space pause", footer)
+                self.assertNotIn("Space resume", footer)
+                self.assertEqual("n next" in footer, width >= 50)
                 self.assertIn("Esc close ═", footer)
                 app.engine.cmds.get_nowait()  # Discard the video open command.
                 app.handle_key("SPACE")
@@ -164,6 +166,7 @@ class VtxUiTests(unittest.TestCase):
                 self.assertIn("Space resume", footer)
                 self.assertNotIn("Space pause", footer)
                 self.assertIn("s scan", footer)
+                self.assertEqual("n next" in footer, width >= 50)
                 self.assertIn("Esc close ═", footer)
 
     def test_live_video_and_telemetry_render_together(self):

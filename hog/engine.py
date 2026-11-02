@@ -1389,6 +1389,13 @@ class Engine(threading.Thread):
         mhz = s.aircraft_comms_mhz
         if not VOICE_MIN_MHZ <= mhz <= VOICE_MAX_MHZ:
             raise HogError("Airband audio tunes 29.05 to 1740 MHz")
+        if s.aircraft_scan_speech and self._airband_speech_error:
+            # Classification failed, not playback. Keep the failure explicit
+            # until the operator stops/restarts speech follow or tunes away.
+            with self.lock:
+                s.fm_status = self._airband_speech_error
+            self._drain_cmds(0.1)
+            return
         if s.aircraft_scan and not s.aircraft_scan_holding:
             self._airband_scan_window()
             return
@@ -1443,9 +1450,13 @@ class Engine(threading.Thread):
             if pending is None:
                 audio = self._fm_demod.process(cap.iq, squelch_db=s.voice_squelch_db)
                 if s.aircraft_scan_speech:
-                    if self._airband_speech is None:
-                        self._airband_speech = speech.SpeechDetector()
-                    self._airband_speech.process(audio)
+                    try:
+                        if self._airband_speech is None:
+                            self._airband_speech = speech.SpeechDetector()
+                        self._airband_speech.process(audio)
+                    except HogError as exc:
+                        self._airband_speech_failed(exc)
+                        return
             self._airband_pending_audio = None
             resume = False
             with self.lock:
@@ -1490,6 +1501,9 @@ class Engine(threading.Thread):
     def _cancel_airband_scan(self):
         """Caller holds the state lock. Lock-outs survive until the panel closes."""
         s = self.state
+        if self._airband_speech_error and s.error == self._airband_speech_error:
+            s.error = ""
+        self._airband_speech_error = ""
         s.aircraft_scan = False
         s.aircraft_scan_speech = False
         s.aircraft_scan_position = s.aircraft_scan_total = 0
@@ -1499,6 +1513,16 @@ class Engine(threading.Thread):
     def _airband_scan_status(self):
         return ("Scanning speech 118-137 MHz" if self.state.aircraft_scan_speech
                 else "Scanning airband 118-137 MHz")
+
+    def _airband_speech_failed(self, exc):
+        """Stop failed classification without latching a healthy audio output."""
+        self._stop_streams()
+        self._airband_speech_error = str(exc)
+        self.log("Airband speech: %s" % exc)
+        with self.lock:
+            self.state.error = str(exc)
+            self.state.fm_status = str(exc)
+            self.state.voice_squelch_open = False
 
     def _airband_scan_window(self):
         """Sweep one 2 MHz window of the airband; park on the strongest hit.
@@ -1617,8 +1641,12 @@ class Engine(threading.Thread):
             demod = voice.Demodulator("AM", cap.rate_hz, (mhz - centre) * 1e6,
                                       s.voice_squelch_db, speech_squelch=True)
             audio = demod.process(cap.iq, squelch_db=s.voice_squelch_db)
-            detector = speech.SpeechDetector()
-            confirmed = detector.process(audio)
+            try:
+                detector = speech.SpeechDetector()
+                confirmed = detector.process(audio)
+            except HogError as exc:
+                self._airband_speech_failed(exc)
+                return
             tested += 1
             if not current():
                 self._stop_fm()

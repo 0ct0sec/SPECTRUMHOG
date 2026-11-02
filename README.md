@@ -18,15 +18,31 @@ uConsole, draws the 2.4 and 5 GHz bands in DOS-overlay style with neon colours.
 
 ## Quick start
 
-From this checkout, use Python 3.11 or later with `numpy` and `pyserial`
-(Debian packages `python3-numpy` and `python3-serial`). Try the display without
-a receiver, or select the hardware explicitly:
+Run from this checkout with Python 3.11 or later. On Debian, install the base
+dependencies once:
+
+```sh
+sudo apt install python3-numpy python3-serial
+```
+
+Use `/usr/bin/python3` below so a shell's active virtual environment does not
+hide those packages. Try the display without a receiver, or select the
+hardware explicitly:
 
 ```sh
 /usr/bin/python3 -m hog --demo
 /usr/bin/python3 -m hog --radio aiov2     # needs librtlsdr0
 /usr/bin/python3 -m hog --radio c5        # needs flashed C5 firmware
 ```
+
+| Optional function | Additional dependency |
+| --- | --- |
+| AIO v2 spectra and I/Q capture | `sudo apt install librtlsdr0` |
+| FM, AM/NFM or TETRA playback | `sudo apt install alsa-utils` for `aplay` |
+| Aircraft decoding | [wiedehopf/readsb on `PATH`](#aircraft-and-airband) |
+| Aircraft GPS position | A working [gpsd service and receiver fix](#aircraft-map-and-rewind); manual coordinates also work |
+| TETRA decoding | Build the [optional decoder helper](#tetra-clear-voice) |
+| C5 reception | [Build and flash the C5 firmware](firmware/README.md) |
 
 Press `h` for controls, `q` to quit the main view, or F10 / Ctrl-C to quit
 from any panel. The wheel scrolls panels and selects rows in lists; in the
@@ -36,8 +52,9 @@ a terminal, use `--demo --frames 12 --size 124x27 --dump /tmp/hog-frame.txt`.
 Jump to [AIO receiver selection](#aio-v2-rtl-sdr),
 [FM audio](#fm-broadcast-audio), [analog voice](#analog-amnfm-voice),
 [TETRA](#tetra-clear-voice), [aircraft and airband](#aircraft-and-airband),
-[map and rewind](#aircraft-map-and-rewind), or the
-[C5 controls](#running-the-ui) and [firmware build](firmware/README.md).
+[map and rewind](#aircraft-map-and-rewind),
+[C5 controls](#running-the-ui), [troubleshooting](#troubleshooting),
+[checks](#checks), or [firmware build](firmware/README.md).
 
 ## What it does
 
@@ -764,7 +781,9 @@ sample; opening it or pressing `r` requests fresh data. Status and LED
 commands briefly stop a continuous-spectrum or BLE stream, then resume it.
 The selected LED state is preserved across surveys and resets at board boot.
 
-The UI has unit tests that need no hardware:
+## Checks
+
+Run the host suites from the repository root; neither opens a receiver:
 
 ```
 /usr/bin/python3 -m unittest discover -s tests
@@ -781,6 +800,21 @@ python3 tools/c5_radio_check.py --port /dev/ttyACM0
 This receive-only bench check does not flash the board and restores its
 original LED state when finished.
 
+For the AIO v2, close other SDR clients, list the receiver, and run a bounded
+live view. Replace `YOUR_SERIAL` with the receiver's exact USB serial from
+the list; use shell quotes if it contains spaces:
+
+```sh
+/usr/bin/python3 -m hog --list-devices
+/usr/bin/python3 -m hog --radio aiov2 --serial YOUR_SERIAL --frequency 98.0 \
+  --frames 60 --size 124x27 --dump /tmp/hog-live.txt
+```
+
+Inspect the saved frame for a connected receiver and a spectrum. A completed
+frame count alone is not an acquisition check: the app keeps drawing while
+waiting for absent or disconnected hardware. Recorded hardware results and
+their limits are in the bench notes.
+
 To inspect the display without a terminal or radio, render a fixed number of
 demo frames and save the last one as text:
 
@@ -794,6 +828,20 @@ runs need a terminal on both input and output; use `--frames` in scripts.
 If an interactive terminal shrinks below 40x12, hog shows a resize prompt
 and keeps the current view and open panel. Resize it to resume the display,
 or press `q` or Ctrl-C to quit. Other keys are ignored while the panel is hidden.
+
+## Troubleshooting
+
+| Symptom | Next check |
+| --- | --- |
+| `No module named numpy` or `serial` | Install the base dependencies above and use `/usr/bin/python3` from the repository root. |
+| No RTL-SDR in `--list-devices` | Check USB and the AIO SDR power state. The app does not turn on the rail; see [receiver dependencies](#receiver-limits-and-dependencies). |
+| Receiver reports busy | Close the other SDR client or decoder service using that receiver, then let hog reconnect. USB enumeration alone does not claim the device. |
+| Waiting for a C5 while using the AIO | Restart with `--radio aiov2`. Automatic selection happens once at startup; reconnect does not switch receiver types. |
+| `interactive mode needs a terminal` | Run in a terminal, or supply `--frames N` for a bounded headless run. `--dump` by itself does not select headless mode. |
+| Audio error or silence | Check the displayed playback error, `aplay` availability and default ALSA output, then application mute/volume and AM/NFM squelch. A spectrum does not establish decoded audio. |
+| No aircraft | Check decoder status, data age and the reception filter. Fresh decoder updates with zero aircraft can mean no traffic was received; press `7` to retry a failed decoder. |
+| Aircraft map has no receiver position | Check the configured gpsd endpoint and fix, or supply both `--receiver-lat` and `--receiver-lon`. `--no-gps` disables the watcher. |
+| C5 flashing stops with `Packet content transfer stopped` | Use the [uConsole flash wrapper](firmware/README.md#build-and-flash), which handles the CM5 USB polling quirk. |
 
 ## Analog VTX video
 

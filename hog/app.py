@@ -19,7 +19,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import airband_view, aircraft, aircraft_history, aircraft_map, aircraft_map_data, aircraft_view, carriers, gps, listen_channels, measure, navigation, power, spectrum_view, theme, ui_controls, video, widgets
+from . import airband_view, aircraft, aircraft_alerts, aircraft_audio, aircraft_history, aircraft_map, aircraft_map_data, aircraft_view, carriers, gps, listen_channels, measure, navigation, power, spectrum_view, theme, ui_controls, video, widgets
 from .engine import (AUDIO_MODES, BLE_ADV, CONTROL_KEYS, Engine, State, VOICE_MAX_MHZ, VOICE_MIN_MHZ, VOICE_MODES,
                      WIFI24, continuous_params, rx_tunable)
 from .proto import clean_text
@@ -148,6 +148,7 @@ def help_lines(width: int, aiov2: bool = False):
             "7  aircraft: 1090 MHz Mode S / ADS-B (needs readsb)",
             "Aircraft: Up/Down select; Enter telemetry; 3/Esc live",
             "Aircraft: s sort; f filter all/positioned/airborne/ground",
+            "Aircraft: M mute/unmute arrival/departure callouts (needs aplay)",
             "Aircraft: range/bearing uses --receiver-lat/--receiver-lon",
             "Aircraft: GPS auto map; m map/list; -/+ range; w labels",
             "Aircraft: ~ EST <=15s; plane orientation uses ground track",
@@ -297,6 +298,8 @@ class App:
         self._aircraft_sort = "address"
         self._aircraft_filter = "all"
         self._aircraft_rate = aircraft.MessageRate()
+        self._aircraft_membership = aircraft_alerts.Membership()
+        self._aircraft_audio = aircraft_audio.Player(self.engine.log)
         self._aircraft_history = aircraft_history.History()
         self._aircraft_replay_at = None
         self._aircraft_map_mode = None  # Auto-open once a receiver position arrives.
@@ -558,6 +561,9 @@ class App:
         return self.state.mode
 
     def _post_mode(self, mode, key=None):
+        if mode != "ADSB" and not self._aircraft_audio.cancel(wait=True):
+            self.say("Aircraft sound output still closing; retry the mode change")
+            return
         # State can still describe the previous view while the receiver stops
         # streaming. Retire this intent by acknowledgement, not by matching a
         # mode value: a queued round trip can end at the already visible mode.
@@ -647,6 +653,9 @@ class App:
                 return
             if self._input_mode() != "ADSB":
                 self.say("Airband listening starts from the aircraft view (7)")
+                return
+            if not self._aircraft_audio.cancel(wait=True):
+                self.say("Aircraft sound output still closing; press L to retry")
                 return
             self.engine.post("aircraft_listen", True)
             self._airband_help = False
@@ -1275,6 +1284,14 @@ class App:
         if key in ("CTRL-C", "F10"):
             self.quit = True
             return
+        if (key == "M" and self._input_mode() == "ADSB"
+                and (self.overlay is None or self.overlay_kind == "aircraft")):
+            # Reset a failed player even when two buffered toggles reach us
+            # before the engine applies either one. Retry also cancels cues.
+            self._aircraft_audio.retry()
+            e.post("fm_mute")
+            self.say("Aircraft cue mute toggled")
+            return
         self._apply_resize()
         if self.scr.w < 40 or self.scr.h < 12:
             if key in ("q", "F10"):
@@ -1615,6 +1632,25 @@ class App:
             else:
                 self.hi_db += 5
 
+    def _update_aircraft_audio(self, now=None):
+        now = time.monotonic() if now is None else now
+        with self.lock:
+            s = self.state
+            snapshot = s.aircraft_snapshot
+            available = (self._running and s.mode == "ADSB" and self._input_mode() == "ADSB"
+                         and not (self.overlay is not None and self.overlay_kind == "airband") and s.connected
+                         and not s.paused and not s.aircraft_listen and not s.aircraft_error
+                         and aircraft_view.source_is_fresh(snapshot, now))
+            muted, volume = s.fm_muted, s.fm_volume
+        events = self._aircraft_membership.update(snapshot, now=now, available=available)
+        if not available or muted or volume <= 0 or self._aircraft_replay_at is not None:
+            self._aircraft_audio.cancel()
+        else:
+            if self._aircraft_membership.interrupted:
+                self._aircraft_audio.cancel()
+            if events:
+                self._aircraft_audio.notify(events, volume=volume)
+
     def _aircraft_rows(self, *, filtered=True):
         with self.lock:
             snapshot = self.state.aircraft_snapshot
@@ -1937,6 +1973,7 @@ class App:
 
     def draw(self):
         self._apply_resize()
+        self._update_aircraft_audio()
         scr, s = self.scr, self.state
         scr.clear()
         self._plot = None
@@ -2153,7 +2190,7 @@ class App:
         if self.tune_entry is not None:
             keys = [("Enter", "tune"), ("Esc", "cancel"), ("Backspace", "delete")]
         elif self.overlay is not None and self.overlay_kind == "aircraft":
-            keys = [("Space", "resume" if paused else "pause")]
+            keys = [("Space", "resume" if paused else "pause"), ("M", "unmute" if fm_muted else "mute")]
         elif self.overlay is not None and self.overlay_kind != "airband":
             # Panels carry their own controls; main-view shortcuts do not run here.
             keys = []
@@ -2473,6 +2510,7 @@ class App:
         with ExitStack() as cleanup:
             self._running = True
             cleanup.callback(self._close_gps)
+            cleanup.callback(self._aircraft_audio.close)
             if self._owned_output is not None:
                 cleanup.callback(self._owned_output.close)
             if "ADSB" in self.state.profile.modes:
@@ -2539,6 +2577,7 @@ class App:
                     if frames is not None and self.frame >= frames:
                         break
             finally:
+                self._aircraft_audio.cancel()
                 self.engine.post("quit")
                 if dump:
                     with open(dump, "w") as f:

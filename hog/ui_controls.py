@@ -60,7 +60,7 @@ def context_keys(profile_key, mode, *, spectrum_style="flat", show_spectrum=True
                     ("f", "MHz"), ("-/+", "vol"), mute, (",/.", "sql"),
                     *receiver]
         tasks = [("Up/Dn", "select"), ("Enter", "info"), ("3", "live"),
-                 ("L", "listen"), pause,
+                 ("L", "listen"), ("M", "unmute" if muted else "mute"), pause,
                  ("m", "list" if map_mode else "map"), ("[ ]", "rewind"),
                  ("s", "sort"), ("f", "filter")]
         if map_mode and width < 74:

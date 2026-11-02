@@ -313,6 +313,7 @@ class FMEngineTests(unittest.TestCase):
                 e._fm_once()
                 e._stop_streams()
                 e.state.error = "RTL-SDR stream overflow; restart reception"
+                e._spectrum_acquisition_error = e.state.error
                 e._fm_once()
                 self.assertEqual(e.state.error, "")
                 self.assertEqual(self.output.write.call_count, 2)
@@ -321,6 +322,7 @@ class FMEngineTests(unittest.TestCase):
         e = self.engine()
         e._apply("fm_seek", (1,))
         e.state.error = "RTL-SDR stream overflow; restart reception"
+        e._spectrum_acquisition_error = e.state.error
         self.quality.return_value = (True, 25)
         e._fm_once()
         self.assertEqual(e.state.error, "")
@@ -330,6 +332,7 @@ class FMEngineTests(unittest.TestCase):
     def test_restarted_audio_preserves_errors_from_commands_during_read(self):
         e = self.engine()
         e.state.error = "RTL-SDR stream overflow; restart reception"
+        e._spectrum_acquisition_error = e.state.error
         read = e.radio.read_stream.side_effect
 
         def invalid_tune(*args):

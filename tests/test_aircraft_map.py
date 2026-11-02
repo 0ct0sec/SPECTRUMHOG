@@ -439,6 +439,25 @@ class BasemapCacheTests(unittest.TestCase):
                     self.assertTrue(project.called)
                 self.assertEqual(self.draw(), original)
 
+    def test_live_fix_jitter_reuses_the_cached_basemap(self):
+        # A GPS fix moves by metres between reports. The chart cannot show
+        # less than a quarter pixel, so the cached base layers must be reused
+        # instead of projecting every coastline point again each second.
+        for native in (False, True):
+            with self.subTest(native=native):
+                self.scr.sixel, self.scr.cell_px = native, (8, 16)
+                original = self.draw(receiver=(0, 0))
+                with patch("hog.aircraft_map.project", wraps=aircraft_map.project) as project:
+                    for receiver in ((0.000004, 0.000006), (-0.000003, -0.000005)):
+                        self.assertEqual(self.draw(receiver=receiver), original)
+                    project.assert_not_called()
+                    # Moving by a whole pixel is a visible change and redraws.
+                    self.assertNotEqual(self.draw(receiver=(0, 0.05)), original)
+                    self.assertTrue(project.called)
+        for receiver in ((89.9999999, 179.9999999), (-89.9999999, -179.9999999)):
+            lat, lon = aircraft_map._basemap_origin(receiver, 8.2, 4.1)
+            self.assertTrue(-90 <= lat <= 90 and -180 <= lon < 180, (receiver, lat, lon))
+
     def test_basemap_follows_receiver_zoom_and_chart_size(self):
         previous = self.draw()
         for parameters in ({"receiver": (.2, .2)}, {"radius": 25},

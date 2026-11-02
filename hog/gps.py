@@ -60,6 +60,11 @@ class Client:
         self._epoch_at = None
         self._candidate_epoch = None
         self._candidate_at = None
+        # gpsd multiplexes every receiver it owns onto one WATCH. Follow one
+        # device at a time: two receivers' epochs interleave and would revoke
+        # each other's fix as "time moved backwards" on every other report.
+        self._device = None
+        self._device_at = None
 
     def start(self):
         if self._thread is None and not self._stop.is_set():
@@ -94,6 +99,7 @@ class Client:
             self._epoch = None
             self._epoch_at = None
             self._candidate_epoch = self._candidate_at = None
+            self._device = self._device_at = None
             self._status = Status(connected=True, text="GPS waiting for lock")
 
     def _disconnected(self):
@@ -102,6 +108,7 @@ class Client:
             self._epoch = None
             self._epoch_at = None
             self._candidate_epoch = self._candidate_at = None
+            self._device = self._device_at = None
             self._status = Status(text="GPS stopped" if self._stop.is_set()
                                   else "GPS unavailable - waiting for gpsd")
 
@@ -120,12 +127,25 @@ class Client:
         now = time.monotonic() if now is None else now
         wall_time = time.time() if wall_time is None else wall_time
         mode, lat, lon = data.get("mode"), data.get("lat"), data.get("lon")
+        device = data.get("device")
+        device = device if isinstance(device, str) else None
         with self._lock:
             # close() revokes the fix before joining. A report already read
             # by the worker must not revive it while shutdown is in progress.
             if self._stop.is_set():
                 return
-            if type(mode) is not int or mode not in (2, 3):
+            located = type(mode) is int and mode in (2, 3)
+            if self._device is not None and device != self._device:
+                # Another receiver on the same gpsd. Stay with the followed
+                # one while it keeps reporting a fix; switch when it has gone
+                # quiet or lost its lock and this one offers a position.
+                heard = self._device_at is not None and 0 <= now - self._device_at <= FIX_TTL
+                if heard and (self._status.fix is not None or not located):
+                    return
+                self._epoch = self._epoch_at = None
+                self._candidate_epoch = self._candidate_at = None
+            self._device, self._device_at = device, now
+            if not located:
                 self._epoch = None
                 self._epoch_at = None
                 self._candidate_epoch = self._candidate_at = None

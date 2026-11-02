@@ -29,6 +29,40 @@ class GPSFixTests(unittest.TestCase):
                 with self.assertRaises(FrozenInstanceError):
                     status.fix.lat = 40
 
+    def test_second_gpsd_device_does_not_revoke_the_followed_fix(self):
+        # gpsd serving two receivers interleaves their TPVs; the other one's
+        # slightly older epochs looked like time moving backwards, and its
+        # mode 1 reports like a lost lock, on every other report.
+        wall = 1793318400
+        stamp = "2026-10-30T00:%02d:%06.3fZ"
+        for second in range(4):
+            self.client._report(tpv(device="/dev/ttyS0", time=stamp % (0, second)),
+                                now=10 + second, wall_time=wall + second)
+            status = self.client.snapshot(10 + second + 0.5)
+            self.assertEqual((status.fix is not None, status.text), (True, "GPS 3D lock"), second)
+            self.client._report(tpv(device="/dev/ttyACM0", lat=1, lon=2, time=stamp % (0, second + 0.8)),
+                                now=10 + second + 0.8, wall_time=wall + second + 0.8)
+            self.client._report({"class": "TPV", "device": "/dev/ttyACM0", "mode": 1},
+                                now=10 + second + 0.9)
+            status = self.client.snapshot(10 + second + 0.95)
+            self.assertEqual((status.fix.receiver, status.text), ((50.06, 19.94), "GPS 3D lock"), second)
+        # The followed receiver loses its lock: the other one's fix takes over.
+        self.client._report({"class": "TPV", "device": "/dev/ttyS0", "mode": 1}, now=14)
+        self.assertEqual(self.client.snapshot(14).text, "GPS no fix")
+        self.client._report(tpv(device="/dev/ttyACM0", lat=1, lon=2, time=stamp % (0, 4.8)),
+                            now=14.8, wall_time=wall + 4.8)
+        self.assertEqual(self.client.snapshot(14.9).fix.receiver, (1, 2))
+        self.client._report(tpv(device="/dev/ttyS0", time=stamp % (0, 5)), now=15, wall_time=wall + 5)
+        self.assertEqual(self.client.snapshot(15).fix.receiver, (1, 2))
+        # A followed receiver that falls silent is replaced after the fix TTL.
+        self.client._report(tpv(device="/dev/ttyS0", time=stamp % (0, 30)), now=40, wall_time=wall + 30)
+        self.assertEqual(self.client.snapshot(40).fix.receiver, (50.06, 19.94))
+        # Reports without a device name belong to a single-receiver gpsd.
+        self.client._connected()
+        self.client._report(tpv(time=stamp % (1, 0)), now=50, wall_time=wall + 60)
+        self.client._report(tpv(time=stamp % (1, 1)), now=51, wall_time=wall + 61)
+        self.assertEqual(self.client.snapshot(51).text, "GPS 3D lock")
+
     def test_fix_expires_and_ancillary_messages_do_not_renew_it(self):
         self.client._report(tpv(), now=10)
         self.client._report({"class": "SKY", "satellites": []}, now=14)

@@ -167,6 +167,7 @@ def help_lines(width: int, aiov2: bool = False):
             "Airband: Left/Right 25 kHz; Up/Down 8.33 kHz; PgUp/PgDn 1 MHz",
             "Airband: f MHz; -/+ volume; m mute; ,/. squelch; --airband MHz",
             "Airband: s squelch scan 118-137 MHz; n skips a channel; tuning stops it",
+            "Airband: v speech scan/stop (optional WebRTC); s returns to activity scan",
             "Airband: N next without lockout; r clears lockouts; 1-8 recall hits",
             "Airband: d cycles scan reply wait (1/3/5/10 seconds; default 3)",
             "Airband: Tab pages through hits; ? shows all listening controls",
@@ -853,12 +854,14 @@ class App:
             gain, gain_values = s.gain, s.gain_values
             connected, paused, error = s.connected, s.paused, s.error
             scan, scan_position, scan_total = s.aircraft_scan, s.aircraft_scan_position, s.aircraft_scan_total
+            speech_scan = scan and s.aircraft_scan_speech
             hits, skipped = s.aircraft_scan_hits, s.aircraft_scan_skipped
             holding = s.aircraft_scan_holding
             delay = s.aircraft_scan_delay_s
         width = min(self.scr.w - 4, 84)
         columns, rows = width - 4, self.scr.h - 6
         wide = columns >= 60
+        scan_label = "SPEECH" if speech_scan else "SCAN"
         now = time.monotonic()
         current = (connected and not paused and listening and measured_at > 0
                    and 0 <= now - measured_at <= aircraft.SOURCE_TTL)
@@ -877,11 +880,12 @@ class App:
             status = "Starting airband audio..."
         elif not wide and scan:
             if not holding:
-                status = "SCAN %d/%d | %d locked out" % (scan_position, scan_total, len(skipped))
+                status = "%s %d/%d | %d locked out" % (scan_label, scan_position, scan_total, len(skipped))
             elif squelch_open:
-                status = "HOLD - channel above squelch"
+                status = "SPEECH HOLD - VAD active" if speech_scan else "HOLD - channel above squelch"
             else:
                 status = status.replace("Squelch closed - scan resumes in", "Quiet; scan resumes in")
+                status = status.replace("Speech quiet - scan resumes in", "Quiet; scan resumes in")
         gain_text = "AGC" if gain is None else (
             "gain %.1f dB" % (gain_values[gain] / 10) if 0 <= gain < len(gain_values)
             else "gain %d" % gain)
@@ -889,7 +893,7 @@ class App:
                    "%s AM | %s" % (airband_text(mhz), gain_text))
         if wide:
             if scan:
-                heading += "  SCAN %d/%d" % (scan_position, scan_total)
+                heading += "  %s %d/%d" % (scan_label, scan_position, scan_total)
                 if holding:
                     heading += " HOLD"
             if skipped:
@@ -920,15 +924,19 @@ class App:
             help_lines = wrap_lines([
                 "Left/Right or wheel: 25 kHz", "Up/Down: 8.33 kHz", "PgUp/PgDn: -/+ 1 MHz",
                 "Home/End: 118 / 136.975 MHz", "f: enter carrier MHz",
-                "s: scan/stop 118-137 MHz", "n: lock out parked channel", "N: next without locking out",
+                "s: activity scan/stop 118-137 MHz", "v: speech scan/stop (needs WebRTC)",
+                "s/v switches between activity and speech scans.",
+                "n: lock out parked channel", "N: next without locking out",
                 "d: scan reply wait 1/3/5/10 s (now %g s)" % delay,
-                "Wait starts after the last open squelch; a new stream restarts it.",
+                "Wait follows squelch, or VAD speech in speech scan; a new stream restarts it.",
                 "r: clear all channel lockouts", "1-8: tune a displayed scan hit", "Tab: next page of hits or keys",
                 "Hits: > tuned, x locked out; age is time since the scan heard it.",
                 "-/+: volume   m: mute", ",/.: squelch (0 dB monitors)", "g/G: gain   a: auto gain",
                 "Space: pause/resume audio", "Esc/L: resume 1090 MHz",
                 "One tuner: 1090 MHz decoding pauses while listening; aircraft keep aging.",
                 "Scan hits are channels heard above squelch; they do not identify a station.",
+                "Speech scan confirms probable voice; weak calls can be missed.",
+                "Calls outside the current window or during a hold can be missed.",
                 "121.500 MHz is the emergency channel; routine traffic is rare.",
                 "Enter carrier frequencies for 8.33 kHz channels, e.g. 127.833333.",
             ], columns)
@@ -1100,6 +1108,8 @@ class App:
                     e.post("aircraft_comms_step", key)
                 elif key == "s":
                     e.post("aircraft_scan")
+                elif key == "v":
+                    e.post("aircraft_speech_scan")
                 elif key == "n":
                     e.post("aircraft_scan_skip")
                 elif key == "N":
@@ -1727,6 +1737,7 @@ class App:
             aircraft_receiver = s.aircraft_receiver
             aircraft_listen, aircraft_comms = s.aircraft_listen, s.aircraft_comms_mhz
             aircraft_scan = s.aircraft_scan
+            aircraft_scan_speech = s.aircraft_scan_speech
             peak_hold, connected = s.peak_hold, s.connected
             device, fw = s.device, s.fw
             rate, nfft, navg = s.rate, s.nfft, s.navg
@@ -1793,7 +1804,8 @@ class App:
         if mode in VOICE_MODES:
             title = "%s VOICE %s" % (mode, widgets.fmt_mhz(centre, profile.frequency_digits))
         if mode == "ADSB" and aircraft_listen:
-            title += "  LISTEN %s AM" % airband_text(aircraft_comms) + ("  SCAN" if aircraft_scan else "")
+            scan_title = "  SPEECH" if aircraft_scan_speech else "  SCAN"
+            title += "  LISTEN %s AM" % airband_text(aircraft_comms) + (scan_title if aircraft_scan else "")
         right = "PAUSED" if paused else ("AGC" if gain is None else "gain %d" % gain)
         if not paused and gain is not None and 0 <= gain < len(gain_values):
             right = "gain %.1f dB" % (gain_values[gain] / 10)

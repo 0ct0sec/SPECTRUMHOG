@@ -28,6 +28,9 @@ WINDOW_CHANNELS = 240
 SCAN_SAMPLES = 24 * 4096     # 41 ms at 2.4 MS/s: 24 averaged 4096-point spectra
 SCAN_HOLD_S = 3.0            # default quiet interval before resuming a parked scan
 SCAN_DELAYS_S = (1.0, 3.0, 5.0, 10.0)
+# Bound per-window speech DSP so a dense RF window cannot starve commands or
+# overflow the continuous receiver queue. Rotate remaining candidates next visit.
+SPEECH_MAX_CANDIDATES = 8
 _NFFT = 4096
 _SIGNAL_HZ = 3_500           # AM voice sidebands around the carrier
 _GUARD_HZ = 6_000            # excluded from the local floor around the carrier

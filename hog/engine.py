@@ -33,7 +33,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import airband, aircraft, ble, fm, measure, video, voice
+from . import airband, aircraft, ble, fm, measure, speech, video, voice
 from .proto import HogCancelled, HogError, HogProtocolError, HogTimeout, RATE_HZ, SURVEY_CHANNELS
 from .radios import C5_PROFILE, RadioProfile
 
@@ -245,6 +245,7 @@ class State:
     # Squelch scan over the airband while listening: window progress and the
     # channels recently found above threshold as (MHz, SNR dB, heard_at).
     aircraft_scan: bool = False
+    aircraft_scan_speech: bool = False  # optional WebRTC confirmation, enabled with v
     aircraft_scan_holding: bool = False
     aircraft_scan_delay_s: float = airband.SCAN_HOLD_S
     aircraft_scan_position: int = 0
@@ -314,6 +315,12 @@ class Engine(threading.Thread):
         self._airband_scan_index = 0
         self._airband_scan_generation = 0
         self._airband_skip = set()
+        self._airband_follow_lo = None
+        self._airband_pending_audio = None
+        self._airband_speech = None
+        self._airband_speech_error = ""
+        self._airband_speech_cursor = {}
+        self._airband_hit_speech = False
 
     # ------------------------------------------------------------ helpers
     def log(self, msg: str):
@@ -498,28 +505,44 @@ class Engine(threading.Thread):
                         s.fm_status = ""
                         s.aircraft_status = "Starting readsb"
                 return True
-            if cmd == "aircraft_scan":
+            if cmd in ("aircraft_scan", "aircraft_speech_scan"):
                 if not s.aircraft_listen:
                     return False
-                scan = (not s.aircraft_scan) if not args else bool(args[0])
-                if scan == s.aircraft_scan:
+                speech_scan = cmd == "aircraft_speech_scan"
+                same_mode = s.aircraft_scan_speech == speech_scan
+                scan = (not s.aircraft_scan or not same_mode) if not args else bool(args[0])
+                if scan == s.aircraft_scan and (not scan or same_mode):
                     return False
                 if scan and s.voice_squelch_db <= 0:
                     raise HogError(AIRBAND_SCAN_SQUELCH_ERROR)
+                if scan and speech_scan:
+                    # Check the optional dependency before disturbing playback
+                    # or a running activity scan. Never silently substitute RF.
+                    try:
+                        speech.SpeechDetector()
+                    except HogError as exc:
+                        self._airband_speech_error = str(exc)
+                        raise
                 if scan:
                     self._stop_streams()
                 with self.lock:
                     if scan:
                         s.aircraft_scan = True
-                        if s.error == AIRBAND_SCAN_SQUELCH_ERROR:
+                        s.aircraft_scan_speech = speech_scan
+                        if self._airband_hit_speech != speech_scan:
+                            s.aircraft_scan_hits = ()
+                        self._airband_hit_speech = speech_scan
+                        if s.error in (AIRBAND_SCAN_SQUELCH_ERROR, self._airband_speech_error):
                             s.error = ""
+                        self._airband_speech_error = ""
                         self._airband_scan_generation += 1
                         s.aircraft_scan_position, s.aircraft_scan_total = 0, len(airband.scan_windows())
                         self._airband_scan_index = airband.window_index(s.aircraft_comms_mhz)
+                        self._airband_speech_cursor.clear()
                         s.aircraft_scan_holding = False
                         s.fm_snr_db = None
                         s.voice_squelch_open = False
-                        s.fm_status = "Scanning airband 118-137 MHz"
+                        s.fm_status = self._airband_scan_status()
                         s.aircraft_status = AIRBAND_SCANNING_STATUS
                     else:
                         # A parked scan keeps playing its channel; a sweep
@@ -555,7 +578,7 @@ class Engine(threading.Thread):
                     s.fm_snr_db = None
                     s.voice_squelch_open = False
                     s.fm_status = ("Skipping %s MHz for this scan" % airband_frequency(s.aircraft_comms_mhz)
-                                   if cmd == "aircraft_scan_skip" else "Scanning airband 118-137 MHz")
+                                   if cmd == "aircraft_scan_skip" else self._airband_scan_status())
                     s.aircraft_status = AIRBAND_SCANNING_STATUS
                 return True
             if cmd in ("aircraft_comms", "aircraft_comms_step"):
@@ -1377,8 +1400,9 @@ class Engine(threading.Thread):
                 s.fm_status = self._fm_audio_error
             self._drain_cmds(0.1)
             return
-        key = ("AIRBAND", mhz, s.gain, s.bandwidth)
-        lo = round(mhz + fm.LO_OFFSET_MHZ, 6)
+        lo = (self._airband_follow_lo if self._airband_follow_lo is not None
+              else round(mhz + fm.LO_OFFSET_MHZ, 6))
+        key = ("AIRBAND", mhz, s.gain, s.bandwidth, lo)
         starting = key != self._fm_key
         previous_error = self._aircraft_acquisition_error
         if starting:
@@ -1388,12 +1412,16 @@ class Engine(threading.Thread):
             self.radio.set_freq(lo)
             self.radio.sync()
             self._fm_key = key
-        cap = self.radio.read_stream(fm.BLOCK_SAMPLES, 0)
-        acquired_at = time.monotonic()
-        if (cap.rate_hz != fm.SAMPLE_RATE or not math.isfinite(cap.mhz) or
-                abs(cap.mhz - lo) > 1e-6 or cap.n != fm.BLOCK_SAMPLES or
-                not isinstance(cap.iq, bytes) or len(cap.iq) != 2 * cap.n):
-            raise HogError("Audio stream returned unexpected frequency, sample rate or sample count")
+        pending = self._airband_pending_audio
+        if pending is None:
+            cap = self.radio.read_stream(fm.BLOCK_SAMPLES, 0)
+            acquired_at = time.monotonic()
+            if (cap.rate_hz != fm.SAMPLE_RATE or not math.isfinite(cap.mhz) or
+                    abs(cap.mhz - lo) > 1e-6 or cap.n != fm.BLOCK_SAMPLES or
+                    not isinstance(cap.iq, bytes) or len(cap.iq) != 2 * cap.n):
+                raise HogError("Audio stream returned unexpected frequency, sample rate or sample count")
+        else:
+            audio, acquired_at = pending
         # A retune, pause or return to decoding must not play a tenth of a
         # second of the old channel first.
         self._drain_cmds()
@@ -1410,29 +1438,39 @@ class Engine(threading.Thread):
                 self._fm_output = fm.AudioOutput()
                 self._fm_output.start()
             if self._fm_demod is None:
-                self._fm_demod = voice.Demodulator("AM", cap.rate_hz, -fm.LO_OFFSET_MHZ * 1e6,
+                self._fm_demod = voice.Demodulator("AM", fm.SAMPLE_RATE, (mhz - lo) * 1e6,
                                                    s.voice_squelch_db, speech_squelch=True)
-            audio = self._fm_demod.process(cap.iq, squelch_db=s.voice_squelch_db)
+            if pending is None:
+                audio = self._fm_demod.process(cap.iq, squelch_db=s.voice_squelch_db)
+                if s.aircraft_scan_speech:
+                    if self._airband_speech is None:
+                        self._airband_speech = speech.SpeechDetector()
+                    self._airband_speech.process(audio)
+            self._airband_pending_audio = None
             resume = False
             with self.lock:
                 s.fm_snr_db = self._fm_demod.snr_db
-                s.voice_squelch_open = self._fm_demod.squelch_open
+                detector = self._airband_speech if s.aircraft_scan_speech else None
+                s.voice_squelch_open = (detector.speech_open if detector is not None
+                                        else self._fm_demod.squelch_open)
                 if s.aircraft_scan and s.aircraft_scan_holding:
                     # Count confirmed silence in the demodulated samples.
                     # Slow reads or processing cannot consume the reply wait;
                     # a new demodulator starts it afresh after a stream gap.
                     remaining_samples = (round(s.aircraft_scan_delay_s * voice.AUDIO_RATE)
-                                         - self._fm_demod.squelch_closed_samples)
+                                         - (detector.closed_samples if detector is not None
+                                            else self._fm_demod.squelch_closed_samples))
                     if s.voice_squelch_open:
-                        s.fm_status = "Scan holding"
+                        s.fm_status = "Speech scan holding" if detector is not None else "Scan holding"
                     elif remaining_samples <= 0:
                         resume = True
                         s.aircraft_scan_holding = False
-                        s.fm_status = "Scanning airband 118-137 MHz"
+                        s.fm_status = self._airband_scan_status()
                         s.aircraft_status = AIRBAND_SCANNING_STATUS
                     else:
                         remaining = remaining_samples / voice.AUDIO_RATE
-                        s.fm_status = "Squelch closed - scan resumes in %d s" % max(1, math.ceil(remaining))
+                        quiet = "Speech quiet" if detector is not None else "Squelch closed"
+                        s.fm_status = "%s - scan resumes in %d s" % (quiet, max(1, math.ceil(remaining)))
                 else:
                     s.fm_status = "Listening" if s.voice_squelch_open else "Squelch closed"
             if resume:
@@ -1453,9 +1491,14 @@ class Engine(threading.Thread):
         """Caller holds the state lock. Lock-outs survive until the panel closes."""
         s = self.state
         s.aircraft_scan = False
+        s.aircraft_scan_speech = False
         s.aircraft_scan_position = s.aircraft_scan_total = 0
         s.aircraft_scan_holding = False
         self._airband_scan_generation += 1
+
+    def _airband_scan_status(self):
+        return ("Scanning speech 118-137 MHz" if self.state.aircraft_scan_speech
+                else "Scanning airband 118-137 MHz")
 
     def _airband_scan_window(self):
         """Sweep one 2 MHz window of the airband; park on the strongest hit.
@@ -1465,6 +1508,9 @@ class Engine(threading.Thread):
         while the listen panel is open: steady local spurs look like hits.
         """
         s = self.state
+        if s.aircraft_scan_speech:
+            self._airband_speech_window()
+            return
         if s.voice_squelch_db <= 0:
             with self.lock:
                 self._cancel_airband_scan()
@@ -1516,11 +1562,109 @@ class Engine(threading.Thread):
             else:
                 s.fm_status = "Scanning airband 118-137 MHz - window %d/%d" % (index + 1, len(windows))
 
+    def _airband_speech_window(self):
+        """Confirm speech in a wideband stream and preserve its captured onset.
+
+        This stream's 100 ms block size also applies after parking: changing
+        it would discard the AIO backend's prefetched block. A selected channel
+        uses a digital offset inside this same RF window, without a retune.
+        """
+        s = self.state
+        if s.voice_squelch_db <= 0:
+            with self.lock:
+                self._cancel_airband_scan()
+                s.fm_status = "Scan stopped - a 0 dB squelch opens every channel"
+                s.aircraft_status = airband_listening_status(s.aircraft_comms_mhz)
+            return
+        self._stop_streams()
+        if self._needs_sync:
+            raise HogTimeout("airband speech scan needs resync")
+        windows = airband.scan_windows()
+        index = self._airband_scan_index % len(windows)
+        centre, carriers = windows[index]
+        settings = (self._airband_scan_generation, s.gain, s.bandwidth, s.voice_squelch_db)
+        previous_error = self._aircraft_acquisition_error
+        self.radio.set_freq(centre)
+        # Own the stream before the first read, including failed reads, so
+        # every cancellation/error path can stop the worker and drop its tail.
+        self._fm_key = ("AIRBAND_PROBE", centre, s.gain, s.bandwidth)
+        cap = self.radio.read_stream(fm.BLOCK_SAMPLES, 0)
+        acquired_at = time.monotonic()
+        if (cap.rate_hz != fm.SAMPLE_RATE or not math.isfinite(cap.mhz) or
+                abs(cap.mhz - centre) > 1e-6 or cap.n != fm.BLOCK_SAMPLES or
+                not isinstance(cap.iq, bytes) or len(cap.iq) != 2 * cap.n):
+            raise HogError("Airband speech scan returned unexpected frequency, sample rate or sample count")
+
+        def current():
+            self._drain_cmds()
+            return (not self.stop_flag and s.mode == "ADSB" and s.aircraft_listen
+                    and s.aircraft_scan and s.aircraft_scan_speech and not s.paused
+                    and not s.aircraft_scan_holding
+                    and settings == (self._airband_scan_generation, s.gain, s.bandwidth, s.voice_squelch_db))
+
+        if not current():
+            self._stop_fm()
+            return
+        hits = airband.activity(cap.iq, cap.rate_hz, centre, carriers, s.voice_squelch_db)
+        candidates = [hit for hit in hits if hit[0] not in self._airband_skip]
+        # In an unusually crowded/interfered window, examine bounded batches
+        # across visits. Lower-ranked channels must not be excluded forever.
+        start = self._airband_speech_cursor.get(index, 0) % max(1, len(candidates))
+        ordered = candidates[start:] + candidates[:start]
+        selected = None
+        tested = 0
+        for mhz, snr in ordered[:airband.SPEECH_MAX_CANDIDATES]:
+            demod = voice.Demodulator("AM", cap.rate_hz, (mhz - centre) * 1e6,
+                                      s.voice_squelch_db, speech_squelch=True)
+            audio = demod.process(cap.iq, squelch_db=s.voice_squelch_db)
+            detector = speech.SpeechDetector()
+            confirmed = detector.process(audio)
+            tested += 1
+            if not current():
+                self._stop_fm()
+                return
+            if confirmed:
+                selected = (mhz, snr, demod, detector, audio)
+                break
+        if not current():
+            self._stop_fm()
+            return
+        self._airband_speech_cursor[index] = ((start + tested) % len(candidates)
+                                             if len(candidates) > airband.SPEECH_MAX_CANDIDATES else 0)
+        self._airband_scan_index = index + 1
+        with self.lock:
+            if previous_error and s.error == previous_error:
+                s.error = ""
+            self._aircraft_acquisition_error = ""
+            s.aircraft_scan_position, s.aircraft_scan_total = index + 1, len(windows)
+            if selected is not None:
+                mhz, snr, demod, detector, audio = selected
+                s.aircraft_comms_mhz = mhz
+                s.fm_snr_db = snr
+                s.voice_squelch_open = detector.speech_open
+                s.aircraft_scan_holding = True
+                s.aircraft_scan_hits = ((mhz, snr, acquired_at),) + tuple(
+                    hit for hit in s.aircraft_scan_hits if hit[0] != mhz)[:7]
+                s.fm_status = "Speech detected at %s MHz" % airband_frequency(mhz)
+                s.aircraft_status = airband_listening_status(mhz)
+                self._fm_key = ("AIRBAND", mhz, s.gain, s.bandwidth, centre)
+                self._fm_demod = demod
+                self._airband_speech = detector
+                self._airband_follow_lo = centre
+                self._airband_pending_audio = (audio, acquired_at)
+            else:
+                s.fm_status = "%s - window %d/%d" % (self._airband_scan_status(), index + 1, len(windows))
+        if selected is None:
+            self._stop_fm()
+
     def _stop_fm(self):
         """Drop queued sound and DSP history before any acquisition gap."""
         active = self._fm_key is not None
         output, self._fm_output = self._fm_output, None
         self._fm_demod = self._fm_key = None
+        self._airband_follow_lo = None
+        self._airband_pending_audio = None
+        self._airband_speech = None
         self._fm_candidate = False
         with self.lock:
             self.state.aircraft_audio_at = 0.0

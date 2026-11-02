@@ -143,11 +143,10 @@ class IsometricUITests(unittest.TestCase):
                 app.draw()
                 self.assertIn("ISOMETRIC | " + mode, app.scr.dump_text())
                 self.assertEqual(app.state.mode, mode)
-        for mode in ("ADSB", "TETRA"):
-            app.state.mode = mode
-            app.handle_key("V")
-            self.assertEqual(app.state.mode, mode)
-            self.assertTrue(app.engine.cmds.empty())
+        app.state.mode = "ADSB"
+        app.handle_key("V")
+        self.assertEqual(app.state.mode, "ADSB")
+        self.assertTrue(app.engine.cmds.empty())
 
     def test_compact_waiting_message_does_not_overlap_view_header(self):
         app = self.app(size=(40, 12))

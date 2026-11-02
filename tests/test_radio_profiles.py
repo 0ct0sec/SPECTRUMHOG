@@ -165,7 +165,7 @@ class ProfileControlsTests(unittest.TestCase):
         eng = engine()
         eng.radio = Mock()
         eng.state.connected = True
-        for cmd, args in (("mode", ("BLE",)), ("mode", ("WIFI",)), ("vtx_open", ()),
+        for cmd, args in (("mode", ("BLE",)), ("mode", ("WIFI",)), ("mode", ("TETRA",)), ("vtx_open", ()),
                           ("continuous", (True,)), ("bandwidth", (11,)), ("rate", (3,)),
                           ("band", ("5",)), ("survey_control", ("b",)), ("ble_channel", (38,))):
             with self.subTest(cmd=cmd, args=args):

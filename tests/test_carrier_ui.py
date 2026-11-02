@@ -9,7 +9,6 @@ from hog import measure, theme, widgets
 from hog.app import App, help_lines
 from hog.engine import configure_start
 from hog.radios import AIOV2_PROFILE, C5_PROFILE
-from hog.tetra import Snapshot
 
 
 class CarrierUITests(unittest.TestCase):
@@ -20,7 +19,7 @@ class CarrierUITests(unittest.TestCase):
         s.profile = profile
         configure_start(s, profile.default_band, "LIVE")
         s.connected = True
-        s.centre_mhz = 395.0 if profile.key == "aiov2" else 2440.0
+        s.centre_mhz = 868.0 if profile.key == "aiov2" else 2440.0
         return app
 
     def acquire(self, app, signals=None):
@@ -33,7 +32,7 @@ class CarrierUITests(unittest.TestCase):
         frequencies = measure.bin_mhz(s.nfft, s.live_f0, s.live_f1)
         s.live = np.full(s.nfft, -60.0)
         if signals is None:
-            signals = [(395.125, 0.025, -30)] if s.profile.key == "aiov2" else [(2440.4, 0.8, -30)]
+            signals = [(868.125, 0.5, -30)] if s.profile.key == "aiov2" else [(2440.4, 0.8, -30)]
         for centre, width, level in signals:
             s.live[np.abs(frequencies - centre) <= width / 2] = level
         s.live_rows += 1
@@ -42,7 +41,7 @@ class CarrierUITests(unittest.TestCase):
         app.draw()
 
     def test_live_flags_use_native_resolution_on_both_radios(self):
-        for profile, label in ((AIOV2_PROFILE, "TETRA?"), (C5_PROFILE, "LoRa/ELRS?")):
+        for profile, label in ((AIOV2_PROFILE, "LoRa/ELRS?"), (C5_PROFILE, "LoRa/ELRS?")):
             with self.subTest(profile=profile.key):
                 app = self.app(profile)
                 self.acquire(app)
@@ -71,7 +70,7 @@ class CarrierUITests(unittest.TestCase):
         self.assertIn("LoRa/ELRS?", app.scr.dump_text())
 
     def test_minimum_size_signal_list_keeps_type_and_question_mark(self):
-        for profile, label in ((AIOV2_PROFILE, "TETRA?"), (C5_PROFILE, "LoRa/ELRS?")):
+        for profile, label in ((AIOV2_PROFILE, "LoRa/ELRS?"), (C5_PROFILE, "LoRa/ELRS?")):
             with self.subTest(profile=profile.key):
                 app = self.app(profile, size=(40, 12))
                 self.acquire(app)
@@ -88,7 +87,7 @@ class CarrierUITests(unittest.TestCase):
         app.handle_key("i")
         self.assertEqual(app.overlay_kind, "signal_info")
         full_text = " ".join(app.overlay.lines)
-        for text in ("TETRA?", "roughly 25 kHz width", "unconfirmed"):
+        for text in ("LoRa/ELRS?", "roughly 500 kHz width", "no protocol, hopping or drone identified"):
             self.assertIn(text, full_text)
         for index, line in enumerate(app.overlay.lines):
             app.overlay.scroll = index
@@ -103,7 +102,7 @@ class CarrierUITests(unittest.TestCase):
         for key in ("ESC", "q", "ENTER"):
             with self.subTest(key=key):
                 app = self.app()
-                self.acquire(app, [(395.125, 0.025, -25), (395.5, 0.025, -35)])
+                self.acquire(app, [(868.125, 0.025, -25), (868.5, 0.025, -35)])
                 app.handle_key("s")
                 app.handle_key("DOWN")
                 original = app.overlay
@@ -133,53 +132,34 @@ class CarrierUITests(unittest.TestCase):
         self.assertIn("LoRa/ELRS?", app.scr.dump_text())
 
     def test_retune_and_receiver_changes_hide_old_hints_until_acquisition(self):
-        for cmd, value in (("tune", 396.0), ("gain", 25), ("rate", 1), ("nfft", 512), ("navg", 8)):
+        for cmd, value in (("tune", 869.0), ("gain", 25), ("rate", 1), ("nfft", 512), ("navg", 8)):
             with self.subTest(cmd=cmd):
                 app = self.app()
                 self.acquire(app)
-                self.assertIn("TETRA?", app.scr.dump_text())
+                self.assertIn("LoRa/ELRS?", app.scr.dump_text())
                 app.engine.post(cmd, value)
                 app.engine._drain_cmds()
                 app.draw()
                 self.assertEqual(app.signals, [])
-                self.assertNotIn("TETRA?", app.scr.dump_text())
+                self.assertNotIn("LoRa/ELRS?", app.scr.dump_text())
                 self.assertIn("new settings", app.scr.dump_text())
 
-    def test_stale_decoder_state_cannot_identify_a_live_carrier(self):
-        app = self.app()
-        app.state.tetra_snapshot = Snapshot(sync=True, frames=99, slot=1,
-                                           encrypted=False, received_at=time.monotonic())
-        self.acquire(app, [(395.125, 0.2, -30)])
-        self.assertEqual(len(app.signals), 1)
-        self.assertIsNone(app.signals[0].hint)
-        self.assertNotIn("TETRA?", app.scr.dump_text())
-        self.acquire(app)
-        self.assertEqual(app.signals[0].hint.label, "TETRA?")
-        app.handle_key("s")
-        app.handle_key("i")
-        self.assertIn("unconfirmed", " ".join(app.overlay.lines))
-
-    def test_tetra_check_tunes_the_selected_signal_before_changing_mode(self):
-        app = self.app()
-        self.acquire(app, [(395.125, 0.025, -25), (395.5, 0.025, -35)])
-        self.assertEqual(len(app.signals), 2)
-        app.handle_key("s")
-        app.handle_key("DOWN")
-        chosen = app._menu_signals[1].mhz
-        app.handle_key("8")
-        self.assertIsNone(app.overlay)
-        self.assertEqual(app.engine.cmds.get_nowait(), ("tune", (round(chosen, 6),)))
-        self.assertEqual(app.engine.cmds.get_nowait(), ("mode", ("TETRA",)))
-        self.assertTrue(app.engine.cmds.empty())
-
-    def test_tetra_check_is_not_sent_to_c5(self):
-        app = self.app(C5_PROFILE)
-        self.acquire(app)
-        app.handle_key("s")
-        app.handle_key("8")
-        self.assertEqual(app.overlay_kind, "signals")
-        self.assertIsNotNone(app.overlay)
-        self.assertTrue(app.engine.cmds.empty())
+    def test_removed_decoder_shortcut_is_inactive_on_both_radios(self):
+        for profile in (AIOV2_PROFILE, C5_PROFILE):
+            with self.subTest(profile=profile.key):
+                app = self.app(profile)
+                self.acquire(app)
+                app.handle_key("8")
+                self.assertTrue(app.engine.cmds.empty())
+                app.draw()
+                self.assertNotIn("TETRA", app.scr.dump_text())
+                self.assertNotIn("TETRA", str(help_lines(124, profile.key == "aiov2")))
+                app.handle_key("s")
+                app.handle_key("8")
+                self.assertEqual(app.overlay_kind, "signals")
+                self.assertIsNotNone(app.overlay)
+                self.assertNotIn("TETRA", app.overlay.footer)
+                self.assertTrue(app.engine.cmds.empty())
 
     def test_peak_hold_does_not_keep_a_vanished_signal_label(self):
         app = self.app(C5_PROFILE)

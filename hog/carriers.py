@@ -21,12 +21,6 @@ class CarrierHint:
     reason: str
 
 
-# Common TETRA bands: ETSI TS 100 392-15, section 5, table 1.
-# https://www.etsi.org/deliver/etsi_ts/100300_100399/10039215/01.04.01_60/ts_10039215v010401p.pdf
-# The 18-30 kHz window allows for the peak picker's plateau measurement and
-# FFT bins around a 25 kHz channel; analog and other digital signals also fit.
-_TETRA_BANDS = ((380.0, 400.0), (410.0, 430.0), (450.0, 470.0))
-
 # Selected ELRS channel-centre ranges, including AU/IN subsets. This is not
 # a complete catalogue of ELRS domains or modulation modes.
 # https://github.com/ExpressLRS/ExpressLRS/blob/master/src/lib/FHSS/FHSS.cpp
@@ -62,13 +56,6 @@ def classify_peak(peak: Peak, *, bin_mhz: float, f0: float, f1: float) -> Carrie
     margin = width / 2 + bin_mhz
     if peak.mhz - margin < f0 - _EPS_MHZ or peak.mhz + margin > f1 + _EPS_MHZ:
         return None
-    if (0.018 - _EPS_MHZ <= width <= 0.030 + _EPS_MHZ
-            and _in_bands(peak.mhz, _TETRA_BANDS)):
-        return CarrierHint(
-            "TETRA?",
-            "Common TETRA band + roughly 25 kHz width. Other narrowband signals fit; "
-            "protocol and voice are unconfirmed.",
-        )
     # Half a bin accounts for the peak centre quantization at band endpoints;
     # it is not permission to extend the candidate bands by a signal's width.
     tolerance = bin_mhz / 2 + _EPS_MHZ

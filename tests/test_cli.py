@@ -17,6 +17,7 @@ from hog.__main__ import main
 class LaunchTests(unittest.TestCase):
     def test_invalid_options_fail_before_the_app_starts(self):
         cases = [
+            ("--mode", "TETRA"),
             ("--frames", "0"), ("--frames", "-1"), ("--frames", "1.5"),
             ("--fps", "0"), ("--fps", "-1"), ("--fps", "nan"),
             ("--fps", "inf"), ("--fps", "1e-320"), ("--fps", "1e-300"), ("--fps", "fast"),

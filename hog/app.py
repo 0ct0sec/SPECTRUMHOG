@@ -19,7 +19,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import aircraft, aircraft_history, aircraft_map, aircraft_map_data, aircraft_view, carriers, gps, measure, spectrum_view, tetra, theme, video, widgets
+from . import aircraft, aircraft_history, aircraft_map, aircraft_map_data, aircraft_view, carriers, gps, measure, spectrum_view, theme, video, widgets
 from .engine import (AUDIO_MODES, BLE_ADV, CONTROL_KEYS, Engine, State, VOICE_MAX_MHZ, VOICE_MIN_MHZ, VOICE_MODES,
                      WIFI24, continuous_params, rx_tunable)
 from .proto import clean_text
@@ -143,10 +143,6 @@ def help_lines(width: int, aiov2: bool = False):
             "4  FM audio (88-108 MHz, mono; needs aplay)",
             "5  NFM voice   6  AM voice (29.05-1740 MHz)",
             "7  aircraft: 1090 MHz Mode S / ADS-B (needs readsb)",
-            "8  TETRA: experimental single carrier, clear voice",
-            "TETRA: tune a downlink; no trunk following",
-            "TETRA: 8 retries a stopped decoder",
-            "TETRA: FLL offset after sync; ADC clip helps set g/G gain",
             "Aircraft: Up/Down select; Enter telemetry; 3/Esc live",
             "Aircraft: s sort; f filter all/positioned/airborne/ground",
             "Aircraft: range/bearing uses --receiver-lat/--receiver-lon",
@@ -160,8 +156,8 @@ def help_lines(width: int, aiov2: bool = False):
             "Tab  panorama / live   Space  pause",
             "FM: j/k seek previous/next   Esc stop seek",
             "Audio: -/+ volume   m mute (all modes need aplay)",
-            "FM: Left/Right 100 kHz; NFM/AM/TETRA: 6.25 kHz",
-            "NFM/AM/TETRA: PgUp/PgDn -/+ 1 MHz",
+            "FM: Left/Right 100 kHz; NFM/AM: 6.25 kHz",
+            "NFM/AM: PgUp/PgDn -/+ 1 MHz",
             "Analog voice: ,/. squelch down/up; 0 dB opens audio",
             "Aircraft: L listen airband AM; Esc/L back to 1090 MHz",
             "Airband: one tuner, so ADS-B decoding pauses while listening",
@@ -180,7 +176,7 @@ def help_lines(width: int, aiov2: bool = False):
             "p  peak hold   x  clear peaks and waterfall",
             "[ / ]  dB floor   { / }  dB ceiling   z  auto range",
             "w  carrier labels on/off",
-            "s  signals: Enter tune, i type evidence, 8 TETRA check",
+            "s  signals: Enter tune, i type evidence",
             "c  capture I/Q (SigMF)",
             "i  radio details   l  log   h  help   q  quit",
             "F10 / Ctrl-C quits from any panel or frequency entry",
@@ -188,8 +184,7 @@ def help_lines(width: int, aiov2: bool = False):
             ("NOTES", theme.OVERLAY_TITLE),
             *_SPECTRUM_NOTES,
             "FM: mono, 50 us de-emphasis; no stereo or RDS.",
-            "TETRA: encrypted voice unavailable; CRC-valid sync confirms a carrier, not speech.",
-            "TETRA air encryption: Y indicated / N not indicated / ? unknown.",
+            "AM/NFM: analog voice only; no digital or encrypted speech.",
             "0.1-1740 MHz; HF uses direct sampling below 28.8 MHz.",
             "HF direct sampling bypasses tuner gain.",
             "Wi-Fi survey, BLE and VTX decoding need the C5.",
@@ -584,7 +579,7 @@ class App:
     def _capture_lines(self):
         with self.lock:
             profile = self.state.profile
-            rate = 0 if self.state.mode in (*AUDIO_MODES, "ADSB", "TETRA") else self.state.rate
+            rate = 0 if self.state.mode in (*AUDIO_MODES, "ADSB") else self.state.rate
             self._capture_settings = (round(self.state.centre_mhz, profile.frequency_digits), rate)
         centre, rate = self._capture_settings
         lines = ["Snapshot at %s, rate %g MS/s" % (widgets.fmt_mhz(centre, profile.frequency_digits), profile.rates[rate] / 1_000_000),
@@ -707,8 +702,9 @@ class App:
         width = min(self.scr.w - 4, 96)
         body = width - 4
         self.overlay.width = width
-        hints = [("i info", 0), ("Enter tune", 1), ("Esc", 0),
-                 ("8 TETRA" if self.state.profile.key == "aiov2" else "6 video", 2)]
+        hints = [("i info", 0), ("Enter tune", 1), ("Esc", 0)]
+        if self.state.profile.key == "c5":
+            hints.append(("6 video", 2))
         self.overlay.footer = widgets.fit_hints(hints, width - 4)
         if not self._menu_signals:
             text = "Use spectrum mode for signals." if self.state.mode == "BLE" else "nothing above the noise floor"
@@ -1100,16 +1096,10 @@ class App:
                         self._aircraft_selected = self._aircraft_detail = address
                         self.overlay.scroll = 0
                     self._refresh_aircraft_overlay()
-            elif self.overlay_kind == "signals" and key in ("i", "8"):
+            elif self.overlay_kind == "signals" and key == "i":
                 idx = self.overlay.selected - 1
                 if self.overlay.selectable and 0 <= idx < len(self._menu_signals):
-                    peak = self._menu_signals[idx]
-                    if key == "i":
-                        self._open_signal_info(peak)
-                    elif s.profile.key == "aiov2":
-                        self._tune_mhz(peak.mhz)
-                        e.post("mode", "TETRA")
-                        self.overlay = None
+                    self._open_signal_info(self._menu_signals[idx])
             elif self.overlay_kind == "signals" and key == "6":
                 idx = self.overlay.selected - 1
                 if self.overlay.selectable and 0 <= idx < len(self._menu_signals):
@@ -1262,12 +1252,6 @@ class App:
                 e.post("mode", "ADSB")
             else:
                 self.say("Aircraft reception needs AIO v2 RTL-SDR")
-        elif key == "8":
-            if "TETRA" in s.profile.modes:
-                self._pointer_mhz = None
-                e.post("mode", "TETRA")
-            else:
-                self.say("TETRA reception needs AIO v2 RTL-SDR")
         elif key == "w":
             self.show_labels = not self.show_labels
             self.say("labels %s" % ("on" if self.show_labels else "off"))
@@ -1564,93 +1548,6 @@ class App:
             self.scr.fill(x + 1, y + h - 1, w - 2, 1)
             self._draw_aircraft_timeline(x + 1, y + h - 1, w - 2, now)
 
-    def _draw_tetra(self, x, y, w, h, snapshot, status, paused, connected, error, decoder_error):
-        width = w - 2
-        compact = width < 70
-        # The UI keeps drawing while the engine waits for USB or the helper.
-        # A cached lock is not current reception evidence during that wait.
-        received_at = getattr(snapshot, "received_at", 0.0)
-        stale = bool(received_at and time.monotonic() - received_at > tetra.SOURCE_TTL)
-        available = connected and not paused and not decoder_error and not stale
-        if not connected:
-            status = error or "Connecting to receiver..."
-        elif paused:
-            status = "PAUSED - Space resumes reception."
-        elif decoder_error:
-            status = decoder_error
-        elif stale:
-            status = "TETRA status stale - waiting for decoder updates."
-        elif compact and snapshot is not None and snapshot.sync:
-            if snapshot.slot is not None and snapshot.encrypted is False:
-                status = "Listening - clear speech on slot %d" % snapshot.slot
-            elif any(value is True for value in snapshot.slot_encryption):
-                status = "Synced - encrypted slot observed"
-            else:
-                status = "Synced - clear speech unconfirmed"
-        else:
-            status = status or "Waiting for TETRA decoder..."
-        status_lines = wrap_lines([clean_text(status, 240)], width)[:max(1, h - 1)]
-        for index, line in enumerate(status_lines):
-            self.scr.put(x + 1, y + index, line, theme.YELLOW, maxw=width)
-        details = []
-        if available and snapshot is not None:
-            def field(name):
-                value = getattr(snapshot, name, None)
-                return "--" if value is None else str(value)
-            sync = getattr(snapshot, "sync", False)
-            clipped = getattr(snapshot, "input_clipped_percent", None)
-            bursts = getattr(snapshot, "sync_bursts", None)
-            clip_warning = compact and clipped is not None and clipped >= 1
-            counts = "Sync: %s | Voice frames %s" % ("locked" if sync else "searching", field("frames"))
-            if clip_warning:
-                details.append("ADC clip %.2f%% - g lowers gain" % clipped)
-            if compact:
-                details.append("Sync bursts %s | CRC %s" % (field("sync_bursts"), field("crc_errors"))
-                               if bursts is not None else counts)
-            else:
-                details.append(counts + " | CRC errors " + field("crc_errors"))
-            if sync:
-                if not compact:
-                    details.append("MCC %s | MNC %s | colour %s" % (
-                        field("mcc"), field("mnc"), field("colour_code")))
-                slots = getattr(snapshot, "slot_encryption", (None,) * 4)
-                details.append("Air encryption: " + " ".join(
-                    "%d:%s" % (index + 1, "Y" if value is True else "N" if value is False else "?")
-                    for index, value in enumerate(slots)))
-                encrypted = getattr(snapshot, "encrypted", None)
-                details.append("Audio slot %s | encryption: %s" % (field("slot"),
-                    "indicated - voice unavailable" if encrypted is True else
-                    "clear" if encrypted is False else "unknown"))
-                if compact:
-                    details.append("MCC %s MNC %s CC %s | CRC %s" % (
-                        field("mcc"), field("mnc"), field("colour_code"), field("crc_errors")))
-            offset = getattr(snapshot, "frequency_error_hz", None) if sync else None
-            details.append("FLL offset: %s" % ("%+.0f Hz" % offset if offset is not None else "--"))
-            if bursts is not None and not compact:
-                details[-1] += " | Sync bursts %d" % bursts
-            if compact and bursts is not None:
-                details.append("Voice frames %s" % field("frames"))
-            if clipped is not None and not clip_warning:
-                details.append("ADC clip: %.2f%%%s" % (clipped,
-                    " - lower gain with g" if clipped >= 1 else ""))
-            if any(getattr(snapshot, name, None) is not None for name in tetra.SIGNALLING_COUNTERS):
-                labels = ("SIG %s SYS %s RES %s ALLOC %s" if compact else
-                          "Signalling blocks %s | SYSINFO %s | RESOURCE %s | Allocations %s")
-                details.append(labels % tuple(field(name) for name in tetra.SIGNALLING_COUNTERS))
-            downlink = getattr(snapshot, "sysinfo_downlink_hz", None) if sync else None
-            if downlink is not None:
-                details.append("SYSINFO downlink: %.5f MHz" % (downlink / 1e6))
-            if not sync:
-                details.append("Check downlink, --ppm and antenna; 3 shows spectrum.")
-        elif connected and decoder_error:
-            details.append("Resolve the error; press 8 to retry.")
-        row = y + len(status_lines)
-        for line in wrap_lines(details, width):
-            if row >= y + h:
-                break
-            self.scr.put(x + 1, row, line, theme.DIM, maxw=width)
-            row += 1
-
     # ------------------------------------------------------------ drawing
     def _draw_size_warning(self):
         if self.scr.w >= 40 and self.scr.h >= 12:
@@ -1740,8 +1637,6 @@ class App:
             aircraft_receiver = s.aircraft_receiver
             aircraft_listen, aircraft_comms = s.aircraft_listen, s.aircraft_comms_mhz
             aircraft_scan = s.aircraft_scan
-            tetra_snapshot = getattr(s, "tetra_snapshot", None)
-            tetra_status, tetra_error = getattr(s, "tetra_status", ""), getattr(s, "tetra_error", "")
             peak_hold, connected = s.peak_hold, s.connected
             device, fw = s.device, s.fw
             rate, nfft, navg = s.rate, s.nfft, s.navg
@@ -1791,7 +1686,7 @@ class App:
             self.say("saved %s" % os.path.basename(last_capture), 3.0)
         mode_items = [("1", "2.4G"), ("2", "5G"), ("3", "LIVE"), ("4", "BLE"), ("5", "WIFI"), ("6", "VTX"), ("i", "Radio")]
         if profile.key == "aiov2":
-            mode_items = [("1", "FM"), ("2", "Band"), ("3", "LIVE"), ("4", "FM audio"), ("5", "NFM"), ("6", "AM"), ("7", "Aircraft"), ("8", "TETRA"), ("i", "Radio")]
+            mode_items = [("1", "FM"), ("2", "Band"), ("3", "LIVE"), ("4", "FM audio"), ("5", "NFM"), ("6", "AM"), ("7", "Aircraft"), ("i", "Radio")]
         cursor_txt = widgets.fmt_mhz(centre, max(1, profile.frequency_digits))
         if mode in ("PANO", "WIFI") and not (pano_f0 <= centre <= pano_f1):
             cursor_txt += " off"
@@ -1799,7 +1694,6 @@ class App:
                               tail_items=(("h", "Help"), ("q", "Quit")))
         title = {"PANO": "%s PANORAMA" % profile.bands[band]["name"], "LIVE": "LIVE %s" % widgets.fmt_mhz(centre, max(1, profile.frequency_digits)),
                  "BLE": "BLE ADVERTISING CATCHER", "WIFI": "WI-FI SURVEY", "VTX": "ANALOG VIDEO", "ADSB": "ADS-B 1090 MHz",
-                 "TETRA": "TETRA %s" % widgets.fmt_mhz(centre, profile.frequency_digits),
                  "FM": "FM AUDIO %s" % widgets.fmt_mhz(centre, profile.frequency_digits)}.get(mode, mode)
         if mode in VOICE_MODES:
             title = "%s VOICE %s" % (mode, widgets.fmt_mhz(centre, profile.frequency_digits))
@@ -1812,9 +1706,9 @@ class App:
             right = "HF direct"
         if mode == "VTX" and not paused:
             right = "video gain %s" % ("--" if vtx_gain is None else vtx_gain)
-        if (mode in (*AUDIO_MODES, "TETRA") or mode == "ADSB" and aircraft_listen) and not paused:
+        if (mode in AUDIO_MODES or mode == "ADSB" and aircraft_listen) and not paused:
             right = "MUTED" if fm_muted else "volume %d%%" % round(fm_volume * 100)
-        if peak_hold and not paused and mode not in ("VTX", "ADSB", "TETRA", *AUDIO_MODES):
+        if peak_hold and not paused and mode not in ("VTX", "ADSB", *AUDIO_MODES):
             right += "  peak"
         if self.signals and mode in ("PANO", "LIVE", "WIFI"):
             right += "  %d sig" % len(self.signals)
@@ -1830,11 +1724,6 @@ class App:
             self._draw_aircraft(ix, iy, iw, ih, aircraft_snapshot, aircraft_status, paused, connected, err,
                                 aircraft_error, aircraft_receiver, listening=aircraft_listen,
                                 comms_mhz=aircraft_comms, scanning=aircraft_scan)
-        elif mode == "TETRA":
-            self._wf_pending = None
-            self._wf_pending_time = None
-            self._draw_tetra(ix, iy, iw, ih, tetra_snapshot, tetra_status, paused, connected, err,
-                             tetra_error)
         elif mode == "VTX":
             self._wf_pending = None
             self._wf_pending_time = None
@@ -1900,9 +1789,6 @@ class App:
             extra = " │ 2.4 MS/s readsb"
             if aircraft_listen:
                 rates, extra = "airband AM", " │ 2.4 MS/s 48 kHz mono"
-        elif mode == "TETRA":
-            rates = "TETRA downlink"
-            extra = " │ 2.4 MS/s single carrier"
         else:
             rates = "survey"
             extra = ""
@@ -1927,9 +1813,6 @@ class App:
         elif mode in VOICE_MODES:
             keys = [("-/+", "vol"), (",/.", "sql"), ("m", "mute"), ("←→", "6.25kHz"),
                     ("f", "MHz"), ("g/G", "gain"), ("Space", "pause"), ("3", "live")]
-        elif mode == "TETRA":
-            keys = [("-/+", "vol"), ("m", "mute"), ("←→", "6.25kHz"), ("f", "MHz"),
-                    ("g/G", "gain"), ("Space", "pause"), ("8", "retry"), ("3", "live")]
         elif mode == "ADSB" and self.overlay is not None and self.overlay_kind == "airband":
             keys = [("s", "scan"), ("n", "lockout"), ("N", "next"), ("d", "wait"), ("←→", "25kHz"), ("↑↓", "8.33kHz"), ("Pg", "±1MHz"), ("f", "MHz"),
                     ("-/+", "vol"), ("m", "mute"), (",/.", "sql"), ("g/G", "gain"), ("Space", "pause"), ("Esc", "1090")]

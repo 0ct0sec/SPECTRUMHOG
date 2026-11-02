@@ -3,6 +3,13 @@
 from . import theme, widgets
 
 
+def _button_text(item):
+    key, label, _ = item
+    name = {"SPACE": "Space", "TAB": "Tab", "LEFT": "Left", "RIGHT": "Right",
+            "UP": "Up", "DOWN": "Down"}.get(key, key)
+    return "[%s] %s" % (name, label)
+
+
 class AirbandOverlay(widgets.Overlay):
     """A paged radio panel: arrows tune, only visible controls accept clicks."""
 
@@ -35,15 +42,30 @@ class AirbandOverlay(widgets.Overlay):
         """Draw complete buttons only; never leave a clipped, clickable label."""
         row, text = len(self.lines), prefix
         for key, label, active in items:
-            name = {"SPACE": "Space", "TAB": "Tab", "LEFT": "Left", "RIGHT": "Right",
-                    "UP": "Up", "DOWN": "Down"}.get(key, key)
-            button = "[%s] %s" % (name, label)
+            button = _button_text((key, label, active))
             start = len(text) + (2 if text else 0)
             if start + len(button) > self.width - 4:
                 break
             text = text.ljust(start) + button
             self._actions.append((row, start, len(button), key, active))
         self.line(text, theme.CYAN)
+
+    def action_rows(self, groups):
+        """Pack related buttons together so a +/- pair never loses one side."""
+        rows, current = [], []
+        used, columns = 0, self.width - 4
+        for group in groups:
+            width = sum(len(_button_text(item)) for item in group) + 2 * (len(group) - 1)
+            if not group or width > columns:
+                continue
+            if current and used + 2 + width > columns:
+                rows.append(current)
+                current, used = [], 0
+            used += width + (2 if current else 0)
+            current.extend(group)
+        if current:
+            rows.append(current)
+        return rows
 
     def click(self, col, row, size):
         # A resize can arrive before the next paint. Old coordinates no longer

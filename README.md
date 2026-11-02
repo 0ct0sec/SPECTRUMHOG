@@ -249,7 +249,9 @@ from a fresh stream; aircraft reappear as new messages arrive.
 The dedicated listening panel keeps `ADS-B PAUSED` visible. Larger terminals
 show `MANUAL`, `ACTIVITY` or `SPEECH`, distinguish a scan's `SWEEP` from a
 channel `HOLD`, and group tuning, scan and audio controls beside their readings.
-Click a bracketed control to use its displayed keyboard action. The panel
+Click a bracketed control to use its displayed keyboard action. Related buttons
+stay together; when height allows, narrow panels wrap controls onto extra rows
+and page the hit list to make room. The panel
 shows the channel, squelch state, estimated SNR, volume and receiver gain
 (in dB for manual gain, or `AGC` for automatic gain); paused or
 disconnected reception hides old signal readings. Readings also disappear

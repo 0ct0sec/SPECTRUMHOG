@@ -2,6 +2,7 @@
 """Listening dashboard actions follow the controls actually drawn on screen."""
 import time
 import unittest
+from unittest.mock import patch
 
 from hog.app import App
 from hog.engine import configure_start
@@ -178,6 +179,24 @@ class AirbandDashboardTests(unittest.TestCase):
             if x + width // 2 >= app.scr.w or y >= app.scr.h:
                 self.click(app, target)
         self.assertFalse(self.queued(app))
+
+    def test_pending_resize_ignores_pointer_input_until_redraw(self):
+        app = self.app((124, 27))
+        app.draw()
+        previous_mute = self.target(app, "m")
+        # The SIGWINCH handler only sets this flag. Input is drained before
+        # draw() applies the new dimensions, so the old size still matches.
+        app.resized = True
+        self.click(app, previous_mute)
+        app._handle_mouse(64, 1, 1, True)
+        self.assertFalse(self.queued(app))
+
+        resize = app.scr.resize
+        with patch.object(app.scr, "resize", side_effect=lambda: resize((80, 24))):
+            app.draw()
+        self.assertFalse(app.resized)
+        self.click(app, self.target(app, "m"))
+        self.assertEqual(self.queued(app), [("fm_mute", ())])
 
     def test_compact_hit_pages_remain_visible_and_clickable(self):
         app = self.app((40, 12))

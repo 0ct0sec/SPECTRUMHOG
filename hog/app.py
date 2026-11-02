@@ -478,7 +478,9 @@ class App:
         return f0 + (col - x) / (w - 1) * (f1 - f0)
 
     def _handle_mouse(self, btn: int, x: int, y: int, down: bool):
-        if self.scr.w < 40 or self.scr.h < 12:
+        # SIGWINCH marks a pending resize; screen dimensions and pointer
+        # targets still describe the old frame until draw() rebuilds them.
+        if self.resized or self.scr.w < 40 or self.scr.h < 12:
             return
         if self.overlay is not None and self.tune_entry is None and down:
             wheel = btn & ~0b11100
@@ -961,26 +963,44 @@ class App:
                 panel.line("SQL %g %s | SNR %s" % (squelch_db, squelch, level))
                 panel.line("%s | d wait %gs" % (volume_text, delay))
             if dashboard:
-                panel.actions([("m", "Unmute" if muted else "Mute", muted),
-                               ("SPACE", "Resume" if paused else "Pause", paused),
-                               ("-", "Vol -", False), ("+", "Vol +", False),
-                               (",", "SQL -", False), (".", "SQL +", False)])
-                if wide and rows >= 14:
-                    panel.actions([("LEFT", "25kHz -", False), ("RIGHT", "25kHz +", False),
-                                   ("UP", "8.33kHz +", False), ("DOWN", "8.33kHz -", False)])
+                audio_rows = panel.action_rows([
+                    [("m", "Unmute" if muted else "Mute", muted),
+                     ("SPACE", "Resume" if paused else "Pause", paused)],
+                    [("-", "Vol -", False), ("+", "Vol +", False)],
+                    [(",", "SQL -", False), (".", "SQL +", False)],
+                ])
+                scan_rows = []
                 if scan:
-                    panel.actions([("N", "Next", False), ("n", "Lockout", False),
-                                   ("d", "Wait %gs" % delay, False), ("r", "Clear lockouts", False)])
+                    scan_rows = panel.action_rows([
+                        [("N", "Next", False), ("n", "Lockout", False)],
+                        [("d", "Wait %gs" % delay, False), ("r", "Clear lockouts", False)],
+                    ])
                 elif skipped:
-                    panel.actions([("r", "Clear lockouts", False)])
+                    scan_rows = [[("r", "Clear lockouts", False)]]
+                # Spend spare rows on complete controls before adding hits.
+                # Keep one hit, its pager, the reception warning and scan
+                # progress visible even on the shortest dashboard.
+                control_rows = max(0, rows - len(panel.lines) - len(scan_rows) - (1 if scan else 0) - 3)
+                for buttons in audio_rows[:control_rows]:
+                    panel.actions(buttons)
+                control_rows -= min(len(audio_rows), control_rows)
+                if wide and rows >= 14:
+                    tune_rows = panel.action_rows([
+                        [("LEFT", "25kHz -", False), ("RIGHT", "25kHz +", False)],
+                        [("UP", "8.33kHz +", False), ("DOWN", "8.33kHz -", False)],
+                    ])
+                    for buttons in tune_rows[:control_rows]:
+                        panel.actions(buttons)
+                for buttons in scan_rows:
+                    panel.actions(buttons)
             # Reserve a hit and a pager even at 40x12. Larger panels put the
             # scan's progress and evidence labels beside the recent channels.
-            detailed_hits = dashboard and rows - len(panel.lines) >= 5
+            detailed_hits = dashboard and rows - len(panel.lines) >= 4
             if detailed_hits:
                 summary = "%s %d/%d  %d locked out" % (scan_label, scan_position, scan_total, len(skipped)) if scan else (
                     "%s / %d locked out" % ("MANUAL", len(skipped)))
                 panel.line("SCAN HITS  |  " + summary if wide else summary, theme.CYAN, "section")
-                if wide:
+                if wide and rows - len(panel.lines) >= 4:
                     panel.line("   %-14s %6s %5s   %s" % ("CARRIER", "LEVEL", "AGE", "STATE"), theme.MENU_FG)
             capacity = max(1, min(8, rows - len(panel.lines) - (2 if dashboard else 1)))
             pages = max(1, math.ceil(len(hits) / capacity))

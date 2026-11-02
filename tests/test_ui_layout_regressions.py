@@ -68,6 +68,41 @@ class UiLayoutRegressions(unittest.TestCase):
                     app.draw()
                     self.assertEqual(app.overlay.lines, help_lines(width, profile.key == "aiov2"))
 
+    def test_open_diagnostics_keep_shortcuts_current_and_complete_after_resize(self):
+        app = self.app()
+        app.open_overlay("radio")
+        app.engine.cmds.get_nowait()
+        for profile in (AIOV2_PROFILE, C5_PROFILE, AIOV2_PROFILE):
+            app.state.profile = profile
+            app.state.band = profile.default_band
+            for width in (40, 80, 124):
+                with self.subTest(profile=profile.key, width=width):
+                    app.scr.resize((width, 12))
+                    app.draw()
+                    text = app.scr.dump_text()
+                    for hint in ("r refresh", "Esc close", "↑↓"):
+                        self.assertIn(hint, text)
+                    self.assertEqual("l LED" in text, profile.key == "c5")
+                    self.assertEqual("S survey" in text, profile.key == "c5" and width > 40)
+                    app.handle_key("r")
+                    self.assertEqual(app.engine.cmds.get_nowait(), ("radio_status", ()))
+                    app.handle_key("l")
+                    if profile.key == "c5":
+                        self.assertEqual(app.engine.cmds.get_nowait(), ("led_toggle", ()))
+                    self.assertTrue(app.engine.cmds.empty())
+
+    def test_diagnostics_ignore_old_receiver_shortcuts_before_redraw(self):
+        app = self.app()
+        app.open_overlay("radio")
+        panel = app.overlay
+        app.engine.cmds.get_nowait()
+        app.state.profile = AIOV2_PROFILE
+        app.state.band = "fm"
+        app.handle_key("l")
+        app.handle_key("S")
+        self.assertIs(app.overlay, panel)
+        self.assertTrue(app.engine.cmds.empty())
+
     def test_log_updates_while_open_and_wraps_long_messages(self):
         app = self.app((40, 12))
         app.open_overlay("log")

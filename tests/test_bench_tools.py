@@ -19,7 +19,7 @@ from tools import c5_radio_check, c5_smoke
 class SmokeTests(unittest.TestCase):
     def setUp(self):
         self.radio = Mock()
-        self.radio.open.return_value = DeviceInfo(caps={"GFSKPKT"})
+        self.radio.open.return_value = DeviceInfo(caps={"CSPEC", "GFSKPKT"})
         spectrum = Mock(nfft=2, elapsed_us=100)
         spectrum.mhz = 2437
         spectrum.as_db.return_value = [-60.0, -20.0]
@@ -87,8 +87,34 @@ class SmokeTests(unittest.TestCase):
     def test_survey_is_selected_by_its_own_capability(self):
         self.radio.open.return_value.caps = {"SURVEY"}
         self.radio.survey.return_value = {"channels": [], "aps": []}
-        self.run_smoke()
+        output = self.run_smoke()
         self.radio.survey.assert_called_once_with(100, 2)
+        self.assertIn("SKIP: continuous spectra", output)
+        self.assertIn("SKIP: BLE packets", output)
+        for method in ("cspec_start", "cspec_iter", "cspec_stop", "gfsk_start", "gfsk_iter",
+                       "gfsk_stop", "gain_manual", "gain_hardware"):
+            getattr(self.radio, method).assert_not_called()
+        self.radio.close.assert_called_once()
+
+    def test_optional_streams_are_checked_independently(self):
+        for capability, expected, skipped in (("CSPEC", "cspec_start", "gfsk_start"),
+                                              ("GFSKPKT", "gfsk_start", "cspec_start")):
+            with self.subTest(capability=capability):
+                self.setUp()
+                self.radio.open.return_value.caps = {capability}
+                output = self.run_smoke()
+                getattr(self.radio, expected).assert_called_once()
+                getattr(self.radio, skipped).assert_not_called()
+                self.assertIn("SKIP: Wi-Fi survey", output)
+                self.radio.survey.assert_not_called()
+
+    def test_continuous_stream_without_samples_fails_the_check(self):
+        self.radio.cspec_iter.return_value = iter(())
+        with self.assertRaisesRegex(HogError, "CSPEC ended without spectrum data"):
+            self.run_smoke()
+        self.radio.cspec_stop.assert_called_once()
+        self.radio.gfsk_start.assert_not_called()
+        self.radio.close.assert_called_once()
 
     def test_cleanup_errors_preserve_the_original_failed_check(self):
         for primary in ("cspec_iter", "gfsk_iter", "gfsk_stop"):

@@ -9,8 +9,8 @@ import numpy as np
 
 from hog import theme
 from hog.screen import Screen, rgb256
-from hog.widgets import (Overlay, Waterfall, axis_ticks, draw_menu_bar, draw_spectrum, draw_status_bar,
-                         resample_max)
+from hog.widgets import (Overlay, Waterfall, axis_ticks, draw_logo, draw_menu_bar, draw_spectrum,
+                         draw_status_bar, resample_max)
 
 
 class WidgetTests(unittest.TestCase):
@@ -208,6 +208,17 @@ class WidgetTests(unittest.TestCase):
                     draw_spectrum(peaks, 0, 0, 40, height, np.full(34, np.nan),
                                   -70, 0, 2400, 2520, peak=np.full(34, level))
                     self.assertEqual(peaks.cells[row][6][0], "▔")
+
+    def test_logo_rows_keep_their_alignment_at_every_width(self):
+        for width in (60, 80, 81, 100, 124):
+            with self.subTest(width=width):
+                scr = self.screen(width, 10)
+                draw_logo(scr, 1, small=True)
+                starts = [next(col for col, cell in enumerate(scr.cells[1 + i]) if cell[0] != " ")
+                          for i in range(len(theme.LOGO_SMALL))]
+                offsets = [len(row) - len(row.lstrip(" ")) for row in theme.LOGO_SMALL]
+                self.assertEqual([start - offset for start, offset in zip(starts, offsets)],
+                                 [starts[0]] * len(starts))
 
     def test_axis_ticks_land_on_round_frequencies(self):
         # The AIO live span is shifted by half a bin so bin centres align

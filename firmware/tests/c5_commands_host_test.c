@@ -280,6 +280,39 @@ static void test_ddc_saturates(void) {
     }
 }
 
+static void test_ddc_arguments(void) {
+    const char *invalid[] = {
+        "16 1000000 junk", "16 1000000 0 junk", "16 1000000 0 2 junk",
+        "16 1000000junk", "16 1000000 0junk", "16 1000000 0 2junk",
+        "16 1000000 2147483648", "16 1000000 -2147483649", "16 1000000 -+1",
+        "16 1000000 -", "16 1000000 +", "16 1000000 - ", "16 1000000 0 +",
+        "16 1000000 0 -1", "16 1000000 0 6", "16 1000000 0 4294967296",
+        "4294967312 1000000", "16 4295967296", "-4294967280 1000000", "16",
+    };
+    const char *valid[] = {"16 1000000", "16 1000000 -1000", "16 1000000 +1000 2", "16\t1000000\t0\t5  "};
+    for (unsigned bits = 8; bits <= 16; bits += 8) {
+        for (unsigned j = 0; j < sizeof(invalid) / sizeof(invalid[0]); j++) {
+            reset();
+            char command[128];
+            snprintf(command, sizeof(command), "DDC%u %s", bits, invalid[j]);
+            assert(dsp_command(command));
+            assert(!strcmp(output, "ERR ddc_args\n"));
+            assert(!capture_calls && !tune_calls && !allocation_calls);
+        }
+        for (unsigned j = 0; j < sizeof(valid) / sizeof(valid[0]); j++) {
+            reset();
+            char command[128];
+            snprintf(command, sizeof(command), "DDC%u %s", bits, valid[j]);
+            assert(dsp_command(command));
+            assert(capture_calls == 1 && tune_calls == 1);
+            assert(output_len == 16 * (bits / 4));
+        }
+    }
+    reset();
+    assert(!dsp_command("DDC160 16 1000000"));
+    assert(!capture_calls && !tune_calls);
+}
+
 static void test_demod_stats_length(void) {
     reset();
     memset(&vf_last, 0, sizeof(vf_last));
@@ -801,6 +834,7 @@ int main(void) {
     test_stream_negative_samples();
     test_gfsk_rate_overflow();
     test_ddc_saturates();
+    test_ddc_arguments();
     test_demod_stats_length();
     test_dc_auto_flag_bounds();
     test_dc_auto_only_on_stream_starts();

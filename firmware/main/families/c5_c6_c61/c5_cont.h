@@ -85,26 +85,6 @@ static int64_t cgrid_t0; static uint32_t cgrid_period;   /* CGRID: schedule of t
 static cont_t cont_last;                                  /* CSTAT? */
 static uint64_t cs_cyc[3];   /* cumulative FFT, line processing and framing cycles */
 
-/* scanf's unsigned conversions accept negative values and can wrap large
- * inputs. Bound each decimal field before narrowing to its protocol type. */
-static bool grid_unsigned(const char **cursor, uint64_t limit, uint64_t *value) {
-    const char *p = *cursor;
-    while (*p == ' ' || *p == '\t') p++;
-    if (*p == '+') p++;
-    if (*p < '0' || *p > '9') return false;
-    uint64_t result = 0;
-    do {
-        unsigned digit = (unsigned)(*p++ - '0');
-        if (result > (limit - digit) / 10) return false;
-        result = result * 10 + digit;
-    } while (*p >= '0' && *p <= '9');
-    if (*p && *p != ' ' && *p != '\t') return false;
-    while (*p == ' ' || *p == '\t') p++;
-    *cursor = p;
-    *value = result;
-    return true;
-}
-
 static bool cont_poll(cont_t *c);
 static bool IRAM_ATTR cont_go(cont_t *c) {
     if (c->cancelled) return false;

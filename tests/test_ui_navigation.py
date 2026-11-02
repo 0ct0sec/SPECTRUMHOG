@@ -376,6 +376,28 @@ class FeatureNavigationTests(unittest.TestCase):
         self.assertEqual(app.overlay.action.key, "4")
         self.assertTrue(app.engine.cmds.empty())
 
+    def test_resized_menu_rejects_old_action_and_workflow_targets_until_drawn(self):
+        for size, resized in (((124, 27), (40, 12)), ((40, 12), (124, 27))):
+            with self.subTest(size=size, resized=resized):
+                app = self.app(size=size)
+                app.handle_key("/")
+                app.draw()
+                menu = app.overlay
+                targets = (menu._targets[-1], menu._group_targets[-1])
+                selected, group = menu.selected, menu.group
+                app.scr.resize(resized)
+                for x, y, _, _ in targets:
+                    app._handle_mouse(0, x + 1, y + 1, True)
+                    self.assertEqual((menu.selected, menu.group), (selected, group))
+                app.draw()
+                x, y, _, index = menu._targets[-1]
+                app._handle_mouse(0, x + 1, y + 1, True)
+                self.assertEqual(menu.selected, index)
+                x, y, _, group = menu._group_targets[-1]
+                app._handle_mouse(0, x + 1, y + 1, True)
+                self.assertEqual(menu.group, group)
+                self.assertTrue(app.engine.cmds.empty())
+
     def test_catalogue_reuses_unchanged_state_and_updates_visible_toggle_labels(self):
         app = self.app(mode="LIVE")
         app.state.peak_hold = False

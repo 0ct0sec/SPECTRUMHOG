@@ -149,6 +149,22 @@ class ProtocolStreamTests(unittest.TestCase):
                     radio.read_line.assert_called_once()
                     self.assertIsNone(radio._stream_end)
 
+    def test_stop_rejects_unknown_headers_before_reading_their_payload_as_text(self):
+        for kind, header in (("CSPEC", b"XPL 1 100 1 256 1 0 12345678\n"),
+                             ("GFSK", b"XPK 1 100 64 1 -400 0 250000 0 12345678\n")):
+            with self.subTest(kind=kind):
+                radio = self.radio(kind)
+                # A damaged frame tag hides the binary boundary. Payload
+                # bytes that resemble END must not complete the exchange.
+                payload = ("END " + kind + " done\n").encode() + b"binary tail"
+                radio._buf = bytearray(header + payload)
+                radio.read_line = C5Radio.read_line.__get__(radio)
+                with self.assertRaises(HogProtocolError):
+                    getattr(radio, kind.lower() + "_stop")()
+                self.assertEqual(radio._buf, payload)
+                self.assertIsNone(radio._stream_end)
+                self.assertTrue(radio.tickle)
+
     def test_cspec_start_requires_the_requested_sample_rate_and_shape(self):
         headers = ("OK CSPEC 0 256 16 1 4096 1", "OK CSPEC 8000000 256 16 1 4096 1",
                    "OK CSPEC 10000000 64 16 1 4096 4", "OK CSPEC 10000000 256 8 1 4096 2",

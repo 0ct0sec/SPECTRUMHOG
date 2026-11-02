@@ -306,6 +306,7 @@ class App:
         self._aircraft_stats = aircraft_stats.Session()
         self._aircraft_altitude_colours = False
         self._aircraft_coverage = False
+        self._aircraft_stats_key = None
         self.aircraft_log = None  # Optional SightingLog, owned by the CLI
         self._aircraft_audio = aircraft_audio.Player(self.engine.log)
         self._aircraft_history = aircraft_history.History()
@@ -1427,6 +1428,7 @@ class App:
                 e.post("control", key)
             elif self.overlay_kind == "aircraft_stats" and key == "x":
                 self._aircraft_stats.reset()
+                self._aircraft_stats_key = None
                 self._refresh_aircraft_stats_overlay()
                 self.say("Aircraft statistics reset")
             elif self.overlay_kind == "aircraft" and key in ("LEFT", "RIGHT"):
@@ -1767,10 +1769,16 @@ class App:
     def _refresh_aircraft_stats_overlay(self):
         self.overlay.width = min(self.scr.w - 4, 82)
         now = time.monotonic()
+        log_status = None if self.aircraft_log is None else self.aircraft_log.status()
+        # Ages change once a second; the figures change with decoder documents.
+        key = (self.overlay.width, int(now), self._aircraft_stats.observed_at, log_status)
+        if key == self._aircraft_stats_key:
+            return
+        self._aircraft_stats_key = key
         lines = self._aircraft_stats.lines(self.overlay.width - 4, now=now,
                                            heading=theme.OVERLAY_TITLE, dim=theme.MENU_FG)
-        if self.aircraft_log is not None:
-            lines += [("", None), ("SIGHTING LOG", theme.OVERLAY_TITLE), (self.aircraft_log.status(), None)]
+        if log_status is not None:
+            lines += [("", None), ("SIGHTING LOG", theme.OVERLAY_TITLE), (log_status, None)]
         lines += [("", None), ("Live reports only; replay, filters and sorting do not change these figures.",
                                theme.MENU_FG)]
         self.overlay.lines = [wrapped for text, colour in lines
@@ -1818,25 +1826,29 @@ class App:
              ("\\ live", 2), ("Esc close", 0)], self.overlay.width - 8)
         self.overlay.lines = replay_lines + aircraft_view.detail_lines(row, self.overlay.width - 4)
 
-    def _observe_live_aircraft(self, rows, now, available, rate):
-        """Feed live rows to the alert, statistics and sighting trackers; never replay rows."""
+    def _observe_live_aircraft(self, rows, snapshot, now, available, rate):
+        """Feed live rows to the alert, statistics and sighting trackers; never replay rows.
+
+        `snapshot` is the live document the rows came from. Replay passes
+        rows=None and the trackers derive the live rows themselves.
+        """
         if rows is None:
-            with self.lock:
-                snapshot = self.state.aircraft_snapshot
             receiver, _ = self._aircraft_receiver(now)
             rows = aircraft_view.rows(snapshot, now, receiver=receiver)
-        else:
-            with self.lock:
-                snapshot = self.state.aircraft_snapshot
-        events = self._aircraft_alerts.update(rows, available=available)
-        for address, kind, reason in events:
+        session = snapshot.decoder_started_at if snapshot is not None else None
+        events = self._aircraft_alerts.update(rows, now=now, available=available, session=session)
+        notices = []
+        for address, kind, reason in sorted(events, key=lambda event: event[1] != "emergency"):
             detail = "" if reason == kind.upper() else ": " + reason
             self.engine.log("aircraft %s %s%s" % (address, kind.upper(), detail))
-            self.say("%s %s%s" % (kind.upper(), address, detail), 6.0)
+            notices.append("%s %s%s" % (kind.upper(), address, detail))
+        if notices:
+            # One toast per frame; emergencies come first.
+            self.say(" | ".join(notices), 6.0)
         self._aircraft_stats.observe(rows, now=now, available=available, snapshot=snapshot, rate=rate,
                                      alerts=[(now, address, reason) for address, _, reason in events])
         if self.aircraft_log is not None:
-            self.aircraft_log.observe(rows, now=now, available=available)
+            self.aircraft_log.observe(rows, available=available, session=session)
 
     def _draw_aircraft(self, x, y, w, h, snapshot, status, paused, connected, error, decoder_error,
                        receiver=None, listening=False, comms_mhz=None, scanning=False):
@@ -1849,6 +1861,9 @@ class App:
         self._aircraft_history.observe(snapshot, now=now, receiver=receiver,
                                        receiver_label=receiver_label, receiver_expires_at=receiver_expires_at,
                                        available=live_available)
+        # The rate keeps measuring live documents through a replay.
+        live_snapshot = snapshot
+        live_rate = self._aircraft_rate.update(snapshot, now=now, available=live_available)
         self._aircraft_targets = []
         self._aircraft_table = None
         self._aircraft_timeline = None
@@ -1868,9 +1883,8 @@ class App:
         self._select_aircraft(rows)
         fresh = aircraft_view.source_is_fresh(snapshot, at)
         available = frame.available if replay else live_available
-        rate = self._aircraft_rate.update(snapshot, now=at, available=available and not replay)
-        self._observe_live_aircraft(all_rows if not replay else None, now, live_available,
-                                    None if replay else rate)
+        rate = None if replay else live_rate
+        self._observe_live_aircraft(None if replay else all_rows, live_snapshot, now, live_available, live_rate)
         messages = snapshot.messages if snapshot is not None else 0
         count = str(len(rows)) if self._aircraft_filter == "all" else "%d/%d" % (len(rows), len(all_rows))
         summary = "%s aircraft | %d messages" % (count, messages)
@@ -2072,6 +2086,9 @@ class App:
         self._aircraft_timeline = None
         if s.mode != "ADSB" and self._aircraft_history.oldest_at is not None:
             self._aircraft_history.observe(None, available=False)
+        if s.mode != "ADSB" and self._aircraft_stats.observed_at is not None:
+            # Another mode is a reception gap for the session trackers too.
+            self._observe_live_aircraft([], None, time.monotonic(), False, None)
         if self._draw_size_warning():
             if s.mode == "ADSB":
                 now = time.monotonic()
@@ -2082,7 +2099,7 @@ class App:
                 available = available and aircraft_view.source_is_fresh(snapshot, now)
                 self._aircraft_history.observe(snapshot, now=now, receiver=receiver, receiver_label=label,
                                                receiver_expires_at=receiver_expires_at, available=available)
-                self._observe_live_aircraft(None, now, available, None)
+                self._observe_live_aircraft(None, snapshot, now, available, None)
             return
         with self.lock:
             profile, gain_values, radio_caps = s.profile, s.gain_values, s.radio_caps

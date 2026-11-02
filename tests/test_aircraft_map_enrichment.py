@@ -37,7 +37,8 @@ class MapEnrichmentTests(unittest.TestCase):
         self.assertEqual(aircraft_map._telemetry_caption({"alt_baro": 12000, "baro_rate": 640, "gs": 350, "track": 90}),
                          "12000ft↑ 350kt 090T")
         self.assertEqual(aircraft_map._telemetry_caption({"alt_baro": "ground", "geom_rate": -640}),
-                         "GND↓ --kt TRK --")
+                         "GND --kt TRK --")
+        self.assertEqual(aircraft_map._telemetry_caption({"baro_rate": 640}), "--ft --kt TRK --")
         rows = [{"hex": "AAAAAA", "flight": "MAYDAY", "lat": .3, "lon": .3, "track": 0, "alt_baro": 5000,
                  "squawk": "7700"},
                 {"hex": "BBBBBB", "flight": "IDENT1", "lat": -.3, "lon": -.3, "track": 0, "spi": True},

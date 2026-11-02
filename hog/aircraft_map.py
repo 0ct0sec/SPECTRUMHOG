@@ -407,8 +407,8 @@ def _plane(p, angle, mw, mh, reserved):
     return cells
 
 
-def _coverage(canvas, coverage, receiver, point):
-    """Join the farthest reports of adjacent bearing sectors; lone sectors stay dots."""
+def _coverage_points(coverage, receiver, point):
+    """Map pixels of the farthest report per sector, as (sector, point) pairs."""
     points = []
     for bearing, distance in coverage:
         if (not aircraft_view.number(bearing) or not aircraft_view.number(distance)
@@ -418,6 +418,11 @@ def _coverage(canvas, coverage, receiver, point):
         p = point(*destination(receiver[0], receiver[1], bearing, distance))
         if p is not None:
             points.append((int(bearing // aircraft_stats.SECTOR_DEGREES), p))
+    return points
+
+
+def _coverage(canvas, points):
+    """Join the farthest reports of adjacent bearing sectors; lone sectors stay dots."""
     if len(points) > 1:
         for (sector_a, pa), (sector_b, pb) in zip(points, points[1:] + points[:1]):
             if (sector_b - sector_a) % aircraft_stats.SECTORS == 1:
@@ -551,9 +556,10 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
     # The coverage outline is observed data: the farthest report per bearing.
     rx_cell = _cell((cx, cy))
     if receiver is not None and coverage:
-        _coverage(pixels, coverage, receiver, point)
+        coverage_points = _coverage_points(coverage, receiver, point)
+        _coverage(pixels, coverage_points)
         if line_overlay is not None:
-            _coverage(line_overlay, coverage, receiver, point)
+            _coverage(line_overlay, coverage_points)
     if receiver is not None and any(row["hex"] == selected for row in rows):
         # A selected aircraft may have left the map or lost its latest fix;
         # its observed path still provides useful context within this view.

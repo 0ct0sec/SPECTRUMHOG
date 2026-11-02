@@ -141,3 +141,25 @@ class AircraftAlertTests(unittest.TestCase):
         rows[1]["spi"] = True
         self.assertEqual(tracker.update(rows), (("BBBBBB", "ident", "IDENT"),))
         self.assertEqual(tracker.update([{"squawk": "7700"}, {"hex": 1, "spi": True}]), ())
+
+    def test_gaps_and_decoder_restarts_keep_episodes_until_message_expiry(self):
+        from hog.aircraft import AIRCRAFT_TTL
+        from hog.aircraft_alerts import Alerts
+        tracker = Alerts()
+        rows = [{"hex": "AAAAAA", "squawk": "7700"}, {"hex": "BBBBBB", "spi": True}]
+        self.assertEqual(len(tracker.update(rows, now=100, session=1)), 2)
+        # The restarted decoder lists the contacts again over several documents.
+        self.assertEqual(tracker.update([], now=101, available=False), ())
+        self.assertEqual(tracker.update([], now=102, session=2), ())
+        self.assertEqual(tracker.update(rows[:1], now=103, session=2), ())
+        self.assertEqual(tracker.update(rows, now=104, session=2), ())
+        # A contact silent past its message expiry starts a new episode on return.
+        self.assertEqual(tracker.update([], now=105, available=False), ())
+        self.assertEqual(tracker.update([], now=105 + AIRCRAFT_TTL + 1, session=3), ())
+        self.assertEqual(tracker.update(rows, now=105 + AIRCRAFT_TTL + 2, session=3),
+                         (("AAAAAA", "emergency", "squawk 7700 (emergency)"), ("BBBBBB", "ident", "IDENT")))
+        # A quiet contact whose code changed on return is a new episode.
+        tracker.update([], now=200, available=False)
+        rows[0]["squawk"] = "7600"
+        self.assertEqual(tracker.update(rows, now=201, session=3),
+                         (("AAAAAA", "emergency", "squawk 7600 (radio failure)"),))

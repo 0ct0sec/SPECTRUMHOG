@@ -196,7 +196,7 @@ class AircraftLogLaunchTests(unittest.TestCase):
                         contextlib.redirect_stderr(io.StringIO()) as stderr:
                     with self.assertRaises(SystemExit):
                         main(["--frames", "1", *args])
-                    unused.assert_not_called()
+                    unused.return_value.run.assert_not_called()
                 self.assertIn("--aircraft-log", stderr.getvalue())
         app = mock.Mock(state=State())
         with mock.patch("hog.app.App", return_value=app):

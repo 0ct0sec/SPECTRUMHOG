@@ -65,10 +65,13 @@ class AircraftEnrichmentUITests(unittest.TestCase):
         self.app._aircraft_map_mode = False
         screen = self.draw()
         self.assertIn("EMERGENCY ABC123", screen)
+        self.assertEqual(self.app.toast, "EMERGENCY ABC123: squawk 7700 (emergency) | IDENT DEF456")
+        self.app.toast = ""
+        self.draw()
         self.assertEqual(self.colours("EMERGENCY ABC123"), theme.ALERT)
         self.assertEqual(self.colours("DEF456  LOWONE"), theme.PINK)
         self.assertEqual(self.colours("B0B0B0  HIGHFLY"), theme.TEXT)
-        self.assertEqual(self.app.toast, "IDENT DEF456")
+        self.assertEqual(self.app.toast, "")
         log = list(self.app.state.log)
         self.assertTrue(any(line.endswith("aircraft ABC123 EMERGENCY: squawk 7700 (emergency)") for line in log))
         self.assertTrue(any(line.endswith("aircraft DEF456 IDENT") for line in log))
@@ -203,6 +206,57 @@ class AircraftEnrichmentUITests(unittest.TestCase):
             self.assertEqual(len(self.app._aircraft_alerts._active), 2)
             self.assertEqual(sum("EMERGENCY" in line for line in self.app.state.log), 1)
             self.app.aircraft_log.close()
+
+    def test_other_modes_count_as_reception_gaps(self):
+        self.draw()
+        self.app.state.mode = "LIVE"
+        self.draw()
+        self.now += 10
+        self.draw()
+        self.assertEqual((self.app._aircraft_stats.available_s, self.app._aircraft_stats.gap_s), (0.0, 10.0))
+        self.app.state.mode = "ADSB"
+        self.now += 5
+        self.snapshot(self.rows)
+        self.draw()
+        self.assertEqual((self.app._aircraft_stats.available_s, self.app._aircraft_stats.gap_s), (0.0, 15.0))
+        self.assertEqual(sum("EMERGENCY" in line for line in self.app.state.log), 1)
+
+    def test_decoder_restart_neither_duplicates_sightings_nor_repeats_alerts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.app.aircraft_log = SightingLog(os.path.join(directory, "log.jsonl")).open()
+            self.draw()
+            self.app.state.aircraft_snapshot = None
+            self.now += 1
+            self.draw()
+            self.now += 1
+            self.snapshot(self.rows[:2], session=2.0)
+            self.draw()
+            self.now += 1
+            self.snapshot(self.rows, session=2.0)
+            self.draw()
+            self.assertEqual((self.app.aircraft_log.written, self.app.aircraft_log.pending), (0, 4))
+            self.assertEqual(sum("EMERGENCY" in line for line in self.app.state.log), 1)
+            self.assertEqual(sum("IDENT" in line for line in self.app.state.log), 1)
+            self.assertEqual(self.app._aircraft_stats.decoder_restarts, 1)
+            self.assertEqual(self.app._aircraft_stats.aircraft, 4)
+            self.app.aircraft_log.close()
+
+    def test_message_rate_keeps_measuring_through_replay(self):
+        self.app._aircraft_map_mode = False
+        self.draw()
+        self.now += 2
+        self.app.state.aircraft_snapshot = replace(self.app.state.aircraft_snapshot, messages=560,
+                                                   updated_at=self.now, received_at=self.now, source_time=1000 + self.now)
+        self.assertIn("30.0 msg/s", self.draw())
+        self.press("[")
+        self.assertIn("-- msg/s", self.draw())
+        self.now += 2
+        self.app.state.aircraft_snapshot = replace(self.app.state.aircraft_snapshot, messages=620,
+                                                   updated_at=self.now, received_at=self.now, source_time=1000 + self.now)
+        self.draw()
+        self.assertEqual(self.app._aircraft_stats.peak_rate, 30.0)
+        self.press("\\")
+        self.assertIn("30.0 msg/s", self.draw())
 
     def test_small_terminal_still_feeds_the_trackers(self):
         self.app.scr.resize((30, 8))

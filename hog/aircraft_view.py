@@ -35,10 +35,11 @@ SQUAWK_MEANINGS = {
 EMERGENCY_SQUAWKS = frozenset(("7500", "7600", "7700"))
 # readsb's emergency, type and category vocabularies (README-json.md; DO-260B).
 EMERGENCY_MEANINGS = {
-    "none": "none", "general": "general emergency", "lifeguard": "lifeguard / medical",
+    "general": "general emergency", "lifeguard": "lifeguard / medical",
     "minfuel": "minimum fuel", "nordo": "no radio", "unlawful": "unlawful interference",
-    "downed": "downed aircraft", "reserved": "reserved",
+    "downed": "downed aircraft", "reserved": "reserved value",
 }
+EMERGENCY_STATES = frozenset(("general", "lifeguard", "minfuel", "nordo", "unlawful", "downed"))
 SOURCE_MEANINGS = {
     "adsb_icao": "ADS-B, ICAO address", "adsb_icao_nt": "ADS-B, non-transponder",
     "adsr_icao": "ADS-R, ICAO address", "tisb_icao": "TIS-B, ICAO address",
@@ -131,7 +132,8 @@ def alert(row):
     squawk, emergency = row.get("squawk"), row.get("emergency")
     if isinstance(squawk, str) and squawk in EMERGENCY_SQUAWKS:
         return "emergency", "squawk " + describe(squawk, SQUAWK_MEANINGS)
-    if isinstance(emergency, str) and emergency.strip() not in ("", "none"):
+    # The reserved status value is undefined, not an emergency.
+    if isinstance(emergency, str) and emergency.strip() in EMERGENCY_STATES:
         return "emergency", "status " + describe(emergency.strip(), EMERGENCY_MEANINGS)
     if row.get("spi") is True:
         return "ident", "IDENT"
@@ -153,7 +155,12 @@ def altitude_legend():
 
 
 def trend(row):
-    """A climb/descent arrow from the reported vertical rate; level or unknown is empty."""
+    """A climb/descent arrow from the reported vertical rate; level or unknown is empty.
+
+    A ground report or a missing altitude gets no arrow: a rate alone is noise.
+    """
+    if not number(row.get("alt_baro")):
+        return ""
     rate = row.get("baro_rate")
     if not number(rate):
         rate = row.get("geom_rate")
@@ -270,6 +277,8 @@ def rows(snapshot, now=None, *, receiver=None, sort="address", filter_mode="all"
             if bearing is not None:
                 row["_bearing_deg"] = bearing
             altitude = row.get("alt_geom") if number(row.get("alt_geom")) else row.get("alt_baro")
+            if altitude == "ground":
+                altitude = 0.0  # A surface report at the assumed sea-level height.
             elevation, slant = look_angle(distance, altitude)
             if elevation is not None:
                 row["_elevation_deg"] = elevation
@@ -417,7 +426,8 @@ def detail_lines(row, width):
                           value(row, "_bearing_deg", "%.0f"), abs(elevation), horizon),
                       "Slant range (derived): " + value(row, "_slant_nm", "%.1f", " NM")
                       + "; sea-level receiver, "
-                      + ("geometric" if number(row.get("alt_geom")) else "barometric") + " altitude"]
+                      + ("geometric altitude" if number(row.get("alt_geom")) else
+                         "ground report" if row.get("alt_baro") == "ground" else "barometric altitude")]
         else:
             lines.append("Look direction (derived): --")
     for key, label, fmt, unit in (

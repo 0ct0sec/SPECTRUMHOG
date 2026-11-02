@@ -15,6 +15,7 @@ import os
 import time
 
 from . import aircraft_view
+from .aircraft import AIRCRAFT_TTL
 from .proto import HogError, clean_text
 
 MAX_TEXT = 8  # callsigns and squawks kept per sighting, in order of appearance
@@ -39,6 +40,7 @@ class SightingLog:
         self.path = path
         self._file = None
         self._open = {}
+        self._session = None
         self.written = 0
         self.error = ""
 
@@ -58,10 +60,26 @@ class SightingLog:
     def pending(self):
         return len(self._open)
 
-    def observe(self, rows, *, now=None, wall=None, available=True):
-        """Update open sightings from live rows; close those no longer listed."""
-        if not self.active or not available:
+    def _suspend(self):
+        # A rebuilt decoder list fills in over the message expiry; a sighting
+        # missing from it is not over until that expiry passes unheard.
+        for record in self._open.values():
+            record.setdefault("quiet_until", record["last_seen"] + AIRCRAFT_TTL)
+
+    def observe(self, rows, *, wall=None, available=True, session=None):
+        """Update open sightings from live rows; close those no longer listed.
+
+        Unavailable telemetry and a changed decoder session suspend the open
+        sightings instead of closing them.
+        """
+        if not self.active:
             return
+        if not available:
+            self._suspend()
+            return
+        if session != self._session:
+            self._suspend()
+            self._session = session
         wall = time.time() if wall is None else wall
         present = set()
         for row in rows:
@@ -81,6 +99,7 @@ class SightingLog:
                     "registration": None, "type": None, "description": None,
                 }
             record["last_seen"] = max(record["last_seen"], seen)
+            record.pop("quiet_until", None)
             for key, field, limit in (("flight", "flights", MAX_TEXT), ("squawk", "squawks", MAX_TEXT),
                                       ("emergency", "emergency", MAX_TEXT)):
                 text = row.get(key)
@@ -103,8 +122,9 @@ class SightingLog:
                 record["positioned"] = True
             record["min_range_nm"] = _extreme(record["min_range_nm"], row.get("_range_nm"), lambda a, b: a < b)
             record["max_range_nm"] = _extreme(record["max_range_nm"], row.get("_range_nm"), lambda a, b: a > b)
-        for address in [address for address in self._open if address not in present]:
-            self._write(self._open.pop(address))
+        for address, record in list(self._open.items()):
+            if address not in present and record.get("quiet_until", wall) <= wall:
+                self._write(self._open.pop(address))
 
     def _write(self, record):
         if not self.active:

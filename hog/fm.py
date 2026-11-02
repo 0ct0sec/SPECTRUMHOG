@@ -22,6 +22,12 @@ SAMPLE_RATE = 2_400_000
 AUDIO_RATE = 48_000
 BLOCK_SAMPLES = 240_000
 LO_OFFSET_MHZ = -0.25
+# A new demodulator's FIR histories are empty. The channel filter's first
+# partial windows are tiny and phase-flipped, which the discriminator reads
+# as a full-scale swing, and a tuning error enters the DC blocker as a step.
+# Mute the first 5 ms of a fresh instance, then fade in over the next 5 ms.
+SETTLE_MUTE_SAMPLES = AUDIO_RATE * 5 // 1000
+SETTLE_FADE_SAMPLES = AUDIO_RATE * 5 // 1000
 
 
 def _complex(iq):
@@ -122,6 +128,7 @@ class Demodulator:
         self._deemphasis = 0.0
         self._dc_input = 0.0
         self._dc_output = 0.0
+        self._produced = 0
 
     def process(self, iq):
         samples = _complex(iq)
@@ -147,6 +154,12 @@ class Demodulator:
             xlast, ylast = last, output
             audio[index] = output
         self._deemphasis, self._dc_input, self._dc_output = last, xlast, ylast
+        start, self._produced = self._produced, self._produced + len(audio)
+        if start < SETTLE_MUTE_SAMPLES + SETTLE_FADE_SAMPLES:
+            # Counted in output samples, so chunk boundaries do not change
+            # the result. The filters and DC state keep running underneath.
+            index = np.arange(start, start + len(audio), dtype=np.float32)
+            audio *= np.clip((index - SETTLE_MUTE_SAMPLES) / SETTLE_FADE_SAMPLES, 0.0, 1.0)
         return np.clip(audio, -1, 1).astype(np.float32)
 
 

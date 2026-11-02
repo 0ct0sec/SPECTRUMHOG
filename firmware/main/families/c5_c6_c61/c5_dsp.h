@@ -241,6 +241,26 @@ static const char *spec_compute(unsigned div, unsigned nfft, unsigned navg, int1
 static int16_t spec_bins[1024];   /* SPEC and SWEEP (one shared buffer: BSS must stay below the dump bank) */
 
 /* ------------------------------------------------------------ commands */
+/* scanf's unsigned conversions accept negative values and can wrap large
+ * inputs. Bound each decimal field before narrowing to its protocol type. */
+static bool grid_unsigned(const char **cursor, uint64_t limit, uint64_t *value) {
+    const char *p = *cursor;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p == '+') p++;
+    if (*p < '0' || *p > '9') return false;
+    uint64_t result = 0;
+    do {
+        unsigned digit = (unsigned)(*p++ - '0');
+        if (result > (limit - digit) / 10) return false;
+        result = result * 10 + digit;
+    } while (*p >= '0' && *p <= '9');
+    if (*p && *p != ' ' && *p != '\t') return false;
+    while (*p == ' ' || *p == '\t') p++;
+    *cursor = p;
+    *value = result;
+    return true;
+}
+
 static bool dsp_command(const char *line) {
     unsigned n, rate, bits = 0; char extra; int32_t off = 0;
     if (!strcmp(line, "DSPBENCH")) {
@@ -264,10 +284,27 @@ static bool dsp_command(const char *line) {
     }
     /* DDC8/DDC16 <n_out> <out_rate_hz> [<offset_hz> [<src_rate_idx>]]:
      * anti-aliased decimated snapshot.  Header DATAT; payload int8/int16 I,Q. */
-    unsigned src = 99; int m;
-    if (((m = sscanf(line, "DDC8 %u %u %" SCNd32 " %u %c", &n, &rate, &off, &src, &extra)) >= 2 && m <= 4 && (bits = 8)) ||
-        ((m = sscanf(line, "DDC16 %u %u %" SCNd32 " %u %c", &n, &rate, &off, &src, &extra)) >= 2 && m <= 4 && (bits = 16))) {
-        if (m < 3) off = 0;
+    const char *args = NULL;
+    if (!strncmp(line, "DDC8", 4) && (!line[4] || line[4] == ' ' || line[4] == '\t')) { args = line + 4; bits = 8; }
+    else if (!strncmp(line, "DDC16", 5) && (!line[5] || line[5] == ' ' || line[5] == '\t')) { args = line + 5; bits = 16; }
+    if (args) {
+        uint64_t values[4] = {0, 0, 0, 99};
+        unsigned fields = 0;
+        bool valid = true;
+        for (; fields < 4 && *args; fields++) {
+            if (fields == 2) {
+                while (*args == ' ' || *args == '\t') args++;
+                bool negative = *args == '-';
+                if (negative && (*++args < '0' || *args > '9')) { valid = false; break; }
+                if (!grid_unsigned(&args, (uint64_t)INT32_MAX + negative, &values[2])) { valid = false; break; }
+                off = (int32_t)(negative ? -(int64_t)values[2] : (int64_t)values[2]);
+            } else if (!grid_unsigned(&args, UINT32_MAX, &values[fields])) { valid = false; break; }
+        }
+        if (!valid || fields < 2 || *args || (fields == 4 && values[3] > 5)) {
+            reply("ERR ddc_args\n"); return true;
+        }
+        n = (unsigned)values[0]; rate = (unsigned)values[1];
+        unsigned src = (unsigned)values[3];
         unsigned div = 99, R = 0;
         if (src <= 5) { div = src; if (rate && hw_rates[div] % rate == 0) R = hw_rates[div] / rate; }
         else {

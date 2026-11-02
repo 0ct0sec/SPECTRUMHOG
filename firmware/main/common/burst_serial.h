@@ -6,7 +6,7 @@
 typedef enum { BURST_SERIAL_USB, BURST_SERIAL_UART, BURST_SERIAL_COUNT } burst_serial_port_t;
 
 void burst_serial_init(void);
-/* 1: complete line, -1: overlong line, 0: idle. Each port has its own parser.
+/* 1: complete line, -1: malformed/overlong line, 0: idle. Each port has its own parser.
  * A complete line selects the port for all subsequent replies and payloads.
  * BAUD? and BAUD <1000000|2000000> are consumed internally. Baud changes
  * last until reset; OK BAUD <rate> is sent at the previous rate. */
@@ -21,7 +21,7 @@ bool burst_serial_stop_requested(void);
 /* Helpers for long-running commands (active port only):
  * try_send: non-blocking, returns the bytes accepted by the hardware FIFO.
  * poll_run_line: non-blocking line reader, true once a complete line is in buf;
- * an overlong line becomes an empty stop request, never a truncated control.
+ * a malformed/overlong line becomes an empty stop request, never a truncated control.
  * drain_stop: discard the rest of a stop request and any partial line.
  * ring_*: native USB only, an ISR drains a caller-owned byte ring (head/tail
  * are free-running byte counters); start returns false on other ports. */

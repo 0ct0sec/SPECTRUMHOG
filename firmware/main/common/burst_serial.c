@@ -233,6 +233,7 @@ bool burst_serial_poll_run_line(char *buf, size_t capacity) {
     for (unsigned k = 0; k < 64; ++k) {
         if (read_port(active_port, &ch, 1) != 1) return false;
         if (ch == '\r') continue;
+        if (ch == '\0') { run_input.overflow = true; continue; }
         if (ch != '\n') {
             if (run_input.used < sizeof(run_input.line) - 1)
                 run_input.line[run_input.used++] = ch;
@@ -240,7 +241,7 @@ bool burst_serial_poll_run_line(char *buf, size_t capacity) {
             continue;
         }
         /* An invalid control must stop the run, never become a valid CADJ
-         * after its trailing bytes are silently truncated. */
+         * after its trailing bytes are truncated or hidden behind a NUL. */
         size_t n = run_input.overflow || run_input.used >= capacity ? 0 : run_input.used;
         memcpy(buf, run_input.line, n);
         buf[n] = '\0';
@@ -255,8 +256,7 @@ void burst_serial_drain_stop(void) {
     char ch;
     int64_t end = esp_timer_get_time() + 20000;
     while (esp_timer_get_time() < end) {
-        if (read_port(active_port, &ch, 1) == 1) end = esp_timer_get_time() + 20000;
-        else break;
+        if (read_port(active_port, &ch, 1) != 1) break;
     }
     memset(&input[active_port], 0, sizeof(input[active_port]));
     memset(&run_input, 0, sizeof(run_input));
@@ -276,6 +276,7 @@ int burst_serial_poll_line(char *line, size_t capacity) {
             if (read_port(port, &ch, 1) != 1) break;
             input[port].last_byte = now;
             if (ch == '\r') continue;
+            if (ch == '\0') { input[port].overflow = true; continue; }
             if (ch != '\n') {
                 if (input[port].used < COMMAND_SIZE - 1)
                     input[port].line[input[port].used++] = ch;

@@ -207,13 +207,17 @@ def build_plan(home, source_root):
 
 
 def atomic_write(path, content, mode):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(prefix=".aiov2-", dir=path.parent)
+    # Dotfile managers link Waybar's config into a repository. Write through
+    # the link so the managed copy changes and the link survives; replacing
+    # the link with a plain file silently detached it from its repository.
+    target = path.resolve() if path.is_symlink() else path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=".aiov2-", dir=target.parent)
     try:
         with os.fdopen(descriptor, "wb") as output:
             output.write(content)
             os.fchmod(output.fileno(), mode)
-        os.replace(temporary, path)
+        os.replace(temporary, target)
     finally:
         Path(temporary).unlink(missing_ok=True)
 
@@ -232,10 +236,13 @@ def install(home, source_root, reload=True):
         backup = Path(tempfile.mkdtemp(prefix=prefix, dir=backup_root))
         existed = set()
         for path in changes:
-            if path.exists() or path.is_symlink():
+            if path.exists():
                 saved = backup / path.relative_to(home)
                 saved.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(path, saved, follow_symlinks=False)
+                # Save what a link points at: that content is what the write
+                # replaces, and a relative link copied into the backup tree
+                # would dangle there.
+                shutil.copy2(path, saved)
                 existed.add(path)
         replaced = []
         try:
@@ -244,9 +251,11 @@ def install(home, source_root, reload=True):
                 replaced.append(path)
         except OSError:
             for path in reversed(replaced):
-                path.unlink(missing_ok=True)
                 if path in existed:
-                    shutil.copy2(backup / path.relative_to(home), path, follow_symlinks=False)
+                    saved = backup / path.relative_to(home)
+                    atomic_write(path, saved.read_bytes(), saved.stat().st_mode & 0o777)
+                else:
+                    (path.resolve() if path.is_symlink() else path).unlink(missing_ok=True)
             raise
     if reload:
         subprocess.run(["systemctl", "--user", "reload", "waybar.service"], check=True, timeout=15)

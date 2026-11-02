@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from hog.app import App, HELP
+from hog.app import App, HELP, help_lines
 from hog.aircraft import Snapshot
 from hog import theme
 from hog.radios import AIOV2_PROFILE, C5_PROFILE
@@ -56,6 +56,17 @@ class UiLayoutRegressions(unittest.TestCase):
         self.assertIn(second[0], app.scr.dump_text())
         app.handle_key("ENTER")
         self.assertEqual(app.engine.cmds.get_nowait(), ("tune", (5180.0,)))
+
+    def test_open_help_follows_the_connected_receiver_profile(self):
+        for width in (40, 80, 124):
+            with self.subTest(width=width):
+                app = self.app((width, 24))
+                app.open_overlay("help")
+                for profile in (AIOV2_PROFILE, C5_PROFILE):
+                    app.state.profile = profile
+                    app.state.band = profile.default_band
+                    app.draw()
+                    self.assertEqual(app.overlay.lines, help_lines(width, profile.key == "aiov2"))
 
     def test_log_updates_while_open_and_wraps_long_messages(self):
         app = self.app((40, 12))

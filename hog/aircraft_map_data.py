@@ -6,7 +6,7 @@ The bundled geometry is deliberately generalized; it is a visual reference,
 not an aeronautical chart. Loading and querying need no network or GIS package.
 """
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import cached_property, lru_cache
 import gzip
 import json
 import math
@@ -46,6 +46,15 @@ class MapData:
     landmarks: tuple[Landmark, ...] = ()
     attribution: str = ATTRIBUTION
     error: str = ""
+
+    @cached_property
+    def _hash(self):
+        # Raster cache lookups happen every frame. Geography is immutable;
+        # hashing all its vertices again would scale every redraw with area.
+        return hash((self.polylines, self.landmarks, self.attribution, self.error))
+
+    def __hash__(self):
+        return self._hash
 
 
 def _parse(document):

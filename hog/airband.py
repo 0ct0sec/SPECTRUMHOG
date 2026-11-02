@@ -72,7 +72,7 @@ def _channel_bins(rate_hz, centre_mhz, carriers):
     """Reuse fixed scan geometry; never retain captured I/Q or power arrays."""
     frequencies = np.fft.fftshift(np.fft.fftfreq(_NFFT, 1 / rate_hz))
     valid = np.abs(frequencies) >= _DC_HZ
-    bins = []
+    groups = {}
     for carrier in carriers:
         offset = (carrier - centre_mhz) * 1e6
         if abs(offset) + _SIGNAL_HZ > rate_hz / 2:
@@ -81,8 +81,15 @@ def _channel_bins(rate_hz, centre_mhz, carriers):
         signal = np.flatnonzero(distance <= _SIGNAL_HZ)
         floor = np.flatnonzero(valid & (distance <= _FLOOR_HZ) & (distance > _GUARD_HZ))
         if signal.size and floor.size >= 16:
-            bins.append((carrier, signal, floor))
-    return tuple(bins)
+            # Bin counts differ near DC and the sampled edges. Group equal
+            # shapes so each reduction handles many channels without padding
+            # or changing any channel's signal and noise regions.
+            group = groups.setdefault((signal.size, floor.size), ([], [], []))
+            group[0].append(carrier)
+            group[1].append(signal)
+            group[2].append(floor)
+    return tuple((tuple(carriers), np.stack(signals), np.stack(floors))
+                 for carriers, signals, floors in groups.values())
 
 
 def _modulated(spectrum, rate_hz, offset_hz, noise, window_power):
@@ -141,15 +148,18 @@ def activity(iq, rate_hz, centre_mhz, carriers, threshold_db):
     power = np.mean(np.abs(np.fft.fftshift(np.fft.fft(blocks * _FFT_WINDOW, axis=1), axes=1)) ** 2, axis=0)
     hits = []
     spectrum = None
-    for carrier, signal, floor in _channel_bins(rate_hz, centre_mhz, tuple(carriers)):
-        noise = max(float(np.median(power[floor])), 1e-12)
-        snr_db = 10 * math.log10(max(float(power[signal].mean()), 1e-12) / noise)
-        if snr_db >= threshold_db:
-            if spectrum is None:
-                window = np.hanning(len(blocks) * _NFFT)
-                spectrum = np.fft.fft(samples[:len(window)] * window)
-                window_power = float(np.mean(window ** 2))
-            if _modulated(spectrum, rate_hz, (carrier - centre_mhz) * 1e6, noise, window_power):
-                hits.append((carrier, round(snr_db, 1)))
+    for group, signals, floors in _channel_bins(rate_hz, centre_mhz, tuple(carriers)):
+        channel_powers = power[signals].mean(axis=1)
+        noise_powers = np.median(power[floors], axis=1)
+        for carrier, channel_power, noise_power in zip(group, channel_powers, noise_powers):
+            noise = max(float(noise_power), 1e-12)
+            snr_db = 10 * math.log10(max(float(channel_power), 1e-12) / noise)
+            if snr_db >= threshold_db:
+                if spectrum is None:
+                    window = np.hanning(len(blocks) * _NFFT)
+                    spectrum = np.fft.fft(samples[:len(window)] * window)
+                    window_power = float(np.mean(window ** 2))
+                if _modulated(spectrum, rate_hz, (carrier - centre_mhz) * 1e6, noise, window_power):
+                    hits.append((carrier, round(snr_db, 1)))
     hits.sort(key=lambda hit: (-hit[1], hit[0]))
     return hits

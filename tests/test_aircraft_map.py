@@ -127,6 +127,27 @@ class MapGeometryTests(unittest.TestCase):
         self.assertTrue(all(scr.cells[y][x][0] == " " and scr.cells[y][x][2] == theme.BG
                             for y in (1, 2) for x in (1, 2)))
 
+    def test_quadrant_cells_cover_all_masks_and_keep_foregrounds_independent(self):
+        scr = Screen(out=io.StringIO())
+        self.addCleanup(scr.out.close)
+        scr.resize((16, 2))
+        pixels = aircraft_map.Pixels(32, 4)
+        for row, color in enumerate((theme.CYAN, theme.YELLOW)):
+            for mask in range(16):
+                for bit in range(4):
+                    if mask & (1 << bit):
+                        pixels.dot(mask * 2 + bit % 2, row * 2 + bit // 2, color)
+        for _ in range(2):
+            pixels.draw(scr, 0, 0)
+            for row, color in enumerate((theme.CYAN, theme.YELLOW)):
+                self.assertEqual([cell[0] for cell in scr.cells[row]], list(aircraft_map.GLYPHS))
+                self.assertEqual([cell[1] for cell in scr.cells[row]], [theme.BG] + [color] * 15)
+        pixels.data[0] = [theme.BG] * pixels.w
+        pixels.data[1] = [theme.BG] * pixels.w
+        pixels.draw(scr, 0, 0)
+        self.assertTrue(all(cell[:3] == (" ", theme.BG, theme.BG) for cell in scr.cells[0]))
+        self.assertEqual([cell[0] for cell in scr.cells[1]], list(aircraft_map.GLYPHS))
+
     def test_shared_cell_keeps_detail_and_prioritizes_important_features(self):
         # One terminal cell has a single foreground. Even one coast, trail or
         # landmark pixel must retain its ink against a cell of lower-priority detail.

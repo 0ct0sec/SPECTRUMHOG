@@ -743,6 +743,16 @@ Browsing the menu sends no receiver commands. All existing direct shortcuts
 remain available; the top bar uses the same task groups, puts the active
 workflow first and highlights it when space allows. In the main view, menu,
 help, quit and the cursor frequency stay visible at every supported size.
+The upper bar also shows the host battery percentage, instantaneous battery
+power in watts and a local 24-hour clock. `CHG` marks power flowing into the
+battery; discharging watts measure battery draw, not the receiver alone. `FULL`
+and `IDLE` mark a full battery and a battery that is not charging. `?` marks an
+unknown charge state, and `--` marks unavailable readings. Charging watts do
+not measure total device consumption from the charger. Readings come from the
+first internal Linux battery by name and refresh every five seconds, including
+while reception is paused or disconnected. On narrow terminals, watts, then
+the battery readout, then the clock yield to the current workflow, essential
+shortcuts and frequency.
 Inside a panel, the header shows Esc to return and F10 to quit; the panel
 provides its own controls. Frequency entry shows Enter to tune and Esc to cancel.
 The bottom bar prioritizes actions for the current view: tuning and pause for

@@ -266,13 +266,16 @@ class Waterfall:
 
 def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=theme.MENU_BG, fg=theme.MENU_FG, hot=theme.MENU_HOT,
                   right: str = "", right_fg=None, tail_items: Sequence[tuple] = (), gap: int = 2,
-                  active_key=None):
+                  active_key=None, right_options: Sequence = ()):
     """DOS-style key bar: (hotkey, label) pairs, hotkeys highlighted.
 
     `right` keeps a readout on the spare end of a wide bar. Items stop before
     they would run into it. `tail_items` reserve room for essential shortcuts
     after the other items, so Help and Quit survive a compact terminal.
-    `active_key` highlights the current workflow without adding columns."""
+    `active_key` highlights the current workflow without adding columns.
+    `right_options` are preferred lists of (text, colour) segments, tried in
+    order before falling back to `right`. They preserve the active workflow
+    whenever it fits beside the fallback readout."""
     scr.fill(0, y, scr.w, 1, " ", fg, bg)
 
     def item_width(item):
@@ -287,7 +290,22 @@ def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=theme.MENU_BG,
     # shortcuts to reserve space for a readout that cannot fit beside them.
     if right and len(right) + essential_width + 3 > scr.w:
         right = ""
-    limit = scr.w - len(right) - 2 if right else scr.w - 1
+    protected_width = essential_width
+    prefix_width = 0
+    for index, item in enumerate(items):
+        prefix_width += item_width(item) + (gap if index else 0)
+        if item[0] == active_key:
+            active_width = prefix_width + tail_width + (gap if tail_items else 0)
+            if active_width + len(right) + 3 <= scr.w:
+                protected_width = active_width
+            break
+    segments = [(right, right_fg or hot)] if right else []
+    for option in right_options:
+        if sum(len(text) for text, _ in option) + protected_width + 3 <= scr.w:
+            segments = option
+            break
+    right_width = sum(len(text) for text, _ in segments)
+    limit = scr.w - right_width - 2 if right_width else scr.w - 1
     x = 1
     body_limit = limit - tail_width - gap if tail_items else limit
     for group, end in ((items, body_limit), (tail_items, limit)):
@@ -301,8 +319,10 @@ def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=theme.MENU_BG,
             x += len(key)
             scr.put(x, y, " " + label, item_fg, item_bg, active)
             x += len(label) + 1 + gap
-    if right:
-        scr.put(scr.w - len(right) - 1, y, right, right_fg or hot, bg, True, maxw=len(right))
+    x = scr.w - right_width - 1
+    for text, colour in segments:
+        scr.put(x, y, text, colour, bg, True, maxw=len(text))
+        x += len(text)
 
 
 def draw_status_bar(scr: Screen, y: int, left: str, right: str = "", bg=theme.STATUS_BG, fg=theme.STATUS_FG):

@@ -8,7 +8,7 @@ from unittest.mock import patch
 import numpy as np
 
 from hog import aircraft_map, aircraft_map_data, gps, theme
-from hog.aircraft import Snapshot
+from hog.aircraft import Snapshot, normalize_snapshot
 from hog.aircraft_history import TrailPoint
 from hog.app import App
 from hog.engine import configure_start
@@ -17,6 +17,28 @@ from hog.screen import Screen
 
 
 class MapGeometryTests(unittest.TestCase):
+    def test_sidebar_keeps_age_aligned_when_decoder_altitude_exceeds_its_column(self):
+        for width in (92, 124):
+            for altitude, expected in ((33000, "33000"), ("ground", "ground"),
+                                       (1000000, "--"), (-100000, "--"), (1e100, "--")):
+                with self.subTest(width=width, altitude=altitude):
+                    snapshot = normalize_snapshot({
+                        "now": 1000, "aircraft": [{
+                            "hex": "ABC123", "flight": "TEST1234", "seen": 12,
+                            "alt_baro": altitude,
+                        }],
+                    }, wall_time=1000, monotonic=100)
+                    rows = aircraft_map.aircraft_view.rows(snapshot, 100)
+                    scr = Screen(out=io.StringIO())
+                    scr.resize((width, 18))
+                    targets = aircraft_map.draw(scr, 0, 0, width, 18, receiver=None,
+                                                rows=rows, selected="ABC123")
+                    sidebar = "".join(cell[0] for cell in scr.cells[2][-32:])
+                    self.assertEqual(sidebar, (">TEST1234 ABC123  %6s %4s" % (expected, "12")).ljust(32))
+                    self.assertEqual(rows[0]["alt_baro"], altitude)
+                    self.assertEqual({(x, y) for x, y, _ in targets},
+                                     {(x, 2) for x in range(width - 32, width)})
+
     def test_projection_cardinals_and_date_line(self):
         for point, expected in (((1, 0), (0, 60)), ((0, 1), (60, 0)),
                                 ((-1, 0), (0, -60)), ((0, -1), (-60, 0))):

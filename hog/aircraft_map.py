@@ -648,7 +648,8 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
             chosen = row["hex"] == selected
             line = "%s%-8s %-7s %6s %4s" % (
                 ">" if chosen else " ", aircraft_view.value(row, "flight")[:8], row["hex"],
-                aircraft_view.value(row, "alt_baro", "%.0f"), aircraft_view.value(row, "_age", "%.0f"))
+                aircraft_view.column_value(row, "alt_baro", 6, "%.0f"),
+                aircraft_view.column_value(row, "_age", 4, "%.0f"))
             scr.put(sx, y + 2 + i, line, theme.YELLOW if chosen else color, maxw=sidebar)
             targets.update({(sx + col, y + 2 + i): row["hex"] for col in range(sidebar)})
         scr.put(sx, y + mh - 1, "Natural Earth / approximate", theme.DIM, maxw=sidebar)

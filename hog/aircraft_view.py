@@ -117,6 +117,12 @@ def value(row, key, fmt="%g", unit=""):
     return "--"
 
 
+def column_value(row, key, columns, fmt="%g"):
+    """Keep a reading inside its column without displaying truncated digits."""
+    text = value(row, key, fmt)
+    return text if len(text) <= columns else "--"
+
+
 def rows(snapshot, now=None, *, receiver=None, sort="address", filter_mode="all"):
     """Independent display rows; ages advance even during pause/disconnection."""
     if snapshot is None:
@@ -200,10 +206,7 @@ def table_header(width, receiver=False):
 
 def table_row(row, width, receiver=False):
     def cell(key, columns, fmt="%g"):
-        text = value(row, key, fmt)
-        # Decoder numbers are finite, but need not fit a table column. Do not
-        # shift later telemetry or truncate digits into a different reading.
-        return text if len(text) <= columns else "--"
+        return column_value(row, key, columns, fmt)
 
     base = (value(row, "hex").upper()[:7], value(row, "flight")[:8], cell("alt_baro", 8, "%.0f"))
     age = cell("_age", 5, "%.1f")

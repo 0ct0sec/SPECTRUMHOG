@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """python3 -m hog [--radio auto|c5|aiov2] [--frequency MHz] [--demo]"""
 import argparse
+import ipaddress
 import math
 import sys
 import threading
@@ -76,15 +77,22 @@ def gpsd_endpoint(text):
     """A host and port, with brackets around IPv6 literals."""
     try:
         host, port = text.rsplit(":", 1)
+        if not host or not host.isprintable() or any(ch.isspace() for ch in host):
+            raise ValueError
         if host.startswith("[") and host.endswith("]"):
             host = host[1:-1]
-        elif ":" in host:
-            raise ValueError
+            ipaddress.IPv6Address(host)
+        else:
+            if any(ch in host for ch in ":[]"):
+                raise ValueError
+            # Reject names that the socket layer cannot encode before the
+            # background GPS watcher starts (and would fail without a status).
+            host.encode("idna")
         port = int(port)
-        if not host or any(ch.isspace() for ch in host) or not 1 <= port <= 65535:
+        if not 1 <= port <= 65535:
             raise ValueError
     except ValueError:
-        raise argparse.ArgumentTypeError("use HOST:PORT, for example 127.0.0.1:2947") from None
+        raise argparse.ArgumentTypeError("use HOST:PORT, for example 127.0.0.1:2947 or [::1]:2947") from None
     return host, port
 
 
@@ -317,7 +325,7 @@ def main(argv=None):
     try:
         app.run(frames=a.frames, dump=a.dump, fps=a.fps, survey=a.survey)
     except OSError as exc:
-        print("hog: %s" % exc, file=sys.stderr)
+        print("hog: %s" % clean_text(str(exc), 1000), file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 130

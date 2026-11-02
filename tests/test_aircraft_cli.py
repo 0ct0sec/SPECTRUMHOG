@@ -97,6 +97,7 @@ class AircraftLaunchTests(unittest.TestCase):
                                    (["--gpsd", "localhost:2948"], ("localhost", 2948)),
                                    (["--gpsd", "192.0.2.1:1"], ("192.0.2.1", 1)),
                                    (["--gpsd", "[::1]:65535"], ("::1", 65535)),
+                                   (["--gpsd", "[fe80::1%eth0]:2947"], ("fe80::1%eth0", 2947)),
                                    (["--no-gps"], None)):
                 with self.subTest(mode=mode, args=args):
                     app = mock.Mock(state=State())
@@ -120,7 +121,9 @@ class AircraftLaunchTests(unittest.TestCase):
     def test_invalid_gps_endpoints_fail_before_open(self):
         for endpoint in ("host", "host:", ":2947", "host:0", "host:-1", "host:65536",
                          "host:nan", "host:inf", "host:1.5", "::1:2947", "[]:2947",
-                         "a b:2947", " host:2947", "host\n:2947"):
+                         "a b:2947", " host:2947", "host\n:2947", "host\0:2947",
+                         "host\x1b:2947", "host]:2947", "[host:2947", "[host]:2947",
+                         "[127.0.0.1]:2947", "[::zzz]:2947", "a" * 64 + ".local:2947"):
             with self.subTest(endpoint=endpoint), mock.patch("hog.app.App") as app, \
                     mock.patch("hog.gps.Client") as gps_client, \
                     contextlib.redirect_stderr(io.StringIO()) as error:

@@ -181,6 +181,8 @@ def main(argv=None):
                          "(AIO v2 only; default: 121.5)")
     ap.add_argument("--airband-channels", type=path_argument, metavar="FILE",
                     help="JSON list of named AM listening channels (AIO v2; default: user config or bundled Krakow list)")
+    ap.add_argument("--aircraft-log", type=path_argument, metavar="FILE",
+                    help="append one JSON line per aircraft sighting when it leaves the live list (AIO v2)")
     ap.add_argument("--band", choices=["2.4", "5", "5lo", "5hi", "fm", "air", "2m", "70cm", "ism"],
                     help="panorama MHz: C5 2.4 (2400-2520), 5 (5150-5910), 5lo (5150-5350), 5hi (5470-5910); "
                          "AIO v2 fm/air/2m/70cm/ism (default: 2.4 or fm)")
@@ -206,6 +208,7 @@ def main(argv=None):
                      ("--mode", a.mode is not None), ("--band", a.band is not None),
                      ("--squelch", a.squelch is not None), ("--airband", a.airband is not None),
                      ("--airband-channels", a.airband_channels is not None),
+                     ("--aircraft-log", a.aircraft_log is not None),
                      ("--survey", a.survey), ("--survey-band", a.survey_band != "all"),
                      ("--survey-dwell", a.survey_dwell != 120), ("--survey-channel", a.survey_channel != 0),
                      ("--fps", a.fps != 12.0))
@@ -262,7 +265,8 @@ def main(argv=None):
     for option, value in (("--device", a.device), ("--serial", a.serial), ("--ppm", a.ppm),
                           ("--receiver-lat", a.receiver_lat), ("--receiver-lon", a.receiver_lon),
                           ("--gpsd", a.gpsd), ("--no-gps", True if a.no_gps else None),
-                          ("--airband", a.airband), ("--airband-channels", a.airband_channels)):
+                          ("--airband", a.airband), ("--airband-channels", a.airband_channels),
+                          ("--aircraft-log", a.aircraft_log)):
         if value is not None and selected != "aiov2":
             ap.error("%s requires an AIO v2 RTL-SDR receiver; use --radio aiov2" % option)
     band = a.band or profile.default_band
@@ -326,7 +330,15 @@ def main(argv=None):
         factory = lambda: AIOV2Radio(**receiver_options)  # noqa: E731
     else:
         factory = lambda: C5Radio(a.port)  # noqa: E731
+    sighting_log = None
+    if a.aircraft_log is not None:
+        from .aircraft_log import SightingLog
+        try:
+            sighting_log = SightingLog(a.aircraft_log).open()
+        except HogError as exc:
+            ap.error("--aircraft-log: %s" % clean_text(str(exc), 1000))
     app = App(factory, demo=a.demo, size=a.size, headless=headless)
+    app.aircraft_log = sighting_log
     if listening_channels is not None:
         app.listen_channels = listening_channels
         app.listen_channels_path = listening_channels.path if a.airband_channels is not None else None

@@ -19,7 +19,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import airband_view, aircraft, aircraft_alerts, aircraft_audio, aircraft_history, aircraft_map, aircraft_map_data, aircraft_view, carriers, gps, listen_channels, measure, navigation, power, spectrum_view, theme, ui_controls, video, widgets
+from . import airband_view, aircraft, aircraft_alerts, aircraft_audio, aircraft_history, aircraft_map, aircraft_map_data, aircraft_stats, aircraft_view, carriers, gps, listen_channels, measure, navigation, power, spectrum_view, theme, ui_controls, video, widgets
 from .engine import (AUDIO_MODES, BLE_ADV, CONTROL_KEYS, Engine, State, VOICE_MAX_MHZ, VOICE_MIN_MHZ, VOICE_MODES,
                      WIFI24, continuous_params, rx_tunable)
 from .proto import clean_text
@@ -149,10 +149,11 @@ def help_lines(width: int, aiov2: bool = False):
             "5  NFM voice   6  AM voice (29.05-1740 MHz)",
             "7  aircraft: 1090 MHz Mode S / ADS-B (needs readsb)",
             "Aircraft: Up/Down select; Enter telemetry; 3/Esc live",
-            "Aircraft: s sort; f filter all/positioned/airborne/ground",
+            "Aircraft: s sort; f filter; S statistics; A altitude colours; o coverage",
             "Aircraft: M mute/unmute arrival/departure callouts (needs aplay)",
             "Aircraft: range/bearing uses --receiver-lat/--receiver-lon",
             "Aircraft: GPS auto map; m map/list; -/+ range; w labels",
+            "Aircraft: --aircraft-log FILE saves sightings; 7700 and IDENT highlighted",
             "Aircraft: ~ EST <=15s; plane orientation uses ground track",
             "Aircraft: [/] rewind/forward 10s; {/} 60s; \\ live",
             "Aircraft: click tracks/timeline; five-minute RAM history",
@@ -301,6 +302,11 @@ class App:
         self._aircraft_filter = "all"
         self._aircraft_rate = aircraft.MessageRate()
         self._aircraft_membership = aircraft_alerts.Membership()
+        self._aircraft_alerts = aircraft_alerts.Alerts()
+        self._aircraft_stats = aircraft_stats.Session()
+        self._aircraft_altitude_colours = False
+        self._aircraft_coverage = False
+        self.aircraft_log = None  # Optional SightingLog, owned by the CLI
         self._aircraft_audio = aircraft_audio.Player(self.engine.log)
         self._aircraft_history = aircraft_history.History()
         self._aircraft_replay_at = None
@@ -714,6 +720,13 @@ class App:
             self.overlay = widgets.Overlay("AIRCRAFT " + self._aircraft_detail.upper(), [],
                                            width=min(self.scr.w - 4, 82), footer="Up/Down scroll  Esc close")
             self._refresh_aircraft_overlay()
+        elif kind == "aircraft_stats":
+            if "ADSB" not in s.profile.modes:
+                self.say("Aircraft statistics need AIO v2 RTL-SDR")
+                return
+            self.overlay = widgets.Overlay("AIRCRAFT SESSION", [], width=min(self.scr.w - 4, 82),
+                                           footer="Up/Down scroll  x reset  Esc close")
+            self._refresh_aircraft_stats_overlay()
         elif kind == "signals":
             sigs = list(self.signals)
             self._menu_signals = sigs
@@ -734,11 +747,12 @@ class App:
         s = self.state
         signature = (s.profile.key, s.mode, s.band, s.paused, s.fm_muted, s.peak_hold,
                      s.continuous, s.gain is None, s.ble_hop, self.spectrum_style, self.show_labels,
-                     self._aircraft_map_mode)
+                     self._aircraft_map_mode, self._aircraft_altitude_colours, self._aircraft_coverage)
         if signature != self._feature_signature:
             self._feature_catalogue = navigation.feature_groups(
                 s, spectrum_style=self.spectrum_style, labels=self.show_labels,
-                map_mode=self._aircraft_map_mode)
+                map_mode=self._aircraft_map_mode, altitude_colours=self._aircraft_altitude_colours,
+                coverage=self._aircraft_coverage)
             self._feature_signature = signature
         return self._feature_catalogue
 
@@ -810,6 +824,8 @@ class App:
             self._refresh_airband_overlay()
         elif self.overlay_kind == "aircraft":
             self._refresh_aircraft_overlay()
+        elif self.overlay_kind == "aircraft_stats":
+            self._refresh_aircraft_stats_overlay()
 
     def _refresh_radio_overlay(self):
         self.overlay.width = min(self.scr.w - 4, 66)
@@ -1409,6 +1425,10 @@ class App:
                 self._refresh_aircraft_overlay()
             elif self.overlay_kind == "aircraft" and key == "SPACE":
                 e.post("control", key)
+            elif self.overlay_kind == "aircraft_stats" and key == "x":
+                self._aircraft_stats.reset()
+                self._refresh_aircraft_stats_overlay()
+                self.say("Aircraft statistics reset")
             elif self.overlay_kind == "aircraft" and key in ("LEFT", "RIGHT"):
                 rows = self._aircraft_rows()
                 if rows:
@@ -1480,6 +1500,19 @@ class App:
             if key == "m":
                 self._aircraft_map_mode = not self._aircraft_map_mode
                 return
+            if key == "A":
+                self._aircraft_altitude_colours = not self._aircraft_altitude_colours
+                self.say("Aircraft altitude colours %s" % ("on" if self._aircraft_altitude_colours else "off"))
+                return
+            if key == "o":
+                self._aircraft_coverage = not self._aircraft_coverage
+                self.say("Coverage outline %s; m shows the map" % ("on" if self._aircraft_coverage else "off")
+                         if not self._aircraft_map_mode else
+                         "Coverage outline %s" % ("on" if self._aircraft_coverage else "off"))
+                return
+            if key == "S":
+                self.open_overlay("aircraft_stats")
+                return
             if key in ("-", "+", "="):
                 ranges = aircraft_map.RANGES_NM
                 index = ranges.index(self._aircraft_range)
@@ -1527,9 +1560,6 @@ class App:
                 # The engine ignores these while receiving aircraft, and
                 # resolves them after an earlier queued return to LIVE.
                 e.post("control", key)
-                return
-            if key == "o":
-                self.say("Aircraft receive at 1090 MHz / 2.4 MS/s; 3 returns to live")
                 return
         if key in ("q", "F10"):
             self.quit = True
@@ -1734,6 +1764,19 @@ class App:
             self._aircraft_selected = rows[0]["hex"] if rows else None
             self._aircraft_scroll = 0
 
+    def _refresh_aircraft_stats_overlay(self):
+        self.overlay.width = min(self.scr.w - 4, 82)
+        now = time.monotonic()
+        lines = self._aircraft_stats.lines(self.overlay.width - 4, now=now,
+                                           heading=theme.OVERLAY_TITLE, dim=theme.MENU_FG)
+        if self.aircraft_log is not None:
+            lines += [("", None), ("SIGHTING LOG", theme.OVERLAY_TITLE), (self.aircraft_log.status(), None)]
+        lines += [("", None), ("Live reports only; replay, filters and sorting do not change these figures.",
+                               theme.MENU_FG)]
+        self.overlay.lines = [wrapped for text, colour in lines
+                              for wrapped in wrap_lines([(text, colour) if colour is not None else text],
+                                                        self.overlay.width - 4)]
+
     def _refresh_aircraft_overlay(self):
         # A pinned detail must survive landing or position expiry even if
         # that change removes its row from the current table filter.
@@ -1775,6 +1818,26 @@ class App:
              ("\\ live", 2), ("Esc close", 0)], self.overlay.width - 8)
         self.overlay.lines = replay_lines + aircraft_view.detail_lines(row, self.overlay.width - 4)
 
+    def _observe_live_aircraft(self, rows, now, available, rate):
+        """Feed live rows to the alert, statistics and sighting trackers; never replay rows."""
+        if rows is None:
+            with self.lock:
+                snapshot = self.state.aircraft_snapshot
+            receiver, _ = self._aircraft_receiver(now)
+            rows = aircraft_view.rows(snapshot, now, receiver=receiver)
+        else:
+            with self.lock:
+                snapshot = self.state.aircraft_snapshot
+        events = self._aircraft_alerts.update(rows, available=available)
+        for address, kind, reason in events:
+            detail = "" if reason == kind.upper() else ": " + reason
+            self.engine.log("aircraft %s %s%s" % (address, kind.upper(), detail))
+            self.say("%s %s%s" % (kind.upper(), address, detail), 6.0)
+        self._aircraft_stats.observe(rows, now=now, available=available, snapshot=snapshot, rate=rate,
+                                     alerts=[(now, address, reason) for address, _, reason in events])
+        if self.aircraft_log is not None:
+            self.aircraft_log.observe(rows, now=now, available=available)
+
     def _draw_aircraft(self, x, y, w, h, snapshot, status, paused, connected, error, decoder_error,
                        receiver=None, listening=False, comms_mhz=None, scanning=False):
         now = time.monotonic()
@@ -1806,6 +1869,8 @@ class App:
         fresh = aircraft_view.source_is_fresh(snapshot, at)
         available = frame.available if replay else live_available
         rate = self._aircraft_rate.update(snapshot, now=at, available=available and not replay)
+        self._observe_live_aircraft(all_rows if not replay else None, now, live_available,
+                                    None if replay else rate)
         messages = snapshot.messages if snapshot is not None else 0
         count = str(len(rows)) if self._aircraft_filter == "all" else "%d/%d" % (len(rows), len(all_rows))
         summary = "%s aircraft | %d messages" % (count, messages)
@@ -1814,6 +1879,18 @@ class App:
             positioned = sum("lat" in row and "lon" in row for row in all_rows)
             summary += " | %s msg/s | %d positioned" % (rate_text, positioned)
         self.scr.put(x + 1, y, summary, theme.CYAN, maxw=w - 2)
+        # Alerts stay visible beside the count even when the filter hides the row.
+        alerting = [(row, state) for row in all_rows for state in (aircraft_view.alert(row),) if state is not None]
+        if alerting and w - 2 - len(summary) > 12:
+            emergencies = [row for row, state in alerting if state[0] == "emergency"]
+            if emergencies:
+                text = "%s %s" % ("EMERGENCY" if len(emergencies) == 1 else "%d EMERGENCY" % len(emergencies),
+                                  " ".join(row["hex"] for row in emergencies[:4]))
+                colour = theme.ALERT
+            else:
+                text = "IDENT " + " ".join(row["hex"] for row, _ in alerting[:4])
+                colour = theme.PINK
+            self.scr.put(x + 1 + len(summary) + 3, y, text, colour, bold=True, maxw=w - 5 - len(summary))
         if replay:
             status = "REPLAY | %s | %s" % (receiver_label or "No recorded GPS fix", "recorded telemetry" if available else "reception gap")
         elif paused:
@@ -1873,7 +1950,8 @@ class App:
                 trails=trails, available=available,
                 receiver_label=receiver_label, labels=self.show_labels,
                 sort=self._aircraft_sort, filter_mode=self._aircraft_filter, replay=replay,
-                empty_lines=empty_lines)
+                empty_lines=empty_lines, altitude_colours=self._aircraft_altitude_colours,
+                coverage=self._aircraft_stats.coverage() if self._aircraft_coverage else None)
             self._draw_aircraft_timeline(x + 1, y + h - 1, w - 2, now)
             return
         self.scr.put(x + 1, y + 2, aircraft_view.table_header(w - 2, receiver=receiver is not None),
@@ -1895,6 +1973,12 @@ class App:
         for i, row in enumerate(shown_rows):
             selected = row["hex"] == self._aircraft_selected
             fg, bg = (theme.SELECT_FG, theme.SELECT_BG) if selected else (theme.TEXT if available else theme.DIM, None)
+            if not selected and available:
+                state = aircraft_view.alert(row)
+                if state is not None:
+                    fg = theme.ALERT if state[0] == "emergency" else theme.PINK
+                elif self._aircraft_altitude_colours:
+                    fg = aircraft_view.altitude_colour(row) or fg
             if selected:
                 self.scr.fill(x + 1, y + 3 + i, w - 2, 1, " ", fg, bg)
             self.scr.put(x + 1, y + 3 + i,
@@ -1995,9 +2079,10 @@ class App:
                 with self.lock:
                     snapshot = s.aircraft_snapshot
                     available = s.connected and not s.paused and not s.aircraft_error and not s.aircraft_listen
+                available = available and aircraft_view.source_is_fresh(snapshot, now)
                 self._aircraft_history.observe(snapshot, now=now, receiver=receiver, receiver_label=label,
-                                               receiver_expires_at=receiver_expires_at,
-                                               available=available and aircraft_view.source_is_fresh(snapshot, now))
+                                               receiver_expires_at=receiver_expires_at, available=available)
+                self._observe_live_aircraft(None, now, available, None)
             return
         with self.lock:
             profile, gain_values, radio_caps = s.profile, s.gain_values, s.radio_caps
@@ -2517,6 +2602,8 @@ class App:
             self._running = True
             cleanup.callback(self._close_gps)
             cleanup.callback(self._aircraft_audio.close)
+            if self.aircraft_log is not None:
+                cleanup.callback(self.aircraft_log.close)
             if self._owned_output is not None:
                 cleanup.callback(self._owned_output.close)
             if "ADSB" in self.state.profile.modes:

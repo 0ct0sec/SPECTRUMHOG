@@ -28,6 +28,8 @@ CURSOR = YELLOW
 LABEL = CYAN
 VALUE = YELLOW
 WARN = ORANGE
+ALERT = (255, 48, 64)           # broadcast emergency: red, distinct from the warm altitude bands
+GROUND = (118, 116, 140)        # aircraft reporting on the ground
 
 MENU_BG = (28, 16, 56)          # DOS-style bars: light-on-dark with neon hotkeys
 MENU_FG = (190, 180, 220)

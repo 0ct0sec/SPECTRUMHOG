@@ -1,0 +1,129 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The sighting log records live observations as JSON lines and never stops hog."""
+import json
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from hog.aircraft_log import SightingLog
+from hog.proto import HogError
+
+
+def row(address, age=0.0, **fields):
+    fields.update(hex=address, _age=age)
+    return fields
+
+
+class SightingLogTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.path = os.path.join(self.directory.name, "sightings.jsonl")
+
+    def records(self):
+        with open(self.path, encoding="utf-8") as stream:
+            return [json.loads(line) for line in stream.read().splitlines()]
+
+    def test_records_a_sighting_when_it_leaves_the_live_list_and_the_rest_at_close(self):
+        log = SightingLog(self.path).open()
+        self.assertTrue(log.active)
+        log.observe([row("ABC123", 2.0, flight="LOT1 ", alt_baro=3000, gs=200, lat=1, lon=1,
+                         _range_nm=12.34, messages=5, squawk="1000"),
+                     row("DEF456", alt_baro="ground")], now=100, wall=1_700_000_000)
+        log.observe([row("ABC123", 0.0, flight="LOT1", alt_baro=35000, gs=450, _range_nm=60.0, messages=50,
+                         squawk="7700", emergency="general", r="SP-LAA", t="B738", desc="Boeing 737"),
+                     row("DEF456", alt_baro="ground", messages=2)], now=130, wall=1_700_000_030)
+        log.observe([row("DEF456", alt_baro="ground")], now=131, wall=1_700_000_031)
+        self.assertEqual((log.written, log.pending), (1, 1))
+        self.assertEqual(log.status(), "Aircraft log %s: 1 written, 1 open" % self.path)
+        log.close()
+        self.assertEqual((log.written, log.pending, log.active), (2, 0, False))
+        first, second = self.records()
+        self.assertEqual(first["hex"], "ABC123")
+        self.assertEqual(first["flight"], "LOT1")
+        self.assertEqual(first["flights"], ["LOT1"])
+        self.assertEqual(first["first_seen"], "2023-11-14T22:13:18Z")
+        self.assertEqual(first["last_seen"], "2023-11-14T22:13:50Z")
+        self.assertEqual(first["duration_s"], 32.0)
+        self.assertEqual((first["max_alt_baro_ft"], first["min_alt_baro_ft"]), (35000, 3000))
+        self.assertEqual((first["max_gs_kt"], first["messages"]), (450, 50))
+        self.assertEqual((first["min_range_nm"], first["max_range_nm"]), (12.3, 60.0))
+        self.assertEqual(first["squawks"], ["1000", "7700"])
+        self.assertEqual(first["emergency"], ["general"])
+        self.assertEqual((first["registration"], first["type"], first["description"]),
+                         ("SP-LAA", "B738", "Boeing 737"))
+        self.assertTrue(first["positioned"])
+        self.assertFalse(first["ground"])
+        self.assertEqual(second["hex"], "DEF456")
+        self.assertTrue(second["ground"])
+        self.assertFalse(second["positioned"])
+        self.assertIsNone(second["flight"])
+        self.assertEqual(second["max_alt_baro_ft"], None)
+        self.assertEqual(second["messages"], 2)
+        self.assertEqual(second["duration_s"], 31.0)
+
+    def test_reception_gaps_neither_close_nor_extend_sightings(self):
+        log = SightingLog(self.path).open()
+        log.observe([row("ABC123", alt_baro=1000)], now=100, wall=1000)
+        log.observe([], now=101, wall=1001, available=False)
+        log.observe([row("ZZZZZZ")], now=102, wall=1002, available=False)
+        self.assertEqual((log.written, log.pending), (0, 1))
+        log.observe([row("ABC123", alt_baro=2000)], now=150, wall=1050)
+        log.observe([], now=151, wall=1051)
+        self.assertEqual(log.written, 1)
+        record = self.records()[0]
+        self.assertEqual(record["duration_s"], 50.0)
+        self.assertEqual(record["max_alt_baro_ft"], 2000)
+        log.close()
+        self.assertEqual(len(self.records()), 1)
+
+    def test_text_fields_are_cleaned_and_bounded(self):
+        log = SightingLog(self.path).open()
+        rows = [row("ABC123", flight="F%02d  " % n, squawk="%04d" % n) for n in range(12)]
+        for n, item in enumerate(rows):
+            log.observe([item], now=100 + n, wall=1000 + n)
+        log.observe([], now=200, wall=1100)
+        record = self.records()[0]
+        self.assertEqual(len(record["flights"]), 8)
+        self.assertEqual(record["flights"][0], "F00")
+        self.assertEqual(record["flight"], "F07")
+        self.assertEqual(len(record["squawks"]), 8)
+        log.close()
+
+    def test_write_failure_disables_the_log_and_reports_once(self):
+        log = SightingLog(self.path).open()
+        log.observe([row("ABC123")], now=100, wall=1000)
+        with patch.object(log._file, "write", side_effect=OSError("disk full")):
+            log.observe([], now=101, wall=1001)
+        self.assertFalse(log.active)
+        self.assertIn("disk full", log.error)
+        self.assertEqual(log.status(), log.error)
+        log.observe([row("DEF456")], now=102, wall=1002)
+        self.assertEqual(log.pending, 0)
+        log.close()
+        self.assertEqual(log.written, 0)
+        self.assertEqual(self.records(), [])
+
+    def test_unopenable_paths_fail_early(self):
+        with self.assertRaises(HogError):
+            SightingLog(self.directory.name).open()
+        for invalid in ("", "a\0b", None, 3):
+            with self.assertRaises(HogError):
+                SightingLog(invalid)
+        unopened = SightingLog(self.path)
+        self.assertFalse(unopened.active)
+        unopened.observe([row("ABC123")], now=1, wall=1)
+        unopened.close()
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_close_without_sightings_keeps_an_empty_file(self):
+        log = SightingLog(self.path).open()
+        log.observe([], now=1, wall=1)
+        log.close()
+        log.close()
+        self.assertEqual(self.records(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -50,3 +50,31 @@ class Membership:
         self._source_time = snapshot.source_time
         self._observed_at = now
         return tuple(event for event, changed in (("arrived", arrived), ("left", left)) if changed)
+
+
+class Alerts:
+    """Report each live aircraft's broadcast emergency or IDENT once per episode.
+
+    Reception gaps keep the known episodes, so a decoder restart does not
+    repeat them. A contact that leaves the live list and later returns with
+    the same code is a new episode and is reported again.
+    """
+
+    def __init__(self):
+        self._active = {}
+
+    def update(self, rows, *, available=True):
+        if not available:
+            return ()
+        events = []
+        current = {}
+        for row in rows:
+            state = aircraft_view.alert(row)
+            address = row.get("hex")
+            if state is None or not isinstance(address, str):
+                continue
+            current[address] = state
+            if self._active.get(address) != state:
+                events.append((address, *state))
+        self._active = current
+        return tuple(events)

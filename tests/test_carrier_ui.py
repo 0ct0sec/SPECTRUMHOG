@@ -185,8 +185,10 @@ class CarrierUITests(unittest.TestCase):
                     s.live, s.live_f0, s.live_f1, "snap", time.monotonic())
                 app.draw()
                 self.assertTrue(app.signals)
-                self.assertTrue(all(p.hint is None for p in app.signals))
+                labels = {p.hint.label for p in app.signals if p.hint is not None}
+                self.assertLessEqual(labels, {"Wi-Fi?"}, labels)
                 self.assertNotIn("LoRa/ELRS?", app.scr.dump_text())
+                self.assertNotIn("BT/BLE?", app.scr.dump_text())
 
     def test_carrier_flag_has_priority_over_colliding_channel_marker(self):
         app = self.app(C5_PROFILE)
@@ -212,3 +214,139 @@ class CarrierUITests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CarrierEvidenceUITests(unittest.TestCase):
+    """Hints use the raw bins and the retained history of the same acquisition."""
+
+    def app(self, band="fm", centre=98.0, size=(124, 27)):
+        app = App(lambda: None, headless=True, size=size)
+        self.addCleanup(app.scr.out.close)
+        s = app.state
+        s.profile = AIOV2_PROFILE
+        configure_start(s, band, "LIVE")
+        s.connected = True
+        s.centre_mhz = centre
+        return app
+
+    def acquire(self, app, signals, acquired_at=None, row=True):
+        """Publish one spectrum and hand its waterfall row to the frame."""
+        s = app.state
+        span = s.profile.rates[s.rate] / 1e6
+        half_bin = span / (2 * s.nfft)
+        s.live_f0 = s.centre_mhz - span / 2 - half_bin
+        s.live_f1 = s.centre_mhz + span / 2 - half_bin
+        frequencies = measure.bin_mhz(s.nfft, s.live_f0, s.live_f1)
+        s.live = np.full(s.nfft, -60.0)
+        for centre, width, level in signals:
+            s.live[np.abs(frequencies - centre) <= width / 2] = level
+        s.live_rows += 1
+        acquired_at = time.monotonic() if acquired_at is None else acquired_at
+        s.live_measurement = app.engine._measure_spectrum(s.live, s.live_f0, s.live_f1, "snap", acquired_at)
+        if row:
+            s.wf_acc = s.live.copy()
+            s.wf_acquired_at = acquired_at
+        app._wf_last = 0.0
+        app.draw()
+
+    def hint(self, app, mhz):
+        return next(p.hint for p in app.signals if abs(p.mhz - mhz) < 0.05)
+
+    def test_evidence_panel_lists_the_measured_evidence(self):
+        app = self.app(size=(80, 24))
+        self.acquire(app, [(98.3, 0.15, -20)])
+        # The first frame has no retained row, so the station's spread is unknown.
+        self.assertIsNone(self.hint(app, 98.3))
+        self.acquire(app, [(98.3, 0.15, -20)])
+        hint = self.hint(app, 98.3)
+        self.assertEqual(hint.label, "FM bcast?")
+        app.handle_key("s")
+        app.handle_key("i")
+        self.assertEqual(app.overlay_kind, "signal_info")
+        text = " ".join(app.overlay.lines)
+        for expected in ("FM bcast?", "- In 87.5-108 MHz.", "- Width 150 kHz at -6 dB",
+                         "- On the 100 kHz channel grid", "- Spread over 150 kHz", "History too short"):
+            self.assertIn(expected, text)
+        for index, line in enumerate(app.overlay.lines):
+            app.overlay.scroll = index
+            app.draw()
+            self.assertIn(line.strip()[:40], app.scr.dump_text())
+
+    def test_history_of_the_same_acquisition_decides_steady_presence(self):
+        app = self.app()
+        now = time.monotonic()
+        for index in range(6):
+            self.acquire(app, [(98.3, 0.15, -20)], acquired_at=now - 6.0 + 0.3 * index)
+        hint = self.hint(app, 98.3)
+        self.assertEqual(hint.label, "FM bcast?")
+        self.assertTrue(any(line.startswith("Present in 100%") and "steady" in line
+                            for line in hint.evidence), hint.evidence)
+        # The station keeps dropping out of the retained rows: not broadcast.
+        for index in range(12):
+            self.acquire(app, [(98.3, 0.15, -20)] if index % 4 == 0 else [],
+                         acquired_at=now - 4.0 + 0.3 * index)
+        self.acquire(app, [(98.3, 0.15, -20)], acquired_at=now - 0.1)
+        self.assertIsNone(self.hint(app, 98.3))
+        # Rows older than the window no longer count.
+        self.assertTrue(all(now - t <= measure.ACTIVITY_WINDOW_S
+                            for t in app.wf.recent(now, measure.ACTIVITY_WINDOW_S)[1]))
+
+    def test_retuning_restarts_the_presence_history(self):
+        app = self.app()
+        now = time.monotonic()
+        for index in range(6):
+            self.acquire(app, [(98.3, 0.15, -20)], acquired_at=now - 1.5 + 0.3 * index)
+        self.assertTrue(any("steady" in line for line in self.hint(app, 98.3).evidence))
+        app.engine.post("tune", 99.0)
+        app.engine._drain_cmds()
+        app.draw()
+        self.assertEqual(app.signals, [])
+        self.acquire(app, [(99.3, 0.15, -20)], acquired_at=now - 0.3)
+        self.assertIsNone(self.hint(app, 99.3), "no row of the new acquisition yet")
+        self.acquire(app, [(99.3, 0.15, -20)], acquired_at=now - 0.1)
+        hint = self.hint(app, 99.3)
+        self.assertEqual(hint.label, "FM bcast?")
+        self.assertIn("History too short to judge whether it stays on.", hint.evidence)
+        self.assertEqual(app.wf.count, 2)
+
+    def test_clearing_history_forgets_presence(self):
+        app = self.app()
+        now = time.monotonic()
+        for index in range(6):
+            self.acquire(app, [(98.3, 0.15, -20)], acquired_at=now - 1.5 + 0.3 * index)
+        self.assertTrue(any("steady" in line for line in self.hint(app, 98.3).evidence))
+        app.handle_key("x")
+        self.acquire(app, [(98.3, 0.15, -20)], acquired_at=now - 0.3)
+        self.assertIsNone(self.hint(app, 98.3))
+        self.acquire(app, [(98.3, 0.15, -20)], acquired_at=now - 0.1)
+        self.assertIn("History too short to judge whether it stays on.", self.hint(app, 98.3).evidence)
+
+    def test_rippled_block_is_one_labelled_signal_on_the_rtl(self):
+        app = self.app(band="fm", centre=211.6)
+        s = app.state
+        span = s.profile.rates[s.rate] / 1e6
+        half_bin = span / (2 * s.nfft)
+        s.live_f0 = s.centre_mhz - span / 2 - half_bin
+        s.live_f1 = s.centre_mhz + span / 2 - half_bin
+        frequencies = measure.bin_mhz(s.nfft, s.live_f0, s.live_f1)
+        rng = np.random.default_rng(3)
+        s.live = np.full(s.nfft, -60.0) + rng.normal(0, 0.8, s.nfft)
+        block = np.abs(frequencies - 211.648) <= 0.768
+        s.live[block] = -25 + rng.normal(0, 1.5, block.sum())
+        s.live[np.abs(frequencies - 211.5) <= 0.004] = -36
+        s.live_rows += 1
+        s.live_measurement = app.engine._measure_spectrum(s.live, s.live_f0, s.live_f1, "snap", time.monotonic())
+        app.draw()
+        self.assertEqual(len(app.signals), 1)
+        self.assertEqual(app.signals[0].hint.label, "DAB?")
+        self.assertIn("DAB?", app.scr.dump_text())
+
+    def test_narrow_carriers_keep_their_own_labels_beside_a_block(self):
+        app = self.app(band="air", centre=121.0)
+        self.acquire(app, [(121.5, 0.004, -20), (120.5, 0.004, -30)])
+        self.assertEqual(self.hint(app, 121.5).label, "Airband?")
+        self.assertEqual(self.hint(app, 120.5).label, "Airband?")
+        app.handle_key("s")
+        app.draw()
+        self.assertEqual(sum("Airband?" in line for line in app.overlay.lines), 2)
+        self.assertIn("Airband?", app.scr.dump_text())

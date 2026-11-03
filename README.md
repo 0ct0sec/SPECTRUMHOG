@@ -1142,3 +1142,36 @@ ADS-B streams at 2.4 MS/s through readsb. The per-step timing is in
 
 GPL-3.0. The firmware is a derivative of GPL-3.0 work by ESPARGOS and ESPsoup;
 see `NOTICE` and `firmware/NOTICE`.
+
+## Carrier rules
+
+| Label | Where | What has to fit |
+| --- | --- | --- |
+| `FM bcast?` | 87.5–108 MHz | plateau ≤ 300 kHz, occupied ≤ 450 kHz, spread ≥ 40 kHz over the retained rows, present in at least 80 % of them; the 100 kHz grid is noted when it fits |
+| `VOR/ILS?` | 108–117.975 MHz | ≤ 30 kHz plateau, occupied ≤ 35 kHz, 50 kHz grid, crest ≥ +2 dB, present in at least 80 % of rows |
+| `ACARS?` | 129.125, 130.025, 131.525, 131.550, 131.725, 131.825 MHz (±4 kHz) | ≤ 12 kHz plateau, occupied ≤ 22 kHz, crest ≥ +2 dB |
+| `Airband?` | 118–137 MHz | ≤ 12 kHz plateau, occupied ≤ 22 kHz, crest ≥ +2 dB; the 8.33 kHz grid is noted when it fits |
+| `Wx sat?` | 137.1, 137.5, 137.62, 137.9, 137.9125 MHz (±30 kHz) | 15–200 kHz plateau |
+| `APRS?` | 144.390, 144.640, 144.800, 145.175 MHz (±4 kHz) | ≤ 16 kHz plateau, occupied ≤ 30 kHz |
+| `2m NFM?` | 144–148 MHz | ≤ 16 kHz plateau, occupied ≤ 30 kHz, 12.5 kHz grid |
+| `AIS?` | 161.975, 162.025 MHz (±5 kHz) | ≤ 20 kHz plateau, occupied ≤ 30 kHz |
+| `Marine?` | 156–162.025 MHz | ≤ 16 kHz plateau, occupied ≤ 30 kHz, 25 kHz grid |
+| `DAB?` | Band III block centres 5A–13F (±350 kHz) | 0.9–1.8 MHz plateau, occupied ≤ 2 MHz, crest ≤ −2 dB, present in at least 80 % of rows |
+| `TETRA?` | 380–400, 410–430, 450–470 MHz | 12–35 kHz plateau, occupied 18–50 kHz, 25 kHz grid with the 12.5 kHz offset, crest ≤ −2 dB; steady presence is noted, not required |
+| `LoRa/ELRS?` | 433.1–434.45, 863.275–869.575 or 903.5–926.9 MHz | 350–650 kHz plateau |
+| `LoRa/ELRS?` | 2400.4–2479.4 MHz | 550–1000 kHz plateau; hopping is noted |
+| `LoRa?` | 433.05–434.79, 863–870 or 902–925 MHz | 100–300 kHz plateau, crest ≤ −2 dB |
+| `LPD433?` | 433.075–434.775 MHz | ≤ 16 kHz plateau, occupied ≤ 30 kHz, 25 kHz grid from 433.075 MHz |
+| `ISM 433?` | 433.05–434.79 MHz | 16–400 kHz plateau |
+| `PMR446?` | 446.00625–446.19375 MHz | ≤ 16 kHz plateau, occupied ≤ 30 kHz, 12.5 kHz grid from 446.00625 MHz |
+| `FRS/GMRS?` | 462.550–462.725 or 467.550–467.725 MHz | ≤ 16 kHz plateau, occupied ≤ 30 kHz, 12.5 kHz grid from 462.550 MHz |
+| `ISM 868?` | 863–870 MHz | 10–350 kHz plateau |
+| `GSM?` | 921–960 MHz | 80–260 kHz plateau, occupied 150–800 kHz, 200 kHz grid, crest ≤ −2 dB; steady presence is noted, not required |
+| `Mode S?` | 1030 or 1090 MHz (±500 kHz) | 0.4–2.5 MHz plateau |
+| `BT/BLE?` | 2401.5–2480.5 MHz | 0.6–1.5 MHz plateau, integer-MHz grid; hopping is noted |
+| `Zigbee?` | 802.15.4 channels 11–26, 2405–2480 MHz on 5 MHz centres (±500 kHz) | 1.2–3.2 MHz plateau, crest ≤ −2 dB |
+| `Wi-Fi?` | 2.4 and 5 GHz 20 MHz channel centres (±1 MHz) | 14–23 MHz plateau, crest ≤ −2 dB |
+| `Wi-Fi 40?` | 2.4 GHz centres 2422–2462 MHz and 5 GHz 40 MHz centres (±1.5 MHz) | 30–44 MHz plateau, crest ≤ −2 dB |
+| `Wi-Fi 80?` | 5 GHz 80 MHz centres (±2 MHz) | 60–88 MHz plateau, crest ≤ −2 dB |
+| `Wi-Fi 160?` | 5 GHz 160 MHz centres (±2 MHz) | 120–170 MHz plateau, crest ≤ −2 dB |
+| `VTX?` | 5.8 GHz A/B/E/F/R presets (±1 MHz) | 0.3–12 MHz plateau, present in at least 80 % of rows |

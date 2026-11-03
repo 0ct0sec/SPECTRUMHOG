@@ -10,6 +10,7 @@ Levels are the firmware's relative dB, not calibrated dBm. The noise floor is
 from __future__ import annotations
 
 import collections
+import math
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import TYPE_CHECKING, Optional, Sequence
@@ -29,6 +30,21 @@ FLOOR_RISE = 0.05       # per sweep, toward a higher floor (gain, temperature)
 OCC_WINDOW_S = 8.0
 PEAK_LIMIT = 16
 AXIS_MARKS = 8
+OCCUPIED_DB = 20.0      # a peak's occupied extent stays within this of its top bin
+ACTIVITY_WINDOW_S = 8.0  # history used for a peak's presence and hopping evidence
+ACTIVITY_MIN_ROWS = 4   # fewer retained rows say nothing about duty
+ACTIVITY_MIN_S = 1.0    # a shorter history says nothing about duty
+WIDE_SMOOTH_MHZ = 0.1   # coarse pass that keeps rippled blocks whole on narrow spans
+WIDE_PEAK_MHZ = 0.3     # coarse-pass peaks this wide replace the fragments inside them
+# Bands whose users are all wide (FM broadcast, Band III DAB), with the
+# coarse plateau widths a block may have there: a short capture of a
+# modulated FM station is a ragged hump that the fine pass breaks into
+# pieces, and no 25 kHz channel lives there, so the coarse pass may take over
+# from a narrower plateau; a hump wider than one station is two stations.
+WIDE_BANDS = ((87.5, 108.0, 0.05, 0.3), (174.0, 240.0, 0.05, None))
+WIDE_GAP_DB = 15.0       # a run of raw bins this far under a coarse block's level splits it
+WIDE_BAND_GAP_DB = 25.0  # a modulated FM station is ragged, so its block tolerates deeper gaps
+WIDE_GAP_BINS = 4
 
 # (channel, centre MHz, width MHz). 5 GHz centres are 5000 + 5 * channel.
 WIFI_24 = tuple((ch, 2407 + 5 * ch, 20) for ch in range(1, 14)) + ((14, 2484, 20),)
@@ -46,6 +62,49 @@ class Peak:
     near: str = ""
     hint: CarrierHint | None = None
     edge_clipped: bool = False  # Measured support touches a span edge or missing bins.
+
+
+@dataclass(frozen=True)
+class Shape:
+    """Raw-bin shape of one detected peak, for the carrier classifier.
+
+    `occupied_mhz` is the contiguous extent around the strongest bin that
+    stays within OCCUPIED_DB of it and above the detection threshold. It
+    is wider than the peak picker's plateau for a carrier with sidebands
+    and about the same for a flat block. `crest_db` is the power of the
+    strongest bin plus its stronger neighbour (a carrier can straddle two
+    bins) relative to the rest of that extent; for an extent of one or two
+    bins the first bins outside stand in for the rest. A dominant carrier
+    gives a positive crest (AM at full modulation is +3 dB), a flat digital
+    block a clearly negative one.
+    """
+    level_db: float
+    occupied_mhz: float
+    crest_db: float
+    clipped: bool = False  # The extent reached a span edge or a missing bin.
+
+
+@dataclass(frozen=True)
+class Activity:
+    """How one detected peak behaved over recently acquired spectra.
+
+    `presence` is the fraction of retained rows in which the peak's own
+    bins cleared the detection threshold. `hops` counts distinct other
+    positions where a burst of similar width appeared while this one was
+    quiet, which is what a frequency-hopping link looks like on a span
+    that contains several of its channels. `spread_mhz` is the occupied
+    extent measured on the max-hold of the rows, which shows a modulated
+    carrier's whole excursion where one short capture shows a sliver.
+    """
+    presence: float
+    seconds: float
+    rows: int
+    hops: int = 0
+    spread_mhz: float = 0.0  # occupied extent of the max-held rows: a modulated carrier's full excursion
+
+    @property
+    def known(self) -> bool:
+        return self.rows >= ACTIVITY_MIN_ROWS and self.seconds >= ACTIVITY_MIN_S
 
 
 @dataclass(frozen=True)
@@ -261,6 +320,179 @@ def find_peaks(db, f0: float, f1: float, *, floor_db: Optional[float] = None,
         ))
     peaks.sort(key=lambda p: -p.level_db)
     return peaks[:limit]
+
+
+def wide_band(f0: float, f1: float) -> Optional[tuple]:
+    """The WIDE_BANDS entry the span lies inside, if any."""
+    return next((band for band in WIDE_BANDS if band[0] <= f0 and f1 <= band[1]), None)
+
+
+def wide_peak_threshold(f0: float, f1: float) -> float:
+    """Coarse-pass plateau width from which a block replaces its fragments."""
+    band = wide_band(f0, f1)
+    return band[2] if band else WIDE_PEAK_MHZ
+
+
+def merge_wide_peaks(narrow: list, wide: list, f0: float, f1: float, *, db=None,
+                     threshold_db: Optional[float] = None, gap_db: Optional[float] = None,
+                     gap_bins: int = WIDE_GAP_BINS, limit: int = PEAK_LIMIT) -> list:
+    """Combine a fine-smoothed pick with a coarse one for wide, rippled blocks.
+
+    A short median keeps narrow carriers but lets noise dips split a flat
+    OFDM block into fragments. Every coarse-pass peak at least
+    wide_peak_threshold(f0, f1) wide replaces the fine-pass peaks whose
+    centres lie inside it or within half the coarse median of its edges;
+    the other fine-pass peaks are kept as they were. Given the raw
+    spectrum and its detection threshold, a block only counts when no
+    `gap_bins` raw bins in a row under its plateau fall `gap_db` below its
+    level (or under the threshold): averaged noise dips are shallow and
+    one or two bins wide, while the gaps between adjacent channels, or
+    the quantisation floor around one strong tone, are deep and wider, so
+    a cluster of carriers that the coarse median smears into one hump
+    keeps its individual carriers. A modulated FM station is ragged inside
+    its own band, so the wide bands allow deeper gaps, and a hump wider
+    than the band's widest user is two of them and is not taken.
+    """
+    band = wide_band(f0, f1)
+    if gap_db is None:
+        gap_db = WIDE_BAND_GAP_DB if band else WIDE_GAP_DB
+    widest = band[3] if band else None
+    blocks = [p for p in wide if p.width_mhz >= wide_peak_threshold(f0, f1)
+              and (widest is None or p.width_mhz <= widest)]
+    if blocks and db is not None and threshold_db is not None and f1 > f0:
+        work = np.asarray(db, dtype=float)
+        n = len(work)
+        contiguous = []
+        for block in blocks:
+            a, b = _peak_bins(n, f0, f1, block)
+            inside = work[a:b]
+            low = ~(np.isfinite(inside) & (inside >= max(block.level_db - gap_db, threshold_db)))
+            padded = np.r_[False, low, False]
+            edges = np.flatnonzero(padded[1:] != padded[:-1])
+            longest = int((edges[1::2] - edges[::2]).max()) if edges.size else 0
+            if longest < gap_bins:
+                contiguous.append(block)
+        blocks = contiguous
+    if not blocks:
+        return list(narrow)[:limit]
+    reach = WIDE_SMOOTH_MHZ / 2.0
+    kept = [p for p in narrow
+            if not any(abs(p.mhz - block.mhz) <= block.width_mhz / 2.0 + reach for block in blocks)]
+    merged = kept + blocks
+    merged.sort(key=lambda p: -p.level_db)
+    return merged[:limit]
+
+
+def _peak_bins(n: int, f0: float, f1: float, peak) -> tuple:
+    """Bin index range [a, b) covered by the peak picker's plateau width."""
+    freqs = bin_mhz(n, f0, f1)
+    a = int(np.searchsorted(freqs, peak.mhz - peak.width_mhz / 2.0, side="left"))
+    b = int(np.searchsorted(freqs, peak.mhz + peak.width_mhz / 2.0, side="right"))
+    a = max(0, min(a, n - 1))
+    return a, max(a + 1, min(b, n))
+
+
+def peak_shape(db, f0: float, f1: float, peak, floor_db: float, *,
+               snr_db: float = SNR_DB, occupied_db: float = OCCUPIED_DB) -> Optional[Shape]:
+    """Occupied width and crest of one peak from the raw (unsmoothed) bins.
+
+    The extent walks outwards from the strongest bin inside the peak's
+    plateau while bins stay above max(top - occupied_db, floor + snr_db).
+    Missing bins and span edges stop it and mark the shape clipped.
+    """
+    work = np.asarray(db, dtype=float)
+    n = len(work)
+    if n < 5 or not (f1 > f0) or not np.isfinite(floor_db):
+        return None
+    a, b = _peak_bins(n, f0, f1, peak)
+    seg = work[a:b]
+    if not np.isfinite(seg).any():
+        return None
+    top = a + int(np.nanargmax(seg))
+    level = float(work[top])
+    cutoff = max(level - occupied_db, floor_db + snr_db)
+    lo = hi = top
+    clipped = False
+    # A single bin under the cutoff inside a rippled block is noise, not
+    # the edge of the signal; two in a row end the extent.
+    while True:
+        if lo == 0:
+            clipped = True
+            break
+        value = work[lo - 1]
+        if not np.isfinite(value):
+            clipped = True
+            break
+        if value < cutoff and not (lo >= 2 and np.isfinite(work[lo - 2]) and work[lo - 2] >= cutoff):
+            break
+        lo -= 1
+    while True:
+        if hi == n - 1:
+            clipped = True
+            break
+        value = work[hi + 1]
+        if not np.isfinite(value):
+            clipped = True
+            break
+        if value < cutoff and not (hi + 2 < n and np.isfinite(work[hi + 2]) and work[hi + 2] >= cutoff):
+            break
+        hi += 1
+    extent = work[lo:hi + 1]
+    linear = 10.0 ** (np.clip(extent, -300.0, 100.0) / 10.0)
+    at = top - lo
+    neighbours = [linear[i] for i in (at - 1, at + 1) if 0 <= i < linear.size]
+    top_power = linear[at] + (max(neighbours) if neighbours else 0.0)
+    rest = float(linear.sum() - top_power)
+    if rest <= 0.0:
+        outside = [work[i] for i in (lo - 1, hi + 1) if 0 <= i < n and np.isfinite(work[i])]
+        rest = float(sum(10.0 ** (np.clip(value, -300.0, 100.0) / 10.0) for value in outside))
+    crest = 10.0 * math.log10(top_power / rest) if rest > 0.0 else 0.0
+    bin_w = (f1 - f0) / n
+    return Shape(level, float(extent.size * bin_w), float(crest), clipped)
+
+
+def peak_activity(rows, times, f0: float, f1: float, peak, floor_db: float, now: float, *,
+                  snr_db: float = SNR_DB, window_s: float = ACTIVITY_WINDOW_S) -> Optional[Activity]:
+    """Presence and hopping evidence for one peak over retained spectra.
+
+    `rows` are spectra at the current bin layout with acquisition `times`.
+    Rows older than `window_s` or from the future are ignored. Hops are
+    counted only when the peak spans at least three bins, so single noisy
+    bins cannot pose as other channels.
+    """
+    work = np.asarray(rows, dtype=float)
+    stamps = np.asarray(times, dtype=float)
+    if (work.ndim != 2 or work.shape[0] == 0 or work.shape[0] != stamps.shape[0]
+            or work.shape[1] < 5 or not (f1 > f0) or not np.isfinite(floor_db)):
+        return None
+    age = now - stamps
+    keep = (age >= 0) & (age <= window_s)
+    if not keep.any():
+        return None
+    work, age = work[keep], age[keep]
+    n = work.shape[1]
+    a, b = _peak_bins(n, f0, f1, peak)
+    thr = floor_db + snr_db
+    finite = np.where(np.isfinite(work), work, -np.inf)
+    present = finite[:, a:b].max(axis=1) >= thr
+    hops = 0
+    width_bins = b - a
+    held = peak_shape(finite.max(axis=0), f0, f1, peak, floor_db, snr_db=snr_db)
+    spread = held.occupied_mhz if held is not None and not held.clipped else 0.0
+    quiet = finite[~present]
+    if width_bins >= 3 and quiet.shape[0]:
+        padded = np.zeros((quiet.shape[0], n + 2), dtype=bool)
+        padded[:, 1:-1] = quiet >= thr
+        flat = padded.ravel()
+        edges = np.flatnonzero(flat[1:] != flat[:-1]) + 1
+        starts, ends = edges[::2], edges[1::2]
+        lengths = ends - starts
+        stride = n + 2
+        centres = (starts % stride + ends % stride) / 2.0 - 1.0
+        ok = ((lengths >= max(2, 0.5 * width_bins)) & (lengths <= 1.6 * width_bins)
+              & (np.abs(centres - (a + b - 1) / 2.0) > width_bins))
+        hops = int(np.unique(np.rint(centres[ok] / width_bins)).size)
+    return Activity(float(present.mean()), float(age.max()), int(work.shape[0]), hops, float(spread))
 
 
 def band_channels(f0: float, f1: float) -> Sequence:

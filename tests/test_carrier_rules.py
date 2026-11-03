@@ -7,7 +7,7 @@ import numpy as np
 
 from hog import carriers, measure
 from hog.carriers import RULES, classify_peak
-from hog.measure import Activity, Peak, Shape, bin_mhz, find_peaks, merge_wide_peaks
+from hog.measure import Activity, Peak, Shape, bin_mhz
 
 
 def synth(centre, span, n, signals, floor=-60.0, seed=0):
@@ -62,23 +62,11 @@ def hints(centre, span, n, signals, *, profile="aiov2", history=None, now=100.0,
     """Run the app's measurement chain on a synthetic spectrum."""
     f0, f1, db = synth(centre, span, n, signals)
     floor_db = measure.noise_floor_db(db) if floor is None else floor
-    if profile == "aiov2":
-        peaks = merge_wide_peaks(
-            find_peaks(db, f0, f1, floor_db=floor_db, smooth_mhz=3 * (f1 - f0) / n),
-            find_peaks(db, f0, f1, floor_db=floor_db, smooth_mhz=measure.WIDE_SMOOTH_MHZ),
-            f0, f1, db=db, threshold_db=floor_db + measure.SNR_DB)
-    else:
-        peaks = find_peaks(db, f0, f1, floor_db=floor_db, smooth_mhz=measure.SMOOTH_MHZ)
-    out = []
-    for peak in peaks:
-        shape = measure.peak_shape(db, f0, f1, peak, floor_db)
-        activity = None
-        if history is not None:
-            rows, times = history(db)
-            activity = measure.peak_activity(rows, times, f0, f1, peak, floor_db, now)
-        out.append((peak, classify_peak(peak, bin_mhz=(f1 - f0) / n, f0=f0, f1=f1,
-                                        shape=shape, activity=activity)))
-    return out
+    rows = None
+    if history is not None:
+        rows = measure.RowHistory(*history(db), now)
+    return [(item.peak, item.hint) for item in carriers.label_peaks(
+        db, f0, f1, floor_db, rtl=profile == "aiov2", history=rows, now=now)]
 
 
 AIO = dict(span=2.4, n=1024)
@@ -103,7 +91,8 @@ class RuleTableTests(unittest.TestCase):
     def test_channel_tables_match_published_centres(self):
         dab = dict(carriers._dab_centres())
         self.assertEqual(len(dab), 38)
-        for name, mhz in (("DAB 5A", 174.928), ("DAB 6A", 181.936), ("DAB 8A", 196.736),
+        for name, mhz in (("DAB 5A", 174.928), ("DAB 6A", 181.936), ("DAB 7D", 194.064),
+                          ("DAB 8A", 195.936), ("DAB 8D", 201.072), ("DAB 9A", 202.928),
                           ("DAB 10B", 211.648), ("DAB 12C", 227.36), ("DAB 13D", 235.776),
                           ("DAB 13F", 239.2)):
             self.assertAlmostEqual(dab[name], mhz, places=3)

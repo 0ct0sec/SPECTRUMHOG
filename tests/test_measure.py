@@ -418,9 +418,6 @@ class OverlayTests(unittest.TestCase):
         self.assertIn("remembered", text)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class ShapeTests(unittest.TestCase):
     def spectrum(self):
@@ -556,6 +553,36 @@ class ActivityTests(unittest.TestCase):
         self.assertIsNone(RowHistory(rows, times, 50.0).finite)
         self.assertEqual(RowHistory(rows, times, 100.0, window_s=0.5).rows, 3)
 
+    def test_one_noise_bin_in_a_wide_footprint_is_not_presence(self):
+        f0, f1, n = 210.4, 212.8, 1024
+        freqs = bin_mhz(n, f0, f1)
+        rng = np.random.default_rng(7)
+        block = np.abs(freqs - 211.648) <= 0.768
+        rows, times = [], []
+        for index in range(10):
+            row = np.full(n, -60.0) + rng.normal(0, 1.5, n)
+            if index % 2 == 0:
+                row[block] = -25 + rng.normal(0, 1.5, block.sum())
+            else:
+                row[int(rng.integers(0, n))] = -40   # one bin well above floor + 8
+            rows.append(row)
+            times.append(100.0 - 0.2 * index)
+        peak = Peak(211.648, -25, 1.536, 35, -60)
+        activity = peak_activity(np.stack(rows), np.array(times), f0, f1, peak, -60, 100.0)
+        self.assertEqual(activity.presence, 0.5)
+
+    def test_a_steady_neighbour_is_not_a_hop(self):
+        rows, times = self.rows([121.5, None, 121.5, None, 121.5, None, 121.5, None])
+        freqs = bin_mhz(1024, 120.0, 122.4)
+        for row in rows:
+            row[np.abs(freqs - 120.5) <= 0.01] = -30   # on the air in every row
+        rows[1][np.abs(freqs - 120.9) <= 0.01] = -30    # a real hop while the peak is quiet
+        rows[5][np.abs(freqs - 120.9) <= 0.01] = -30
+        peak = Peak(121.5, -30, 0.02, 30, -60)
+        activity = peak_activity(rows, times, 120.0, 122.4, peak, -60, 100.0)
+        self.assertEqual(activity.presence, 0.5)
+        self.assertEqual(activity.hops, 1)
+
     def test_window_rows_and_time_span_decide_whether_duty_is_known(self):
         rows, times = self.rows([121.5] * 3)
         peak = Peak(121.5, -30, 0.02, 30, -60)
@@ -648,8 +675,34 @@ class WidePeakMergeTests(unittest.TestCase):
         # Without the raw spectrum the coarse block is taken on its width alone.
         self.assertLess(len(merge_wide_peaks(fine, coarse, f0, f1)), 16)
 
+    def test_a_lopsided_block_is_judged_over_its_measured_extent(self):
+        # A faded block: the top of the smoothed plateau sits in its unfaded
+        # part, so its centre is off the middle of the extent; the gap check
+        # must look at the extent, not at a window around the centre.
+        f0, f1, n = 210.4, 212.8, 1024
+        freqs = bin_mhz(n, f0, f1)
+        rng = np.random.default_rng(9)
+        db = np.full(n, -60.0) + rng.normal(0, 0.8, n)
+        block = np.abs(freqs - 211.648) <= 0.768
+        db[block] = -25 + rng.normal(0, 1.5, block.sum())
+        faded = (freqs > 211.9) & block
+        db[faded] -= 5.0
+        coarse = find_peaks(db, f0, f1, floor_db=-60, smooth_mhz=WIDE_SMOOTH_MHZ)
+        wide = max(coarse, key=lambda p: p.width_mhz)
+        self.assertGreater(wide.width_mhz, 1.4)
+        self.assertLess(wide.mhz, 211.6, "the top centre sits in the unfaded part")
+        self.assertAlmostEqual((wide.lo_mhz + wide.hi_mhz) / 2, 211.648, delta=0.02)
+        fine = find_peaks(db, f0, f1, floor_db=-60, smooth_mhz=3 * (f1 - f0) / n)
+        merged = merge_wide_peaks(fine, coarse, f0, f1, db=db, threshold_db=-52)
+        self.assertIn(wide, merged)
+        self.assertTrue(all(abs(p.mhz - 211.648) > 0.8 for p in merged if p is not wide))
+
     def test_without_wide_blocks_the_fine_pass_is_returned(self):
         fine = [Peak(120.0, -30, 0.01, 30, -60), Peak(120.5, -35, 0.01, 25, -60)]
         coarse = [Peak(120.2, -30, 0.1, 30, -60)]
         self.assertEqual(merge_wide_peaks(fine, coarse, 119.0, 121.4), fine)
         self.assertEqual(merge_wide_peaks(fine, coarse, 119.0, 121.4, limit=1), fine[:1])
+
+
+if __name__ == "__main__":
+    unittest.main()

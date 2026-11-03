@@ -156,6 +156,22 @@ def continuous_params(rate: int, nfft: int):
     return rate, nfft, max(1, min(16, 4096 // nfft))
 
 
+def snapshot_spectrum(sp, aiov2: bool) -> tuple:
+    """dB bins and bin-edge bounds (MHz) of one snapshot spectrum.
+
+    The residual LO spur sits in the centre bins. Host FFT bin zero is at
+    -fs/2, while display and measurement bounds describe bin edges, so the
+    RTL-SDR's bounds shift by half a bin to align the centres without
+    resampling the FFT.
+    """
+    db = np.frombuffer(sp.bins, dtype="<i2").astype(float) / 100.0
+    m = len(db) // 2
+    db[m - 1:m + 2] = np.minimum(db[m - 1:m + 2], (db[m - 3] + db[m + 3]) / 2.0)
+    fs = sp.rate_hz / 1e6
+    half_bin = fs / (2 * sp.nfft) if aiov2 else 0.0
+    return db, sp.mhz - fs / 2.0 - half_bin, sp.mhz + fs / 2.0 - half_bin
+
+
 def _clamp_gain(index: int, limits: tuple[int, int, int]) -> int:
     lo, hi, step = limits
     return lo + (max(lo, min(hi, index)) - lo) // step * step
@@ -1933,16 +1949,10 @@ class Engine(threading.Thread):
         # The profile's period paces receivers whose snapshot returns in a few
         # milliseconds; the displayed rate is the paced one.
         period = max(dt, s.profile.live_period_s)
-        db = np.frombuffer(sp.bins, dtype="<i2").astype(float) / 100.0
-        m = len(db) // 2
-        db[m - 1:m + 2] = np.minimum(db[m - 1:m + 2], (db[m - 3] + db[m + 3]) / 2.0)
-        fs = sp.rate_hz / 1e6
-        # Host FFT bin zero is at -fs/2, while display/measurement bounds
-        # describe bin edges. Align their centres without resampling the FFT.
-        half_bin = fs / (2 * sp.nfft) if s.profile.key == "aiov2" else 0.0
+        db, f0, f1 = snapshot_spectrum(sp, s.profile.key == "aiov2")
         with self.lock:
             s.live = db
-            s.live_f0, s.live_f1 = sp.mhz - fs / 2.0 - half_bin, sp.mhz + fs / 2.0 - half_bin
+            s.live_f0, s.live_f1 = f0, f1
             s.live_rows += 1
             s.live_measurement = self._measure_spectrum(db, s.live_f0, s.live_f1, "snap", acquired_at)
             s.frames_per_s = 0.9 * s.frames_per_s + 0.1 / max(period, 1e-3) if s.frames_per_s else 1.0 / max(period, 1e-3)

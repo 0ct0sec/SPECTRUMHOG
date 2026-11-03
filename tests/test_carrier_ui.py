@@ -212,9 +212,6 @@ class CarrierUITests(unittest.TestCase):
         self.assertEqual(app.scr.dump_text().count("LoRa/ELRS?"), 2)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class CarrierEvidenceUITests(unittest.TestCase):
     """Hints use the raw bins and the retained history of the same acquisition."""
@@ -350,3 +347,7 @@ class CarrierEvidenceUITests(unittest.TestCase):
         app.draw()
         self.assertEqual(sum("Airband?" in line for line in app.overlay.lines), 2)
         self.assertIn("Airband?", app.scr.dump_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

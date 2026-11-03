@@ -25,6 +25,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from hog import carriers, measure  # noqa: E402
 from hog.__main__ import device_serial, frequency_correction  # noqa: E402
 from hog.aiov2 import AIOV2Radio  # noqa: E402
+from hog.engine import snapshot_spectrum  # noqa: E402
 from hog.proto import HogError  # noqa: E402
 from hog.radios import AIOV2_PROFILE  # noqa: E402
 
@@ -55,16 +56,6 @@ def parse_centres(tokens, span_mhz):
     return centres
 
 
-def spectrum_db(spectrum):
-    """The engine's conversion of a snapshot: dB bins and bin-edge bounds."""
-    db = np.frombuffer(spectrum.bins, dtype="<i2").astype(float) / 100.0
-    m = len(db) // 2
-    db[m - 1:m + 2] = np.minimum(db[m - 1:m + 2], (db[m - 3] + db[m + 3]) / 2.0)
-    fs = spectrum.rate_hz / 1e6
-    half_bin = fs / (2 * spectrum.nfft)
-    return db, spectrum.mhz - fs / 2.0 - half_bin, spectrum.mhz + fs / 2.0 - half_bin
-
-
 def probe(radio, centres, *, seconds=3.0, rate=0, nfft=1024, navg=4,
           clock=time.monotonic, sleep=time.sleep, out=None):
     """Acquire each centre for `seconds` and print its labelled peaks.
@@ -82,7 +73,7 @@ def probe(radio, centres, *, seconds=3.0, rate=0, nfft=1024, navg=4,
         started = clock()
         spectra = 0
         while True:
-            db, f0, f1 = spectrum_db(radio.spec(rate, nfft, navg))
+            db, f0, f1 = snapshot_spectrum(radio.spec(rate, nfft, navg), True)
             now = clock()
             spectra += 1
             pending = db if pending is None else np.maximum(pending, db)
@@ -97,23 +88,13 @@ def probe(radio, centres, *, seconds=3.0, rate=0, nfft=1024, navg=4,
         if pending is not None:
             rows.append(pending)
             times.append(pending_at)
-        n = len(db)
-        bin_w = (f1 - f0) / n
         floor_db = floor.estimate(db, f0, f1, "snap")
-        peaks = measure.merge_wide_peaks(
-            measure.find_peaks(db, f0, f1, floor_db=floor_db, smooth_mhz=3 * bin_w),
-            measure.find_peaks(db, f0, f1, floor_db=floor_db, smooth_mhz=measure.WIDE_SMOOTH_MHZ),
-            f0, f1, db=db, threshold_db=floor_db + measure.SNR_DB)
-        history = np.stack(rows[::-1]), np.array(times[::-1])
-        labelled = []
-        for peak in peaks:
-            shape = measure.peak_shape(db, f0, f1, peak, floor_db)
-            activity = measure.peak_activity(history[0], history[1], f0, f1, peak, floor_db, now)
-            hint = carriers.classify_peak(peak, bin_mhz=bin_w, f0=f0, f1=f1, shape=shape, activity=activity)
-            labelled.append((peak, shape, activity, hint))
+        history = measure.RowHistory(np.stack(rows[::-1]), np.array(times[::-1]), now)
+        labelled = [(item.peak, item.shape, item.activity, item.hint) for item in carriers.label_peaks(
+            db, f0, f1, floor_db, rtl=True, history=history if history.finite is not None else None, now=now)]
         results.append((centre, floor_db, labelled))
         print("%.4f MHz (%.4f-%.4f): floor %.1f dB, %d spectra in %d rows over %.1f s, %d peaks" % (
-            centre, f0, f1, floor_db, spectra, len(rows), now - started, len(peaks)), file=out)
+            centre, f0, f1, floor_db, spectra, len(rows), now - started, len(labelled)), file=out)
         for peak, shape, activity, hint in labelled:
             print("  %10.4f  %+6.1f dB  snr %4.1f  -6dB %9s  occ %9s  crest %6s  on %4s  %s" % (
                 peak.mhz, peak.level_db, peak.snr_db, carriers.fmt_width(peak.width_mhz),

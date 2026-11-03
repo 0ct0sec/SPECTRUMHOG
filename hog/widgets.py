@@ -251,6 +251,15 @@ class Waterfall:
         now = time.monotonic() if now is None else now
         return max(0.0, now - self.times[(self.head - 1 - row) % self.depth])
 
+    def recent(self, now: float, window_s: float) -> tuple:
+        """Rows acquired within `window_s` before `now`, newest first, with their times."""
+        if self.count == 0:
+            return self.rows[:0], self.times[:0]
+        index = (self.head - 1 - np.arange(self.count)) % self.depth
+        times = self.times[index]
+        keep = (now - times >= 0) & (now - times <= window_s)
+        return self.rows[index[keep]], times[keep]
+
     def draw(self, scr: Screen, x: int, y: int, w: int, h: int, lo_db: float, hi_db: float):
         if w <= 0 or h <= 0 or x >= scr.w or y >= scr.h or x + w <= 0 or y + h <= 0:
             return

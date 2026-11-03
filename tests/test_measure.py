@@ -9,8 +9,9 @@ import numpy as np
 from hog import theme
 from hog.app import App
 from hog.measure import (
-    WIFI_24, WIFI_5, NoiseFloor, Occupancy, band_channels, bin_mhz, channel_powers,
-    find_peaks,
+    WIDE_PEAK_MHZ, WIDE_SMOOTH_MHZ, WIFI_24, WIFI_5, NoiseFloor, Occupancy, Peak, band_channels,
+    bin_mhz, channel_powers, find_peaks, merge_wide_peaks, peak_activity, peak_shape,
+    wide_peak_threshold,
 )
 from hog.screen import Screen
 from hog.widgets import resample_max
@@ -419,3 +420,213 @@ class OverlayTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ShapeTests(unittest.TestCase):
+    def spectrum(self):
+        f0, f1, n = 120.0, 122.4, 1024
+        return f0, f1, n, bin_mhz(n, f0, f1), np.full(n, -60.0)
+
+    def test_carrier_with_sidebands_has_a_large_crest_and_the_sideband_extent(self):
+        f0, f1, n, freqs, db = self.spectrum()
+        db[np.abs(freqs - 121.5) <= 0.0036] = -42
+        db[np.abs(freqs - 121.5) <= 0.0012] = -30
+        peak = find_peaks(db, f0, f1, floor_db=-60, smooth_mhz=3 * (f1 - f0) / n)[0]
+        shape = peak_shape(db, f0, f1, peak, -60)
+        self.assertEqual(shape.level_db, -30)
+        # 121.5 MHz sits on a bin edge: two carrier bins, one sideband bin each side.
+        self.assertAlmostEqual(shape.occupied_mhz, 4 * (f1 - f0) / n, places=6)
+        self.assertAlmostEqual(shape.crest_db, 12.0, places=2)
+        self.assertFalse(shape.clipped)
+        # A lone carrier is judged against the bins outside its extent.
+        db[np.abs(freqs - 121.5) <= 0.0036] = -60
+        db[np.abs(freqs - 121.5) <= 0.0012] = -30
+        self.assertAlmostEqual(peak_shape(db, f0, f1, peak, -60).crest_db, 30.0, places=2)
+
+    def test_hump_and_flat_block_have_small_crests(self):
+        f0, f1, n, freqs, db = self.spectrum()
+        inside = np.abs(freqs - 121.0) <= 0.006
+        db[inside] = -30 - 6 * ((freqs[inside] - 121.0) / 0.006) ** 2
+        rng = np.random.default_rng(2)
+        block = np.abs(freqs - 121.8) <= 0.1
+        db[block] = -30 + rng.normal(0, 1.5, block.sum())
+        peaks = {round(p.mhz, 1): p for p in find_peaks(db, f0, f1, floor_db=-60, smooth_mhz=3 * (f1 - f0) / n)}
+        hump = peak_shape(db, f0, f1, peaks[121.0], -60)
+        self.assertLess(hump.crest_db, 2)
+        self.assertGreater(hump.crest_db, -2)
+        self.assertAlmostEqual(hump.occupied_mhz, 0.012, delta=0.003)
+        flat = peak_shape(db, f0, f1, peaks[121.8], -60)
+        self.assertLess(flat.crest_db, -10)
+        self.assertAlmostEqual(flat.occupied_mhz, 0.2, delta=0.005)
+
+    def test_extent_stops_at_the_threshold_and_marks_edges_and_holes(self):
+        f0, f1, n, freqs, db = self.spectrum()
+        db[np.abs(freqs - 121.5) <= 0.05] = -40   # 10 dB above the floor: below floor + 8 + ...
+        db[np.abs(freqs - 121.5) <= 0.01] = -30
+        peak = Peak(121.5, -30, 0.02, 30, -60)
+        shape = peak_shape(db, f0, f1, peak, -60)
+        # The 20 dB extent would reach -50; the floor + 8 dB threshold at -52
+        # lets the -40 skirt in, so the occupied width is the skirt.
+        self.assertAlmostEqual(shape.occupied_mhz, 0.1, delta=0.005)
+        db[np.abs(freqs - 121.5) <= 0.05] = -55
+        db[np.abs(freqs - 121.5) <= 0.01] = -30
+        self.assertAlmostEqual(peak_shape(db, f0, f1, peak, -60).occupied_mhz, 0.02, delta=0.005)
+        db[np.abs(freqs - 121.5117) <= 0.0012] = np.nan   # the bin just outside the carrier
+        self.assertTrue(peak_shape(db, f0, f1, peak, -60).clipped)
+        db = np.full(n, -30.0)
+        self.assertTrue(peak_shape(db, f0, f1, peak, -60).clipped)
+        self.assertIsNone(peak_shape(db[:3], f0, f1, peak, -60))
+        self.assertIsNone(peak_shape(db, f0, f1, peak, float("nan")))
+        db[:] = np.nan
+        self.assertIsNone(peak_shape(db, f0, f1, peak, -60))
+
+
+class ActivityTests(unittest.TestCase):
+    def rows(self, pattern, f0=120.0, f1=122.4, n=1024):
+        freqs = bin_mhz(n, f0, f1)
+        rows, times = [], []
+        for index, mhz in enumerate(pattern):
+            row = np.full(n, -60.0)
+            if mhz is not None:
+                row[np.abs(freqs - mhz) <= 0.01] = -30
+            rows.append(row)
+            times.append(100.0 - 0.2 * index)
+        return np.stack(rows), np.array(times)
+
+    def test_presence_counts_rows_with_the_peak_above_the_threshold(self):
+        rows, times = self.rows([121.5, None, 121.5, None, 121.5, 121.5, None, None, 121.5, None])
+        peak = Peak(121.5, -30, 0.02, 30, -60)
+        activity = peak_activity(rows, times, 120.0, 122.4, peak, -60, 100.0)
+        self.assertEqual(activity.presence, 0.5)
+        self.assertEqual(activity.rows, 10)
+        self.assertAlmostEqual(activity.seconds, 1.8)
+        self.assertEqual(activity.hops, 0)
+        self.assertTrue(activity.known)
+
+    def test_hops_count_other_positions_of_similar_width_while_quiet(self):
+        rows, times = self.rows([121.5, 120.5, 121.5, 120.6, 121.5, 120.7, 121.5, 120.5, 121.5, 120.9])
+        peak = Peak(121.5, -30, 0.02, 30, -60)
+        activity = peak_activity(rows, times, 120.0, 122.4, peak, -60, 100.0)
+        self.assertEqual(activity.presence, 0.5)
+        self.assertEqual(activity.hops, 4)
+        # A much wider burst elsewhere is not a hop of this signal.
+        freqs = bin_mhz(1024, 120.0, 122.4)
+        for index in (1, 7):
+            rows[index] = -60.0
+            rows[index][np.abs(freqs - 120.5) <= 0.1] = -30
+        self.assertEqual(peak_activity(rows, times, 120.0, 122.4, peak, -60, 100.0).hops, 3)
+
+    def test_spread_is_the_occupied_extent_of_the_max_held_rows(self):
+        f0, f1, n = 97.0, 99.4, 1024
+        freqs = bin_mhz(n, f0, f1)
+        rows, times = [], []
+        for index in range(6):
+            row = np.full(n, -60.0)
+            row[np.abs(freqs - (98.3 - 0.06 + 0.024 * index)) <= 0.014] = -25
+            rows.append(row)
+            times.append(100.0 - 0.2 * index)
+        peak = Peak(98.3, -25, 0.028, 35, -60)
+        activity = peak_activity(np.stack(rows), np.array(times), f0, f1, peak, -60, 100.0)
+        self.assertAlmostEqual(activity.spread_mhz, 0.148, delta=0.006)
+        self.assertEqual(activity.presence, 2 / 6)
+        # Positions more than one width away while the peak's own bins are
+        # quiet count as other channels; the carrier's wandering is three of them.
+        self.assertEqual(activity.hops, 3)
+
+    def test_window_rows_and_time_span_decide_whether_duty_is_known(self):
+        rows, times = self.rows([121.5] * 3)
+        peak = Peak(121.5, -30, 0.02, 30, -60)
+        self.assertFalse(peak_activity(rows, times, 120.0, 122.4, peak, -60, 100.0).known)
+        rows, times = self.rows([121.5] * 6)
+        activity = peak_activity(rows, times, 120.0, 122.4, peak, -60, 100.0)
+        self.assertTrue(activity.known)
+        # Rows outside the window, or from the future, are ignored.
+        old = peak_activity(rows, times, 120.0, 122.4, peak, -60, 100.0, window_s=0.5)
+        self.assertEqual(old.rows, 3)
+        self.assertIsNone(peak_activity(rows, times, 120.0, 122.4, peak, -60, 90.0))
+        self.assertIsNone(peak_activity(rows[:0], times[:0], 120.0, 122.4, peak, -60, 100.0))
+        self.assertIsNone(peak_activity(rows, times[:2], 120.0, 122.4, peak, -60, 100.0))
+        rows[:, 300:320] = np.nan
+        self.assertEqual(peak_activity(rows, times, 120.0, 122.4, peak, -60, 100.0).presence, 1.0)
+
+
+class WidePeakMergeTests(unittest.TestCase):
+    def test_a_rippled_block_replaces_its_fragments_and_narrow_peaks_stay(self):
+        f0, f1, n = 210.4, 212.8, 1024
+        freqs = bin_mhz(n, f0, f1)
+        rng = np.random.default_rng(5)
+        db = np.full(n, -60.0) + rng.normal(0, 0.8, n)
+        block = np.abs(freqs - 211.648) <= 0.768
+        db[block] = -25 + rng.normal(0, 1.5, block.sum())
+        # A deep dip of a few bins, as averaged OFDM noise produces now and then.
+        db[np.abs(freqs - 211.5) <= 0.004] = -36
+        db[np.abs(freqs - 210.6) <= 0.004] = -30
+        fine = find_peaks(db, f0, f1, floor_db=-60, smooth_mhz=3 * (f1 - f0) / n)
+        coarse = find_peaks(db, f0, f1, floor_db=-60, smooth_mhz=WIDE_SMOOTH_MHZ)
+        self.assertGreater(len([p for p in fine if abs(p.mhz - 211.648) < 0.8]), 1)
+        merged = merge_wide_peaks(fine, coarse, f0, f1)
+        self.assertEqual(len(merged), 2)
+        wide = [p for p in merged if p.width_mhz > 1.0]
+        self.assertEqual(len(wide), 1)
+        self.assertAlmostEqual(wide[0].mhz, 211.648, delta=0.01)
+        self.assertAlmostEqual(wide[0].width_mhz, 1.536, delta=0.03)
+        self.assertTrue(any(abs(p.mhz - 210.6) < 0.01 and p.width_mhz < 0.02 for p in merged))
+        self.assertEqual(merged[0].level_db, max(p.level_db for p in merged))
+
+    def test_broadcast_bands_merge_from_a_lower_plateau(self):
+        self.assertEqual(wide_peak_threshold(97.0, 99.4), 0.05)
+        self.assertEqual(wide_peak_threshold(210.4, 212.8), 0.05)
+        self.assertEqual(wide_peak_threshold(107.0, 109.4), WIDE_PEAK_MHZ)
+        self.assertEqual(wide_peak_threshold(944.0, 946.4), WIDE_PEAK_MHZ)
+        # Two FM stations 200 kHz apart smeared into one 400 kHz hump keep their peaks.
+        pair = [Peak(98.3, -20, 0.03, 40, -60), Peak(98.5, -24, 0.03, 36, -60)]
+        self.assertEqual(merge_wide_peaks(pair, [Peak(98.4, -20, 0.42, 40, -60)], 97.0, 99.4), pair)
+        # A DAB block is allowed any width and takes the fragments inside it.
+        block = [Peak(211.648, -25, 1.5, 35, -60)]
+        fragments = [Peak(211.3, -25, 0.5, 35, -60), Peak(212.0, -27, 0.4, 33, -60)]
+        self.assertEqual(merge_wide_peaks(fragments, block, 210.4, 212.8), block)
+        # A ragged FM station: fragments up to half the coarse median beyond
+        # the block's plateau belong to it, deep gaps and all.
+        fine = [Peak(98.31, -20, 0.03, 40, -60), Peak(98.25, -24, 0.01, 36, -60),
+                Peak(98.37, -26, 0.01, 34, -60), Peak(98.5, -30, 0.012, 30, -60)]
+        coarse = [Peak(98.3, -20, 0.08, 40, -60)]
+        merged = merge_wide_peaks(fine, coarse, 97.0, 99.4)
+        self.assertEqual([p.mhz for p in merged], [98.3, 98.5])
+        f0, f1, n = 97.0, 99.4, 1024
+        freqs = bin_mhz(n, f0, f1)
+        db = np.full(n, -44.0)
+        for mhz in (98.25, 98.31, 98.37):
+            db[np.abs(freqs - mhz) <= 0.01] = -22
+        merged = merge_wide_peaks(fine, coarse, f0, f1, db=db, threshold_db=-52)
+        self.assertEqual([p.mhz for p in merged], [98.3, 98.5])
+        # The same hump with the same 22 dB gaps outside a broadcast band stays apart.
+        self.assertEqual(len(merge_wide_peaks(fine, coarse, 97.0, 108.4, db=db, threshold_db=-52)), 4)
+        # One strong tone over a quantisation floor is not a block, even here.
+        db[:] = -90.0
+        db[np.abs(freqs - 98.31) <= 0.002] = -22
+        self.assertEqual(len(merge_wide_peaks(fine, coarse, f0, f1, db=db, threshold_db=-82)), 4)
+
+    def test_a_cluster_of_narrow_channels_is_not_one_block(self):
+        f0, f1, n = 391.5, 393.9, 1024
+        freqs = bin_mhz(n, f0, f1)
+        db = np.full(n, -60.0)
+        for k in range(16):
+            db[np.abs(freqs - (392.1 + 0.025 * k)) <= 0.008] = -25
+        fine = find_peaks(db, f0, f1, floor_db=-60, smooth_mhz=3 * (f1 - f0) / n)
+        coarse = find_peaks(db, f0, f1, floor_db=-60, smooth_mhz=WIDE_SMOOTH_MHZ)
+        self.assertEqual(len(fine), 16)
+        self.assertTrue(any(p.width_mhz >= WIDE_PEAK_MHZ for p in coarse), [p.width_mhz for p in coarse])
+        merged = merge_wide_peaks(fine, coarse, f0, f1, db=db, threshold_db=-52)
+        self.assertEqual(len(merged), 16)
+        # Fill the gaps to within 15 dB of the top and the same hump is a block.
+        filled = np.where((freqs >= 392.09) & (freqs <= 392.49), np.maximum(db, -38.0), db)
+        merged = merge_wide_peaks(fine, coarse, f0, f1, db=filled, threshold_db=-52)
+        self.assertLess(len(merged), 16)
+        # Without the raw spectrum the coarse block is taken on its width alone.
+        self.assertLess(len(merge_wide_peaks(fine, coarse, f0, f1)), 16)
+
+    def test_without_wide_blocks_the_fine_pass_is_returned(self):
+        fine = [Peak(120.0, -30, 0.01, 30, -60), Peak(120.5, -35, 0.01, 25, -60)]
+        coarse = [Peak(120.2, -30, 0.1, 30, -60)]
+        self.assertEqual(merge_wide_peaks(fine, coarse, 119.0, 121.4), fine)
+        self.assertEqual(merge_wide_peaks(fine, coarse, 119.0, 121.4, limit=1), fine[:1])

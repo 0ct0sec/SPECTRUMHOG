@@ -120,7 +120,7 @@ _HELP_RIGHT = [
 
 _SPECTRUM_NOTES = [
     "Levels are relative dB, not calibrated dBm.",
-    "? labels are band/width candidates, not decoded identities.",
+    "? labels are band, width, grid and shape candidates, not decoded identities.",
     "Spectrum width does not establish voice traffic or a drone.",
     "No matching label does not rule out a protocol.",
 ]
@@ -268,6 +268,7 @@ class App:
         self.wf = widgets.Waterfall(10)
         self.spectrum_style = "flat"
         self.wf_mode = ""
+        self._wf_meas_key = None  # measurement key the retained waterfall rows belong to
         self._wf_pending = None
         self._wf_pending_time = None
         self._wf_last = 0.0
@@ -921,6 +922,9 @@ class App:
                  "Type: " + (p.hint.label if p.hint else "unclassified"),
                  p.hint.reason if p.hint else
                  "No band/width match at this resolution."]
+        if p.hint and p.hint.evidence:
+            lines.append("")
+            lines.extend("- " + line for line in p.hint.evidence)
         if p.near:
             lines.extend(["", "Nearby surveyed network: " + p.near])
         self.overlay.lines = wrap_lines(lines, self.overlay.width - 4)
@@ -1652,6 +1656,7 @@ class App:
         elif key == "x":
             e.post("clear")
             self.wf.clear()
+            self._wf_meas_key = None
             self._wf_pending = None
             self._wf_pending_time = None
         elif key == "c":
@@ -2351,6 +2356,7 @@ class App:
                 self.wf.resize(source_width)
             else:
                 self.wf.clear()
+            self._wf_meas_key = None
             self._wf_pending = None
             self._wf_pending_time = None
             self._range_snap = 3
@@ -2361,6 +2367,7 @@ class App:
                 wf_row = None
         elif self.wf.width != source_width:
             self.wf.resize(source_width)
+            self._wf_meas_key = None
             self._wf_pending = None
             self._wf_pending_time = None
         now = time.monotonic()
@@ -2373,6 +2380,7 @@ class App:
             self._wf_pending_time = now if acquired_at is None else acquired_at
         if self._wf_pending is not None and now - self._wf_last >= WF_ROW_S:
             self.wf.push(self._wf_pending, timestamp=self._wf_pending_time)
+            self._wf_meas_key = self._meas_key
             self._wf_pending = None
             self._wf_pending_time = None
             self._wf_last = now
@@ -2514,16 +2522,46 @@ class App:
         sample = db[n // 4:n - n // 4] if kind != "pano" and f1 - f0 > 40 else db
         floor = measurement.floor_db if measurement is not None else measure.noise_floor_db(sample)
         # RTL views contain narrow voice/data channels. A Wi-Fi-sized median
-        # window would erase them before the signal list sees the peaks.
-        smooth = 3 * (f1 - f0) / n if self.state.profile.key == "aiov2" and n else measure.SMOOTH_MHZ
-        peaks = measure.find_peaks(db, f0, f1, floor_db=floor, smooth_mhz=smooth)
-        self.signals = [replace(p, near=self._near_ap(p.mhz, aps),
-                                hint=carriers.classify_peak(p, bin_mhz=(f1 - f0) / n, f0=f0, f1=f1))
-                        for p in peaks]
+        # window would erase them before the signal list sees the peaks, and
+        # a three-bin one lets noise dips split a flat DAB or GSM block, so a
+        # coarse pass supplies the wide blocks and the fine pass the rest.
+        if self.state.profile.key == "aiov2" and n:
+            peaks = measure.merge_wide_peaks(
+                measure.find_peaks(db, f0, f1, floor_db=floor, smooth_mhz=3 * (f1 - f0) / n),
+                measure.find_peaks(db, f0, f1, floor_db=floor, smooth_mhz=measure.WIDE_SMOOTH_MHZ),
+                f0, f1, db=db, threshold_db=floor + measure.SNR_DB)
+        else:
+            peaks = measure.find_peaks(db, f0, f1, floor_db=floor, smooth_mhz=measure.SMOOTH_MHZ)
+        now = time.monotonic()
+        rows, times = self._spectrum_history(key, n, now)
+        bin_w = (f1 - f0) / n
+        signals = []
+        for p in peaks:
+            shape = measure.peak_shape(db, f0, f1, p, floor)
+            activity = (measure.peak_activity(rows, times, f0, f1, p, floor, now)
+                        if rows is not None else None)
+            signals.append(replace(p, near=self._near_ap(p.mhz, aps),
+                                   hint=carriers.classify_peak(p, bin_mhz=bin_w, f0=f0, f1=f1,
+                                                               shape=shape, activity=activity)))
+        self.signals = signals
         chans = list(measurement.channels) if measurement is not None else measure.channel_powers(
             db, f0, f1, measure.band_channels(f0, f1), floor_db=floor)
         self.channels = chans
         self._meas_results = (self.signals, self.channels)
+
+    def _spectrum_history(self, key, n, now):
+        """Retained rows of the acquisition being measured, newest first.
+
+        The waterfall is cleared when the acquisition changes, but that
+        happens after this frame's measurement; rows pushed under another
+        measurement key must not lend their presence to the new spectrum.
+        """
+        if key is None or self._wf_meas_key != key or self.wf.width != n or not self.wf.count:
+            return None, None
+        rows, times = self.wf.recent(now, measure.ACTIVITY_WINDOW_S)
+        if not len(rows):
+            return None, None
+        return rows, times
 
     def _draw_bw_key(self, x, y, w, label, readout):
         """20/40/80/160 colour key, centred in whatever the separator has spare."""

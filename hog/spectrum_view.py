@@ -13,7 +13,8 @@ from .widgets import axis_ticks, fmt_mhz, resample_max
 _SUBCOLS, _SUBROWS = 2, 3
 _HISTORY_ROWS = 64
 _AGE_RESERVE = 5        # columns kept for the receding time axis labels
-_AGE_LABEL_MIN_W = 60   # narrower plots keep every column for the traces
+_AGE_LABEL_MIN_W = 59   # narrower plots keep every column for the traces
+_FADE = 0.58            # how far a ridge dims at the back of the history
 
 
 class _Pixels:
@@ -44,6 +45,8 @@ class _Pixels:
             self.rows[y][x] = color
             if priority:
                 self.priority.add((x, y))
+            else:
+                self.priority.discard((x, y))
 
     def line(self, x0, y0, x1, y1, color, priority=False):
         """Draw a segment; `priority` ink wins its glyph cell over brighter traces."""
@@ -129,7 +132,7 @@ def age_text(seconds):
         return "%.1fs" % seconds
     if seconds < 99.5:
         return "%.0fs" % seconds
-    if seconds < 6000:
+    if seconds < 5970:
         return "%.0fm" % (seconds / 60)
     return "%.0fh" % (seconds / 3600)
 
@@ -149,17 +152,23 @@ def cursor_history(history, fraction, now=None, rows=_HISTORY_ROWS):
     count = min(history.count, rows)
     if count <= 0 or not (math.isfinite(fraction) and 0 <= fraction <= 1):
         return None
-    best = None
-    for age in range(count):
-        row = history.row_at(age)
-        if row is None or not len(row):
-            continue
-        level = row[source_bin(len(row), fraction)]
-        if math.isfinite(level) and (best is None or level > best[0]):
-            best = (float(level), age)
-    if best is None:
+    levels, _ = history.latest(count)
+    column = levels[:, source_bin(levels.shape[1], fraction)]
+    finite = np.isfinite(column)
+    if not finite.any():
         return None
-    return best[0], history.age_at(best[1], now)
+    best = int(np.argmax(np.where(finite, column, -np.inf)))
+    return float(column[best]), history.age_at(best, now)
+
+
+def _levels(values, lo_db, span):
+    """Plot-height fractions for dB values, clipped to the range; NaN stays NaN."""
+    return np.clip((np.asarray(values, dtype=float) - lo_db) / span, 0, 1)
+
+
+def _fade(distance):
+    """Brightness of a ridge or annotation at a fraction of the history depth."""
+    return 1 - distance * _FADE
 
 
 def _trace(pixels, values, left, baseline, width, lift, lo_db, span, *, fade=1.0,
@@ -167,7 +176,7 @@ def _trace(pixels, values, left, baseline, width, lift, lo_db, span, *, fade=1.0
     values = resample_max(np.asarray(values, dtype=float), width)
     # The remaining work is scalar geometry; Python floats avoid dispatching
     # NumPy scalar operations for every segment and every covered pixel.
-    levels = np.clip((values - lo_db) / span, 0, 1).tolist()
+    levels = _levels(values, lo_db, span).tolist()
     points = [(left + index, baseline - level * lift) if math.isfinite(level) else None
               for index, level in enumerate(levels)]
     if occlude:
@@ -218,7 +227,10 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
 
     shift = min(22, max(3, w // 6))
     front = 6
-    reserve = _AGE_RESERVE if w >= _AGE_LABEL_MIN_W else 0
+    # The time-axis margin grows one column at a time, so widening the
+    # terminal never narrows the traces; labels appear once an age and a gap fit.
+    reserve = min(_AGE_RESERVE, max(0, w - (_AGE_LABEL_MIN_W - _AGE_RESERVE)))
+    labelled = reserve == _AGE_RESERVE
     columns = w - front - shift - 1 - reserve
     axis_y = y + h - 2
     graph_height = (h - 3) * _SUBROWS
@@ -233,25 +245,10 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
     if valid_span and cursor_mhz is not None and math.isfinite(cursor_mhz) and f0 <= cursor_mhz <= f1:
         fraction = (cursor_mhz - f0) / (f1 - f0)
 
-    def level_of(value):
-        return min(1.0, max(0.0, (value - lo_db) / span))
-
-    # The ground plane gives the unshifted front edge and the receding time
-    # axis. Depth lines sit at even fractions of the displayed rows, about
-    # two terminal rows apart, so their age labels stay legible.
+    # The ground plane gives the unshifted front edge and the receding time axis.
     for step in (0, 0.25, 0.5, 0.75, 1):
         gx = left + (right - left) * step
         pixels.line(gx, baseline, gx + shift * 2, baseline - depth, theme.GRID)
-    depth_ticks = [step / max(1, min(4, depth // (2 * _SUBROWS)))
-                   for step in range(1, max(1, min(4, depth // (2 * _SUBROWS))) + 1)]
-    for distance in depth_ticks:
-        pixels.line(left + shift * 2 * distance, baseline - depth * distance,
-                    right + shift * 2 * distance, baseline - depth * distance, theme.GRID)
-        if reserve:
-            # Nearer ridges hide most of a depth line; a stub past the plot's
-            # right edge keeps a tick beside its age label.
-            pixels.line(right + shift * 2 * distance, baseline - depth * distance,
-                        right + shift * 2 * distance + _SUBCOLS, baseline - depth * distance, theme.GRID)
 
     count = min(history.count, _HISTORY_ROWS)
     # Keep ridge density tied to terminal rows, including on pixel terminals.
@@ -259,6 +256,36 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
     # short bursts between ridges. Each group recedes to its oldest row's depth.
     layers = min(count, max(2, min(20, int((h - 3) * .6))))
     edges = np.linspace(0, count, layers + 1).astype(int) if layers else []
+    # Depth lines lie on drawn ridges: about two terminal rows apart, each
+    # nominal fraction of the history takes the ridge group nearest to it, so
+    # a line's age label names the oldest row of the ridge on that line.
+    # Without history the ground plane keeps unlabelled lines at the fractions.
+    ticks = max(1, min(4, depth // (2 * _SUBROWS)))
+    depth_lines = []
+    for step in range(1, ticks + 1):
+        nominal = step / ticks
+        if count:
+            stop = int(min(edges[1:], key=lambda edge: abs(edge / count - nominal)))
+            line = (stop / count, stop - 1)
+        else:
+            line = (nominal, None)
+        if line not in depth_lines:
+            depth_lines.append(line)
+    age_labels = []
+    label_rows = set()
+    for distance, age_row in reversed(depth_lines):
+        top = 1 + round(baseline - depth * distance) // _SUBROWS
+        if labelled and age_row is not None and top not in label_rows:
+            label_rows.add(top)
+            age_labels.append((distance, top, age_text(history.age_at(age_row, now))))
+    for distance, _ in depth_lines:
+        pixels.line(left + shift * 2 * distance, baseline - depth * distance,
+                    right + shift * 2 * distance, baseline - depth * distance, theme.GRID)
+    for distance, _, _ in age_labels:
+        # Nearer ridges hide most of a depth line; a stub past the plot's
+        # right edge keeps a tick beside its age label.
+        pixels.line(right + shift * 2 * distance, baseline - depth * distance,
+                    right + shift * 2 * distance + _SUBCOLS, baseline - depth * distance, theme.GRID)
     slice_levels = []
     for start, stop in reversed(list(zip(edges[:-1], edges[1:]))):
         rows = [history.row_at(age) for age in range(int(start), int(stop))]
@@ -270,7 +297,7 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
         distance = int(stop) / count
         _trace(pixels, row, left + shift * 2 * distance,
                baseline - depth * distance, (columns - 1) * 2 + 1, lift,
-               lo_db, span, fade=1 - distance * 0.58)
+               lo_db, span, fade=_fade(distance))
         if fraction is not None and len(row):
             slice_levels.append((distance, float(row[source_bin(len(row), fraction)])))
     _trace(pixels, values, left, baseline, (columns - 1) * 2 + 1, lift, lo_db, span)
@@ -286,9 +313,9 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
         points, colors = [], []
         for distance, level in [(0.0, front_level), *reversed(slice_levels)]:
             points.append((cursor_x + shift * 2 * distance,
-                           baseline - depth * distance - level_of(level) * lift)
+                           baseline - depth * distance - float(_levels(level, lo_db, span)) * lift)
                           if math.isfinite(level) else None)
-            colors.append(tuple(round(channel * (1 - distance * 0.58)) for channel in theme.CURSOR))
+            colors.append(tuple(round(channel * _fade(distance)) for channel in theme.CURSOR))
         if points[0] is not None:
             pixels.line(cursor_x, baseline, cursor_x, points[0][1], theme.CURSOR, priority=True)
         pixels.trace(points, colors, priority=True)
@@ -317,27 +344,17 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
     if w >= 70:
         caption += " / older rows recede"
     label(front, 0, caption, theme.CYAN)
-    if reserve:
-        label(front + columns + 1, h - 2, "now", theme.DIM)
-        # Label each depth line with its own row's age, deepest first, so a
-        # short history names its oldest row on the back line.
-        used_rows, used_ages = set(), set()
-        for distance in reversed(depth_ticks):
-            if not count:
-                break
-            age_row = min(count - 1, max(0, math.ceil(distance * count - 1e-9) - 1))
-            top = 1 + round(baseline - depth * distance) // _SUBROWS
-            if age_row in used_ages or top in used_rows:
-                continue
-            used_ages.add(age_row)
-            used_rows.add(top)
-            label(front + columns + 1 + round(shift * distance), top,
-                  age_text(history.age_at(age_row, now)), theme.DIM)
+    for distance, top, text in age_labels:
+        label(front + columns + 1 + round(shift * distance), top, text, theme.DIM)
 
     # The two-row front axis is the sole mouse target. Frequency endpoints and
     # cursor use identical geometry, including exact endpoints on narrow plots.
     label(0, h - 1, "MHz", theme.DIM)
     scr.hline(x + front, axis_y, columns, "─", theme.GRID)
+    if labelled and valid_span:
+        # The axis line runs on into the margin as the front edge's tick.
+        scr.cell(x + front + columns, axis_y, "─", theme.GRID)
+        label(front + columns + 1, h - 2, "now", theme.DIM)
     if valid_span:
         decimals, ticks = axis_ticks(f0, f1, 3 if columns >= 40 else 2)
         previous_end = -1

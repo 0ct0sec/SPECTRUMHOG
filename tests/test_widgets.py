@@ -140,6 +140,18 @@ class WidgetTests(unittest.TestCase):
         np.testing.assert_equal(resample_max(np.array([-60., 0., -60.]), 2), [0, 0])
         np.testing.assert_equal(resample_max(np.array([-60., 0.]), 3), [-60, 0, 0])
 
+    def test_waterfall_latest_rows_come_newest_first_across_the_ring_wrap(self):
+        waterfall = Waterfall(2, depth=3)
+        for step in range(5):
+            waterfall.push(np.full(2, float(step)), timestamp=100 + step)
+        rows, times = waterfall.latest(2)
+        np.testing.assert_equal(rows[:, 0], [4, 3])
+        np.testing.assert_equal(times, [104, 103])
+        rows, times = waterfall.latest(10)
+        np.testing.assert_equal(rows[:, 0], [4, 3, 2])
+        self.assertEqual(waterfall.latest(0)[0].shape, (0, 2))
+        self.assertEqual(Waterfall(2).latest(3)[0].shape, (0, 2))
+
     def test_waterfall_clips_without_wrapping_and_keeps_source_offsets(self):
         waterfall = Waterfall(6)
         for i in range(8):

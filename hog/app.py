@@ -2453,7 +2453,7 @@ class App:
                 # The displayed bars max-hold whole frequency intervals. The
                 # readout is the source bin at the cursor, not a nearby peak
                 # that happens to share its screen column.
-                i = min(len(data) - 1, int((cursor - f0) / (f1 - f0) * len(data)))
+                i = spectrum_view.source_bin(len(data), (cursor - f0) / (f1 - f0))
                 if np.isfinite(data[i]):
                     readout = "%s %+.0f dB" % (widgets.fmt_mhz(cursor, max(1, self.state.profile.frequency_digits)), data[i])
                     if pk is not None and i < len(pk) and np.isfinite(pk[i]):

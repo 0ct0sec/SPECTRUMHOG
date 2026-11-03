@@ -2524,29 +2524,12 @@ class App:
         # edges; those bins would drag the floor below the real noise level.
         sample = db[n // 4:n - n // 4] if kind != "pano" and f1 - f0 > 40 else db
         floor = measurement.floor_db if measurement is not None else measure.noise_floor_db(sample)
-        # RTL views contain narrow voice/data channels. A Wi-Fi-sized median
-        # window would erase them before the signal list sees the peaks, and
-        # a three-bin one lets noise dips split a flat DAB or GSM block, so a
-        # coarse pass supplies the wide blocks and the fine pass the rest.
-        if self.state.profile.key == "aiov2" and n:
-            peaks = measure.merge_wide_peaks(
-                measure.find_peaks(db, f0, f1, floor_db=floor, smooth_mhz=3 * (f1 - f0) / n),
-                measure.find_peaks(db, f0, f1, floor_db=floor, smooth_mhz=measure.WIDE_SMOOTH_MHZ),
-                f0, f1, db=db, threshold_db=floor + measure.SNR_DB)
-        else:
-            peaks = measure.find_peaks(db, f0, f1, floor_db=floor, smooth_mhz=measure.SMOOTH_MHZ)
         now = time.monotonic()
         history = self._spectrum_history(key, n, now)
-        bin_w = (f1 - f0) / n
-        signals = []
-        for p in peaks:
-            shape = measure.peak_shape(db, f0, f1, p, floor)
-            activity = (measure.peak_activity(history, None, f0, f1, p, floor, now)
-                        if history is not None else None)
-            signals.append(replace(p, near=self._near_ap(p.mhz, aps),
-                                   hint=carriers.classify_peak(p, bin_mhz=bin_w, f0=f0, f1=f1,
-                                                               shape=shape, activity=activity)))
-        self.signals = signals
+        labelled = carriers.label_peaks(db, f0, f1, floor, rtl=self.state.profile.key == "aiov2",
+                                        history=history, now=now)
+        self.signals = [replace(item.peak, near=self._near_ap(item.peak.mhz, aps), hint=item.hint)
+                        for item in labelled]
         chans = list(measurement.channels) if measurement is not None else measure.channel_powers(
             db, f0, f1, measure.band_channels(f0, f1), floor_db=floor)
         self.channels = chans

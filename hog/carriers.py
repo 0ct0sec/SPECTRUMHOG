@@ -18,6 +18,8 @@ from dataclasses import dataclass
 import math
 from typing import TYPE_CHECKING, Optional
 
+import numpy as np
+
 from . import measure
 from . import video
 
@@ -31,6 +33,15 @@ class CarrierHint:
     reason: str
     evidence: tuple = ()
     key: str = ""
+
+
+@dataclass(frozen=True)
+class Labelled:
+    """One signal-list entry: the peak with the evidence behind its hint."""
+    peak: Peak
+    shape: Optional[Shape]
+    activity: Optional[Activity]
+    hint: Optional[CarrierHint]
 
 
 @dataclass(frozen=True)
@@ -72,7 +83,7 @@ _FLAT = (None, -2.0)     # crest of a flat block
 _BURSTY = 0.7      # present in at most this fraction
 
 
-_DAB_BLOCK_A = {5: 174.928, 6: 181.936, 7: 188.928, 8: 196.736, 9: 202.928,
+_DAB_BLOCK_A = {5: 174.928, 6: 181.936, 7: 188.928, 8: 195.936, 9: 202.928,
                 10: 209.936, 11: 216.928, 12: 223.936, 13: 230.784}
 
 
@@ -451,3 +462,35 @@ def classify_peak(peak: Peak, *, bin_mhz: float, f0: float, f1: float,
     if others:
         evidence.append("Also fits: %s." % ", ".join(others))
     return CarrierHint(rule.label, "%s %s" % (rule.family, rule.caveat), tuple(evidence), rule.key)
+
+
+def label_peaks(db, f0: float, f1: float, floor_db: float, *, rtl: bool,
+                history: Optional[measure.RowHistory] = None, now: float = 0.0) -> list:
+    """The signal list's whole chain: pick the peaks, measure each, classify.
+
+    RTL views contain narrow voice and data channels, which a Wi-Fi-sized
+    median would erase, while a three-bin one lets noise dips split a flat
+    DAB or GSM block; so on the RTL-SDR a coarse pass supplies the wide
+    blocks and the fine pass the rest. `history` is the RowHistory of the
+    same acquisition, or None before any row is retained.
+    """
+    work = np.asarray(db, dtype=float)
+    n = len(work)
+    if n < 5 or not (f1 > f0):
+        return []
+    bin_w = (f1 - f0) / n
+    if rtl:
+        peaks = measure.merge_wide_peaks(
+            measure.find_peaks(work, f0, f1, floor_db=floor_db, smooth_mhz=3 * bin_w),
+            measure.find_peaks(work, f0, f1, floor_db=floor_db, smooth_mhz=measure.WIDE_SMOOTH_MHZ),
+            f0, f1, db=work, threshold_db=floor_db + measure.SNR_DB)
+    else:
+        peaks = measure.find_peaks(work, f0, f1, floor_db=floor_db, smooth_mhz=measure.SMOOTH_MHZ)
+    out = []
+    for peak in peaks:
+        shape = measure.peak_shape(work, f0, f1, peak, floor_db)
+        activity = (measure.peak_activity(history, None, f0, f1, peak, floor_db, now)
+                    if history is not None else None)
+        hint = classify_peak(peak, bin_mhz=bin_w, f0=f0, f1=f1, shape=shape, activity=activity)
+        out.append(Labelled(peak, shape, activity, hint))
+    return out

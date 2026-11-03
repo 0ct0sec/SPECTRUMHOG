@@ -35,6 +35,7 @@ CREST_MIN_BINS = 6      # an extent of three to five bins cannot resolve the top
 ACTIVITY_WINDOW_S = 8.0  # history used for a peak's presence and hopping evidence
 ACTIVITY_MIN_ROWS = 4   # fewer retained rows say nothing about duty
 ACTIVITY_MIN_S = 1.0    # a shorter history says nothing about duty
+HOP_STEADY = 0.7        # a position seen in this share of rows is a neighbour, not a hop
 WIDE_SMOOTH_MHZ = 0.1   # coarse pass that keeps rippled blocks whole on narrow spans
 WIDE_PEAK_MHZ = 0.3     # coarse-pass peaks this wide replace the fragments inside them
 # Bands whose users are all wide (FM broadcast, Band III DAB), with the
@@ -63,6 +64,10 @@ class Peak:
     near: str = ""
     hint: CarrierHint | None = None
     edge_clipped: bool = False  # Measured support touches a span edge or missing bins.
+    # Edges of the measured extent. `mhz` is the middle of the top, which
+    # sits off-centre in a lopsided block; NaN when not picked by find_peaks.
+    lo_mhz: float = float("nan")
+    hi_mhz: float = float("nan")
 
 
 @dataclass(frozen=True)
@@ -319,6 +324,8 @@ def find_peaks(db, f0: float, f1: float, *, floor_db: Optional[float] = None,
             floor_db=float(floor_db),
             edge_clipped=bool(lo == 0 or hi == n - 1 or
                               bad[max(0, lo - 1):min(n, hi + 2)].any()),
+            lo_mhz=float(freqs[lo] - bin_w / 2.0),
+            hi_mhz=float(freqs[hi] + bin_w / 2.0),
         ))
     peaks.sort(key=lambda p: -p.level_db)
     return peaks[:limit]
@@ -397,10 +404,17 @@ def merge_wide_peaks(narrow: list, wide: list, f0: float, f1: float, *, db=None,
 
 
 def _peak_bins(n: int, f0: float, f1: float, peak) -> tuple:
-    """Bin index range [a, b) covered by the peak picker's plateau width."""
+    """Bin index range [a, b) of the peak's measured extent.
+
+    find_peaks records the extent edges; a peak built by hand is taken as
+    its width centred on its frequency.
+    """
     freqs = bin_mhz(n, f0, f1)
-    a = int(np.searchsorted(freqs, peak.mhz - peak.width_mhz / 2.0, side="left"))
-    b = int(np.searchsorted(freqs, peak.mhz + peak.width_mhz / 2.0, side="right"))
+    lo, hi = getattr(peak, "lo_mhz", float("nan")), getattr(peak, "hi_mhz", float("nan"))
+    if not (math.isfinite(lo) and math.isfinite(hi) and hi > lo):
+        lo, hi = peak.mhz - peak.width_mhz / 2.0, peak.mhz + peak.width_mhz / 2.0
+    a = int(np.searchsorted(freqs, lo, side="left"))
+    b = int(np.searchsorted(freqs, hi, side="right"))
     a = max(0, min(a, n - 1))
     return a, max(a + 1, min(b, n))
 
@@ -501,9 +515,12 @@ def peak_activity(rows, times, f0: float, f1: float, peak, floor_db: float, now:
     """Presence and hopping evidence for one peak over retained spectra.
 
     `rows` is a RowHistory, or spectra at the current bin layout with their
-    acquisition `times` (then `now` and `window_s` select them). Hops are
-    counted only when the peak spans at least three bins, so single noisy
-    bins cannot pose as other channels.
+    acquisition `times` (then `now` and `window_s` select them). A row
+    counts as present when the median bin of the peak's extent clears the
+    threshold, so one noise bin in a wide, max-held footprint does not.
+    Hops are counted only when the peak spans at least three bins, so
+    single noisy bins cannot pose as other channels, and a position that
+    is on the air in most rows is a neighbour, not a hop.
     """
     history = rows if isinstance(rows, RowHistory) else RowHistory(rows, times, now, window_s)
     if history.finite is None or not (f1 > f0) or not np.isfinite(floor_db):
@@ -512,22 +529,26 @@ def peak_activity(rows, times, f0: float, f1: float, peak, floor_db: float, now:
     n = finite.shape[1]
     a, b = _peak_bins(n, f0, f1, peak)
     thr = floor_db + snr_db
-    present = finite[:, a:b].max(axis=1) >= thr
+    present = np.median(finite[:, a:b], axis=1) >= thr
     hops = 0
     width_bins = b - a
     held = peak_shape(history.held, f0, f1, peak, floor_db, snr_db=snr_db)
     spread = held.occupied_mhz if held is not None and not held.clipped else 0.0
-    quiet = finite[~present]
-    if width_bins >= 3 and quiet.shape[0]:
-        padded = np.zeros((quiet.shape[0], n + 2), dtype=bool)
-        padded[:, 1:-1] = quiet >= thr
+    if width_bins >= 3 and not present.all():
+        padded = np.zeros((finite.shape[0], n + 2), dtype=bool)
+        padded[:, 1:-1] = finite >= thr
         starts, ends = _runs(padded.ravel())
         lengths = ends - starts
         stride = n + 2
         centres = (starts % stride + ends % stride) / 2.0 - 1.0
         ok = ((lengths >= max(2, 0.5 * width_bins)) & (lengths <= 1.6 * width_bins)
               & (np.abs(centres - (a + b - 1) / 2.0) > width_bins))
-        hops = int(np.unique(np.rint(centres[ok] / width_bins)).size)
+        if ok.any():
+            pairs = np.unique(np.stack([starts[ok] // stride, np.rint(centres[ok] / width_bins)], axis=1), axis=0)
+            positions, counts = np.unique(pairs[:, 1], return_counts=True)
+            steady = positions[counts >= HOP_STEADY * finite.shape[0]]
+            in_quiet = np.unique(pairs[~present[pairs[:, 0].astype(int)], 1])
+            hops = int(np.setdiff1d(in_quiet, steady).size)
     return Activity(float(present.mean()), history.seconds, history.rows, hops, float(spread))
 
 

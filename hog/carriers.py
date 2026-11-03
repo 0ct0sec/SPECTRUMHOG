@@ -129,14 +129,14 @@ RULES = (
     Rule("acars", "ACARS?",
          "ACARS data link frequency: short AM/MSK bursts on an airband channel.",
          ((118.0, 137.0),), caveat="Voice on the same channel and other data fit; nothing is decoded.",
-         width=(None, 0.012), occupied=(None, 0.022), crest=_CARRIER,
+         width=(None, 0.016), occupied=(None, 0.022), crest=_CARRIER,
          centres=(("ACARS", 131.525), ("ACARS", 131.725), ("ACARS", 131.825),
                   ("ACARS", 131.550), ("ACARS", 130.025), ("ACARS", 129.125)),
          centre_tol_mhz=0.004),
     Rule("airband", "Airband?",
          "Airband AM voice: a carrier with narrow sidebands on 25 or 8.33 kHz channels.",
          ((118.0, 137.0),), caveat="AM is not demodulated here; a silent carrier, a receiver spur or a data burst also fits.",
-         width=(None, 0.012), occupied=(None, 0.022), crest=_CARRIER,
+         width=(None, 0.016), occupied=(None, 0.022), crest=_CARRIER,
          raster=(118.0, 0.025 / 3.0), raster_required=False),
     Rule("wx_sat", "Wx sat?",
          "Weather satellite downlink (NOAA APT 34 kHz, Meteor LRPT 120 kHz) during a pass.",
@@ -248,10 +248,6 @@ RULES = (
          width=(0.3, 12.0), centres=_VTX_CENTRES, centre_tol_mhz=1.0,
          duty="continuous", duty_required=True),
 )
-
-
-def _in_bands(mhz: float, bands: tuple, tolerance: float = 0.0) -> bool:
-    return any(lo - tolerance <= mhz <= hi + tolerance for lo, hi in bands)
 
 
 def _band_of(mhz: float, bands: tuple, tolerance: float) -> Optional[tuple]:
@@ -374,12 +370,15 @@ def _evaluate(rule: Rule, peak: Peak, bin_mhz: float, shape: Optional[Shape],
         evidence.append("%s centre %g MHz, %+.0f kHz off." % (name, centre, offset * 1000.0))
     lo, hi = rule.crest
     if lo is not None or hi is not None:
-        if shape is None:
+        if shape is None or shape.clipped:
             return None
         # The extent has to reach well below the top before its shape says
-        # anything: near the threshold every peak is a few bins wide.
+        # anything: near the threshold every peak is a few bins wide, and
+        # three to five bins cannot resolve a shape at all.
         if shape.level_db - (peak.floor_db + measure.SNR_DB) < _CREST_MARGIN_DB:
             evidence.append("Too weak to judge the shape of the top.")
+        elif math.isnan(shape.crest_db):
+            evidence.append("Shape of the top not resolved at this bin width.")
         else:
             if lo is not None:
                 if shape.crest_db + 1e-9 < lo:

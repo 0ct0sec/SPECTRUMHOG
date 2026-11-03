@@ -2379,6 +2379,9 @@ class App:
             self._wf_pending = r if self._wf_pending is None or len(self._wf_pending) != len(r) else np.fmax(self._wf_pending, r)
             self._wf_pending_time = now if acquired_at is None else acquired_at
         if self._wf_pending is not None and now - self._wf_last >= WF_ROW_S:
+            if self._wf_meas_key is not None and self._wf_meas_key != self._meas_key:
+                # Rows of another measurement must not become this one's history.
+                self.wf.clear()
             self.wf.push(self._wf_pending, timestamp=self._wf_pending_time)
             self._wf_meas_key = self._meas_key
             self._wf_pending = None
@@ -2533,13 +2536,13 @@ class App:
         else:
             peaks = measure.find_peaks(db, f0, f1, floor_db=floor, smooth_mhz=measure.SMOOTH_MHZ)
         now = time.monotonic()
-        rows, times = self._spectrum_history(key, n, now)
+        history = self._spectrum_history(key, n, now)
         bin_w = (f1 - f0) / n
         signals = []
         for p in peaks:
             shape = measure.peak_shape(db, f0, f1, p, floor)
-            activity = (measure.peak_activity(rows, times, f0, f1, p, floor, now)
-                        if rows is not None else None)
+            activity = (measure.peak_activity(history, None, f0, f1, p, floor, now)
+                        if history is not None else None)
             signals.append(replace(p, near=self._near_ap(p.mhz, aps),
                                    hint=carriers.classify_peak(p, bin_mhz=bin_w, f0=f0, f1=f1,
                                                                shape=shape, activity=activity)))
@@ -2550,18 +2553,19 @@ class App:
         self._meas_results = (self.signals, self.channels)
 
     def _spectrum_history(self, key, n, now):
-        """Retained rows of the acquisition being measured, newest first.
+        """Retained rows of the acquisition being measured, prepared for every peak.
 
         The waterfall is cleared when the acquisition changes, but that
         happens after this frame's measurement; rows pushed under another
         measurement key must not lend their presence to the new spectrum.
         """
         if key is None or self._wf_meas_key != key or self.wf.width != n or not self.wf.count:
-            return None, None
+            return None
         rows, times = self.wf.recent(now, measure.ACTIVITY_WINDOW_S)
         if not len(rows):
-            return None, None
-        return rows, times
+            return None
+        history = measure.RowHistory(rows, times, now, measure.ACTIVITY_WINDOW_S)
+        return history if history.finite is not None else None
 
     def _draw_bw_key(self, x, y, w, label, readout):
         """20/40/80/160 colour key, centred in whatever the separator has spare."""

@@ -27,7 +27,12 @@ def synth(centre, span, n, signals, floor=-60.0, seed=0):
         d = f - mhz
         inside = np.abs(d) <= width / 2.0
         if kind == "am":
-            db[inside] = np.maximum(db[inside], level - 12)
+            # Sidebands 14 dB down (about 40 % modulation); the carrier fills
+            # one bin and, as a Hann-windowed tone does, leaves its
+            # neighbours 6 dB down.
+            db[inside] = np.maximum(db[inside], level - 14)
+            near = np.abs(d) <= 1.6 * bin_w
+            db[near] = np.maximum(db[near], level - 6)
             db[np.abs(d) <= 0.6 * bin_w] = level
         elif kind == "nfm":
             db[inside] = np.maximum(db[inside], level - 6 * (d[inside] / (width / 2.0)) ** 2)
@@ -154,17 +159,24 @@ class SubGhzRuleTests(unittest.TestCase):
         self.assertTrue(any(line.startswith("Spread over 1") for line in hint.evidence), hint.evidence)
 
     def test_airband_needs_a_dominant_carrier_and_names_acars_channels(self):
-        hint = self.labelled(hints(121.0, signals=[(121.5, "am", 0.007, -25)], **AIO), "Airband?")
+        hint = self.labelled(hints(121.0, signals=[(121.5, "am", 0.016, -25)], **AIO), "Airband?")
         self.assertTrue(any("dominant carrier" in line for line in hint.evidence), hint.evidence)
         self.assertTrue(any("8.33 kHz channel grid" in line for line in hint.evidence), hint.evidence)
         # Between 8.33 kHz channels the grid line is left out; the label stays.
-        hint = self.labelled(hints(121.0, signals=[(121.504, "am", 0.007, -25)], **AIO), "Airband?")
+        hint = self.labelled(hints(121.0, signals=[(121.504, "am", 0.016, -25)], **AIO), "Airband?")
         self.assertFalse(any("channel grid" in line for line in hint.evidence), hint.evidence)
-        self.labelled(hints(121.0, signals=[(121.491667, "am", 0.007, -25)], **AIO), "Airband?")
-        hint = self.labelled(hints(131.6, signals=[(131.725, "am", 0.007, -25)], **AIO), "ACARS?")
+        self.labelled(hints(121.0, signals=[(121.491667, "am", 0.016, -25)], **AIO), "Airband?")
+        # Narrow sidebands leave too few bins to resolve the shape; the label stays.
+        hint = self.labelled(hints(121.0, signals=[(121.5, "am", 0.007, -25)], **AIO), "Airband?")
+        self.assertIn("Shape of the top not resolved at this bin width.", hint.evidence)
+        hint = self.labelled(hints(131.6, signals=[(131.725, "am", 0.016, -25)], **AIO), "ACARS?")
         self.assertIn("Also fits: Airband?.", hint.evidence)
-        result = hints(121.0, signals=[(121.5, "nfm", 0.012, -25)], **AIO)
+        result = hints(121.0, signals=[(121.5, "nfm", 0.016, -25)], **AIO)
         self.assertTrue(all(hint is None for _, hint in result), "an NFM hump is not airband AM")
+        # A 512-point FFT still resolves the 16 kHz bound; 256 points cannot.
+        self.labelled(hints(121.0, span=2.4, n=512, signals=[(121.5, "am", 0.016, -25)]), "Airband?")
+        result = hints(121.0, span=2.4, n=256, signals=[(121.5, "am", 0.016, -25)])
+        self.assertTrue(all(hint is None for _, hint in result))
 
     def test_navigation_and_satellite_bands(self):
         self.labelled(hints(113.0, signals=[(113.35, "am", 0.012, -25)], history=steady_rows, **AIO), "VOR/ILS?")
@@ -298,6 +310,11 @@ class EvidenceGuardTests(unittest.TestCase):
                                         shape=Shape(-25, 0.007, -3.0)))
         self.assertIsNone(classify_peak(peak, bin_mhz=0.00234, f0=120, f1=122.4,
                                         shape=Shape(-25, 0.007, 12.0, clipped=True)))
+        # A clipped extent gives no shape evidence to a crest rule without occupied bounds.
+        self.assertIsNone(classify_peak(Peak(2425.0, -25, 2.0, 35, -60), bin_mhz=0.078, f0=2400, f1=2480,
+                                        shape=Shape(-25, 2.0, -8.0, clipped=True)))
+        self.assertEqual(classify_peak(Peak(2425.0, -25, 2.0, 35, -60), bin_mhz=0.078, f0=2400, f1=2480,
+                                       shape=Shape(-25, 2.0, -8.0)).label, "Zigbee?")
 
     def test_duty_rejects_only_when_the_rule_requires_it(self):
         peak = Peak(945.2, -25, 0.2, 35, -60)

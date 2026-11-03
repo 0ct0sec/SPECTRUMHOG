@@ -153,7 +153,14 @@ Press uppercase `V` to switch between the flat spectrum/waterfall and an
 isometric spectrum history. The display names the active view and receiver
 mode; switching views keeps tuning, acquisition and audio running. Frequency
 runs across the front axis, level rises vertically, and older spectra recede
-into the background. History uses the waterfall's acquired, max-held rows.
+into the background. A time axis along the receding right edge labels each
+depth line with the age of the row drawn there, from `now` at the front axis
+to the oldest visible row at the back; the caption gives the newest and oldest
+ages. The cursor drops a line to its level on the front trace and slices back
+through the history at its source bin, and the heading reports the strongest
+level that history holds at the cursor and how long ago it was acquired.
+Detected signals mark the front axis with diamonds where no label sits.
+History uses the waterfall's acquired, max-held rows.
 Compact isometric ridges combine neighboring rows with max-hold so brief
 signals survive reducing the number of visible ridges. Depth follows row order,
 and age labels continue to advance while paused without adding samples.

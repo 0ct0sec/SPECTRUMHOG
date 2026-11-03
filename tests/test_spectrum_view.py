@@ -8,7 +8,7 @@ import numpy as np
 
 from hog import graphics, theme
 from hog.screen import Screen
-from hog.spectrum_view import _Pixels, _trace, draw_isometric
+from hog.spectrum_view import _Pixels, _trace, age_text, cursor_history, draw_isometric
 from hog.widgets import Waterfall
 
 
@@ -39,7 +39,7 @@ class SpectrumViewTests(unittest.TestCase):
         self.assertIn("101", text)
         self.assertTrue(set(text) & {graphics.sextant(mask) for mask in range(1, 64)})
         self.assertFalse(any(0x2800 <= ord(ch) <= 0x28ff for ch in text))
-        self.assertEqual(target, (8, 19, 68, 2, 99, 101))
+        self.assertEqual(target, (8, 19, 63, 2, 99, 101))
         self.assertEqual(screen.cells[target[1]][target[0]][0], "┼")
         self.assertEqual(screen.cells[target[1]][target[0] + target[2] - 1][0], "┼")
 
@@ -109,6 +109,8 @@ class SpectrumViewTests(unittest.TestCase):
         self.assertEqual(target[1:4], (4, 25, 2))
         text = screen.dump_text()
         self.assertIn("history 6.2-10.0s ago", text)
+        # Too narrow for a labelled time axis: every column stays with the traces.
+        self.assertNotIn("now", text)
         self.assertIn("125 ", text)
         self.assertIn("125.5", text)
         self.assertNotIn("124.613", text)
@@ -121,7 +123,7 @@ class SpectrumViewTests(unittest.TestCase):
         screen.sixel, screen.cell_px = True, (10, 22)
         target = draw_isometric(screen, 2, 2, 90, 19, history.row_at(0), history,
                                 -70, 0, 99, 101, cursor_mhz=100, now=110)
-        self.assertEqual(target, (8, 19, 68, 2, 99, 101))
+        self.assertEqual(target, (8, 19, 63, 2, 99, 101))
         self.assertEqual(len(screen.images), 1)
         self.assertIn("history 6.2-10.0s ago", screen.dump_text())
         self.assertFalse(set(screen.dump_text()) & {graphics.sextant(mask) for mask in range(1, 64)})
@@ -249,6 +251,132 @@ class SpectrumViewTests(unittest.TestCase):
                                         markers=[("LoRa/ELRS?", 100, theme.ORANGE)], now=100)
                 self.assertIn(symbol, screen.dump_text().splitlines()[target[1]])
                 self.assertIn("LoRa/ELRS?", screen.dump_text().splitlines()[target[1]])
+
+    def test_time_axis_labels_each_depth_line_with_its_own_rows_age(self):
+        history = self.history()
+        screen = self.screen()
+        target = draw_isometric(screen, 2, 2, 90, 19, history.row_at(0), history,
+                                -70, 0, 99, 101, now=110)
+        lines = screen.dump_text().splitlines()
+        plot_end = target[0] + target[2]
+        # Three depth lines at 19 rows: rows 6, 13 and 19 of twenty, oldest at the back.
+        positions = {}
+        for text in ("now", "7.4s", "8.8s", "10s"):
+            rows = [(row, line.index(text)) for row, line in enumerate(lines) if text in line]
+            self.assertEqual(len(rows), 1, text)
+            positions[text] = rows[0]
+            self.assertGreater(rows[0][1], plot_end, text)
+        self.assertEqual(positions["now"][0], target[1])
+        self.assertGreater(positions["now"][0], positions["7.4s"][0])
+        self.assertGreater(positions["7.4s"][0], positions["8.8s"][0])
+        self.assertGreater(positions["8.8s"][0], positions["10s"][0])
+        # A single row labels only the back line, with the one age it has.
+        single = Waterfall(128)
+        single.push(np.full(128, -50.0), timestamp=100)
+        screen = self.screen()
+        draw_isometric(screen, 2, 2, 90, 19, single.row_at(0), single, -70, 0, 99, 101, now=104)
+        self.assertEqual(screen.dump_text().count("4.0s"), 2)  # caption and the back line
+        self.assertIn("now", screen.dump_text())
+        # Without history the ground plane keeps its depth lines but names no age.
+        screen = self.screen()
+        draw_isometric(screen, 2, 2, 90, 19, np.full(128, -50.0), Waterfall(128),
+                       -70, 0, 99, 101, now=104)
+        self.assertIn("history: waiting", screen.dump_text())
+        self.assertNotRegex(screen.dump_text(), r"\d\.\ds")
+
+    def test_age_text_is_compact_at_every_scale(self):
+        self.assertEqual([age_text(value) for value in (0, 4.84, 9.96, 12.4, 99.6, 180, 7200)],
+                         ["0.0s", "4.8s", "10s", "12s", "2m", "3m", "2h"])
+
+    @staticmethod
+    def _cursor_ink(cell):
+        """A drawn pixel cell in a shade of the cursor colour, not an axis glyph."""
+        red, green, blue = cell[1]
+        return cell[0] not in "▲◀▶" and blue == 0 and red > green > 0
+
+    def test_cursor_drops_to_its_level_and_slices_back_through_history(self):
+        # Shift 16, 72 columns: the cursor column is 42. A quiet -50 dB trace
+        # sits on row 18 with three drop-line rows beneath it and its back
+        # ridge on row 9; a loud -5 dB trace in white and cyan shades sits on
+        # row 11 with its back ridge on row 2, where the brighter ridge ink
+        # must not hide the cursor's slice in the glyph fallback.
+        for level, trace_row, back_row in ((-50.0, 18, 9), (-5.0, 11, 2)):
+            with self.subTest(level=level):
+                history = Waterfall(128)
+                for step in range(20):
+                    history.push(np.full(128, level), timestamp=100 + step * 0.2)
+                values = np.full(128, level)
+                with_cursor, without = self.screen(), self.screen()
+                draw_isometric(with_cursor, 0, 0, 100, 24, values, history, -70, 0, 99, 101,
+                               cursor_mhz=100, now=110)
+                draw_isometric(without, 0, 0, 100, 24, values, history, -70, 0, 99, 101, now=110)
+                for row in range(trace_row + 1, 22):
+                    self.assertEqual(with_cursor.cells[row][42][1], theme.CURSOR, row)
+                self.assertTrue(self._cursor_ink(with_cursor.cells[back_row][58]))
+                self.assertFalse(any(self._cursor_ink(cell) for row in without.cells for cell in row))
+        history = Waterfall(128)
+        for step in range(20):
+            history.push(np.full(128, -50.0), timestamp=100 + step * 0.2)
+        values = np.full(128, -50.0)
+        # Missing bins break the slice instead of inventing a level.
+        values[64] = np.nan
+        broken = self.screen()
+        draw_isometric(broken, 0, 0, 100, 24, values, history, -70, 0, 99, 101,
+                       cursor_mhz=100, now=110)
+        self.assertNotEqual(broken.cells[20][42][1], theme.CURSOR)
+        self.assertTrue(self._cursor_ink(broken.cells[9][58]))
+        # Outside the span there is nothing to slice.
+        outside = self.screen()
+        draw_isometric(outside, 0, 0, 100, 24, values, history, -70, 0, 99, 101,
+                       cursor_mhz=98, now=110)
+        self.assertFalse(any(self._cursor_ink(cell) for row in outside.cells for cell in row))
+        self.assertIn("◀", outside.dump_text())
+        # Native terminals get the cursor colour as an exact palette entry.
+        self.assertIn(theme.CURSOR, _Pixels(12, 12, (10, 22)).raster.palette)
+
+    def test_detected_signal_marks_keep_clear_of_the_cursor_and_labels(self):
+        screen = self.screen()
+        target = draw_isometric(screen, 1, 1, 90, 20, np.full(128, -50), Waterfall(128),
+                                -70, 0, 99, 101, cursor_mhz=100,
+                                markers=[("LoRa/ELRS?", 100.5, theme.ORANGE)],
+                                marks=[100, 100.5, 99.3, 102], now=100)
+        axis = screen.dump_text().splitlines()[target[1]]
+        self.assertEqual(axis.count("◆"), 1)
+        x, _, columns = target[:3]
+        self.assertEqual(axis.index("◆"), x + round((99.3 - 99) / 2 * (columns - 1)))
+        self.assertEqual(axis.index("▲"), x + round((100 - 99) / 2 * (columns - 1)))
+        self.assertIn("LoRa/ELRS?", axis)
+        self.assertEqual(screen.cells[target[1]][axis.index("◆")][1], theme.ORANGE)
+
+    def test_mid_db_label_appears_only_when_rows_allow(self):
+        tall, short = self.screen(), self.screen(38, 6)
+        draw_isometric(tall, 0, 0, 100, 24, np.full(32, -50), Waterfall(32), -70, -20, 99, 101, now=100)
+        draw_isometric(short, 0, 0, 38, 6, np.full(32, -50), Waterfall(32), -70, -20, 99, 101, now=100)
+        self.assertIn(" -45", tall.dump_text())
+        self.assertNotIn(" -45", short.dump_text())
+        rows = [row for row, line in enumerate(tall.dump_text().splitlines())
+                if line.startswith(" -20") or line.startswith(" -45") or line.startswith(" -70")]
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows, sorted(rows))
+
+    def test_cursor_history_reports_the_strongest_finite_level_and_its_age(self):
+        history = Waterfall(32)
+        for step, level in enumerate((-10, np.nan, np.inf, -20, -40)):
+            row = np.full(32, -65.0)
+            row[16] = level
+            history.push(row, timestamp=100 + step)
+        # Newest first: -40 now, -20 a second earlier, then invalid rows, then -10.
+        self.assertEqual(cursor_history(history, 0.5, now=110), (-10.0, 10.0))
+        self.assertEqual(cursor_history(history, 0.5, now=110, rows=1), (-40.0, 6.0))
+        self.assertEqual(cursor_history(history, 0.5, now=110, rows=2), (-20.0, 7.0))
+        self.assertEqual(cursor_history(history, 0.5, now=110, rows=4), (-20.0, 7.0))
+        self.assertEqual(cursor_history(history, 0.0, now=110), (-65.0, 6.0))
+        self.assertIsNone(cursor_history(Waterfall(32), 0.5, now=110))
+        self.assertIsNone(cursor_history(history, 1.5, now=110))
+        self.assertIsNone(cursor_history(history, np.nan, now=110))
+        blank = Waterfall(32)
+        blank.push(np.full(32, np.nan), timestamp=100)
+        self.assertIsNone(cursor_history(blank, 0.5, now=110))
 
 
 if __name__ == "__main__":

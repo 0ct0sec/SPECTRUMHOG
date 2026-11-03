@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
-import math
 import os
 import time
 
@@ -150,9 +149,6 @@ class SightingLog:
             "type": record["type"],
             "description": record["description"],
         }
-        for key, value in document.items():
-            if isinstance(value, float) and not math.isfinite(value):
-                document[key] = None
         try:
             self._file.write(json.dumps(document, ensure_ascii=True, separators=(",", ":")) + "\n")
             self._file.flush()

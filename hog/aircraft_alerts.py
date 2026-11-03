@@ -56,7 +56,8 @@ class Alerts:
     """Report each live aircraft's broadcast emergency or IDENT once per episode.
 
     Reception gaps and decoder restarts keep the known episodes for their
-    message expiry, so a rebuilt list does not repeat them. A contact that
+    message expiry, so a rebuilt list does not repeat them. A listed contact
+    keeps its episode until its codes are seen without an alert; one that
     leaves the live list and later returns with the same code is a new
     episode and is reported again.
     """
@@ -80,17 +81,23 @@ class Alerts:
             self._session = session
         events = []
         current = {}
+        present = set()
         for row in rows:
-            state = aircraft_view.alert(row)
             address = row.get("hex")
-            if state is None or not isinstance(address, str):
+            if not isinstance(address, str):
                 continue
-            current[address] = state
-            self._quiet_until.pop(address, None)
-            if self._active.get(address) != state:
-                events.append((address, *state))
+            present.add(address)
+            state = aircraft_view.alert(row)
+            if state is not None:
+                current[address] = state
+                if self._active.get(address) != state:
+                    events.append((address, *state))
+            elif address in self._active and not aircraft_view.alert_known(row, self._active[address][0]):
+                # Listed again before its codes arrived: the episode ends
+                # only once those codes are seen without an alert.
+                current[address] = self._active[address]
         for address, until in list(self._quiet_until.items()):
-            if address in current or until < now:
+            if address in present or until < now:
                 self._quiet_until.pop(address, None)
             elif address in self._active:
                 current[address] = self._active[address]

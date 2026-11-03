@@ -308,6 +308,7 @@ class App:
         self._aircraft_altitude_colours = False
         self._aircraft_coverage = False
         self._aircraft_stats_key = None
+        self._aircraft_observed_document = None  # Last document fed to the live trackers
         self.aircraft_log = None  # Optional SightingLog, owned by the CLI
         self._aircraft_audio = aircraft_audio.Player(self.engine.log)
         self._aircraft_history = aircraft_history.History()
@@ -1433,6 +1434,7 @@ class App:
             elif self.overlay_kind == "aircraft_stats" and key == "x":
                 self._aircraft_stats.reset()
                 self._aircraft_stats_key = None
+                self._aircraft_observed_document = None
                 self._refresh_aircraft_stats_overlay()
                 self.say("Aircraft statistics reset")
             elif self.overlay_kind == "aircraft" and key in ("LEFT", "RIGHT"):
@@ -1775,8 +1777,11 @@ class App:
         self.overlay.width = min(self.scr.w - 4, 82)
         now = time.monotonic()
         log_status = None if self.aircraft_log is None else self.aircraft_log.status()
+        with self.lock:
+            snapshot = self.state.aircraft_snapshot
+        document = None if snapshot is None else (snapshot.decoder_started_at, snapshot.source_time)
         # Ages change once a second; the figures change with decoder documents.
-        key = (self.overlay.width, int(now), self._aircraft_stats.observed_at, log_status)
+        key = (self.overlay.width, int(now), document, self._aircraft_stats.started_at, log_status)
         if key == self._aircraft_stats_key:
             return
         self._aircraft_stats_key = key
@@ -1835,12 +1840,20 @@ class App:
         """Feed live rows to the alert, statistics and sighting trackers; never replay rows.
 
         `snapshot` is the live document the rows came from. Replay passes
-        rows=None and the trackers derive the live rows themselves.
+        rows=None and the trackers derive the live rows themselves. Between
+        decoder documents only the time accounting and the rate peak can
+        change, so the row passes run once per document.
         """
+        session = snapshot.decoder_started_at if snapshot is not None else None
+        document = (None if snapshot is None else (session, snapshot.source_time, snapshot.received_at),
+                    bool(available))
+        if available and document == self._aircraft_observed_document:
+            self._aircraft_stats.observe((), now=now, available=True, snapshot=snapshot, rate=rate)
+            return
+        self._aircraft_observed_document = document
         if rows is None:
             receiver, _ = self._aircraft_receiver(now)
             rows = aircraft_view.rows(snapshot, now, receiver=receiver)
-        session = snapshot.decoder_started_at if snapshot is not None else None
         events = self._aircraft_alerts.update(rows, now=now, available=available, session=session)
         notices = []
         for address, kind, reason in sorted(events, key=lambda event: event[1] != "emergency"):

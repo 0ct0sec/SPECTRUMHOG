@@ -408,14 +408,22 @@ def _plane(p, angle, mw, mh, reserved):
 
 
 def _coverage_points(coverage, receiver, point):
-    """Map pixels of the farthest report per sector, as (sector, point) pairs."""
+    """Map pixels of the farthest report per sector, as (sector, point) pairs.
+
+    A report with its own position is drawn where it was heard, so a
+    receiver that has moved since does not drag the outline along. Without
+    one, the bearing and range are laid out from the current receiver.
+    """
     points = []
-    for bearing, distance in coverage:
+    for bearing, distance, *position in coverage:
         if (not aircraft_view.number(bearing) or not aircraft_view.number(distance)
                 or distance < 0 or distance > 2 * aircraft_view._EARTH_RADIUS_NM):
             continue
         bearing %= 360
-        p = point(*destination(receiver[0], receiver[1], bearing, distance))
+        if len(position) == 2 and aircraft_view.valid_position(*position):
+            p = point(*position)
+        else:
+            p = point(*destination(receiver[0], receiver[1], bearing, distance))
         if p is not None:
             points.append((int(bearing // aircraft_stats.SECTOR_DEGREES), p))
     return points
@@ -466,7 +474,7 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
     display-only and marked '~'/EST; replay always retains observations.
     Broadcast emergencies are drawn in the alert colour and captioned '!';
     altitude bands colour the other aircraft when `altitude_colours` is set.
-    `coverage` is (bearing, NM) pairs of this session's farthest reports.
+    `coverage` is (bearing, NM[, lat, lon]) tuples of this session's farthest reports.
     """
     if w < 10 or h < 3:
         return []

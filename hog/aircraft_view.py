@@ -6,7 +6,7 @@ import time
 
 from . import theme
 from .proto import clean_text
-from .aircraft import AIRCRAFT_TTL, POSITION_TTL, SOURCE_TTL
+from .aircraft import AIRCRAFT_TTL, POSITION_TTL, SOURCE_TTL, number
 
 
 MAX_AGE_S = AIRCRAFT_TTL
@@ -140,6 +140,18 @@ def alert(row):
     return None
 
 
+def alert_known(row, kind):
+    """Whether the row carries the field(s) that would show a `kind` alert.
+
+    A rebuilt decoder list shows a contact before its surveillance replies
+    arrive. Until the squawk or emergency status (the flight status for
+    IDENT) is seen again, an earlier alert is neither confirmed nor cleared.
+    """
+    if kind == "ident":
+        return isinstance(row.get("spi"), bool)
+    return isinstance(row.get("squawk"), str) or isinstance(row.get("emergency"), str)
+
+
 def altitude_colour(row):
     """The band colour of a reported barometric altitude; None when unreported."""
     altitude = row.get("alt_baro")
@@ -193,13 +205,6 @@ def source_is_fresh(snapshot, now=None):
     return (snapshot is not None and number(now) and number(snapshot.source_time)
             and snapshot.source_time > 0 and number(snapshot.updated_at)
             and 0 <= now - snapshot.updated_at <= SOURCE_TTL)
-
-
-def number(value):
-    try:
-        return isinstance(value, (float, int)) and not isinstance(value, bool) and math.isfinite(value)
-    except OverflowError:
-        return False
 
 
 def valid_position(lat, lon):
@@ -290,8 +295,9 @@ def rows(snapshot, now=None, *, receiver=None, sort="address", filter_mode="all"
 def select_rows(rows, *, sort="address", filter_mode="all"):
     """Filter and order display rows without changing their contents.
 
-    Unknown ground/air status stays unknown. Missing numeric sort values go
-    last in either direction, with address as a stable tie-breaker.
+    Unknown ground/air status stays unknown. A ground report sorts below
+    every reported altitude, and missing numeric sort values go last in
+    either direction, with address as a stable tie-breaker.
     """
     if sort not in SORT_MODES or filter_mode not in FILTER_MODES:
         raise ValueError("Unknown aircraft sort or filter")
@@ -310,7 +316,9 @@ def select_rows(rows, *, sort="address", filter_mode="all"):
             return (address,)
         field, direction = fields[sort]
         item = row.get(field)
-        return (not number(item), item * direction if number(item) else 0, address)
+        if number(item):
+            return (0, item * direction, address)
+        return (1 if sort == "altitude" and item == "ground" else 2, 0, address)
 
     return sorted((row for row in rows if predicates[filter_mode](row)), key=order)
 

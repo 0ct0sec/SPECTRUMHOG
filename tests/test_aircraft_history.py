@@ -26,6 +26,24 @@ class AircraftHistoryTests(unittest.TestCase):
         self.assertTrue(h.observe(snapshot(101), now=101, receiver=(50, 20), receiver_label="GPS 3D"))
         self.assertEqual(len(h._frames), 2)
 
+    def test_trail_cache_follows_every_change_to_the_frames(self):
+        h = History()
+        h.observe(snapshot(100, lat=50), now=100, receiver=(50, 20))
+        h.observe(snapshot(101, lat=51, seen_pos=0), now=101, receiver=(50, 20))
+        self.assertEqual([point.lat for segment in h.trails(101)["ABC123"] for point in segment], [50, 51])
+        key = h._trail_cache_key
+        h.trails(101)
+        self.assertEqual(h._trail_cache_key, key)
+        h.clear()
+        h.observe(snapshot(100, lat=55), now=100, receiver=(50, 20))
+        h.observe(snapshot(101, lat=56), now=101, receiver=(50, 20))
+        self.assertEqual([point.lat for segment in h.trails(101)["ABC123"] for point in segment], [55, 56])
+        self.assertNotEqual(h._trail_cache_key, key)
+        # Pruning the oldest frame changes the prefix the cursor sees.
+        h.observe(snapshot(100 + HISTORY_SECONDS + 1, lat=57), now=100 + HISTORY_SECONDS + 1, receiver=(50, 20))
+        self.assertNotIn(55, [point.lat for segment in h.trails(100 + HISTORY_SECONDS + 1)["ABC123"]
+                              for point in segment])
+
     def test_replay_ages_and_receiver_are_historical(self):
         h = History()
         h.observe(snapshot(100, seen_pos=59), now=100, receiver=(50, 20), receiver_label="GPS 2D")

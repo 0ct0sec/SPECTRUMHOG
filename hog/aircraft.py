@@ -43,9 +43,10 @@ _NUMBER_FIELDS = {
 _TEXT_FIELDS = {"flight", "type", "category", "emergency", "sil_type", "r", "t", "desc"}
 
 
-def _number(value):
+def number(value):
+    """A finite int or float reading; a bool is a flag, not a number."""
     try:
-        return type(value) in (int, float) and math.isfinite(value)
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
     except OverflowError:
         return False
 
@@ -75,12 +76,11 @@ class MessageRate:
 
     def update(self, snapshot, *, now=None, available=True):
         now = time.monotonic() if now is None else now
-        if (not available or snapshot is None or not _number(now)
-                or not _number(snapshot.source_time) or snapshot.source_time <= 0
-                or not _number(snapshot.updated_at)
+        if (not available or snapshot is None or not number(now)
+                or not number(snapshot.source_time) or snapshot.source_time <= 0
+                or not number(snapshot.updated_at)
                 or not 0 <= now - snapshot.updated_at <= SOURCE_TTL
-                or type(snapshot.messages) is not int or snapshot.messages < 0
-                or not _number(snapshot.messages)):
+                or type(snapshot.messages) is not int or snapshot.messages < 0):
             self._samples.clear()
             self._observed_at = None
             self._decoder_started_at = None
@@ -116,7 +116,7 @@ def normalize_snapshot(data, *, wall_time=None, monotonic=None):
     """
     wall_time = time.time() if wall_time is None else wall_time
     monotonic = time.monotonic() if monotonic is None else monotonic
-    if not isinstance(data, dict) or not _number(data.get("now")):
+    if not isinstance(data, dict) or not number(data.get("now")):
         raise HogError("Aircraft decoder returned an invalid timestamp")
     if not isinstance(data.get("aircraft"), list):
         raise HogError("Aircraft decoder returned an invalid aircraft list")
@@ -133,12 +133,12 @@ def normalize_snapshot(data, *, wall_time=None, monotonic=None):
         seen = raw.get("seen")
         if not isinstance(address, str) or not _ADDRESS.fullmatch(address):
             continue
-        if not _number(seen) or seen < 0 or seen + delay > AIRCRAFT_TTL:
+        if not number(seen) or seen < 0 or seen + delay > AIRCRAFT_TTL:
             continue
         row = {"hex": address.upper(), "seen": float(seen)}
         for key in _NUMBER_FIELDS:
             value = raw.get(key)
-            if _number(value):
+            if number(value):
                 row[key] = value
         for key in _TEXT_FIELDS:
             value = raw.get(key)
@@ -298,6 +298,8 @@ class Decoder:
                     data = json.loads(payload)
                     observed_at = time.monotonic()
                     if self._clock_origin is None:
+                        # start() anchors the clocks; a decoder attached
+                        # without it (tests) anchors them on its first document.
                         self._clock_origin = (observed_at, time.time())
                     monotonic_origin, wall_origin = self._clock_origin
                     # File samples keep readsb's startup epoch. System clock

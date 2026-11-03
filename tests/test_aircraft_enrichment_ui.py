@@ -6,7 +6,7 @@ import unittest
 from dataclasses import replace
 from unittest.mock import Mock, patch
 
-from hog import aircraft_map, theme
+from hog import aircraft_map, aircraft_view, theme
 from hog.aircraft import Snapshot
 from hog.aircraft_log import SightingLog
 from hog.app import App
@@ -264,6 +264,36 @@ class AircraftEnrichmentUITests(unittest.TestCase):
         self.assertEqual(self.app._aircraft_stats.aircraft, 4)
         self.assertTrue(any("EMERGENCY" in line for line in self.app.state.log))
 
+    def test_trackers_and_the_statistics_panel_follow_decoder_documents_not_frames(self):
+        with patch.object(self.app._aircraft_alerts, "update", wraps=self.app._aircraft_alerts.update) as update:
+            self.draw()
+            self.press("S")
+            lines = self.app.overlay.lines
+            self.draw()
+            self.draw()
+            self.assertEqual(update.call_count, 1)
+            self.assertIs(self.app.overlay.lines, lines)
+            self.now += 0.5
+            self.snapshot(self.rows)
+            self.draw()
+            self.assertEqual(update.call_count, 2)
+            self.assertIsNot(self.app.overlay.lines, lines)
+            # Unavailable telemetry reaches the trackers every frame so they suspend.
+            self.app.state.paused = True
+            self.draw()
+            self.draw()
+            self.assertEqual(update.call_count, 4)
+            self.assertFalse(update.call_args.kwargs["available"])
+            self.app.state.paused = False
+            self.draw()
+            self.assertEqual(update.call_count, 5)
+        # A reset re-feeds the current document instead of waiting for the next.
+        self.assertEqual(self.app._aircraft_stats.aircraft, 4)
+        self.press("x")
+        self.assertEqual(self.app._aircraft_stats.aircraft, 0)
+        self.draw()
+        self.assertEqual(self.app._aircraft_stats.aircraft, 4)
+
     def test_coverage_outline_follows_session_data_and_the_toggle(self):
         self.app._aircraft_map_mode = True
         with patch("hog.app.aircraft_map.draw", wraps=aircraft_map.draw) as draw:
@@ -274,7 +304,8 @@ class AircraftEnrichmentUITests(unittest.TestCase):
             self.draw()
             coverage = draw.call_args.kwargs["coverage"]
             self.assertEqual(len(coverage), 4)
-            self.assertTrue(all(0 <= bearing < 360 and distance >= 0 for bearing, distance in coverage))
+            self.assertTrue(all(0 <= bearing < 360 and distance >= 0 and aircraft_view.valid_position(lat, lon)
+                                for bearing, distance, lat, lon in coverage))
             self.app._aircraft_map_mode = False
             self.press("o")
             self.assertEqual(self.app.toast, "Coverage outline off; m shows the map")

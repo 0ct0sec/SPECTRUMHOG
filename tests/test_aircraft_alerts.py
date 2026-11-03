@@ -163,3 +163,25 @@ class AircraftAlertTests(unittest.TestCase):
         rows[0]["squawk"] = "7600"
         self.assertEqual(tracker.update(rows, now=201, session=3),
                          (("AAAAAA", "emergency", "squawk 7600 (radio failure)"),))
+
+    def test_listed_contact_ends_its_episode_only_once_its_codes_are_seen_cleared(self):
+        from hog.aircraft_alerts import Alerts
+        tracker = Alerts()
+        alerting = [{"hex": "AAAAAA", "squawk": "7700"}, {"hex": "BBBBBB", "spi": True}]
+        self.assertEqual(len(tracker.update(alerting, now=100, session=1)), 2)
+        tracker.update([], now=101, available=False)
+        # A rebuilt list shows the contacts before their surveillance replies arrive.
+        self.assertEqual(tracker.update([{"hex": "AAAAAA"}, {"hex": "BBBBBB", "squawk": "1000"}],
+                                        now=102, session=2), ())
+        self.assertEqual(tracker.update(alerting, now=103, session=2), ())
+        # Seen with its codes cleared, a fresh alert is a new episode, even after a pause.
+        tracker.update([], now=104, available=False)
+        cleared = [{"hex": "AAAAAA", "squawk": "1200"}, {"hex": "BBBBBB", "spi": False}]
+        self.assertEqual(tracker.update(cleared, now=105, session=2), ())
+        self.assertEqual(tracker.update(alerting, now=106, session=2),
+                         (("AAAAAA", "emergency", "squawk 7700 (emergency)"), ("BBBBBB", "ident", "IDENT")))
+        # Without a gap, an expired code field keeps the episode until the code is seen again.
+        self.assertEqual(tracker.update([{"hex": "AAAAAA", "emergency": "none"}, {"hex": "BBBBBB"}],
+                                        now=107, session=2), ())
+        self.assertEqual(tracker.update(alerting, now=108, session=2),
+                         (("AAAAAA", "emergency", "squawk 7700 (emergency)"),))

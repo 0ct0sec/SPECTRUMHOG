@@ -118,7 +118,7 @@ def probe(radio, centres, *, seconds=3.0, rate=0, nfft=1024, navg=4,
             print("  %10.4f  %+6.1f dB  snr %4.1f  -6dB %9s  occ %9s  crest %6s  on %4s  %s" % (
                 peak.mhz, peak.level_db, peak.snr_db, carriers.fmt_width(peak.width_mhz),
                 carriers.fmt_width(shape.occupied_mhz) if shape else "--",
-                "%+.1f" % shape.crest_db if shape else "--",
+                "%+.1f" % shape.crest_db if shape and not math.isnan(shape.crest_db) else "--",
                 "%.0f%%" % (100 * activity.presence) if activity else "--",
                 hint.label if hint else "--"), file=out)
             if hint:

@@ -31,6 +31,7 @@ OCC_WINDOW_S = 8.0
 PEAK_LIMIT = 16
 AXIS_MARKS = 8
 OCCUPIED_DB = 20.0      # a peak's occupied extent stays within this of its top bin
+CREST_MIN_BINS = 6      # an extent of three to five bins cannot resolve the top's shape
 ACTIVITY_WINDOW_S = 8.0  # history used for a peak's presence and hopping evidence
 ACTIVITY_MIN_ROWS = 4   # fewer retained rows say nothing about duty
 ACTIVITY_MIN_S = 1.0    # a shorter history says nothing about duty
@@ -76,7 +77,8 @@ class Shape:
     bins) relative to the rest of that extent; for an extent of one or two
     bins the first bins outside stand in for the rest. A dominant carrier
     gives a positive crest (AM at full modulation is +3 dB), a flat digital
-    block a clearly negative one.
+    block a clearly negative one. An extent of three to five bins cannot
+    resolve the shape and leaves the crest NaN.
     """
     level_db: float
     occupied_mhz: float
@@ -322,6 +324,18 @@ def find_peaks(db, f0: float, f1: float, *, floor_db: Optional[float] = None,
     return peaks[:limit]
 
 
+def _runs(mask: np.ndarray) -> tuple:
+    """(starts, ends) of the True runs in a flat boolean array; ends are exclusive."""
+    padded = np.r_[False, np.asarray(mask, dtype=bool), False]
+    edges = np.flatnonzero(padded[1:] != padded[:-1])
+    return edges[::2], edges[1::2]
+
+
+def coarse_smooth_mhz(f0: float, f1: float) -> float:
+    """The median width the coarse pass really uses: _median_smooth caps it at a fortieth of the span."""
+    return min(WIDE_SMOOTH_MHZ, (f1 - f0) / 40.0) if f1 > f0 else WIDE_SMOOTH_MHZ
+
+
 def wide_band(f0: float, f1: float) -> Optional[tuple]:
     """The WIDE_BANDS entry the span lies inside, if any."""
     return next((band for band in WIDE_BANDS if band[0] <= f0 and f1 <= band[1]), None)
@@ -367,15 +381,14 @@ def merge_wide_peaks(narrow: list, wide: list, f0: float, f1: float, *, db=None,
             a, b = _peak_bins(n, f0, f1, block)
             inside = work[a:b]
             low = ~(np.isfinite(inside) & (inside >= max(block.level_db - gap_db, threshold_db)))
-            padded = np.r_[False, low, False]
-            edges = np.flatnonzero(padded[1:] != padded[:-1])
-            longest = int((edges[1::2] - edges[::2]).max()) if edges.size else 0
+            starts, ends = _runs(low)
+            longest = int((ends - starts).max()) if starts.size else 0
             if longest < gap_bins:
                 contiguous.append(block)
         blocks = contiguous
     if not blocks:
         return list(narrow)[:limit]
-    reach = WIDE_SMOOTH_MHZ / 2.0
+    reach = coarse_smooth_mhz(f0, f1) / 2.0
     kept = [p for p in narrow
             if not any(abs(p.mhz - block.mhz) <= block.width_mhz / 2.0 + reach for block in blocks)]
     merged = kept + blocks
@@ -443,56 +456,79 @@ def peak_shape(db, f0: float, f1: float, peak, floor_db: float, *,
     neighbours = [linear[i] for i in (at - 1, at + 1) if 0 <= i < linear.size]
     top_power = linear[at] + (max(neighbours) if neighbours else 0.0)
     rest = float(linear.sum() - top_power)
-    if rest <= 0.0:
+    if extent.size <= 2:
+        # A lone carrier: judge it against the first bins outside its extent.
         outside = [work[i] for i in (lo - 1, hi + 1) if 0 <= i < n and np.isfinite(work[i])]
         rest = float(sum(10.0 ** (np.clip(value, -300.0, 100.0) / 10.0) for value in outside))
-    crest = 10.0 * math.log10(top_power / rest) if rest > 0.0 else 0.0
+        crest = 10.0 * math.log10(top_power / rest) if rest > 0.0 else 0.0
+    elif extent.size < CREST_MIN_BINS:
+        # Two bins against one or three say more about the bin width than
+        # about the signal: a three-bin flat block reads +3 dB.
+        crest = float("nan")
+    else:
+        crest = 10.0 * math.log10(top_power / rest) if rest > 0.0 else 0.0
     bin_w = (f1 - f0) / n
     return Shape(level, float(extent.size * bin_w), float(crest), clipped)
+
+
+class RowHistory:
+    """Retained spectra prepared once per frame for every peak's activity.
+
+    `rows` are spectra at the current bin layout with acquisition `times`;
+    rows older than `window_s` or from the future are dropped. The finite
+    copy and the max-hold row are shared by all the peaks of one frame.
+    """
+
+    def __init__(self, rows, times, now: float, window_s: float = ACTIVITY_WINDOW_S):
+        work = np.asarray(rows, dtype=float)
+        stamps = np.asarray(times, dtype=float)
+        self.finite = None
+        if (work.ndim != 2 or work.shape[0] == 0 or work.shape[0] != stamps.shape[0]
+                or work.shape[1] < 5):
+            return
+        age = now - stamps
+        keep = (age >= 0) & (age <= window_s)
+        if not keep.any():
+            return
+        self.finite = np.where(np.isfinite(work[keep]), work[keep], -np.inf)
+        self.held = self.finite.max(axis=0)
+        self.seconds = float(age[keep].max())
+        self.rows = int(self.finite.shape[0])
 
 
 def peak_activity(rows, times, f0: float, f1: float, peak, floor_db: float, now: float, *,
                   snr_db: float = SNR_DB, window_s: float = ACTIVITY_WINDOW_S) -> Optional[Activity]:
     """Presence and hopping evidence for one peak over retained spectra.
 
-    `rows` are spectra at the current bin layout with acquisition `times`.
-    Rows older than `window_s` or from the future are ignored. Hops are
+    `rows` is a RowHistory, or spectra at the current bin layout with their
+    acquisition `times` (then `now` and `window_s` select them). Hops are
     counted only when the peak spans at least three bins, so single noisy
     bins cannot pose as other channels.
     """
-    work = np.asarray(rows, dtype=float)
-    stamps = np.asarray(times, dtype=float)
-    if (work.ndim != 2 or work.shape[0] == 0 or work.shape[0] != stamps.shape[0]
-            or work.shape[1] < 5 or not (f1 > f0) or not np.isfinite(floor_db)):
+    history = rows if isinstance(rows, RowHistory) else RowHistory(rows, times, now, window_s)
+    if history.finite is None or not (f1 > f0) or not np.isfinite(floor_db):
         return None
-    age = now - stamps
-    keep = (age >= 0) & (age <= window_s)
-    if not keep.any():
-        return None
-    work, age = work[keep], age[keep]
-    n = work.shape[1]
+    finite = history.finite
+    n = finite.shape[1]
     a, b = _peak_bins(n, f0, f1, peak)
     thr = floor_db + snr_db
-    finite = np.where(np.isfinite(work), work, -np.inf)
     present = finite[:, a:b].max(axis=1) >= thr
     hops = 0
     width_bins = b - a
-    held = peak_shape(finite.max(axis=0), f0, f1, peak, floor_db, snr_db=snr_db)
+    held = peak_shape(history.held, f0, f1, peak, floor_db, snr_db=snr_db)
     spread = held.occupied_mhz if held is not None and not held.clipped else 0.0
     quiet = finite[~present]
     if width_bins >= 3 and quiet.shape[0]:
         padded = np.zeros((quiet.shape[0], n + 2), dtype=bool)
         padded[:, 1:-1] = quiet >= thr
-        flat = padded.ravel()
-        edges = np.flatnonzero(flat[1:] != flat[:-1]) + 1
-        starts, ends = edges[::2], edges[1::2]
+        starts, ends = _runs(padded.ravel())
         lengths = ends - starts
         stride = n + 2
         centres = (starts % stride + ends % stride) / 2.0 - 1.0
         ok = ((lengths >= max(2, 0.5 * width_bins)) & (lengths <= 1.6 * width_bins)
               & (np.abs(centres - (a + b - 1) / 2.0) > width_bins))
         hops = int(np.unique(np.rint(centres[ok] / width_bins)).size)
-    return Activity(float(present.mean()), float(age.max()), int(work.shape[0]), hops, float(spread))
+    return Activity(float(present.mean()), history.seconds, history.rows, hops, float(spread))
 
 
 def band_channels(f0: float, f1: float) -> Sequence:

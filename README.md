@@ -1156,8 +1156,8 @@ see `NOTICE` and `firmware/NOTICE`.
 | --- | --- | --- |
 | `FM bcast?` | 87.5–108 MHz | plateau ≤ 300 kHz, occupied ≤ 450 kHz, spread ≥ 40 kHz over the retained rows, present in at least 80 % of them; the 100 kHz grid is noted when it fits |
 | `VOR/ILS?` | 108–117.975 MHz | ≤ 30 kHz plateau, occupied ≤ 35 kHz, 50 kHz grid, crest ≥ +2 dB, present in at least 80 % of rows |
-| `ACARS?` | 129.125, 130.025, 131.525, 131.550, 131.725, 131.825 MHz (±4 kHz) | ≤ 12 kHz plateau, occupied ≤ 22 kHz, crest ≥ +2 dB |
-| `Airband?` | 118–137 MHz | ≤ 12 kHz plateau, occupied ≤ 22 kHz, crest ≥ +2 dB; the 8.33 kHz grid is noted when it fits |
+| `ACARS?` | 129.125, 130.025, 131.525, 131.550, 131.725, 131.825 MHz (±4 kHz) | ≤ 16 kHz plateau, occupied ≤ 22 kHz, crest ≥ +2 dB |
+| `Airband?` | 118–137 MHz | ≤ 16 kHz plateau, occupied ≤ 22 kHz, crest ≥ +2 dB; the 8.33 kHz grid is noted when it fits |
 | `Wx sat?` | 137.1, 137.5, 137.62, 137.9, 137.9125 MHz (±30 kHz) | 15–200 kHz plateau |
 | `APRS?` | 144.390, 144.640, 144.800, 145.175 MHz (±4 kHz) | ≤ 16 kHz plateau, occupied ≤ 30 kHz |
 | `2m NFM?` | 144–148 MHz | ≤ 16 kHz plateau, occupied ≤ 30 kHz, 12.5 kHz grid |

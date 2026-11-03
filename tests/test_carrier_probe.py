@@ -33,8 +33,10 @@ def fake_radio(stations):
                 inside = np.abs(d) <= width
                 db[inside] = np.maximum(db[inside], level - 20 * (d[inside] / width) ** 2)
             else:
-                db[np.abs(d) <= width / 2] = np.maximum(db[np.abs(d) <= width / 2], level - 12)
-                db[np.abs(d) <= 0.6 * (f1 - f0) / nfft] = level
+                bin_w = (f1 - f0) / nfft
+                db[np.abs(d) <= width / 2] = np.maximum(db[np.abs(d) <= width / 2], level - 14)
+                db[np.abs(d) <= 1.6 * bin_w] = np.maximum(db[np.abs(d) <= 1.6 * bin_w], level - 6)
+                db[np.abs(d) <= 0.6 * bin_w] = level
         bins = np.clip(np.rint(db * 100), -32768, 32767).astype("<i2").tobytes()
         return Spectrum(radio.mhz, nfft, fs, bins)
 
@@ -54,7 +56,7 @@ class ProbeTests(unittest.TestCase):
 
     def test_labels_and_evidence_for_each_centre(self):
         radio, results, text = self.run_probe(
-            [98.0, 121.0], [(98.3, "wfm", 0.12, -20), (121.5, "am", 0.007, -25)])
+            [98.0, 121.0], [(98.3, "wfm", 0.12, -20), (121.5, "am", 0.016, -25)])
         self.assertEqual(radio.set_freq.call_args_list[0].args, (98.0,))
         self.assertEqual(radio.set_freq.call_args_list[1].args, (121.0,))
         self.assertEqual([centre for centre, _, _ in results], [98.0, 121.0])

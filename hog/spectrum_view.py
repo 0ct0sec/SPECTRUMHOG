@@ -12,54 +12,60 @@ from .widgets import axis_ticks, fmt_mhz, resample_max
 
 _SUBCOLS, _SUBROWS = 2, 3
 _HISTORY_ROWS = 64
+_AGE_RESERVE = 5        # columns kept for the receding time axis labels
+_AGE_LABEL_MIN_W = 60   # narrower plots keep every column for the traces
 
 
 class _Pixels:
     def __init__(self, width, height, cell_px=None):
         self.width, self.height = width, height
         self.rows = [[None] * width for _ in range(height)]
+        self.priority = set()   # annotation pixels that keep their cell's ink
         self.cell_px = cell_px
         self.raster = None
         if cell_px:
             self.sx, self.sy = cell_px[0] / _SUBCOLS, cell_px[1] / _SUBROWS
             self.stroke = max(1.5, cell_px[0] * .15)
-            palette = graphics.shades((*theme.TRACE_LUT, theme.PEAK, theme.GRID), steps=8)
+            palette = graphics.shades((*theme.TRACE_LUT, theme.PEAK, theme.GRID, theme.CURSOR), steps=8)
             self.raster = graphics.Raster(width // _SUBCOLS * cell_px[0],
                                           height // _SUBROWS * cell_px[1], palette)
 
     def _native(self, x, y):
         return (x + .5) * self.sx, (y + .5) * self.sy
 
-    def dot(self, x, y, color):
+    def dot(self, x, y, color, priority=False):
         if self.raster is not None:
             self.raster.dot(*self._native(x, y), color, width=self.stroke)
-        self._dot(x, y, color)
+        self._dot(x, y, color, priority)
 
-    def _dot(self, x, y, color):
+    def _dot(self, x, y, color, priority=False):
         x, y = round(x), round(y)
         if 0 <= x < self.width and 0 <= y < self.height:
             self.rows[y][x] = color
+            if priority:
+                self.priority.add((x, y))
 
-    def line(self, x0, y0, x1, y1, color):
+    def line(self, x0, y0, x1, y1, color, priority=False):
+        """Draw a segment; `priority` ink wins its glyph cell over brighter traces."""
         if self.raster is not None:
             self.raster.line(*self._native(x0, y0), *self._native(x1, y1), color, width=self.stroke)
-        self._line(x0, y0, x1, y1, color)
+        self._line(x0, y0, x1, y1, color, priority)
 
-    def _line(self, x0, y0, x1, y1, color):
+    def _line(self, x0, y0, x1, y1, color, priority=False):
         steps = max(1, math.ceil(max(abs(x1 - x0), abs(y1 - y0))))
         for step in range(steps + 1):
             fraction = step / steps
-            self._dot(x0 + (x1 - x0) * fraction, y0 + (y1 - y0) * fraction, color)
+            self._dot(x0 + (x1 - x0) * fraction, y0 + (y1 - y0) * fraction, color, priority)
 
-    def trace(self, points, colors):
+    def trace(self, points, colors, priority=False):
         segments = []
         previous = None
         for point, color in zip(points, colors):
             if point is not None:
                 if previous is None:
-                    self._dot(*point, color)
+                    self._dot(*point, color, priority)
                 else:
-                    self._line(*previous, *point, color)
+                    self._line(*previous, *point, color, priority)
                 if self.raster is not None:
                     segments.append((*self._native(*(previous or point)), *self._native(*point), color))
             previous = point
@@ -73,6 +79,7 @@ class _Pixels:
             top = round(y0 + fraction * (y1 - y0)) + 1
             for yy in range(max(0, top), min(self.height, round(baseline) + 1)):
                 self.rows[yy][xx] = None
+                self.priority.discard((xx, yy))
         if self.raster is not None:
             ax, ay = self._native(x0, y0)
             bx, by = self._native(x1, y1)
@@ -101,15 +108,58 @@ class _Pixels:
                 col, row = left // _SUBCOLS, top // _SUBROWS
                 if (col, row) in hidden:
                     continue
-                mask, ink = 0, theme.BG
+                mask, ink, annotated = 0, theme.BG, False
                 for yy in range(top, min(top + _SUBROWS, self.height)):
                     for xx in range(left, min(left + _SUBCOLS, self.width)):
                         color = self.rows[yy][xx]
                         if color is not None:
                             mask |= 1 << ((yy % _SUBROWS) * _SUBCOLS + xx % _SUBCOLS)
-                            if sum(color) > sum(ink):
-                                ink = color
+                            # The brightest ink names the cell, except that an
+                            # annotation such as the cursor stays visible.
+                            first = (xx, yy) in self.priority
+                            if (first, sum(color)) > (annotated, sum(ink)):
+                                ink, annotated = color, first
                 scr.cell(x + col, y + row, graphics.sextant(mask), ink, theme.BG, False)
+
+
+def age_text(seconds):
+    """Compact elapsed time for the depth axis and readouts: 4.8s, 12s, 3m, 2h."""
+    seconds = max(0.0, float(seconds))
+    if seconds < 9.95:
+        return "%.1fs" % seconds
+    if seconds < 99.5:
+        return "%.0fs" % seconds
+    if seconds < 6000:
+        return "%.0fm" % (seconds / 60)
+    return "%.0fh" % (seconds / 3600)
+
+
+def source_bin(length, fraction):
+    """Index of the source bin at a span fraction, as the cursor readout uses it."""
+    return min(length - 1, int(fraction * length))
+
+
+def cursor_history(history, fraction, now=None, rows=_HISTORY_ROWS):
+    """Strongest finite level at a span fraction over the displayed history.
+
+    Returns (level_db, age_s), or None without a finite observation. The
+    same source bin feeds the view's cursor slice, so the readout names a
+    drawn level rather than a neighbouring column maximum.
+    """
+    count = min(history.count, rows)
+    if count <= 0 or not (math.isfinite(fraction) and 0 <= fraction <= 1):
+        return None
+    best = None
+    for age in range(count):
+        row = history.row_at(age)
+        if row is None or not len(row):
+            continue
+        level = row[source_bin(len(row), fraction)]
+        if math.isfinite(level) and (best is None or level > best[0]):
+            best = (float(level), age)
+    if best is None:
+        return None
+    return best[0], history.age_at(best[1], now)
 
 
 def _trace(pixels, values, left, baseline, width, lift, lo_db, span, *, fade=1.0,
@@ -137,14 +187,17 @@ def _trace(pixels, values, left, baseline, width, lift, lo_db, span, *, fade=1.0
 
 
 def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
-                   cursor_mhz=None, peak=None, markers=(), frequency_digits=0, now=None):
+                   cursor_mhz=None, peak=None, markers=(), marks=(), frequency_digits=0, now=None):
     """Draw a live front trace and recent max-held acquisition rows behind it.
 
-    History depth is row order, not a uniform time scale: its caption reports
-    the actual acquisition ages. Missing bins break traces. Drawing never
-    appends, resizes or otherwise changes the supplied history or spectra.
-    Return the front frequency-axis mouse target; historical traces are shifted
-    in frequency on screen and must not use that target.
+    History depth is row order, not a uniform time scale: each depth line of
+    the receding time axis is labelled with its own row's age, and the
+    caption reports the newest and oldest. The cursor drops a line to its
+    level on the front plane and slices back through the ridges at its
+    source bin. Missing bins break traces. Drawing never appends, resizes or
+    otherwise changes the supplied history or spectra. Return the front
+    frequency-axis mouse target; historical traces are shifted in frequency
+    on screen and must not use that target.
     """
     if w < 24 or h < 6:
         return None
@@ -152,6 +205,7 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
     if not (math.isfinite(lo_db) and math.isfinite(hi_db) and hi_db > lo_db):
         lo_db, hi_db = -70.0, 0.0
     span = hi_db - lo_db
+    values = np.asarray(values, dtype=float)
     hidden = set()
 
     def label(left, top, text, color=theme.DIM, bold=False):
@@ -164,7 +218,8 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
 
     shift = min(22, max(3, w // 6))
     front = 6
-    columns = w - front - shift - 1
+    reserve = _AGE_RESERVE if w >= _AGE_LABEL_MIN_W else 0
+    columns = w - front - shift - 1 - reserve
     axis_y = y + h - 2
     graph_height = (h - 3) * _SUBROWS
     cell_px = getattr(scr, "cell_px", None) if getattr(scr, "sixel", False) else None
@@ -173,13 +228,30 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
     depth = max(3, round(graph_height * 0.45))
     lift = max(2, baseline - depth - 1)
     left, right = front * 2, (front + columns - 1) * 2
+    valid_span = math.isfinite(f0) and math.isfinite(f1) and f1 > f0
+    fraction = None
+    if valid_span and cursor_mhz is not None and math.isfinite(cursor_mhz) and f0 <= cursor_mhz <= f1:
+        fraction = (cursor_mhz - f0) / (f1 - f0)
 
-    # The ground plane gives the unshifted front edge and receding time axis.
-    for fraction in (0, 0.25, 0.5, 0.75, 1):
-        gx = left + (right - left) * fraction
+    def level_of(value):
+        return min(1.0, max(0.0, (value - lo_db) / span))
+
+    # The ground plane gives the unshifted front edge and the receding time
+    # axis. Depth lines sit at even fractions of the displayed rows, about
+    # two terminal rows apart, so their age labels stay legible.
+    for step in (0, 0.25, 0.5, 0.75, 1):
+        gx = left + (right - left) * step
         pixels.line(gx, baseline, gx + shift * 2, baseline - depth, theme.GRID)
-    pixels.line(left + shift * 2, baseline - depth,
-                right + shift * 2, baseline - depth, theme.GRID)
+    depth_ticks = [step / max(1, min(4, depth // (2 * _SUBROWS)))
+                   for step in range(1, max(1, min(4, depth // (2 * _SUBROWS))) + 1)]
+    for distance in depth_ticks:
+        pixels.line(left + shift * 2 * distance, baseline - depth * distance,
+                    right + shift * 2 * distance, baseline - depth * distance, theme.GRID)
+        if reserve:
+            # Nearer ridges hide most of a depth line; a stub past the plot's
+            # right edge keeps a tick beside its age label.
+            pixels.line(right + shift * 2 * distance, baseline - depth * distance,
+                        right + shift * 2 * distance + _SUBCOLS, baseline - depth * distance, theme.GRID)
 
     count = min(history.count, _HISTORY_ROWS)
     # Keep ridge density tied to terminal rows, including on pixel terminals.
@@ -187,6 +259,7 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
     # short bursts between ridges. Each group recedes to its oldest row's depth.
     layers = min(count, max(2, min(20, int((h - 3) * .6))))
     edges = np.linspace(0, count, layers + 1).astype(int) if layers else []
+    slice_levels = []
     for start, stop in reversed(list(zip(edges[:-1], edges[1:]))):
         rows = [history.row_at(age) for age in range(int(start), int(stop))]
         rows = [row for row in rows if row is not None]
@@ -198,13 +271,30 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
         _trace(pixels, row, left + shift * 2 * distance,
                baseline - depth * distance, (columns - 1) * 2 + 1, lift,
                lo_db, span, fade=1 - distance * 0.58)
+        if fraction is not None and len(row):
+            slice_levels.append((distance, float(row[source_bin(len(row), fraction)])))
     _trace(pixels, values, left, baseline, (columns - 1) * 2 + 1, lift, lo_db, span)
     if peak is not None:
         _trace(pixels, peak, left, baseline, (columns - 1) * 2 + 1, lift, lo_db, span,
                color=theme.PEAK, occlude=False)
+    if fraction is not None:
+        # The cursor drops to its level on the front plane, then slices back
+        # through the ridges at its source bin: the same bin as the readout,
+        # not the column maximum the ridges display. Missing bins break it.
+        cursor_x = left + round(fraction * (columns - 1)) * 2
+        front_level = float(values[source_bin(len(values), fraction)]) if len(values) else math.nan
+        points, colors = [], []
+        for distance, level in [(0.0, front_level), *reversed(slice_levels)]:
+            points.append((cursor_x + shift * 2 * distance,
+                           baseline - depth * distance - level_of(level) * lift)
+                          if math.isfinite(level) else None)
+            colors.append(tuple(round(channel * (1 - distance * 0.58)) for channel in theme.CURSOR))
+        if points[0] is not None:
+            pixels.line(cursor_x, baseline, cursor_x, points[0][1], theme.CURSOR, priority=True)
+        pixels.trace(points, colors, priority=True)
     pixels.line(left - 2, baseline, left - 2, baseline - lift, theme.GRID)
-    for fraction in (0, 0.5, 1):
-        level_y = baseline - lift * fraction
+    for step in (0, 0.5, 1):
+        level_y = baseline - lift * step
         pixels.line(left - 3, level_y, left - 1, level_y, theme.GRID)
 
     def db_label(value):
@@ -212,8 +302,12 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
         return text if len(text) <= 4 else "  --"
 
     label(0, 0, "dB", theme.LABEL)
-    label(0, 1 + (baseline - lift) // _SUBROWS, db_label(hi_db))
-    label(0, h - 3, db_label(lo_db))
+    hi_row, lo_row = 1 + (baseline - lift) // _SUBROWS, h - 3
+    label(0, hi_row, db_label(hi_db))
+    label(0, lo_row, db_label(lo_db))
+    mid_row = 1 + round(baseline - lift * 0.5) // _SUBROWS
+    if hi_row < mid_row < lo_row:
+        label(0, mid_row, db_label((lo_db + hi_db) / 2))
     if count:
         newest = history.age_at(0, now)
         oldest = history.age_at(count - 1, now)
@@ -223,12 +317,28 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
     if w >= 70:
         caption += " / older rows recede"
     label(front, 0, caption, theme.CYAN)
+    if reserve:
+        label(front + columns + 1, h - 2, "now", theme.DIM)
+        # Label each depth line with its own row's age, deepest first, so a
+        # short history names its oldest row on the back line.
+        used_rows, used_ages = set(), set()
+        for distance in reversed(depth_ticks):
+            if not count:
+                break
+            age_row = min(count - 1, max(0, math.ceil(distance * count - 1e-9) - 1))
+            top = 1 + round(baseline - depth * distance) // _SUBROWS
+            if age_row in used_ages or top in used_rows:
+                continue
+            used_ages.add(age_row)
+            used_rows.add(top)
+            label(front + columns + 1 + round(shift * distance), top,
+                  age_text(history.age_at(age_row, now)), theme.DIM)
 
     # The two-row front axis is the sole mouse target. Frequency endpoints and
     # cursor use identical geometry, including exact endpoints on narrow plots.
     label(0, h - 1, "MHz", theme.DIM)
     scr.hline(x + front, axis_y, columns, "─", theme.GRID)
-    if math.isfinite(f0) and math.isfinite(f1) and f1 > f0:
+    if valid_span:
         decimals, ticks = axis_ticks(f0, f1, 3 if columns >= 40 else 2)
         previous_end = -1
         for frequency in ticks:
@@ -240,10 +350,10 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
                 label(pos, h - 1, text, theme.LABEL)
                 previous_end = pos + len(text)
 
-    if math.isfinite(f0) and math.isfinite(f1) and f1 > f0:
+    if valid_span:
         occupied = []
         if cursor_mhz is not None and math.isfinite(cursor_mhz):
-            offset = round(np.clip((cursor_mhz - f0) / (f1 - f0), 0, 1) * (columns - 1))
+            offset = round(min(1.0, max(0.0, (cursor_mhz - f0) / (f1 - f0))) * (columns - 1))
             cursor = "▲" if f0 <= cursor_mhz <= f1 else "◀" if cursor_mhz < f0 else "▶"
             label(front + offset, h - 2, cursor, theme.CURSOR, True)
             occupied.append((front + offset, front + offset + 1))
@@ -259,6 +369,15 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
             if all(end < start or pos > stop for start, stop in occupied):
                 label(pos, h - 2, text, color, True)
                 occupied.append((pos, end))
+        # Detected signals mark the axis where no label or cursor sits, so a
+        # peak without a carrier hint remains visible from the front plane.
+        for frequency in marks:
+            if not (math.isfinite(frequency) and f0 <= frequency <= f1):
+                continue
+            pos = front + round((frequency - f0) / (f1 - f0) * (columns - 1))
+            if all(pos + 1 < start or pos > stop for start, stop in occupied):
+                label(pos, h - 2, "◆", theme.ORANGE, True)
+                occupied.append((pos, pos + 1))
         pixels.draw(scr, x, y + 1, hidden)
         return x + front, axis_y, columns, 2, f0, f1
     pixels.draw(scr, x, y + 1, hidden)

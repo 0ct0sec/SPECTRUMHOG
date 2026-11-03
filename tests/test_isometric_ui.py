@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
+from hog import spectrum_view
 from hog.app import App, help_lines
 from hog.engine import configure_start
 from hog.proto import Spectrum
@@ -21,13 +22,16 @@ class IsometricUITests(unittest.TestCase):
         app.engine.radio = Mock()
         return app
 
-    def acquire(self, app, at):
+    def acquire(self, app, at, centre_db=-65.0):
         s = app.state
         db = np.full(s.nfft, -65.0)
         db[s.nfft // 2 + 15:s.nfft // 2 + 22] = -20
+        # The engine clamps the centre bins to their neighbours against the LO spur.
+        db[s.nfft // 2 - 3:s.nfft // 2 + 4] = centre_db
         app.engine.radio.spec.return_value = Spectrum(
             s.centre_mhz, s.nfft, s.profile.rates[s.rate], (db * 100).astype("<i2").tobytes())
-        with patch("hog.engine.time.monotonic", return_value=at):
+        with patch("hog.engine.time.monotonic", return_value=at), \
+                patch("hog.app.time.monotonic", return_value=at):
             app.engine._live_once()
             app.draw()
 
@@ -191,6 +195,44 @@ class IsometricUITests(unittest.TestCase):
         app.scr.flush()
         self.assertEqual(len(app.scr._shown), 1)
         self.assertEqual(app.scr._shown[0][4], unobscured)
+
+    def test_header_reports_the_strongest_history_level_at_the_cursor(self):
+        app = self.app()
+        app.handle_key("V")
+        self.acquire(app, 100, centre_db=-30)
+        self.acquire(app, 100.5)
+        self.assertEqual(app.wf.count, 2)
+        with patch("hog.app.time.monotonic", return_value=101):
+            app.draw()
+        header = app.scr.dump_text().splitlines()[2]
+        self.assertIn("98 MHz -65 dB", header)
+        self.assertIn("history max -30 dB 1.0s ago", header)
+        # A short header keeps the live readout and drops the history first.
+        app.scr.resize((60, 16))
+        with patch("hog.app.time.monotonic", return_value=101):
+            app.draw()
+        header = app.scr.dump_text().splitlines()[2]
+        self.assertIn("98 MHz -65 dB", header)
+        self.assertNotIn("history max", header)
+        # Clearing history clears the readout; the live level remains.
+        app.scr.resize((124, 27))
+        app.handle_key("x")
+        app.engine._drain_cmds()
+        with patch("hog.app.time.monotonic", return_value=101):
+            app.draw()
+        header = app.scr.dump_text().splitlines()[2]
+        self.assertNotIn("history max", header)
+
+    def test_detected_signals_mark_the_isometric_axis(self):
+        app = self.app()
+        app.handle_key("V")
+        self.acquire(app, 100)
+        self.assertTrue(app.signals)
+        with patch("hog.app.spectrum_view.draw_isometric",
+                   wraps=spectrum_view.draw_isometric) as draw:
+            app.draw()
+        self.assertEqual(draw.call_args.kwargs["marks"], [p.mhz for p in app.signals[:8]])
+        self.assertIn("now", app.scr.dump_text().splitlines()[-5])
 
 
 if __name__ == "__main__":

@@ -2406,7 +2406,7 @@ class App:
             return
         if not isometric and data is not None:
             self._plot = (x + 6, y, plot_w, h, f0, f1)
-        readout = ""
+        readout = history_readout = ""
         if data is None:
             msg = waiting or ("waiting for the radio..." if connected else (err or "connecting to the radio..."))
             message_y, message_h = (y + 1, h - 1) if isometric else (y, spec_h)
@@ -2440,6 +2440,7 @@ class App:
                 self._plot = spectrum_view.draw_isometric(
                     scr, x, y + 1, w, h - 1, data, self.wf, lo, hi, f0, f1,
                     cursor_mhz=cursor, peak=pk, markers=[*carrier_markers, *markers],
+                    marks=[p.mhz for p in self.signals[:measure.AXIS_MARKS]],
                     frequency_digits=self.state.profile.frequency_digits, now=now)
             else:
                 cols = widgets.resample_max(data, plot_w)
@@ -2459,11 +2460,20 @@ class App:
                         readout += "  pk %+.0f" % pk[i]
             elif f1 > f0 and not (f0 <= cursor <= f1):
                 readout = "%s outside" % widgets.fmt_mhz(cursor, max(1, self.state.profile.frequency_digits))
+            if isometric and f1 > f0 and f0 <= cursor <= f1:
+                # The strongest level the displayed history holds at the
+                # cursor's source bin, and how long ago it was acquired.
+                held = spectrum_view.cursor_history(self.wf, (cursor - f0) / (f1 - f0), now)
+                if held is not None:
+                    history_readout = "history max %+.0f dB %s ago" % (held[0], spectrum_view.age_text(held[1]))
         if isometric:
             label = " ISOMETRIC | %s | V flat " % mode
             scr.put(x, y, label, theme.TITLE, bold=True, maxw=w)
-            if readout and len(label) + len(readout) + 2 <= w:
-                scr.put(x + w - len(readout) - 1, y, readout, theme.VALUE)
+            # The history readout is the first to go when the header is short.
+            for text in ("  ".join(part for part in (readout, history_readout) if part), readout):
+                if text and len(label) + len(text) + 2 <= w:
+                    scr.put(x + w - len(text) - 1, y, text, theme.VALUE)
+                    break
             return
         # waterfall separator: span on the left, level at the cursor on the right
         scr.hline(x, wf_y - 1, w, theme.DOUBLE["h"], theme.BORDER)

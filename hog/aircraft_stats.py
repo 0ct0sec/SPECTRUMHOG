@@ -28,6 +28,8 @@ class Farthest:
     address: str
     altitude: object
     at: float
+    lat: float | None = None
+    lon: float | None = None
 
 
 def band_index(altitude):
@@ -55,9 +57,13 @@ class Session:
     """Bounded counters; at most MAX_TRACKED addresses keep per-aircraft maxima."""
 
     def __init__(self):
+        self.observed_at = None
         self.reset()
 
     def reset(self):
+        # A decoder already running at the reset counts its messages from
+        # its current total; a decoder started later counts from zero.
+        self._reset_at = self.observed_at
         self.started_at = None
         self.observed_at = None
         self.available_s = 0.0
@@ -67,7 +73,7 @@ class Session:
         self._positioned = set()
         self.peak_concurrent = 0
         self.peak_concurrent_at = None
-        self._messages = {}       # decoder start -> latest message counter
+        self._messages = {}       # decoder start -> (baseline, latest) message counter
         self._retired_messages = 0  # totals of decoder sessions no longer tracked
         self._retired_sessions = 0
         self.peak_rate = None
@@ -85,7 +91,8 @@ class Session:
 
     @property
     def messages(self):
-        return self._retired_messages + sum(self._messages.values())
+        return self._retired_messages + sum(max(0, latest - baseline)
+                                            for baseline, latest in self._messages.values())
 
     @property
     def decoder_restarts(self):
@@ -100,8 +107,13 @@ class Session:
         return counts
 
     def coverage(self):
-        """(bearing, range NM) of the farthest report per sector, in bearing order."""
-        return tuple((record.bearing_deg, record.range_nm) for record in self.sectors if record is not None)
+        """(bearing, range NM, lat, lon) of the farthest report per sector, in bearing order.
+
+        Bearing and range are relative to the receiver when the report was
+        heard; the position lets a receiver that has moved draw it where it was.
+        """
+        return tuple((record.bearing_deg, record.range_nm, record.lat, record.lon)
+                     for record in self.sectors if record is not None)
 
     def observe(self, rows, *, now, available=True, snapshot=None, rate=None, alerts=()):
         if not aircraft_view.number(now):
@@ -127,11 +139,17 @@ class Session:
         del self.alerts[:-32]
         if snapshot is not None and type(snapshot.messages) is int and snapshot.messages >= 0:
             session = snapshot.decoder_started_at
-            self._messages[session] = max(self._messages.get(session, 0), snapshot.messages)
+            baseline, latest = self._messages.get(session, (None, 0))
+            if baseline is None:
+                rebased = self._reset_at is not None and (
+                    not aircraft_view.number(session) or session <= self._reset_at)
+                baseline = snapshot.messages if rebased else 0
+            self._messages[session] = (baseline, max(latest, snapshot.messages))
             if len(self._messages) > MAX_SESSIONS:
                 # Keep the total; an old restart's counter cannot grow again.
                 oldest = next(iter(self._messages))
-                self._retired_messages += self._messages.pop(oldest)
+                baseline, latest = self._messages.pop(oldest)
+                self._retired_messages += max(0, latest - baseline)
                 self._retired_sessions += 1
         if aircraft_view.number(rate) and (self.peak_rate is None or rate > self.peak_rate):
             self.peak_rate = rate
@@ -156,7 +174,10 @@ class Session:
             distance, bearing = row.get("_range_nm"), row.get("_bearing_deg")
             if aircraft_view.number(distance) and aircraft_view.number(bearing) and distance >= 0:
                 sector = int(bearing // SECTOR_DEGREES) % SECTORS
-                record = Farthest(distance, bearing % 360, address, altitude, now)
+                lat, lon = row.get("lat"), row.get("lon")
+                if not aircraft_view.valid_position(lat, lon):
+                    lat = lon = None
+                record = Farthest(distance, bearing % 360, address, altitude, now, lat, lon)
                 if self.sectors[sector] is None or distance > self.sectors[sector].range_nm:
                     self.sectors[sector] = record
                 if self.farthest is None or distance > self.farthest.range_nm:

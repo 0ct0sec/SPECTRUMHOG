@@ -4,7 +4,7 @@ import io
 import unittest
 from unittest.mock import patch
 
-from hog import aircraft_map, aircraft_map_data, theme
+from hog import aircraft_motion, aircraft_map, aircraft_map_data, theme
 from hog.screen import Screen
 
 
@@ -140,6 +140,24 @@ class MapEnrichmentTests(unittest.TestCase):
         scr = screen()
         draw(scr, [], receiver=None, coverage=coverage)
         self.assertIn("No receiver position", scr.dump_text())
+
+    def test_coverage_reports_with_positions_stay_where_they_were_heard(self):
+        # The same bearing/range from two receivers draws at the same place
+        # when the report carries its position, and apart when it does not.
+        here, moved = (50.0, 20.0), (50.3, 20.4)
+        lat, lon = aircraft_motion.destination(*here, 90, 20)
+        marks = {}
+        for receiver in (here, moved):
+            for key, entry in (("position", (90, 20, lat, lon)), ("bearing", (90, 20))):
+                plain, outlined = screen(), screen()
+                draw(plain, [], receiver=receiver)
+                draw(outlined, [], receiver=receiver, coverage=(entry,))
+                marks[receiver, key] = {(x, y) for y in range(outlined.h) for x in range(outlined.w)
+                                        if outlined.cells[y][x] != plain.cells[y][x]}
+                self.assertTrue(marks[receiver, key])
+        self.assertEqual(marks[here, "position"], marks[here, "bearing"])
+        self.assertNotEqual(marks[moved, "position"], marks[moved, "bearing"])
+        self.assertNotEqual(marks[here, "position"], marks[moved, "position"])
 
     def test_ink_priority_keeps_coverage_below_geography(self):
         self.assertLess(aircraft_map._INK_PRIORITY[aircraft_map._COVERAGE_COLOR],

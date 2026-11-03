@@ -236,6 +236,15 @@ class AircraftSelectionTests(unittest.TestCase):
                 self.assertEqual("".join(row["hex"][0] for row in result), addresses)
         self.assertEqual(self.rows[0]["hex"], "CCCCCC")
 
+    def test_altitude_sort_places_ground_below_altitudes_and_above_missing(self):
+        rows = [{"hex": "1AAAAA"}, {"hex": "2GROUN", "alt_baro": "ground"},
+                {"hex": "3ZERO0", "alt_baro": 0}, {"hex": "4HIGH0", "alt_baro": 33000}]
+        self.assertEqual([row["hex"] for row in aircraft_view.select_rows(rows, sort="altitude")],
+                         ["4HIGH0", "3ZERO0", "2GROUN", "1AAAAA"])
+        # Other numeric sorts never see a ground value; missing stays last.
+        self.assertEqual([row["hex"] for row in aircraft_view.select_rows(rows, sort="signal")],
+                         ["1AAAAA", "2GROUN", "3ZERO0", "4HIGH0"])
+
     def test_filters_do_not_infer_unknown_altitude_or_position(self):
         for mode, addresses in (("all", "ABCD"), ("positioned", "A"),
                                 ("airborne", "BC"), ("ground", "A")):

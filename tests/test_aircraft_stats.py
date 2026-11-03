@@ -54,6 +54,22 @@ class SessionStatsTests(unittest.TestCase):
         session.observe([], now=80, snapshot=Snapshot((), 5, 80, 80, 1080, decoder_started_at=79))
         self.assertEqual((session.messages, session.decoder_restarts), (160 + 69 + 5, 71))
 
+    def test_reset_counts_messages_from_the_reset_and_new_decoders_from_zero(self):
+        session = aircraft_stats.Session()
+        session.observe([], now=100, snapshot=Snapshot((), 1000, 100, 100, 1100, decoder_started_at=10))
+        self.assertEqual(session.messages, 1000)
+        session.reset()
+        session.observe([], now=101, snapshot=Snapshot((), 1000, 101, 101, 1101, decoder_started_at=10))
+        self.assertEqual(session.messages, 0)
+        session.observe([], now=102, snapshot=Snapshot((), 1250, 102, 102, 1102, decoder_started_at=10))
+        self.assertEqual(session.messages, 250)
+        session.observe([], now=103, snapshot=Snapshot((), 7, 103, 103, 1103, decoder_started_at=102.5))
+        self.assertEqual((session.messages, session.decoder_restarts), (257, 1))
+        # Retiring the rebased session keeps its difference, not its total.
+        with patch.object(aircraft_stats, "MAX_SESSIONS", 1):
+            session.observe([], now=104, snapshot=Snapshot((), 8, 104, 104, 1104, decoder_started_at=103.5))
+        self.assertEqual((session.messages, session.decoder_restarts), (265, 2))
+
     def test_sectors_keep_the_farthest_report_and_coverage_follows_bearing_order(self):
         session = aircraft_stats.Session()
         session.observe([row("AAAAAA", _range_nm=40, _bearing_deg=15, alt_baro=30000),
@@ -62,8 +78,11 @@ class SessionStatsTests(unittest.TestCase):
                          row("DDDDDD", _range_nm=float("nan"), _bearing_deg=100),
                          row("EEEEEE", _range_nm=-5, _bearing_deg=100),
                          row("FFFFFF", _bearing_deg=100)], now=100)
-        session.observe([row("AAAAAA", _range_nm=45, _bearing_deg=18, alt_baro=31000)], now=101)
-        self.assertEqual(session.coverage(), ((18, 45), (359.9, 90)))
+        session.observe([row("AAAAAA", _range_nm=45, _bearing_deg=18, alt_baro=31000, lat=50.5, lon=20.5)],
+                        now=101)
+        # The position lets the map draw a report where it was heard; a
+        # synthetic row without one leaves it unknown.
+        self.assertEqual(session.coverage(), ((18, 45, 50.5, 20.5), (359.9, 90, None, None)))
         self.assertEqual(session.farthest.address, "BBBBBB")
         self.assertEqual(session.farthest.at, 100)
         self.assertEqual(session.sectors[1].address, "AAAAAA")

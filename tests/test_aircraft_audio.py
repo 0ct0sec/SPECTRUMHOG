@@ -30,6 +30,11 @@ class AircraftAudioTests(unittest.TestCase):
             self.assertLessEqual(float(np.max(np.abs(samples))), 1.0)
         self.assertFalse(np.array_equal(arrived, left))
 
+    def test_clips_are_decoded_once_and_shared_read_only(self):
+        first = aircraft_audio._samples("left")
+        self.assertIs(aircraft_audio._samples("left"), first)
+        self.assertFalse(first.flags.writeable)
+
     def test_silent_and_empty_notifications_do_not_start_worker(self):
         player = self.player()
         with patch("hog.aircraft_audio.fm.AudioOutput") as output:

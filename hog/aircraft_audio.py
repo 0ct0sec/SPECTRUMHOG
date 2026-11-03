@@ -2,6 +2,7 @@
 """Bundled aircraft callouts, played without blocking reception or drawing."""
 from __future__ import annotations
 
+from functools import lru_cache
 import math
 from pathlib import Path
 import threading
@@ -20,14 +21,22 @@ _DRAIN_SECONDS = 0.2  # AudioOutput requests a 200 ms ALSA buffer.
 
 
 def _samples(event):
-    with wave.open(str(_DIRECTORY / _FILES[event]), "rb") as source:
+    return _decode(str(_DIRECTORY / _FILES[event]))
+
+
+@lru_cache(maxsize=4)
+def _decode(path):
+    """Decode a bundled callout once; every playback shares the read-only array."""
+    with wave.open(path, "rb") as source:
         if (source.getnchannels(), source.getsampwidth(), source.getframerate(),
                 source.getcomptype()) != (1, 2, fm.AUDIO_RATE, "NONE"):
             raise ValueError("Aircraft callout must be mono 48 kHz 16-bit PCM")
         pcm = source.readframes(source.getnframes())
         if not pcm:
             raise ValueError("Aircraft callout is empty")
-        return np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
+        samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
+        samples.flags.writeable = False
+        return samples
 
 
 class Player:

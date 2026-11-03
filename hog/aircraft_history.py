@@ -83,6 +83,7 @@ class History:
         self._last_context = None
         self._last_snapshot = None
         self._window_start = None
+        self._version = 0  # counts every change to the frame deque
         self._trail_cache_key = None
         self._trail_cache = {}
 
@@ -98,6 +99,7 @@ class History:
 
     def clear(self):
         self._frames.clear()
+        self._version += 1
         self._last_now = self._last_sample = self._last_key = None
         self._last_context = self._last_snapshot = self._window_start = None
         self._trail_cache_key = None
@@ -115,8 +117,10 @@ class History:
         # use a sample received a fraction of a second before the boundary.
         while len(self._frames) > 1 and self._frames[1].at <= self._window_start:
             self._frames.popleft()
+            self._version += 1
         if self._frames and self._frames[-1].at < self._window_start - SOURCE_TTL:
             self._frames.clear()
+            self._version += 1
             self._last_snapshot = None
             self._last_key = None
             self._last_context = None
@@ -167,6 +171,7 @@ class History:
         stored = self._last_snapshot
         self._frames.append(Frame(now, now, stored, receiver, str(receiver_label), available,
                                   receiver_expires_at))
+        self._version += 1
         self._last_sample = now
         self._last_context = context
         return True
@@ -204,8 +209,9 @@ class History:
             return {}
         # Moving a live cursor between source updates cannot add positions.
         # Cache the expensive grouping, then apply the exact moving boundary
-        # below. New future frames also leave a stationary replay cache valid.
-        cache_key = (id(frames[0]), id(frames[-1]), addresses)
+        # below. The frames up to the cursor are a prefix of the deque, so
+        # the deque version and the prefix length identify them.
+        cache_key = (self._version, len(frames), addresses)
         if cache_key != self._trail_cache_key:
             self._trail_cache = self._build_trails(frames, addresses)
             self._trail_cache_key = cache_key

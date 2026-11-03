@@ -545,7 +545,8 @@ Press `s` to cycle sorting by address, most recent message, highest barometric
 altitude, nearest range (when a receiver location is available), and strongest
 signal. Press `f` to cycle the list filter: all, positioned, airborne, or ground.
 Airborne requires a reported numeric barometric altitude; ground requires the
-decoder's explicit ground indication. Missing status stays unknown. Missing
+decoder's explicit ground indication. Missing status stays unknown. The
+altitude sort places ground reports below every reported altitude, and missing
 sort values appear last. Selection follows the aircraft address across updates
 and sorting; an open detail panel keeps following that address even if the
 aircraft leaves the current filter. PgUp/PgDn and Home/End navigate longer lists.
@@ -567,7 +568,10 @@ caption gains a `!` prefix. Each episode is written once to the `l` log and
 shown as a toast, emergencies first; a contact that leaves the list and
 returns with the same code is reported again, while reception gaps and decoder
 restarts keep the episode for the 60-second message expiry so a rebuilt list
-does not repeat it. These are the transponder's own codes, not an assessment:
+does not repeat it. A listed contact keeps its episode until its squawk or
+status (its flight status for IDENT) is seen without the alert, so a rebuilt
+list that has not yet heard those replies neither repeats nor forgets it.
+These are the transponder's own codes, not an assessment:
 hog does not verify an emergency, and no audio cue is attached. Paused, stale
 or unavailable telemetry shows no alert colours.
 
@@ -586,7 +590,8 @@ total decoded messages (summed across decoder restarts) and the peak message
 rate; the farthest report with its bearing, address and altitude; a histogram
 of each aircraft's highest reported altitude; the farthest report in every
 30-degree bearing sector; and the latest alerts. `x` in the panel resets the
-figures, which otherwise cover the run from its first live report. Only live
+figures, which otherwise cover the run from its first live report; messages
+then count from the reset. Only live
 reports count: replay, sorting, filters and the map range do not change them,
 and time in other modes counts as a gap. Ranges need a receiver position and
 are relative to the position at the time of each report.
@@ -595,7 +600,8 @@ On the map, **`o`** draws the **coverage outline**: the farthest report in each
 10-degree sector, joined between adjacent sectors and dotted where a sector
 stands alone. It is observed data for judging antenna placement, not a range
 prediction; sectors without reports stay open, and `x` in the statistics panel
-clears it with the rest of the session.
+clears it with the rest of the session. Each report is drawn where it was
+heard, so a receiver that has moved since does not drag the outline along.
 
 For a fixed receiver without GPS, supply its latitude and longitude in decimal
 degrees. This also enables the map, range and bearing. Manual coordinates take

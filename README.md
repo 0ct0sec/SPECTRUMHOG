@@ -75,8 +75,10 @@ With the C5 receiver:
 * **Radio diagnostics**: firmware identity, temperature, uptime, free/minimum
   heap and largest free block, plus control of the XIAO LED.
 * **Signals**: peaks above the noise floor, marked on the axis and listed
-  with level and width. Candidate `LoRa/ELRS?` labels appear when band, width
-  and spectrum resolution fit; `?` means unconfirmed.
+  with level and width. Candidate type labels (`Wi-Fi?`, `BT/BLE?`,
+  `Zigbee?`, `LoRa/ELRS?`, `VTX?`; on the AIO v2 also `FM bcast?`,
+  `Airband?`, `DAB?`, `TETRA?`, `GSM?`, `PMR446?` and more) appear when band,
+  width, channel grid, peak shape and presence fit; `?` means unconfirmed.
   Wi-Fi channel power, and how often each channel was busy over the last
   8 seconds.
 * **Analog VTX**: PAL/NTSC sync detection, a grayscale video overlay, and
@@ -958,19 +960,24 @@ was busy over the last 8 seconds. The gutter marks the middle of the
 waterfall and the oldest row, once those rows exist. Levels are relative,
 not dBm.
 
-Live spectra and panoramas also show `LoRa/ELRS?` above matching peaks. `w`
-toggles these labels together with the Wi-Fi labels. In the signal list, select
-a carrier and press `i` for the evidence and its limits. Compact lists keep
-frequency and type; the information panel retains level and width. Esc from the
-evidence panel returns to the same signal list and selected carrier, even if
-reception has changed meanwhile.
+Live spectra and panoramas also show candidate type labels such as
+`FM bcast?`, `Airband?`, `DAB?`, `GSM?`, `TETRA?`, `PMR446?`, `LoRa/ELRS?`,
+`BT/BLE?`, `Zigbee?`, `Wi-Fi?` and `VTX?` above matching peaks. `w` toggles
+these labels together with the Wi-Fi labels. In the signal list, select a
+carrier and press `i` for the evidence and its limits: band, plateau and
+occupied width, channel grid offset, crest, how often the peak was present in
+the retained waterfall rows, hopping, and the other rules that also fit.
+Compact lists keep frequency and type; the information panel retains level and
+width. Esc from the evidence panel returns to the same signal list and selected
+carrier, even if reception has changed meanwhile.
 
-These are band-and-width hints, not packet decoding. `LoRa/ELRS?` does not
-identify a drone or prove frequency hopping.
-Weak, unresolved and edge-clipped peaks receive no hint. `--` means no supported
-match at the current resolution, not that the carrier is unknown to every
-decoder. The [carrier label notes](docs/carriers.md) describe supported bands,
-measurement limits and sources.
+These are band, width, grid, shape and presence hints, not packet decoding.
+`LoRa/ELRS?` does not identify a drone or prove frequency hopping, and `GSM?`
+or `TETRA?` do not decode a cell. Weak, unresolved and edge-clipped peaks
+receive no hint. `--` means no supported match at the current resolution, not
+that the carrier is unknown to every decoder. The
+[carrier label notes](docs/carriers.md) describe every rule, the evidence
+terms, measurement limits and sources.
 
 Channel occupancy is the fraction of acquired spectra that were busy in
 the trailing 8 seconds, independent of the UI frame rate. Every retained

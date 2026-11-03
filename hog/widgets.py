@@ -251,6 +251,12 @@ class Waterfall:
         now = time.monotonic() if now is None else now
         return max(0.0, now - self.times[(self.head - 1 - row) % self.depth])
 
+    def latest(self, count: int) -> tuple:
+        """Up to `count` newest rows with their times, newest first."""
+        count = max(0, min(count, self.count))
+        index = (self.head - 1 - np.arange(count)) % self.depth
+        return self.rows[index], self.times[index]
+
     def recent(self, now: float, window_s: float) -> tuple:
         """Rows acquired within `window_s` before `now`, newest first, with their times."""
         if self.count == 0:

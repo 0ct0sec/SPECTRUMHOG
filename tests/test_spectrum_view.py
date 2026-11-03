@@ -259,24 +259,35 @@ class SpectrumViewTests(unittest.TestCase):
                                 -70, 0, 99, 101, now=110)
         lines = screen.dump_text().splitlines()
         plot_end = target[0] + target[2]
-        # Three depth lines at 19 rows: rows 6, 13 and 19 of twenty, oldest at the back.
+        # Nine ridge groups of twenty rows end at rows 2, 4, 6, 8, 11, 13, 15,
+        # 17 and 20. The three depth lines at 19 rows take the groups nearest
+        # thirds of the history, so each names the oldest row of the ridge
+        # drawn on it: rows 5, 12 and 19.
         positions = {}
-        for text in ("now", "7.4s", "8.8s", "10s"):
+        for text in ("now", "7.2s", "8.6s", "10s"):
             rows = [(row, line.index(text)) for row, line in enumerate(lines) if text in line]
             self.assertEqual(len(rows), 1, text)
             positions[text] = rows[0]
             self.assertGreater(rows[0][1], plot_end, text)
+            # Every label has its tick: the axis line or a stub ends beside it.
+            self.assertNotEqual(lines[rows[0][0]][rows[0][1] - 1], " ", text)
         self.assertEqual(positions["now"][0], target[1])
-        self.assertGreater(positions["now"][0], positions["7.4s"][0])
-        self.assertGreater(positions["7.4s"][0], positions["8.8s"][0])
-        self.assertGreater(positions["8.8s"][0], positions["10s"][0])
-        # A single row labels only the back line, with the one age it has.
+        self.assertGreater(positions["now"][0], positions["7.2s"][0])
+        self.assertGreater(positions["7.2s"][0], positions["8.6s"][0])
+        self.assertGreater(positions["8.6s"][0], positions["10s"][0])
+        self.assertEqual(self._stubs(history, 20), 3)
+        # A single row is one ridge: only the back line gets a stub and its age.
         single = Waterfall(128)
         single.push(np.full(128, -50.0), timestamp=100)
         screen = self.screen()
         draw_isometric(screen, 2, 2, 90, 19, single.row_at(0), single, -70, 0, 99, 101, now=104)
         self.assertEqual(screen.dump_text().count("4.0s"), 2)  # caption and the back line
         self.assertIn("now", screen.dump_text())
+        self.assertEqual(self._stubs(single, 1), 1)
+        # An invalid span has no front axis, so nothing is "now".
+        screen = self.screen()
+        draw_isometric(screen, 2, 2, 90, 19, single.row_at(0), single, -70, 0, 100, 100, now=104)
+        self.assertNotIn("now", screen.dump_text())
         # Without history the ground plane keeps its depth lines but names no age.
         screen = self.screen()
         draw_isometric(screen, 2, 2, 90, 19, np.full(128, -50.0), Waterfall(128),
@@ -284,9 +295,44 @@ class SpectrumViewTests(unittest.TestCase):
         self.assertIn("history: waiting", screen.dump_text())
         self.assertNotRegex(screen.dump_text(), r"\d\.\ds")
 
+    def _stubs(self, history, count):
+        """Count the tick stubs drawn past the plot edge for a 90x19 plot."""
+        calls = []
+        original = _Pixels.line
+
+        def record(pixels, x0, y0, x1, y1, color, priority=False):
+            calls.append((x0, y0, x1, y1))
+            original(pixels, x0, y0, x1, y1, color, priority)
+
+        with patch.object(_Pixels, "line", record):
+            draw_isometric(self.screen(), 2, 2, 90, 19, history.row_at(0), history,
+                           -70, 0, 99, 101, now=110)
+        self.assertEqual(min(history.count, 64), count)
+        return sum(1 for x0, y0, x1, y1 in calls if y0 == y1 and x1 - x0 == 2 and x0 > 12)
+
     def test_age_text_is_compact_at_every_scale(self):
-        self.assertEqual([age_text(value) for value in (0, 4.84, 9.96, 12.4, 99.6, 180, 7200)],
-                         ["0.0s", "4.8s", "10s", "12s", "2m", "3m", "2h"])
+        self.assertEqual([age_text(value) for value in (0, 4.84, 9.96, 12.4, 99.6, 180, 5990, 7200)],
+                         ["0.0s", "4.8s", "10s", "12s", "2m", "3m", "2h", "2h"])
+
+    def test_plot_width_never_shrinks_as_the_terminal_widens(self):
+        history = self.history()
+        widths = []
+        for w in range(24, 140):
+            screen = self.screen(w, 24)
+            target = draw_isometric(screen, 0, 0, w, 24, history.row_at(0), history,
+                                    -70, 0, 99, 101, now=110)
+            widths.append(target[2])
+            self.assertEqual("now" in screen.dump_text(), w >= 59, w)
+        self.assertEqual(widths, sorted(widths))
+
+    def test_annotation_priority_follows_the_latest_ink(self):
+        pixels = _Pixels(4, 4)
+        pixels.dot(1, 1, theme.CURSOR, priority=True)
+        pixels.line(0, 2, 3, 2, theme.CURSOR, priority=True)
+        self.assertEqual(pixels.priority, {(1, 1), (0, 2), (1, 2), (2, 2), (3, 2)})
+        pixels.dot(1, 1, theme.PINK)
+        pixels.clear_under(0, 1, 3, 1, 3)
+        self.assertEqual(pixels.priority, set())
 
     @staticmethod
     def _cursor_ink(cell):

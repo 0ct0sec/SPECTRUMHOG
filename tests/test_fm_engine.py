@@ -103,13 +103,20 @@ class FMEngineTests(unittest.TestCase):
             self.assertEqual(e.state.last_capture, "")
             e._fm_once()
             self.assertEqual(recorder_class.call_count, 2)
-            # Storage trouble ends the recording but not the audio.
+            # Storage trouble ends the recording but not the audio; the file
+            # written so far is finished and reported.
             e._apply("audio_record", (True,))
             recorder.write.side_effect = HogError("cannot record audio: disk full")
+            recorder.close.reset_mock()
+            recorder.close.return_value = "captures/partial.wav"
             e._fm_once()
             self.assertFalse(e.state.audio_record)
             self.assertEqual(e.state.error, "cannot record audio: disk full")
             self.assertEqual(self.output.write.call_count, 5)
+            recorder.close.assert_called_once()
+            self.assertIsNone(e._recorder)
+            self.assertEqual(e.state.last_capture, "captures/partial.wav")
+            self.assertEqual((e.state.audio_record_path, e.state.audio_record_seconds), ("", 0.0))
             self.assertIn("cannot record audio", "\n".join(e.state.log))
             self.assertFalse(e._stop_fm())
         c5 = Engine(lambda: None, State(), threading.Lock())

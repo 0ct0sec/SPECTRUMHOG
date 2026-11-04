@@ -67,6 +67,21 @@ class RecorderTests(unittest.TestCase):
         with wave.open(self.path(), "rb") as handle:
             self.assertEqual(handle.getnframes(), 4800)
 
+    def test_a_name_already_taken_gets_a_suffix_instead_of_truncating_the_earlier_file(self):
+        first = audiorec.Recorder(self.path())
+        first.write(np.ones(480, dtype=np.float32))
+        self.assertEqual(first.close(), self.path())
+        second = audiorec.Recorder(self.path())
+        second.write(np.ones(960, dtype=np.float32))
+        self.assertEqual(second.path, self.path("test_1.wav"))
+        self.assertEqual(second.close(), self.path("test_1.wav"))
+        third = audiorec.Recorder(self.path())
+        third.write(np.ones(10, dtype=np.float32))
+        self.assertEqual(third.close(), self.path("test_2.wav"))
+        for name, frames in (("test.wav", 480), ("test_1.wav", 960), ("test_2.wav", 10)):
+            with wave.open(self.path(name), "rb") as handle:
+                self.assertEqual(handle.getnframes(), frames)
+
     def test_unwritable_location_raises_a_hog_error_once(self):
         blocked = os.path.join(self.directory.name, "file")
         with open(blocked, "w") as handle:

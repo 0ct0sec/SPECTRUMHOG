@@ -35,7 +35,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import fm
+from . import fm, measure
 from .proto import HogError
 
 MPX_RATE = 240_000                   # the FM demodulator's discriminator rate
@@ -78,9 +78,9 @@ assert len(_UPPER_CHARSET) == 128
 
 
 def character(code: int) -> str:
-    """One RDS character; control codes become a space."""
+    """One RDS character; control codes and the unassigned 0x7F become a space."""
     code &= 0xFF
-    if code < 0x20:
+    if code < 0x20 or code == 0x7F:
         return " "
     if code < 0x80:
         return _ASCII_SUBSTITUTIONS.get(code, chr(code))
@@ -165,9 +165,17 @@ def clock_time(b: int, c: int, d: int) -> Optional[str]:
     return "%s UTC%s%02d:%02d" % (local.strftime("%Y-%m-%d %H:%M"), sign, abs(offset) // 60, abs(offset) % 60)
 
 
+AF_LF_MF_FOLLOWS = 250
+
+
 def alternative_mhz(code: int) -> Optional[float]:
     """An AF code's VHF frequency; counts, fillers and LF/MF markers give None."""
     return round(87.5 + 0.1 * code, 1) if 1 <= code <= 204 else None
+
+
+def _bytes(word):
+    """A block's two character codes, or (None, None) for a failed block."""
+    return (None, None) if word is None else (word >> 8, word & 0xFF)
 
 
 @dataclass(frozen=True)
@@ -264,10 +272,13 @@ class _Station:
             if segment == 3:
                 self.stereo = bool(b >> 2 & 1)
             if d is not None:
-                self.ps[2 * segment] = d >> 8
-                self.ps[2 * segment + 1] = d & 0xFF
+                self.ps[2 * segment], self.ps[2 * segment + 1] = _bytes(d)
             if version == 0 and c is not None:
-                for code in (c >> 8, c & 0xFF):
+                first, second = _bytes(c)
+                # After the LF/MF marker the second code is a kilohertz
+                # frequency, not a VHF one; those are not listed.
+                codes = () if first == AF_LF_MF_FOLLOWS else (first, second)
+                for code in codes:
                     mhz = alternative_mhz(code)
                     if mhz is not None and len(self.af) < 25:
                         self.af.add(mhz)
@@ -279,11 +290,10 @@ class _Station:
                 self.rt_ab = flag
             segment = b & 0xF
             if version == 0:
-                codes = [None if c is None else c >> 8, None if c is None else c & 0xFF,
-                         None if d is None else d >> 8, None if d is None else d & 0xFF]
+                codes = [*_bytes(c), *_bytes(d)]
                 start = 4 * segment
             else:
-                codes = [None if d is None else d >> 8, None if d is None else d & 0xFF]
+                codes = _bytes(d)
                 start = 2 * segment
             for index, code in enumerate(codes):
                 position = start + index
@@ -296,8 +306,7 @@ class _Station:
             self.ct = clock_time(b, c, d) or self.ct
         elif gtype == 10 and version == 0:
             segment = b & 1
-            for index, code in enumerate((None if c is None else c >> 8, None if c is None else c & 0xFF,
-                                          None if d is None else d >> 8, None if d is None else d & 0xFF)):
+            for index, code in enumerate((*_bytes(c), *_bytes(d))):
                 if code is not None:
                     self.ptyn[4 * segment + index] = code
 
@@ -332,7 +341,9 @@ class _BlockSync:
         self.last_bit = 0
         self.synced = False
         self.expected = 0
-        self.candidate = None
+        # Offset-word matches seen while unsynchronised, as (name, position).
+        # A random match between two true blocks must not displace the first.
+        self.candidates = collections.deque()
         self.recent = collections.deque(maxlen=SYNC_WINDOW)
         self.blocks = self.errors = self.corrected = 0
         self.group = [None] * 4
@@ -353,16 +364,17 @@ class _BlockSync:
             name = OFFSET_NAMES.get(syndrome(self.reg))
             if name is None:
                 continue
-            if (self.candidate is not None and self.position - self.candidate[1] == 26
-                    and _follows(self.candidate[0], name)):
+            while self.candidates and self.position - self.candidates[0][1] > 26:
+                self.candidates.popleft()
+            if any(self.position - at == 26 and _follows(previous, name) for previous, at in self.candidates):
                 self.synced = True
                 self.count = 0
-                self.candidate = None
+                self.candidates.clear()
                 self.recent.clear()
                 self.group = [None] * 4
                 self._store(name, self.reg >> 10, station)
                 continue
-            self.candidate = (name, self.position)
+            self.candidates.append((name, self.position))
 
     def _store(self, name, data, station):
         index = SEQUENCE.index("C" if name == "C'" else name)
@@ -401,7 +413,7 @@ class _BlockSync:
             self.group = [None] * 4
         if len(self.recent) == SYNC_WINDOW and sum(self.recent) < SYNC_MIN_GOOD:
             self.synced = False
-            self.candidate = None
+            self.candidates.clear()
             self.recent.clear()
             self.group = [None] * 4
 
@@ -467,19 +479,14 @@ class Decoder:
         """
         count = len(data)
         squared = data * data
-        nfft = 8192
-        while nfft < count:
-            nfft *= 2
+        nfft = measure.fft_size(count)
         spectrum = np.fft.fft(squared * np.hanning(count), nfft)
         power = np.abs(spectrum) ** 2
         frequencies = np.fft.fftfreq(nfft, 1 / RATE)
         search = np.abs(frequencies) <= 2 * FREQUENCY_SEARCH_HZ
         indices = np.flatnonzero(search)
         peak = indices[int(np.argmax(power[indices]))]
-        left, right = power[(peak - 1) % nfft], power[(peak + 1) % nfft]
-        centre = power[peak]
-        denominator = left - 2 * centre + right
-        fraction = 0.5 * (left - right) / denominator if denominator < 0 else 0.0
+        fraction = measure.peak_offset(power[(peak - 1) % nfft], power[peak], power[(peak + 1) % nfft])
         self.offset_hz = float(frequencies[peak] + fraction * RATE / nfft) / 2
         step = 2 * np.pi * self.offset_hz / RATE
         phase = self._nco_phase + step * np.arange(count)

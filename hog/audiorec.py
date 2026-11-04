@@ -44,6 +44,7 @@ class Recorder:
         self.rate_hz = int(rate_hz)
         self.skip_silence = bool(skip_silence)
         self._file = None
+        self._handle = None
         self.frames = 0
         self.skipped = 0
 
@@ -59,17 +60,7 @@ class Recorder:
             self.skipped += len(samples)
             return
         if self._file is None:
-            try:
-                directory = os.path.dirname(self.path)
-                if directory:
-                    os.makedirs(directory, exist_ok=True)
-                self._file = wave.open(self.path, "wb")
-                self._file.setnchannels(1)
-                self._file.setsampwidth(2)
-                self._file.setframerate(self.rate_hz)
-            except (OSError, wave.Error) as exc:
-                self._file = None
-                raise HogError("cannot record audio: %s" % exc) from exc
+            self._open()
         samples = np.nan_to_num(samples, nan=0.0, posinf=1.0, neginf=-1.0)
         payload = (np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes()
         try:
@@ -78,15 +69,51 @@ class Recorder:
             raise HogError("audio recording failed: %s" % exc) from exc
         self.frames += len(samples)
 
+    def _open(self):
+        """Create the file; a name already taken this second gets a suffix."""
+        stem, extension = os.path.splitext(self.path)
+        try:
+            directory = os.path.dirname(self.path)
+            if directory:
+                os.makedirs(directory, exist_ok=True)
+            suffix = 0
+            while True:
+                path = stem + ("_%d" % suffix if suffix else "") + extension
+                suffix += 1
+                try:
+                    self._handle = open(path, "xb")
+                    break
+                except FileExistsError:
+                    continue
+            self.path = path
+            self._file = wave.open(self._handle, "wb")
+            self._file.setnchannels(1)
+            self._file.setsampwidth(2)
+            self._file.setframerate(self.rate_hz)
+        except (OSError, wave.Error) as exc:
+            self._discard()
+            raise HogError("cannot record audio: %s" % exc) from exc
+
+    def _discard(self):
+        handle, self._handle = self._handle, None
+        self._file = None
+        if handle is not None:
+            try:
+                handle.close()
+            except OSError:
+                pass
+
     def close(self):
         """Finish the file; return its path, or None when nothing was recorded."""
-        handle, self._file = self._file, None
-        if handle is None:
+        writer, self._file = self._file, None
+        if writer is None:
             return None
         try:
-            handle.close()
+            writer.close()
         except (OSError, wave.Error) as exc:
             raise HogError("cannot finish audio recording: %s" % exc) from exc
+        finally:
+            self._discard()
         if not self.frames:
             try:
                 os.unlink(self.path)

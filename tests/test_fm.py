@@ -244,5 +244,46 @@ class AudioOutputTests(unittest.TestCase):
         self.assertEqual(process.wait.call_count, 2)
 
 
+
+class RetuneTests(unittest.TestCase):
+    def test_retune_continues_the_phase_from_a_table_or_general_oscillator(self):
+        rng = np.random.default_rng(12)
+        samples = (rng.normal(size=100_000) + 1j * rng.normal(size=100_000)).astype(np.complex64)
+        for first, second in ((250_000, 250_300.0), (250_000.5, 249_000.0), (0, 400.0)):
+            with self.subTest(first=first, second=second):
+                mixer = fm._Mixer(fm.SAMPLE_RATE, first)
+                head, tail = samples[:50_000].copy(), samples[50_000:].copy()
+                mixer.process(head)
+                mixer.retune(second)
+                mixer.process(tail)
+                index = np.arange(100_000)
+                phase = np.where(index < 50_000, -2 * np.pi * first / fm.SAMPLE_RATE * index,
+                                 -2 * np.pi * first / fm.SAMPLE_RATE * 50_000
+                                 - 2 * np.pi * second / fm.SAMPLE_RATE * (index - 50_000))
+                expected = samples * np.exp(1j * phase).astype(np.complex64)
+                np.testing.assert_allclose(np.concatenate((head, tail)), expected, atol=2e-6, rtol=2e-6)
+        with self.assertRaises(HogError):
+            fm._Mixer(fm.SAMPLE_RATE, 0).retune(2e6)
+
+    def test_zero_offset_mixer_leaves_samples_untouched_until_retuned(self):
+        samples = np.arange(10, dtype=np.complex64)
+        mixer = fm._Mixer(fm.SAMPLE_RATE, 0)
+        mixer.process(samples)
+        np.testing.assert_array_equal(samples, np.arange(10, dtype=np.complex64))
+
+
+class CarrierMeasurementTests(unittest.TestCase):
+    def test_demodulator_reports_the_station_carrier_offset(self):
+        for offset in (1_500, -2_200):
+            with self.subTest(offset=offset):
+                decoder = fm.Demodulator()
+                for block in range(3):
+                    t = (np.arange(fm.BLOCK_SAMPLES) + block * fm.BLOCK_SAMPLES) / fm.SAMPLE_RATE
+                    phase = 2 * np.pi * (250_000 + offset) * t + 50_000 / 1000 * np.sin(2 * np.pi * 1000 * t)
+                    decoder.process(iq_bytes(65 * np.exp(1j * phase)))
+                self.assertAlmostEqual(decoder.carrier_hz, offset, delta=30)
+        self.assertIsNone(fm.Demodulator().carrier_hz)
+
+
 if __name__ == "__main__":
     unittest.main()

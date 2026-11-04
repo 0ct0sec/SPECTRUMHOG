@@ -33,7 +33,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import airband, aircraft, ble, fm, measure, speech, video, voice
+from . import airband, aircraft, ble, denoise, fm, measure, rfauto, speech, video, voice
 from .proto import HogCancelled, HogError, HogProtocolError, HogTimeout, RATE_HZ, SURVEY_CHANNELS
 from .radios import C5_PROFILE, RadioProfile
 
@@ -50,6 +50,8 @@ SURVEY_DWELLS = (20, 60, 120, 250, 500, 1000, 1500)
 VTX_DWELLS = (0.8, 1.6, 3.2)
 AUDIO_MODES = ("FM", "NFM", "AM")
 VOICE_MODES = ("NFM", "AM")
+# Modes that read a continuous AIO I/Q stream, where automatic gain acts.
+STREAM_MODES = (*AUDIO_MODES, "ADSB")
 # Keep the offset local oscillator in the RTL-SDR tuner path, above HF.
 VOICE_MIN_MHZ, VOICE_MAX_MHZ = 29.05, 1740.0
 # Aeronautical VHF voice: 25 kHz channels on an 8.33 kHz grid. The guard
@@ -259,6 +261,17 @@ class State:
     fm_muted: bool = False
     voice_squelch_db: float = 8.0
     voice_squelch_open: bool = False
+    # Automatic RF on the AIO: with gain None, hog steps the tuner gain from
+    # the I/Q level on its continuous streams (rf_gain_index) and the
+    # hardware AGC serves the snapshot modes. Voice channels are fine-tuned
+    # digitally (rf_afc_hz) and received carriers vote on the receiver's
+    # reference error (rf_ppm_estimate, as a --ppm value).
+    rf_gain_index: Optional[int] = None
+    rf_level_dbfs: Optional[float] = None
+    rf_afc_hz: Optional[float] = None
+    rf_ppm_estimate: Optional[float] = None
+    rf_ppm_channels: int = 0
+    rf_denoise: bool = True
     # readsb decodes the AIO stream; snapshots carry their source time so the
     # UI can age telemetry even while acquisition is paused or disconnected.
     aircraft_snapshot: Optional[aircraft.Snapshot] = None
@@ -348,6 +361,11 @@ class Engine(threading.Thread):
         self._airband_speech_error = ""
         self._airband_speech_cursor = {}
         self._airband_hit_speech = False
+        self._rf_gain = None             # rfauto.GainController while a stream runs under automatic gain
+        self._rf_gain_pending = None     # index to send with the next stream read
+        self._rf_gain_applied = None     # index automatic gain wrote to the tuner, diverging from state.gain
+        self._rf_frequency = rfauto.FrequencyEstimate()
+        self._rf_denoiser = None
 
     # ------------------------------------------------------------ helpers
     def log(self, msg: str):
@@ -419,7 +437,10 @@ class Engine(threading.Thread):
                 value = rx_clamp(s.centre_mhz + step, step, s.profile.rx_windows)
             return "centre", tuned_mhz(lo if key == "HOME" else hi if key == "END" else value, s.profile)
         if key in ("g", "G"):
-            default_gain = min(range(len(s.gain_values)), key=lambda i: abs(s.gain_values[i] - 300)) if s.gain_values else 60
+            # Manual steps start from the gain automatic gain last chose, so
+            # a nudge adjusts the working level instead of jumping to 30 dB.
+            default_gain = (s.rf_gain_index if s.rf_gain_index is not None
+                            else rfauto.default_index(s.gain_values) if s.gain_values else 60)
             gain = _clamp_gain(s.gain if s.gain is not None else default_gain, s.gain_range)
             step = s.gain_range[2]
             delta = step if s.gain_values else max(1, 2 // step) * step
@@ -673,6 +694,12 @@ class Engine(threading.Thread):
                 with self.lock:
                     s.fm_muted = bool(args[0]) if args else not s.fm_muted
                 return False
+            if cmd == "rf_denoise":
+                if not all(mode in s.profile.modes for mode in VOICE_MODES):
+                    raise HogError("Noise reduction needs the AIO v2 voice modes")
+                with self.lock:
+                    s.rf_denoise = bool(args[0]) if args else not s.rf_denoise
+                return False
             if cmd == "survey_control" and "WIFI" not in s.profile.modes:
                 raise HogError("%s does not support Wi-Fi surveys" % s.profile.key)
             if cmd in ("ble_channel", "ble_hop") and "BLE" not in s.profile.modes:
@@ -873,6 +900,8 @@ class Engine(threading.Thread):
                         s.wf_acc = None
                         s.live_peak = s.pano_peak = None
                     s.gain = value
+                    if value is not None:
+                        s.rf_gain_index = None
                 if self._streaming or self._needs_sync:
                     self._rx_dirty = True
                     return True
@@ -881,6 +910,7 @@ class Engine(threading.Thread):
                         r.gain_hardware()
                     else:
                         r.gain_manual(int(args[0]))
+                    self._rf_gain_applied = None
                 self.log("gain %s" % ("AGC" if args[0] is None else args[0]))
                 return False
             if cmd == "bandwidth":
@@ -1020,6 +1050,7 @@ class Engine(threading.Thread):
                 self.radio.gain_hardware()
             else:
                 self.radio.gain_manual(int(gain))
+            self._rf_gain_applied = None
         except (HogTimeout, HogProtocolError, OSError):
             self._rx_dirty = True
             raise
@@ -1036,6 +1067,15 @@ class Engine(threading.Thread):
     def _apply_deferred(self):
         """Send what arrived while a stream was running. Errors go to the
         serve loop like any other command's."""
+        if self._rf_gain_applied is not None and self.state.mode not in STREAM_MODES:
+            # Automatic gain left the tuner on a manual index for its
+            # stream. The snapshot modes expect what the state says.
+            self._rf_gain_applied = None
+            with self.lock:
+                self.state.rf_gain_index = None
+                self.state.rf_level_dbfs = None
+                gain, bandwidth = self.state.gain, self.state.bandwidth
+            self._restore_receiver(gain, bandwidth)
         if self._rx_dirty:
             self._rx_dirty = False
             with self.lock:
@@ -1145,6 +1185,13 @@ class Engine(threading.Thread):
             if s.gain is not None:
                 s.gain = _clamp_gain(s.gain, s.gain_range)
             gain, bandwidth = s.gain, s.bandwidth
+            s.rf_gain_index = None
+            s.rf_level_dbfs = None
+        # A reopened receiver starts from its driver defaults; the learned
+        # reference error belongs to the same crystal and is kept.
+        self._rf_gain = None
+        self._rf_gain_pending = None
+        self._rf_gain_applied = None
         self.log("connected: %s (%s)" % (s.device, s.fw))
         self.radio.log = lambda line: None
         self._link_failures = 0
@@ -1328,8 +1375,91 @@ class Engine(threading.Thread):
         # Invalidate an in-flight sweep even if queued commands restore the
         # same settings, e.g. pause/resume or changing gain and changing back.
         self._airband_scan_generation += 1
+        self._rf_gain_pending = None
         self._stop_fm()
         self._stop_aircraft()
+
+    # ------------------------------------------------------------ automatic RF
+    def _rf_stream_start(self):
+        """Put the tuner on automatic gain's index before a stream starts.
+
+        The stream is stopped here, so the ordinary setter costs nothing
+        extra. Manual gain, the C5 and a receiver without a gain table keep
+        the state's setting.
+        """
+        s = self.state
+        gains = tuple(s.gain_values)
+        if (s.gain is not None or s.profile.key != "aiov2" or not gains
+                or list(gains) != sorted(gains)):
+            # The controller keeps its index for when automatic gain
+            # returns; a manual nudge is not a reason to start over at 30 dB.
+            with self.lock:
+                s.rf_gain_index = None
+            return
+        if self._rf_gain is None or self._rf_gain.gains != gains:
+            previous = self._rf_gain.index if self._rf_gain is not None else self._rf_gain_applied
+            self._rf_gain = rfauto.GainController(gains, previous)
+        index = self._rf_gain.index
+        if self._rf_gain_applied != index:
+            self.radio.gain_manual(index)
+            self._rf_gain_applied = index
+        with self.lock:
+            s.rf_gain_index = index
+
+    def _rf_read_stream(self, n):
+        """Read one stream block, carrying a queued automatic gain change."""
+        pending, self._rf_gain_pending = self._rf_gain_pending, None
+        if pending is None:
+            return self.radio.read_stream(n, 0)
+        cap = self.radio.read_stream(n, 0, gain=pending)
+        self._rf_gain_applied = pending
+        return cap
+
+    def _rf_gain_update(self, cap):
+        """Feed a current block to automatic gain; queue a changed index."""
+        s = self.state
+        controller = self._rf_gain
+        if controller is None or s.gain is not None:
+            return
+        report = rfauto.levels(cap.iq)
+        index = controller.update(report, cap.n / cap.rate_hz if cap.rate_hz else 0.0)
+        with self.lock:
+            s.rf_level_dbfs = report.peak_dbfs
+            if index is not None:
+                s.rf_gain_index = index
+        if index is not None:
+            self._rf_gain_pending = index
+
+    def _rf_afc_initial(self, lo_mhz):
+        """Digital fine tuning a new channel starts with, from the learned error."""
+        ppm = self._rf_frequency.ppm
+        return 0.0 if ppm is None else rfauto.offset_from_ppm(ppm, lo_mhz)
+
+    def _rf_centre(self, centre_mhz):
+        """Where a nominally tuned window centre actually sits, 1 Hz steps."""
+        ppm = self._rf_frequency.ppm
+        return centre_mhz if ppm is None else round(centre_mhz * (1 + ppm / 1e6), 6)
+
+    def _rf_frequency_update(self, demod, channel_mhz, lo_mhz, usable=True):
+        """Record a demodulator's carrier measurement and its correction."""
+        carrier = getattr(demod, "carrier_hz", None)
+        afc = getattr(demod, "afc_hz", None)
+        s = self.state
+        with self.lock:
+            s.rf_afc_hz = float(afc) if isinstance(afc, (int, float)) else None
+            if (usable and isinstance(carrier, (int, float))
+                    and self._rf_frequency.add(channel_mhz, carrier, lo_mhz)):
+                s.rf_ppm_estimate = self._rf_frequency.ppm
+                s.rf_ppm_channels = self._rf_frequency.channels
+
+    def _rf_audio(self, audio):
+        """Spectral noise reduction for voice playback, when enabled."""
+        if not self.state.rf_denoise:
+            self._rf_denoiser = None
+            return audio
+        if self._rf_denoiser is None:
+            self._rf_denoiser = denoise.NoiseReducer(voice.AUDIO_RATE)
+        return self._rf_denoiser.process(audio)
 
     def _stop_aircraft(self):
         """End decoding at an I/Q discontinuity; never join unrelated frames."""
@@ -1368,6 +1498,7 @@ class Engine(threading.Thread):
         if starting:
             # readsb dates file samples from process startup. Finish USB
             # tuning first so its latency does not age every decoded message.
+            self._rf_stream_start()
             self.radio.set_freq(aircraft.FREQUENCY_MHZ)
             self.radio.sync()
             decoder = aircraft.Decoder(cancelled=lambda: self.stop_flag)
@@ -1386,7 +1517,7 @@ class Engine(threading.Thread):
                 s.aircraft_status = "Receiving 1090 MHz - waiting for decoded aircraft"
         decoder = self._aircraft_decoder
         self._aircraft_streaming = True
-        cap = self.radio.read_stream(aircraft.BLOCK_SAMPLES, 0)
+        cap = self._rf_read_stream(aircraft.BLOCK_SAMPLES)
         if (cap.rate_hz != aircraft.SAMPLE_RATE or not math.isfinite(cap.mhz) or
                 abs(cap.mhz - aircraft.FREQUENCY_MHZ) > 1e-6 or cap.n != aircraft.BLOCK_SAMPLES or
                 not isinstance(cap.iq, bytes) or len(cap.iq) != 2 * cap.n):
@@ -1395,6 +1526,7 @@ class Engine(threading.Thread):
         if (self.stop_flag or s.mode != "ADSB" or s.paused or s.aircraft_listen
                 or self._aircraft_decoder is not decoder):
             return
+        self._rf_gain_update(cap)
         try:
             decoder.feed(cap.iq)
             snapshot = decoder.snapshot()
@@ -1452,12 +1584,13 @@ class Engine(threading.Thread):
             self._stop_streams()
             if self._needs_sync:
                 raise HogTimeout("audio stream stop needs resync")
+            self._rf_stream_start()
             self.radio.set_freq(lo)
             self.radio.sync()
             self._fm_key = key
         pending = self._airband_pending_audio
         if pending is None:
-            cap = self.radio.read_stream(fm.BLOCK_SAMPLES, 0)
+            cap = self._rf_read_stream(fm.BLOCK_SAMPLES)
             acquired_at = time.monotonic()
             if (cap.rate_hz != fm.SAMPLE_RATE or not math.isfinite(cap.mhz) or
                     abs(cap.mhz - lo) > 1e-6 or cap.n != fm.BLOCK_SAMPLES or
@@ -1476,15 +1609,19 @@ class Engine(threading.Thread):
                 if previous_error and s.error == previous_error:
                     s.error = ""
                 self._aircraft_acquisition_error = ""
+        if pending is None:
+            self._rf_gain_update(cap)
         try:
             if self._fm_output is None:
                 self._fm_output = fm.AudioOutput()
                 self._fm_output.start()
             if self._fm_demod is None:
                 self._fm_demod = voice.Demodulator("AM", fm.SAMPLE_RATE, (mhz - lo) * 1e6,
-                                                   s.voice_squelch_db, speech_squelch=True)
+                                                   s.voice_squelch_db, speech_squelch=True,
+                                                   afc=True, afc_hz=self._rf_afc_initial(lo))
             if pending is None:
                 audio = self._fm_demod.process(cap.iq, squelch_db=s.voice_squelch_db)
+                self._rf_frequency_update(self._fm_demod, mhz, lo)
                 if s.aircraft_scan_speech:
                     try:
                         if self._airband_speech is None:
@@ -1523,7 +1660,7 @@ class Engine(threading.Thread):
             if resume:
                 self._stop_streams()
                 return
-            self._fm_output.write(audio, s.fm_volume, s.fm_muted)
+            self._fm_output.write(self._rf_audio(audio), s.fm_volume, s.fm_muted)
             with self.lock:
                 s.aircraft_audio_at = acquired_at
         except HogError as exc:
@@ -1592,7 +1729,7 @@ class Engine(threading.Thread):
                 abs(cap.mhz - centre) > 1e-6 or cap.n != airband.SCAN_SAMPLES or
                 not isinstance(cap.iq, bytes) or len(cap.iq) != 2 * cap.n):
             raise HogError("Airband scan returned unexpected frequency, sample rate or sample count")
-        hits = airband.activity(cap.iq, cap.rate_hz, centre, carriers, s.voice_squelch_db)
+        hits = airband.activity(cap.iq, cap.rate_hz, self._rf_centre(centre), carriers, s.voice_squelch_db)
         self._drain_cmds()
         if (self.stop_flag or s.mode != "ADSB" or not s.aircraft_listen or not s.aircraft_scan
                 or s.paused or s.aircraft_scan_holding
@@ -1668,7 +1805,7 @@ class Engine(threading.Thread):
         if not current():
             self._stop_fm()
             return
-        hits = airband.activity(cap.iq, cap.rate_hz, centre, carriers, s.voice_squelch_db)
+        hits = airband.activity(cap.iq, cap.rate_hz, self._rf_centre(centre), carriers, s.voice_squelch_db)
         candidates = [hit for hit in hits if hit[0] not in self._airband_skip]
         # In an unusually crowded/interfered window, examine bounded batches
         # across visits. Lower-ranked channels must not be excluded forever.
@@ -1678,7 +1815,8 @@ class Engine(threading.Thread):
         tested = 0
         for mhz, snr in ordered[:airband.SPEECH_MAX_CANDIDATES]:
             demod = voice.Demodulator("AM", cap.rate_hz, (mhz - centre) * 1e6,
-                                      s.voice_squelch_db, speech_squelch=True)
+                                      s.voice_squelch_db, speech_squelch=True,
+                                      afc=True, afc_hz=self._rf_afc_initial(centre))
             audio = demod.process(cap.iq, squelch_db=s.voice_squelch_db)
             try:
                 detector = speech.SpeechDetector()
@@ -1733,8 +1871,10 @@ class Engine(threading.Thread):
         self._airband_pending_audio = None
         self._airband_speech = None
         self._fm_candidate = False
+        self._rf_denoiser = None
         with self.lock:
             self.state.aircraft_audio_at = 0.0
+            self.state.rf_afc_hz = None
         if output is not None:
             output.close()
         if active and self.radio is not None:
@@ -1790,11 +1930,12 @@ class Engine(threading.Thread):
             self._stop_streams()
             if self._needs_sync:
                 raise HogTimeout("audio stream stop needs resync")
+            self._rf_stream_start()
             self.radio.set_freq(lo)
             self.radio.sync()
             self._fm_key = key
         started = time.monotonic()
-        cap = self.radio.read_stream(fm.BLOCK_SAMPLES, 0)
+        cap = self._rf_read_stream(fm.BLOCK_SAMPLES)
         acquired_at = time.monotonic()
         if (cap.rate_hz != fm.SAMPLE_RATE or not math.isfinite(cap.mhz) or
                 abs(cap.mhz - lo) > 1e-6 or cap.n != fm.BLOCK_SAMPLES or
@@ -1806,6 +1947,7 @@ class Engine(threading.Thread):
         if self.stop_flag or s.mode != mode or s.paused or self._fm_key != key:
             self._stop_streams()
             return
+        self._rf_gain_update(cap)
         if mode == "FM":
             found, snr = fm.station_quality(cap.iq, cap.rate_hz, -fm.LO_OFFSET_MHZ * 1e6)
             with self.lock:
@@ -1838,15 +1980,22 @@ class Engine(threading.Thread):
             if self._fm_demod is None:
                 self._fm_demod = (fm.Demodulator(cap.rate_hz, -fm.LO_OFFSET_MHZ * 1e6)
                                   if mode == "FM" else voice.Demodulator(
-                                      mode, cap.rate_hz, -fm.LO_OFFSET_MHZ * 1e6, s.voice_squelch_db))
+                                      mode, cap.rate_hz, -fm.LO_OFFSET_MHZ * 1e6, s.voice_squelch_db,
+                                      afc=True, afc_hz=self._rf_afc_initial(lo)))
             if mode in VOICE_MODES:
                 audio = self._fm_demod.process(cap.iq, squelch_db=s.voice_squelch_db)
+                self._rf_frequency_update(self._fm_demod, s.centre_mhz, lo)
                 with self.lock:
                     s.fm_snr_db = self._fm_demod.snr_db
                     s.voice_squelch_open = self._fm_demod.squelch_open
                     s.fm_status = "Listening" if s.voice_squelch_open else "Squelch closed"
+                audio = self._rf_audio(audio)
             else:
                 audio = self._fm_demod.process(cap.iq)
+                # A broadcast carrier votes only while the station check
+                # finds a centred station: the mean of noise is not a
+                # frequency, and a neighbour's shoulder is not this channel.
+                self._rf_frequency_update(self._fm_demod, s.centre_mhz, lo, usable=found)
             self._fm_output.write(audio, s.fm_volume, s.fm_muted)
             with self.lock:
                 if mode == "FM" and (s.fm_status.startswith(("Starting", "Tuning")) or not s.fm_status):

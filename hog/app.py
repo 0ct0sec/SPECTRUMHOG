@@ -60,7 +60,7 @@ HELP = [
     "  Trackball   click or drag the plot to tune; wheel steps 1 MHz",
     "  In BLE, Left/Right locks one advertising channel; t resumes hopping",
     ("RECEIVER", theme.OVERLAY_TITLE),
-    "  g / G       gain index down / up (PHY table index)   a  hardware AGC",
+    "  g / G       gain index down / up (PHY table index)   a  automatic gain",
     "  b           analog bandwidth (0 = widest)   r  sample rate   n  FFT size",
     "  v           averages per spectrum           t  continuous engine (live)",
     ("DISPLAY", theme.OVERLAY_TITLE),
@@ -97,7 +97,7 @@ _HELP_LEFT = [
 ]
 _HELP_RIGHT = [
     ("RECEIVER", theme.OVERLAY_TITLE),
-    "  g / G      gain down / up      a  AGC",
+    "  g / G      gain down / up      a  auto",
     "  b          bandwidth      r  rate",
     "  n          FFT size       v  averages",
     "  t          continuous engine (live)",
@@ -179,7 +179,12 @@ def help_lines(width: int, aiov2: bool = False):
             "f  enter MHz (decimals accepted)",
             "Spectrum: PgUp/PgDn -/+ 20 MHz; Home/End edges",
             "Trackball  click or drag the plot to tune",
-            "g/G  tuner gain down/up   a  tuner AGC",
+            "g/G  manual tuner gain down/up   a  automatic gain",
+            "Auto gain: hog steps the tuner from the I/Q level on audio and aircraft",
+            "streams (title shows auto xx dB); snapshot modes use the hardware AGC",
+            "e  voice noise reduction on/off (AM/NFM and airband listening)",
+            "AFC: voice channels are tuned digitally onto their carrier; the measured",
+            "offsets estimate the receiver's ppm error (i shows it and a ppm value)",
             "r  sample rate   n  FFT size   v  averages",
             "V  flat / isometric spectrum history; receiver mode stays",
             "p  peak hold   x  clear peaks and waterfall",
@@ -226,6 +231,16 @@ def help_lines(width: int, aiov2: bool = False):
             segs.append((text, fg))
         rows.append(segs)
     return rows + wrap_lines(_C5_NOTES, max(20, width - 10))
+
+
+def gain_label(gain, gain_values, auto_index=None) -> str:
+    """AGC, ``auto 29.7 dB`` or ``gain 29.7 dB``; a bare index without a table."""
+    index = gain if gain is not None else auto_index
+    if index is None:
+        return "AGC"
+    value = ("%.1f dB" % (gain_values[index] / 10) if 0 <= index < len(gain_values)
+             else "%d" % index)
+    return "%s %s" % ("gain" if gain is not None else "auto", value)
 
 
 def airband_text(mhz: float) -> str:
@@ -616,13 +631,32 @@ class App:
             updated, error, led = s.radio_status_time, s.radio_status_error, s.led_on
             profile, gain_values = s.profile, s.gain_values
             ppm = s.freq_correction_ppm
+            gain, auto_index, level = s.gain, s.rf_gain_index, s.rf_level_dbfs
+            estimate, voters, mode = s.rf_ppm_estimate, s.rf_ppm_channels, s.mode
         if profile.key == "aiov2":
             direct = not connected or "HF_DIRECT" in caps
+            if gain is None and auto_index is not None:
+                gain_line = "Gain: %s on the %s stream, ADC peak %s" % (
+                    gain_label(gain, gain_values, auto_index), "airband" if mode == "ADSB" else mode,
+                    "%.1f dBFS" % level if level is not None else "--")
+            elif gain is None:
+                gain_line = "Gain: hardware AGC; hog steps the tuner on audio and aircraft streams"
+            else:
+                gain_line = "Gain: %s (manual; a returns to automatic)" % gain_label(gain, gain_values)
+            if estimate is None:
+                error_line = "Reference error: not measured; voice carriers and FM stations vote while received"
+            elif connected and ppm is not None:
+                error_line = "Reference error: %+.1f ppm from %d channel%s; --ppm %+d would centre them" % (
+                    estimate, voters, "" if voters == 1 else "s", round(ppm + estimate))
+            else:
+                error_line = "Reference error: %+.1f ppm from %d channel%s" % (
+                    estimate, voters, "" if voters == 1 else "s")
             lines = [device if connected else "No radio connected", "Driver: %s" % (fw or "librtlsdr"),
                      "Receiver: 0.1-1740 MHz; " + ("HF direct sampling below 28.8 MHz" if direct else "HF through tuner/upconverter"),
                      "Sample rates: 2.4 / 2.048 / 1.024 MS/s",
                      "Frequency correction: %s" % ("%+d ppm" % ppm if connected and ppm is not None else "-- (receiver not ready)"),
-                     "Tuner gain: %d steps" % len(gain_values)]
+                     error_line,
+                     "Tuner gain: %d steps" % len(gain_values), gain_line]
             if error:
                 lines += [clean_text(error, 100)]
             return wrap_lines(lines, max(20, min(self.scr.w - 4, 66) - 4))
@@ -955,6 +989,7 @@ class App:
             squelch_db, squelch_open = s.voice_squelch_db, s.voice_squelch_open
             volume, muted = s.fm_volume, s.fm_muted
             gain, gain_values = s.gain, s.gain_values
+            auto_index, afc_hz, denoise = s.rf_gain_index, s.rf_afc_hz, s.rf_denoise
             connected, paused, error = s.connected, s.paused, s.error
             scan, scan_position, scan_total = s.aircraft_scan, s.aircraft_scan_position, s.aircraft_scan_total
             speech_scan = scan and s.aircraft_scan_speech
@@ -1002,9 +1037,7 @@ class App:
             else:
                 status = status.replace("Squelch closed - scan resumes in", "Quiet; scan resumes in")
                 status = status.replace("Speech quiet - scan resumes in", "Quiet; scan resumes in")
-        gain_text = "AGC" if gain is None else (
-            "gain %.1f dB" % (gain_values[gain] / 10) if 0 <= gain < len(gain_values)
-            else "gain %d" % gain)
+        gain_text = gain_label(gain, gain_values, auto_index)
         operation = "SPEECH" if speech_scan else "ACTIVITY" if scan else "MANUAL"
         phase = "PAUSED" if paused else "OFFLINE" if not connected else (
             "SWEEP" if sweeping else "HOLD" if scan else "CHANNEL")
@@ -1045,7 +1078,10 @@ class App:
                 "Click a displayed hit or bracketed control to use it.",
                 "Hits: > tuned, x locked out; age is time since the scan heard it.",
                 "AUDIO AND RECEIVER",
-                "-/+: volume   m: mute", ",/.: squelch (0 dB monitors)", "g/G: gain   a: auto gain",
+                "-/+: volume   m: mute", ",/.: squelch (0 dB monitors)",
+                "e: noise reduction on/off (now %s)" % ("on" if denoise else "off"),
+                "g/G: manual gain   a: automatic gain (hog steps the tuner on this stream)",
+                "AFC tunes the channel digitally onto its carrier; the reading is the applied offset.",
                 "Space: pause/resume audio", "Esc/L: resume 1090 MHz",
                 "RECEPTION LIMITS",
                 "One tuner: 1090 MHz decoding pauses while listening; aircraft keep aging.",
@@ -1107,7 +1143,9 @@ class App:
             volume_text = "MUTED" if muted else "volume %d%%" % round(volume * 100)
             if wide:
                 panel.line("Squelch %g dB %s | SNR %s | %s" % (squelch_db, squelch, level, volume_text))
-                panel.line("%s | d wait %gs" % (gain_text, delay))
+                afc_text = "%+.2f kHz" % (afc_hz / 1000) if receiving and afc_hz is not None else "--"
+                panel.line("%s | AFC %s | NR %s | d wait %gs" % (
+                    gain_text, afc_text, "on" if denoise else "off", delay))
             else:
                 panel.line("SQL %g %s | SNR %s" % (squelch_db, squelch, level))
                 panel.line("%s | d wait %gs" % (volume_text, delay))
@@ -1391,6 +1429,8 @@ class App:
                     e.post("fm_mute")
                 elif key in (",", "."):
                     e.post("voice_squelch", -1 if key == "," else 1)
+                elif key == "e":
+                    e.post("rf_denoise")
                 elif key in ("g", "G", "SPACE"):
                     e.post("control", key)
                 elif key == "a":
@@ -1647,6 +1687,8 @@ class App:
             e.post("fm_mute")
         elif "NFM" in s.profile.modes and key in (",", "."):
             e.post("voice_squelch", -1 if key == "," else 1)
+        elif mode in VOICE_MODES and key == "e":
+            e.post("rf_denoise")
         elif key == "TAB":
             modes = tuple(value for value in ("PANO", "LIVE", "BLE") if value in s.profile.modes)
             target = modes[(modes.index(mode) + 1) % len(modes)] if mode in modes else "PANO"
@@ -2136,6 +2178,7 @@ class App:
             ble_channel, ble_hop = s.ble_channel, s.ble_hop
             centre, paused, gain = s.centre_mhz, s.paused, s.gain
             vtx_gain = s.vtx_gain
+            rf_gain_index, rf_afc_hz, rf_denoise = s.rf_gain_index, s.rf_afc_hz, s.rf_denoise
             fm_status, fm_seeking = s.fm_status, s.fm_seeking
             fm_scan_position, fm_scan_total = s.fm_scan_position, s.fm_scan_total
             fm_volume, fm_muted, fm_snr = s.fm_volume, s.fm_muted, s.fm_snr_db
@@ -2215,9 +2258,7 @@ class App:
         if mode == "ADSB" and aircraft_listen:
             scan_title = "  SPEECH" if aircraft_scan_speech else "  SCAN"
             title += "  LISTEN %s AM" % airband_text(aircraft_comms) + (scan_title if aircraft_scan else "")
-        right = "PAUSED" if paused else ("AGC" if gain is None else "gain %d" % gain)
-        if not paused and gain is not None and 0 <= gain < len(gain_values):
-            right = "gain %.1f dB" % (gain_values[gain] / 10)
+        right = "PAUSED" if paused else gain_label(gain, gain_values, rf_gain_index)
         if "HF_DIRECT" in radio_caps and mode == "LIVE" and centre < 28.8 and not paused:
             right = "HF direct"
         if mode == "VTX" and not paused:
@@ -2265,6 +2306,10 @@ class App:
                             status = "%s - %s" % (progress, status)
                     elif fm_snr is not None:
                         status += " | estimated SNR %.1f dB" % fm_snr
+                    if mode in VOICE_MODES and not paused:
+                        if rf_afc_hz is not None:
+                            status += " | AFC %+.2f kHz" % (rf_afc_hz / 1000)
+                        status += " | NR %s" % ("on" if rf_denoise else "off")
                 # Compact audio has no plot; use its spare rows for status so
                 # squelch and seek prefixes do not hide playback errors.
                 status_lines = wrap_lines([status], iw - 2) if ih < 10 else [status]

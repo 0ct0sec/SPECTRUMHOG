@@ -124,9 +124,12 @@ Serials are quoted so surrounding spaces remain visible; use `--device N`
 for serials displayed with escaped characters.
 
 `--ppm N` applies a whole-number frequency correction from -1000 to 1000 ppm
-through `librtlsdr` (default: 0). Supply a correction measured for your receiver;
-this option does not calibrate it automatically. For example, after substituting
-your serial and measured correction:
+through `librtlsdr` (default: 0). The audio modes measure the residual error
+themselves from the carriers they receive and correct each voice channel
+digitally (see [automatic RF](#automatic-rf-gain-frequency-and-noise)); the
+`i` diagnostics panel reports that estimate and the `--ppm` value that would
+centre the receiver. For example, after substituting your serial and the
+reported correction:
 
 ```
 /usr/bin/python3 -m hog --radio aiov2 --serial YOUR_SERIAL --ppm -2 --frequency 145.525
@@ -136,6 +139,49 @@ Both options stay in effect after reconnect. The `i` diagnostics panel shows
 the applied correction, and saved SigMF descriptions record it alongside the
 receiver identity in `core:hw`. Capture frequencies remain the requested tuning
 frequencies; the driver applies the correction to the receiver clocks.
+
+### Automatic RF: gain, frequency and noise
+
+With the gain left on `a` (automatic, the default), hog runs its own gain
+loop on every continuous AIO stream: broadcast FM, AM/NFM voice, airband
+listening and 1090 MHz aircraft decoding. Each 100 ms block's peak and
+clipped sample count set the tuner gain so the 8-bit ADC keeps a few dB of
+headroom: the gain rises by about 2 dB after half a second with more than
+12 dB unused, falls by 3 dB (6 or 12 dB as more samples clip) as soon as
+samples clip, and a level that clipped stays off limits for ten seconds so
+speech bursts do not pump the gain between transmissions. The new gain is written
+to the tuner on the running stream, without a restart or a gap in the audio,
+and reaches the samples about two blocks later. The title shows `auto 32.8 dB`
+with the gain in force. `g`/`G` step the manual gain from that value and
+switch the loop off; `a` switches it on again. The snapshot modes (panorama
+and live spectrum) have no continuous stream and keep the hardware AGC when
+the gain is automatic, so levels there are unchanged. The C5 has only its
+hardware AGC.
+
+AM and NFM channels, including airband listening and the speech scan, are
+fine-tuned digitally: the demodulator measures the carrier's offset from the
+channel centre on every block with a channel/noise ratio of 8 dB or more
+and moves its mixer to follow it, within ±2.5 kHz (AM) or ±3 kHz (NFM) of
+the starting offset, so it cannot drift to a neighbouring channel. The
+status line and the listening panel show the applied `AFC` offset. Those
+carrier offsets, and the mean discriminator output of a found FM station,
+vote on the receiver's reference error: one smoothed vote per channel, the
+median across the last sixteen channels. New channels start from that
+estimate, and the airband scan compares the carrier grid against the window
+centre the receiver actually tuned. The `i` panel shows the estimate, how
+many channels voted, and the whole-number `--ppm` that would centre the
+receiver; broadcast FM itself is not corrected, since its 100 kHz channel
+filter tolerates the offset. A transmitter's own frequency error enters its
+vote, so an estimate from one channel is only as good as that transmitter.
+
+AM and NFM playback passes through spectral noise reduction (`e` toggles it;
+the status line and listening panel show `NR on` or `NR off`). It tracks the
+broadband noise floor in each 10 ms frame's spectrum with minimum statistics
+and attenuates bins that are mostly noise by up to 12 dB, so residual hiss
+is reduced without a tonal "musical" residue. Frames of closed squelch are
+left alone and keep the estimate for the next transmission. The output lags
+by 5 ms. Broadcast FM is not processed. Nothing here identifies a station,
+and the levels remain relative, not dBm.
 
 ### Spectrum views and tuning
 
@@ -196,7 +242,8 @@ identify station names.
 
 FM playback is mono at 48 kHz with 50 microsecond de-emphasis, using continuous
 2.4 MS/s I/Q reads and an offset receiver frequency to keep the station away
-from the DC notch. It does not decode stereo or RDS. Audio output failures
+from the DC notch. The tuner gain follows hog's automatic gain loop unless
+`g`/`G` set it by hand. It does not decode stereo or RDS. Audio output failures
 appear on screen; the receiver remains connected. The C5 cannot tune the
 broadcast FM band and does not provide this mode.
 
@@ -228,6 +275,10 @@ calibrated signal level. `-`/`+` changes volume, `m` mutes, and Space pauses
 audio and acquisition. `j`/`k` station seek is available in broadcast FM only.
 Press `3` to return to live spectrum. Audio uses the same `aplay` output and
 continuous 2.4 MS/s stream as broadcast FM, with mono playback at 48 kHz.
+The status line adds the digital `AFC` offset that keeps the carrier centred
+and whether noise reduction is on; `e` toggles it. The tuner gain is
+automatic unless `g`/`G` set it (see
+[automatic RF](#automatic-rf-gain-frequency-and-noise)).
 
 ### Aircraft and airband
 
@@ -284,8 +335,10 @@ Click a bracketed control to use its displayed keyboard action. Related buttons
 stay together; when height allows, narrow panels wrap controls onto extra rows
 and page the hit list to make room. The panel
 shows the channel, squelch state, estimated SNR, volume and receiver gain
-(in dB for manual gain, or `AGC` for automatic gain); paused or
-disconnected reception hides old signal readings. Readings also disappear
+(`auto` with the gain hog's loop chose, `gain` for manual gain, or `AGC`
+before a stream starts), the applied `AFC` offset and whether noise
+reduction (`e`) is on; paused or disconnected reception hides old signal
+readings. Readings also disappear
 after five seconds without a fresh audio block, with a `STALE` notice.
 A failed I/Q save stays visible while fresh audio readings continue. Opening
 or closing the listening panel, or retrying the decoder, also preserves
@@ -295,7 +348,7 @@ Left/Right and the wheel step 25 kHz, Up/Down step 8.33 kHz, PgUp/PgDn step 1 MH
 select 118.000/136.975 MHz, and `f` enters a frequency. Enter 8.33 kHz
 channels by carrier frequency, for example `127.833333` for the channel
 labelled 127.830. `-`/`+` set volume, `m` mutes, `,`/`.` adjust squelch,
-`g`/`G`/`a` set gain and Space pauses. The default channel is 121.500 MHz,
+`e` toggles noise reduction, `g`/`G`/`a` set gain and Space pauses. The default channel is 121.500 MHz,
 the published aeronautical emergency frequency, so routine traffic there is
 rare; `--airband MHz` presets another channel at start, and `--squelch`
 applies here too. Use the published tower, approach or information
@@ -1063,6 +1116,16 @@ Inspect the saved frame for a connected receiver and a spectrum. A completed
 frame count alone is not an acquisition check: the app keeps drawing while
 waiting for absent or disconnected hardware. Recorded hardware results and
 their limits are in the bench notes.
+
+To watch the automatic gain loop, AFC and the reference-error estimate on a
+live channel without the UI or a sound device, stream it for a few seconds
+with the bench probe; it prints the tuner gain, ADC peak, clipping, SNR,
+carrier offset, AFC and ppm vote per 100 ms block:
+
+```sh
+/usr/bin/python3 tools/rf_probe.py --mode FM 98.0
+/usr/bin/python3 tools/rf_probe.py --mode AM --seconds 8 126.125
+```
 
 To inspect the display without a terminal or radio, render a fixed number of
 demo frames and save the last one as text:

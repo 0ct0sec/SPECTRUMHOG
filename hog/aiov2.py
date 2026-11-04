@@ -5,7 +5,10 @@ The USB handle lives in a separate process. librtlsdr's synchronous USB reads
 have no timeout; terminating that process bounds a stalled read without closing
 a handle another thread is still using. Continuous I/Q uses native asynchronous
 USB reads with a bounded callback queue, stopped before changing the handle's
-settings.
+settings. The one exception is a manual tuner gain sent with a stream read:
+SDR applications write the tuner gain while asynchronous reads run, since
+librtlsdr's control transfers are independent of the bulk stream, and
+automatic gain steps the gain on a playing stream without a gap.
 Native driver messages stay out of the terminal UI. No GPIO power rails or
 bias tee are enabled here.
 """
@@ -270,6 +273,22 @@ class _RTLDevice:
         self.gain = index
         self._apply_gain()
 
+    def gain_live(self, index):
+        """Write a manual tuner gain without stopping the stream or discarding samples."""
+        if type(index) is not int or not 0 <= index < len(self.gains):
+            raise HogError("RTL-SDR gain index must be 0 to %d" % (len(self.gains) - 1))
+        if self.direct != 0:
+            # The tuner is bypassed in HF direct sampling; keep the request
+            # for the tuner path, as the stopped-stream setter does.
+            self.gain = index
+            return
+        if self.gain is None:
+            self._call("set_agc_mode", 0)
+            self._call("set_tuner_gain_mode", 1)
+        if self.gain != index:
+            self._call("set_tuner_gain", self.gains[index])
+        self.gain = index
+
     def _apply_gain(self):
         self._stop_stream()
         self._call("set_agc_mode", int(self.gain is None))
@@ -409,8 +428,14 @@ class _RTLDevice:
     def capture(self, n, rate):
         return self._capture(n, rate, stream=False)
 
-    def read_stream(self, n, rate):
-        """Read contiguous I/Q, resetting only after configuration or a snapshot."""
+    def read_stream(self, n, rate, gain=None):
+        """Read contiguous I/Q, resetting only after configuration or a snapshot.
+
+        A gain index is written to the tuner live, before the block is taken
+        from the running stream.
+        """
+        if gain is not None:
+            self.gain_live(gain)
         return self._capture(n, rate, stream=True)
 
     def stop_stream(self):
@@ -661,20 +686,24 @@ class AIOV2Radio:
     def capture(self, n, rate):
         return self._request("capture", n, rate)
 
-    def read_stream(self, n, rate, *, prefetch=True):
+    def read_stream(self, n, rate, *, prefetch=True, gain=None):
         # Prepare the following block while the parent demodulates this one.
         # Native asynchronous USB acquisition also continues between requests,
         # so a caller that may stop the stream after one block, such as a
         # speech-scan probe, skips the prefetch: the stop that follows a miss
         # would otherwise wait for a whole block it then throws away, while a
         # hit still reads on contiguously from the worker's queue.
+        # A gain index travels with the requests sent here: the worker writes
+        # it to the tuner live, so with a block already prefetched the change
+        # reaches the samples one block later, without a stream restart.
         self._check_cancelled()
+        args = (n, rate) if gain is None else (n, rate, gain)
         if self._stream_pending == (n, rate):
             result = self._drain_stream()
         else:
-            result = self._request("read_stream", n, rate)
+            result = self._request("read_stream", *args)
         if prefetch:
-            self._send("read_stream", n, rate)
+            self._send("read_stream", *args)
             self._stream_pending = (n, rate)
         return result
 

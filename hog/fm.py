@@ -49,6 +49,7 @@ class _Mixer:
     """Translate I/Q in place, retaining oscillator phase between chunks."""
 
     def __init__(self, rate_hz, offset_hz):
+        self._rate = float(rate_hz)
         self._increment = -2 * np.pi * offset_hz / rate_hz
         self._phase = 0.0
         self._position = 0
@@ -57,11 +58,27 @@ class _Mixer:
         # Reuse short exact periods instead of computing 2.4 million complex
         # exponentials per second. Other offsets keep the general oscillator;
         # never allocate a table proportional to a long stream or RF period.
-        if offset_hz == int(offset_hz):
+        # A zero offset is the identity until retuned; it needs no table.
+        if offset_hz == int(offset_hz) and offset_hz != 0:
             period = int(rate_hz) // math.gcd(int(rate_hz), int(offset_hz))
             if period <= 4096:
                 self._oscillator = np.exp(
                     1j * self._increment * np.arange(period)).astype(np.complex64)
+
+    def retune(self, offset_hz):
+        """Change the translation without a phase step.
+
+        Automatic frequency correction moves a channel by a few hundred Hz
+        at a time; a phase jump there would click in the audio. The mixer
+        continues from its current phase with a general oscillator.
+        """
+        if not math.isfinite(offset_hz) or abs(offset_hz) > self._rate / 2:
+            raise HogError("mixer offset is outside the sampled span")
+        if self._oscillator is not None:
+            self._phase = (self._increment * self._position) % (2 * np.pi)
+            self._oscillator = None
+            self._position = 0
+        self._increment = -2 * np.pi * offset_hz / self._rate
 
     def process(self, samples):
         count = len(samples)
@@ -73,7 +90,7 @@ class _Mixer:
             oscillator = np.tile(self._oscillator, (end + period - 1) // period)
             samples *= oscillator[self._position:end]
             self._position = end % period
-        else:
+        elif self._increment != 0.0 or self._phase != 0.0:
             phase = self._phase + self._increment * np.arange(count)
             samples *= np.exp(1j * phase).astype(np.complex64)
             self._phase = (self._phase + self._increment * count) % (2 * np.pi)
@@ -112,7 +129,15 @@ class _Decimator:
 
 
 class Demodulator:
-    """2.4 MS/s signed I/Q to 48 kHz float mono with 50 us deemphasis."""
+    """2.4 MS/s signed I/Q to 48 kHz float mono with 50 us deemphasis.
+
+    ``carrier_hz`` is the mean discriminator output of the last chunk as the
+    station's carrier offset from the channel centre, in Hz. It is only a
+    frequency measurement while a station is present; noise alone gives a
+    random value, so callers gate it on their own signal check. Broadcast
+    FM tolerates such offsets inside its 100 kHz channel filter, so no
+    correction is applied here.
+    """
 
     def __init__(self, rate_hz=SAMPLE_RATE, offset_hz=250_000):
         if rate_hz != SAMPLE_RATE:
@@ -129,6 +154,7 @@ class Demodulator:
         self._dc_input = 0.0
         self._dc_output = 0.0
         self._produced = 0
+        self.carrier_hz = None
 
     def process(self, iq):
         samples = _complex(iq)
@@ -142,6 +168,7 @@ class Demodulator:
         self._previous = channel[-1]
         discriminator = np.angle(channel * np.conj(previous)).astype(np.float32)
         discriminator *= (self.rate_hz / 10) / (2 * np.pi * 75_000)
+        self.carrier_hz = float(discriminator.mean()) * 75_000
         audio = self._audio.process(discriminator)
         # The recurrence runs at 48 kHz, after FIR rejection of the stereo
         # pilot/subcarrier. Remove residual tuning DC below the audio band.

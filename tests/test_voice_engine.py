@@ -46,7 +46,7 @@ class VoiceEngineTests(unittest.TestCase):
                 e.radio.set_freq.assert_called_once_with(149.65)
                 e.radio.stop_stream.assert_not_called()
                 e.radio.spec.assert_not_called()
-                self.demod_class.assert_called_once_with(mode, fm.SAMPLE_RATE, 250000, 8)
+                self.demod_class.assert_called_once_with(mode, fm.SAMPLE_RATE, 250000, 8, afc=True, afc_hz=0.0)
                 self.assertEqual(self.output.write.call_count, 2)
                 self.assertEqual(e.state.live_measurement.key[2], mode.lower())
                 self.assertEqual(e.state.fm_snr_db, 12.5)

@@ -809,5 +809,66 @@ class WorkerTransportTests(unittest.TestCase):
         process.terminate.assert_not_called()
 
 
+
+class LiveGainTests(unittest.TestCase):
+    def driver(self):
+        lib = FakeRTL()
+        radio = _RTLDevice(lib=lib)
+        radio.open()
+        self.addCleanup(radio.close)
+        lib.calls.clear()
+        return radio, lib
+
+    def test_gain_sent_with_a_stream_read_is_written_without_a_restart(self):
+        radio, lib = self.driver()
+        radio.read_stream(129, 0)
+        lib.calls.clear()
+        cap = radio.read_stream(129, 0, gain=3)
+        # The stream continues where the first block ended: no settling discard.
+        self.assertEqual(cap.iq[:4], bytes((0x82, 0x83, 0x84, 0x85)))
+        self.assertEqual(lib.calls, [("set_agc_mode", 0), ("set_tuner_gain_mode", 1), ("set_tuner_gain", 280)])
+        self.assertEqual(radio.gain, 3)
+        lib.calls.clear()
+        radio.read_stream(129, 0, gain=3)
+        self.assertEqual(lib.calls, [])
+        radio.read_stream(129, 0, gain=1)
+        self.assertEqual(lib.calls, [("set_tuner_gain", 90)])
+        self.assertNotIn(("cancel_async",), lib.calls)
+        self.assertNotIn(("reset_buffer",), lib.calls)
+
+    def test_live_gain_in_hf_direct_sampling_waits_for_the_tuner_path(self):
+        radio, lib = self.driver()
+        radio.set_freq(7.1)
+        lib.calls.clear()
+        radio.gain_live(3)
+        self.assertEqual(lib.calls, [])
+        self.assertEqual(radio.gain, 3)
+        radio.set_freq(100.0)
+        self.assertIn(("set_tuner_gain", 280), lib.calls)
+        for bad in (-1, 5, 2.0, True):
+            with self.assertRaises(HogError):
+                radio.gain_live(bad)
+
+    def test_parent_sends_the_gain_with_the_request_and_its_prefetch(self):
+        radio = AIOV2Radio(timeout=0.5)
+        radio._connection = Mock()
+        radio._process = Mock()
+        radio._process.is_alive.return_value = True
+        radio._connection.poll.return_value = True
+        capture = Capture(129, 2400000, 97.75, bytes(258))
+        radio._connection.recv.return_value = ("ok", capture, 512)
+        self.assertIs(radio.read_stream(129, 0, gain=4), capture)
+        self.assertEqual([call.args[0] for call in radio._connection.send.call_args_list],
+                         [("read_stream", (129, 0, 4)), ("read_stream", (129, 0, 4))])
+        radio._connection.send.reset_mock()
+        # With a block already prefetched, only the next request carries it.
+        self.assertIs(radio.read_stream(129, 0, gain=2), capture)
+        radio._connection.send.assert_called_once_with(("read_stream", (129, 0, 2)))
+        self.assertEqual(radio._stream_pending, (129, 0))
+        radio._connection.send.reset_mock()
+        self.assertIs(radio.read_stream(129, 0), capture)
+        radio._connection.send.assert_called_once_with(("read_stream", (129, 0)))
+
+
 if __name__ == "__main__":
     unittest.main()

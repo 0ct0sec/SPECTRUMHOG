@@ -251,17 +251,18 @@ class Waterfall:
         now = time.monotonic() if now is None else now
         return max(0.0, now - self.times[(self.head - 1 - row) % self.depth])
 
-    def latest(self, count: int) -> tuple:
-        """Up to `count` newest rows with their times, newest first."""
-        count = max(0, min(count, self.count))
-        index = (self.head - 1 - np.arange(count)) % self.depth
-        return self.rows[index], self.times[index]
+    def _newest(self, count: int) -> np.ndarray:
+        """Ring indices of up to `count` stored rows, newest first."""
+        return (self.head - 1 - np.arange(max(0, min(count, self.count)))) % self.depth
+
+    def latest(self, count: int, column: Optional[int] = None) -> tuple:
+        """Up to `count` newest rows, or one column of them, with their times, newest first."""
+        index = self._newest(count)
+        return (self.rows[index] if column is None else self.rows[index, column]), self.times[index]
 
     def recent(self, now: float, window_s: float) -> tuple:
         """Rows acquired within `window_s` before `now`, newest first, with their times."""
-        if self.count == 0:
-            return self.rows[:0], self.times[:0]
-        index = (self.head - 1 - np.arange(self.count)) % self.depth
+        index = self._newest(self.count)
         times = self.times[index]
         keep = (now - times >= 0) & (now - times <= window_s)
         return self.rows[index[keep]], times[keep]

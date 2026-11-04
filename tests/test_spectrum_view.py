@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Isometric history retains acquisition ages, missing bins and plot bounds."""
 import io
+import re
 import unittest
 from unittest.mock import patch
 
@@ -284,10 +285,12 @@ class SpectrumViewTests(unittest.TestCase):
         self.assertEqual(screen.dump_text().count("4.0s"), 2)  # caption and the back line
         self.assertIn("now", screen.dump_text())
         self.assertEqual(self._stubs(single, 1), 1)
-        # An invalid span has no front axis, so nothing is "now".
+        # An invalid span has no front axis, so there is no "now" and no
+        # age label counts back from it; the caption alone reports the age.
         screen = self.screen()
         draw_isometric(screen, 2, 2, 90, 19, single.row_at(0), single, -70, 0, 100, 100, now=104)
         self.assertNotIn("now", screen.dump_text())
+        self.assertEqual(screen.dump_text().count("4.0s"), 1)
         # Without history the ground plane keeps its depth lines but names no age.
         screen = self.screen()
         draw_isometric(screen, 2, 2, 90, 19, np.full(128, -50.0), Waterfall(128),
@@ -308,11 +311,56 @@ class SpectrumViewTests(unittest.TestCase):
             draw_isometric(self.screen(), 2, 2, 90, 19, history.row_at(0), history,
                            -70, 0, 99, 101, now=110)
         self.assertEqual(min(history.count, 64), count)
-        return sum(1 for x0, y0, x1, y1 in calls if y0 == y1 and x1 - x0 == 2 and x0 > 12)
+        # Stubs are the horizontal lines starting at the plot's right edge,
+        # pixel 136 for its 63 columns, or past it along the receding edge.
+        return sum(1 for x0, y0, x1, y1 in calls if y0 == y1 and x1 > x0 >= 136)
+
+    def test_tick_stubs_run_unbroken_from_the_plot_edge_to_their_labels(self):
+        # The ridge on a stub's line used to occlude the stub's first pixel
+        # and a fractional start skipped pixels, so a tick could be a lone
+        # dot with a blank column before its label.
+        for count, w, h in ((3, 60, 12), (20, 90, 19), (1, 59, 6), (64, 140, 40)):
+            with self.subTest(count=count, w=w, h=h):
+                history = Waterfall(128)
+                for step in range(count):
+                    history.push(np.full(128, -50.0), timestamp=100 + step * 0.2)
+                lines, snapshot = [], []
+                original_line, original_draw = _Pixels.line, _Pixels.draw
+
+                def line(pixels, x0, y0, x1, y1, color, priority=False):
+                    lines.append((x0, y0, x1, y1))
+                    original_line(pixels, x0, y0, x1, y1, color, priority)
+
+                def draw(pixels, scr, x, y, hidden=()):
+                    snapshot.append([row[:] for row in pixels.rows])
+                    original_draw(pixels, scr, x, y, hidden)
+
+                screen = self.screen(w + 2, h + 2)
+                with patch.object(_Pixels, "line", line), patch.object(_Pixels, "draw", draw):
+                    target = draw_isometric(screen, 1, 1, w, h, history.row_at(0), history,
+                                            -70, 0, 99, 101, cursor_mhz=101, now=110)
+                right = (target[0] - 1 + target[2] - 1) * 2
+                stubs = [stub for stub in lines if stub[1] == stub[3] and stub[2] > stub[0] >= right]
+                text = screen.dump_text()
+                labels = re.findall(r"\d+\.?\d*s", text.split("\n", 2)[2])
+                self.assertEqual(len(stubs), len(labels))
+                self.assertTrue(stubs)
+                rows = snapshot[0]
+                for x0, y0, x1, _ in stubs:
+                    row = round(y0)
+                    for xx in range(round(x0), round(x1) + 1):
+                        self.assertEqual(rows[row][xx], theme.GRID, (x0, x1, xx))
+                    # The label starts in the cell after the stub's last pixel.
+                    cell = screen.cells[2 + row // 3][1 + (round(x1) + 1) // 2]
+                    self.assertTrue(cell[0].isdigit(), cell)
 
     def test_age_text_is_compact_at_every_scale(self):
-        self.assertEqual([age_text(value) for value in (0, 4.84, 9.96, 12.4, 99.6, 180, 5990, 7200)],
-                         ["0.0s", "4.8s", "10s", "12s", "2m", "3m", "2h", "2h"])
+        ages = (0, 4.84, 9.96, 12.4, 90, 99.4, 99.6, 100, 180, 597, 5969, 5990, 7200, 35820, 360000)
+        self.assertEqual([age_text(value) for value in ages],
+                         ["0.0s", "4.8s", "10s", "12s", "90s", "99s", "1.7m", "1.7m", "3.0m",
+                          "10m", "99m", "1.7h", "2.0h", "10h", "100h"])
+        # Four columns hold any age the time axis margin can meet.
+        self.assertTrue(all(len(age_text(value)) <= 4 for value in range(0, 360000, 7)))
 
     def test_plot_width_never_shrinks_as_the_terminal_widens(self):
         history = self.history()

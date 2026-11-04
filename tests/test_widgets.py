@@ -151,6 +151,14 @@ class WidgetTests(unittest.TestCase):
         np.testing.assert_equal(rows[:, 0], [4, 3, 2])
         self.assertEqual(waterfall.latest(0)[0].shape, (0, 2))
         self.assertEqual(Waterfall(2).latest(3)[0].shape, (0, 2))
+        # One column comes back without copying whole rows.
+        column, times = waterfall.latest(2, 1)
+        np.testing.assert_equal(column, [4, 3])
+        np.testing.assert_equal(times, [104, 103])
+        self.assertEqual(column.shape, (2,))
+        self.assertEqual(Waterfall(2).latest(3, 0)[0].shape, (0,))
+        rows, times = Waterfall(2).recent(100, 5)
+        self.assertEqual((rows.shape, times.shape), ((0, 2), (0,)))
 
     def test_waterfall_clips_without_wrapping_and_keeps_source_offsets(self):
         waterfall = Waterfall(6)

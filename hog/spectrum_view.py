@@ -45,7 +45,7 @@ class _Pixels:
             self.rows[y][x] = color
             if priority:
                 self.priority.add((x, y))
-            else:
+            elif self.priority:
                 self.priority.discard((x, y))
 
     def line(self, x0, y0, x1, y1, color, priority=False):
@@ -126,15 +126,18 @@ class _Pixels:
 
 
 def age_text(seconds):
-    """Compact elapsed time for the depth axis and readouts: 4.8s, 12s, 3m, 2h."""
+    """Compact elapsed time for the depth axis and readouts: 4.8s, 12s, 1.7m, 21m, 2.5h.
+
+    Each unit keeps one decimal below ten, so rounding never overstates an
+    age by more than a few percent: a row 100 s old reads 1.7m, not 2m.
+    """
     seconds = max(0.0, float(seconds))
-    if seconds < 9.95:
-        return "%.1fs" % seconds
-    if seconds < 99.5:
-        return "%.0fs" % seconds
-    if seconds < 5970:
-        return "%.0fm" % (seconds / 60)
-    return "%.0fh" % (seconds / 3600)
+    for unit, scale in (("s", 1), ("m", 60), ("h", 3600)):
+        value = seconds / scale
+        if value < 9.95:
+            return "%.1f%s" % (value, unit)
+        if value < 99.5 or unit == "h":
+            return "%.0f%s" % (value, unit)
 
 
 def source_bin(length, fraction):
@@ -152,8 +155,7 @@ def cursor_history(history, fraction, now=None, rows=_HISTORY_ROWS):
     count = min(history.count, rows)
     if count <= 0 or not (math.isfinite(fraction) and 0 <= fraction <= 1):
         return None
-    levels, _ = history.latest(count)
-    column = levels[:, source_bin(levels.shape[1], fraction)]
+    column, _ = history.latest(count, source_bin(history.rows.shape[1], fraction))
     finite = np.isfinite(column)
     if not finite.any():
         return None
@@ -227,10 +229,13 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
 
     shift = min(22, max(3, w // 6))
     front = 6
+    valid_span = math.isfinite(f0) and math.isfinite(f1) and f1 > f0
     # The time-axis margin grows one column at a time, so widening the
-    # terminal never narrows the traces; labels appear once an age and a gap fit.
+    # terminal never narrows the traces; labels appear once an age and a gap
+    # fit. Like the frequency axis, the time axis needs a valid span: an age
+    # label without the front edge's "now" would be an axis with no origin.
     reserve = min(_AGE_RESERVE, max(0, w - (_AGE_LABEL_MIN_W - _AGE_RESERVE)))
-    labelled = reserve == _AGE_RESERVE
+    labelled = reserve == _AGE_RESERVE and valid_span
     columns = w - front - shift - 1 - reserve
     axis_y = y + h - 2
     graph_height = (h - 3) * _SUBROWS
@@ -240,7 +245,6 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
     depth = max(3, round(graph_height * 0.45))
     lift = max(2, baseline - depth - 1)
     left, right = front * 2, (front + columns - 1) * 2
-    valid_span = math.isfinite(f0) and math.isfinite(f1) and f1 > f0
     fraction = None
     if valid_span and cursor_mhz is not None and math.isfinite(cursor_mhz) and f0 <= cursor_mhz <= f1:
         fraction = (cursor_mhz - f0) / (f1 - f0)
@@ -277,15 +281,11 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
         top = 1 + round(baseline - depth * distance) // _SUBROWS
         if labelled and age_row is not None and top not in label_rows:
             label_rows.add(top)
-            age_labels.append((distance, top, age_text(history.age_at(age_row, now))))
+            age_labels.append((distance, top, age_text(history.age_at(age_row, now)),
+                               front + columns + 1 + round(shift * distance)))
     for distance, _ in depth_lines:
         pixels.line(left + shift * 2 * distance, baseline - depth * distance,
                     right + shift * 2 * distance, baseline - depth * distance, theme.GRID)
-    for distance, _, _ in age_labels:
-        # Nearer ridges hide most of a depth line; a stub past the plot's
-        # right edge keeps a tick beside its age label.
-        pixels.line(right + shift * 2 * distance, baseline - depth * distance,
-                    right + shift * 2 * distance + _SUBCOLS, baseline - depth * distance, theme.GRID)
     slice_levels = []
     for start, stop in reversed(list(zip(edges[:-1], edges[1:]))):
         rows = [history.row_at(age) for age in range(int(start), int(stop))]
@@ -304,6 +304,12 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
     if peak is not None:
         _trace(pixels, peak, left, baseline, (columns - 1) * 2 + 1, lift, lo_db, span,
                color=theme.PEAK, occlude=False)
+    for distance, _, _, column in age_labels:
+        # Nearer ridges hide most of a depth line; a stub from the plot's
+        # right edge to the label keeps a tick beside each age. It follows
+        # the ridges so the ridge on its line does not occlude its start.
+        line_y = baseline - depth * distance
+        pixels.line(right + shift * 2 * distance, line_y, column * _SUBCOLS - 1, line_y, theme.GRID)
     if fraction is not None:
         # The cursor drops to its level on the front plane, then slices back
         # through the ridges at its source bin: the same bin as the readout,
@@ -344,14 +350,14 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
     if w >= 70:
         caption += " / older rows recede"
     label(front, 0, caption, theme.CYAN)
-    for distance, top, text in age_labels:
-        label(front + columns + 1 + round(shift * distance), top, text, theme.DIM)
+    for _, top, text, column in age_labels:
+        label(column, top, text, theme.DIM)
 
     # The two-row front axis is the sole mouse target. Frequency endpoints and
     # cursor use identical geometry, including exact endpoints on narrow plots.
     label(0, h - 1, "MHz", theme.DIM)
     scr.hline(x + front, axis_y, columns, "─", theme.GRID)
-    if labelled and valid_span:
+    if labelled:
         # The axis line runs on into the margin as the front edge's tick.
         scr.cell(x + front + columns, axis_y, "─", theme.GRID)
         label(front + columns + 1, h - 2, "now", theme.DIM)

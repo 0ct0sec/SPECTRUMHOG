@@ -337,12 +337,13 @@ automatic unless `g`/`G` set it (see
 In NFM the status line also shows a **CTCSS** tone when one is detected
 under the speech, as `CTCSS 88.5 Hz`, and `last CTCSS 88.5 Hz` after that
 transmission ends until the next one is heard. The detector decimates the
-demodulated audio below 300 Hz to 1 kHz, keeps the last two seconds of
+demodulated audio below 300 Hz to 2 kHz, keeps the last two seconds of
 open-squelch audio and reports the standard tone (67.0 to 254.1 Hz) nearest
 a line that stands at least 10 dB above the rest of the band, is narrow
-enough to be a steady tone, has no second harmonic, and is measured twice in
-a row within half a hertz; it needs about a second of transmission. A
-sub-audible whistle without harmonics would also be reported. Digital coded
+enough to be a steady tone, has no second harmonic, and holds within half a
+hertz for half a second; it needs about a second and a half of
+transmission. A sub-audible whistle without harmonics would also be
+reported. Digital coded
 squelch (DCS) is not decoded, and the tone identifies a squelch setting, not
 a user or an agency.
 
@@ -355,12 +356,14 @@ recorded length while a file is open. Recording takes the audio before volume
 and mute, after noise reduction, so a muted radio still records. Each
 contiguous stream gets its own file: retuning, a scan hop or leaving the
 mode finishes the current file and the next transmission opens another,
-named after its frequency. Voice modes and airband listening skip blocks of
+named after its frequency; a second file started within the same second
+gets a numeric suffix. Voice modes and airband listening skip blocks of
 closed squelch, so a long watch on a quiet channel yields a file holding just
 the transmissions; broadcast FM records continuously (about 5.8 MB per
 minute). A file that received no audio is removed. A storage failure ends
-the recording, reports the reason and leaves the audio playing. Finished
-files are announced like I/Q captures and listed in the log.
+the recording, finishes the file with what it holds, reports the reason and
+leaves the audio playing. Finished files are announced like I/Q captures
+and listed in the log.
 
 ### Aircraft and airband
 

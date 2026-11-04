@@ -5,13 +5,14 @@ Analog repeaters and PMR446/FRS radios key their squelch with one of the
 standard continuous tone-coded squelch (CTCSS) tones between 67 and 254 Hz,
 sent under the speech at about a tenth of the deviation. The detector takes
 the demodulator's audio before its 300 Hz speech high-pass, decimates it to
-1 kHz, keeps the last two seconds of open-squelch audio and looks for one
+2 kHz, keeps the last two seconds of open-squelch audio and looks for one
 stable spectral line in the tone band that stands well above the rest of
-the band and above any second line. A line is reported only when two
-consecutive evaluations agree on the same standard tone, since a sustained
-vowel can hold a pitch in this band for a few tenths of a second. Digital
-coded squelch (DCS) is not decoded. The tone identifies a squelch setting,
-not a user or an agency.
+the band and above any second line. Voiced speech is told apart by its
+wandering pitch, which widens the line, and by its harmonics, so the
+analysis rate keeps every tone's second harmonic in band. A line is
+reported only after half a second of evaluations agreeing on the same
+standard tone within half a hertz. Digital coded squelch (DCS) is not
+decoded. The tone identifies a squelch setting, not a user or an agency.
 """
 from __future__ import annotations
 
@@ -22,9 +23,10 @@ from typing import Optional
 import numpy as np
 
 from . import fm
+from .measure import fft_size, peak_offset
 
 AUDIO_RATE = fm.AUDIO_RATE
-RATE = 1_000                    # decimated analysis rate
+RATE = 2_000                    # decimated analysis rate; keeps every tone's second harmonic in band
 WINDOW_S = 2.0                  # audio kept for one evaluation
 MIN_WINDOW_S = 1.0              # audio needed before the first evaluation
 RELEASE_S = 0.3                 # closed squelch that ends the transmission
@@ -36,7 +38,7 @@ DISTINCT_HZ = 5.0               # lines closer than this are the same line
 WIDTH_FACTOR = 3.0              # widest -6 dB line, in hertz-seconds; a steady tone is 1.4
 HARMONIC_DB = -10.0             # a second harmonic above this marks voiced speech
 STABLE_HZ = 0.5                 # consecutive measurements must agree this closely
-AGREEMENTS = 2                  # consecutive evaluations naming the same tone
+AGREEMENTS = 5                  # consecutive evaluations (half a second) naming the same tone
 TONES = (67.0, 69.3, 71.9, 74.4, 77.0, 79.7, 82.5, 85.4, 88.5, 91.5, 94.8, 97.4, 100.0, 103.5,
          107.2, 110.9, 114.8, 118.8, 123.0, 127.3, 131.8, 136.5, 141.3, 146.2, 151.4, 156.7,
          159.8, 162.2, 165.5, 167.9, 171.3, 173.8, 177.3, 179.9, 183.5, 186.2, 189.9, 192.8,
@@ -79,9 +81,7 @@ def measure(samples, rate_hz: int = RATE) -> Optional[Line]:
     if count < 8:
         return None
     windowed = samples * np.hanning(count)
-    nfft = _NFFT
-    while nfft < count:
-        nfft *= 2
+    nfft = fft_size(count, _NFFT)
     power = np.abs(np.fft.rfft(windowed, nfft)) ** 2
     frequencies = np.fft.rfftfreq(nfft, 1 / rate_hz)
     band = np.flatnonzero((frequencies >= BAND_HZ[0]) & (frequencies <= BAND_HZ[1]))
@@ -93,9 +93,7 @@ def measure(samples, rate_hz: int = RATE) -> Optional[Line]:
     left, centre, right = power[peak - 1], power[peak], power[peak + 1]
     if centre <= 0:
         return None
-    denominator = left - 2 * centre + right
-    fraction = 0.5 * (left - right) / denominator if denominator < 0 else 0.0
-    line_hz = float(frequencies[peak] + fraction * rate_hz / nfft)
+    line_hz = float(frequencies[peak] + peak_offset(left, centre, right) * rate_hz / nfft)
     others = band[np.abs(frequencies[band] - line_hz) > DISTINCT_HZ]
     second = max(float(power[others].max()), 1e-30) if len(others) else 1e-30
     threshold = centre / 4
@@ -124,8 +122,10 @@ class Detector:
     def __init__(self, rate_hz: int = AUDIO_RATE):
         if rate_hz != AUDIO_RATE:
             raise ValueError("CTCSS detection needs the 48 kHz voice audio")
+        # 48 kHz to 8 kHz, then to 2 kHz with the passband flat to about
+        # 600 Hz: the second harmonic of every tone stays measurable.
         self._stage1 = fm._Decimator(fm._lowpass(97, 1_000, rate_hz), 6, np.float32)
-        self._stage2 = fm._Decimator(fm._lowpass(241, 300, rate_hz / 6), 8, np.float32)
+        self._stage2 = fm._Decimator(fm._lowpass(241, 700, rate_hz / 6), 4, np.float32)
         self._buffer = np.empty(0, dtype=np.float32)
         self._closed = 0
         self._agreed = None

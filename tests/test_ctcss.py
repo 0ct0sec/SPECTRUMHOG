@@ -57,8 +57,10 @@ class MeasureTests(unittest.TestCase):
         self.assertIsNone(ctcss.measure(np.zeros(4)))
         self.assertIsNone(ctcss.measure(np.zeros(2000)))
         above = ctcss.measure(0.2 * np.sin(2 * np.pi * 254.1 * t))
-        self.assertIsNone(above.harmonic_db)
+        self.assertLess(above.harmonic_db, -60)     # 508 Hz is still inside the 2 kHz analysis band
         self.assertEqual(ctcss.standard_tone(above.hz), 254.1)
+        slow = np.arange(2_000) / 1_000
+        self.assertIsNone(ctcss.measure(0.2 * np.sin(2 * np.pi * 254.1 * slow), rate_hz=1_000).harmonic_db)
 
 
 class DetectorTests(unittest.TestCase):
@@ -69,7 +71,7 @@ class DetectorTests(unittest.TestCase):
                 results = run(detector, with_tone(speech(3.0), tone))
                 first = next((index for index, value in enumerate(results) if value is not None), None)
                 self.assertIsNotNone(first)
-                self.assertLessEqual(first, 20)
+                self.assertLessEqual(first, 10 + ctcss.AGREEMENTS + 2)
                 self.assertTrue(all(value == tone for value in results[first:]))
                 self.assertEqual(detector.last_tone, tone)
                 self.assertAlmostEqual(detector.line_hz, tone, delta=0.3)
@@ -85,6 +87,18 @@ class DetectorTests(unittest.TestCase):
                 results = run(detector, audio)
                 self.assertTrue(all(value is None for value in results), name)
                 self.assertIsNone(detector.last_tone)
+
+    def test_voiced_pitch_with_harmonics_is_rejected_across_the_whole_tone_band(self):
+        for pitch in (162.2, 218.1, 250.3):
+            with self.subTest(pitch=pitch):
+                t = np.arange(int(3 * RATE)) / RATE
+                voiced = sum(np.sin(2 * np.pi * k * pitch * t) for k in range(1, 4)) / 3
+                detector = ctcss.Detector()
+                results = run(detector, (0.3 * voiced).astype(np.float32))
+                self.assertTrue(all(value is None for value in results))
+                line = ctcss.measure(detector._buffer)
+                self.assertAlmostEqual(line.hz, pitch, delta=0.3)
+                self.assertGreater(line.harmonic_db, ctcss.HARMONIC_DB)
 
     def test_closed_squelch_releases_the_transmission_but_keeps_the_last_tone(self):
         detector = ctcss.Detector()

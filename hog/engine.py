@@ -1917,14 +1917,13 @@ class Engine(threading.Thread):
                 self._recorder = audiorec.Recorder(audiorec.file_name(mhz, label), skip_silence=skip_silence)
             self._recorder.write(audio)
         except HogError as exc:
-            # Storage trouble ends the recording, not the audio.
-            self._recorder = None
+            # Storage trouble ends the recording, not the audio. Finish the
+            # file so what it holds stays playable, and say where it is.
             self.log("Audio recording: %s" % exc)
             with self.lock:
                 s.audio_record = False
-                s.audio_record_path = ""
-                s.audio_record_seconds = 0.0
                 s.error = str(exc)
+            self._stop_recording()
             return
         with self.lock:
             s.audio_record_path = self._recorder.path

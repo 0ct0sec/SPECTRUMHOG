@@ -142,6 +142,7 @@ class CodingTests(unittest.TestCase):
 
     def test_characters(self):
         self.assertEqual(rds.character(ord("A")), "A")
+        self.assertEqual(rds.character(0x7F), " ")
         self.assertEqual(rds.character(0x24), "¤")
         self.assertEqual(rds.character(0x80), "á")
         self.assertEqual(rds.character(0xA9), "€")
@@ -222,6 +223,37 @@ class GroupTests(unittest.TestCase):
         self.assertEqual(info.groups, 14)
         self.assertEqual((info.blocks, info.block_errors, info.corrected), (14 * 4 - 2, 0, 0))
         self.assertEqual(info.summary(), "RMF FM · Pop music · TP")
+
+    def test_alternative_frequency_after_the_lf_mf_marker_is_not_a_vhf_station(self):
+        station, sync = self.feed(group_0a(0x1234, 0, "AB", af=(250, 16)) * 2
+                                  + group_0a(0x1234, 1, "CD", af=(16, 250)))
+        self.assertEqual(set(station.af), {89.1})
+        station, sync = self.feed(group_0a(0x1234, 0, "AB", af=(225, 16)) * 2)
+        self.assertEqual(set(station.af), {89.1})
+
+    def test_a_spurious_offset_match_between_true_blocks_does_not_delay_sync(self):
+        # Find a group whose bit stream has a chance offset-word match in a
+        # window that starts one to 25 bits after block A ends.
+        found = None
+        for data in range(1 << 16):
+            bits = encode_blocks((0x1234, data, 0x5678, 0x9ABC), ("A", "B", "C", "D"))
+            for shift in range(1, 26):
+                window = 0
+                for bit in bits[26 + shift:52 + shift]:
+                    window = (window << 1) | bit
+                if rds.syndrome(window) in rds.OFFSET_NAMES:
+                    found = (bits, shift)
+                    break
+            if found:
+                break
+        self.assertIsNotNone(found)
+        bits, shift = found
+        station, sync = self.feed(bits + bits)
+        self.assertTrue(sync.synced)
+        # Synchronised on A then B of the first group: the six later blocks
+        # were all checked and none failed.
+        self.assertEqual((sync.blocks, sync.errors), (6, 0))
+        self.assertEqual(station.pi, 0x1234)
 
     def test_sync_needs_consecutive_blocks_and_a_random_offset_match_is_not_enough(self):
         station, sync = self.feed([0] * 60)

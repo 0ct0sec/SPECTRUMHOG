@@ -25,11 +25,12 @@ class AudioRecoveryTests(unittest.TestCase):
         engine.radio.capture.side_effect = lambda n, rate: Capture(
             n, fm.SAMPLE_RATE, engine.state.centre_mhz, b"\x00\x00" * n)
         self.output = Mock()
-        demodulator = Mock(snr_db=0.0, squelch_open=False)
+        demodulator = Mock(snr_db=0.0, squelch_open=False, tone_audio=np.zeros(4800, dtype=np.float32))
         demodulator.process.return_value = np.zeros(4800, dtype=np.float32)
         for target, value in (("fm.AudioOutput", self.output),
                               ("fm.Demodulator", demodulator),
                               ("voice.Demodulator", demodulator),
+                              ("rds.Decoder", Mock()),
                               ("fm.station_quality", (False, 0.0))):
             mocked = patch("hog.engine." + target, return_value=value)
             mocked.start()

@@ -30,11 +30,54 @@ class VoiceEngineTests(unittest.TestCase):
         self.demod_class = demod_patch.start()
         self.demod = self.demod_class.return_value
         self.demod.process.return_value = np.zeros(4800, dtype=np.float32)
+        self.demod.tone_audio = np.zeros(4800, dtype=np.float32)
         self.demod.snr_db = 12.5
         self.demod.squelch_open = True
         self.addCleanup(demod_patch.stop)
         self.addCleanup(engine._stop_fm)
         return engine
+
+    def test_voice_recording_skips_closed_squelch_and_takes_denoised_audio(self):
+        for mode in ("NFM", "AM"):
+            with self.subTest(mode=mode):
+                e = self.engine(mode)
+                e._apply("audio_record", (True,))
+                with patch("hog.engine.audiorec.Recorder") as recorder_class, \
+                        patch.object(e, "_rf_audio", return_value=np.ones(4800, dtype=np.float32)) as denoise:
+                    recorder_class.return_value.seconds = 0.1
+                    recorder_class.return_value.path = "x.wav"
+                    e._fm_once()
+                    self.assertRegex(recorder_class.call_args.args[0], r"^captures/hog_149\.9MHz_%s_" % mode)
+                    self.assertEqual(recorder_class.call_args.kwargs, {"skip_silence": True})
+                    recorded = recorder_class.return_value.write.call_args.args[0]
+                    self.assertIs(recorded, denoise.return_value)
+                    self.assertIs(self.output.write.call_args.args[0], denoise.return_value)
+
+    def test_nfm_reports_the_detected_ctcss_tone_and_resets_with_the_stream(self):
+        e = self.engine()
+        with patch("hog.engine.ctcss.Detector") as detector_class:
+            detector = detector_class.return_value
+            detector.process.return_value = None
+            detector.last_tone = None
+            e._fm_once()
+            detector.process.assert_called_once_with(self.demod.tone_audio, True)
+            self.assertEqual((e.state.voice_tone_hz, e.state.voice_tone_last_hz), (None, None))
+            detector.process.return_value = 88.5
+            detector.last_tone = 88.5
+            e._fm_once()
+            self.assertEqual((e.state.voice_tone_hz, e.state.voice_tone_last_hz), (88.5, 88.5))
+            detector.process.return_value = None
+            e._fm_once()
+            self.assertEqual((e.state.voice_tone_hz, e.state.voice_tone_last_hz), (None, 88.5))
+            self.assertEqual(detector_class.call_count, 1)
+            e._apply("centre", (145.6,))
+            self.assertEqual((e.state.voice_tone_hz, e.state.voice_tone_last_hz), (None, None))
+            e._fm_once()
+            self.assertEqual(detector_class.call_count, 2)
+            e._apply("mode", ("AM",))
+            e._fm_once()
+            self.assertEqual(detector_class.call_count, 2)
+            self.assertIsNone(e.state.voice_tone_hz)
 
     def test_voice_does_not_run_broadcast_detector_and_keeps_contiguous_stream(self):
         for mode in ("AM", "NFM"):

@@ -136,7 +136,9 @@ class Demodulator:
     frequency measurement while a station is present; noise alone gives a
     random value, so callers gate it on their own signal check. Broadcast
     FM tolerates such offsets inside its 100 kHz channel filter, so no
-    correction is applied here.
+    correction is applied here. ``multiplex`` is the last chunk's
+    discriminator output at 240 kHz, scaled so 1.0 is 75 kHz deviation:
+    the whole stereo multiplex, for the RDS decoder.
     """
 
     def __init__(self, rate_hz=SAMPLE_RATE, offset_hz=250_000):
@@ -155,6 +157,7 @@ class Demodulator:
         self._dc_output = 0.0
         self._produced = 0
         self.carrier_hz = None
+        self.multiplex = np.empty(0, dtype=np.float32)
 
     def process(self, iq):
         samples = _complex(iq)
@@ -169,6 +172,7 @@ class Demodulator:
         discriminator = np.angle(channel * np.conj(previous)).astype(np.float32)
         discriminator *= (self.rate_hz / 10) / (2 * np.pi * 75_000)
         self.carrier_hz = float(discriminator.mean()) * 75_000
+        self.multiplex = discriminator
         audio = self._audio.process(discriminator)
         # The recurrence runs at 48 kHz, after FIR rejection of the stereo
         # pilot/subcarrier. Remove residual tuning DC below the audio band.

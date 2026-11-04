@@ -8,6 +8,7 @@ from unittest import mock
 
 import numpy as np
 
+from hog import rds
 from hog.__main__ import main
 from hog.app import App, help_lines
 from hog.engine import State, configure_start
@@ -112,6 +113,86 @@ class FMUITests(unittest.TestCase):
                 self.assertIn("Seeking 7/201", text)
                 self.assertIn("MUTED", text)
                 self.assertIn("j/k", text)
+
+    def test_rds_name_summary_and_radiotext_are_drawn_and_the_panel_lists_details(self):
+        s = self.app.state
+        s.connected, s.mode = True, "FM"
+        s.centre_mhz = 102.0
+        s.fm_status = "Listening"
+        s.fm_rds = rds.StationInfo(pi=0x3201, ps="RMF FM", pty=10, tp=True, rt="NOW PLAYING: TEST",
+                                   rt_complete=False, synced=True, pilot=True, pilot_level=0.045,
+                                   groups=12, group_counts=(("0A", 8), ("2A", 4)), blocks=48,
+                                   block_errors=1, corrected=2, af=(87.6, 97.9), stereo=True, music=True,
+                                   ct="2026-11-04 13:34 UTC+01:00", ptyn="POP RADI")
+        self.app.scr.resize((124, 27))
+        self.app.draw()
+        text = self.app.scr.dump_text()
+        self.assertIn("FM AUDIO 102 MHz  RMF FM", text)
+        self.assertIn("RDS RMF FM · Pop music · TP", text)
+        self.assertIn("RT NOW PLAYING: TEST", text)
+        self.assertIn("R rds", text.replace("  ", " "))
+        self.app.handle_key("R")
+        self.assertEqual(self.app.overlay_kind, "rds")
+        self.app.draw()
+        text = self.app.scr.dump_text()
+        for expected in ("RDS  RMF FM", "PI code:   3201", "Pop music  (POP RADI)",
+                         "NOW PLAYING: TEST  (partial)", "2026-11-04 13:34 UTC+01:00",
+                         "87.6, 97.9 MHz", "synchronised", "0A x8, 2A x4", "48, 1 failed, 2 corrected",
+                         "carries traffic programmes", "music, stereo"):
+            self.assertIn(expected, text)
+        self.app.handle_key("ESC")
+        self.assertIsNone(self.app.overlay)
+        # A compact screen keeps the status row and drops the radiotext row.
+        self.app.scr.resize((40, 12))
+        self.app.draw()
+        text = self.app.scr.dump_text()
+        self.assertIn("RMF FM", text)
+        self.assertNotIn("RT NOW", text)
+        # No decoder output yet: the status row shows nothing about RDS.
+        s.fm_rds = None
+        self.app.scr.resize((124, 27))
+        self.app.draw()
+        self.assertNotIn("RDS", self.app.scr.dump_text().replace("R rds", ""))
+        s.fm_rds = rds.StationInfo(pilot=True, pilot_level=0.04)
+        self.app.draw()
+        self.assertIn("stereo pilot", self.app.scr.dump_text())
+
+    def test_record_key_queues_the_toggle_and_the_title_shows_the_recording(self):
+        s = self.app.state
+        s.connected, s.mode, s.fm_status = True, "FM", "Listening"
+        self.app.handle_key("C")
+        self.assertEqual(self.app.engine.cmds.get_nowait(), ("audio_record", ()))
+        self.app.draw()
+        text = self.app.scr.dump_text()
+        self.assertIn("C rec", text)
+        self.assertNotIn("REC ", text)
+        s.audio_record, s.audio_record_seconds = True, 125.0
+        self.app.draw()
+        text = self.app.scr.dump_text()
+        self.assertIn("volume 50%  REC 2:05", text)
+        self.assertIn("C stop rec", text)
+        s.mode = "LIVE"
+        self.app.handle_key("C")
+        self.assertTrue(self.app.engine.cmds.empty())
+        self.app.draw()
+        self.assertNotIn("REC 2:05", self.app.scr.dump_text())
+
+    def test_rds_panel_needs_broadcast_listening(self):
+        self.app.state.mode = "LIVE"
+        self.app.handle_key("R")
+        self.assertIsNone(self.app.overlay)
+        self.app.state.mode = "FM"
+        self.app.handle_key("R")
+        self.assertEqual(self.app.overlay_kind, "rds")
+        self.app.draw()
+        self.assertIn("No radio connected", self.app.scr.dump_text())
+        self.app.state.connected = True
+        self.app.draw()
+        self.assertIn("Waiting for the 98 MHz audio stream", self.app.scr.dump_text())
+        self.app.handle_key("ESC")
+        self.app.state = State()
+        self.app.handle_key("R")
+        self.assertIsNone(self.app.overlay)
 
     def test_help_describes_listening_controls_and_dependency(self):
         text = "\n".join(line if isinstance(line, str) else line[0] for line in help_lines(124, True))

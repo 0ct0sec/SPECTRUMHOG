@@ -33,7 +33,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import airband, aircraft, ble, denoise, fm, measure, rfauto, speech, video, voice
+from . import airband, aircraft, audiorec, ble, ctcss, denoise, fm, measure, rds, rfauto, speech, video, voice
 from .proto import HogCancelled, HogError, HogProtocolError, HogTimeout, RATE_HZ, SURVEY_CHANNELS
 from .radios import C5_PROFILE, RadioProfile
 
@@ -261,6 +261,17 @@ class State:
     fm_muted: bool = False
     voice_squelch_db: float = 8.0
     voice_squelch_open: bool = False
+    # Broadcast FM: what the tuned station's RDS has said so far, else None.
+    fm_rds: Optional[rds.StationInfo] = None
+    # NFM: the CTCSS tone detected on the open channel, and the last one heard
+    # on this stream, in Hz.
+    voice_tone_hz: Optional[float] = None
+    voice_tone_last_hz: Optional[float] = None
+    # Audio recording to captures/*.wav: the operator's intent, the file now
+    # being written (one per contiguous stream) and its recorded length.
+    audio_record: bool = False
+    audio_record_path: str = ""
+    audio_record_seconds: float = 0.0
     # Automatic RF on the AIO: with gain None, hog steps the tuner gain from
     # the I/Q level on its continuous streams (rf_gain_index) and the
     # hardware AGC serves the snapshot modes. Voice channels are fine-tuned
@@ -343,6 +354,9 @@ class Engine(threading.Thread):
         self._vtx_scan_complete = False
         self._fm_output = None
         self._fm_demod = None
+        self._fm_rds = None
+        self._voice_tone = None
+        self._recorder = None
         self._fm_key = None
         self._fm_audio_error = ""
         self._spectrum_acquisition_error = ""  # receiver failure a fresh spectrum can clear
@@ -699,6 +713,15 @@ class Engine(threading.Thread):
                     raise HogError("Noise reduction needs the AIO v2 voice modes")
                 with self.lock:
                     s.rf_denoise = bool(args[0]) if args else not s.rf_denoise
+                return False
+            if cmd == "audio_record":
+                if not all(mode in s.profile.modes for mode in AUDIO_MODES):
+                    raise HogError("Audio recording needs the AIO v2 audio modes")
+                with self.lock:
+                    s.audio_record = bool(args[0]) if args else not s.audio_record
+                    recording = s.audio_record
+                if not recording:
+                    self._stop_recording()
                 return False
             if cmd == "survey_control" and "WIFI" not in s.profile.modes:
                 raise HogError("%s does not support Wi-Fi surveys" % s.profile.key)
@@ -1660,7 +1683,9 @@ class Engine(threading.Thread):
             if resume:
                 self._stop_streams()
                 return
-            self._fm_output.write(self._rf_audio(audio), s.fm_volume, s.fm_muted)
+            audio = self._rf_audio(audio)
+            self._record_audio(audio, mhz, "airband", skip_silence=True)
+            self._fm_output.write(audio, s.fm_volume, s.fm_muted)
             with self.lock:
                 s.aircraft_audio_at = acquired_at
         except HogError as exc:
@@ -1862,11 +1887,57 @@ class Engine(threading.Thread):
         if selected is None:
             self._stop_fm()
 
+    def _stop_recording(self):
+        """Finish the current WAV file; the next stream opens a new one."""
+        recorder, self._recorder = self._recorder, None
+        with self.lock:
+            self.state.audio_record_path = ""
+            self.state.audio_record_seconds = 0.0
+        if recorder is None:
+            return
+        try:
+            path = recorder.close()
+        except HogError as exc:
+            self.log("Audio recording: %s" % exc)
+            with self.lock:
+                self.state.error = str(exc)
+            return
+        if path is not None:
+            self.log("recorded %s of audio to %s" % (audiorec.duration_text(recorder.seconds), path))
+            with self.lock:
+                self.state.last_capture = path
+
+    def _record_audio(self, audio, mhz, label, *, skip_silence):
+        """Append one block to the current recording when recording is on."""
+        s = self.state
+        if not s.audio_record:
+            return
+        try:
+            if self._recorder is None:
+                self._recorder = audiorec.Recorder(audiorec.file_name(mhz, label), skip_silence=skip_silence)
+            self._recorder.write(audio)
+        except HogError as exc:
+            # Storage trouble ends the recording, not the audio.
+            self._recorder = None
+            self.log("Audio recording: %s" % exc)
+            with self.lock:
+                s.audio_record = False
+                s.audio_record_path = ""
+                s.audio_record_seconds = 0.0
+                s.error = str(exc)
+            return
+        with self.lock:
+            s.audio_record_path = self._recorder.path
+            s.audio_record_seconds = self._recorder.seconds
+
     def _stop_fm(self):
         """Drop queued sound and DSP history before any acquisition gap."""
         active = self._fm_key is not None
+        self._stop_recording()
         output, self._fm_output = self._fm_output, None
         self._fm_demod = self._fm_key = None
+        self._fm_rds = None
+        self._voice_tone = None
         self._airband_follow_lo = None
         self._airband_pending_audio = None
         self._airband_speech = None
@@ -1875,6 +1946,8 @@ class Engine(threading.Thread):
         with self.lock:
             self.state.aircraft_audio_at = 0.0
             self.state.rf_afc_hz = None
+            self.state.fm_rds = None
+            self.state.voice_tone_hz = self.state.voice_tone_last_hz = None
         if output is not None:
             output.close()
         if active and self.radio is not None:
@@ -1985,9 +2058,16 @@ class Engine(threading.Thread):
             if mode in VOICE_MODES:
                 audio = self._fm_demod.process(cap.iq, squelch_db=s.voice_squelch_db)
                 self._rf_frequency_update(self._fm_demod, s.centre_mhz, lo)
+                tone = last_tone = None
+                if mode == "NFM":
+                    if self._voice_tone is None:
+                        self._voice_tone = ctcss.Detector()
+                    tone = self._voice_tone.process(self._fm_demod.tone_audio, self._fm_demod.squelch_open)
+                    last_tone = self._voice_tone.last_tone
                 with self.lock:
                     s.fm_snr_db = self._fm_demod.snr_db
                     s.voice_squelch_open = self._fm_demod.squelch_open
+                    s.voice_tone_hz, s.voice_tone_last_hz = tone, last_tone
                     s.fm_status = "Listening" if s.voice_squelch_open else "Squelch closed"
                 audio = self._rf_audio(audio)
             else:
@@ -1996,6 +2076,12 @@ class Engine(threading.Thread):
                 # finds a centred station: the mean of noise is not a
                 # frequency, and a neighbour's shoulder is not this channel.
                 self._rf_frequency_update(self._fm_demod, s.centre_mhz, lo, usable=found)
+                if self._fm_rds is None:
+                    self._fm_rds = rds.Decoder()
+                station = self._fm_rds.process(self._fm_demod.multiplex)
+                with self.lock:
+                    s.fm_rds = station
+            self._record_audio(audio, s.centre_mhz, mode, skip_silence=mode in VOICE_MODES)
             self._fm_output.write(audio, s.fm_volume, s.fm_muted)
             with self.lock:
                 if mode == "FM" and (s.fm_status.startswith(("Starting", "Tuning")) or not s.fm_status):

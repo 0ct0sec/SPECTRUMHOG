@@ -96,6 +96,8 @@ def help_lines(width):
         "Reception continues during replay; gaps stay gaps.",
         "",
         "L opens airband AM listening; ? in that panel shows its controls.",
+        "In L: C toggles automatic WAV recording; B toggles the five-minute voice buffer.",
+        "In L: [ / ] replays back/forward 10 s; { oldest; \\ live. Reception continues.",
         "One tuner: listening pauses 1090 MHz decoding. Esc/L resumes it.",
         "Space pauses/resumes reception; g/G adjusts gain; a enables AGC.",
         "7 retries a stopped decoder; i radio status; l log; c captures I/Q.",

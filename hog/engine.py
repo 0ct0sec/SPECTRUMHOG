@@ -33,7 +33,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import airband, aircraft, audiorec, ble, ctcss, denoise, fm, measure, rds, rfauto, speech, video, voice
+from . import airband, aircraft, audio_buffer, audiorec, ble, ctcss, denoise, fm, measure, rds, rfauto, speech, video, voice
 from .proto import HogCancelled, HogError, HogProtocolError, HogTimeout, RATE_HZ, SURVEY_CHANNELS
 from .radios import C5_PROFILE, RadioProfile
 
@@ -292,7 +292,11 @@ class State:
     # One tuner: listening to airband AM voice pauses 1090 MHz decoding.
     aircraft_listen: bool = False
     aircraft_comms_mhz: float = AIRBAND_DEFAULT_MHZ
-    aircraft_audio_at: float = 0.0  # monotonic acquisition time of the last played AM block
+    aircraft_audio_at: float = 0.0  # monotonic acquisition time of the last received AM block
+    # Five minutes of received PCM, independent of optional WAV recording.
+    aircraft_buffer: bool = True
+    aircraft_buffer_seconds: float = 0.0
+    aircraft_replay_seconds: Optional[float] = None  # None is live; otherwise buffered audio behind live
     # Squelch scan over the airband while listening: window progress and the
     # channels recently found above threshold as (MHz, SNR dB, heard_at).
     aircraft_scan: bool = False
@@ -375,6 +379,9 @@ class Engine(threading.Thread):
         self._airband_speech_error = ""
         self._airband_speech_cursor = {}
         self._airband_hit_speech = False
+        self._airband_buffer = audio_buffer.RollingBuffer()
+        self._airband_replay = audio_buffer.ReplayPlayer(self._airband_replay_log)
+        self._airband_replay_error = ""
         self._rf_gain = None             # rfauto.GainController while a stream runs under automatic gain
         self._rf_gain_pending = None     # index to send with the next stream read
         self._rf_gain_applied = None     # index automatic gain wrote to the tuner, diverging from state.gain
@@ -414,6 +421,7 @@ class Engine(threading.Thread):
                         request.done.set()
         except queue.Empty:
             pass
+        self._refresh_airband_buffer()
         return changed
 
     def _resolve_control(self, key: str):
@@ -532,15 +540,31 @@ class Engine(threading.Thread):
                         s.fm_status = "Scan stopped - a 0 dB squelch opens every channel"
                         s.aircraft_status = airband_listening_status(s.aircraft_comms_mhz)
                 return False
-            if cmd in ("aircraft_listen", "aircraft_comms", "aircraft_comms_step"):
+            if cmd in ("aircraft_listen", "aircraft_comms", "aircraft_comms_step",
+                       "aircraft_buffer", "aircraft_replay"):
                 if "ADSB" not in s.profile.modes:
                     raise HogError("Airband listening needs the AIO v2 RTL-SDR")
                 if s.mode != "ADSB":
                     return False
+            if cmd == "aircraft_buffer":
+                enabled = bool(args[0]) if args else not s.aircraft_buffer
+                if not enabled:
+                    self._cancel_airband_replay()
+                    self._airband_buffer.clear()
+                with self.lock:
+                    s.aircraft_buffer = enabled
+                self._refresh_airband_buffer()
+                return False
+            if cmd == "aircraft_replay":
+                if s.aircraft_listen:
+                    self._seek_airband_replay(args[0])
+                return False
             if cmd == "aircraft_listen":
                 listen = (not s.aircraft_listen) if not args else bool(args[0])
                 if listen == s.aircraft_listen:
                     return False
+                if not listen:
+                    self._cancel_airband_replay()
                 # Either direction is an acquisition gap: readsb must not join
                 # two RF timelines, and audio DSP must not bridge a retune.
                 self._stop_streams()
@@ -703,10 +727,12 @@ class Engine(threading.Thread):
                     raise HogError("FM volume change must be finite")
                 with self.lock:
                     s.fm_volume = round(max(0.0, min(1.0, s.fm_volume + delta)), 2)
+                self._airband_replay.set_volume(s.fm_volume, s.fm_muted)
                 return False
             if cmd == "fm_mute":
                 with self.lock:
                     s.fm_muted = bool(args[0]) if args else not s.fm_muted
+                self._airband_replay.set_volume(s.fm_volume, s.fm_muted)
                 return False
             if cmd == "rf_denoise":
                 if not all(mode in s.profile.modes for mode in VOICE_MODES):
@@ -791,6 +817,10 @@ class Engine(threading.Thread):
                 if args[0] in VOICE_MODES and not VOICE_MIN_MHZ <= s.centre_mhz <= VOICE_MAX_MHZ:
                     raise HogError("AM/NFM audio tunes 29.05 to 1740 MHz; enter a frequency in LIVE first")
                 if s.mode != args[0]:
+                    if s.mode == "ADSB":
+                        self._cancel_airband_replay()
+                        self._airband_buffer.clear()
+                        self._refresh_airband_buffer()
                     self._stop_streams()
                 with self.lock:
                     if s.mode == args[0]:
@@ -959,6 +989,7 @@ class Engine(threading.Thread):
                         # Setting an already-current pause state is not an
                         # acquisition gap and must retain decoder/audio state.
                         return False
+                    self._cancel_airband_replay()
                     self._stop_streams()
                 with self.lock:
                     averaging_changed = cmd == "navg" and s.navg != args[0] and not s.continuous
@@ -1161,9 +1192,18 @@ class Engine(threading.Thread):
             raise
         except HogError:
             temp = None
+        profile = getattr(self.radio, "profile", C5_PROFILE)
+        if (isinstance(profile, RadioProfile) and self.state.mode == "ADSB"
+                and "ADSB" not in profile.modes):
+            # A replacement receiver can force a mode change without passing
+            # through the mode command. Release replay before that handoff.
+            self._cancel_airband_replay()
+            self._airband_buffer.clear()
+            self._refresh_airband_buffer()
+            with self.lock:
+                self.state.aircraft_listen = False
         with self.lock:
             s = self.state
-            profile = getattr(self.radio, "profile", C5_PROFILE)
             if isinstance(profile, RadioProfile) and profile != s.profile:
                 s.profile = profile
                 band = s.band if s.band in profile.bands else profile.default_band
@@ -1245,6 +1285,9 @@ class Engine(threading.Thread):
         except HogCancelled:
             pass
         finally:
+            self._airband_replay.close()
+            self._airband_buffer.clear()
+            self._refresh_airband_buffer()
             self._stop_streams()
             try:
                 if self.radio:
@@ -1635,9 +1678,6 @@ class Engine(threading.Thread):
         if pending is None:
             self._rf_gain_update(cap)
         try:
-            if self._fm_output is None:
-                self._fm_output = fm.AudioOutput()
-                self._fm_output.start()
             if self._fm_demod is None:
                 self._fm_demod = voice.Demodulator("AM", fm.SAMPLE_RATE, (mhz - lo) * 1e6,
                                                    s.voice_squelch_db, speech_squelch=True,
@@ -1680,12 +1720,22 @@ class Engine(threading.Thread):
                         s.fm_status = "%s - scan resumes in %d s" % (quiet, max(1, math.ceil(remaining)))
                 else:
                     s.fm_status = "Listening" if s.voice_squelch_open else "Squelch closed"
+            audio = self._rf_audio(audio)
+            if s.aircraft_buffer:
+                self._airband_buffer.append(audio)
+            self._refresh_airband_buffer()
             if resume:
                 self._stop_streams()
                 return
-            audio = self._rf_audio(audio)
             self._record_audio(audio, mhz, "airband", skip_silence=True)
-            self._fm_output.write(audio, s.fm_volume, s.fm_muted)
+            # The replay worker owns ALSA until its final close completes.
+            # Reception, the rolling buffer and WAV recording stay live.
+            if not self._airband_replay.active:
+                if self._fm_output is None:
+                    self._fm_output = fm.AudioOutput()
+                    self._fm_output.start()
+                self._fm_output.write(audio, s.fm_volume, s.fm_muted)
+            self._refresh_airband_buffer()
             with self.lock:
                 s.aircraft_audio_at = acquired_at
         except HogError as exc:
@@ -1886,6 +1936,55 @@ class Engine(threading.Thread):
                 s.fm_status = "%s - window %d/%d" % (self._airband_scan_status(), index + 1, len(windows))
         if selected is None:
             self._stop_fm()
+
+    def _refresh_airband_buffer(self):
+        position = self._airband_replay.position
+        with self.lock:
+            self.state.aircraft_buffer_seconds = self._airband_buffer.seconds
+            self.state.aircraft_replay_seconds = (
+                None if position is None else max(0, self._airband_buffer.end - position) / fm.AUDIO_RATE)
+
+    def _airband_replay_log(self, message):
+        self.log(message)
+        with self.lock:
+            self._airband_replay_error = message
+            self.state.error = message
+
+    def _cancel_airband_replay(self):
+        if not self._airband_replay.cancel(wait=True):
+            raise HogError("Voice replay is still releasing audio; try again")
+        self._refresh_airband_buffer()
+
+    def _seek_airband_replay(self, key):
+        """Replay a bounded snapshot without stopping live reception or saving."""
+        if key not in ("[", "]", "{", "}", "\\"):
+            raise HogError("Unknown voice replay control")
+        if key in ("}", "\\"):
+            self._cancel_airband_replay()
+            return
+        s = self.state
+        if not s.aircraft_buffer or not self._airband_buffer.seconds:
+            self.log("Voice buffer is empty; enable B and receive airband audio first")
+            return
+        position = self._airband_replay.position
+        if position is None:
+            position = self._airband_buffer.end
+        start = (self._airband_buffer.start if key == "{"
+                 else position + (-10 if key == "[" else 10) * fm.AUDIO_RATE)
+        self._cancel_airband_replay()
+        if start >= self._airband_buffer.end:
+            return
+        start, pcm = self._airband_buffer.snapshot(start)
+        # Do not reset the demodulator or close the recorder during handoff.
+        output, self._fm_output = self._fm_output, None
+        if output is not None:
+            output.close()
+        with self.lock:
+            if self._airband_replay_error and s.error == self._airband_replay_error:
+                s.error = ""
+            self._airband_replay_error = ""
+        self._airband_replay.play(pcm, start, s.fm_volume, s.fm_muted)
+        self._refresh_airband_buffer()
 
     def _stop_recording(self):
         """Finish the current WAV file; the next stream opens a new one."""

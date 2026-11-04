@@ -54,6 +54,57 @@ class AirbandPanelTests(unittest.TestCase):
                 self.assert_fits(app)
                 self.assertIn("REC 1:05", app.scr.dump_text())
 
+    def test_buffer_and_replay_state_fit_without_hiding_compact_results(self):
+        app = self.app()
+        app.state.aircraft_buffer_seconds = 125
+        for size in ((40, 12), (40, 24), (60, 18), (80, 24), (124, 27)):
+            with self.subTest(size=size):
+                app.scr.resize(size)
+                for lag, label in ((None, "LIVE"), (15, "REPLAY")):
+                    app.state.aircraft_replay_seconds = lag
+                    self.assert_fits(app)
+                    text = app.scr.dump_text()
+                    self.assertIn(label, text)
+                    self.assertIn("2:05/5:00", text)
+                    self.assertIn("ADS-B PAUSED", text)
+                    self.assertTrue(app._airband_recall)
+                    # The receiver's current measurements are still live;
+                    # replay is not evidence about the currently tuned RF.
+                    self.assertIn("121.500 MHz", text)
+                    self.assertIn("SNR 12.5 dB", text)
+                    if size[0] >= 80 and lag is not None:
+                        self.assertIn("REPLAY -0:15", text)
+                app.state.aircraft_buffer = False
+                app.state.aircraft_replay_seconds = None
+                self.assert_fits(app)
+                self.assertIn("BUF off", app.scr.dump_text())
+                app.state.aircraft_buffer = True
+
+    def test_buffer_and_replay_keys_only_route_to_airband_audio(self):
+        app = self.app()
+        app.handle_key("B")
+        self.assertEqual(app.engine.cmds.get_nowait(), ("aircraft_buffer", ()))
+        for key in ("[", "]", "{", "}", "\\"):
+            app.handle_key(key)
+            self.assertEqual(app.engine.cmds.get_nowait(), ("aircraft_replay", (key,)))
+            self.assertEqual(app.overlay_kind, "airband")
+        self.assertIsNone(app._aircraft_replay_at)
+
+    def test_buffer_click_preserves_painted_intent_and_replay_controls_are_clickable(self):
+        app = self.app()
+        app.state.aircraft_buffer_seconds = 120
+        self.assert_fits(app)
+        targets = {key: (x, y, width) for x, y, width, key in app.overlay.targets}
+        self.assertIn("[B] Buffer off", app.scr.dump_text())
+        # A state update after paint must not invert the action on the label.
+        app.state.aircraft_buffer = False
+        for key in ("B", "[", "]", "{", "\\"):
+            self.assertIn(key, targets)
+            x, y, width = targets[key]
+            app._handle_mouse(0, x + width, y + 1, True)
+            expected = ("aircraft_buffer", (False,)) if key == "B" else ("aircraft_replay", (key,))
+            self.assertEqual(app.engine.cmds.get_nowait(), expected)
+
     def test_every_hit_and_help_page_remains_reachable_after_resize(self):
         app = self.app()
         for size in ((40, 12), (60, 18), (80, 24), (124, 27)):
@@ -72,7 +123,8 @@ class AirbandPanelTests(unittest.TestCase):
                     self.assertFalse(app._airband_recall)
                     help_text.extend(line for line, _ in app.overlay.lines)
                     app.handle_key("TAB")
-                for control in ("Home/End", "N: next", "r: clear", "d: scan reply wait", "Space:", "g/G:", "127.833333"):
+                for control in ("Home/End", "N: next", "r: clear", "d: scan reply wait", "Space:", "g/G:", "127.833333",
+                                "B: rolling voice buffer", "replay back/forward 10 s", "earlier channels"):
                     self.assertIn(control, " ".join(help_text))
                 app.handle_key("?")
 

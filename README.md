@@ -365,6 +365,11 @@ the recording, finishes the file with what it holds, reports the reason and
 leaves the audio playing. Finished files are announced like I/Q captures
 and listed in the log.
 
+In the aircraft `L` listening panel, `C` also enables automatic saving across
+channel changes and scan hits. It starts off; once enabled, each received
+transmission is saved without another key press. This WAV setting is separate
+from the rolling playback buffer below.
+
 ### Aircraft and airband
 
 For **aircraft transponders**, press `7` or start with
@@ -412,6 +417,30 @@ other audio modes. Cached aircraft keep aging while the listening panel is
 open, and the rewind history records a reception gap. Esc or `L` closes
 the panel and restarts 1090 MHz decoding
 from a fresh stream; aircraft reappear as new messages arrive.
+
+Airband listening continuously keeps the latest **five minutes of received
+audio** in a rolling RAM buffer, enabled by default. `B` toggles this buffer;
+turning it off clears it. Press `[` to replay the previous ten seconds, `]`
+to move forward ten seconds, `{` to start at the oldest retained audio, and
+`\` (or `}`) to return live. Replay plays the selected buffer segment and then
+returns live automatically. Reception, scanning and any `C` WAV recording
+continue during replay. Volume and mute apply to replay too.
+
+The panel title shows `LIVE` or `REPLAY`, the retained duration and its `5:00`
+limit; wider panels also show replay's offset behind the latest buffered
+sample. The frequency and signal readings still describe the receiver's
+current channel. Replay can contain earlier tuned channels and does not
+identify an aircraft, pilot or controller.
+
+The buffer captures audio after noise reduction and before volume or mute,
+including closed-squelch silence. Its five-minute limit counts received
+samples, not elapsed wall time: scan and reception gaps add no audio.
+Retuning, pausing, and closing/reopening `L` preserve the buffer; leaving
+aircraft mode clears it. Space stops replay while pausing/resuming reception;
+rewind is also available while reception is paused. Closing `L` stops replay
+and returns to ADS-B. The buffer uses at most about 28.8 MB of PCM storage,
+plus a temporary copy of the selected segment during replay. It does not
+write files; use `C` to save WAV recordings.
 
 The dedicated listening panel keeps `ADS-B PAUSED` visible. Larger terminals
 show `MANUAL`, `ACTIVITY` or `SPEECH`, distinguish a scan's `SWEEP` from a

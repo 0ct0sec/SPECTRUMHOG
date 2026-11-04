@@ -37,6 +37,23 @@ class AirbandPanelTests(unittest.TestCase):
             self.assertIn(line, screen)
         self.assertIn("Esc / L resume 1090 MHz", screen)
 
+    def test_record_button_and_readout_follow_the_recording_state(self):
+        app = self.app()
+        app.draw()
+        self.assertIn("[C] Record", app.scr.dump_text())
+        app.handle_key("C")
+        self.assertEqual(app.engine.cmds.get_nowait(), ("audio_record", ()))
+        app.state.audio_record, app.state.audio_record_seconds = True, 65.0
+        app.draw()
+        text = app.scr.dump_text()
+        self.assertIn("[C] Stop rec", text)
+        self.assertIn("| REC 1:05", text)
+        for size in ((40, 12), (40, 24), (60, 18)):
+            with self.subTest(size=size):
+                app.scr.resize(size)
+                self.assert_fits(app)
+                self.assertIn("REC 1:05", app.scr.dump_text())
+
     def test_every_hit_and_help_page_remains_reachable_after_resize(self):
         app = self.app()
         for size in ((40, 12), (60, 18), (80, 24), (124, 27)):

@@ -20,6 +20,13 @@ def fmt_mhz(mhz: float, digits: int = 1) -> str:
     return (value.rstrip("0").rstrip(".") if digits else value) + " MHz"
 
 
+def fmt_delta(mhz: float) -> str:
+    """A signed frequency difference: megahertz from 1 MHz, else kilohertz."""
+    if abs(mhz) >= 1:
+        return "%+g MHz" % round(mhz, 6)
+    return "%+g kHz" % round(mhz * 1000, 3)
+
+
 def axis_ticks(f0: float, f1: float, count: int):
     """Round frequencies inside [f0, f1] for an axis with about `count` labels.
 
@@ -68,13 +75,15 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
                   lo_db: float, hi_db: float, f0: float, f1: float,
                   peak: Optional[np.ndarray] = None, cursor_mhz: Optional[float] = None,
                   markers: Iterable = (), label_fg=theme.LABEL, marks: Iterable = (), frequency_digits: int = 0,
-                  priority_markers: Iterable = ()):
+                  priority_markers: Iterable = (), reference_mhz: Optional[float] = None):
     """Bar spectrum inside the rectangle; values are per-column dB (len == w - 6).
 
     Layout: 5-column dB axis on the left, one row of frequency labels at the
     bottom, markers (text, mhz, colour) as flags above the trace. `marks` are
     detected-signal frequencies, drawn as diamonds on the axis. Priority
-    markers reserve label space before channel-plan and survey flags."""
+    markers reserve label space before channel-plan and survey flags. The
+    delta reference, when inside the span, is a dotted line and an axis
+    triangle; the cursor keeps the cell when both share a column."""
     axis_w = 6
     plot_x, plot_w = x + axis_w, w - axis_w
     plot_h = h - 2
@@ -118,9 +127,19 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
             scr.cell(plot_x + i, y + plot_h - 1 - k, "█", color, theme.BG)
         if part:
             scr.cell(plot_x + i, y + plot_h - 1 - full, theme.EIGHTHS[part], color, theme.BG)
+    valid_span = math.isfinite(f0) and math.isfinite(f1) and f1 > f0
+    # delta reference, drawn before the cursor so the cursor wins a shared column
+    reference_x = None
+    if (reference_mhz is not None and math.isfinite(reference_mhz) and valid_span
+            and f0 <= reference_mhz <= f1):
+        rx = plot_x + round((reference_mhz - f0) / (f1 - f0) * (plot_w - 1))
+        if plot_x <= rx < plot_x + plot_w and 0 <= rx < scr.w:
+            for row in range(max(0, y), min(scr.h, y + plot_h)):
+                ch = scr.cells[row][rx][0]
+                scr.cell(rx, row, "┊" if ch in " ·" else ch, theme.REFERENCE, None, True)
+            reference_x = rx
     # cursor
     cursor_x = None
-    valid_span = math.isfinite(f0) and math.isfinite(f1) and f1 > f0
     valid_cursor = cursor_mhz is not None and math.isfinite(cursor_mhz)
     if valid_cursor and valid_span and f0 <= cursor_mhz <= f1:
         cx = plot_x + round((cursor_mhz - f0) / (f1 - f0) * (plot_w - 1))
@@ -178,6 +197,8 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
                 scr.put(lx, axis_y + 1, lbl, label_fg, maxw=plot_x + plot_w - lx)
                 occupied_labels.append((lx, end))
     scr.put(x, axis_y + 1, "MHz", theme.DIM)
+    if reference_x is not None:
+        scr.cell(reference_x, axis_y, "△", theme.REFERENCE, None, True)
     # Diamonds before the cursor label, so the cursor text keeps the axis cell.
     if valid_span:
         for mhz in marks:

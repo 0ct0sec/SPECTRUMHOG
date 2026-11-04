@@ -43,6 +43,7 @@ hardware explicitly:
 | Aircraft decoding | [wiedehopf/readsb on `PATH`](#aircraft-and-airband) |
 | Aircraft GPS position | A working [gpsd service and receiver fix](#aircraft-map-and-rewind); manual coordinates also work |
 | Aircraft sighting log | None; `--aircraft-log FILE` writes [JSON lines](#sighting-log) |
+| RDS, CTCSS and audio recording | None; see [FM audio](#fm-broadcast-audio), [analog voice](#analog-amnfm-voice) and [audio recording](#audio-recording) |
 | C5 reception | [Build and flash the C5 firmware](firmware/README.md) |
 
 Press `h` for controls, `q` to quit the main view, or F10 / Ctrl-C to quit
@@ -52,6 +53,7 @@ a terminal, use `--demo --frames 12 --size 124x27 --dump /tmp/hog-frame.txt`.
 
 Jump to [AIO receiver selection](#aio-v2-rtl-sdr),
 [FM audio](#fm-broadcast-audio), [analog voice](#analog-amnfm-voice),
+[audio recording](#audio-recording),
 [aircraft and airband](#aircraft-and-airband),
 [map and rewind](#aircraft-map-and-rewind),
 [C5 controls](#running-the-ui), [troubleshooting](#troubleshooting),
@@ -85,6 +87,19 @@ With the C5 receiver:
   decoder telemetry. Tune inside the overlay, scan common 5.8 GHz A/B/E/F/R
   channels with adjustable dwell, or find the next signal after a detection.
 * **I/Q capture** to file for offline analysis.
+* **Delta marker** in every spectrum view: `d` references the cursor
+  frequency, and the readout then shows the cursor's offset and level
+  difference from it.
+
+With the AIO v2 receiver, in addition to its panoramas, live spectrum,
+aircraft and airband modes described below:
+
+* **Broadcast FM audio with RDS**: station name, programme type, radiotext,
+  clock time and alternative frequencies decoded from the station's own
+  data channel.
+* **AM and NFM voice** with squelch, automatic frequency correction, noise
+  reduction and CTCSS tone detection.
+* **Audio recording** of any listening mode to WAV files.
 
 ## What the radio can and cannot do
 
@@ -222,6 +237,17 @@ in either view. Levels remain relative dB. The same view is available on C5.
 See the spectrum view audit for fixes, validation and
 rendering costs.
 
+Press `d` to set a **delta marker** at the cursor. The readout then reports
+the cursor's offset from the marker and the level difference between the two
+source bins, both live, so a modulation sideband, a channel spacing or the
+drop into an adjacent channel can be read directly: `Δ +600 kHz -15 dB`.
+The flat view draws the marker as a dotted line with `△` on the axis; the
+isometric view draws it on the front plane. `d` on the marker, or `D`
+anywhere, clears it; `d` elsewhere moves it. The marker stays through band
+and mode changes and is simply not reported while it lies outside the
+displayed span. It is available in both spectrum views, in the panorama and
+live modes, and on the spectrum shown beneath the audio modes.
+
 ### FM broadcast audio
 
 Press `4` for FM broadcast audio at the cursor (88–108 MHz); from another
@@ -234,18 +260,45 @@ In FM audio mode, `j` seeks the previous station and `k` seeks the next,
 wrapping through the broadcast band once. `Esc` stops seeking; manual tuning
 also stops a seek. Left/Right and the wheel tune by 100 kHz, Home/End select
 88/108 MHz, and `f` enters a frequency. `-`/`+` adjusts volume, `m` toggles
-mute, and Space pauses audio and acquisition. Press `3` for live spectrum
+mute, `C` records the audio (see [audio recording](#audio-recording)), and
+Space pauses audio and acquisition. Press `3` for live spectrum
 or `1` for the FM panorama. Seeking mutes audio while probing frequencies;
 the display reports progress and the result. Detection uses signal strength
-and occupied bandwidth, so it can miss weak or quiet stations and does not
-identify station names.
+and occupied bandwidth, so it can miss weak or quiet stations; the station
+name comes from RDS once the station is playing.
 
 FM playback is mono at 48 kHz with 50 microsecond de-emphasis, using continuous
 2.4 MS/s I/Q reads and an offset receiver frequency to keep the station away
 from the DC notch. The tuner gain follows hog's automatic gain loop unless
-`g`/`G` set it by hand. It does not decode stereo or RDS. Audio output failures
+`g`/`G` set it by hand. Stereo is not decoded. Audio output failures
 appear on screen; the receiver remains connected. The C5 cannot tune the
 broadcast FM band and does not provide this mode.
+
+#### RDS
+
+The station's **Radio Data System** is decoded from the same stream. The
+title shows the programme service name as soon as all of its eight
+characters have arrived, and the status line adds `RDS <name> · <type> · TP`
+(or `TA` during a traffic announcement) with the radiotext on the row below
+when the screen has room. Press `R` for the RDS panel: PI code, name,
+programme type (and PTYN where sent), traffic and music/speech flags, the
+stereo bit, radiotext, clock time with its UTC offset, the alternative
+frequencies the station lists, and decoder statistics (block
+synchronisation, pilot level, groups by type, failed and corrected blocks).
+Everything resets when the frequency changes.
+
+The decoder translates the 57 kHz subcarrier with a matched filter, takes
+the stereo pilot's third harmonic as its carrier reference when the pilot is
+present, removes any residual offset from the squared signal, reads each
+bit from the sign of its two halves, synchronises on two consecutive blocks
+in A-B-C-D order and corrects bursts of up to five wrong bits. It costs about
+16 ms per 100 ms block on the uConsole together with the FM demodulator. On
+the bench, two Polish public stations decoded 535 and 3194 consecutive
+blocks without a failed block (see the bench notes).
+Stations that scroll text through the name field show the segments as they
+arrive, so a name can briefly mix two messages. RDS is what the station
+transmits about itself: nothing here verifies it. `tools/rds_probe.py MHz`
+decodes a station outside the UI and prints the result.
 
 ### Analog AM/NFM voice
 
@@ -273,12 +326,41 @@ threshold and `.` raises it, from 0 to 40 dB. The default is 8 dB;
 signals or manual tuning. Squelch uses estimated channel/noise power, not a
 calibrated signal level. `-`/`+` changes volume, `m` mutes, and Space pauses
 audio and acquisition. `j`/`k` station seek is available in broadcast FM only.
+`C` records the audio (see [audio recording](#audio-recording)).
 Press `3` to return to live spectrum. Audio uses the same `aplay` output and
 continuous 2.4 MS/s stream as broadcast FM, with mono playback at 48 kHz.
 The status line adds the digital `AFC` offset that keeps the carrier centred
 and whether noise reduction is on; `e` toggles it. The tuner gain is
 automatic unless `g`/`G` set it (see
 [automatic RF](#automatic-rf-gain-frequency-and-noise)).
+
+In NFM the status line also shows a **CTCSS** tone when one is detected
+under the speech, as `CTCSS 88.5 Hz`, and `last CTCSS 88.5 Hz` after that
+transmission ends until the next one is heard. The detector decimates the
+demodulated audio below 300 Hz to 1 kHz, keeps the last two seconds of
+open-squelch audio and reports the standard tone (67.0 to 254.1 Hz) nearest
+a line that stands at least 10 dB above the rest of the band, is narrow
+enough to be a steady tone, has no second harmonic, and is measured twice in
+a row within half a hertz; it needs about a second of transmission. A
+sub-audible whistle without harmonics would also be reported. Digital coded
+squelch (DCS) is not decoded, and the tone identifies a squelch setting, not
+a user or an agency.
+
+### Audio recording
+
+Press `C` in FM, NFM or AM audio and in the airband listening panel to
+record what is being demodulated to `captures/hog_<MHz>MHz_<mode>_<time>.wav`
+(16-bit mono, 48 kHz); press it again to stop. The title shows `REC` and the
+recorded length while a file is open. Recording takes the audio before volume
+and mute, after noise reduction, so a muted radio still records. Each
+contiguous stream gets its own file: retuning, a scan hop or leaving the
+mode finishes the current file and the next transmission opens another,
+named after its frequency. Voice modes and airband listening skip blocks of
+closed squelch, so a long watch on a quiet channel yields a file holding just
+the transmissions; broadcast FM records continuously (about 5.8 MB per
+minute). A file that received no audio is removed. A storage failure ends
+the recording, reports the reason and leaves the audio playing. Finished
+files are announced like I/Q captures and listed in the log.
 
 ### Aircraft and airband
 
@@ -348,7 +430,8 @@ Left/Right and the wheel step 25 kHz, Up/Down step 8.33 kHz, PgUp/PgDn step 1 MH
 select 118.000/136.975 MHz, and `f` enters a frequency. Enter 8.33 kHz
 channels by carrier frequency, for example `127.833333` for the channel
 labelled 127.830. `-`/`+` set volume, `m` mutes, `,`/`.` adjust squelch,
-`e` toggles noise reduction, `g`/`G`/`a` set gain and Space pauses. The default channel is 121.500 MHz,
+`e` toggles noise reduction, `C` records the audio, `g`/`G`/`a` set gain and
+Space pauses. The default channel is 121.500 MHz,
 the published aeronautical emergency frequency, so routine traffic there is
 rare; `--airband MHz` presets another channel at start, and `--squelch`
 applies here too. Use the published tower, approach or information

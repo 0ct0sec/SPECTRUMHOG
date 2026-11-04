@@ -56,7 +56,9 @@ class Demodulator:
     tracks the received carrier once per processed chunk (feed 100 ms
     blocks). ``carrier_hz`` reports the carrier's measured offset from the
     channel centre after each chunk with a usable channel/noise ratio, else
-    None; ``afc_hz`` is the correction in force.
+    None; ``afc_hz`` is the correction in force. ``tone_audio`` is the last
+    chunk's demodulated audio before the speech band-pass, ungated, where
+    CTCSS tones below 300 Hz are still present.
     """
 
     def __init__(self, mode="NFM", rate_hz=SAMPLE_RATE, offset_hz=250_000,
@@ -131,6 +133,7 @@ class Demodulator:
         self._hold = 0
         self._gate = 1.0 if self.squelch_open else 0.0
         self._settle = AUDIO_RATE // 50
+        self.tone_audio = np.empty(0, dtype=np.float32)
 
     @staticmethod
     def _threshold(value):
@@ -288,6 +291,7 @@ class Demodulator:
                 corrected = self.afc_hz + AFC_GAIN[self.mode] * residual
                 self.afc_hz = max(self._afc_base - limit, min(self._afc_base + limit, corrected))
                 self._fine.retune(self.afc_hz)
+        self.tone_audio = audio
         audio = self._audio.process(audio)
         if self.speech_squelch:
             pending_audio = np.concatenate((self._speech_delay, audio))

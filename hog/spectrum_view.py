@@ -198,7 +198,8 @@ def _trace(pixels, values, left, baseline, width, lift, lo_db, span, *, fade=1.0
 
 
 def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
-                   cursor_mhz=None, peak=None, markers=(), marks=(), frequency_digits=0, now=None):
+                   cursor_mhz=None, peak=None, markers=(), marks=(), frequency_digits=0, now=None,
+                   reference_mhz=None):
     """Draw a live front trace and recent max-held acquisition rows behind it.
 
     History depth is row order, not a uniform time scale: each depth line of
@@ -310,6 +311,17 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
         # the ridges so the ridge on its line does not occlude its start.
         line_y = baseline - depth * distance
         pixels.line(right + shift * 2 * distance, line_y, column * _SUBCOLS - 1, line_y, theme.GRID)
+    reference = None
+    if (valid_span and reference_mhz is not None and math.isfinite(reference_mhz)
+            and f0 <= reference_mhz <= f1 and len(values)):
+        # The delta reference stands on the front plane only; its level is
+        # read from the live trace, like the cursor's front level.
+        reference = (reference_mhz - f0) / (f1 - f0)
+        reference_x = left + round(reference * (columns - 1)) * 2
+        level = float(values[source_bin(len(values), reference)])
+        if math.isfinite(level):
+            pixels.line(reference_x, baseline, reference_x,
+                        baseline - float(_levels(level, lo_db, span)) * lift, theme.REFERENCE, priority=True)
     if fraction is not None:
         # The cursor drops to its level on the front plane, then slices back
         # through the ridges at its source bin: the same bin as the readout,
@@ -380,6 +392,11 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
             cursor = "▲" if f0 <= cursor_mhz <= f1 else "◀" if cursor_mhz < f0 else "▶"
             label(front + offset, h - 2, cursor, theme.CURSOR, True)
             occupied.append((front + offset, front + offset + 1))
+        if reference is not None:
+            pos = front + round(reference * (columns - 1))
+            if all(pos + 1 < start or pos > stop for start, stop in occupied):
+                label(pos, h - 2, "△", theme.REFERENCE, True)
+                occupied.append((pos, pos + 1))
         for text, frequency, color in markers:
             if not (math.isfinite(frequency) and f0 <= frequency <= f1):
                 continue

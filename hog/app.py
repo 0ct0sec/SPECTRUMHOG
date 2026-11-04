@@ -19,7 +19,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import airband_view, aircraft, aircraft_alerts, aircraft_audio, aircraft_history, aircraft_map, aircraft_map_data, aircraft_stats, aircraft_view, carriers, gps, listen_channels, measure, navigation, power, spectrum_view, theme, ui_controls, video, widgets
+from . import airband_view, aircraft, aircraft_alerts, aircraft_audio, aircraft_history, aircraft_map, aircraft_map_data, aircraft_stats, aircraft_view, audiorec, carriers, gps, listen_channels, measure, navigation, power, spectrum_view, theme, ui_controls, video, widgets
 from .engine import (AUDIO_MODES, BLE_ADV, CONTROL_KEYS, Engine, State, VOICE_MAX_MHZ, VOICE_MIN_MHZ, VOICE_MODES,
                      WIFI24, continuous_params, rx_tunable)
 from .proto import clean_text
@@ -68,6 +68,7 @@ HELP = [
     "  p  peak hold   x  clear peaks and waterfall",
     "  w  carrier / Wi-Fi labels on/off    W  network list (Enter tunes)",
     "  [ / ]  dB floor down / up   { / }  dB ceiling   z  auto range",
+    "  d  delta marker at the cursor (again on it clears)   D  clear marker",
     ("TOOLS", theme.OVERLAY_TITLE),
     "  i  radio diagnostics (r refresh, l LED)   S  survey settings",
     "  s  signals (Enter tunes, i explains type, 6 video)   o  channels",
@@ -108,6 +109,7 @@ _HELP_RIGHT = [
     "  w          labels on/off",
     "  W          network list, Enter tunes",
     "  [ ]        dB floor     { } ceiling",
+    "  d / D      delta marker / clear",
     "  z          auto range",
     ("TOOLS", theme.OVERLAY_TITLE),
     "  / or F2    grouped feature menu",
@@ -161,11 +163,13 @@ def help_lines(width: int, aiov2: bool = False):
             "Presets: FM, airband, 2m, 70cm, 863-870 MHz",
             "Spectrum: Left/Right or wheel -/+ 10 kHz",
             "Tab  panorama / live   Space  pause",
-            "FM: j/k seek previous/next   Esc stop seek",
+            "FM: j/k seek previous/next   Esc stop seek   R RDS station data",
             "Audio: -/+ volume   m mute (all modes need aplay)",
+            "Audio: C record/stop to captures/*.wav; voice modes skip closed squelch",
             "FM: Left/Right 100 kHz; NFM/AM: 6.25 kHz",
             "NFM/AM: PgUp/PgDn -/+ 1 MHz",
             "Analog voice: ,/. squelch down/up; 0 dB opens audio",
+            "NFM: a CTCSS tone under the speech is shown when detected (no DCS)",
             "Aircraft: L listen airband AM; Esc/L back to 1090 MHz",
             "Airband: one tuner, so ADS-B decoding pauses while listening",
             "Airband: Left/Right 25 kHz; Up/Down 8.33 kHz; PgUp/PgDn 1 MHz",
@@ -189,6 +193,8 @@ def help_lines(width: int, aiov2: bool = False):
             "V  flat / isometric spectrum history; receiver mode stays",
             "p  peak hold   x  clear peaks and waterfall",
             "[ / ]  dB floor   { / }  dB ceiling   z  auto range",
+            "d  delta marker at the cursor; readout shows the cursor's offset and level",
+            "   difference from it; d on the marker or D clears it",
             "w  carrier labels on/off",
             "s  signals: Enter tune, i type evidence",
             "c  capture I/Q (SigMF)",
@@ -197,7 +203,7 @@ def help_lines(width: int, aiov2: bool = False):
             "Startup: --serial SERIAL, --ppm N; --list-devices",
             ("NOTES", theme.OVERLAY_TITLE),
             *_SPECTRUM_NOTES,
-            "FM: mono, 50 us de-emphasis; no stereo or RDS.",
+            "FM: mono, 50 us de-emphasis; RDS decoded (R); no stereo audio.",
             "AM/NFM: analog voice only; no digital or encrypted speech.",
             "0.1-1740 MHz; HF uses direct sampling below 28.8 MHz.",
             "HF direct sampling bypasses tuner gain.",
@@ -288,6 +294,7 @@ class App:
         self._wf_pending_time = None
         self._wf_last = 0.0
         self.show_labels = True
+        self._reference_mhz = None   # delta marker frequency, or None
         self.auto_range = True
         self.lo_db, self.hi_db = -70.0, 0.0
         self._range_snap = 3
@@ -678,6 +685,52 @@ class App:
             lines += [clean_text(error, 100)]
         return wrap_lines(lines, max(20, min(self.scr.w - 4, 66) - 4))
 
+    def _rds_lines(self):
+        with self.lock:
+            s = self.state
+            info, centre, connected, mode = s.fm_rds, s.centre_mhz, s.connected, s.mode
+        width = max(20, min(self.scr.w - 4, 72) - 4)
+        if mode != "FM":
+            return wrap_lines(["RDS is decoded while listening to FM broadcast audio (4)."], width)
+        if info is None:
+            return wrap_lines(["Waiting for the %s audio stream..." % widgets.fmt_mhz(centre, 1)
+                               if connected else "No radio connected."], width)
+
+        def flag(value, yes, no):
+            return "--" if value is None else yes if value else no
+
+        lines = ["Station:   %s" % (widgets.fmt_mhz(centre, 1)
+                                   + ("  %s" % info.ps if info.ps else "")),
+                 "PI code:   %s" % ("--" if info.pi is None else "%04X" % info.pi),
+                 "Name:      %s" % (info.ps or (info.ps_partial and info.ps_partial + "  (partial)") or "--"),
+                 "Type:      %s" % (info.pty_name + ("  (%s)" % info.ptyn if info.ptyn else "")
+                                    if info.pty is not None else "--"),
+                 "Traffic:   %s, %s" % (flag(info.tp, "carries traffic programmes", "no traffic programmes"),
+                                        flag(info.ta, "announcement now", "no announcement")),
+                 "Content:   %s, %s" % (flag(info.music, "music", "speech"),
+                                        flag(info.stereo, "stereo", "mono")),
+                 "Radiotext: %s" % ((info.rt + ("" if info.rt_complete else "  (partial)")) if info.rt else "--"),
+                 "Clock:     %s" % (info.ct or "--"),
+                 "Other frequencies: %s" % (", ".join("%.1f" % mhz for mhz in info.af) + " MHz"
+                                            if info.af else "--"),
+                 "Decoder:   %s, pilot %s" % (
+                     "synchronised" if info.synced else "no block sync",
+                     "%.1f%% (stereo)" % (100 * info.pilot_level * 2) if info.pilot
+                     else "%.1f%%" % (100 * info.pilot_level * 2)),
+                 "Groups:    %d received%s" % (
+                     info.groups, "; " + ", ".join("%s x%d" % pair for pair in info.group_counts)
+                     if info.group_counts else ""),
+                 "Blocks:    %d, %d failed, %d corrected" % (info.blocks, info.block_errors, info.corrected),
+                 "RDS is what the station transmits about itself; it is not verified."]
+        return wrap_lines(lines, width)
+
+    def _refresh_rds_overlay(self):
+        self.overlay.width = min(self.scr.w - 4, 72)
+        with self.lock:
+            name = self.state.fm_rds.ps if self.state.fm_rds is not None else ""
+        self.overlay.title = "RDS  " + name if name else "RDS"
+        self.overlay.lines = self._rds_lines()
+
     def _capture_lines(self):
         with self.lock:
             profile = self.state.profile
@@ -747,6 +800,15 @@ class App:
         elif kind == "capture":
             self.overlay = widgets.Overlay("CAPTURE I/Q", self._capture_lines(),
                 footer="Enter capture  Esc cancel")
+        elif kind == "rds":
+            if "FM" not in s.profile.modes:
+                self.say("RDS needs AIO v2 broadcast FM audio (4)")
+                return
+            if self._input_mode() != "FM":
+                self.say("RDS data shows while listening to FM audio (4)")
+                return
+            self.overlay = widgets.Overlay("RDS", [], width=min(self.scr.w - 4, 72), footer="Esc close")
+            self._refresh_rds_overlay()
         elif kind == "aircraft":
             rows = self._aircraft_rows()
             self._select_aircraft(rows)
@@ -782,7 +844,7 @@ class App:
 
     def _feature_groups(self):
         s = self.state
-        signature = (s.profile.key, s.mode, s.band, s.paused, s.fm_muted, s.peak_hold,
+        signature = (s.profile.key, s.mode, s.band, s.paused, s.fm_muted, s.peak_hold, s.audio_record, s.rf_denoise,
                      s.continuous, s.gain is None, s.ble_hop, self.spectrum_style, self.show_labels,
                      self._aircraft_map_mode, self._aircraft_altitude_colours, self._aircraft_coverage)
         if signature != self._feature_signature:
@@ -849,6 +911,8 @@ class App:
             self._refresh_ap_overlay()
         elif self.overlay_kind == "capture":
             self.overlay.lines = self._capture_lines()
+        elif self.overlay_kind == "rds":
+            self._refresh_rds_overlay()
         elif self.overlay_kind == "channels":
             self._refresh_channel_overlay()
         elif self.overlay_kind == "signals":
@@ -990,6 +1054,7 @@ class App:
             volume, muted = s.fm_volume, s.fm_muted
             gain, gain_values = s.gain, s.gain_values
             auto_index, afc_hz, denoise = s.rf_gain_index, s.rf_afc_hz, s.rf_denoise
+            recording, record_seconds = s.audio_record, s.audio_record_seconds
             connected, paused, error = s.connected, s.paused, s.error
             scan, scan_position, scan_total = s.aircraft_scan, s.aircraft_scan_position, s.aircraft_scan_total
             speech_scan = scan and s.aircraft_scan_speech
@@ -1002,6 +1067,7 @@ class App:
         # even when queued keys change a toggle before the click is processed.
         self._airband_click_commands = {
             "m": ("fm_mute", not muted),
+            "C": ("audio_record", not recording),
             "SPACE": ("paused", not paused),
             "s": ("aircraft_scan", not (scan and not speech_scan)),
             "v": ("aircraft_speech_scan", not speech_scan),
@@ -1079,6 +1145,7 @@ class App:
                 "Hits: > tuned, x locked out; age is time since the scan heard it.",
                 "AUDIO AND RECEIVER",
                 "-/+: volume   m: mute", ",/.: squelch (0 dB monitors)",
+                "C: record/stop audio to captures/*.wav (closed squelch is skipped)",
                 "e: noise reduction on/off (now %s)" % ("on" if denoise else "off"),
                 "g/G: manual gain   a: automatic gain (hog steps the tuner on this stream)",
                 "AFC tunes the channel digitally onto its carrier; the reading is the applied offset.",
@@ -1141,6 +1208,8 @@ class App:
             squelch = ("MONITOR" if squelch_db <= 0 else "OPEN" if squelch_open else "closed") if receiving else "--"
             level = "%.1f dB" % snr if receiving and snr is not None else "--"
             volume_text = "MUTED" if muted else "volume %d%%" % round(volume * 100)
+            if recording:
+                volume_text += " | REC " + audiorec.duration_text(record_seconds)
             if wide:
                 panel.line("Squelch %g dB %s | SNR %s | %s" % (squelch_db, squelch, level, volume_text))
                 afc_text = "%+.2f kHz" % (afc_hz / 1000) if receiving and afc_hz is not None else "--"
@@ -1153,6 +1222,7 @@ class App:
                 audio_rows = panel.action_rows([
                     [("m", "Unmute" if muted else "Mute", muted),
                      ("SPACE", "Resume" if paused else "Pause", paused)],
+                    [("C", "Stop rec" if recording else "Record", recording)],
                     [("-", "Vol -", False), ("+", "Vol +", False)],
                     [(",", "SQL -", False), (".", "SQL +", False)],
                 ])
@@ -1431,6 +1501,8 @@ class App:
                     e.post("voice_squelch", -1 if key == "," else 1)
                 elif key == "e":
                     e.post("rf_denoise")
+                elif key == "C":
+                    e.post("audio_record")
                 elif key in ("g", "G", "SPACE"):
                     e.post("control", key)
                 elif key == "a":
@@ -1663,6 +1735,15 @@ class App:
         elif key == "w":
             self.show_labels = not self.show_labels
             self.say("labels %s" % ("on" if self.show_labels else "off"))
+        elif key in ("d", "D") and mode in ("PANO", "LIVE", "WIFI", *AUDIO_MODES):
+            if key == "D" or (self._reference_mhz is not None
+                              and abs(self._reference_mhz - s.centre_mhz) < 1e-9):
+                self._reference_mhz = None
+                self.say("delta marker cleared")
+            else:
+                self._reference_mhz = s.centre_mhz
+                self.say("delta marker at %s; d on it or D clears" % widgets.fmt_mhz(
+                    s.centre_mhz, max(1, s.profile.frequency_digits)))
         elif key == "V":
             self.spectrum_style = "isometric" if self.spectrum_style == "flat" else "flat"
             if s.mode in ("PANO", "LIVE", "WIFI", *AUDIO_MODES):
@@ -1675,6 +1756,8 @@ class App:
             self.open_overlay("signals")
         elif key == "o":
             self.open_overlay("channels")
+        elif mode == "FM" and key == "R":
+            self.open_overlay("rds")
         elif "FM" in s.profile.modes and key in ("j", "k"):
             done = e.post("fm_seek", -1 if key == "j" else 1)
             if mode not in VOICE_MODES:
@@ -1689,6 +1772,8 @@ class App:
             e.post("voice_squelch", -1 if key == "," else 1)
         elif mode in VOICE_MODES and key == "e":
             e.post("rf_denoise")
+        elif mode in AUDIO_MODES and key == "C":
+            e.post("audio_record")
         elif key == "TAB":
             modes = tuple(value for value in ("PANO", "LIVE", "BLE") if value in s.profile.modes)
             target = modes[(modes.index(mode) + 1) % len(modes)] if mode in modes else "PANO"
@@ -2179,10 +2264,12 @@ class App:
             centre, paused, gain = s.centre_mhz, s.paused, s.gain
             vtx_gain = s.vtx_gain
             rf_gain_index, rf_afc_hz, rf_denoise = s.rf_gain_index, s.rf_afc_hz, s.rf_denoise
-            fm_status, fm_seeking = s.fm_status, s.fm_seeking
+            fm_status, fm_seeking, fm_rds = s.fm_status, s.fm_seeking, s.fm_rds
             fm_scan_position, fm_scan_total = s.fm_scan_position, s.fm_scan_total
             fm_volume, fm_muted, fm_snr = s.fm_volume, s.fm_muted, s.fm_snr_db
             squelch_db, squelch_open = s.voice_squelch_db, s.voice_squelch_open
+            voice_tone, voice_tone_last = s.voice_tone_hz, s.voice_tone_last_hz
+            recording, record_seconds = s.audio_record, s.audio_record_seconds
             aircraft_snapshot, aircraft_status = s.aircraft_snapshot, s.aircraft_status
             aircraft_error = s.aircraft_error
             aircraft_receiver = s.aircraft_receiver
@@ -2255,6 +2342,8 @@ class App:
                  "FM": "FM AUDIO %s" % widgets.fmt_mhz(centre, profile.frequency_digits)}.get(mode, mode)
         if mode in VOICE_MODES:
             title = "%s VOICE %s" % (mode, widgets.fmt_mhz(centre, profile.frequency_digits))
+        if mode == "FM" and fm_rds is not None and fm_rds.ps:
+            title += "  " + clean_text(fm_rds.ps, 8)
         if mode == "ADSB" and aircraft_listen:
             scan_title = "  SPEECH" if aircraft_scan_speech else "  SCAN"
             title += "  LISTEN %s AM" % airband_text(aircraft_comms) + (scan_title if aircraft_scan else "")
@@ -2265,6 +2354,8 @@ class App:
             right = "video gain %s" % ("--" if vtx_gain is None else vtx_gain)
         if (mode in AUDIO_MODES or mode == "ADSB" and aircraft_listen) and not paused:
             right = "MUTED" if fm_muted else "volume %d%%" % round(fm_volume * 100)
+            if recording:
+                right += "  REC " + audiorec.duration_text(record_seconds)
         if peak_hold and not paused and mode not in ("VTX", "ADSB", *AUDIO_MODES):
             right += "  peak"
         if self.signals and mode in ("PANO", "LIVE", "WIFI"):
@@ -2310,9 +2401,25 @@ class App:
                         if rf_afc_hz is not None:
                             status += " | AFC %+.2f kHz" % (rf_afc_hz / 1000)
                         status += " | NR %s" % ("on" if rf_denoise else "off")
+                        if voice_tone is not None:
+                            status += " | CTCSS %.1f Hz" % voice_tone
+                        elif voice_tone_last is not None:
+                            status += " | last CTCSS %.1f Hz" % voice_tone_last
+                    if mode == "FM" and not paused and not fm_seeking and fm_rds is not None:
+                        summary = fm_rds.summary()
+                        if summary:
+                            status += " | RDS " + summary
+                        elif fm_rds.synced:
+                            status += " | RDS sync"
+                        elif fm_rds.pilot:
+                            status += " | stereo pilot"
                 # Compact audio has no plot; use its spare rows for status so
                 # squelch and seek prefixes do not hide playback errors.
                 status_lines = wrap_lines([status], iw - 2) if ih < 10 else [status]
+                if (mode == "FM" and fm_rds is not None and fm_rds.rt and not paused
+                        and not fm_seeking and ih >= 12):
+                    # Radiotext on its own row; a short panel keeps the spectrum.
+                    status_lines.append("RT " + clean_text(fm_rds.rt, iw - 5))
                 status_lines = status_lines[:max(1, ih - 2)]
                 for offset, line in enumerate(status_lines):
                     scr.put(ix + 1, iy + offset, line, theme.YELLOW if fm_seeking else theme.CYAN, maxw=iw - 2)
@@ -2370,7 +2477,7 @@ class App:
                 profile.key, mode, spectrum_style=self.spectrum_style, show_spectrum=show_spectrum,
                 airband=self.overlay is not None and self.overlay_kind == "airband",
                 map_mode=self._aircraft_map_mode, width=scr.w, paused=paused,
-                muted=fm_muted, ble_hop=ble_hop, continuous=continuous)
+                muted=fm_muted, ble_hop=ble_hop, continuous=continuous, recording=recording)
         widgets.draw_menu_bar(scr, scr.h - 1, keys, theme.MENU_BG, theme.MENU_FG, theme.CYAN)
         if self.tune_entry is not None:
             t = " tune %s_ MHz " % self.tune_entry
@@ -2481,19 +2588,21 @@ class App:
                     rssi = "%d" % a[2]
                     name = a[4][:max(0, 12 - len(rssi) - 1)]
                     markers.append(("%s %s" % (name, rssi) if name else rssi, a[1], _BW_COLOR.get(a[3], theme.LIME)))
+            reference = self._reference_mhz
             if isometric:
                 self._plot = spectrum_view.draw_isometric(
                     scr, x, y + 1, w, h - 1, data, self.wf, lo, hi, f0, f1,
                     cursor_mhz=cursor, peak=pk, markers=[*carrier_markers, *markers],
                     marks=[p.mhz for p in self.signals[:measure.AXIS_MARKS]],
-                    frequency_digits=self.state.profile.frequency_digits, now=now)
+                    frequency_digits=self.state.profile.frequency_digits, now=now,
+                    reference_mhz=reference)
             else:
                 cols = widgets.resample_max(data, plot_w)
                 peak_cols = widgets.resample_max(pk, plot_w) if pk is not None else None
                 widgets.draw_spectrum(scr, x, y, w, spec_h, cols, lo, hi, f0, f1, peak_cols, cursor, markers,
                                       marks=[p.mhz for p in self.signals[:measure.AXIS_MARKS]],
                                       frequency_digits=self.state.profile.frequency_digits,
-                                      priority_markers=carrier_markers)
+                                      priority_markers=carrier_markers, reference_mhz=reference)
             if f1 > f0 and len(data) and f0 <= cursor <= f1:
                 # The displayed bars max-hold whole frequency intervals. The
                 # readout is the source bin at the cursor, not a nearby peak
@@ -2503,6 +2612,11 @@ class App:
                     readout = "%s %+.0f dB" % (widgets.fmt_mhz(cursor, max(1, self.state.profile.frequency_digits)), data[i])
                     if pk is not None and i < len(pk) and np.isfinite(pk[i]):
                         readout += "  pk %+.0f" % pk[i]
+                    if reference is not None and f0 <= reference <= f1:
+                        # Cursor minus reference, both from live source bins.
+                        j = spectrum_view.source_bin(len(data), (reference - f0) / (f1 - f0))
+                        if np.isfinite(data[j]):
+                            readout += "  Δ %s %+.0f dB" % (widgets.fmt_delta(cursor - reference), data[i] - data[j])
             elif f1 > f0 and not (f0 <= cursor <= f1):
                 readout = "%s outside" % widgets.fmt_mhz(cursor, max(1, self.state.profile.frequency_digits))
             if isometric and f1 > f0 and f0 <= cursor <= f1:

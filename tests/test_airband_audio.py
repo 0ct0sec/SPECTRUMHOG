@@ -47,6 +47,24 @@ class AirbandAudioTests(unittest.TestCase):
         state.aircraft_scan_holding = True
         return engine
 
+    def test_airband_listening_records_the_parked_channel(self):
+        e = self.engine()
+        e.state.aircraft_scan_holding = False
+        e._apply("aircraft_scan", (False,))
+        e._apply("audio_record", (True,))
+        with patch("hog.engine.audiorec.Recorder") as recorder_class:
+            recorder_class.return_value.seconds = 0.1
+            recorder_class.return_value.path = "x.wav"
+            e._comms_once()
+            self.assertRegex(recorder_class.call_args.args[0], r"^captures/hog_121\.5MHz_airband_")
+            self.assertEqual(recorder_class.call_args.kwargs, {"skip_silence": True})
+            recorder_class.return_value.write.assert_called_once()
+            self.assertEqual(e.state.audio_record_path, "x.wav")
+            e._apply("aircraft_listen", (False,))
+            recorder_class.return_value.close.assert_called_once()
+            self.assertTrue(e.state.audio_record)
+            self.assertEqual(e.state.audio_record_path, "")
+
     def test_slow_initial_retune_still_gets_the_full_quiet_delay(self):
         e = self.engine()
         with patch("hog.engine.time.monotonic", return_value=100.0):

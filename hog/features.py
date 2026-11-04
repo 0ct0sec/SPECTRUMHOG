@@ -47,12 +47,17 @@ def feature_groups(state, *, spectrum_style="flat", labels=True, map_mode=False,
                 Action("+", "Volume up", "Raise audio playback volume by ten percent."),
                 Action("m", "Unmute audio" if state.fm_muted else "Mute audio",
                        "Toggle audio playback muting.", state.fm_muted),
+                Action("C", "Stop audio recording" if state.audio_record else "Record audio",
+                       "Write the audio to captures/*.wav; voice modes skip closed squelch.",
+                       state.audio_record),
             ]
             if mode == "FM":
                 audio += [
                     Action("j", "Seek previous station", "Search downward for an FM broadcast candidate."),
                     Action("k", "Seek next station", "Search upward for an FM broadcast candidate."),
                     Action("ESC", "Stop station seek", "Stop the current FM broadcast search."),
+                    Action("R", "RDS station data",
+                           "Programme service, radiotext, type, clock and alternative frequencies."),
                 ]
             else:
                 audio += [
@@ -154,6 +159,9 @@ def feature_groups(state, *, spectrum_style="flat", labels=True, map_mode=False,
             Action("w", "Hide labels" if labels else "Show labels",
                    "Toggle carrier candidates and surveyed network labels.", labels),
             Action("z", "Automatic dB range", "Fit the displayed level range to the received spectrum."),
+            Action("d", "Delta marker at cursor",
+                   "Reference the cursor; the readout then shows offset and level difference."),
+            Action("D", "Clear delta marker", "Remove the delta reference from the spectrum."),
             Action("[", "Lower dB floor", "Lower the display floor by 5 dB; disable auto range."),
             Action("]", "Raise dB floor", "Raise the display floor by 5 dB; disable auto range."),
             Action("{", "Lower dB ceiling", "Lower the display ceiling by 5 dB; disable auto range."),

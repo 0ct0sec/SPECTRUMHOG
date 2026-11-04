@@ -30,12 +30,92 @@ class FMEngineTests(unittest.TestCase):
         demod_class = patch("hog.engine.fm.Demodulator")
         self.demod = demod_class.start().return_value
         self.demod.process.return_value = np.zeros(4800, dtype=np.float32)
+        self.demod.multiplex = np.zeros(fm.BLOCK_SAMPLES // 10, dtype=np.float32)
         self.addCleanup(demod_class.stop)
         quality = patch("hog.engine.fm.station_quality", return_value=(False, 0.0))
         self.quality = quality.start()
         self.addCleanup(quality.stop)
         self.addCleanup(engine._stop_fm)
         return engine
+
+    def test_rds_decodes_each_broadcast_block_and_resets_with_the_stream(self):
+        e = self.engine()
+        self.assertIsNone(e.state.fm_rds)
+        e._fm_once()
+        self.assertIsNotNone(e.state.fm_rds)
+        self.assertFalse(e.state.fm_rds.synced)
+        decoder = e._fm_rds
+        e._fm_once()
+        self.assertIs(e._fm_rds, decoder)
+        e._apply("centre", (100.1,))
+        self.assertIsNone(e._fm_rds)
+        self.assertIsNone(e.state.fm_rds)
+        e._fm_once()
+        self.assertIsNot(e._fm_rds, decoder)
+        self.assertIsNotNone(e.state.fm_rds)
+        with patch("hog.engine.rds.Decoder") as decoder_class:
+            e._apply("mode", ("NFM",))
+            self.assertIsNone(e.state.fm_rds)
+            with patch("hog.engine.voice.Demodulator") as voice_class:
+                voice_class.return_value.process.return_value = np.zeros(4800, dtype=np.float32)
+                voice_class.return_value.snr_db = 0.0
+                voice_class.return_value.squelch_open = False
+                e._fm_once()
+            decoder_class.assert_not_called()
+        self.assertIsNone(e.state.fm_rds)
+
+    def test_audio_recording_follows_the_stream_and_reports_storage_failures(self):
+        e = self.engine()
+        e._apply("audio_record", ())
+        self.assertTrue(e.state.audio_record)
+        with patch("hog.engine.audiorec.Recorder") as recorder_class:
+            recorder = recorder_class.return_value
+            recorder.seconds = 0.1
+            recorder.path = "captures/hog_98MHz_FM_x.wav"
+            recorder.close.return_value = recorder.path
+            e._fm_once()
+            path = recorder_class.call_args.args[0]
+            self.assertRegex(path, r"^captures/hog_98MHz_FM_\d{8}-\d{6}\.wav$")
+            self.assertEqual(recorder_class.call_args.kwargs, {"skip_silence": False})
+            recorder.write.assert_called_once_with(self.demod.process.return_value)
+            self.assertEqual((e.state.audio_record_path, e.state.audio_record_seconds), (recorder.path, 0.1))
+            # Recording takes the audio before volume and mute.
+            e._apply("fm_mute", (True,))
+            e._fm_once()
+            self.assertEqual(recorder.write.call_count, 2)
+            self.assertEqual(self.output.write.call_args.args[2], True)
+            # A retune finishes the file and the next block opens another.
+            e._apply("centre", (100.1,))
+            recorder.close.assert_called_once()
+            self.assertEqual(e.state.last_capture, recorder.path)
+            self.assertEqual((e.state.audio_record_path, e.state.audio_record_seconds), ("", 0.0))
+            self.assertTrue(e.state.audio_record)
+            e._fm_once()
+            self.assertEqual(recorder_class.call_count, 2)
+            self.assertRegex(recorder_class.call_args.args[0], r"^captures/hog_100\.1MHz_FM_")
+            # Stopping closes the file; an empty file reports no capture.
+            recorder.close.reset_mock()
+            recorder.close.return_value = None
+            e.state.last_capture = ""
+            e._apply("audio_record", ())
+            self.assertFalse(e.state.audio_record)
+            recorder.close.assert_called_once()
+            self.assertEqual(e.state.last_capture, "")
+            e._fm_once()
+            self.assertEqual(recorder_class.call_count, 2)
+            # Storage trouble ends the recording but not the audio.
+            e._apply("audio_record", (True,))
+            recorder.write.side_effect = HogError("cannot record audio: disk full")
+            e._fm_once()
+            self.assertFalse(e.state.audio_record)
+            self.assertEqual(e.state.error, "cannot record audio: disk full")
+            self.assertEqual(self.output.write.call_count, 5)
+            self.assertIn("cannot record audio", "\n".join(e.state.log))
+            self.assertFalse(e._stop_fm())
+        c5 = Engine(lambda: None, State(), threading.Lock())
+        c5._apply("audio_record", ())
+        self.assertFalse(c5.state.audio_record)
+        self.assertIn("AIO v2", c5.state.error)
 
     def test_entry_from_another_band_and_tune_validation(self):
         e = self.engine(mode="LIVE", band="air", centre_mhz=125.5)

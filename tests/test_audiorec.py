@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""WAV audio recording: file layout, silence skipping and failure reporting."""
+import os
+import tempfile
+import time
+import unittest
+import wave
+
+import numpy as np
+
+from hog import audiorec
+from hog.proto import HogError
+
+
+class RecorderTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+
+    def path(self, name="test.wav"):
+        return os.path.join(self.directory.name, "nested", name)
+
+    def test_file_name_and_duration_text(self):
+        when = time.mktime((2026, 11, 4, 13, 34, 56, 0, 0, -1))
+        self.assertEqual(audiorec.file_name(145.5, "NFM", when, "captures"),
+                         os.path.join("captures", "hog_145.5MHz_NFM_20261104-133456.wav"))
+        self.assertEqual(audiorec.file_name(121.508333, "airband", when, "x"),
+                         os.path.join("x", "hog_121.508333MHz_airband_20261104-133456.wav"))
+        self.assertEqual(audiorec.duration_text(5.9), "0:05")
+        self.assertEqual(audiorec.duration_text(3725), "1:02:05")
+        self.assertEqual(audiorec.duration_text(-3), "0:00")
+
+    def test_writes_sixteen_bit_mono_wav_and_reports_duration(self):
+        recorder = audiorec.Recorder(self.path())
+        self.assertEqual(recorder.seconds, 0.0)
+        recorder.write(np.empty(0, dtype=np.float32))
+        self.assertFalse(os.path.exists(self.path()))
+        samples = np.linspace(-1.5, 1.5, 4800).astype(np.float32)
+        samples[10] = float("nan")
+        recorder.write(samples)
+        recorder.write(np.zeros(4800, dtype=np.float32))     # silence is kept without skipping
+        self.assertAlmostEqual(recorder.seconds, 0.2)
+        self.assertEqual(recorder.close(), self.path())
+        self.assertIsNone(recorder.close())
+        with wave.open(self.path(), "rb") as handle:
+            self.assertEqual((handle.getnchannels(), handle.getsampwidth(), handle.getframerate()), (1, 2, 48_000))
+            self.assertEqual(handle.getnframes(), 9600)
+            data = np.frombuffer(handle.readframes(9600), dtype="<i2")
+        self.assertEqual((data.min(), data.max()), (-32767, 32767))
+        self.assertEqual(data[10], 0)
+        self.assertTrue((data[4800:] == 0).all())
+
+    def test_voice_recorder_skips_closed_squelch_and_removes_an_empty_file(self):
+        recorder = audiorec.Recorder(self.path(), skip_silence=True)
+        recorder.write(np.zeros(4800, dtype=np.float32))
+        self.assertEqual((recorder.frames, recorder.skipped), (0, 4800))
+        self.assertFalse(os.path.exists(self.path()))
+        self.assertIsNone(recorder.close())
+        recorder = audiorec.Recorder(self.path(), skip_silence=True)
+        recorder.write(np.zeros(4800, dtype=np.float32))
+        voice = np.zeros(4800, dtype=np.float32)
+        voice[-1] = 0.5
+        recorder.write(voice)
+        recorder.write(np.zeros(4800, dtype=np.float32))
+        self.assertEqual((recorder.frames, recorder.skipped), (4800, 9600))
+        self.assertEqual(recorder.close(), self.path())
+        with wave.open(self.path(), "rb") as handle:
+            self.assertEqual(handle.getnframes(), 4800)
+
+    def test_unwritable_location_raises_a_hog_error_once(self):
+        blocked = os.path.join(self.directory.name, "file")
+        with open(blocked, "w") as handle:
+            handle.write("not a directory")
+        recorder = audiorec.Recorder(os.path.join(blocked, "x.wav"))
+        with self.assertRaises(HogError) as caught:
+            recorder.write(np.ones(10, dtype=np.float32))
+        self.assertIn("cannot record audio", str(caught.exception))
+        self.assertIsNone(recorder.close())
+
+
+if __name__ == "__main__":
+    unittest.main()

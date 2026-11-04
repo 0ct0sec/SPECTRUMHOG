@@ -31,7 +31,7 @@ def mode_keys(profile_key, mode):
 
 def context_keys(profile_key, mode, *, spectrum_style="flat", show_spectrum=True,
                  airband=False, map_mode=False, width=124, paused=False,
-                 muted=False, ble_hop=True, continuous=False):
+                 muted=False, ble_hop=True, continuous=False, recording=False):
     """Return active shortcuts in task, receiver, then display/session order.
 
     The key bar fits a prefix of these hints. The grouped menu exposes the
@@ -42,9 +42,10 @@ def context_keys(profile_key, mode, *, spectrum_style="flat", show_spectrum=True
     receiver = [("g/G", "gain"), ("a", "auto" if profile_key == "aiov2" else "agc")]
     session = [("c", "cap"), ("l", "log")]
     display = [("V", "flat" if spectrum_style == "isometric" else "iso"),
-               ("p", "peak"), ("w", "labels"), ("z", "auto"), ("x", "clr")]
+               ("p", "peak"), ("w", "labels"), ("z", "auto"), ("d", "delta"), ("x", "clr")]
     pause = ("Space", "resume" if paused else "pause")
     mute = ("m", "unmute" if muted else "mute")
+    record = ("C", "stop rec" if recording else "rec")
 
     if mode == "BLE":
         return [("←→", "chan"), ("t", "hold" if ble_hop else "hop"), pause,
@@ -58,7 +59,7 @@ def context_keys(profile_key, mode, *, spectrum_style="flat", show_spectrum=True
             return [("p", "saved"), ("s", "scan"), ("n", "lockout"), ("N", "next"), ("v", "speech"),
                     pause, ("d", "wait"), ("Esc", "1090"),
                     ("←→", "25kHz"), ("↑↓", "8.33kHz"), ("Pg", "±1MHz"),
-                    ("f", "MHz"), ("-/+", "vol"), mute, (",/.", "sql"), ("e", "nr"),
+                    ("f", "MHz"), ("-/+", "vol"), mute, record, (",/.", "sql"), ("e", "nr"),
                     *receiver]
         tasks = [("Up/Dn", "select"), ("Enter", "info"), ("3", "live"),
                  ("L", "listen"), ("M", "unmute" if muted else "mute"), pause,
@@ -69,14 +70,14 @@ def context_keys(profile_key, mode, *, spectrum_style="flat", show_spectrum=True
             tasks = [("-/+", "range"), ("w", "labels"), tasks[1], tasks[0], *tasks[2:]]
         return [*tasks, *receiver, *session]
     if mode in ("FM", "NFM", "AM"):
-        tasks = ([("j/k", "seek"), ("-/+", "vol"), mute]
+        tasks = ([("j/k", "seek"), ("-/+", "vol"), mute, record]
                  if mode == "FM" else
-                 [("-/+", "vol"), (",/.", "sql"), mute, ("e", "nr")])
+                 [("-/+", "vol"), (",/.", "sql"), mute, record, ("e", "nr")])
         tasks += [pause,
                   ("←→", "100kHz" if mode == "FM" else "6.25kHz"),
                   ("f", "MHz"), ("3", "live")]
         if mode == "FM":
-            tasks.append(("Esc", "stop"))
+            tasks += [("R", "rds"), ("Esc", "stop")]
         return [*tasks, *receiver, *(display if show_spectrum else []), *session]
 
     aio = profile_key == "aiov2"

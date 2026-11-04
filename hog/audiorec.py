@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Record demodulated audio to 16-bit mono WAV files under captures/.
+
+The engine opens one recorder per contiguous audio stream, so a retune or a
+scan hop starts a new file named after its frequency and mode. Voice modes
+skip blocks of exact digital silence, which is what a closed squelch gate
+produces, so a long watch on a quiet channel yields a file of just the
+transmissions; broadcast FM records continuously. A file that received no
+samples is removed when it is closed. Recording takes the audio before
+volume and mute, so a muted radio still records.
+"""
+from __future__ import annotations
+
+import os
+import time
+import wave
+
+import numpy as np
+
+from .proto import HogError
+
+RATE = 48_000
+DIRECTORY = "captures"
+
+
+def file_name(mhz: float, label: str, when: float = None, directory: str = DIRECTORY) -> str:
+    """captures/hog_<MHz>MHz_<label>_<local timestamp>.wav"""
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(when))
+    return os.path.join(directory, "hog_%sMHz_%s_%s.wav" % (format(mhz, ".9g"), label, stamp))
+
+
+def duration_text(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    if seconds >= 3600:
+        return "%d:%02d:%02d" % (seconds // 3600, seconds // 60 % 60, seconds % 60)
+    return "%d:%02d" % (seconds // 60, seconds % 60)
+
+
+class Recorder:
+    """One WAV file, created on the first non-skipped block."""
+
+    def __init__(self, path: str, rate_hz: int = RATE, *, skip_silence: bool = False):
+        self.path = path
+        self.rate_hz = int(rate_hz)
+        self.skip_silence = bool(skip_silence)
+        self._file = None
+        self.frames = 0
+        self.skipped = 0
+
+    @property
+    def seconds(self) -> float:
+        return self.frames / self.rate_hz
+
+    def write(self, audio) -> None:
+        samples = np.asarray(audio, dtype=np.float32).ravel()
+        if not len(samples):
+            return
+        if self.skip_silence and not np.any(samples):
+            self.skipped += len(samples)
+            return
+        if self._file is None:
+            try:
+                directory = os.path.dirname(self.path)
+                if directory:
+                    os.makedirs(directory, exist_ok=True)
+                self._file = wave.open(self.path, "wb")
+                self._file.setnchannels(1)
+                self._file.setsampwidth(2)
+                self._file.setframerate(self.rate_hz)
+            except (OSError, wave.Error) as exc:
+                self._file = None
+                raise HogError("cannot record audio: %s" % exc) from exc
+        samples = np.nan_to_num(samples, nan=0.0, posinf=1.0, neginf=-1.0)
+        payload = (np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes()
+        try:
+            self._file.writeframes(payload)
+        except (OSError, wave.Error) as exc:
+            raise HogError("audio recording failed: %s" % exc) from exc
+        self.frames += len(samples)
+
+    def close(self):
+        """Finish the file; return its path, or None when nothing was recorded."""
+        handle, self._file = self._file, None
+        if handle is None:
+            return None
+        try:
+            handle.close()
+        except (OSError, wave.Error) as exc:
+            raise HogError("cannot finish audio recording: %s" % exc) from exc
+        if not self.frames:
+            try:
+                os.unlink(self.path)
+            except OSError:
+                pass
+            return None
+        return self.path

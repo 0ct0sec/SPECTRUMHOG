@@ -44,6 +44,22 @@ class VoiceUITests(unittest.TestCase):
         self.assertEqual(s.mode, "FM")
         self.assertTrue(s.fm_seeking)
 
+    def test_nfm_status_shows_the_ctcss_tone_and_then_the_last_one(self):
+        s = self.app.state
+        s.connected, s.mode = True, "NFM"
+        s.fm_status, s.voice_squelch_open = "Listening", True
+        s.voice_tone_hz = s.voice_tone_last_hz = 88.5
+        self.app.draw()
+        self.assertIn("CTCSS 88.5 Hz", self.app.scr.dump_text())
+        s.voice_tone_hz = None
+        self.app.draw()
+        self.assertIn("last CTCSS 88.5 Hz", self.app.scr.dump_text())
+        s.voice_tone_last_hz = None
+        self.app.draw()
+        self.assertNotIn("CTCSS", self.app.scr.dump_text())
+        text = "\n".join(line if isinstance(line, str) else line[0] for line in help_lines(124, True))
+        self.assertIn("CTCSS", text)
+
     def test_c5_keeps_wifi_and_video_keys(self):
         self.app.state = State()
         self.app.handle_key("5")

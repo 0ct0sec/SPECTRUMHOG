@@ -174,6 +174,7 @@ def help_lines(width: int, aiov2: bool = False):
             "Airband: one tuner, so ADS-B decoding pauses while listening",
             "Airband: Left/Right 25 kHz; Up/Down 8.33 kHz; PgUp/PgDn 1 MHz",
             "Airband: f MHz; -/+ volume; m mute; ,/. squelch; --airband MHz",
+            "Airband: B five-minute voice buffer; [/] replay -/+10s; { oldest; \\ live",
             "Airband: s squelch scan 118-137 MHz; n skips a channel; tuning stops it",
             "Airband: v speech scan/stop (optional WebRTC); s returns to activity scan",
             "Airband: N next without lockout; r clears lockouts; 1-8 recall hits",
@@ -1055,6 +1056,8 @@ class App:
             gain, gain_values = s.gain, s.gain_values
             auto_index, afc_hz, denoise = s.rf_gain_index, s.rf_afc_hz, s.rf_denoise
             recording, record_seconds = s.audio_record, s.audio_record_seconds
+            buffering, buffer_seconds = s.aircraft_buffer, s.aircraft_buffer_seconds
+            replay_seconds = s.aircraft_replay_seconds
             connected, paused, error = s.connected, s.paused, s.error
             scan, scan_position, scan_total = s.aircraft_scan, s.aircraft_scan_position, s.aircraft_scan_total
             speech_scan = scan and s.aircraft_scan_speech
@@ -1068,6 +1071,7 @@ class App:
         self._airband_click_commands = {
             "m": ("fm_mute", not muted),
             "C": ("audio_record", not recording),
+            "B": ("aircraft_buffer", not buffering),
             "SPACE": ("paused", not paused),
             "s": ("aircraft_scan", not (scan and not speech_scan)),
             "v": ("aircraft_speech_scan", not speech_scan),
@@ -1077,6 +1081,17 @@ class App:
         columns, rows = panel.width - 4, min(21, self.scr.h - 6)
         wide = columns >= 60
         dashboard = rows >= 12
+        retained = audiorec.duration_text(buffer_seconds) + "/5:00" if buffering else "off"
+        playback = "LIVE" if replay_seconds is None else "REPLAY -" + audiorec.duration_text(replay_seconds)
+        if columns >= 80:
+            panel.title = "AIRBAND LISTEN / ADS-B PAUSED | %s | BUF %s" % (playback, retained)
+        elif wide:
+            panel.title = "%s | BUF %s | ADS-B PAUSED" % (playback, retained)
+        else:
+            # Six body rows must still fit at 40x12. Keep the buffer amount
+            # and replay state in the title instead of hiding a scan result.
+            panel.title = "%s %s | ADS-B PAUSED" % (
+                "LIVE" if replay_seconds is None else "REPLAY", retained if buffering else "BUF off")
         scan_label = "SPEECH" if speech_scan else "SCAN"
         now = time.monotonic()
         current = (connected and not paused and listening and measured_at > 0
@@ -1146,10 +1161,17 @@ class App:
                 "AUDIO AND RECEIVER",
                 "-/+: volume   m: mute", ",/.: squelch (0 dB monitors)",
                 "C: record/stop audio to captures/*.wav (closed squelch is skipped)",
+                "B: rolling voice buffer on/off (on by default; up to five minutes in RAM).",
+                "[ / ]: replay back/forward 10 s; {: oldest retained audio; \\ or }: live.",
+                "Replay plays a saved buffer segment, then returns live; reception and WAV recording continue.",
+                "Buffer time counts received audio, including closed squelch; scan and reception gaps are omitted.",
+                "The channel and signal readings describe reception; replay may contain earlier channels.",
+                "B off clears the buffer. Retunes and closing L keep it; leaving aircraft mode clears it.",
                 "e: noise reduction on/off (now %s)" % ("on" if denoise else "off"),
                 "g/G: manual gain   a: automatic gain (hog steps the tuner on this stream)",
                 "AFC tunes the channel digitally onto its carrier; the reading is the applied offset.",
-                "Space: pause/resume audio", "Esc/L: resume 1090 MHz",
+                "Space: pause/resume reception and stop replay; rewind also works while paused.",
+                "Esc/L: stop replay and resume 1090 MHz",
                 "RECEPTION LIMITS",
                 "One tuner: 1090 MHz decoding pauses while listening; aircraft keep aging.",
                 "Scan hits are channels heard above squelch; they do not identify a station.",
@@ -1223,6 +1245,7 @@ class App:
                     [("m", "Unmute" if muted else "Mute", muted),
                      ("SPACE", "Resume" if paused else "Pause", paused)],
                     [("C", "Stop rec" if recording else "Record", recording)],
+                    [("B", "Buffer off" if buffering else "Buffer on", buffering)],
                     [("-", "Vol -", False), ("+", "Vol +", False)],
                     [(",", "SQL -", False), (".", "SQL +", False)],
                 ])
@@ -1248,6 +1271,13 @@ class App:
                     ])
                     for buttons in tune_rows[:control_rows]:
                         panel.actions(buttons)
+                    control_rows -= min(len(tune_rows), control_rows)
+                replay_rows = panel.action_rows([
+                    [("[", "-10s", False), ("]", "+10s", False)],
+                    [("{", "Oldest", False), ("\\", "Live", replay_seconds is None)],
+                ]) if buffering else []
+                for buttons in replay_rows[:control_rows]:
+                    panel.actions(buttons)
                 for buttons in scan_rows:
                     panel.actions(buttons)
             # Reserve a hit and a pager even at 40x12. Larger panels put the
@@ -1503,6 +1533,10 @@ class App:
                     e.post("rf_denoise")
                 elif key == "C":
                     e.post("audio_record")
+                elif key == "B":
+                    e.post("aircraft_buffer")
+                elif key in ("[", "]", "{", "}", "\\"):
+                    e.post("aircraft_replay", key)
                 elif key in ("g", "G", "SPACE"):
                     e.post("control", key)
                 elif key == "a":

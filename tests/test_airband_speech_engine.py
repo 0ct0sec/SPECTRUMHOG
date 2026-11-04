@@ -165,6 +165,9 @@ class AirbandSpeechEngineTests(unittest.TestCase):
 
     def test_buffered_onset_plays_before_next_read_then_continues_same_lo_and_block(self):
         e = self.engine()
+        # Noise reduction would hand the output a filtered copy; this test
+        # follows the captured onset itself through to playback.
+        e.state.rf_denoise = False
         self.park(e)
         lo = airband.scan_windows()[0][0]
         demod, detector = e._fm_demod, e._airband_speech

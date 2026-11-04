@@ -12,8 +12,8 @@ def iq_bytes(signal):
     return np.column_stack((signal.real, signal.imag)).round().clip(-128, 127).astype(np.int8).tobytes()
 
 
-def transmission(mode, n, tone=1_000, offset=250_000, amplitude=65, modulation=0.5):
-    t = np.arange(n) / fm.SAMPLE_RATE
+def transmission(mode, n, tone=1_000, offset=250_000, amplitude=65, modulation=0.5, t0=0):
+    t = (np.arange(n) + t0) / fm.SAMPLE_RATE
     if mode == "AM":
         return amplitude * (1 + modulation * np.cos(2 * np.pi * tone * t)) * np.exp(2j * np.pi * offset * t)
     return amplitude * np.exp(1j * (2 * np.pi * offset * t + modulation * 2500 / tone * np.sin(2 * np.pi * tone * t)))
@@ -301,6 +301,81 @@ class VoiceDemodulatorTests(unittest.TestCase):
                         {"offset_hz": 1_190_000}, {"squelch_db": float("inf")}):
             with self.subTest(options=options), self.assertRaises(HogError):
                 voice.Demodulator(**options)
+
+
+
+class FrequencyCorrectionTests(unittest.TestCase):
+    def test_afc_follows_an_offset_carrier_and_reports_its_position(self):
+        n = fm.BLOCK_SAMPLES
+        for mode, offset in (("AM", 700), ("AM", -1200), ("NFM", 700), ("NFM", -1200)):
+            with self.subTest(mode=mode, offset=offset):
+                decoder = voice.Demodulator(mode, afc=True)
+                for block in range(14):
+                    t = (np.arange(n) + block * n) / fm.SAMPLE_RATE
+                    if mode == "AM":
+                        signal = 40 * (1 + 0.5 * np.cos(2 * np.pi * 1000 * t))
+                        signal = signal * np.exp(2j * np.pi * (250_000 + offset) * t)
+                    else:
+                        signal = 40 * np.exp(1j * (2 * np.pi * (250_000 + offset) * t
+                                                   + 0.5 * 2500 / 1000 * np.sin(2 * np.pi * 1000 * t)))
+                    audio = decoder.process(iq_bytes(signal))
+                self.assertAlmostEqual(decoder.carrier_hz, offset, delta=25)
+                self.assertAlmostEqual(decoder.afc_hz, offset, delta=abs(offset) * 0.12)
+                self.assertTrue(decoder.squelch_open)
+                frequency = np.fft.rfftfreq(len(audio), 1 / fm.AUDIO_RATE)[np.abs(np.fft.rfft(audio)).argmax()]
+                self.assertAlmostEqual(frequency, 1000, delta=5)
+
+    def test_measurement_without_tracking_leaves_the_mixer_alone(self):
+        decoder = voice.Demodulator("AM")
+        raw = iq_bytes(transmission("AM", fm.BLOCK_SAMPLES * 2, offset=250_700))
+        decoder.process(raw)
+        self.assertAlmostEqual(decoder.carrier_hz, 700, delta=25)
+        self.assertEqual(decoder.afc_hz, 0.0)
+        self.assertFalse(decoder.afc)
+
+    def test_noise_and_out_of_channel_carriers_report_no_carrier(self):
+        rng = np.random.default_rng(7)
+        raw = rng.normal(0, 20, fm.BLOCK_SAMPLES * 2).round().clip(-128, 127).astype(np.int8).tobytes()
+        decoder = voice.Demodulator("AM", afc=True)
+        for _ in range(3):
+            decoder.process(raw)
+        self.assertIsNone(decoder.carrier_hz)
+        self.assertEqual(decoder.afc_hz, 0.0)
+        decoder = voice.Demodulator("AM", afc=True)
+        for block in range(3):
+            decoder.process(iq_bytes(transmission("AM", fm.BLOCK_SAMPLES, offset=250_000 + 12_500)))
+        self.assertIsNone(decoder.carrier_hz)
+        self.assertEqual(decoder.afc_hz, 0.0)
+
+    def test_tracking_stays_inside_its_window_around_the_starting_offset(self):
+        n = fm.BLOCK_SAMPLES
+        decoder = voice.Demodulator("AM", afc=True, afc_hz=2000.0)
+        for block in range(20):
+            t = (np.arange(n) + block * n) / fm.SAMPLE_RATE
+            signal = 40 * (1 + 0.5 * np.cos(2 * np.pi * 1000 * t)) * np.exp(2j * np.pi * (250_000 + 4600) * t)
+            decoder.process(iq_bytes(signal))
+        self.assertEqual(decoder.afc_hz, 2000.0 + voice.AFC_LIMIT_HZ["AM"])
+        with self.assertRaises(HogError):
+            voice.Demodulator("AM", afc_hz=200_000.0)
+        with self.assertRaises(HogError):
+            voice.Demodulator("NFM", afc_hz=float("nan"))
+
+    def test_learned_offset_receives_a_carrier_the_nominal_channel_would_miss(self):
+        n = fm.BLOCK_SAMPLES
+        rng = np.random.default_rng(41)
+        raw = b"".join(iq_bytes(transmission("AM", n, offset=250_000 + 6_000, amplitude=40, t0=block * n)
+                                + rng.normal(0, 2, n) + 1j * rng.normal(0, 2, n))
+                       for block in range(3))
+        nominal = voice.Demodulator("AM")
+        nominal.process(raw)
+        self.assertFalse(nominal.squelch_open)
+        learned = voice.Demodulator("AM", afc_hz=6_000.0)
+        audio = learned.process(raw)[9600:]
+        self.assertTrue(learned.squelch_open)
+        self.assertGreater(learned.snr_db, 25)
+        self.assertAlmostEqual(learned.carrier_hz, 6_000, delta=25)
+        frequency = np.fft.rfftfreq(len(audio), 1 / fm.AUDIO_RATE)[np.abs(np.fft.rfft(audio)).argmax()]
+        self.assertAlmostEqual(frequency, 1000, delta=5)
 
 
 if __name__ == "__main__":

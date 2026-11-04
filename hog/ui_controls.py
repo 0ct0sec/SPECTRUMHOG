@@ -38,7 +38,8 @@ def context_keys(profile_key, mode, *, spectrum_style="flat", show_spectrum=True
     remaining actions, so a compact screen need not advertise inactive controls
     or reserve most of its footer for receiver settings.
     """
-    receiver = [("g/G", "gain"), ("a", "agc")]
+    # The AIO runs hog's own gain loop on streams; the C5 only has its AGC.
+    receiver = [("g/G", "gain"), ("a", "auto" if profile_key == "aiov2" else "agc")]
     session = [("c", "cap"), ("l", "log")]
     display = [("V", "flat" if spectrum_style == "isometric" else "iso"),
                ("p", "peak"), ("w", "labels"), ("z", "auto"), ("x", "clr")]
@@ -57,7 +58,7 @@ def context_keys(profile_key, mode, *, spectrum_style="flat", show_spectrum=True
             return [("p", "saved"), ("s", "scan"), ("n", "lockout"), ("N", "next"), ("v", "speech"),
                     pause, ("d", "wait"), ("Esc", "1090"),
                     ("←→", "25kHz"), ("↑↓", "8.33kHz"), ("Pg", "±1MHz"),
-                    ("f", "MHz"), ("-/+", "vol"), mute, (",/.", "sql"),
+                    ("f", "MHz"), ("-/+", "vol"), mute, (",/.", "sql"), ("e", "nr"),
                     *receiver]
         tasks = [("Up/Dn", "select"), ("Enter", "info"), ("3", "live"),
                  ("L", "listen"), ("M", "unmute" if muted else "mute"), pause,
@@ -70,7 +71,7 @@ def context_keys(profile_key, mode, *, spectrum_style="flat", show_spectrum=True
     if mode in ("FM", "NFM", "AM"):
         tasks = ([("j/k", "seek"), ("-/+", "vol"), mute]
                  if mode == "FM" else
-                 [("-/+", "vol"), (",/.", "sql"), mute])
+                 [("-/+", "vol"), (",/.", "sql"), mute, ("e", "nr")])
         tasks += [pause,
                   ("←→", "100kHz" if mode == "FM" else "6.25kHz"),
                   ("f", "MHz"), ("3", "live")]

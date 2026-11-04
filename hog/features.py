@@ -58,6 +58,9 @@ def feature_groups(state, *, spectrum_style="flat", labels=True, map_mode=False,
                 audio += [
                     Action(",", "Lower voice squelch", "Lower squelch by 1 dB; zero opens the audio."),
                     Action(".", "Raise voice squelch", "Raise squelch by 1 dB to reject weaker audio."),
+                    Action("e", "Noise reduction off" if state.rf_denoise else "Noise reduction on",
+                           "Spectral noise reduction of the voice audio; AFC and gain stay automatic.",
+                           state.rf_denoise),
                 ]
         groups.append(("Audio", audio))
 
@@ -123,7 +126,9 @@ def feature_groups(state, *, spectrum_style="flat", labels=True, map_mode=False,
     receiver += [
         Action("g", "Gain down", "Lower receiver gain by one step."),
         Action("G", "Gain up", "Raise receiver gain by one step."),
-        Action("a", "Automatic gain", "Enable the receiver's automatic gain control.", state.gain is None),
+        Action("a", "Automatic gain",
+               "AIO: hog steps the tuner gain on audio and aircraft streams; hardware AGC elsewhere."
+               if aio else "Enable the receiver's automatic gain control.", state.gain is None),
     ]
     if not aio and mode in ("PANO", "LIVE", "WIFI"):
         receiver.append(Action("b", "Analog bandwidth", "Cycle analog bandwidth; zero selects the widest."))

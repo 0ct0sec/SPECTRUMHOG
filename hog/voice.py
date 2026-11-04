@@ -19,6 +19,15 @@ SAMPLE_RATE = fm.SAMPLE_RATE
 AUDIO_RATE = fm.AUDIO_RATE
 BLOCK_SAMPLES = fm.BLOCK_SAMPLES
 LO_OFFSET_MHZ = fm.LO_OFFSET_MHZ
+# Automatic frequency correction: the carrier's offset is measured on every
+# chunk with at least this channel/noise ratio, and the fine mixer follows
+# a fraction of it per chunk inside a window around the starting offset.
+# The window is smaller than the channel filter, so AFC cannot leave the
+# wanted channel for a neighbour on the 6.25 or 8.33 kHz grids.
+AFC_SNR_DB = 8.0
+AFC_LIMIT_HZ = {"NFM": 3_000.0, "AM": 2_500.0}
+AFC_GAIN = {"NFM": 0.25, "AM": 0.5}
+AFC_BASE_LIMIT_HZ = 100_000.0
 
 
 class Demodulator:
@@ -42,10 +51,16 @@ class Demodulator:
     AUDIO_RATE, excluding startup settling. An open sample resets the count,
     including the gate's hold and continuous monitoring; empty input does
     not advance it. They cannot identify an agency or distinguish voice from data.
+    ``afc_hz`` is a digital fine-tuning offset applied from the start, for a
+    receiver reference error learned on another channel; ``afc=True`` then
+    tracks the received carrier once per processed chunk (feed 100 ms
+    blocks). ``carrier_hz`` reports the carrier's measured offset from the
+    channel centre after each chunk with a usable channel/noise ratio, else
+    None; ``afc_hz`` is the correction in force.
     """
 
     def __init__(self, mode="NFM", rate_hz=SAMPLE_RATE, offset_hz=250_000,
-                 squelch_db=8.0, *, speech_squelch=False):
+                 squelch_db=8.0, *, speech_squelch=False, afc=False, afc_hz=0.0):
         if mode not in ("NFM", "AM"):
             raise HogError("voice audio mode must be AM or NFM")
         if speech_squelch and mode != "AM":
@@ -64,6 +79,17 @@ class Demodulator:
         self.squelch_closed_samples = 0
         self._mixer = fm._Mixer(rate_hz, offset_hz)
         self._wide = fm._Decimator(fm._lowpass(481, 100_000, rate_hz), 10, np.complex64)
+        # Fine tuning after the first decimation, where a general oscillator
+        # costs 24,000 complex exponentials per 100 ms instead of 240,000.
+        if not math.isfinite(afc_hz) or abs(afc_hz) > AFC_BASE_LIMIT_HZ:
+            raise HogError("voice fine tuning is outside the channel filter")
+        self.afc = bool(afc)
+        self.afc_hz = float(afc_hz)
+        self._afc_base = float(afc_hz)
+        self._fine = fm._Mixer(rate_hz / 10, 0.0)
+        if self.afc_hz:
+            self._fine.retune(self.afc_hz)
+        self.carrier_hz = None
         cutoff = 6_000 if mode == "NFM" else 4_000
         channel_filter = fm._lowpass(481, cutoff, rate_hz / 10)
         self._channel = fm._Decimator(channel_filter, 5, np.complex64)
@@ -122,6 +148,7 @@ class Demodulator:
             return np.empty(0, dtype=np.float32)
         self._mixer.process(samples)
         wide = self._wide.process(samples)
+        self._fine.process(wide)
         noise_indices = (np.arange(len(wide)) + self._noise_count) % 6
         oscillator = self._noise_oscillator[noise_indices]
         noise = self._noise.process(wide * oscillator)
@@ -139,10 +166,15 @@ class Demodulator:
         signal_power = np.abs(channel) ** 2
         noise_power = np.abs(noise) ** 2
         noise_lower_power = np.abs(noise_lower) ** 2
+        previous = np.concatenate(([self._previous], channel[:-1]))
+        self._previous = channel[-1]
+        product = channel * np.conj(previous)
+        # The power-weighted mean phase step of the chunk is the carrier's
+        # residual offset: the carrier dominates AM, and voice deviation
+        # averages out in NFM.
+        rotation = complex(product.sum())
         if self.mode == "NFM":
-            previous = np.concatenate(([self._previous], channel[:-1]))
-            self._previous = channel[-1]
-            audio = np.angle(channel * np.conj(previous)).astype(np.float32)
+            audio = np.angle(product).astype(np.float32)
             audio *= AUDIO_RATE / (2 * np.pi * 2_500)
         else:
             audio = np.abs(channel).astype(np.float32)
@@ -247,6 +279,15 @@ class Demodulator:
         if self.speech_squelch:
             reference = max(min(background, background_lower, outer, outer_lower), 1e-12)
         self.snr_db = max(-60.0, min(60.0, 10 * math.log10(max(power, 1e-18) / reference)))
+        self.carrier_hz = None
+        if self.snr_db >= AFC_SNR_DB and rotation != 0:
+            residual = math.atan2(rotation.imag, rotation.real) * AUDIO_RATE / (2 * np.pi)
+            self.carrier_hz = self.afc_hz + residual
+            if self.afc:
+                limit = AFC_LIMIT_HZ[self.mode]
+                corrected = self.afc_hz + AFC_GAIN[self.mode] * residual
+                self.afc_hz = max(self._afc_base - limit, min(self._afc_base + limit, corrected))
+                self._fine.retune(self.afc_hz)
         audio = self._audio.process(audio)
         if self.speech_squelch:
             pending_audio = np.concatenate((self._speech_delay, audio))

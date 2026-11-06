@@ -19,7 +19,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import actions, airband_view, aircraft, aircraft_alerts, aircraft_audio, aircraft_history, aircraft_map, aircraft_map_data, aircraft_stats, aircraft_view, audiorec, carriers, gps, listen_channels, measure, navigation, power, spectrum_view, theme, ui_controls, video, widgets
+from . import actions, aircraft, aircraft_alerts, aircraft_audio, aircraft_history, aircraft_map, aircraft_map_data, aircraft_stats, aircraft_view, audiorec, carriers, gps, listen_channels, measure, navigation, power, panels, spectrum_view, theme, ui_controls, video, widgets
 from .engine import (AUDIO_MODES, BLE_ADV, CONTROL_KEYS, Engine, State, VOICE_MAX_MHZ, VOICE_MIN_MHZ, VOICE_MODES,
                      WIFI24, continuous_params, rx_tunable)
 from .proto import clean_text
@@ -280,8 +280,7 @@ class App:
         self.headless = headless
         self.demo = demo
         self._battery = power.BatteryMonitor()
-        self.overlay: Optional[widgets.Overlay] = None
-        self.overlay_kind = ""
+        self.panel: Optional[panels.Panel] = None
         self._feature_group = None
         self._feature_context = None
         self._feature_signature = None
@@ -315,10 +314,6 @@ class App:
         self._mode_request = None  # intended input context until this command finishes
         self.signals: list = []
         self.channels: list = []
-        self._menu_signals: list = []
-        self._signal_list_overlay = None
-        self._menu_channels: list = []
-        self._menu_aps: list = []
         self._aircraft_selected = None
         self._aircraft_detail = None
         self._aircraft_scroll = 0
@@ -354,7 +349,6 @@ class App:
         self._capture_settings = (int(round(self.state.centre_mhz)), self.state.rate)
         self._occ = self.state.occupancy
         self._visible_meas_key = None
-        self._menu_meas_key = None
         self._meas_gen = None
         self._meas_key = None
         self._meas_aps = None
@@ -529,28 +523,8 @@ class App:
         # targets still describe the old frame until draw() rebuilds them.
         if self.resized or self.scr.w < 40 or self.scr.h < 12:
             return
-        if self.overlay is not None and self.tune_entry is None and down:
-            wheel = btn & ~0b11100
-            if self.overlay_kind == "features" and wheel == 0:
-                self.overlay.click(x - 1, y - 1, (self.scr.w, self.scr.h))
-                return
-            if self.overlay_kind == "airband" and wheel == 0:
-                key = self.overlay.click(x - 1, y - 1, (self.scr.w, self.scr.h))
-                if key:
-                    if key == "p":
-                        self._set_airband_saved(self._airband_click_saved)
-                        return
-                    command = self._airband_click_commands.get(key)
-                    if command:
-                        self.engine.post(command[0], command[1])
-                    else:
-                        self.handle_key(key)
-                return
-            if wheel in (64, 65):
-                if self.overlay_kind == "airband":
-                    self.handle_key("RIGHT" if wheel == 64 else "LEFT")
-                elif self.overlay_kind != "vtx":
-                    self.handle_key("UP" if wheel == 64 else "DOWN")
+        if self.panel is not None and self.tune_entry is None and down:
+            self.panel.handle_mouse(btn, x - 1, y - 1, down)
             return
         if self.overlay is not None or self.tune_entry is not None or not down:
             return
@@ -742,106 +716,23 @@ class App:
                  "16384 samples -> captures/*.cs8 + .sigmf-meta"]
         return wrap_lines(lines, max(20, self.scr.w - 10))
 
+    @property
+    def overlay(self):
+        """The active renderer; controller state belongs to ``panel``."""
+        return self.panel.view if self.panel is not None else None
+
+    @property
+    def overlay_kind(self):
+        return self.panel.kind if self.panel is not None else ""
+
     def open_overlay(self, kind: str, mhz: Optional[float] = None):
-        s = self.state
-        if s.profile.key == "aiov2" and kind in ("vtx", "survey", "aps", "channels"):
-            self.say("%s is unavailable on AIO v2" % {
-                "vtx": "VTX video", "survey": "Wi-Fi survey", "aps": "Wi-Fi survey", "channels": "Wi-Fi channel occupancy",
-            }[kind])
+        candidate = panels.create(self, kind, mhz)
+        if candidate is None:
             return
-        self._signal_list_overlay = None
-        if kind == "airband":
-            if "ADSB" not in s.profile.modes:
-                self.say("Airband listening needs AIO v2 RTL-SDR")
-                return
-            if self._input_mode() != "ADSB":
-                self.say("Airband listening starts from the aircraft view (7)")
-                return
-            if not self._aircraft_audio.cancel(wait=True):
-                self.say("Aircraft sound output still closing; press L to retry")
-                return
-            self.engine.post("aircraft_listen", True)
-            self._airband_help = False
-            self._airband_saved = False
-            self._airband_page = 0
-            self._airband_recall = {}
-            self.toast = ""
-            self.overlay = airband_view.AirbandOverlay()
-            self.overlay_kind = kind
-            self._refresh_airband_overlay()
-            return
-        if kind == "features":
-            group = self._feature_group or ui_controls.active_workflow(s.profile.key, s.mode)
-            self.overlay = navigation.FeatureMenu(self._feature_groups(), group)
-            self._feature_context = (s.profile.key, s.mode)
-        elif kind == "vtx":
-            self.overlay = widgets.VideoOverlay()
-            self.engine.post("vtx_open", *(() if mhz is None else (mhz,)))
-        elif kind == "help":
-            self.overlay = widgets.Overlay("SPECTRUMHOG %s  HELP" % VERSION, [], footer="Esc close")
-            self._refresh_help_overlay()
-        elif kind == "log":
-            self.overlay = widgets.Overlay("LOG", [], width=min(self.scr.w - 4, 100),
-                                           footer="Esc close", follow_end=True)
-            self._refresh_log_overlay()
-        elif kind == "survey":
-            self.overlay = widgets.Overlay("PASSIVE WI-FI SURVEY", self._survey_lines(),
-                                           width=min(self.scr.w - 4, 66), footer="Enter scan  Esc close")
-        elif kind == "radio":
-            self.engine.post("radio_status")
-            self.overlay = widgets.Overlay("RADIO DIAGNOSTICS", [])
-            self._refresh_radio_overlay()
-        elif kind == "aps":
-            with self.lock:
-                aps = list(s.aps)
-            self._menu_aps = aps
-            self.overlay = widgets.Overlay("WI-FI NETWORKS (%d)" % len(aps), [], width=min(self.scr.w - 4, 80),
-                                           footer="Enter tune  Esc close", selectable=bool(aps), select_min=1 if aps else 0)
-            self._refresh_ap_overlay()
-        elif kind == "capture":
-            self.overlay = widgets.Overlay("CAPTURE I/Q", self._capture_lines(),
-                footer="Enter capture  Esc cancel")
-        elif kind == "rds":
-            if "FM" not in s.profile.modes:
-                self.say("RDS needs AIO v2 broadcast FM audio (4)")
-                return
-            if self._input_mode() != "FM":
-                self.say("RDS data shows while listening to FM audio (4)")
-                return
-            self.overlay = widgets.Overlay("RDS", [], width=min(self.scr.w - 4, 72), footer="Esc close")
-            self._refresh_rds_overlay()
-        elif kind == "aircraft":
-            rows = self._aircraft_rows()
-            self._select_aircraft(rows)
-            if self._aircraft_selected is None:
-                self.say("No recent aircraft to inspect")
-                return
-            self._aircraft_detail = self._aircraft_selected
-            self.overlay = widgets.Overlay("AIRCRAFT " + self._aircraft_detail.upper(), [],
-                                           width=min(self.scr.w - 4, 82), footer="Up/Down scroll  Esc close")
-            self._refresh_aircraft_overlay()
-        elif kind == "aircraft_stats":
-            if "ADSB" not in s.profile.modes:
-                self.say("Aircraft statistics need AIO v2 RTL-SDR")
-                return
-            self.overlay = widgets.Overlay("AIRCRAFT SESSION", [], width=min(self.scr.w - 4, 82),
-                                           footer="Up/Down scroll  x reset  Esc close")
-            self._refresh_aircraft_stats_overlay()
-        elif kind == "signals":
-            sigs = list(self.signals)
-            self._menu_signals = sigs
-            self.overlay = widgets.Overlay("SIGNALS (%d)" % len(sigs), [],
-                                           selectable=bool(sigs), select_min=1 if sigs else 0)
-            self._refresh_signal_overlay()
-        elif kind == "channels":
-            chans = list(self.channels)
-            self._menu_channels = chans
-            self._menu_meas_key = self._visible_meas_key
-            title, lines = self._channel_lines()
-            self.overlay = widgets.Overlay(title, lines, width=min(self.scr.w - 4, 48),
-                                           footer="Enter tune  Esc close",
-                                           selectable=bool(chans), select_min=1 if chans else 0)
-        self.overlay_kind = kind
+        if self.panel is not None:
+            self.panel.close("replace")
+        self.panel = candidate
+        candidate.open()
 
     def _feature_groups(self):
         # Display the committed receiver state, while dispatch separately uses
@@ -861,77 +752,16 @@ class App:
             self._feature_signature = signature
         return self._feature_catalogue
 
-    def _handle_feature_key(self, key):
-        menu = self.overlay
-        if key in ("ESC", "q", "/", "F2"):
-            self._feature_group = menu.group_name
-            self.overlay = None
-            self.overlay_kind = ""
-        elif key in ("LEFT", "RIGHT", "TAB"):
-            menu.change_group(-1 if key == "LEFT" else 1)
-        elif key in ("UP", "DOWN", "PGUP", "PGDN", "HOME", "END"):
-            page = menu.page_rows(self.scr)
-            menu.move({"UP": -1, "DOWN": 1, "PGUP": -page, "PGDN": page,
-                       "HOME": -10 ** 9, "END": 10 ** 9}[key])
-        else:
-            action = menu.action if key == "ENTER" else next(
-                (action for action in menu.actions if action.key == key), None)
-            if action is None:
-                return
-            # Resolve the rendered identity, semantic state and availability
-            # against the effective input mode. Execute that definition directly
-            # so the key cannot acquire another meaning after validation.
-            context = actions.snapshot(self)
-            definition = actions.resolve_rendered(context, action)
-            if (self._feature_context != (context.profile.key, context.mode) or definition is None):
-                menu.refresh(self._feature_groups())
-                self._feature_context = (self.state.profile.key, self.state.mode)
-                return
-            self._feature_group = menu.group_name
-            self.overlay = None
-            self.overlay_kind = ""
-            definition.handler(self, action.key)
+    def _validate_panel(self):
+        panel = self.panel
+        if panel is not None and panel.invalidates_on_change and not panel.valid():
+            panel.close("invalid")
 
     def _refresh_overlay(self):
-        """Reflow panel content before drawing or applying scroll commands."""
-        scr, s = self.scr, self.state
-        profile, mode = s.profile, s.mode
-        if self.overlay_kind == "features":
-            self.overlay.refresh(self._feature_groups())
-            self._feature_context = (profile.key, mode)
-        elif self.overlay_kind == "help" and (self._help_width != scr.w or self._help_mode != mode
-                                              or self._help_profile != profile.key):
-            # Two columns were chosen for the width at opening time; a
-            # narrower terminal clipped the right column. Auto-detection
-            # can also change receivers while help is already open.
-            self._refresh_help_overlay()
-        elif self.overlay_kind == "radio":
-            self._refresh_radio_overlay()
-        elif self.overlay_kind == "survey":
-            self.overlay.width = min(scr.w - 4, 66)
-            self.overlay.lines = self._survey_lines()
-        elif self.overlay_kind == "log":
-            self._refresh_log_overlay()
-        elif self.overlay_kind == "aps":
-            self._refresh_ap_overlay()
-        elif self.overlay_kind == "capture":
-            self.overlay.lines = self._capture_lines()
-        elif self.overlay_kind == "rds":
-            self._refresh_rds_overlay()
-        elif self.overlay_kind == "channels":
-            self._refresh_channel_overlay()
-        elif self.overlay_kind == "signals":
-            self._refresh_signal_overlay()
-        elif self.overlay_kind == "signal_info":
-            self._refresh_signal_info()
-        elif self.overlay_kind == "vtx":
-            self._refresh_vtx_overlay()
-        elif self.overlay_kind == "airband":
-            self._refresh_airband_overlay()
-        elif self.overlay_kind == "aircraft":
-            self._refresh_aircraft_overlay()
-        elif self.overlay_kind == "aircraft_stats":
-            self._refresh_aircraft_stats_overlay()
+        """Reflow the active controller without repeating opening effects."""
+        self._validate_panel()
+        if self.panel is not None:
+            self.panel.refresh()
 
     def _refresh_radio_overlay(self):
         self.overlay.width = min(self.scr.w - 4, 66)
@@ -967,11 +797,11 @@ class App:
         body_width = self.overlay.width - 4
         if body_width >= 55:
             lines = ["%-17s %6s %5s %4s  %s" % ("BSSID", "MHz", "dBm", "BW", "SSID")]
-            lines += ["%-17s %6d %5d %4d  %s" % (a[0], a[1], a[2], a[3], a[4]) for a in self._menu_aps]
+            lines += ["%-17s %6d %5d %4d  %s" % (a[0], a[1], a[2], a[3], a[4]) for a in self.panel.items]
         else:
             lines = [" MHz  dBm SSID"]
-            lines += ["%4d %4d %s" % (a[1], a[2], a[4] or "(hidden)") for a in self._menu_aps]
-        if not self._menu_aps:
+            lines += ["%4d %4d %s" % (a[1], a[2], a[4] or "(hidden)") for a in self.panel.items]
+        if not self.panel.items:
             lines.append("no survey yet: press 5")
         self.overlay.lines = lines
 
@@ -984,7 +814,7 @@ class App:
         if self.state.profile.key == "c5":
             hints.append(("6 video", 2))
         self.overlay.footer = widgets.fit_hints(hints, width - 4)
-        if not self._menu_signals:
+        if not self.panel.items:
             text = "Use spectrum mode for signals." if self.state.mode == "BLE" else "nothing above the noise floor"
             self.overlay.lines = wrap_lines([text], body)
             return
@@ -996,7 +826,7 @@ class App:
         if body >= 62:
             header += "  near"
         lines = [header]
-        for i, p in enumerate(self._menu_signals, 1):
+        for i, p in enumerate(self.panel.items, 1):
             hint = getattr(p, "hint", None)
             line = "%2d %9.3f %-10s" % (i, p.mhz, hint.label if hint else "--")
             if body >= 40:
@@ -1009,15 +839,12 @@ class App:
         self.overlay.lines = lines
 
     def _open_signal_info(self, peak):
-        self._signal_detail = peak
-        # Return to the displayed evidence, even if acquisition has moved on.
-        self._signal_list_overlay = self.overlay
-        self.overlay = widgets.Overlay("CARRIER TYPE EVIDENCE", [], footer="Up/Down scroll  Esc signals")
-        self.overlay_kind = "signal_info"
-        self._refresh_signal_info()
+        # Details retain the original frozen list and its scroll position.
+        self.panel = panels.SignalInfoPanel(self, peak=peak, parent=self.panel)
+        self.panel.open()
 
     def _refresh_signal_info(self):
-        p = self._signal_detail
+        p = self.panel.peak
         self.overlay.width = min(self.scr.w - 4, 76)
         lines = [widgets.fmt_mhz(p.mhz, 6),
                  "Level %+.0f dB | SNR %.0f dB | width %.1f kHz" % (
@@ -1344,10 +1171,10 @@ class App:
                         else "Esc / L resume 1090 MHz")
 
     def _channel_lines(self):
-        chans = self._menu_channels
+        chans = self.panel.items
         with self.lock:
             count, fractions, incomplete = self._occ.snapshot(
-                self._menu_meas_key, [c.number for c in chans], time.monotonic())
+                self.panel.measurement_key, [c.number for c in chans], time.monotonic())
             mode = self.state.mode
         title = "CHANNELS (%d)  %d/%ds spectra%s" % (
             len(chans), count, int(measure.OCC_WINDOW_S), " incomplete" if incomplete else "")
@@ -1368,18 +1195,10 @@ class App:
         return title, lines
 
     def _refresh_channel_overlay(self):
-        selected = self.overlay.selected - 1
-        number = self._menu_channels[selected].number if 0 <= selected < len(self._menu_channels) else None
-        self._menu_channels = list(self.channels)
-        self._menu_meas_key = self._visible_meas_key
         self.overlay.width = min(self.scr.w - 4, 48)
         self.overlay.footer = widgets.fit_hints(
             (("Enter tune", 0), ("Esc close", 0)), self.overlay.width - 4)
         self.overlay.title, self.overlay.lines = self._channel_lines()
-        self.overlay.selectable = bool(self._menu_channels)
-        self.overlay.select_min = 1 if self._menu_channels else 0
-        self.overlay.selected = next((i for i, c in enumerate(self._menu_channels, 1) if c.number == number),
-                                     self.overlay.select_min)
 
     def _measurement_applies(self, measurement, mode, band, centre, gain, bandwidth, rate, nfft, navg, continuous):
         if measurement is None:
@@ -1490,166 +1309,8 @@ class App:
                 if key != "." or "." not in self.tune_entry:
                     self.tune_entry += key
             return
-        if self.overlay:
-            if self.overlay_kind == "features":
-                self._handle_feature_key(key)
-                return
-            if self.overlay_kind == "airband":
-                if key in ("ESC", "q", "L"):
-                    e.post("aircraft_listen", False)
-                    self.overlay = None
-                    self.overlay_kind = ""
-                elif key in ("LEFT", "RIGHT", "UP", "DOWN", "PGUP", "PGDN", "HOME", "END"):
-                    e.post("aircraft_comms_step", key)
-                elif key == "s":
-                    e.post("aircraft_scan")
-                elif key == "v":
-                    e.post("aircraft_speech_scan")
-                elif key == "n":
-                    e.post("aircraft_scan_skip")
-                elif key == "N":
-                    e.post("aircraft_scan_next")
-                elif key == "r":
-                    e.post("aircraft_scan_clear")
-                elif key == "d":
-                    e.post("aircraft_scan_delay")
-                elif key == "p":
-                    self._set_airband_saved(not self._airband_saved)
-                elif key == "R":
-                    self._reload_airband_channels()
-                elif key in ("?", "h", "F1"):
-                    self._airband_help = not self._airband_help
-                    self._airband_page = 0
-                    self._airband_recall = {}
-                elif key == "TAB":
-                    self._airband_page += 1
-                elif key in self._airband_recall:
-                    self._tune_airband(self._airband_recall[key])
-                elif key == "f":
-                    self.tune_entry = ""
-                elif key in ("-", "+", "="):
-                    e.post("fm_volume", -0.1 if key == "-" else 0.1)
-                elif key == "m":
-                    e.post("fm_mute")
-                elif key in (",", "."):
-                    e.post("voice_squelch", -1 if key == "," else 1)
-                elif key == "e":
-                    e.post("rf_denoise")
-                elif key == "C":
-                    e.post("audio_record")
-                elif key == "B":
-                    e.post("aircraft_buffer")
-                elif key in ("[", "]", "{", "}", "\\"):
-                    e.post("aircraft_replay", key)
-                elif key in ("g", "G", "SPACE"):
-                    e.post("control", key)
-                elif key == "a":
-                    e.post("gain", None)
-                return
-            if self.overlay_kind == "vtx":
-                if key in ("ESC", "q", "ENTER"):
-                    e.post("vtx_close")
-                    self.overlay = None
-                    self.overlay_kind = ""
-                elif key == "s":
-                    e.post("vtx_scan")
-                elif key == "n":
-                    e.post("vtx_seek")
-                elif key == "d":
-                    e.post("vtx_dwell")
-                elif key in ("LEFT", "RIGHT"):
-                    e.post("vtx_channel", -1 if key == "LEFT" else 1)
-                elif key in ("UP", "DOWN"):
-                    e.post("vtx_step", 1 if key == "UP" else -1)
-                elif key == "f":
-                    self.tune_entry = ""
-                elif key in ("g", "G", "SPACE"):
-                    e.post("control", key)
-                elif key == "a":
-                    e.post("gain", None)
-                return
-            if (self.overlay_kind == "signal_info" and key in ("ESC", "q", "ENTER")
-                    and self._signal_list_overlay is not None):
-                self.overlay = self._signal_list_overlay
-                self._signal_list_overlay = None
-                self.overlay_kind = "signals"
-                self._refresh_signal_overlay()
-            elif key in ("ESC", "q"):
-                self.overlay = None
-            elif self.overlay_kind == "aircraft" and key in ("[", "]", "{", "}", "\\"):
-                self._seek_aircraft(key)
-                self._refresh_aircraft_overlay()
-            elif self.overlay_kind == "aircraft" and key == "SPACE":
-                e.post("control", key)
-            elif self.overlay_kind == "aircraft_stats" and key == "x":
-                self._aircraft_stats.reset()
-                self._aircraft_stats_key = None
-                self._aircraft_observed_document = None
-                self._refresh_aircraft_stats_overlay()
-                self.say("Aircraft statistics reset")
-            elif self.overlay_kind == "aircraft" and key in ("LEFT", "RIGHT"):
-                rows = self._aircraft_rows()
-                if rows:
-                    step = -1 if key == "LEFT" else 1
-                    index = next((i for i, row in enumerate(rows) if row["hex"] == self._aircraft_detail),
-                                 len(rows) if step < 0 else -1)
-                    address = rows[max(0, min(len(rows) - 1, index + step))]["hex"]
-                    if address != self._aircraft_detail:
-                        self._aircraft_selected = self._aircraft_detail = address
-                        self.overlay.scroll = 0
-                    self._refresh_aircraft_overlay()
-            elif self.overlay_kind == "signals" and key == "i":
-                idx = self.overlay.selected - 1
-                if self.overlay.selectable and 0 <= idx < len(self._menu_signals):
-                    self._open_signal_info(self._menu_signals[idx])
-            elif self.overlay_kind == "signals" and key == "6":
-                idx = self.overlay.selected - 1
-                if self.overlay.selectable and 0 <= idx < len(self._menu_signals):
-                    self.open_overlay("vtx", self._menu_signals[idx].mhz)
-            elif self.overlay_kind == "radio" and key in ("r", "l", "S"):
-                if key == "r":
-                    e.post("radio_status")
-                elif s.profile.key == "c5":
-                    if key == "S":
-                        self.open_overlay("survey")
-                    else:
-                        e.post("led_toggle")
-            elif self.overlay_kind == "survey" and key in ("b", "d", "LEFT", "RIGHT"):
-                e.post("survey_control", key)
-            elif key in ("UP", "DOWN", "PGUP", "PGDN", "HOME", "END"):
-                self._refresh_overlay()
-                page = self.overlay.page_rows(self.scr)
-                step = {"UP": -1, "DOWN": 1, "PGUP": -page, "PGDN": page,
-                        "HOME": -10 ** 9, "END": 10 ** 9}[key]
-                if self.overlay.selectable:
-                    self.overlay.move(step)
-                else:
-                    self.overlay.scroll_by(step, page_rows=page)
-                    if self.overlay_kind == "log" and key == "END":
-                        self.overlay.user_scrolled = False
-            elif key == "ENTER":
-                if self.overlay_kind == "survey":
-                    self._post_mode("WIFI")
-                    self.say("Wi-Fi survey running...")
-                elif self.overlay_kind == "capture":
-                    if s.connected:
-                        e.post("capture", 16384, *self._capture_settings)
-                        self.say("capturing...")
-                    else:
-                        self.say("no radio to capture from")
-                elif self.overlay_kind == "aps" and self.overlay.selectable and self.overlay.selected >= 1:
-                    idx = self.overlay.selected - 1
-                    if 0 <= idx < len(self._menu_aps):
-                        self._tune_mhz(self._menu_aps[idx][1])
-                elif self.overlay_kind == "signals" and self.overlay.selectable and self.overlay.selected >= 1:
-                    idx = self.overlay.selected - 1
-                    if 0 <= idx < len(self._menu_signals):
-                        self._tune_mhz(self._menu_signals[idx].mhz)
-                elif self.overlay_kind == "channels" and self.overlay.selectable and self.overlay.selected >= 1:
-                    idx = self.overlay.selected - 1
-                    if 0 <= idx < len(self._menu_channels):
-                        self._tune_mhz(self._menu_channels[idx].mhz)
-                self.overlay = None
+        if self.panel is not None:
+            self.panel.handle_key(key)
             return
         actions.dispatch(self, key)
 
@@ -2134,12 +1795,7 @@ class App:
         if survey_time and survey_time != getattr(self, "_seen_survey", 0.0):
             self._seen_survey = survey_time
             self.say("survey: %d networks" % len(aps))
-        if (self.overlay is not None and self.overlay_kind == "airband"
-                and mode != "ADSB" and self._input_mode() != "ADSB"):
-            # The engine left aircraft mode (a queued command or a fault);
-            # the panel must not claim a listen that is no longer running.
-            self.overlay = None
-            self.overlay_kind = ""
+        self._validate_panel()
         if mode in ("PANO", "WIFI"):
             spec, sf0, sf1, gen = pano, pano_f0, pano_f1, pano_rows
             measurement = pano_measurement
@@ -2335,9 +1991,10 @@ class App:
             # A long message is cut inside the frame, not drawn over its border.
             t = " %s " % self.toast
             scr.put(max(2, scr.w - 2 - len(t)), 2, t, theme.BLACK, theme.YELLOW, True, maxw=scr.w - 4)
-        if self.overlay:
+        if self.panel is not None:
             self._refresh_overlay()
-            self.overlay.draw(scr)
+            if self.panel is not None:
+                self.panel.draw()
         scr.flush()
 
     def _draw_spectrum_area(self, x, y, w, h, mode, band, pano, pano_peak, live, live_peak,
@@ -2743,6 +2400,8 @@ class App:
                     if frames is not None and self.frame >= frames:
                         break
             finally:
+                if self.panel is not None:
+                    self.panel.close("shutdown")
                 self._aircraft_audio.cancel()
                 self.engine.post("quit")
                 if dump:

@@ -169,14 +169,14 @@ class AcquisitionMeasurementsTests(unittest.TestCase):
         with patch("hog.app.time.monotonic", return_value=100):
             app.draw()
             app.open_overlay("channels")
-        selected = next(i for i, c in enumerate(app._menu_channels) if c.number == 6)
+        selected = next(i for i, c in enumerate(app.panel.items) if c.number == 6)
         app.overlay.selected = selected + 1
-        self.assertGreater(app._menu_channels[selected].power_db, -30)
+        self.assertGreater(app.panel.items[selected].power_db, -30)
         self.snapshot(app, False, 101)
         with patch("hog.app.time.monotonic", return_value=101):
             app.draw()
-        self.assertEqual(app._menu_channels[app.overlay.selected - 1].number, 6)
-        self.assertAlmostEqual(app._menu_channels[app.overlay.selected - 1].power_db, -60)
+        self.assertEqual(app.panel.items[app.overlay.selected - 1].number, 6)
+        self.assertAlmostEqual(app.panel.items[app.overlay.selected - 1].power_db, -60)
         self.assertIn("50%", app.overlay.lines[app.overlay.selected])
         self.assertIn("2/8s spectra", app.overlay.title)
 

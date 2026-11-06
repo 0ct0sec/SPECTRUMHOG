@@ -305,12 +305,12 @@ class UiLayoutRegressions(unittest.TestCase):
             app.state.pano, app.state.pano_f0, app.state.pano_f1, "pano", time.monotonic())
         app.draw()
         app.open_overlay("channels")
-        app.overlay.selected = next(i for i, channel in enumerate(app._menu_channels, 1)
+        app.overlay.selected = next(i for i, channel in enumerate(app.panel.items, 1)
                                     if channel.number == 6)
         for size in ((40, 12), (124, 27), (40, 24)):
             app.scr.resize(size)
             app.draw()
-            channel = app._menu_channels[app.overlay.selected - 1]
+            channel = app.panel.items[app.overlay.selected - 1]
             self.assertEqual(channel.number, 6)
             line = app.overlay.lines[app.overlay.selected]
             self.assertIn("100%", line)

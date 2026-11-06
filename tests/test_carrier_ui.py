@@ -106,7 +106,7 @@ class CarrierUITests(unittest.TestCase):
                 app.handle_key("s")
                 app.handle_key("DOWN")
                 original = app.overlay
-                chosen = app._menu_signals[1].mhz
+                chosen = app.panel.items[1].mhz
                 app.handle_key("i")
                 self.acquire(app, [])
                 app.scr.resize((40, 12))

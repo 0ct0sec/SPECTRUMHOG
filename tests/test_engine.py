@@ -819,7 +819,7 @@ class TuningKeyTests(unittest.TestCase):
         app.handle_key("CTRL-C")
         self.assertTrue(app.quit)
         app.quit = False
-        app.overlay = None
+        app.panel.close("user")
         app.handle_key("f")
         app.handle_key("2")
         self.assertEqual(app.tune_entry, "2")

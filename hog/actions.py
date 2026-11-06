@@ -718,9 +718,84 @@ ENTRY_ACTIONS = (
 )
 
 
+PANEL_SCROLL_KEYS = ("UP", "DOWN", "PGUP", "PGDN", "HOME", "END")
+
+def _panel_actions():
+    """Controls owned by the ordinary panel controllers."""
+    ordinary = ("help", "log", "radio", "survey", "capture", "rds", "aps", "signals",
+                "channels", "signal_info", "aircraft", "aircraft_stats")
+    closable = ("help", "log", "radio", "rds", "aircraft", "aircraft_stats")
+    return (
+        ActionDef("panel.close", ("ESC", "q"), "Navigation", 0, "Close panel",
+                  "Return to the underlying view.", lambda app, key: app.panel.close("user"),
+                  eligible=owners(*ordinary), visible=never),
+        ActionDef("panel.dismiss", ("ENTER",), "Navigation", 1, "Close panel",
+                  "Return to the underlying view.", lambda app, key: app.panel.close("user"),
+                  eligible=owners(*closable), visible=never),
+        ActionDef("panel.scroll", PANEL_SCROLL_KEYS, "Navigation", 2, "Select / scroll",
+                  "Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row.",
+                  lambda app, key: app.panel.navigate(key), eligible=owners(*ordinary), visible=never),
+        ActionDef("menu.close", ("ESC", "q", "/", "F2"), "Navigation", 0, "Close feature menu",
+                  "Return to the view without running the selected action.", eligible=owners("features"), visible=never),
+        ActionDef("menu.group", ("LEFT", "RIGHT", "TAB"), "Navigation", 1, "Change workflow",
+                  "Left chooses the previous workflow; Right and Tab choose the next.",
+                  eligible=owners("features"), visible=never),
+        ActionDef("menu.select", PANEL_SCROLL_KEYS, "Navigation", 2, "Select action",
+                  "Up/Down select a row; Page Up/Down move a page; Home/End choose the first/last action.",
+                  eligible=owners("features"), visible=never),
+        ActionDef("menu.activate", ("ENTER",), "Navigation", 3, "Run selected action",
+                  "Run the selected action, or press its displayed key in the current workflow.",
+                  eligible=owners("features"), visible=never),
+        ActionDef("list.tune", ("ENTER",), "Receiver", 0, "Tune selected row",
+                  "Tune the frozen selected signal, network or channel and close the panel.",
+                  lambda app, key: app.panel.tune(), eligible=owners("signals", "aps", "channels"), visible=never),
+        ActionDef("signal.info", ("i",), "Spectrum", 0, "Carrier type evidence",
+                  "Inspect the selected signal's measured evidence; return to the same list.",
+                  lambda app, key: app.panel.details(), eligible=owners("signals"), visible=never),
+        ActionDef("signal.video", ("6",), "Decoders", 1, "Video at selected signal",
+                  "Open video at the selected signal's frequency; requires C5.",
+                  lambda app, key: app.panel.video(), eligible=owners("signals"), visible=never),
+        ActionDef("signal.return", ("ENTER",), "Navigation", 1, "Return to signals",
+                  "Restore the original signal list, selection and scroll position.",
+                  lambda app, key: app.panel.close("user"), eligible=owners("signal_info"), visible=never),
+        ActionDef("radio.refresh", ("r",), "Receiver", 0, "Refresh diagnostics",
+                  "Request receiver status again; briefly stops streams.", post("radio_status"),
+                  eligible=owners("radio"), visible=never),
+        ActionDef("radio.led", ("l",), "Receiver", 1, "Toggle LED",
+                  "Toggle the receiver's indicator LED.", post("led_toggle"),
+                  eligible=lambda c: c.owner == "radio" and c.profile.key == "c5", visible=never),
+        ActionDef("radio.survey", ("S",), "Wi-Fi", 2, "Survey settings",
+                  "Open the saved survey settings.", lambda app, key: app.open_overlay("survey"),
+                  eligible=lambda c: c.owner == "radio" and c.profile.key == "c5", visible=never),
+        ActionDef("survey.control", ("b", "d", "LEFT", "RIGHT"), "Wi-Fi", 0, "Survey settings",
+                  "b cycles bands; Left/Right choose a channel; d cycles dwell time.",
+                  lambda app, key: app.engine.post("survey_control", key), eligible=owners("survey"), visible=never),
+        ActionDef("survey.start", ("ENTER",), "Wi-Fi", 1, "Start survey",
+                  "Start a passive Wi-Fi scan using the selected settings.",
+                  lambda app, key: app.panel.scan(), eligible=owners("survey"), visible=never),
+        ActionDef("capture.confirm", ("ENTER",), "Session", 0, "Capture I/Q",
+                  "Save the displayed capture settings as 16k I/Q samples (SigMF).",
+                  lambda app, key: app.panel.capture(), eligible=owners("capture"), visible=never),
+        ActionDef("aircraft.detail.replay", ("[", "]", "{", "}", "\\"), "Aircraft", 0, "Replay aircraft history",
+                  "[ / ] move -/+10 seconds; { / } move -/+60 seconds; \\ returns to live aircraft reports.",
+                  lambda app, key: app.panel.seek(key), eligible=owners("aircraft"), visible=never),
+        ActionDef("aircraft.detail.pause", ("SPACE",), "Aircraft", 1, "Pause / resume reception",
+                  "Pause or resume acquisition while inspecting this aircraft.", post("control", "SPACE"),
+                  eligible=owners("aircraft"), visible=never),
+        ActionDef("aircraft.detail.select", ("LEFT", "RIGHT"), "Aircraft", 2, "Previous / next aircraft",
+                  "Inspect the previous or next aircraft in the current ordering.",
+                  lambda app, key: app.panel.select_aircraft(key), eligible=owners("aircraft"), visible=never),
+        ActionDef("aircraft.stats.reset", ("x",), "Aircraft", 0, "Reset session statistics",
+                  "Clear the session's accumulated aircraft statistics.",
+                  lambda app, key: app.panel.reset(), eligible=owners("aircraft_stats"), visible=never),
+    )
+
+
+PANEL_ACTIONS = _panel_actions()
+
 def all_actions():
     """Return the immutable control catalogue without constructing an application."""
-    return MAIN_ACTIONS + STREAM_ACTIONS + ENTRY_ACTIONS
+    return MAIN_ACTIONS + STREAM_ACTIONS + ENTRY_ACTIONS + PANEL_ACTIONS
 
 
 def eligible_actions(context):

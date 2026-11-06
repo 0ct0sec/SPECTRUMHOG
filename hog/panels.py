@@ -1,0 +1,504 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Panel lifecycles and local navigation, composed around drawing widgets.
+
+A controller owns the workflow; its ``view`` only paints and scrolls. Receiver
+commands still pass through the application's helpers and the action catalogue.
+"""
+from __future__ import annotations
+
+from . import airband_view, navigation, ui_controls, widgets
+
+
+from .actions import PANEL_SCROLL_KEYS as SCROLL_KEYS
+
+
+class Panel:
+    kind = ""
+    title = ""
+    renderer = None
+    width = None
+    footer = "Esc close"
+    invalidates_on_change = False
+
+    def __init__(self, app, *, parent=None, mhz=None):
+        self.app = app
+        self.parent = parent
+        self.profile_key = app.state.profile.key
+        self.mode = app._input_mode()
+        self.opened = False
+        self.closed = False
+        self.view = widgets.Overlay(self.title, [], width=self.width, footer=self.footer)
+
+    @classmethod
+    def validate(cls, app, mhz=None):
+        return True
+
+    def valid(self):
+        return (self.app.state.profile.key == self.profile_key
+                and self.app._input_mode() == self.mode)
+
+    def open(self):
+        if not self.opened:
+            self.opened = True
+            self.on_open()
+        self.refresh()
+
+    def on_open(self):
+        pass
+
+    def refresh(self):
+        if self.renderer:
+            getattr(self.app, self.renderer)()
+
+    def handle_key(self, key):
+        from . import actions
+        actions.dispatch(self.app, key, owner=self.kind)
+
+    def navigate(self, key):
+        self.refresh()
+        view = self.view
+        page = view.page_rows(self.app.scr)
+        step = {"UP": -1, "DOWN": 1, "PGUP": -page, "PGDN": page,
+                "HOME": -10 ** 9, "END": 10 ** 9}[key]
+        if view.selectable:
+            view.move(step)
+        else:
+            view.scroll_by(step, page_rows=page)
+            if view.follow_end and key == "END":
+                view.user_scrolled = False
+
+    def handle_mouse(self, btn, col, row, down):
+        if down:
+            wheel = btn & ~0b11100
+            if wheel in (64, 65):
+                self.handle_key("UP" if wheel == 64 else "DOWN")
+
+    def draw(self):
+        self.view.draw(self.app.scr)
+
+    def close(self, reason):
+        if self.closed:
+            return
+        self.closed = True
+        self.on_close(reason)
+        if self.app.panel is self:
+            self.app.panel = None
+
+    def on_close(self, reason):
+        pass
+
+
+class FeaturePanel(Panel):
+    kind = "features"
+
+    def __init__(self, app, **options):
+        super().__init__(app, **options)
+        group = app._feature_group or ui_controls.active_workflow(app.state.profile.key, app.state.mode)
+        self.view = navigation.FeatureMenu(app._feature_groups(), group)
+
+    def refresh(self):
+        self.view.refresh(self.app._feature_groups())
+        self.app._feature_context = (self.app.state.profile.key, self.app.state.mode)
+
+    def handle_key(self, key):
+        app, menu = self.app, self.view
+        if key in ("ESC", "q", "/", "F2"):
+            self.close("user")
+        elif key in ("LEFT", "RIGHT", "TAB"):
+            menu.change_group(-1 if key == "LEFT" else 1)
+        elif key in SCROLL_KEYS:
+            page = menu.page_rows(app.scr)
+            menu.move({"UP": -1, "DOWN": 1, "PGUP": -page, "PGDN": page,
+                       "HOME": -10 ** 9, "END": 10 ** 9}[key])
+        else:
+            action = menu.action if key == "ENTER" else next(
+                (action for action in menu.actions if action.key == key), None)
+            if action is None:
+                return
+            from . import actions
+            context = actions.snapshot(app)
+            definition = actions.resolve_rendered(context, action)
+            # Compare the rendered semantic state as well as identity: a queued
+            # mode change must not turn frequency entry into a filter toggle.
+            if (app._feature_context != (context.profile.key, context.mode) or definition is None):
+                self.refresh()
+                return
+            self.close("action")
+            definition.handler(app, action.key)
+
+    def handle_mouse(self, btn, col, row, down):
+        if down and btn & ~0b11100 == 0:
+            self.view.click(col, row, (self.app.scr.w, self.app.scr.h))
+        else:
+            super().handle_mouse(btn, col, row, down)
+
+    def on_close(self, reason):
+        self.app._feature_group = self.view.group_name
+
+
+class HelpPanel(Panel):
+    kind = "help"
+    renderer = "_refresh_help_overlay"
+
+    def refresh(self):
+        app = self.app
+        if (not self.view.lines or app._help_width != app.scr.w or app._help_mode != app.state.mode
+                or app._help_profile != app.state.profile.key):
+            super().refresh()
+
+
+class LogPanel(Panel):
+    kind = "log"
+    title = "LOG"
+    renderer = "_refresh_log_overlay"
+
+    def __init__(self, app, **options):
+        super().__init__(app, **options)
+        self.view.follow_end = True
+
+
+class RadioPanel(Panel):
+    kind = "radio"
+    title = "RADIO DIAGNOSTICS"
+    renderer = "_refresh_radio_overlay"
+
+    def on_open(self):
+        self.app.engine.post("radio_status")
+
+
+class SurveyPanel(Panel):
+    kind = "survey"
+    title = "PASSIVE WI-FI SURVEY"
+    footer = "Enter scan  Esc close"
+
+    @classmethod
+    def validate(cls, app, mhz=None):
+        if "WIFI" not in app.state.profile.modes:
+            app.say("Wi-Fi survey is unavailable on AIO v2")
+            return False
+        return True
+
+    def refresh(self):
+        self.view.width = min(self.app.scr.w - 4, 66)
+        self.view.lines = self.app._survey_lines()
+
+    def scan(self):
+        self.app._post_mode("WIFI")
+        self.app.say("Wi-Fi survey running...")
+        self.close("action")
+
+
+class CapturePanel(Panel):
+    kind = "capture"
+    title = "CAPTURE I/Q"
+    footer = "Enter capture  Esc cancel"
+
+    def refresh(self):
+        self.view.lines = self.app._capture_lines()
+
+    def capture(self):
+        app = self.app
+        if app.state.connected:
+            app.engine.post("capture", 16384, *app._capture_settings)
+            app.say("capturing...")
+        else:
+            app.say("no radio to capture from")
+        self.close("action")
+
+
+class RDSPanel(Panel):
+    kind = "rds"
+    title = "RDS"
+    renderer = "_refresh_rds_overlay"
+
+    @classmethod
+    def validate(cls, app, mhz=None):
+        if "FM" not in app.state.profile.modes:
+            app.say("RDS needs AIO v2 broadcast FM audio (4)")
+            return False
+        if app._input_mode() != "FM":
+            app.say("RDS data shows while listening to FM audio (4)")
+            return False
+        return True
+
+    def valid(self):
+        return super().valid() and self.app._input_mode() == "FM"
+
+
+class ListPanel(Panel):
+    """One frozen row identity per item; scrolling and tuning share one path."""
+    title = ""
+    footer = "Enter tune  Esc close"
+
+    def __init__(self, app, **options):
+        super().__init__(app, **options)
+        self.items = tuple(self.freeze())
+        self.view.title = "%s (%d)" % (self.title, len(self.items))
+        self.view.selectable = bool(self.items)
+        self.view.selected = self.view.select_min = 1 if self.items else 0
+
+    def freeze(self):
+        return ()
+
+    @property
+    def selected_item(self):
+        index = self.view.selected - 1
+        return self.items[index] if self.view.selectable and 0 <= index < len(self.items) else None
+
+    def frequency(self, item):
+        return item.mhz
+
+    def tune(self):
+        item = self.selected_item
+        if item is not None:
+            self.app._tune_mhz(self.frequency(item))
+        self.close("action")
+
+
+class NetworksPanel(ListPanel):
+    kind = "aps"
+    title = "WI-FI NETWORKS"
+    renderer = "_refresh_ap_overlay"
+    validate = SurveyPanel.validate
+
+    def freeze(self):
+        with self.app.lock:
+            return tuple(self.app.state.aps)
+
+    def frequency(self, item):
+        return item[1]
+
+
+class SignalsPanel(ListPanel):
+    kind = "signals"
+    title = "SIGNALS"
+    renderer = "_refresh_signal_overlay"
+
+    def freeze(self):
+        return self.app.signals
+
+    def details(self):
+        if self.selected_item is not None:
+            self.app._open_signal_info(self.selected_item)
+
+    def video(self):
+        if self.selected_item is not None:
+            self.app.open_overlay("vtx", self.selected_item.mhz)
+
+
+class ChannelsPanel(ListPanel):
+    kind = "channels"
+    title = "CHANNELS"
+    renderer = "_refresh_channel_overlay"
+
+    @classmethod
+    def validate(cls, app, mhz=None):
+        if app.state.profile.key == "aiov2":
+            app.say("Wi-Fi channel occupancy is unavailable on AIO v2")
+            return False
+        return True
+
+    def freeze(self):
+        self.measurement_key = self.app._visible_meas_key
+        return self.app.channels
+
+    def refresh(self):
+        # Fresh measurements can update the fixed rows, but a different span
+        # cannot replace the row the operator selected before pressing Enter.
+        current = {(item.number, item.mhz): item for item in self.app.channels}
+        if self.app._visible_meas_key == self.measurement_key:
+            self.items = tuple(current.get((item.number, item.mhz), item) for item in self.items)
+        super().refresh()
+
+
+class SignalInfoPanel(Panel):
+    kind = "signal_info"
+    title = "CARRIER TYPE EVIDENCE"
+    footer = "Up/Down scroll  Esc signals"
+    renderer = "_refresh_signal_info"
+
+    def __init__(self, app, *, peak, **options):
+        super().__init__(app, **options)
+        self.peak = peak
+
+    def valid(self):
+        return super().valid() and (self.parent is None or self.parent.valid())
+
+    def on_close(self, reason):
+        if reason == "user" and self.parent is not None and not self.parent.closed:
+            self.app.panel = self.parent
+            self.parent.refresh()
+
+
+class AircraftPanel(Panel):
+    kind = "aircraft"
+    title = "AIRCRAFT"
+    footer = "Up/Down scroll  Esc close"
+    renderer = "_refresh_aircraft_overlay"
+
+    @classmethod
+    def validate(cls, app, mhz=None):
+        app._select_aircraft(app._aircraft_rows())
+        if app._aircraft_selected is None:
+            app.say("No recent aircraft to inspect")
+            return False
+        return True
+
+    def on_open(self):
+        self.app._aircraft_detail = self.app._aircraft_selected
+
+    def valid(self):
+        return super().valid() and self.app._input_mode() == "ADSB"
+
+    def seek(self, key):
+        self.app._seek_aircraft(key)
+        self.refresh()
+
+    def select_aircraft(self, key):
+        app = self.app
+        rows = app._aircraft_rows()
+        if rows:
+            step = -1 if key == "LEFT" else 1
+            index = next((i for i, row in enumerate(rows) if row["hex"] == app._aircraft_detail),
+                         len(rows) if step < 0 else -1)
+            address = rows[max(0, min(len(rows) - 1, index + step))]["hex"]
+            if address != app._aircraft_detail:
+                app._aircraft_selected = app._aircraft_detail = address
+                self.view.scroll = 0
+            self.refresh()
+
+
+class AircraftStatsPanel(Panel):
+    kind = "aircraft_stats"
+    title = "AIRCRAFT SESSION"
+    footer = "Up/Down scroll  x reset  Esc close"
+    renderer = "_refresh_aircraft_stats_overlay"
+
+    @classmethod
+    def validate(cls, app, mhz=None):
+        if "ADSB" not in app.state.profile.modes:
+            app.say("Aircraft statistics need AIO v2 RTL-SDR")
+            return False
+        return True
+
+    def reset(self):
+        app = self.app
+        app._aircraft_stats.reset()
+        app._aircraft_stats_key = None
+        app._aircraft_observed_document = None
+        self.refresh()
+        app.say("Aircraft statistics reset")
+
+
+class VideoPanel(Panel):
+    kind = "vtx"
+    invalidates_on_change = True
+    renderer = "_refresh_vtx_overlay"
+
+    def __init__(self, app, *, mhz=None, **options):
+        super().__init__(app, **options)
+        self.mhz = mhz
+        self.ack = None
+        self.view = widgets.VideoOverlay()
+
+    @classmethod
+    def validate(cls, app, mhz=None):
+        if "VTX" not in app.state.profile.modes:
+            app.say("VTX video is unavailable on AIO v2")
+            return False
+        return True
+
+    def on_open(self):
+        self.ack = self.app.engine.post("vtx_open", *(() if self.mhz is None else (self.mhz,)))
+
+    def valid(self):
+        return (self.app.state.profile.key == self.profile_key
+                and (self.ack is None or not self.ack.is_set() or self.app._input_mode() == "VTX"))
+
+    def on_close(self, reason):
+        if reason in ("user", "replace"):
+            self.app.engine.post("vtx_close")
+
+    def handle_key(self, key):
+        from . import actions
+        actions.dispatch(self.app, key, owner=self.kind)
+
+    def handle_mouse(self, btn, col, row, down):
+        pass
+
+
+class AirbandPanel(Panel):
+    kind = "airband"
+    invalidates_on_change = True
+    renderer = "_refresh_airband_overlay"
+
+    def __init__(self, app, **options):
+        super().__init__(app, **options)
+        self.view = airband_view.AirbandOverlay()
+
+    @classmethod
+    def validate(cls, app, mhz=None):
+        if "ADSB" not in app.state.profile.modes:
+            app.say("Airband listening needs AIO v2 RTL-SDR")
+            return False
+        if app._input_mode() != "ADSB":
+            app.say("Airband listening starts from the aircraft view (7)")
+            return False
+        if not app._aircraft_audio.cancel(wait=True):
+            app.say("Aircraft sound output still closing; press L to retry")
+            return False
+        return True
+
+    def on_open(self):
+        app = self.app
+        app.engine.post("aircraft_listen", True)
+        app._airband_help = False
+        app._airband_saved = False
+        app._airband_page = 0
+        app._airband_recall = {}
+        app.toast = ""
+
+    def valid(self):
+        return super().valid() and (self.app.state.mode == "ADSB" or self.app._input_mode() == "ADSB")
+
+    def on_close(self, reason):
+        if reason in ("user", "replace"):
+            self.app.engine.post("aircraft_listen", False)
+
+    def handle_key(self, key):
+        from . import actions
+        actions.dispatch(self.app, key, owner=self.kind)
+
+    def handle_mouse(self, btn, col, row, down):
+        app = self.app
+        if not down:
+            return
+        wheel = btn & ~0b11100
+        if wheel == 0:
+            key = self.view.click(col, row, (app.scr.w, app.scr.h))
+            if key:
+                if key == "p":
+                    app._set_airband_saved(app._airband_click_saved)
+                    return
+                command = app._airband_click_commands.get(key)
+                if command:
+                    app.engine.post(command[0], command[1])
+                else:
+                    self.handle_key(key)
+        elif wheel in (64, 65):
+            self.handle_key("RIGHT" if wheel == 64 else "LEFT")
+
+
+PANEL_TYPES = {cls.kind: cls for cls in (
+    FeaturePanel, HelpPanel, LogPanel, RadioPanel, SurveyPanel, CapturePanel,
+    RDSPanel, NetworksPanel, SignalsPanel, ChannelsPanel, AircraftPanel,
+    AircraftStatsPanel, VideoPanel, AirbandPanel,
+)}
+
+
+def create(app, kind, mhz=None):
+    cls = PANEL_TYPES.get(kind)
+    if cls is None:
+        raise ValueError("Unknown panel: " + kind)
+    return cls(app, mhz=mhz) if cls.validate(app, mhz) else None
+

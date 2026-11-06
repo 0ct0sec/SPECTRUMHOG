@@ -79,9 +79,13 @@ class AppTests(unittest.TestCase):
     def test_first_splash_key_opens_help(self):
         app = self.interactive_app()
         app._read_key = Mock(side_effect=["h", None])
+        painted = []
+        app.draw.side_effect = lambda: painted.append((app.overlay_kind, app.overlay, app.panel))
         app.run(frames=1)
-        self.assertEqual(app.overlay_kind, "help")
-        self.assertIsNotNone(app.overlay)
+        self.assertEqual(painted[0][0], "help")
+        self.assertIsNotNone(painted[0][1])
+        self.assertTrue(painted[0][2].closed)
+        self.assertIsNone(app.panel)
         app.draw.assert_called_once_with()
         self.assert_stopped(app)
 

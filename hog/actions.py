@@ -6,7 +6,7 @@ room to advertise; hiding a hint never removes its keyboard binding.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from typing import Callable
 
 
@@ -63,8 +63,8 @@ class Snapshot:
 
 def snapshot(app, *, owner="main"):
     """Copy presentation fields once; callers execute handlers after releasing the lock."""
-    mode = app._input_mode()
     with app.lock:
+        mode = app._input_mode()
         return Snapshot.from_state(
             app.state, mode=mode, owner=owner, width=app.scr.w,
             spectrum_style=app.spectrum_style, labels=app.show_labels,
@@ -236,8 +236,9 @@ def _range(app, key):
 
 
 def _seek(app, key):
+    mode = app._input_mode()
     done = app.engine.post("fm_seek", -1 if key == "j" else 1)
-    if app._input_mode() not in ("NFM", "AM"):
+    if mode not in ("NFM", "AM"):
         app._mode_request = ("FM", done)
 
 
@@ -573,7 +574,8 @@ MAIN_ACTIONS = (
     ActionDef("radio", ("i",), "Receiver", 9, "Radio diagnostics",
               "Read receiver status; opening this briefly stops streams.", panel("radio")),
     ActionDef("tune.step", ("LEFT", "RIGHT"), "Receiver", 10, "Tune frequency",
-              lambda c: "Step the cursor or centre by " + ("100 kHz." if c.mode == "FM" else "6.25 kHz."
+              lambda c: "Ignored during ADS-B reception; queued mode changes are resolved by the engine." if c.mode == "ADSB" else
+              "Step the cursor or centre by " + ("100 kHz." if c.mode == "FM" else "6.25 kHz."
                           if c.mode in ("NFM", "AM") else "10 kHz." if c.aio else "1 MHz."),
               control, eligible=lambda c: main(c) and c.mode != "BLE", visible=never,
               footer=(hint("←→", _tuning_label, lambda c: 16 if c.audio else 0, _spectrum),)),
@@ -733,6 +735,15 @@ def resolve(context, key):
     return matches[0] if matches else None
 
 
+def resolve_rendered(context, rendered):
+    """Revalidate the painted identity and meaning before a menu action runs."""
+    definition = next((action for action in all_actions() if action.identity == rendered.identity), None)
+    if (definition is not None and definition.eligible(context) and definition.visible(context)
+            and definition.present(context) == rendered):
+        return definition
+    return None
+
+
 def dispatch(app, key, *, owner="main"):
     action = resolve(snapshot(app, owner=owner), key)
     if action is None or action.handler is None:
@@ -743,8 +754,9 @@ def dispatch(app, key, *, owner="main"):
 
 def feature_groups(state, *, spectrum_style="flat", labels=True, map_mode=False,
                    altitude_colours=False, coverage=False):
-    context = Snapshot.from_state(state, spectrum_style=spectrum_style, labels=labels, map_mode=map_mode,
-                                  altitude_colours=altitude_colours, coverage=coverage)
+    options = dict(spectrum_style=spectrum_style, labels=labels, map_mode=map_mode,
+                   altitude_colours=altitude_colours, coverage=coverage)
+    context = replace(state, **options) if isinstance(state, Snapshot) else Snapshot.from_state(state, **options)
     visible = [action for action in all_actions() if action.visible(context)]
     return [(group, [action.present(context) for action in sorted(visible, key=lambda action: action.order)
                      if action.group == group])

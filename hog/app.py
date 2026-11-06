@@ -19,7 +19,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import airband_view, aircraft, aircraft_alerts, aircraft_audio, aircraft_history, aircraft_map, aircraft_map_data, aircraft_stats, aircraft_view, audiorec, carriers, gps, listen_channels, measure, navigation, power, spectrum_view, theme, ui_controls, video, widgets
+from . import actions, airband_view, aircraft, aircraft_alerts, aircraft_audio, aircraft_history, aircraft_map, aircraft_map_data, aircraft_stats, aircraft_view, audiorec, carriers, gps, listen_channels, measure, navigation, power, spectrum_view, theme, ui_controls, video, widgets
 from .engine import (AUDIO_MODES, BLE_ADV, CONTROL_KEYS, Engine, State, VOICE_MAX_MHZ, VOICE_MIN_MHZ, VOICE_MODES,
                      WIFI24, continuous_params, rx_tunable)
 from .proto import clean_text
@@ -844,15 +844,20 @@ class App:
         self.overlay_kind = kind
 
     def _feature_groups(self):
-        s = self.state
-        signature = (s.profile.key, s.mode, s.band, s.paused, s.fm_muted, s.peak_hold, s.audio_record, s.rf_denoise,
-                     s.continuous, s.gain is None, s.ble_hop, self.spectrum_style, self.show_labels,
-                     self._aircraft_map_mode, self._aircraft_altitude_colours, self._aircraft_coverage)
+        # Display the committed receiver state, while dispatch separately uses
+        # pending mode acknowledgements. Capture every label from one snapshot.
+        with self.lock:
+            s = actions.Snapshot.from_state(self.state, spectrum_style=self.spectrum_style,
+                                           labels=self.show_labels, map_mode=self._aircraft_map_mode,
+                                           altitude_colours=self._aircraft_altitude_colours,
+                                           coverage=self._aircraft_coverage)
+        signature = (s.profile.key, s.mode, s.band, s.paused, s.muted, s.peak_hold, s.recording, s.denoise,
+                     s.continuous, s.gain is None, s.ble_hop, s.spectrum_style, s.labels,
+                     s.map_mode, s.altitude_colours, s.coverage)
         if signature != self._feature_signature:
             self._feature_catalogue = navigation.feature_groups(
-                s, spectrum_style=self.spectrum_style, labels=self.show_labels,
-                map_mode=self._aircraft_map_mode, altitude_colours=self._aircraft_altitude_colours,
-                coverage=self._aircraft_coverage)
+                s, spectrum_style=s.spectrum_style, labels=s.labels, map_mode=s.map_mode,
+                altitude_colours=s.altitude_colours, coverage=s.coverage)
             self._feature_signature = signature
         return self._feature_catalogue
 
@@ -873,20 +878,19 @@ class App:
                 (action for action in menu.actions if action.key == key), None)
             if action is None:
                 return
-            # Queued commands may change a mode or toggle after drawing.
-            # Never turn 'f frequency' into 'f filter', or 'Mute' into 'Unmute'.
-            groups = self._feature_groups()
-            current_action = next((candidate for name, actions in groups if name == menu.group_name
-                                   for candidate in actions if candidate.key == action.key), None)
-            if (self._feature_context != (self.state.profile.key, self._input_mode())
-                    or current_action != action):
-                menu.refresh(groups)
+            # Resolve the rendered identity, semantic state and availability
+            # against the effective input mode. Execute that definition directly
+            # so the key cannot acquire another meaning after validation.
+            context = actions.snapshot(self)
+            definition = actions.resolve_rendered(context, action)
+            if (self._feature_context != (context.profile.key, context.mode) or definition is None):
+                menu.refresh(self._feature_groups())
                 self._feature_context = (self.state.profile.key, self.state.mode)
                 return
             self._feature_group = menu.group_name
             self.overlay = None
             self.overlay_kind = ""
-            self.handle_key(action.key)
+            definition.handler(self, action.key)
 
     def _refresh_overlay(self):
         """Reflow panel content before drawing or applying scroll commands."""
@@ -1647,196 +1651,7 @@ class App:
                         self._tune_mhz(self._menu_channels[idx].mhz)
                 self.overlay = None
             return
-        if mode == "ADSB":
-            if key == "L":
-                self.open_overlay("airband")
-                return
-            if key == "m":
-                self._aircraft_map_mode = not self._aircraft_map_mode
-                return
-            if key == "A":
-                self._aircraft_altitude_colours = not self._aircraft_altitude_colours
-                self.say("Aircraft altitude colours %s" % ("on" if self._aircraft_altitude_colours else "off"))
-                return
-            if key == "o":
-                self._aircraft_coverage = not self._aircraft_coverage
-                self.say("Coverage outline %s; m shows the map" % ("on" if self._aircraft_coverage else "off")
-                         if not self._aircraft_map_mode else
-                         "Coverage outline %s" % ("on" if self._aircraft_coverage else "off"))
-                return
-            if key == "S":
-                self.open_overlay("aircraft_stats")
-                return
-            if key in ("-", "+", "="):
-                ranges = aircraft_map.RANGES_NM
-                index = ranges.index(self._aircraft_range)
-                self._aircraft_range = ranges[max(0, min(len(ranges) - 1, index + (1 if key == "-" else -1)))]
-                return
-            if key in ("[", "]", "{", "}", "\\"):
-                self._seek_aircraft(key)
-                return
-            if key in ("s", "f"):
-                if key == "s":
-                    receiver, _ = self._aircraft_receiver()
-                    if self._aircraft_replay_at is not None:
-                        receiver = self._aircraft_history.frame(self._aircraft_replay_at).receiver
-                    modes = tuple(mode for mode in aircraft_view.SORT_MODES
-                                  if mode != "range" or receiver is not None)
-                    index = modes.index(self._aircraft_sort) if self._aircraft_sort in modes else -1
-                    self._aircraft_sort = modes[(index + 1) % len(modes)]
-                    self.say("Aircraft sort: " + self._aircraft_sort)
-                else:
-                    modes = aircraft_view.FILTER_MODES
-                    self._aircraft_filter = modes[(modes.index(self._aircraft_filter) + 1) % len(modes)]
-                    self.say("Aircraft filter: " + self._aircraft_filter)
-                self._select_aircraft(self._aircraft_rows())
-                return
-            if key in ("UP", "DOWN", "PGUP", "PGDN", "HOME", "END"):
-                rows = self._aircraft_rows()
-                self._select_aircraft(rows)
-                if rows:
-                    index = next((i for i, row in enumerate(rows) if row["hex"] == self._aircraft_selected), 0)
-                    page = max(1, self.scr.h - 9)
-                    if self._aircraft_map_mode:
-                        _, sidebar_rows = aircraft_map.sidebar_size(self.scr.w - 4, self.scr.h - 8)
-                        page = sidebar_rows or page
-                    step = {"UP": -1, "DOWN": 1, "PGUP": -page, "PGDN": page,
-                            "HOME": -len(rows), "END": len(rows)}[key]
-                    self._aircraft_selected = rows[max(0, min(len(rows) - 1, index + step))]["hex"]
-                return
-            if key == "ENTER":
-                self.open_overlay("aircraft")
-                return
-            if key == "ESC":
-                self._post_mode("LIVE")
-                return
-            if key in ("LEFT", "RIGHT", "r", "b", "n", "v", "t"):
-                # The engine ignores these while receiving aircraft, and
-                # resolves them after an earlier queued return to LIVE.
-                e.post("control", key)
-                return
-        if key in ("q", "F10"):
-            self.quit = True
-        elif key in ("/", "F2"):
-            self.open_overlay("features")
-        elif key in ("h", "?", "F1"):
-            self.open_overlay("help")
-        elif key == "f":
-            self.tune_entry = ""
-        elif key == "l":
-            self.open_overlay("log")
-        elif key == "i":
-            self.open_overlay("radio")
-        elif key == "S":
-            self.open_overlay("survey")
-        elif key == "1":
-            e.post("band", s.profile.default_band)
-            self._post_mode("PANO")
-        elif key == "2":
-            if s.profile.key == "aiov2":
-                e.post("band_next")
-            else:
-                e.post("band", "5")
-            self._post_mode("PANO")
-        elif key in ("3", "ENTER"):
-            self._post_mode("LIVE")
-        elif key == "4":
-            if "FM" in s.profile.modes:
-                self._post_mode("FM")
-            elif "BLE" in s.profile.modes:
-                self._post_mode("BLE")
-            else:
-                self.say("BLE decoding is unavailable on AIO v2")
-        elif key == "5":
-            if "NFM" in s.profile.modes:
-                self._post_mode("NFM")
-            elif "WIFI" in s.profile.modes:
-                self._post_mode("WIFI")
-                self.say("Wi-Fi survey running...")
-            else:
-                self.say("Wi-Fi survey is unavailable on AIO v2")
-        elif key == "6":
-            if "AM" in s.profile.modes:
-                self._post_mode("AM")
-            else:
-                self.open_overlay("vtx")
-        elif key == "7":
-            if "ADSB" in s.profile.modes:
-                self._pointer_mhz = None
-                self._post_mode("ADSB")
-            else:
-                self.say("Aircraft reception needs AIO v2 RTL-SDR")
-        elif key == "w":
-            self.show_labels = not self.show_labels
-            self.say("labels %s" % ("on" if self.show_labels else "off"))
-        elif key in ("d", "D") and mode in ("PANO", "LIVE", "WIFI", *AUDIO_MODES):
-            if key == "D" or (self._reference_mhz is not None
-                              and abs(self._reference_mhz - s.centre_mhz) < 1e-9):
-                self._reference_mhz = None
-                self.say("delta marker cleared")
-            else:
-                self._reference_mhz = s.centre_mhz
-                self.say("delta marker at %s; d on it or D clears" % widgets.fmt_mhz(
-                    s.centre_mhz, max(1, s.profile.frequency_digits)))
-        elif key == "V":
-            self.spectrum_style = "isometric" if self.spectrum_style == "flat" else "flat"
-            if s.mode in ("PANO", "LIVE", "WIFI", *AUDIO_MODES):
-                self.toast = ""  # The view label already confirms the switch.
-            else:
-                self.say("spectrum view: %s; 3 opens live spectrum" % self.spectrum_style)
-        elif key == "W":
-            self.open_overlay("aps")
-        elif key == "s":
-            self.open_overlay("signals")
-        elif key == "o":
-            self.open_overlay("channels")
-        elif mode == "FM" and key == "R":
-            self.open_overlay("rds")
-        elif "FM" in s.profile.modes and key in ("j", "k"):
-            done = e.post("fm_seek", -1 if key == "j" else 1)
-            if mode not in VOICE_MODES:
-                self._mode_request = ("FM", done)
-        elif "FM" in s.profile.modes and key == "ESC":
-            e.post("fm_seek_stop")
-        elif "FM" in s.profile.modes and key in ("-", "+", "="):
-            e.post("fm_volume", -0.1 if key == "-" else 0.1)
-        elif "FM" in s.profile.modes and key == "m":
-            e.post("fm_mute")
-        elif "NFM" in s.profile.modes and key in (",", "."):
-            e.post("voice_squelch", -1 if key == "," else 1)
-        elif mode in VOICE_MODES and key == "e":
-            e.post("rf_denoise")
-        elif mode in AUDIO_MODES and key == "C":
-            e.post("audio_record")
-        elif key == "TAB":
-            modes = tuple(value for value in ("PANO", "LIVE", "BLE") if value in s.profile.modes)
-            target = modes[(modes.index(mode) + 1) % len(modes)] if mode in modes else "PANO"
-            self._post_mode(target, key)
-        elif key in CONTROL_KEYS:
-            e.post("control", key)
-        elif key == "a":
-            e.post("gain", None)
-        elif key == "x":
-            e.post("clear")
-            self.wf.clear()
-            self._wf_meas_key = None
-            self._wf_pending = None
-            self._wf_pending_time = None
-        elif key == "c":
-            self.open_overlay("capture")
-        elif key == "z":
-            self.auto_range = True
-            self._range_snap = 3
-        elif key in ("[", "]", "{", "}"):
-            self.auto_range = False
-            if key == "[":
-                self.lo_db -= 5
-            elif key == "]":
-                self.lo_db = min(self.hi_db - 10, self.lo_db + 5)
-            elif key == "{":
-                self.hi_db = max(self.lo_db + 10, self.hi_db - 5)
-            else:
-                self.hi_db += 5
+        actions.dispatch(self, key)
 
     def _update_aircraft_audio(self, now=None):
         now = time.monotonic() if now is None else now

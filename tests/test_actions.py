@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Shared definitions preserve hidden bindings independently of menu visibility."""
-from dataclasses import FrozenInstanceError, replace
+from dataclasses import FrozenInstanceError
 import unittest
+from unittest.mock import patch
 
 from hog import actions
 from hog.radios import AIOV2_PROFILE, C5_PROFILE
@@ -67,6 +68,54 @@ class ActionRegistryTests(unittest.TestCase):
                         self.assertEqual(len(bindings), len(set(bindings)), (profile.key, mode, owner))
                         for key in bindings:
                             self.assertIsNotNone(actions.resolve(context, key))
+
+
+class ActionDispatchTests(unittest.TestCase):
+    def app(self):
+        from hog.app import App
+        app = App(lambda: None, headless=True, size=(80, 24))
+        self.addCleanup(app.scr.out.close)
+        return app
+
+    def test_effective_mode_and_state_are_read_under_the_same_lock(self):
+        app = self.app()
+        original = app._input_mode
+
+        def mode_under_lock():
+            self.assertTrue(app.lock.locked())
+            return original()
+
+        with patch.object(app, "_input_mode", side_effect=mode_under_lock):
+            context = actions.snapshot(app)
+        self.assertEqual(context.mode, app.state.mode)
+        self.assertFalse(app.lock.locked())
+
+    def test_dispatch_releases_state_lock_before_commands_and_mode_acknowledgements(self):
+        app = self.app()
+        original_post = app.engine.post
+
+        def post_without_lock(*args):
+            self.assertFalse(app.lock.locked())
+            return original_post(*args)
+
+        def cancel_without_lock(*args, **kwargs):
+            self.assertFalse(app.lock.locked())
+            return True
+
+        with patch.object(app.engine, "post", side_effect=post_without_lock), \
+                patch.object(app._aircraft_audio, "cancel", side_effect=cancel_without_lock):
+            for key in ("n", "g", "TAB", "3"):
+                self.assertTrue(actions.dispatch(app, key))
+
+    def test_rendered_action_rejects_changed_visibility_and_semantics(self):
+        context = actions.Snapshot(C5_PROFILE, mode="LIVE")
+        fft = actions.resolve(context, "n").present(context)
+        self.assertIsNotNone(actions.resolve_rendered(context, fft))
+        from dataclasses import replace
+        self.assertIsNone(actions.resolve_rendered(replace(context, continuous=True), fft))
+        pause = actions.resolve(context, "SPACE").present(context)
+        self.assertIsNone(actions.resolve_rendered(replace(context, paused=True), pause))
+        self.assertIsNone(actions.resolve_rendered(replace(context, mode="BLE"), pause))
 
 
 if __name__ == "__main__":

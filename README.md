@@ -974,6 +974,15 @@ per second; a marginal hit at 133.625 MHz that the squelch did not confirm
 released after the three-second hold, and `s` and Esc returned to listening
 and to a restarted decoder without errors. No voice was heard during the check.
 
+A full checkup on 2026-11-06 repeated the host suites, device listing, the
+bounded live view, the RF, RDS and carrier probes (including HF direct
+sampling at 7.1 MHz and a 2 ppm correction) and headless UI runs of the live
+spectrum controls, FM seek, RDS and recording, aircraft mode with airband
+listening, scanning and lockout, and analog voice. Everything took effect
+without reported errors; a panorama needs about 2.5 seconds of sweeps before
+carriers are labelled. Details and limits are in the
+bench notes.
+
 The first hardware check returned repeating data with a constant Q channel
 in both hog and the installed `rtl_sdr` utility. Cycling the SDR rail with
 `aiov2_ctl SDR off`, then `aiov2_ctl SDR on`, restored changing I/Q samples.

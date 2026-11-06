@@ -117,6 +117,10 @@ class ActionDef:
     active: object = False
     footer: tuple = ()
     launch: bool = False
+    button: object = None
+    button_active: object = False
+    pointer: object = None
+    panel_footer: tuple = ()
 
     @property
     def key(self):
@@ -126,6 +130,79 @@ class ActionDef:
         return Action(self.key, value(self.label, context), value(self.detail, context),
                       bool(value(self.active, context)), self.identity,
                       (context.profile.key, context.mode, context.owner))
+
+
+@dataclass(frozen=True)
+class PanelHint:
+    """One panel footer hint, with independent fit priority and display order."""
+    key: str
+    label: object
+    order: int
+    priority: int = 0
+    when: Callable = lambda c: True
+    surface: str = "footer"
+
+
+def panel_hint(key, label, order, priority=0, when=lambda c: True, surface="footer"):
+    return PanelHint(key, label, order, priority, when, surface)
+
+
+def panel_hints(context, surface="footer"):
+    hints = [hint for action in all_actions() for hint in action.panel_footer
+             if hint.surface == surface and hint.when(context)]
+    result = []
+    for hint in sorted(hints, key=lambda hint: hint.order):
+        label = value(hint.label, context)
+        result.append((hint.key + (" " + str(label) if label else ""), hint.priority))
+    return result
+
+
+def panel_keybar(context, surface="keybar"):
+    hints = [hint for action in all_actions() for hint in action.panel_footer
+             if hint.surface == surface and hint.when(context)]
+    return [(hint.key, str(value(hint.label, context))) for hint in sorted(hints, key=lambda hint: hint.order)]
+
+
+def button_tuple(context, key, *, wide=True, variant="", label=None):
+    """Resolve a painted button without consulting mutable application state."""
+    action = resolve(context, key)
+    if action is None or action.button is None:
+        raise ValueError("No button presentation for %r in %s" % (key, context.owner))
+    text = (action.button(context, key, wide, variant) if callable(action.button) else action.button)
+    active = action.button_active(context, key) if callable(action.button_active) else action.button_active
+    return key, text if label is None else label, bool(active)
+
+
+@dataclass(frozen=True)
+class PaintedAction:
+    """The intention painted on one frame, including explicit toggle targets."""
+    identity: str
+    owner: str
+    key: str
+    handler: Callable
+
+    def run(self, app):
+        if app.panel is not None and app.panel.kind == self.owner:
+            self.handler(app, self.key)
+
+
+def painted_actions(context, recall=()):
+    """Freeze commands and channel identities from the same rendered snapshot."""
+    recall = dict(recall)
+    result = {}
+    for action in eligible_actions(context):
+        if action.handler is None:
+            continue
+        for key in action.keys:
+            if action.identity == "airband.recall" and key not in recall:
+                continue
+            handler = action.pointer(context, key, recall.get(key)) if action.pointer else action.handler
+            result[key] = PaintedAction(action.identity, context.owner, key, handler)
+    return result
+
+
+def pointer_toggle(command, field):
+    return lambda context, key, target: post(command, not getattr(context, field))
 
 
 def hint(key, label, order, when=lambda c: True):
@@ -390,18 +467,22 @@ MAIN_ACTIONS = (
     ActionDef("audio.volume_down", ("-",), "Audio", 3, "Volume down",
               "Lower audio playback volume by ten percent.", post("fm_volume", -0.1),
               eligible=_normal_audio, visible=lambda c: main(c) and c.audio,
-              footer=(hint("-/+", "vol", lambda c: 12 if c.owner == "airband" else 1 if c.mode == "FM" else 0, _audio),)),
+              footer=(hint("-/+", "vol", lambda c: 12 if c.owner == "airband" else 1 if c.mode == "FM" else 0, _audio),),
+              button="Vol -"),
     ActionDef("audio.volume_up", ("+", "="), "Audio", 4, "Volume up",
               "Raise audio playback volume by ten percent.", post("fm_volume", 0.1),
-              eligible=_normal_audio, visible=lambda c: main(c) and c.audio),
+              eligible=_normal_audio, visible=lambda c: main(c) and c.audio,
+              button="Vol +"),
     ActionDef("audio.mute", ("m",), "Audio", 5, lambda c: "Unmute audio" if c.muted else "Mute audio",
               "Toggle audio playback muting.", post("fm_mute"), eligible=_normal_audio,
               visible=lambda c: main(c) and c.audio, active=lambda c: c.muted,
-              footer=(hint("m", lambda c: "unmute" if c.muted else "mute", lambda c: 13 if c.owner == "airband" else 2, _audio),)),
+              footer=(hint("m", lambda c: "unmute" if c.muted else "mute", lambda c: 13 if c.owner == "airband" else 2, _audio),),
+              button=lambda c, key, wide, variant: "Unmute" if c.muted else "Mute", button_active=lambda c, key: c.muted, pointer=pointer_toggle("fm_mute", "muted")),
     ActionDef("audio.record", ("C",), "Audio", 6, lambda c: "Stop audio recording" if c.recording else "Record audio",
               "Write the audio to captures/*.wav; voice modes skip closed squelch.", post("audio_record"),
               eligible=_audio, visible=lambda c: main(c) and c.audio, active=lambda c: c.recording,
-              footer=(hint("C", lambda c: "stop rec" if c.recording else "rec", lambda c: 14 if c.owner == "airband" else 3, _audio),)),
+              footer=(hint("C", lambda c: "stop rec" if c.recording else "rec", lambda c: 14 if c.owner == "airband" else 3, _audio),),
+              button=lambda c, key, wide, variant: "Stop rec" if c.recording else "Record", button_active=lambda c, key: c.recording, pointer=pointer_toggle("audio_record", "recording")),
     ActionDef("fm.seek_previous", ("j",), "Audio", 7, "Seek previous station",
               "Search downward for an FM broadcast candidate.", _seek,
               eligible=lambda c: main(c) and "FM" in c.profile.modes,
@@ -424,11 +505,13 @@ MAIN_ACTIONS = (
               eligible=lambda c: c.owner == "airband" or (main(c) and "NFM" in c.profile.modes),
               visible=lambda c: main(c) and c.mode in ("NFM", "AM"),
               footer=(hint(",/.", "sql", lambda c: 15 if c.owner == "airband" else 1,
-                           lambda c: c.owner == "airband" or (main(c) and c.mode in ("NFM", "AM"))),)),
+                           lambda c: c.owner == "airband" or (main(c) and c.mode in ("NFM", "AM"))),),
+              button="SQL -"),
     ActionDef("voice.squelch_up", (".",), "Audio", 12, "Raise voice squelch",
               "Raise squelch by 1 dB to reject weaker audio.", post("voice_squelch", 1),
               eligible=lambda c: c.owner == "airband" or (main(c) and "NFM" in c.profile.modes),
-              visible=lambda c: main(c) and c.mode in ("NFM", "AM")),
+              visible=lambda c: main(c) and c.mode in ("NFM", "AM"),
+              button="SQL +"),
     ActionDef("voice.denoise", ("e",), "Audio", 13, lambda c: "Noise reduction off" if c.denoise else "Noise reduction on",
               "Spectral noise reduction of the voice audio; AFC and gain stay automatic.", post("rf_denoise"),
               eligible=lambda c: c.owner == "airband" or (main(c) and c.mode in ("NFM", "AM")),
@@ -460,7 +543,8 @@ MAIN_ACTIONS = (
               "Toggle arrival/departure callouts; shares the audio mute and volume.", _cue_mute,
               eligible=lambda c: c.mode == "ADSB" and c.owner in ("main", "aircraft"), visible=_aircraft,
               active=lambda c: c.muted,
-              footer=(hint("M", lambda c: "unmute" if c.muted else "mute", 4, _aircraft),)),
+              footer=(hint("M", lambda c: "unmute" if c.muted else "mute", 4, _aircraft),),
+              panel_footer=(panel_hint("M", lambda c: "unmute" if c.muted else "mute", 1, when=owners("aircraft"), surface="keybar"),)),
     ActionDef("aircraft.stats", ("S",), "Aircraft", 7, "Session statistics",
               "Totals, peaks, altitude bands and observed coverage for this run.", panel("aircraft_stats"),
               eligible=_aircraft, visible=_aircraft, footer=(hint("S", "stats", 10, _aircraft),)),
@@ -542,10 +626,12 @@ MAIN_ACTIONS = (
               eligible=lambda c: c.owner in ("vtx", "airband") or _ordinary(c), visible=_spectrum,
               footer=(hint("f", lambda c: "tune" if c.owner == "vtx" else "MHz" if c.aio or c.audio else "mhz",
                            lambda c: 5 if c.owner == "vtx" else 11 if c.owner == "airband" else 17 if c.audio else 1,
-                           lambda c: c.owner in ("vtx", "airband") or _spectrum(c)),)),
+                           lambda c: c.owner in ("vtx", "airband") or _spectrum(c)),),
+              button=lambda c, key, wide, variant: "Tune MHz" if wide or c.saved else "Tune", button_active=lambda c, key: not c.scan and not c.saved, panel_footer=(panel_hint("f", "tune", 6, 3, owners("vtx")), panel_hint("f", "tune MHz", 2, when=owners("airband"), surface="empty"),)),
     ActionDef("gain.down", ("g",), "Receiver", 1, "Gain down", "Lower receiver gain by one step.",
               control, eligible=_receiver,
-              footer=(hint("g/G", "gain", 30, _receiver),)),
+              footer=(hint("g/G", "gain", 30, _receiver),),
+              panel_footer=(panel_hint("g/G", "gain", 7, 5, lambda c: c.owner == "vtx" and c.width >= 80),)),
     ActionDef("gain.up", ("G",), "Receiver", 2, "Gain up", "Raise receiver gain by one step.", control, eligible=_receiver),
     ActionDef("gain.auto", ("a",), "Receiver", 3, "Automatic gain",
               lambda c: "AIO: hog steps the tuner gain on audio and aircraft streams; hardware AGC elsewhere."
@@ -615,18 +701,22 @@ MAIN_ACTIONS = (
               "Pause or resume receiver acquisition.", control, eligible=_receiver, active=lambda c: c.paused,
               footer=(hint("Space", lambda c: "resume" if c.paused else "pause",
                            lambda c: 5 if c.owner == "airband" or c.mode == "ADSB" else
-                           2 if c.owner == "vtx" or c.mode == "BLE" or not c.audio else 15, _receiver),)),
+                           2 if c.owner == "vtx" or c.mode == "BLE" or not c.audio else 15, _receiver),),
+              button=lambda c, key, wide, variant: "Resume" if c.paused else "Pause", button_active=lambda c, key: c.paused, pointer=pointer_toggle("paused", "paused"), panel_footer=(panel_hint("Space", lambda c: "resume" if c.paused else "pause", 2, 0, owners("vtx")),)),
     ActionDef("capture", ("c",), "Session", 1, "Capture I/Q",
               "Review then save 16k I/Q samples (SigMF); briefly stops streams.", panel("capture"),
               footer=(hint("c", "cap", 50, lambda c: main(c) and c.mode not in ("BLE", "VTX")),)),
     ActionDef("log", ("l",), "Session", 2, "Event log", "Inspect recent receiver events and errors.", panel("log"),
               footer=(hint("l", "log", 51, lambda c: main(c) and c.mode != "VTX"),)),
     ActionDef("help", ("h", "?", "F1"), "Session", 3, "Keyboard help",
-              "Read shortcuts and measurement limitations.", panel("help")),
-    ActionDef("quit", ("q",), "Session", 4, "Quit", "Close the application and release the receiver.", _quit),
+              "Read shortcuts and measurement limitations.", panel("help"),
+              panel_footer=(panel_hint("h", "Help", 0, when=main, surface="header"),)),
+    ActionDef("quit", ("q",), "Session", 4, "Quit", "Close the application and release the receiver.", _quit,
+              panel_footer=(panel_hint("q", "Quit", 1, when=main, surface="header"),)),
     ActionDef("quit.global", ("F10", "CTRL-C"), "Session", 5, "Quit from any context",
               "Close the application, including from panels and frequency entry.", _quit,
-              eligible=lambda c: True, visible=never),
+              eligible=lambda c: True, visible=never,
+              panel_footer=(panel_hint("F10", "Quit", 0, when=lambda c: c.owner != "main", surface="header"),)),
     ActionDef("menu", ("/", "F2"), "Navigation", 0, "Feature menu",
               "Browse grouped controls for the active receiver.", panel("features"), visible=never),
     ActionDef("mode.next", ("TAB",), "Navigation", 1, "Next mode",
@@ -641,64 +731,88 @@ MAIN_ACTIONS = (
 STREAM_ACTIONS = (
     ActionDef("vtx.scan", ("s",), "Decoders", 0, "Scan / stop video", "Scan 5.8 GHz presets, or stop the scan.",
               post("vtx_scan"), eligible=owners("vtx"), visible=never,
-              footer=(hint("s", "scan/stop", 0, owners("vtx")),)),
+              footer=(hint("s", "scan/stop", 0, owners("vtx")),),
+              panel_footer=(panel_hint("s", lambda c: "scan/stop" if c.width >= 80 else "scan", 0, 0, owners("vtx")),)),
     ActionDef("vtx.next", ("n",), "Decoders", 1, "Find next video", "Seek the next video preset.",
               post("vtx_seek"), eligible=owners("vtx"), visible=never,
-              footer=(hint("n", "next", 1, owners("vtx")),)),
+              footer=(hint("n", "next", 1, owners("vtx")),),
+              panel_footer=(panel_hint("n", "next", 1, 1, owners("vtx")),)),
     ActionDef("vtx.channel", ("LEFT", "RIGHT"), "Decoders", 2, "Video channel", "Choose the previous or next video channel.",
               lambda app, key: app.engine.post("vtx_channel", -1 if key == "LEFT" else 1),
-              eligible=owners("vtx"), visible=never, footer=(hint("←→", "channel", 3, owners("vtx")),)),
+              eligible=owners("vtx"), visible=never, footer=(hint("←→", "channel", 3, owners("vtx")),),
+              panel_footer=(panel_hint("←→", lambda c: "channel" if c.width >= 80 else "ch", 4, 2, owners("vtx")),)),
     ActionDef("vtx.frequency", ("UP", "DOWN"), "Decoders", 3, "Video frequency", "Step video frequency up/down by 1 MHz.",
               lambda app, key: app.engine.post("vtx_step", 1 if key == "UP" else -1),
-              eligible=owners("vtx"), visible=never, footer=(hint("↑↓", "MHz", 4, owners("vtx")),)),
+              eligible=owners("vtx"), visible=never, footer=(hint("↑↓", "MHz", 4, owners("vtx")),),
+              panel_footer=(panel_hint("↑↓", "MHz", 5, 4, owners("vtx")),)),
     ActionDef("vtx.dwell", ("d",), "Decoders", 4, "Video dwell", "Cycle video scan dwell time.",
-              post("vtx_dwell"), eligible=owners("vtx"), visible=never, footer=(hint("d", "dwell", 6, owners("vtx")),)),
+              post("vtx_dwell"), eligible=owners("vtx"), visible=never, footer=(hint("d", "dwell", 6, owners("vtx")),),
+              panel_footer=(panel_hint("d", "dwell", 3, 3, owners("vtx")),)),
     ActionDef("vtx.close", ("ESC", "q", "ENTER"), "Decoders", 5, "Close video", "Stop video and restore the previous view and cursor.",
-              _close_stream, eligible=owners("vtx"), visible=never, footer=(hint("Esc", "close", 7, owners("vtx")),)),
+              _close_stream, eligible=owners("vtx"), visible=never, footer=(hint("Esc", "close", 7, owners("vtx")),),
+              panel_footer=(panel_hint("Esc", "close", 8, 0, owners("vtx")), panel_hint("Esc", "Back", 0, when=owners("vtx"), surface="header_navigation"),)),
     ActionDef("airband.saved", ("p",), "Aircraft", 0, "Saved channels", "Switch between saved channels and recent scan hits.",
               lambda app, key: app._set_airband_saved(not app._airband_saved), eligible=owners("airband"), visible=never,
-              footer=(hint("p", "saved", 0, owners("airband")),)),
+              footer=(hint("p", "saved", 0, owners("airband")),),
+              button=lambda c, key, wide, variant: "Hits" if c.saved else "Saved", pointer=lambda c, key, target: lambda app, key: app._set_airband_saved(not c.saved)),
     ActionDef("airband.scan", ("s",), "Aircraft", 1, "Activity scan", "Scan 118-137 MHz for channels above squelch; toggle scan off.",
               post("aircraft_scan"), eligible=owners("airband"), visible=never,
-              footer=(hint("s", "scan", 1, owners("airband")),)),
+              footer=(hint("s", "scan", 1, owners("airband")),),
+              button=lambda c, key, wide, variant: ("Stop activity" if wide else "Stop") if c.scan and not c.speech_scan else "Activity" if wide else "Scan", button_active=lambda c, key: c.scan and not c.speech_scan, pointer=lambda c, key, target: post("aircraft_scan", not (c.scan and not c.speech_scan)),
+              panel_footer=(panel_hint("s", "activity", 0, when=owners("airband"), surface="empty"),)),
     ActionDef("airband.lockout", ("n",), "Aircraft", 2, "Lock out channel", "Skip this channel until lockouts are cleared.",
               post("aircraft_scan_skip"), eligible=owners("airband"), visible=never,
-              footer=(hint("n", "lockout", 2, owners("airband")),)),
+              footer=(hint("n", "lockout", 2, owners("airband")),),
+              button="Lockout"),
     ActionDef("airband.next", ("N",), "Aircraft", 3, "Next channel", "Move to the next scan channel without locking out this one.",
               post("aircraft_scan_next"), eligible=owners("airband"), visible=never,
-              footer=(hint("N", "next", 3, owners("airband")),)),
+              footer=(hint("N", "next", 3, owners("airband")),),
+              button="Next"),
     ActionDef("airband.speech", ("v",), "Aircraft", 4, "Speech scan", "Scan for speech; needs the optional WebRTC detector.",
               post("aircraft_speech_scan"), eligible=owners("airband"), visible=never,
-              footer=(hint("v", "speech", 4, owners("airband")),)),
+              footer=(hint("v", "speech", 4, owners("airband")),),
+              button=lambda c, key, wide, variant: ("Stop speech" if wide else "Stop") if c.scan and c.speech_scan else "Speech", button_active=lambda c, key: c.scan and c.speech_scan, pointer=lambda c, key, target: post("aircraft_speech_scan", not (c.scan and c.speech_scan)),
+              panel_footer=(panel_hint("v", "speech", 1, when=owners("airband"), surface="empty"),)),
     ActionDef("airband.wait", ("d",), "Aircraft", 5, "Scan reply wait", "Cycle reply wait through 1, 3, 5 and 10 seconds.",
               post("aircraft_scan_delay"), eligible=owners("airband"), visible=never,
-              footer=(hint("d", "wait", 6, owners("airband")),)),
+              footer=(hint("d", "wait", 6, owners("airband")),),
+              button=lambda c, key, wide, variant: "Wait %gs" % c.delay),
     ActionDef("airband.close", ("ESC", "q", "L"), "Aircraft", 6, "Return to 1090 MHz", "End listening and resume ADS-B reception.",
               _close_stream, eligible=owners("airband"), visible=never,
-              footer=(hint("Esc", "1090", 7, owners("airband")),)),
+              footer=(hint("Esc", "1090", 7, owners("airband")),),
+              panel_footer=(panel_hint("Esc / L", "resume 1090 MHz", 99, when=owners("airband")), panel_hint("Esc", "Back", 0, when=owners("airband"), surface="header_navigation"),)),
     *(ActionDef("airband.tune." + identity, keys, "Aircraft", 7 + index, label, detail,
                 lambda app, key: app.engine.post("aircraft_comms_step", key), eligible=owners("airband"), visible=never,
-                footer=(hint(shortkey, shortlabel, 8 + index, owners("airband")),) if shortkey else ())
+                footer=(hint(shortkey, shortlabel, 8 + index, owners("airband")),) if shortkey else (),
+              button=lambda c, key, wide, variant: {"LEFT": "25kHz -", "RIGHT": "25kHz +", "UP": "8.33kHz +", "DOWN": "8.33kHz -"}.get(key, key))
       for index, (identity, keys, label, detail, shortkey, shortlabel) in enumerate((
           ("channel", ("LEFT", "RIGHT"), "Tune 25 kHz", "Step airband frequency down/up by 25 kHz; stops scanning.", "←→", "25kHz"),
           ("fine", ("UP", "DOWN"), "Tune 8.33 kHz", "Step airband frequency up/down by 8.33 kHz; stops scanning.", "↑↓", "8.33kHz"),
           ("page", ("PGUP", "PGDN"), "Tune 1 MHz", "Step airband frequency down/up by 1 MHz; stops scanning.", "Pg", "±1MHz"),
           ("edge", ("HOME", "END"), "Airband edges", "Tune to the airband edges; stops scanning.", "", "")))),
     ActionDef("airband.lockouts_clear", ("r",), "Aircraft", 11, "Clear lockouts", "Allow skipped scan channels again.",
-              post("aircraft_scan_clear"), eligible=owners("airband"), visible=never),
+              post("aircraft_scan_clear"), eligible=owners("airband"), visible=never,
+              button="Clear lockouts"),
     ActionDef("airband.reload", ("R",), "Aircraft", 12, "Reload saved channels", "Reload the channel configuration from disk.",
-              lambda app, key: app._reload_airband_channels(), eligible=owners("airband"), visible=never),
+              lambda app, key: app._reload_airband_channels(), eligible=owners("airband"), visible=never,
+              button="Reload"),
     ActionDef("airband.help", ("h", "?", "F1"), "Aircraft", 13, "Listening help", "Toggle inline listening help; Tab pages it.",
-              _airband_help, eligible=owners("airband"), visible=never),
+              _airband_help, eligible=owners("airband"), visible=never,
+              button=lambda c, key, wide, variant: "back" if variant == "back" else "All controls" if wide and variant == "empty" else "Help"),
     ActionDef("airband.page", ("TAB",), "Aircraft", 14, "Next page", "Page through scan hits, saved channels or inline help.",
-              _airband_page, eligible=owners("airband"), visible=never),
+              _airband_page, eligible=owners("airband"), visible=never,
+              button="Page"),
     ActionDef("airband.recall", tuple("12345678"), "Aircraft", 15, "Recall channel", "Tune the numbered channel on the displayed page.",
-              _airband_recall, eligible=owners("airband"), visible=never),
+              _airband_recall, eligible=owners("airband"), visible=never,
+              pointer=lambda c, key, target: lambda app, key: app._tune_airband(target),
+              panel_footer=(panel_hint("1-8 / click", "tune", 0, when=owners("airband"), surface="recall"),)),
     ActionDef("airband.buffer", ("B",), "Aircraft", 16, "Five-minute voice buffer", "Toggle the five-minute airband audio buffer in RAM.",
-              post("aircraft_buffer"), eligible=owners("airband"), visible=never),
+              post("aircraft_buffer"), eligible=owners("airband"), visible=never,
+              button=lambda c, key, wide, variant: "Buffer off" if c.buffering else "Buffer on", button_active=lambda c, key: c.buffering, pointer=pointer_toggle("aircraft_buffer", "buffering")),
     ActionDef("airband.replay", ("[", "]", "{", "}", "\\"), "Aircraft", 17, "Replay buffered voice",
               "[ / ] move -/+10 seconds; { oldest; } and \\ return to live audio.",
-              lambda app, key: app.engine.post("aircraft_replay", key), eligible=owners("airband"), visible=never),
+              lambda app, key: app.engine.post("aircraft_replay", key), eligible=owners("airband"), visible=never,
+              button=lambda c, key, wide, variant: {"[": "-10s", "]": "+10s", "{": "Oldest", "\\": "Live"}[key], button_active=lambda c, key: key == "\\" and c.replay_seconds is None),
 )
 
 
@@ -708,13 +822,16 @@ ENTRY_ACTIONS = (
               eligible=owners("frequency"), visible=never),
     ActionDef("frequency.erase", ("BACKSPACE",), "Receiver", 1, "Erase digit",
               "Remove the final character from the pending frequency.",
-              eligible=owners("frequency"), visible=never),
+              eligible=owners("frequency"), visible=never,
+              panel_footer=(panel_hint("Backspace", "delete", 2, when=owners("frequency"), surface="keybar"),)),
     ActionDef("frequency.accept", ("ENTER",), "Receiver", 2, "Tune frequency",
               "Validate and tune the entered MHz value in the owning workflow.",
-              eligible=owners("frequency"), visible=never),
+              eligible=owners("frequency"), visible=never,
+              panel_footer=(panel_hint("Enter", "tune", 0, when=owners("frequency"), surface="keybar"),)),
     ActionDef("frequency.cancel", ("ESC",), "Receiver", 3, "Cancel frequency",
               "Discard the frequency entry and return to its owning workflow.",
-              eligible=owners("frequency"), visible=never),
+              eligible=owners("frequency"), visible=never,
+              panel_footer=(panel_hint("Esc", "cancel", 1, when=owners("frequency"), surface="keybar"), panel_hint("Esc", "Cancel", 0, when=owners("frequency"), surface="header_navigation"),)),
 )
 
 
@@ -728,66 +845,95 @@ def _panel_actions():
     return (
         ActionDef("panel.close", ("ESC", "q"), "Navigation", 0, "Close panel",
                   "Return to the underlying view.", lambda app, key: app.panel.close("user"),
-                  eligible=owners(*ordinary), visible=never),
+                  eligible=owners(*ordinary), visible=never,
+              panel_footer=(
+                  panel_hint("Esc", "close", 99, when=owners("help", "log", "radio", "rds", "aircraft", "aircraft_stats", "survey", "aps", "channels")),
+                  panel_hint("Esc", "cancel", 99, when=owners("capture")),
+                  panel_hint("Esc", "", 2, when=owners("signals")),
+                  panel_hint("Esc", "signals", 99, when=owners("signal_info")),
+               panel_hint("Esc", "Back", 0, when=owners(*ordinary), surface="header_navigation"),)),
         ActionDef("panel.dismiss", ("ENTER",), "Navigation", 1, "Close panel",
                   "Return to the underlying view.", lambda app, key: app.panel.close("user"),
                   eligible=owners(*closable), visible=never),
         ActionDef("panel.scroll", PANEL_SCROLL_KEYS, "Navigation", 2, "Select / scroll",
                   "Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row.",
-                  lambda app, key: app.panel.navigate(key), eligible=owners(*ordinary), visible=never),
+                  lambda app, key: app.panel.navigate(key), eligible=owners(*ordinary), visible=never,
+              panel_footer=(
+                  panel_hint("Up/Down", "scroll", 0, when=owners("signal_info", "aircraft_stats")),
+                  panel_hint("Up/Down", "scroll", 1, 1, owners("aircraft")),
+              )),
         ActionDef("menu.close", ("ESC", "q", "/", "F2"), "Navigation", 0, "Close feature menu",
-                  "Return to the view without running the selected action.", eligible=owners("features"), visible=never),
+                  "Return to the view without running the selected action.", eligible=owners("features"), visible=never,
+              panel_footer=(panel_hint("Esc", "", 99, when=owners("features")), panel_hint("Esc", "Back", 0, when=owners("features"), surface="header_navigation"),)),
         ActionDef("menu.group", ("LEFT", "RIGHT", "TAB"), "Navigation", 1, "Change workflow",
                   "Left chooses the previous workflow; Right and Tab choose the next.",
-                  eligible=owners("features"), visible=never),
+                  eligible=owners("features"), visible=never,
+              panel_footer=(panel_hint("Left/Right or Tab:", "group", 0, when=owners("features"), surface="navigation"),)),
         ActionDef("menu.select", PANEL_SCROLL_KEYS, "Navigation", 2, "Select action",
                   "Up/Down select a row; Page Up/Down move a page; Home/End choose the first/last action.",
-                  eligible=owners("features"), visible=never),
+                  eligible=owners("features"), visible=never,
+              panel_footer=(panel_hint("Up/Dn", "select", 0, when=owners("features")),)),
         ActionDef("menu.activate", ("ENTER",), "Navigation", 3, "Run selected action",
                   "Run the selected action, or press its displayed key in the current workflow.",
-                  eligible=owners("features"), visible=never),
+                  eligible=owners("features"), visible=never,
+              panel_footer=(panel_hint("Enter", "run", 1, when=owners("features")),)),
         ActionDef("list.tune", ("ENTER",), "Receiver", 0, "Tune selected row",
                   "Tune the frozen selected signal, network or channel and close the panel.",
-                  lambda app, key: app.panel.tune(), eligible=owners("signals", "aps", "channels"), visible=never),
+                  lambda app, key: app.panel.tune(), eligible=owners("signals", "aps", "channels"), visible=never,
+              panel_footer=(panel_hint("Enter", "tune", 1, 1, owners("signals")), panel_hint("Enter", "tune", 0, when=owners("aps", "channels")),)),
         ActionDef("signal.info", ("i",), "Spectrum", 0, "Carrier type evidence",
                   "Inspect the selected signal's measured evidence; return to the same list.",
-                  lambda app, key: app.panel.details(), eligible=owners("signals"), visible=never),
+                  lambda app, key: app.panel.details(), eligible=owners("signals"), visible=never,
+              panel_footer=(panel_hint("i", "info", 0, when=owners("signals")),)),
         ActionDef("signal.video", ("6",), "Decoders", 1, "Video at selected signal",
                   "Open video at the selected signal's frequency; requires C5.",
-                  lambda app, key: app.panel.video(), eligible=owners("signals"), visible=never),
+                  lambda app, key: app.panel.video(), eligible=owners("signals"), visible=never,
+              panel_footer=(panel_hint("6", "video", 3, 2, lambda c: c.owner == "signals" and c.profile.key == "c5"),)),
         ActionDef("signal.return", ("ENTER",), "Navigation", 1, "Return to signals",
                   "Restore the original signal list, selection and scroll position.",
                   lambda app, key: app.panel.close("user"), eligible=owners("signal_info"), visible=never),
         ActionDef("radio.refresh", ("r",), "Receiver", 0, "Refresh diagnostics",
                   "Request receiver status again; briefly stops streams.", post("radio_status"),
-                  eligible=owners("radio"), visible=never),
+                  eligible=owners("radio"), visible=never,
+              panel_footer=(panel_hint("r", "refresh", 0, when=owners("radio")),)),
         ActionDef("radio.led", ("l",), "Receiver", 1, "Toggle LED",
                   "Toggle the receiver's indicator LED.", post("led_toggle"),
-                  eligible=lambda c: c.owner == "radio" and c.profile.key == "c5", visible=never),
+                  eligible=lambda c: c.owner == "radio" and c.profile.key == "c5", visible=never,
+              panel_footer=(panel_hint("l", "LED", 1, 1, lambda c: c.owner == "radio" and c.profile.key == "c5"),)),
         ActionDef("radio.survey", ("S",), "Wi-Fi", 2, "Survey settings",
                   "Open the saved survey settings.", lambda app, key: app.open_overlay("survey"),
-                  eligible=lambda c: c.owner == "radio" and c.profile.key == "c5", visible=never),
+                  eligible=lambda c: c.owner == "radio" and c.profile.key == "c5", visible=never,
+              panel_footer=(panel_hint("S", "survey", 2, 2, lambda c: c.owner == "radio" and c.profile.key == "c5"),)),
         ActionDef("survey.control", ("b", "d", "LEFT", "RIGHT"), "Wi-Fi", 0, "Survey settings",
                   "b cycles bands; Left/Right choose a channel; d cycles dwell time.",
-                  lambda app, key: app.engine.post("survey_control", key), eligible=owners("survey"), visible=never),
+                  lambda app, key: app.engine.post("survey_control", key), eligible=owners("survey"), visible=never,
+              panel_footer=(panel_hint("b", "band", 0, when=owners("survey"), surface="settings"),
+                  panel_hint("Left/Right", "channel", 1, when=owners("survey"), surface="settings"),
+                  panel_hint("d", "dwell", 2, when=owners("survey"), surface="settings"),)),
         ActionDef("survey.start", ("ENTER",), "Wi-Fi", 1, "Start survey",
                   "Start a passive Wi-Fi scan using the selected settings.",
-                  lambda app, key: app.panel.scan(), eligible=owners("survey"), visible=never),
+                  lambda app, key: app.panel.scan(), eligible=owners("survey"), visible=never,
+              panel_footer=(panel_hint("Enter", "scan", 0, when=owners("survey")),)),
         ActionDef("capture.confirm", ("ENTER",), "Session", 0, "Capture I/Q",
                   "Save the displayed capture settings as 16k I/Q samples (SigMF).",
-                  lambda app, key: app.panel.capture(), eligible=owners("capture"), visible=never),
+                  lambda app, key: app.panel.capture(), eligible=owners("capture"), visible=never,
+              panel_footer=(panel_hint("Enter", "capture", 0, when=owners("capture")),)),
         ActionDef("aircraft.detail.replay", ("[", "]", "{", "}", "\\"), "Aircraft", 0, "Replay aircraft history",
                   "[ / ] move -/+10 seconds; { / } move -/+60 seconds; \\ returns to live aircraft reports.",
-                  lambda app, key: app.panel.seek(key), eligible=owners("aircraft"), visible=never),
+                  lambda app, key: app.panel.seek(key), eligible=owners("aircraft"), visible=never,
+              panel_footer=(panel_hint("[/]", "rewind", 2, 2, owners("aircraft")), panel_hint("\\", "live", 3, 2, owners("aircraft")),)),
         ActionDef("aircraft.detail.pause", ("SPACE",), "Aircraft", 1, "Pause / resume reception",
                   "Pause or resume acquisition while inspecting this aircraft.", post("control", "SPACE"),
-                  eligible=owners("aircraft"), visible=never),
+                  eligible=owners("aircraft"), visible=never,
+              panel_footer=(panel_hint("Space", lambda c: "resume" if c.paused else "pause", 0, when=owners("aircraft"), surface="keybar"),)),
         ActionDef("aircraft.detail.select", ("LEFT", "RIGHT"), "Aircraft", 2, "Previous / next aircraft",
                   "Inspect the previous or next aircraft in the current ordering.",
-                  lambda app, key: app.panel.select_aircraft(key), eligible=owners("aircraft"), visible=never),
+                  lambda app, key: app.panel.select_aircraft(key), eligible=owners("aircraft"), visible=never,
+              panel_footer=(panel_hint("Left/Right", "browse", 0, when=owners("aircraft")),)),
         ActionDef("aircraft.stats.reset", ("x",), "Aircraft", 0, "Reset session statistics",
                   "Clear the session's accumulated aircraft statistics.",
-                  lambda app, key: app.panel.reset(), eligible=owners("aircraft_stats"), visible=never),
+                  lambda app, key: app.panel.reset(), eligible=owners("aircraft_stats"), visible=never,
+              panel_footer=(panel_hint("x", "reset", 1, when=owners("aircraft_stats")),)),
     )
 
 

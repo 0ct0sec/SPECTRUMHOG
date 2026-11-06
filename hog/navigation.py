@@ -18,6 +18,7 @@ class FeatureMenu(widgets.Overlay):
         self._group_targets = []
         self._size = None
         self._detail_cache = None
+        self.group_hint = ""
         self._restore()
 
     @property
@@ -165,7 +166,7 @@ class FeatureMenu(widgets.Overlay):
         if self.action:
             for offset, line in enumerate(self._detail_cache[2][self.action.detail]):
                 scr.put(x + 2, dy + offset, line, theme.OVERLAY_FG, maxw=body)
-        scr.put(x + 2, y + h - 2, "Left/Right or Tab: group", theme.MENU_FG, maxw=body)
-        scr.put(x + 2, y + h - 1, " Up/Dn select  Enter run  Esc ", theme.OVERLAY_TITLE,
+        scr.put(x + 2, y + h - 2, self.group_hint, theme.MENU_FG, maxw=body)
+        scr.put(x + 2, y + h - 1, " " + self.footer + " ", theme.OVERLAY_TITLE,
                 theme.OVERLAY_BG, maxw=body)
         self._size = (scr.w, scr.h)

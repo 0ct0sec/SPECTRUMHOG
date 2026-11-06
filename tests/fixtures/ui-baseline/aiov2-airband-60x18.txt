@@ -1,0 +1,18 @@
+ Esc Back  F10 Quit        121.500 MHz  BAT 73% 4.2W  12:34
+  ╔═══════════ LIVE 2:05/5:00 | ADS-B PAUSED ════════════╗
+  ║                                                      ║
+  ║ 121.500 MHz | AGC                                    ║
+  ║ [f] Tune  [s] Scan  [v] Speech                       ║
+  ║ Listening                                            ║
+  ║ SQL 8 OPEN | SNR 12.5 dB                             ║
+  ║ volume 50% | d wait 3s                               ║
+  ║ [m] Mute  [Space] Pause  [C] Record  [B] Buffer off  ║
+  ║ [-] Vol -  [+] Vol +  [,] SQL -  [.] SQL +           ║
+  ║ [[] -10s  []] +10s  [{] Oldest  [\] Live             ║
+  ║ MANUAL / 0 locked out ────────────────────────────── ║
+  ║ 1  121.508333 MHz   12dB  30s                        ║
+  ║ One tuner: ADS-B reception paused.                   ║
+  ║ [p] Saved  [Tab] 1/8  [?] Help                       ║
+  ║                                                      ║
+  ╚════════════════════════════ Esc / L resume 1090 MHz ═╝
+ p saved  s scan  n lockout  N next  v speech  Space pause

@@ -127,12 +127,12 @@ def key_names(keys):
     return ' / '.join(names.get(key, key) for key in keys)
 
 
-def control_lines(context, *, include_global=True):
+def control_lines(context, *, exclude=()):
     """Describe accepted keys, including shortcuts hidden from compact menus."""
     from . import actions
     result = []
     controls = tuple(action for action in actions.eligible_actions(context)
-                     if include_global or action.identity != 'quit.global')
+                     if action.identity not in exclude)
     for group in actions.GROUP_ORDER:
         items = sorted((action for action in controls if action.group == group), key=lambda item: item.order)
         if not items:
@@ -152,10 +152,12 @@ def context_lines(context):
     if contextual:
         lines += [((context.mode if context.owner == 'main' else context.owner.replace('_', ' ')).upper()
                    + ' CONTROLS', theme.OVERLAY_TITLE)]
-    lines += control_lines(context, include_global=not contextual)
+    lines += control_lines(context, exclude=('quit.global',) if contextual else ())
     if context.owner == 'features':
+        # The menu's own section already lists help; the global quit follows
+        # once under help navigation, as for every other contextual panel.
         lines += [('UNDERLYING WORKFLOW', theme.OVERLAY_TITLE)]
-        lines += control_lines(replace(context, owner='main'))
+        lines += control_lines(replace(context, owner='main'), exclude=('quit.global', 'help'))
     if contextual:
         lines += [('HELP NAVIGATION', theme.OVERLAY_TITLE)]
         lines += control_lines(replace(context, owner='help'))

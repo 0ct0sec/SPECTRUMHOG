@@ -1,0 +1,785 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Immutable controls, input resolution and receiver-aware presentations.
+
+Eligibility describes what a key does. Visibility describes what a surface has
+room to advertise; hiding a hint never removes its keyboard binding.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, fields
+from typing import Callable
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    profile: object
+    mode: str = "PANO"
+    owner: str = "main"
+    band: str = ""
+    paused: bool = False
+    muted: bool = False
+    recording: bool = False
+    denoise: bool = False
+    peak_hold: bool = False
+    gain: object = None
+    continuous: bool = False
+    ble_hop: bool = True
+    spectrum_style: str = "flat"
+    labels: bool = True
+    map_mode: bool = False
+    altitude_colours: bool = False
+    coverage: bool = False
+    show_spectrum: bool = True
+    width: int = 124
+    scan: bool = False
+    speech_scan: bool = False
+    buffering: bool = False
+    replay_seconds: object = None
+    delay: float = 3
+    saved: bool = False
+
+    @property
+    def aio(self):
+        return self.profile.key == "aiov2"
+
+    @property
+    def spectrum(self):
+        return self.mode in ("PANO", "LIVE", "WIFI", "FM", "NFM", "AM")
+
+    @property
+    def audio(self):
+        return self.mode in ("FM", "NFM", "AM")
+
+    @classmethod
+    def from_state(cls, state, **options):
+        aliases = dict(muted="fm_muted", recording="audio_record", denoise="rf_denoise",
+                       scan="aircraft_scan", speech_scan="aircraft_scan_speech",
+                       buffering="aircraft_buffer", replay_seconds="aircraft_replay_seconds",
+                       delay="aircraft_scan_delay_s")
+        values = {field.name: getattr(state, aliases.get(field.name, field.name), field.default)
+                  for field in fields(cls) if field.name not in options}
+        return cls(**values, **options)
+
+
+def snapshot(app, *, owner="main"):
+    """Copy presentation fields once; callers execute handlers after releasing the lock."""
+    mode = app._input_mode()
+    with app.lock:
+        return Snapshot.from_state(
+            app.state, mode=mode, owner=owner, width=app.scr.w,
+            spectrum_style=app.spectrum_style, labels=app.show_labels,
+            map_mode=app._aircraft_map_mode, altitude_colours=app._aircraft_altitude_colours,
+            coverage=app._aircraft_coverage, saved=app._airband_saved)
+
+
+def value(resolver, context):
+    return resolver(context) if callable(resolver) else resolver
+
+
+def main(c):
+    return c.owner == "main"
+
+
+def never(c):
+    return False
+
+
+@dataclass(frozen=True)
+class Footer:
+    key: str
+    label: object
+    order: object
+    when: Callable = lambda c: True
+
+
+@dataclass(frozen=True)
+class Action:
+    """Resolved presentation; the first four fields retain the public menu API."""
+    key: str
+    label: str
+    detail: str
+    active: bool = False
+    identity: str = ""
+    context: tuple = ()
+
+
+@dataclass(frozen=True)
+class ActionDef:
+    identity: str
+    keys: tuple
+    group: str
+    order: int
+    label: object
+    detail: object
+    handler: object = None
+    eligible: Callable = main
+    visible: Callable = main
+    active: object = False
+    footer: tuple = ()
+    launch: bool = False
+
+    @property
+    def key(self):
+        return self.keys[0]
+
+    def present(self, context):
+        return Action(self.key, value(self.label, context), value(self.detail, context),
+                      bool(value(self.active, context)), self.identity,
+                      (context.profile.key, context.mode, context.owner))
+
+
+def hint(key, label, order, when=lambda c: True):
+    return Footer(key, label, order, when)
+
+
+def owners(*names):
+    return lambda c: c.owner in names
+
+
+def post(command, *args):
+    return lambda app, key: app.engine.post(command, *args)
+
+
+def control(app, key):
+    app.engine.post("control", key)
+
+
+def panel(kind):
+    return lambda app, key: app.open_overlay(kind)
+
+
+def tune_entry(app, key):
+    app.tune_entry = ""
+
+
+def _mode(mode):
+    return lambda app, key: app._post_mode(mode)
+
+
+def _panorama(app, key):
+    if key == "1":
+        app.engine.post("band", app.state.profile.default_band)
+    elif app.state.profile.key == "aiov2":
+        app.engine.post("band_next")
+    else:
+        app.engine.post("band", "5")
+    app._post_mode("PANO")
+
+
+def _survey(app, key):
+    app._post_mode("WIFI")
+    app.say("Wi-Fi survey running...")
+
+
+def _aircraft_mode(app, key):
+    app._pointer_mhz = None
+    app._post_mode("ADSB")
+
+
+def _cycle_mode(app, key):
+    modes = tuple(mode for mode in ("PANO", "LIVE", "BLE") if mode in app.state.profile.modes)
+    mode = app._input_mode()
+    target = modes[(modes.index(mode) + 1) % len(modes)] if mode in modes else "PANO"
+    app._post_mode(target, key)
+
+
+def _quit(app, key):
+    app.quit = True
+
+
+def _labels(app, key):
+    app.show_labels = not app.show_labels
+    app.say("labels %s" % ("on" if app.show_labels else "off"))
+
+
+def _style(app, key):
+    app.spectrum_style = "isometric" if app.spectrum_style == "flat" else "flat"
+    if app.state.mode in ("PANO", "LIVE", "WIFI", "FM", "NFM", "AM"):
+        app.toast = ""
+    else:
+        app.say("spectrum view: %s; 3 opens live spectrum" % app.spectrum_style)
+
+
+def _delta(app, key):
+    from . import widgets
+    with app.lock:
+        centre, digits = app.state.centre_mhz, app.state.profile.frequency_digits
+    if key == "D" or (app._reference_mhz is not None and abs(app._reference_mhz - centre) < 1e-9):
+        app._reference_mhz = None
+        app.say("delta marker cleared")
+    else:
+        app._reference_mhz = centre
+        app.say("delta marker at %s; d on it or D clears" % widgets.fmt_mhz(centre, max(1, digits)))
+
+
+def _clear(app, key):
+    app.engine.post("clear")
+    app.wf.clear()
+    app._wf_meas_key = app._wf_pending = app._wf_pending_time = None
+
+
+def _auto_range(app, key):
+    app.auto_range = True
+    app._range_snap = 3
+
+
+def _range(app, key):
+    app.auto_range = False
+    if key == "[":
+        app.lo_db -= 5
+    elif key == "]":
+        app.lo_db = min(app.hi_db - 10, app.lo_db + 5)
+    elif key == "{":
+        app.hi_db = max(app.lo_db + 10, app.hi_db - 5)
+    else:
+        app.hi_db += 5
+
+
+def _seek(app, key):
+    done = app.engine.post("fm_seek", -1 if key == "j" else 1)
+    if app._input_mode() not in ("NFM", "AM"):
+        app._mode_request = ("FM", done)
+
+
+def _aircraft_map(app, key):
+    app._aircraft_map_mode = not app._aircraft_map_mode
+
+
+def _altitude(app, key):
+    app._aircraft_altitude_colours = not app._aircraft_altitude_colours
+    app.say("Aircraft altitude colours %s" % ("on" if app._aircraft_altitude_colours else "off"))
+
+
+def _coverage(app, key):
+    app._aircraft_coverage = not app._aircraft_coverage
+    app.say("Coverage outline %s%s" % ("on" if app._aircraft_coverage else "off",
+                                      "; m shows the map" if not app._aircraft_map_mode else ""))
+
+
+def _zoom(app, key):
+    from .aircraft_map import RANGES_NM
+    index = RANGES_NM.index(app._aircraft_range)
+    app._aircraft_range = RANGES_NM[max(0, min(len(RANGES_NM) - 1, index + (1 if key == "-" else -1)))]
+
+
+def _aircraft_order(app, key):
+    from . import aircraft_view
+    if key == "s":
+        receiver, _ = app._aircraft_receiver()
+        if app._aircraft_replay_at is not None:
+            receiver = app._aircraft_history.frame(app._aircraft_replay_at).receiver
+        modes = tuple(mode for mode in aircraft_view.SORT_MODES if mode != "range" or receiver is not None)
+        index = modes.index(app._aircraft_sort) if app._aircraft_sort in modes else -1
+        app._aircraft_sort = modes[(index + 1) % len(modes)]
+        app.say("Aircraft sort: " + app._aircraft_sort)
+    else:
+        modes = aircraft_view.FILTER_MODES
+        app._aircraft_filter = modes[(modes.index(app._aircraft_filter) + 1) % len(modes)]
+        app.say("Aircraft filter: " + app._aircraft_filter)
+    app._select_aircraft(app._aircraft_rows())
+
+
+def _aircraft_select(app, key):
+    from . import aircraft_map
+    rows = app._aircraft_rows()
+    app._select_aircraft(rows)
+    if not rows:
+        return
+    index = next((i for i, row in enumerate(rows) if row["hex"] == app._aircraft_selected), 0)
+    page = max(1, app.scr.h - 9)
+    if app._aircraft_map_mode:
+        _, sidebar_rows = aircraft_map.sidebar_size(app.scr.w - 4, app.scr.h - 8)
+        page = sidebar_rows or page
+    step = {"UP": -1, "DOWN": 1, "PGUP": -page, "PGDN": page,
+            "HOME": -len(rows), "END": len(rows)}[key]
+    app._aircraft_selected = rows[max(0, min(len(rows) - 1, index + step))]["hex"]
+
+
+def _cue_mute(app, key):
+    app._aircraft_audio.retry()
+    app.engine.post("fm_mute")
+    app.say("Aircraft cue mute toggled")
+
+
+def _airband_help(app, key):
+    app._airband_help = not app._airband_help
+    app._airband_page = 0
+    app._airband_recall = {}
+
+
+def _airband_page(app, key):
+    app._airband_page += 1
+
+
+def _airband_recall(app, key):
+    if key in app._airband_recall:
+        app._tune_airband(app._airband_recall[key])
+
+
+def _close_stream(app, key):
+    app.panel.close("user")
+
+
+def _audio(c):
+    return c.owner == "airband" or (main(c) and c.audio)
+
+
+def _normal_audio(c):
+    return c.owner == "airband" or (main(c) and c.aio and c.mode != "ADSB")
+
+
+def _receiver(c):
+    return c.owner in ("main", "airband", "vtx")
+
+
+def _aircraft(c):
+    return main(c) and c.mode == "ADSB"
+
+
+def _spectrum(c):
+    return main(c) and c.spectrum
+
+
+def _display(c):
+    return _spectrum(c) and c.show_spectrum
+
+
+def _ordinary(c):
+    return main(c) and c.mode != "ADSB"
+
+
+def _tuning_label(c):
+    return "100kHz" if c.mode == "FM" else "6.25kHz" if c.mode in ("NFM", "AM") else "10kHz" if c.aio else "tune"
+
+
+# Group order and intra-group order are presentation metadata, never precedence.
+GROUP_ORDER = ("Spectrum", "Audio", "Aircraft", "Wi-Fi", "Decoders", "Receiver", "Display", "Session", "Navigation")
+MAIN_ACTIONS = (
+    ActionDef("panorama.default", ("1",), "Spectrum", 0,
+              lambda c: "FM panorama" if c.aio else "2.4 GHz panorama",
+              "Sweep the default band; restore its saved cursor.", _panorama,
+              active=lambda c: c.mode == "PANO" and c.band == c.profile.default_band, launch=True),
+    ActionDef("panorama.next", ("2",), "Spectrum", 1,
+              lambda c: "Next panorama preset" if c.aio else "5 GHz panorama",
+              "Switch band and start its panorama sweep.", _panorama,
+              active=lambda c: not c.aio and c.mode == "PANO" and c.band == "5", launch=True),
+    ActionDef("mode.live", ("3",), "Spectrum", 2, "Live spectrum",
+              "Inspect the spectrum at the cursor frequency.", _mode("LIVE"),
+              active=lambda c: c.mode == "LIVE", launch=True,
+              footer=(hint("3", "live", 2, _aircraft), hint("3", "live", 18, lambda c: main(c) and c.audio))),
+    ActionDef("mode.live.enter", ("ENTER",), "Spectrum", 2, "Live spectrum",
+              "Inspect the spectrum at the cursor frequency.", _mode("LIVE"),
+              eligible=_ordinary, visible=never),
+    ActionDef("signals", ("s",), "Spectrum", 3, "Signals",
+              "Inspect carrier candidates; Enter tunes, i explains.", panel("signals"),
+              eligible=_ordinary, visible=_spectrum,
+              footer=(hint("s", "sig", 3, lambda c: _spectrum(c) and not c.audio),)),
+    ActionDef("mode.fm", ("4",), "Audio", 0, "FM broadcast audio",
+              "Listen to 88-108 MHz mono FM; requires aplay.", _mode("FM"),
+              eligible=lambda c: main(c) and "FM" in c.profile.modes,
+              visible=lambda c: main(c) and c.aio, active=lambda c: c.mode == "FM", launch=True),
+    ActionDef("mode.nfm", ("5",), "Audio", 1, "NFM voice",
+              "Listen to analog narrowband FM; requires aplay.", _mode("NFM"),
+              eligible=lambda c: main(c) and "NFM" in c.profile.modes,
+              visible=lambda c: main(c) and c.aio, active=lambda c: c.mode == "NFM", launch=True),
+    ActionDef("mode.am", ("6",), "Audio", 2, "AM voice",
+              "Listen to analog AM voice; requires aplay.", _mode("AM"),
+              eligible=lambda c: main(c) and "AM" in c.profile.modes,
+              visible=lambda c: main(c) and c.aio, active=lambda c: c.mode == "AM", launch=True),
+    ActionDef("audio.volume_down", ("-",), "Audio", 3, "Volume down",
+              "Lower audio playback volume by ten percent.", post("fm_volume", -0.1),
+              eligible=_normal_audio, visible=lambda c: main(c) and c.audio,
+              footer=(hint("-/+", "vol", lambda c: 12 if c.owner == "airband" else 1 if c.mode == "FM" else 0, _audio),)),
+    ActionDef("audio.volume_up", ("+", "="), "Audio", 4, "Volume up",
+              "Raise audio playback volume by ten percent.", post("fm_volume", 0.1),
+              eligible=_normal_audio, visible=lambda c: main(c) and c.audio),
+    ActionDef("audio.mute", ("m",), "Audio", 5, lambda c: "Unmute audio" if c.muted else "Mute audio",
+              "Toggle audio playback muting.", post("fm_mute"), eligible=_normal_audio,
+              visible=lambda c: main(c) and c.audio, active=lambda c: c.muted,
+              footer=(hint("m", lambda c: "unmute" if c.muted else "mute", lambda c: 13 if c.owner == "airband" else 2, _audio),)),
+    ActionDef("audio.record", ("C",), "Audio", 6, lambda c: "Stop audio recording" if c.recording else "Record audio",
+              "Write the audio to captures/*.wav; voice modes skip closed squelch.", post("audio_record"),
+              eligible=_audio, visible=lambda c: main(c) and c.audio, active=lambda c: c.recording,
+              footer=(hint("C", lambda c: "stop rec" if c.recording else "rec", lambda c: 14 if c.owner == "airband" else 3, _audio),)),
+    ActionDef("fm.seek_previous", ("j",), "Audio", 7, "Seek previous station",
+              "Search downward for an FM broadcast candidate.", _seek,
+              eligible=lambda c: main(c) and "FM" in c.profile.modes,
+              visible=lambda c: main(c) and c.mode == "FM",
+              footer=(hint("j/k", "seek", 0, lambda c: main(c) and c.mode == "FM"),)),
+    ActionDef("fm.seek_next", ("k",), "Audio", 8, "Seek next station",
+              "Search upward for an FM broadcast candidate.", _seek,
+              eligible=lambda c: main(c) and "FM" in c.profile.modes,
+              visible=lambda c: main(c) and c.mode == "FM"),
+    ActionDef("fm.seek_stop", ("ESC",), "Audio", 9, "Stop station seek", "Stop the current FM broadcast search.",
+              post("fm_seek_stop"), eligible=lambda c: main(c) and c.aio and c.mode != "ADSB",
+              visible=lambda c: main(c) and c.mode == "FM",
+              footer=(hint("Esc", "stop", 20, lambda c: main(c) and c.mode == "FM"),)),
+    ActionDef("fm.rds", ("R",), "Audio", 10, "RDS station data",
+              "Programme service, radiotext, type, clock and alternative frequencies.", panel("rds"),
+              eligible=lambda c: main(c) and c.mode == "FM", visible=lambda c: main(c) and c.mode == "FM",
+              footer=(hint("R", "rds", 19, lambda c: main(c) and c.mode == "FM"),)),
+    ActionDef("voice.squelch_down", (",",), "Audio", 11, "Lower voice squelch",
+              "Lower squelch by 1 dB; zero opens the audio.", post("voice_squelch", -1),
+              eligible=lambda c: c.owner == "airband" or (main(c) and "NFM" in c.profile.modes),
+              visible=lambda c: main(c) and c.mode in ("NFM", "AM"),
+              footer=(hint(",/.", "sql", lambda c: 15 if c.owner == "airband" else 1,
+                           lambda c: c.owner == "airband" or (main(c) and c.mode in ("NFM", "AM"))),)),
+    ActionDef("voice.squelch_up", (".",), "Audio", 12, "Raise voice squelch",
+              "Raise squelch by 1 dB to reject weaker audio.", post("voice_squelch", 1),
+              eligible=lambda c: c.owner == "airband" or (main(c) and "NFM" in c.profile.modes),
+              visible=lambda c: main(c) and c.mode in ("NFM", "AM")),
+    ActionDef("voice.denoise", ("e",), "Audio", 13, lambda c: "Noise reduction off" if c.denoise else "Noise reduction on",
+              "Spectral noise reduction of the voice audio; AFC and gain stay automatic.", post("rf_denoise"),
+              eligible=lambda c: c.owner == "airband" or (main(c) and c.mode in ("NFM", "AM")),
+              visible=lambda c: main(c) and c.mode in ("NFM", "AM"), active=lambda c: c.denoise,
+              footer=(hint("e", "nr", lambda c: 16 if c.owner == "airband" else 4,
+                           lambda c: c.owner == "airband" or (main(c) and c.mode in ("NFM", "AM"))),)),
+    ActionDef("mode.aircraft", ("7",), "Aircraft", 0, "Aircraft / ADS-B",
+              "Receive 1090 MHz aircraft reports; requires readsb.", _aircraft_mode,
+              eligible=lambda c: main(c) and "ADSB" in c.profile.modes,
+              visible=lambda c: main(c) and c.aio, active=lambda c: c.mode == "ADSB", launch=True),
+    ActionDef("aircraft.telemetry", ("ENTER",), "Aircraft", 1, "Aircraft telemetry",
+              "Inspect the selected aircraft's received telemetry.", panel("aircraft"),
+              eligible=_aircraft, visible=_aircraft,
+              footer=(hint("Enter", "info", lambda c: -2 if c.map_mode and c.width < 74 else 1, _aircraft),)),
+    ActionDef("aircraft.listen", ("L",), "Aircraft", 2, "Listen to airband",
+              "Listen to AM; pauses ADS-B until Esc returns.", panel("airband"), eligible=_aircraft, visible=_aircraft,
+              footer=(hint("L", "listen", 3, _aircraft),)),
+    ActionDef("aircraft.map", ("m",), "Aircraft", 3, lambda c: "Show aircraft list" if c.map_mode else "Show aircraft map",
+              "Switch between the aircraft map and telemetry list.", _aircraft_map, eligible=_aircraft, visible=_aircraft,
+              footer=(hint("m", lambda c: "list" if c.map_mode else "map", 6, _aircraft),)),
+    ActionDef("aircraft.sort", ("s",), "Aircraft", 4, "Sort aircraft",
+              "Cycle address, age, altitude, range or signal order.", _aircraft_order, eligible=_aircraft, visible=_aircraft,
+              footer=(hint("s", "sort", 8, _aircraft),)),
+    ActionDef("aircraft.filter", ("f",), "Aircraft", 5, "Filter aircraft",
+              "Cycle all, positioned, airborne and ground reports.", _aircraft_order, eligible=_aircraft, visible=_aircraft,
+              footer=(hint("f", "filter", 9, _aircraft),)),
+    ActionDef("aircraft.cue_mute", ("M",), "Aircraft", 6,
+              lambda c: "Unmute aircraft cues" if c.muted else "Mute aircraft cues",
+              "Toggle arrival/departure callouts; shares the audio mute and volume.", _cue_mute,
+              eligible=lambda c: c.mode == "ADSB" and c.owner in ("main", "aircraft"), visible=_aircraft,
+              active=lambda c: c.muted,
+              footer=(hint("M", lambda c: "unmute" if c.muted else "mute", 4, _aircraft),)),
+    ActionDef("aircraft.stats", ("S",), "Aircraft", 7, "Session statistics",
+              "Totals, peaks, altitude bands and observed coverage for this run.", panel("aircraft_stats"),
+              eligible=_aircraft, visible=_aircraft, footer=(hint("S", "stats", 10, _aircraft),)),
+    ActionDef("aircraft.altitude", ("A",), "Aircraft", 8,
+              lambda c: "Plain aircraft colours" if c.altitude_colours else "Colour by altitude",
+              "Colour aircraft by reported altitude band; emergencies stay red.", _altitude,
+              eligible=_aircraft, visible=_aircraft, active=lambda c: c.altitude_colours,
+              footer=(hint("A", "colours", 11, _aircraft),)),
+    ActionDef("aircraft.zoom_out", ("-",), "Aircraft", 9, "Zoom out", "Show a wider aircraft map range.", _zoom,
+              eligible=_aircraft, visible=lambda c: _aircraft(c) and c.map_mode,
+              footer=(hint("-/+", "range", -4, lambda c: _aircraft(c) and c.map_mode and c.width < 74),)),
+    ActionDef("aircraft.zoom_in", ("+", "="), "Aircraft", 10, "Zoom in", "Show a narrower aircraft map range.", _zoom,
+              eligible=_aircraft, visible=lambda c: _aircraft(c) and c.map_mode),
+    ActionDef("aircraft.labels", ("w",), "Aircraft", 11, lambda c: "Hide map labels" if c.labels else "Show map labels",
+              "Toggle labels on the aircraft map.", _labels, eligible=_aircraft,
+              visible=lambda c: _aircraft(c) and c.map_mode, active=lambda c: c.labels,
+              footer=(hint("w", "labels", -3, lambda c: _aircraft(c) and c.map_mode and c.width < 74),)),
+    ActionDef("aircraft.coverage", ("o",), "Aircraft", 12,
+              lambda c: "Hide coverage outline" if c.coverage else "Show coverage outline",
+              "Outline this session's farthest report in each bearing sector.", _coverage,
+              eligible=_aircraft, visible=lambda c: _aircraft(c) and c.map_mode, active=lambda c: c.coverage),
+    *(ActionDef("aircraft.replay." + identity, (key,), "Aircraft", 13 + index, label, detail,
+                lambda app, key: app._seek_aircraft(key), eligible=_aircraft, visible=_aircraft,
+                footer=(hint("[ ]", "rewind", 7, _aircraft),) if key == "[" else ())
+      for index, (identity, key, label, detail) in enumerate((
+          ("back10", "[", "Rewind 10 seconds", "Inspect retained aircraft history; reception continues."),
+          ("forward10", "]", "Forward 10 seconds", "Move forward through retained aircraft history."),
+          ("back60", "{", "Rewind 60 seconds", "Inspect up to five minutes of retained RAM history."),
+          ("forward60", "}", "Forward 60 seconds", "Move forward through retained aircraft history."),
+          ("live", "\\", "Return to live", "Leave history replay and show the latest reports.")))),
+    ActionDef("aircraft.select", ("UP", "DOWN", "PGUP", "PGDN", "HOME", "END"), "Aircraft", 18,
+              "Select aircraft", "Move through the aircraft list; Page keys move a screen, Home/End choose the ends.",
+              _aircraft_select, eligible=_aircraft, visible=never,
+              footer=(hint("Up/Dn", "select", lambda c: -1 if c.map_mode and c.width < 74 else 0, _aircraft),)),
+    ActionDef("aircraft.close", ("ESC",), "Aircraft", 19, "Return to live spectrum",
+              "Leave aircraft reception and return to live spectrum.", _mode("LIVE"), eligible=_aircraft, visible=never),
+    ActionDef("survey.run", ("5",), "Wi-Fi", 0, "Run Wi-Fi survey",
+              "Run a passive scan using the saved survey settings.", _survey,
+              eligible=lambda c: main(c) and "WIFI" in c.profile.modes,
+              visible=lambda c: main(c) and not c.aio, active=lambda c: c.mode == "WIFI", launch=True),
+    ActionDef("survey.settings", ("S",), "Wi-Fi", 1, "Wi-Fi survey settings",
+              "Choose band, channel and dwell; Enter starts a scan.", panel("survey"), eligible=_ordinary,
+              visible=lambda c: main(c) and not c.aio,
+              footer=(hint("S", "scan", lambda c: 5 if c.mode == "WIFI" else 6,
+                           lambda c: _spectrum(c) and not c.aio and not c.audio),)),
+    ActionDef("survey.networks", ("W",), "Wi-Fi", 2, "Wi-Fi networks",
+              "Inspect the last survey; Enter tunes a network.", panel("aps"),
+              visible=lambda c: main(c) and not c.aio,
+              footer=(hint("W", "list", lambda c: 4 if c.mode == "WIFI" else 5,
+                           lambda c: _spectrum(c) and not c.aio and not c.audio),)),
+    ActionDef("channels", ("o",), "Wi-Fi", 3, "Channel occupancy",
+              "Compare channel power and eight-second occupancy.", panel("channels"), eligible=_ordinary,
+              visible=lambda c: _spectrum(c) and not c.aio,
+              footer=(hint("o", "ch", lambda c: 6 if c.mode == "WIFI" else 4,
+                           lambda c: _spectrum(c) and not c.aio and not c.audio),)),
+    ActionDef("mode.ble", ("4",), "Decoders", 0, "BLE advertising",
+              "Catch advertisements on channels 37, 38 and 39.", _mode("BLE"),
+              eligible=lambda c: main(c) and "BLE" in c.profile.modes,
+              visible=lambda c: main(c) and not c.aio, active=lambda c: c.mode == "BLE", launch=True),
+    ActionDef("mode.vtx", ("6",), "Decoders", 1, "Analog VTX video",
+              "Open video at the cursor; Esc restores the view.", panel("vtx"),
+              eligible=lambda c: main(c) and "AM" not in c.profile.modes,
+              visible=lambda c: main(c) and not c.aio, active=lambda c: c.mode == "VTX", launch=True),
+    ActionDef("ble.previous", ("LEFT",), "Decoders", 2, "Previous BLE channel",
+              "Lock to the previous advertising channel.", control,
+              eligible=lambda c: main(c) and c.mode == "BLE", visible=lambda c: main(c) and c.mode == "BLE",
+              footer=(hint("←→", "chan", 0, lambda c: main(c) and c.mode == "BLE"),)),
+    ActionDef("ble.next", ("RIGHT",), "Decoders", 3, "Next BLE channel",
+              "Lock to the next advertising channel.", control,
+              eligible=lambda c: main(c) and c.mode == "BLE", visible=lambda c: main(c) and c.mode == "BLE"),
+    ActionDef("ble.hop", ("t",), "Decoders", 4,
+              lambda c: "Stop channel hopping" if c.ble_hop else "Start channel hopping",
+              "Toggle hopping across advertising channels 37-39.", control,
+              eligible=lambda c: main(c) and c.mode == "BLE", visible=lambda c: main(c) and c.mode == "BLE",
+              active=lambda c: c.ble_hop,
+              footer=(hint("t", lambda c: "hold" if c.ble_hop else "hop", 1, lambda c: main(c) and c.mode == "BLE"),)),
+    ActionDef("frequency", ("f",), "Receiver", 0, "Enter frequency",
+              "Type a frequency in MHz; Enter tunes, Esc cancels.", tune_entry,
+              eligible=lambda c: c.owner in ("vtx", "airband") or _ordinary(c), visible=_spectrum,
+              footer=(hint("f", lambda c: "tune" if c.owner == "vtx" else "MHz" if c.aio or c.audio else "mhz",
+                           lambda c: 5 if c.owner == "vtx" else 11 if c.owner == "airband" else 17 if c.audio else 1,
+                           lambda c: c.owner in ("vtx", "airband") or _spectrum(c)),)),
+    ActionDef("gain.down", ("g",), "Receiver", 1, "Gain down", "Lower receiver gain by one step.",
+              control, eligible=_receiver,
+              footer=(hint("g/G", "gain", 30, _receiver),)),
+    ActionDef("gain.up", ("G",), "Receiver", 2, "Gain up", "Raise receiver gain by one step.", control, eligible=_receiver),
+    ActionDef("gain.auto", ("a",), "Receiver", 3, "Automatic gain",
+              lambda c: "AIO: hog steps the tuner gain on audio and aircraft streams; hardware AGC elsewhere."
+              if c.aio else "Enable the receiver's automatic gain control.", post("gain", None),
+              eligible=_receiver, active=lambda c: c.gain is None,
+              footer=(hint("a", lambda c: "auto" if c.aio else "agc", 31, _receiver),)),
+    ActionDef("bandwidth", ("b",), "Receiver", 4, "Analog bandwidth",
+              "Cycle analog bandwidth; zero selects the widest.", control,
+              visible=lambda c: main(c) and not c.aio and c.mode in ("PANO", "LIVE", "WIFI"),
+              footer=(hint("b", "bw", 32, lambda c: _spectrum(c) and not c.aio and not c.audio),)),
+    ActionDef("sample_rate", ("r",), "Receiver", 5, "Sample rate", "Cycle the live spectrum sample rate.", control,
+              visible=lambda c: main(c) and c.mode == "LIVE",
+              footer=(hint("r", "rate", 33, lambda c: main(c) and c.mode == "LIVE"),)),
+    ActionDef("fft_size", ("n",), "Receiver", 6, "FFT size", "Cycle the live spectrum FFT size.", control,
+              visible=lambda c: main(c) and c.mode == "LIVE" and not (c.profile.continuous and c.continuous),
+              footer=(hint("n", "fft", 34, lambda c: main(c) and c.mode == "LIVE" and (c.aio or not c.continuous)),)),
+    ActionDef("averages", ("v",), "Receiver", 7, "Spectrum averages", "Cycle the number of spectra averaged per result.", control,
+              visible=lambda c: main(c) and c.mode == "LIVE" and not (c.profile.continuous and c.continuous),
+              footer=(hint("v", "avg", 35, lambda c: main(c) and c.mode == "LIVE" and (c.aio or not c.continuous)),)),
+    ActionDef("continuous", ("t",), "Receiver", 8,
+              lambda c: "Use snapshot acquisition" if c.continuous else "Use continuous acquisition",
+              "Switch between snapshot and continuous live spectrum acquisition.", control,
+              eligible=lambda c: main(c) and c.mode != "BLE",
+              visible=lambda c: main(c) and c.mode == "LIVE" and c.profile.continuous, active=lambda c: c.continuous,
+              footer=(hint("t", "cont", 36, lambda c: main(c) and c.mode == "LIVE" and not c.aio),)),
+    ActionDef("radio", ("i",), "Receiver", 9, "Radio diagnostics",
+              "Read receiver status; opening this briefly stops streams.", panel("radio")),
+    ActionDef("tune.step", ("LEFT", "RIGHT"), "Receiver", 10, "Tune frequency",
+              lambda c: "Step the cursor or centre by " + ("100 kHz." if c.mode == "FM" else "6.25 kHz."
+                          if c.mode in ("NFM", "AM") else "10 kHz." if c.aio else "1 MHz."),
+              control, eligible=lambda c: main(c) and c.mode != "BLE", visible=never,
+              footer=(hint("←→", _tuning_label, lambda c: 16 if c.audio else 0, _spectrum),)),
+    ActionDef("tune.page", ("PGUP", "PGDN", "HOME", "END"), "Receiver", 11, "Tune page / band edges",
+              lambda c: "Page keys step " + ("1 MHz" if c.mode in ("NFM", "AM") else "20 MHz") + "; Home/End choose band edges.",
+              control, eligible=_ordinary, visible=never),
+    ActionDef("display.style", ("V",), "Display", 0,
+              lambda c: "Show flat spectrum" if c.spectrum_style == "isometric" else "Show isometric history",
+              "Switch flat spectrum/waterfall and isometric history.", _style, visible=_spectrum,
+              footer=(hint("V", lambda c: "flat" if c.spectrum_style == "isometric" else "iso", 40, _display),)),
+    ActionDef("display.peak", ("p",), "Display", 1, lambda c: "Disable peak hold" if c.peak_hold else "Enable peak hold",
+              "Toggle the peak trace for the displayed spectrum.", control, visible=_spectrum, active=lambda c: c.peak_hold,
+              footer=(hint("p", "peak", 41, _display),)),
+    ActionDef("display.labels", ("w",), "Display", 2, lambda c: "Hide labels" if c.labels else "Show labels",
+              "Toggle carrier candidates and surveyed network labels.", _labels, eligible=_ordinary,
+              visible=_spectrum, active=lambda c: c.labels, footer=(hint("w", "labels", 42, _display),)),
+    ActionDef("display.auto_range", ("z",), "Display", 3, "Automatic dB range",
+              "Fit the displayed level range to the received spectrum.", _auto_range, visible=_spectrum,
+              footer=(hint("z", "auto", 43, _display),)),
+    ActionDef("display.delta", ("d",), "Display", 4, "Delta marker at cursor",
+              "Reference the cursor; the readout then shows offset and level difference.", _delta,
+              eligible=_spectrum, visible=_spectrum, footer=(hint("d", "delta", 44, _display),)),
+    ActionDef("display.delta_clear", ("D",), "Display", 5, "Clear delta marker",
+              "Remove the delta reference from the spectrum.", _delta, eligible=_spectrum, visible=_spectrum),
+    *(ActionDef("display." + identity, (key,), "Display", 6 + index, label, detail,
+                _range, eligible=_ordinary, visible=_spectrum)
+      for index, (identity, key, label, detail) in enumerate((
+          ("floor_down", "[", "Lower dB floor", "Lower the display floor by 5 dB; disable auto range."),
+          ("floor_up", "]", "Raise dB floor", "Raise the display floor by 5 dB; disable auto range."),
+          ("ceiling_down", "{", "Lower dB ceiling", "Lower the display ceiling by 5 dB; disable auto range."),
+          ("ceiling_up", "}", "Raise dB ceiling", "Raise the display ceiling by 5 dB; disable auto range.")))),
+    ActionDef("display.clear", ("x",), "Display", 10, "Clear spectrum history",
+              "Clear peak traces and the waterfall.", _clear, visible=_spectrum,
+              footer=(hint("x", "clr", 45, _display),)),
+    ActionDef("pause", ("SPACE",), "Session", 0, lambda c: "Resume reception" if c.paused else "Pause reception",
+              lambda c: "Pause/resume the returning view; the survey still finishes." if c.mode == "WIFI" else
+              "Pause or resume receiver acquisition.", control, eligible=_receiver, active=lambda c: c.paused,
+              footer=(hint("Space", lambda c: "resume" if c.paused else "pause",
+                           lambda c: 5 if c.owner == "airband" or c.mode == "ADSB" else
+                           2 if c.owner == "vtx" or c.mode == "BLE" or not c.audio else 15, _receiver),)),
+    ActionDef("capture", ("c",), "Session", 1, "Capture I/Q",
+              "Review then save 16k I/Q samples (SigMF); briefly stops streams.", panel("capture"),
+              footer=(hint("c", "cap", 50, lambda c: main(c) and c.mode not in ("BLE", "VTX")),)),
+    ActionDef("log", ("l",), "Session", 2, "Event log", "Inspect recent receiver events and errors.", panel("log"),
+              footer=(hint("l", "log", 51, lambda c: main(c) and c.mode != "VTX"),)),
+    ActionDef("help", ("h", "?", "F1"), "Session", 3, "Keyboard help",
+              "Read shortcuts and measurement limitations.", panel("help")),
+    ActionDef("quit", ("q",), "Session", 4, "Quit", "Close the application and release the receiver.", _quit),
+    ActionDef("quit.global", ("F10", "CTRL-C"), "Session", 5, "Quit from any context",
+              "Close the application, including from panels and frequency entry.", _quit,
+              eligible=lambda c: True, visible=never),
+    ActionDef("menu", ("/", "F2"), "Navigation", 0, "Feature menu",
+              "Browse grouped controls for the active receiver.", panel("features"), visible=never),
+    ActionDef("mode.next", ("TAB",), "Navigation", 1, "Next mode",
+              "Cycle panorama, live spectrum and BLE when supported.", _cycle_mode, visible=never),
+    ActionDef("aircraft.unavailable", ("7",), "Aircraft", 20, "Aircraft unavailable",
+              "Aircraft reception needs AIO v2 RTL-SDR.",
+              lambda app, key: app.say("Aircraft reception needs AIO v2 RTL-SDR"),
+              eligible=lambda c: main(c) and "ADSB" not in c.profile.modes, visible=never),
+)
+
+
+STREAM_ACTIONS = (
+    ActionDef("vtx.scan", ("s",), "Decoders", 0, "Scan / stop video", "Scan 5.8 GHz presets, or stop the scan.",
+              post("vtx_scan"), eligible=owners("vtx"), visible=never,
+              footer=(hint("s", "scan/stop", 0, owners("vtx")),)),
+    ActionDef("vtx.next", ("n",), "Decoders", 1, "Find next video", "Seek the next video preset.",
+              post("vtx_seek"), eligible=owners("vtx"), visible=never,
+              footer=(hint("n", "next", 1, owners("vtx")),)),
+    ActionDef("vtx.channel", ("LEFT", "RIGHT"), "Decoders", 2, "Video channel", "Choose the previous or next video channel.",
+              lambda app, key: app.engine.post("vtx_channel", -1 if key == "LEFT" else 1),
+              eligible=owners("vtx"), visible=never, footer=(hint("←→", "channel", 3, owners("vtx")),)),
+    ActionDef("vtx.frequency", ("UP", "DOWN"), "Decoders", 3, "Video frequency", "Step video frequency up/down by 1 MHz.",
+              lambda app, key: app.engine.post("vtx_step", 1 if key == "UP" else -1),
+              eligible=owners("vtx"), visible=never, footer=(hint("↑↓", "MHz", 4, owners("vtx")),)),
+    ActionDef("vtx.dwell", ("d",), "Decoders", 4, "Video dwell", "Cycle video scan dwell time.",
+              post("vtx_dwell"), eligible=owners("vtx"), visible=never, footer=(hint("d", "dwell", 6, owners("vtx")),)),
+    ActionDef("vtx.close", ("ESC", "q", "ENTER"), "Decoders", 5, "Close video", "Stop video and restore the previous view and cursor.",
+              _close_stream, eligible=owners("vtx"), visible=never, footer=(hint("Esc", "close", 7, owners("vtx")),)),
+    ActionDef("airband.saved", ("p",), "Aircraft", 0, "Saved channels", "Switch between saved channels and recent scan hits.",
+              lambda app, key: app._set_airband_saved(not app._airband_saved), eligible=owners("airband"), visible=never,
+              footer=(hint("p", "saved", 0, owners("airband")),)),
+    ActionDef("airband.scan", ("s",), "Aircraft", 1, "Activity scan", "Scan 118-137 MHz for channels above squelch; toggle scan off.",
+              post("aircraft_scan"), eligible=owners("airband"), visible=never,
+              footer=(hint("s", "scan", 1, owners("airband")),)),
+    ActionDef("airband.lockout", ("n",), "Aircraft", 2, "Lock out channel", "Skip this channel until lockouts are cleared.",
+              post("aircraft_scan_skip"), eligible=owners("airband"), visible=never,
+              footer=(hint("n", "lockout", 2, owners("airband")),)),
+    ActionDef("airband.next", ("N",), "Aircraft", 3, "Next channel", "Move to the next scan channel without locking out this one.",
+              post("aircraft_scan_next"), eligible=owners("airband"), visible=never,
+              footer=(hint("N", "next", 3, owners("airband")),)),
+    ActionDef("airband.speech", ("v",), "Aircraft", 4, "Speech scan", "Scan for speech; needs the optional WebRTC detector.",
+              post("aircraft_speech_scan"), eligible=owners("airband"), visible=never,
+              footer=(hint("v", "speech", 4, owners("airband")),)),
+    ActionDef("airband.wait", ("d",), "Aircraft", 5, "Scan reply wait", "Cycle reply wait through 1, 3, 5 and 10 seconds.",
+              post("aircraft_scan_delay"), eligible=owners("airband"), visible=never,
+              footer=(hint("d", "wait", 6, owners("airband")),)),
+    ActionDef("airband.close", ("ESC", "q", "L"), "Aircraft", 6, "Return to 1090 MHz", "End listening and resume ADS-B reception.",
+              _close_stream, eligible=owners("airband"), visible=never,
+              footer=(hint("Esc", "1090", 7, owners("airband")),)),
+    *(ActionDef("airband.tune." + identity, keys, "Aircraft", 7 + index, label, detail,
+                lambda app, key: app.engine.post("aircraft_comms_step", key), eligible=owners("airband"), visible=never,
+                footer=(hint(shortkey, shortlabel, 8 + index, owners("airband")),) if shortkey else ())
+      for index, (identity, keys, label, detail, shortkey, shortlabel) in enumerate((
+          ("channel", ("LEFT", "RIGHT"), "Tune 25 kHz", "Step airband frequency down/up by 25 kHz; stops scanning.", "←→", "25kHz"),
+          ("fine", ("UP", "DOWN"), "Tune 8.33 kHz", "Step airband frequency up/down by 8.33 kHz; stops scanning.", "↑↓", "8.33kHz"),
+          ("page", ("PGUP", "PGDN"), "Tune 1 MHz", "Step airband frequency down/up by 1 MHz; stops scanning.", "Pg", "±1MHz"),
+          ("edge", ("HOME", "END"), "Airband edges", "Tune to the airband edges; stops scanning.", "", "")))),
+    ActionDef("airband.lockouts_clear", ("r",), "Aircraft", 11, "Clear lockouts", "Allow skipped scan channels again.",
+              post("aircraft_scan_clear"), eligible=owners("airband"), visible=never),
+    ActionDef("airband.reload", ("R",), "Aircraft", 12, "Reload saved channels", "Reload the channel configuration from disk.",
+              lambda app, key: app._reload_airband_channels(), eligible=owners("airband"), visible=never),
+    ActionDef("airband.help", ("h", "?", "F1"), "Aircraft", 13, "Listening help", "Toggle inline listening help; Tab pages it.",
+              _airband_help, eligible=owners("airband"), visible=never),
+    ActionDef("airband.page", ("TAB",), "Aircraft", 14, "Next page", "Page through scan hits, saved channels or inline help.",
+              _airband_page, eligible=owners("airband"), visible=never),
+    ActionDef("airband.recall", tuple("12345678"), "Aircraft", 15, "Recall channel", "Tune the numbered channel on the displayed page.",
+              _airband_recall, eligible=owners("airband"), visible=never),
+    ActionDef("airband.buffer", ("B",), "Aircraft", 16, "Five-minute voice buffer", "Toggle the five-minute airband audio buffer in RAM.",
+              post("aircraft_buffer"), eligible=owners("airband"), visible=never),
+    ActionDef("airband.replay", ("[", "]", "{", "}", "\\"), "Aircraft", 17, "Replay buffered voice",
+              "[ / ] move -/+10 seconds; { oldest; } and \\ return to live audio.",
+              lambda app, key: app.engine.post("aircraft_replay", key), eligible=owners("airband"), visible=never),
+)
+
+
+ENTRY_ACTIONS = (
+    ActionDef("frequency.input", tuple("0123456789."), "Receiver", 0, "Frequency digits",
+              "Append MHz digits and one decimal point to the pending frequency.",
+              eligible=owners("frequency"), visible=never),
+    ActionDef("frequency.erase", ("BACKSPACE",), "Receiver", 1, "Erase digit",
+              "Remove the final character from the pending frequency.",
+              eligible=owners("frequency"), visible=never),
+    ActionDef("frequency.accept", ("ENTER",), "Receiver", 2, "Tune frequency",
+              "Validate and tune the entered MHz value in the owning workflow.",
+              eligible=owners("frequency"), visible=never),
+    ActionDef("frequency.cancel", ("ESC",), "Receiver", 3, "Cancel frequency",
+              "Discard the frequency entry and return to its owning workflow.",
+              eligible=owners("frequency"), visible=never),
+)
+
+
+def all_actions():
+    """Return the immutable control catalogue without constructing an application."""
+    return MAIN_ACTIONS + STREAM_ACTIONS + ENTRY_ACTIONS
+
+
+def eligible_actions(context):
+    return tuple(action for action in all_actions() if action.eligible(context))
+
+
+def resolve(context, key):
+    matches = [action for action in eligible_actions(context) if key in action.keys]
+    if len(matches) > 1:
+        raise ValueError("ambiguous control %r in %s/%s: %s" %
+                         (key, context.owner, context.mode, ", ".join(action.identity for action in matches)))
+    return matches[0] if matches else None
+
+
+def dispatch(app, key, *, owner="main"):
+    action = resolve(snapshot(app, owner=owner), key)
+    if action is None or action.handler is None:
+        return False
+    action.handler(app, key)
+    return True
+
+
+def feature_groups(state, *, spectrum_style="flat", labels=True, map_mode=False,
+                   altitude_colours=False, coverage=False):
+    context = Snapshot.from_state(state, spectrum_style=spectrum_style, labels=labels, map_mode=map_mode,
+                                  altitude_colours=altitude_colours, coverage=coverage)
+    visible = [action for action in all_actions() if action.visible(context)]
+    return [(group, [action.present(context) for action in sorted(visible, key=lambda action: action.order)
+                     if action.group == group])
+            for group in GROUP_ORDER if any(action.group == group for action in visible)]
+
+
+def active_workflow(profile_key, mode):
+    from .radios import AIOV2_PROFILE, C5_PROFILE
+    profile = AIOV2_PROFILE if profile_key == "aiov2" else C5_PROFILE
+    context = Snapshot(profile=profile, mode=mode)
+    return next((action.group for action in MAIN_ACTIONS
+                 if action.launch and action.visible(context) and value(action.active, context)), "Spectrum")
+
+
+def mode_keys(profile_key, mode):
+    from .radios import AIOV2_PROFILE, C5_PROFILE
+    context = Snapshot(profile=AIOV2_PROFILE if profile_key == "aiov2" else C5_PROFILE, mode=mode)
+    groups = []
+    for group in GROUP_ORDER:
+        keys = [action.key for action in MAIN_ACTIONS if action.group == group and action.launch and action.visible(context)]
+        if keys:
+            groups.append(("/".join(keys), group))
+    workflow = active_workflow(profile_key, mode)
+    active = next(item for item in groups if item[1] == workflow)
+    return [("/", "Menu"), active, *(item for item in groups if item != active)], active[0]
+
+
+def context_keys(profile_key, mode, *, spectrum_style="flat", show_spectrum=True,
+                 airband=False, map_mode=False, width=124, paused=False,
+                 muted=False, ble_hop=True, continuous=False, recording=False):
+    from .radios import AIOV2_PROFILE, C5_PROFILE
+    context = Snapshot(profile=AIOV2_PROFILE if profile_key == "aiov2" else C5_PROFILE, mode=mode,
+                       owner="airband" if mode == "ADSB" and airband else "vtx" if mode == "VTX" else "main",
+                       spectrum_style=spectrum_style, show_spectrum=show_spectrum, map_mode=map_mode,
+                       width=width, paused=paused, muted=muted, ble_hop=ble_hop,
+                       continuous=continuous, recording=recording)
+    hints = [footer for action in all_actions() for footer in action.footer if footer.when(context)]
+    return [(footer.key, value(footer.label, context)) for footer in sorted(hints, key=lambda footer: value(footer.order, context))]

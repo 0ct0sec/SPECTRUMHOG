@@ -10,7 +10,8 @@ import numpy as np
 
 from hog import rds
 from hog.__main__ import main
-from hog.app import App, help_lines
+from hog.app import App
+from hog.helptext import reference_lines as help_lines
 from hog.engine import State, configure_start
 from hog.measure import SpectrumMeasurement
 from hog.radios import AIOV2_PROFILE
@@ -196,7 +197,8 @@ class FMUITests(unittest.TestCase):
 
     def test_help_describes_listening_controls_and_dependency(self):
         text = "\n".join(line if isinstance(line, str) else line[0] for line in help_lines(124, True))
-        for expected in ("FM audio", "aplay", "j/k", "-/+", "100 kHz", "Esc stop"):
+        for expected in ("4: FM broadcast audio", "aplay", "j: Seek previous station", "k: Seek next station",
+                         "-: Volume down", "+ / =: Volume up", "100 kHz", "Esc: Stop station seek"):
             self.assertIn(expected, text)
 
     def test_seek_progress_from_engine_is_shown_once(self):

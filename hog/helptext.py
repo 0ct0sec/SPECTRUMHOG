@@ -1,0 +1,204 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Explanatory help prose; bindings are generated from actions, never copied here."""
+from __future__ import annotations
+
+import textwrap
+
+from . import theme
+
+SPECTRUM_NOTES = (
+    "Levels are relative dB, not calibrated dBm.",
+    "? labels are band, width, grid and shape candidates, not decoded identities.",
+    "Spectrum width does not establish voice traffic or a drone.",
+    "No matching label does not rule out a protocol.",
+    "The panorama cursor is remembered for each band.",
+    "Click or drag the plot to tune; the wheel steps the receiver's tuning increment.",
+)
+C5_NOTES = (
+    "The C5 panorama is swept on the device and stitched on the host. Manual gain selects a PHY table index.",
+    "VTX: grayscale preview, no audio. RF snapshot is measured before streaming.",
+    "Channels: occupancy counts spectra above the noise floor + 8 dB.",
+    "Signals and channel power need spectrum mode; BLE uses the packet catcher.",
+    "Stepping survey channels from both bands selects 2.4 GHz. Radio country limits channels.",
+    "Scanning all channels at 1500 ms dwell can take over a minute.",
+    "Radio diagnostics briefly stop streams while querying status.",
+)
+AIO_NOTES = (
+    "Audio modes require aplay. Aircraft decoding requires readsb.",
+    "Presets: FM, airband, 2m, 70cm, 863-870 MHz.",
+    "FM: mono, 50 us de-emphasis; RDS decoded; no stereo audio.",
+    "AM/NFM: analog voice only; no digital or encrypted speech.",
+    "Analog voice tunes 29.05-1740 MHz; broadcast FM uses 88-108 MHz.",
+    "--airband MHz sets the aircraft-mode listening channel at startup.",
+    "NFM: a CTCSS tone under the speech is shown when detected (no DCS).",
+    "0.1-1740 MHz; HF uses direct sampling below 28.8 MHz.",
+    "HF direct sampling bypasses tuner gain.",
+    "Auto gain: hog steps the tuner from the I/Q level on audio and aircraft streams (the title shows auto xx dB); snapshot modes use the hardware AGC.",
+    "AFC: voice channels are tuned digitally onto their carrier; measured offsets estimate the receiver's ppm error, shown in radio diagnostics.",
+    "Voice WAV recordings skip closed squelch.",
+    "Wi-Fi survey, BLE and VTX decoding need the C5.",
+    "Startup: --serial SERIAL, --ppm N; --list-devices.",
+)
+AIRCRAFT_NOTES = (
+    "Click a list row, map arrow or caption to select it; the wheel selects rows.",
+    "Squawk 7500/7600/7700, a broadcast emergency status and IDENT are highlighted and logged as sent.",
+    "Arrows mark a reported climb or descent of at least 128 ft/min.",
+    "Traffic, traffic: new contact. Clear of conflict: contact left the live list.",
+    "Cues need aplay and use the audio volume/mute; list changes only, no collision assessment.",
+    "Missing values sort last; unknown flight status stays unknown.",
+    "Map and range need GPS or --receiver-lat/--receiver-lon.",
+    "A GPS fix automatically opens the map until the operator chooses a view.",
+    "~ marks a position estimate, up to 15 s; details use observations. Plane orientation uses ground track.",
+    "Click the map timeline to seek; aircraft history and selected trails keep up to five minutes in RAM.",
+    "Reception continues during aircraft-history replay; gaps stay gaps. This history is separate from airband audio replay.",
+    "One tuner: airband listening pauses 1090 MHz decoding; aircraft keep aging.",
+    "1090 MHz Mode S / ADS-B via readsb; fixed 2.4 MS/s; no 978 MHz UAT.",
+    "-- means unavailable. Age is time since the last message; messages and positions expire after 60 s.",
+    "Other fields expire in the decoder. Signal is relative dBFS, not calibrated dBm.",
+    "STALE means no fresh decoder telemetry for five seconds.",
+    "Range/bearing use the receiver and last position; spherical ground distance, not slant range.",
+    "Look direction assumes a sea-level receiver; reported altitude, not an observation.",
+    "Statistics and coverage count this session's live reports; --aircraft-log FILE keeps sightings.",
+    "The map is not a navigation chart.",
+)
+AIRBAND_NOTES = (
+    "Names are saved labels, not station identifications from received audio.",
+    "Reloading channel JSON keeps the last good list on error.",
+    "Activity and speech scans cover 118-137 MHz. Speech scan needs optional WebRTC.",
+    "Selecting activity or speech scan switches the scan strategy. Tuning a carrier stops the scan.",
+    "Reply wait cycles through 1/3/5/10 seconds (default 3). Wait follows squelch, or VAD speech in speech scan; a new stream restarts it.",
+    "Click a displayed hit or bracketed control to use it.",
+    "Hits: > tuned, x locked out; age is time since the scan heard it.",
+    "Squelch at 0 dB monitors audio. WAV recording skips closed squelch.",
+    "The rolling voice buffer is on by default and keeps up to five minutes in RAM.",
+    "Replay plays a saved buffer segment, then returns live; reception and WAV recording continue.",
+    "Buffer time counts received audio, including closed squelch; scan and reception gaps are omitted.",
+    "The channel and signal readings describe reception; replay may contain earlier channels.",
+    "Turning the buffer off clears it. Retunes and closing listening keep it; leaving aircraft mode clears it.",
+    "Automatic gain steps the tuner on this stream. AFC tunes the channel digitally onto its carrier; the reading is the applied offset.",
+    "Pausing reception stops replay; rewind also works while paused.",
+    "Ending listening stops audio replay and resumes 1090 MHz decoding.",
+    "One tuner: 1090 MHz decoding pauses while listening; aircraft keep aging.",
+    "Scan hits are channels heard above squelch; they do not identify a station.",
+    "Speech scan confirms probable voice; weak calls can be missed.",
+    "Calls outside the current window or during a hold can be missed.",
+    "121.500 MHz is the emergency channel; routine traffic is rare.",
+    "Enter carrier frequencies for 8.33 kHz channels, e.g. 127.833333.",
+)
+
+
+def wrap(lines, width):
+    """Wrap text and headings without clipping any explanatory paragraph."""
+    result = []
+    for line in lines:
+        value, colour = line if isinstance(line, tuple) else (line, None)
+        for part in textwrap.wrap(value, max(1, width), break_on_hyphens=False) or [""]:
+            result.append((part, colour) if colour is not None else part)
+    return result
+
+
+def columns(lines, width):
+    """Balance a wide help body into two independently readable columns."""
+    body = max(1, width - 10)
+    if width < 110:
+        return wrap(lines, body)
+    gap = 3
+    column = (body - gap) // 2
+    wrapped = wrap(lines, column)
+    split = (len(wrapped) + 1) // 2
+    left, right = wrapped[:split], wrapped[split:]
+    rows = []
+    for index, first in enumerate(left):
+        second = right[index] if index < len(right) else ""
+        a, ac = first if isinstance(first, tuple) else (first, theme.OVERLAY_FG)
+        b, bc = second if isinstance(second, tuple) else (second, theme.OVERLAY_FG)
+        rows.append([(a.ljust(column), ac), (" " * gap, theme.OVERLAY_FG), (b, bc)])
+    return rows
+
+
+def key_names(keys):
+    names = {'CTRL-C': 'Ctrl-C', 'ENTER': 'Enter', 'ESC': 'Esc', 'TAB': 'Tab',
+             'SPACE': 'Space', 'BACKSPACE': 'Backspace', 'LEFT': 'Left', 'RIGHT': 'Right',
+             'UP': 'Up', 'DOWN': 'Down', 'PGUP': 'PgUp', 'PGDN': 'PgDn', 'HOME': 'Home', 'END': 'End'}
+    if keys == tuple('12345678'):
+        return '1-8'
+    if keys == tuple('0123456789.'):
+        return '0-9 / .'
+    return ' / '.join(names.get(key, key) for key in keys)
+
+
+def control_lines(context, *, include_global=True):
+    """Describe accepted keys, including shortcuts hidden from compact menus."""
+    from . import actions
+    result = []
+    controls = tuple(action for action in actions.eligible_actions(context)
+                     if include_global or action.identity != 'quit.global')
+    for group in actions.GROUP_ORDER:
+        items = sorted((action for action in controls if action.group == group), key=lambda item: item.order)
+        if not items:
+            continue
+        result.append((group.upper(), theme.OVERLAY_TITLE))
+        for action in items:
+            rendered = action.present(context)
+            result.append('%s: %s. %s' % (key_names(action.keys), rendered.label, action.explain(context)))
+    return result
+
+
+def context_lines(context):
+    """Controls for a workflow plus the evidence needed to interpret its display."""
+    from dataclasses import replace
+    contextual = context.owner not in ('airband', 'frequency', 'help')
+    lines = []
+    if contextual:
+        lines += [((context.mode if context.owner == 'main' else context.owner).upper()
+                   + ' CONTROLS', theme.OVERLAY_TITLE)]
+    lines += control_lines(context, include_global=not contextual)
+    if context.owner == 'features':
+        lines += [('UNDERLYING WORKFLOW', theme.OVERLAY_TITLE)]
+        lines += control_lines(replace(context, owner='main'))
+    if contextual:
+        lines += [('HELP NAVIGATION', theme.OVERLAY_TITLE)]
+        lines += control_lines(replace(context, owner='help'))
+    lines += [('NOTES', theme.OVERLAY_TITLE)]
+    if context.owner == 'airband':
+        lines += list(AIRBAND_NOTES)
+    elif context.mode == 'ADSB' or context.owner in ('aircraft', 'aircraft_stats'):
+        lines += list(AIRCRAFT_NOTES)
+    else:
+        lines += list(SPECTRUM_NOTES)
+        lines += list(AIO_NOTES if context.aio else C5_NOTES)
+    return lines
+
+
+def reference_contexts(profile):
+    """Stable receiver-specific contexts, independent of an application instance."""
+    from .actions import Snapshot
+    for mode in profile.modes:
+        if mode == 'VTX':
+            continue  # The video controller owns its input.
+        yield mode, Snapshot(profile=profile, mode=mode, band=profile.default_band)
+    ordinary = [('features', 'PANO'), ('signals', 'LIVE'), ('signal_info', 'LIVE'),
+                ('log', 'LIVE'), ('radio', 'LIVE'), ('capture', 'LIVE'), ('help', 'LIVE')]
+    ordinary += ([('rds', 'FM'), ('aircraft', 'ADSB'), ('aircraft_stats', 'ADSB'), ('airband', 'ADSB')]
+                 if profile.key == 'aiov2' else [('survey', 'WIFI'), ('aps', 'WIFI'), ('channels', 'LIVE'), ('vtx', 'VTX')])
+    for owner, mode in ordinary:
+        yield owner, Snapshot(profile=profile, mode=mode, owner=owner, band=profile.default_band)
+    yield 'Frequency entry', Snapshot(profile=profile, mode='LIVE', owner='frequency')
+
+
+def reference_lines(width, aiov2=False):
+    """Complete plain-text reference for callers that do not have a UI context."""
+    from .radios import AIOV2_PROFILE, C5_PROFILE
+    lines = []
+    for name, context in reference_contexts(AIOV2_PROFILE if aiov2 else C5_PROFILE):
+        lines.append((name.upper(), theme.OVERLAY_TITLE))
+        lines.extend(control_lines(context))
+    lines += [('NOTES', theme.OVERLAY_TITLE), *SPECTRUM_NOTES]
+    lines += [*AIO_NOTES, *AIRCRAFT_NOTES, *AIRBAND_NOTES] if aiov2 else list(C5_NOTES)
+    return wrap(lines, max(1, width - 10))
+
+
+def plain(lines):
+    """Flatten styled rows for inspection without losing either help column."""
+    return '\n'.join(''.join(part[0] for part in line) if isinstance(line, list)
+                     else line[0] if isinstance(line, tuple) else line for line in lines)

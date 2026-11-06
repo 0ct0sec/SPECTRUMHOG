@@ -118,14 +118,23 @@ class AirbandPanelTests(unittest.TestCase):
                 self.assertEqual(heard, {hit[0] for hit in app.state.aircraft_scan_hits})
                 app.handle_key("?")
                 help_text = []
-                for _ in range(30):
+                seen_pages = set()
+                for _ in range(500):
                     self.assert_fits(app)
                     self.assertFalse(app._airband_recall)
-                    help_text.extend(line for line, _ in app.overlay.lines)
+                    page = tuple(app.overlay.lines)
+                    if page in seen_pages:
+                        break
+                    seen_pages.add(page)
+                    help_text.extend(line for line, _ in app.overlay.lines[1:-1])
                     app.handle_key("TAB")
-                for control in ("Home/End", "N: next", "r: clear", "d: scan reply wait", "Space:", "g/G:", "127.833333",
-                                "B: rolling voice buffer", "replay back/forward 10 s", "earlier channels"):
-                    self.assertIn(control, " ".join(help_text))
+                else:
+                    self.fail("Listening help did not return to its first page")
+                text = " ".join(" ".join(help_text).split())
+                for control in ("Home / End: Airband edges", "N: Next channel", "r: Clear lockouts",
+                                "d: Scan reply wait", "Space:", "g: Gain down", "G: Gain up", "127.833333",
+                                "B: Five-minute voice buffer", "[ / ] move -/+10 seconds", "earlier channels"):
+                    self.assertIn(control, text)
                 app.handle_key("?")
 
     def test_recall_uses_the_displayed_channel_when_scan_results_change(self):

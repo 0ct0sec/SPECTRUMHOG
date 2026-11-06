@@ -6,7 +6,8 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from hog import spectrum_view
-from hog.app import App, help_lines
+from hog.app import App
+from hog.helptext import reference_lines as help_lines
 from hog.engine import configure_start
 from hog.proto import Spectrum
 from hog.radios import AIOV2_PROFILE, C5_PROFILE

@@ -3,7 +3,8 @@
 import time
 import unittest
 
-from hog.app import App, help_lines
+from hog.app import App
+from hog.helptext import reference_lines as help_lines
 from hog.engine import configure_start
 from hog.radios import AIOV2_PROFILE
 
@@ -61,18 +62,25 @@ class AirbandSpeechUITests(unittest.TestCase):
                 app.scr.resize(size)
                 app._airband_page = 0
                 text = []
-                for _ in range(35):
+                seen_pages = set()
+                for _ in range(500):
                     self.panel(app)
+                    page = tuple(app.overlay.lines)
+                    if page in seen_pages:
+                        break
+                    seen_pages.add(page)
                     text.extend(line for line, _ in app.overlay.lines[1:-1])
                     app.handle_key("TAB")
+                else:
+                    self.fail("Listening help did not return to its first page")
                 joined = " ".join(" ".join(text).split())
-                for expected in ("v: speech scan/stop", "needs WebRTC", "weak calls can be missed",
+                for expected in ("v: Speech scan", "optional WebRTC", "weak calls can be missed",
                                  "outside the current window", "1090 MHz decoding pauses"):
                     self.assertIn(expected, joined)
 
     def test_main_help_and_wide_footer_expose_speech_scan(self):
         text = "\n".join(line if isinstance(line, str) else line[0] for line in help_lines(124, True))
-        self.assertIn("v speech scan/stop", text)
+        self.assertIn("v: Speech scan", text)
         app = self.app()
         app.draw()
         self.assertIn("v speech", app.scr.dump_text().splitlines()[-1])

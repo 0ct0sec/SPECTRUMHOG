@@ -4,7 +4,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from hog import aircraft_view
+from hog import aircraft_view, actions, helptext
 from hog.aircraft import Snapshot, normalize_snapshot
 from hog.app import App
 from hog.engine import configure_start
@@ -208,7 +208,8 @@ class AircraftNavigationTests(unittest.TestCase):
         self.assertIn("Receiver (lat, lon): 0.000000, 0.000000", text)
         self.assertIn("Ground range (derived): 60.0 NM", text)
         self.assertIn("Initial bearing (derived): 90.0 deg true", text)
-        self.assertIn("spherical ground distance", " ".join(aircraft_view.help_lines(80)))
+        context = actions.Snapshot(AIOV2_PROFILE, mode="ADSB")
+        self.assertIn("spherical ground distance", helptext.plain(helptext.context_lines(context)))
         text = "\n".join(aircraft_view.detail_lines(rows[1], 120))
         self.assertIn("Receiver (lat, lon): 0.000000, 0.000000", text)
         self.assertIn("Ground range (derived): --", text)

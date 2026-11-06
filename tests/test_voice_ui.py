@@ -5,7 +5,8 @@ import unittest
 
 import numpy as np
 
-from hog.app import App, help_lines
+from hog.app import App
+from hog.helptext import reference_lines as help_lines
 from hog.engine import State, configure_start
 from hog.measure import SpectrumMeasurement
 from hog.radios import AIOV2_PROFILE
@@ -119,7 +120,7 @@ class VoiceUITests(unittest.TestCase):
         self.assertIn("MUTED", text)
         self.assertIn(",/.", text)
         help_text = "\n".join(line if isinstance(line, str) else line[0] for line in help_lines(124, True))
-        for expected in ("5  NFM", "6  AM", "6.25 kHz", "squelch", "encrypted"):
+        for expected in ("5: NFM voice", "6: AM voice", "6.25 kHz", "squelch", "encrypted"):
             self.assertIn(expected, help_text)
 
     def test_compact_audio_status_keeps_playback_error_and_controls_readable(self):

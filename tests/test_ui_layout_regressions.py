@@ -6,7 +6,9 @@ from unittest.mock import patch
 
 import numpy as np
 
-from hog.app import App, HELP, help_lines
+from hog.app import App
+from hog import actions, helptext
+from tests.help_assertions import logical_text, rendered_segments
 from hog.aircraft import Snapshot
 from hog import theme
 from hog.radios import AIOV2_PROFILE, C5_PROFILE
@@ -26,17 +28,15 @@ class UiLayoutRegressions(unittest.TestCase):
                 for size in ((40, 12), (80, 24), (124, 27)):
                     app.scr.resize(size)
                     app.draw()
-                    if kind == "help" and size[0] >= 124:
-                        continue  # Wide help uses two columns of segments.
-                    lines = [line[0] if isinstance(line, tuple) else line
-                             for line in app.overlay.lines]
+                    lines = app.overlay.lines
                     if kind == "help":
-                        source = [line[0] if isinstance(line, tuple) else line for line in HELP]
-                        self.assertEqual(" ".join(lines).split(), " ".join(source).split())
+                        source = helptext.context_lines(actions.snapshot(app))
+                        self.assertEqual(logical_text(lines).split(), helptext.plain(source).split())
                     for index, line in enumerate(lines):
                         app.overlay.scroll = index
                         app.draw()
-                        self.assertIn(line, app.scr.dump_text())
+                        for segment in rendered_segments(line):
+                            self.assertIn(segment, app.scr.dump_text())
 
     def test_compact_network_list_keeps_names_and_selection_when_resized(self):
         app = self.app()
@@ -66,7 +66,8 @@ class UiLayoutRegressions(unittest.TestCase):
                     app.state.profile = profile
                     app.state.band = profile.default_band
                     app.draw()
-                    self.assertEqual(app.overlay.lines, help_lines(width, profile.key == "aiov2"))
+                    expected = helptext.columns(helptext.context_lines(actions.snapshot(app)), width)
+                    self.assertEqual(app.overlay.lines, expected)
 
     def test_open_diagnostics_keep_shortcuts_current_and_complete_after_resize(self):
         app = self.app()

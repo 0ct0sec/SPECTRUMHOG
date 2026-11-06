@@ -8,6 +8,7 @@ import numpy as np
 
 from hog import theme
 from hog.app import App
+from tests.help_assertions import logical_text, rendered_segments
 from hog.measure import (
     WIDE_PEAK_MHZ, WIDE_SMOOTH_MHZ, WIFI_24, WIFI_5, NoiseFloor, Occupancy, Peak, RowHistory,
     band_channels, bin_mhz, channel_powers, find_peaks, merge_wide_peaks, peak_activity, peak_shape,
@@ -412,10 +413,15 @@ class OverlayTests(unittest.TestCase):
         app = self._app()
         app.handle_key("h")
         app.draw()
-        text = app.scr.dump_text()
-        self.assertIn("signals", text)
-        self.assertIn("channels", text)
-        self.assertIn("remembered", text)
+        text = logical_text(app.overlay.lines)
+        for expected in ("s: Signals", "o: Channel occupancy", "cursor is remembered for each band"):
+            self.assertIn(expected, text)
+        for word in ("Signals", "Channel occupancy", "remembered"):
+            row = next(i for i, line in enumerate(app.overlay.lines)
+                       if any(word in segment for segment in rendered_segments(line)))
+            app.overlay.scroll = row
+            app.draw()
+            self.assertIn(word, app.scr.dump_text())
 
 
 

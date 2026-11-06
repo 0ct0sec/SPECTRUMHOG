@@ -6,7 +6,7 @@ commands still pass through the application's helpers and the action catalogue.
 """
 from __future__ import annotations
 
-from . import airband_view, navigation, ui_controls, widgets
+from . import actions, airband_view, helptext, navigation, ui_controls, widgets
 
 
 from .actions import PANEL_SCROLL_KEYS as SCROLL_KEYS
@@ -34,8 +34,7 @@ class Panel:
         return True
 
     def valid(self):
-        return (self.app.state.profile.key == self.profile_key
-                and self.app._input_mode() == self.mode)
+        return self.app.state.profile.key == self.profile_key
 
     def open(self):
         if not self.opened:
@@ -99,6 +98,9 @@ class Panel:
 class FeaturePanel(Panel):
     kind = "features"
 
+    def valid(self):
+        return super().valid() and self.app._input_mode() == self.mode
+
     def __init__(self, app, **options):
         super().__init__(app, **options)
         group = app._feature_group or ui_controls.active_workflow(app.state.profile.key, app.state.mode)
@@ -114,6 +116,10 @@ class FeaturePanel(Panel):
 
     def handle_key(self, key):
         app, menu = self.app, self.view
+        contextual = actions.resolve(actions.snapshot(app, owner=self.kind), key)
+        if contextual is not None and contextual.identity == "help":
+            contextual.handler(app, key)
+            return
         if key in ("ESC", "q", "/", "F2"):
             self.close("user")
         elif key in ("LEFT", "RIGHT", "TAB"):
@@ -127,7 +133,6 @@ class FeaturePanel(Panel):
                 (action for action in menu.actions if action.key == key), None)
             if action is None:
                 return
-            from . import actions
             context = actions.snapshot(app)
             definition = actions.resolve_rendered(context, action)
             # Compare the rendered semantic state as well as identity: a queued
@@ -135,7 +140,8 @@ class FeaturePanel(Panel):
             if (app._feature_context != (context.profile.key, context.mode) or definition is None):
                 self.refresh()
                 return
-            self.close("action")
+            if definition.identity != "help":
+                self.close("action")
             definition.handler(app, action.key)
 
     def handle_mouse(self, btn, col, row, down):
@@ -150,19 +156,56 @@ class FeaturePanel(Panel):
 
 class HelpPanel(Panel):
     kind = "help"
-    renderer = "_refresh_help_overlay"
+    invalidates_on_change = True
+
+    def __init__(self, app, **options):
+        super().__init__(app, **options)
+        self.signature = None
+
+    def valid(self):
+        return self.parent is None or (not self.parent.closed and self.parent.valid())
 
     def refresh(self):
+        if not self.valid():
+            self.close("invalid")
+            return
         app = self.app
-        if (not self.view.lines or app._help_width != app.scr.w or app._help_mode != app.state.mode
-                or app._help_profile != app.state.profile.key):
-            super().refresh()
+        context = actions.snapshot(app, owner=self.parent.kind if self.parent is not None else "main")
+        signature = (context, app.scr.w)
+        if signature != self.signature:
+            title = self.parent.kind.replace("_", " ").upper() if self.parent is not None else (
+                "AIRCRAFT" if context.mode == "ADSB" else "SPECTRUMHOG")
+            self.view.title = title + " HELP"
+            self.view.width = app.scr.w - 6
+            self.view.lines = helptext.columns(helptext.context_lines(context), app.scr.w)
+            self.signature = signature
+        self.refresh_footer()
+
+    def handle_key(self, key):
+        if not self.valid():
+            self.close("invalid")
+            return
+        super().handle_key(key)
+
+    def on_close(self, reason):
+        if self.parent is None:
+            return
+        if reason == "user" and self.valid():
+            self.app.panel = self.parent
+            # Keep the last painted selection/settings until the next draw.
+            # Refreshing here could turn a stale Mute into an unseen Unmute,
+            # or replace the capture frequency before the next Enter.
+        else:
+            self.parent.close("invalid" if reason == "user" else reason)
 
 
 class LogPanel(Panel):
     kind = "log"
     title = "LOG"
     renderer = "_refresh_log_overlay"
+
+    def valid(self):
+        return True
 
     def __init__(self, app, **options):
         super().__init__(app, **options)
@@ -174,6 +217,9 @@ class RadioPanel(Panel):
     kind = "radio"
     title = "RADIO DIAGNOSTICS"
     renderer = "_refresh_radio_overlay"
+
+    def valid(self):
+        return True
 
     def on_open(self):
         self.app.engine.post("radio_status")

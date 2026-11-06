@@ -117,12 +117,12 @@ class PanelControllerTests(unittest.TestCase):
         app.handle_key("ENTER")
         self.assertEqual(self.commands(app), [("tune", (2437,))])
 
-    def test_parent_mode_and_profile_validation(self):
+    def test_frozen_parent_keeps_mode_independent_evidence_but_not_another_receiver(self):
         app = self.app()
         app.open_overlay("signals")
         self.assertTrue(app.panel.valid())
         app.state.mode = "BLE"
-        self.assertFalse(app.panel.valid())
+        self.assertTrue(app.panel.valid())
         app.state.mode = "LIVE"
         app.state.profile = AIOV2_PROFILE
         self.assertFalse(app.panel.valid())

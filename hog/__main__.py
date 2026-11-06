@@ -146,7 +146,10 @@ def survey_dwell(text):
 
 
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
     ap = argparse.ArgumentParser(prog="hog", description="SPECTRUMHOG: uConsole spectrum display for XIAO ESP32-C5 and AIO v2 RTL-SDR")
+    ap.add_argument("--keys", choices=("c5", "aiov2"),
+                    help="print the receiver's keyboard reference as Markdown, then exit")
     ap.add_argument("--radio", choices=["auto", "c5", "aiov2"], default="auto",
                     help="receiver (default: auto; prefer C5, then AIO v2 RTL-SDR)")
     ap.add_argument("--port", type=path_argument, help="serial port of the C5 (default: auto-detect)")
@@ -194,6 +197,17 @@ def main(argv=None):
     ap.add_argument("--survey-channel", type=int, default=0, metavar="N",
                     help="one Wi-Fi channel; requires --survey-band 2.4 or 5 and SURVEYCHAN firmware (0: all)")
     a = ap.parse_args(argv)
+    if a.keys:
+        # Reject explicit operational options even when they equal defaults.
+        # All launch options are long options; argparse has already validated
+        # their spelling and values (including any unambiguous abbreviation).
+        conflicts = [value.split("=", 1)[0] for value in argv
+                     if value.startswith("--") and not "--keys".startswith(value.split("=", 1)[0])]
+        if conflicts:
+            ap.error("--keys cannot be used with %s" % conflicts[0])
+        from .key_reference import markdown
+        print(markdown(a.keys), end="")
+        return 0
     from .proto import C5Radio, HogError, clean_text, find_port, validate_survey
     from .radios import AIOV2_PROFILE, C5_PROFILE
     if a.list_devices:

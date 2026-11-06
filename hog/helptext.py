@@ -150,7 +150,7 @@ def context_lines(context):
     contextual = context.owner not in ('airband', 'frequency', 'help')
     lines = []
     if contextual:
-        lines += [((context.mode if context.owner == 'main' else context.owner).upper()
+        lines += [((context.mode if context.owner == 'main' else context.owner.replace('_', ' ')).upper()
                    + ' CONTROLS', theme.OVERLAY_TITLE)]
     lines += control_lines(context, include_global=not contextual)
     if context.owner == 'features':

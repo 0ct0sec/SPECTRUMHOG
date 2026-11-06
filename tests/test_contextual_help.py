@@ -142,6 +142,11 @@ class ContextualHelpTests(unittest.TestCase):
         self.assertIn('Change workflow', text)
         self.assertIn('UNDERLYING WORKFLOW', text)
         self.assertIn('Gain down', text)
+        # The global quit and the help keys belong to the menu's own sections;
+        # the underlying workflow must not repeat them.
+        self.assertEqual(text.count('Quit from any context'), 1)
+        self.assertEqual(text.count('Keyboard help'), 1)
+        self.assertLess(text.index('Keyboard help'), text.index('UNDERLYING WORKFLOW'))
         app.handle_key('ESC')
         self.assertIs(app.panel, parent)
         self.assertEqual(app.overlay.group, group)

@@ -1,0 +1,12 @@
+ Esc Back F10 Quit   121.500 MHz  12:34
+  ╔═ LIVE 2:05/5:00 | ADS-B PAUSED ══╗
+  ║                                  ║
+  ║ 121.500 MHz | AGC                ║
+  ║ Listening                        ║
+  ║ SQL 8 OPEN | SNR 12.5 dB         ║
+  ║ volume 50% | d wait 3s           ║
+  ║ 1  121.508333 MHz   12dB  30s    ║
+  ║ [p] Saved  [Tab] 1/8  [?] Help   ║
+  ║                                  ║
+  ╚════════ Esc / L resume 1090 MHz ═╝
+ p saved  s scan  n lockout  N next

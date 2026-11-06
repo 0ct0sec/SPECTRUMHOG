@@ -121,6 +121,7 @@ class ActionDef:
     button_active: object = False
     pointer: object = None
     panel_footer: tuple = ()
+    notes: object = ""
 
     @property
     def key(self):
@@ -130,6 +131,11 @@ class ActionDef:
         return Action(self.key, value(self.label, context), value(self.detail, context),
                       bool(value(self.active, context)), self.identity,
                       (context.profile.key, context.mode, context.owner))
+
+    def explain(self, context):
+        """Full reference text; extra explanation never changes compact menu layout."""
+        notes = value(self.notes, context)
+        return value(self.detail, context) + (" " + notes if notes else "")
 
 
 @dataclass(frozen=True)
@@ -211,6 +217,14 @@ def hint(key, label, order, when=lambda c: True):
 
 def owners(*names):
     return lambda c: c.owner in names
+
+
+ORDINARY_PANELS = ("help", "log", "radio", "survey", "capture", "rds", "aps", "signals",
+                  "channels", "signal_info", "aircraft", "aircraft_stats")
+
+
+def contextual_help(context):
+    return context.owner in ("main", "features", "vtx", *ORDINARY_PANELS[1:])
 
 
 def post(command, *args):
@@ -459,11 +473,13 @@ MAIN_ACTIONS = (
     ActionDef("mode.nfm", ("5",), "Audio", 1, "NFM voice",
               "Listen to analog narrowband FM; requires aplay.", _mode("NFM"),
               eligible=lambda c: main(c) and "NFM" in c.profile.modes,
-              visible=lambda c: main(c) and c.aio, active=lambda c: c.mode == "NFM", launch=True),
+              visible=lambda c: main(c) and c.aio, active=lambda c: c.mode == "NFM", launch=True,
+              notes="Voice tunes 29.05-1740 MHz."),
     ActionDef("mode.am", ("6",), "Audio", 2, "AM voice",
               "Listen to analog AM voice; requires aplay.", _mode("AM"),
               eligible=lambda c: main(c) and "AM" in c.profile.modes,
-              visible=lambda c: main(c) and c.aio, active=lambda c: c.mode == "AM", launch=True),
+              visible=lambda c: main(c) and c.aio, active=lambda c: c.mode == "AM", launch=True,
+              notes="Voice tunes 29.05-1740 MHz."),
     ActionDef("audio.volume_down", ("-",), "Audio", 3, "Volume down",
               "Lower audio playback volume by ten percent.", post("fm_volume", -0.1),
               eligible=_normal_audio, visible=lambda c: main(c) and c.audio,
@@ -521,7 +537,8 @@ MAIN_ACTIONS = (
     ActionDef("mode.aircraft", ("7",), "Aircraft", 0, "Aircraft / ADS-B",
               "Receive 1090 MHz aircraft reports; requires readsb.", _aircraft_mode,
               eligible=lambda c: main(c) and "ADSB" in c.profile.modes,
-              visible=lambda c: main(c) and c.aio, active=lambda c: c.mode == "ADSB", launch=True),
+              visible=lambda c: main(c) and c.aio, active=lambda c: c.mode == "ADSB", launch=True,
+              notes="Selecting aircraft mode again retries a stopped decoder."),
     ActionDef("aircraft.telemetry", ("ENTER",), "Aircraft", 1, "Aircraft telemetry",
               "Inspect the selected aircraft's received telemetry.", panel("aircraft"),
               eligible=_aircraft, visible=_aircraft,
@@ -586,16 +603,19 @@ MAIN_ACTIONS = (
               eligible=lambda c: main(c) and "WIFI" in c.profile.modes,
               visible=lambda c: main(c) and not c.aio, active=lambda c: c.mode == "WIFI", launch=True),
     ActionDef("survey.settings", ("S",), "Wi-Fi", 1, "Wi-Fi survey settings",
+              lambda c: "Wi-Fi survey is unavailable on AIO v2." if c.aio else
               "Choose band, channel and dwell; Enter starts a scan.", panel("survey"), eligible=_ordinary,
               visible=lambda c: main(c) and not c.aio,
               footer=(hint("S", "scan", lambda c: 5 if c.mode == "WIFI" else 6,
                            lambda c: _spectrum(c) and not c.aio and not c.audio),)),
     ActionDef("survey.networks", ("W",), "Wi-Fi", 2, "Wi-Fi networks",
+              lambda c: "Wi-Fi survey is unavailable on AIO v2." if c.aio else
               "Inspect the last survey; Enter tunes a network.", panel("aps"),
               visible=lambda c: main(c) and not c.aio,
               footer=(hint("W", "list", lambda c: 4 if c.mode == "WIFI" else 5,
                            lambda c: _spectrum(c) and not c.aio and not c.audio),)),
     ActionDef("channels", ("o",), "Wi-Fi", 3, "Channel occupancy",
+              lambda c: "Wi-Fi channel occupancy is unavailable on AIO v2." if c.aio else
               "Compare channel power and eight-second occupancy.", panel("channels"), eligible=_ordinary,
               visible=lambda c: _spectrum(c) and not c.aio,
               footer=(hint("o", "ch", lambda c: 6 if c.mode == "WIFI" else 4,
@@ -639,20 +659,30 @@ MAIN_ACTIONS = (
               eligible=_receiver, active=lambda c: c.gain is None,
               footer=(hint("a", lambda c: "auto" if c.aio else "agc", 31, _receiver),)),
     ActionDef("bandwidth", ("b",), "Receiver", 4, "Analog bandwidth",
+              lambda c: "Ignored during ADS-B reception." if c.mode == "ADSB" else
+              "AIO v2 has no selectable analog bandwidth." if c.aio else
               "Cycle analog bandwidth; zero selects the widest.", control,
               visible=lambda c: main(c) and not c.aio and c.mode in ("PANO", "LIVE", "WIFI"),
               footer=(hint("b", "bw", 32, lambda c: _spectrum(c) and not c.aio and not c.audio),)),
-    ActionDef("sample_rate", ("r",), "Receiver", 5, "Sample rate", "Cycle the live spectrum sample rate.", control,
+    ActionDef("sample_rate", ("r",), "Receiver", 5, "Sample rate",
+              lambda c: "Ignored during ADS-B reception; the stream stays at 2.4 MS/s." if c.mode == "ADSB" else
+              "Cycle the live spectrum sample rate.", control,
               visible=lambda c: main(c) and c.mode == "LIVE",
               footer=(hint("r", "rate", 33, lambda c: main(c) and c.mode == "LIVE"),)),
-    ActionDef("fft_size", ("n",), "Receiver", 6, "FFT size", "Cycle the live spectrum FFT size.", control,
+    ActionDef("fft_size", ("n",), "Receiver", 6, "FFT size",
+              lambda c: "Ignored during ADS-B reception." if c.mode == "ADSB" else
+              "Cycle the live spectrum FFT size.", control,
               visible=lambda c: main(c) and c.mode == "LIVE" and not (c.profile.continuous and c.continuous),
               footer=(hint("n", "fft", 34, lambda c: main(c) and c.mode == "LIVE" and (c.aio or not c.continuous)),)),
-    ActionDef("averages", ("v",), "Receiver", 7, "Spectrum averages", "Cycle the number of spectra averaged per result.", control,
+    ActionDef("averages", ("v",), "Receiver", 7, "Spectrum averages",
+              lambda c: "Ignored during ADS-B reception." if c.mode == "ADSB" else
+              "Cycle the number of spectra averaged per result.", control,
               visible=lambda c: main(c) and c.mode == "LIVE" and not (c.profile.continuous and c.continuous),
               footer=(hint("v", "avg", 35, lambda c: main(c) and c.mode == "LIVE" and (c.aio or not c.continuous)),)),
     ActionDef("continuous", ("t",), "Receiver", 8,
               lambda c: "Use snapshot acquisition" if c.continuous else "Use continuous acquisition",
+              lambda c: "Ignored during ADS-B reception." if c.mode == "ADSB" else
+              "Continuous acquisition needs C5; AIO v2 uses snapshots." if not c.profile.continuous else
               "Switch between snapshot and continuous live spectrum acquisition.", control,
               eligible=lambda c: main(c) and c.mode != "BLE",
               visible=lambda c: main(c) and c.mode == "LIVE" and c.profile.continuous, active=lambda c: c.continuous,
@@ -660,18 +690,21 @@ MAIN_ACTIONS = (
     ActionDef("radio", ("i",), "Receiver", 9, "Radio diagnostics",
               "Read receiver status; opening this briefly stops streams.", panel("radio")),
     ActionDef("tune.step", ("LEFT", "RIGHT"), "Receiver", 10, "Tune frequency",
-              lambda c: "Ignored during ADS-B reception; queued mode changes are resolved by the engine." if c.mode == "ADSB" else
+              lambda c: "Ignored during ADS-B reception; the receiver stays at 1090 MHz." if c.mode == "ADSB" else
               "Step the cursor or centre by " + ("100 kHz." if c.mode == "FM" else "6.25 kHz."
                           if c.mode in ("NFM", "AM") else "10 kHz." if c.aio else "1 MHz."),
               control, eligible=lambda c: main(c) and c.mode != "BLE", visible=never,
               footer=(hint("←→", _tuning_label, lambda c: 16 if c.audio else 0, _spectrum),)),
     ActionDef("tune.page", ("PGUP", "PGDN", "HOME", "END"), "Receiver", 11, "Tune page / band edges",
-              lambda c: "Page keys step " + ("1 MHz" if c.mode in ("NFM", "AM") else "20 MHz") + "; Home/End choose band edges.",
+              lambda c: "Page keys step 1 MHz; Home/End choose 29.05 / 1740 MHz." if c.mode in ("NFM", "AM") else
+              "Page keys step 1 MHz; Home/End choose 88 / 108 MHz." if c.mode == "FM" else
+              "Page keys step 20 MHz; Home/End choose panorama band or receiver-window edges.",
               control, eligible=_ordinary, visible=never),
     ActionDef("display.style", ("V",), "Display", 0,
               lambda c: "Show flat spectrum" if c.spectrum_style == "isometric" else "Show isometric history",
               "Switch flat spectrum/waterfall and isometric history.", _style, visible=_spectrum,
-              footer=(hint("V", lambda c: "flat" if c.spectrum_style == "isometric" else "iso", 40, _display),)),
+              footer=(hint("V", lambda c: "flat" if c.spectrum_style == "isometric" else "iso", 40, _display),),
+              notes="Changing the spectrum style keeps the receiver mode."),
     ActionDef("display.peak", ("p",), "Display", 1, lambda c: "Disable peak hold" if c.peak_hold else "Enable peak hold",
               "Toggle the peak trace for the displayed spectrum.", control, visible=_spectrum, active=lambda c: c.peak_hold,
               footer=(hint("p", "peak", 41, _display),)),
@@ -683,7 +716,8 @@ MAIN_ACTIONS = (
               footer=(hint("z", "auto", 43, _display),)),
     ActionDef("display.delta", ("d",), "Display", 4, "Delta marker at cursor",
               "Reference the cursor; the readout then shows offset and level difference.", _delta,
-              eligible=_spectrum, visible=_spectrum, footer=(hint("d", "delta", 44, _display),)),
+              eligible=_spectrum, visible=_spectrum, footer=(hint("d", "delta", 44, _display),),
+              notes="Setting the marker again at its current reference clears it."),
     ActionDef("display.delta_clear", ("D",), "Display", 5, "Clear delta marker",
               "Remove the delta reference from the spectrum.", _delta, eligible=_spectrum, visible=_spectrum),
     *(ActionDef("display." + identity, (key,), "Display", 6 + index, label, detail,
@@ -709,7 +743,7 @@ MAIN_ACTIONS = (
     ActionDef("log", ("l",), "Session", 2, "Event log", "Inspect recent receiver events and errors.", panel("log"),
               footer=(hint("l", "log", 51, lambda c: main(c) and c.mode != "VTX"),)),
     ActionDef("help", ("h", "?", "F1"), "Session", 3, "Keyboard help",
-              "Read shortcuts and measurement limitations.", panel("help"),
+              "Read shortcuts and measurement limitations.", panel("help"), eligible=contextual_help,
               panel_footer=(panel_hint("h", "Help", 0, when=main, surface="header"),)),
     ActionDef("quit", ("q",), "Session", 4, "Quit", "Close the application and release the receiver.", _quit,
               panel_footer=(panel_hint("q", "Quit", 1, when=main, surface="header"),)),
@@ -776,7 +810,8 @@ STREAM_ACTIONS = (
     ActionDef("airband.wait", ("d",), "Aircraft", 5, "Scan reply wait", "Cycle reply wait through 1, 3, 5 and 10 seconds.",
               post("aircraft_scan_delay"), eligible=owners("airband"), visible=never,
               footer=(hint("d", "wait", 6, owners("airband")),),
-              button=lambda c, key, wide, variant: "Wait %gs" % c.delay),
+              button=lambda c, key, wide, variant: "Wait %gs" % c.delay,
+              notes=lambda c: "Current wait: %g seconds." % c.delay),
     ActionDef("airband.close", ("ESC", "q", "L"), "Aircraft", 6, "Return to 1090 MHz", "End listening and resume ADS-B reception.",
               _close_stream, eligible=owners("airband"), visible=never,
               footer=(hint("Esc", "1090", 7, owners("airband")),),
@@ -786,10 +821,10 @@ STREAM_ACTIONS = (
                 footer=(hint(shortkey, shortlabel, 8 + index, owners("airband")),) if shortkey else (),
               button=lambda c, key, wide, variant: {"LEFT": "25kHz -", "RIGHT": "25kHz +", "UP": "8.33kHz +", "DOWN": "8.33kHz -"}.get(key, key))
       for index, (identity, keys, label, detail, shortkey, shortlabel) in enumerate((
-          ("channel", ("LEFT", "RIGHT"), "Tune 25 kHz", "Step airband frequency down/up by 25 kHz; stops scanning.", "←→", "25kHz"),
+          ("channel", ("LEFT", "RIGHT"), "Tune 25 kHz", "Step airband frequency down/up by 25 kHz; wheel also tunes. Stops scanning.", "←→", "25kHz"),
           ("fine", ("UP", "DOWN"), "Tune 8.33 kHz", "Step airband frequency up/down by 8.33 kHz; stops scanning.", "↑↓", "8.33kHz"),
           ("page", ("PGUP", "PGDN"), "Tune 1 MHz", "Step airband frequency down/up by 1 MHz; stops scanning.", "Pg", "±1MHz"),
-          ("edge", ("HOME", "END"), "Airband edges", "Tune to the airband edges; stops scanning.", "", "")))),
+          ("edge", ("HOME", "END"), "Airband edges", "Tune to 118 / 136.975 MHz; stops scanning.", "", "")))),
     ActionDef("airband.lockouts_clear", ("r",), "Aircraft", 11, "Clear lockouts", "Allow skipped scan channels again.",
               post("aircraft_scan_clear"), eligible=owners("airband"), visible=never,
               button="Clear lockouts"),
@@ -839,12 +874,12 @@ PANEL_SCROLL_KEYS = ("UP", "DOWN", "PGUP", "PGDN", "HOME", "END")
 
 def _panel_actions():
     """Controls owned by the ordinary panel controllers."""
-    ordinary = ("help", "log", "radio", "survey", "capture", "rds", "aps", "signals",
-                "channels", "signal_info", "aircraft", "aircraft_stats")
+    ordinary = ORDINARY_PANELS
     closable = ("help", "log", "radio", "rds", "aircraft", "aircraft_stats")
     return (
         ActionDef("panel.close", ("ESC", "q"), "Navigation", 0, "Close panel",
-                  "Return to the underlying view.", lambda app, key: app.panel.close("user"),
+                  lambda c: "Restore the retained parent panel, or return to the main view. Help keys do not nest help."
+                  if c.owner == "help" else "Return to the underlying view.", lambda app, key: app.panel.close("user"),
                   eligible=owners(*ordinary), visible=never,
               panel_footer=(
                   panel_hint("Esc", "close", 99, when=owners("help", "log", "radio", "rds", "aircraft", "aircraft_stats", "survey", "aps", "channels")),
@@ -853,7 +888,8 @@ def _panel_actions():
                   panel_hint("Esc", "signals", 99, when=owners("signal_info")),
                panel_hint("Esc", "Back", 0, when=owners(*ordinary), surface="header_navigation"),)),
         ActionDef("panel.dismiss", ("ENTER",), "Navigation", 1, "Close panel",
-                  "Return to the underlying view.", lambda app, key: app.panel.close("user"),
+                  lambda c: "Restore the retained parent panel, or return to the main view."
+                  if c.owner == "help" else "Return to the underlying view.", lambda app, key: app.panel.close("user"),
                   eligible=owners(*closable), visible=never),
         ActionDef("panel.scroll", PANEL_SCROLL_KEYS, "Navigation", 2, "Select / scroll",
                   "Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row.",

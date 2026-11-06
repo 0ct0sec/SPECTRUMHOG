@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from hog.app import App, KEYMAP
+from tests.help_assertions import logical_text, rendered_segments
 from hog.radios import AIOV2_PROFILE
 
 
@@ -647,15 +648,22 @@ class AppTests(unittest.TestCase):
         app.scr.resize((124, 27))
         app.handle_key("h")
         app.draw()
-        self.assertIn("MODES                                     RECEIVER", app.scr.dump_text())
+        wide = app.overlay.lines
+        self.assertTrue(all(isinstance(line, list) and len(line) == 3 for line in wide))
+        original = logical_text(wide)
+        for control in ("1: 2.4 GHz panorama", "2: 5 GHz panorama"):
+            self.assertIn(control, original)
+        for line in wide[:app.overlay.page_rows(app.scr)]:
+            for segment in rendered_segments(line):
+                self.assertIn(segment, app.scr.dump_text())
         app.scr.resize((80, 24))
         app.draw()
-        text = app.scr.dump_text()
-        self.assertNotIn("MODES                                     RECEIVER", text)
-        self.assertIn("panorama 2.4 GHz / 5 GHz", text)
+        self.assertFalse(any(isinstance(line, list) for line in app.overlay.lines))
+        self.assertEqual(logical_text(app.overlay.lines), original)
+        self.assertIn("1: 2.4 GHz panorama", app.scr.dump_text())
         app.scr.resize((124, 27))
         app.draw()
-        self.assertIn("MODES                                     RECEIVER", app.scr.dump_text())
+        self.assertEqual(app.overlay.lines, wide)
 
     def test_long_toast_and_entry_stay_inside_the_frame(self):
         app = self.app()

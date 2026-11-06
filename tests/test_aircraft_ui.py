@@ -5,9 +5,11 @@ import unittest
 from dataclasses import replace
 from unittest.mock import patch
 
-from hog import aircraft_view
+from hog import aircraft_view, actions, helptext
+from tests.help_assertions import logical_text, rendered_segments
 from hog.aircraft import Snapshot
-from hog.app import App, help_lines
+from hog.app import App
+from hog.helptext import reference_lines as help_lines
 from hog.engine import State, configure_start
 from hog.radios import AIOV2_PROFILE
 
@@ -229,14 +231,23 @@ class AircraftUITests(unittest.TestCase):
             with self.subTest(size=size):
                 self.app.scr.resize(size)
                 self.app.draw()
-                text = " ".join(self.app.overlay.lines)
-                for expected in ("s sorts", "f filters", "Left/Right previous/next", "L opens airband",
-                                 "7 retries", "--receiver-lat/--receiver-lon"):
+                text = logical_text(self.app.overlay.lines)
+                for expected in ("s: Sort aircraft", "f: Filter aircraft", "L: Listen to airband",
+                                 "7: Aircraft / ADS-B", "--receiver-lat/--receiver-lon"):
                     self.assertIn(expected, text)
+                self.assertIn("retries a stopped decoder", text)
                 self.assertNotIn("dB floor", text)
-                self.assertNotIn("type a frequency", text)
-                self.assertTrue(all(len(line) <= self.app.overlay.width - 4
-                                    for line in self.app.overlay.lines))
+                self.assertNotIn("Type a frequency", text)
+                detail_context = replace(actions.snapshot(self.app), owner="aircraft")
+                self.assertIn("Left / Right: Previous / next aircraft",
+                              helptext.plain(helptext.context_lines(detail_context)))
+                self.assertEqual(text.split(),
+                                 helptext.plain(helptext.context_lines(actions.snapshot(self.app))).split())
+                for index, line in enumerate(self.app.overlay.lines):
+                    self.app.overlay.scroll = index
+                    self.app.draw()
+                    for segment in rendered_segments(line):
+                        self.assertIn(segment, self.app.scr.dump_text())
                 self.press("END")
                 self.app.draw()
                 self.assertIn("chart.", self.app.scr.dump_text())
@@ -244,7 +255,9 @@ class AircraftUITests(unittest.TestCase):
         self.press("ESC", "3", "?")
         self.app.draw()
         self.assertIn("SPECTRUMHOG", self.app.overlay.title)
-        self.assertIn("Spectrum:", str(self.app.overlay.lines))
+        text = logical_text(self.app.overlay.lines)
+        self.assertIn("LIVE CONTROLS", text)
+        self.assertIn("f: Enter frequency", text)
 
     def test_replayed_telemetry_is_marked_in_detail_title(self):
         self.aircraft()
@@ -367,9 +380,11 @@ class AircraftUITests(unittest.TestCase):
 
     def test_help_scopes_aircraft_to_aio_and_documents_controls(self):
         text = "\n".join(line if isinstance(line, str) else line[0] for line in help_lines(124, True))
-        for expected in ("7  aircraft", "1090 MHz", "readsb", "Enter telemetry"):
+        for expected in ("7: Aircraft / ADS-B", "1090 MHz", "readsb", "Enter: Aircraft telemetry"):
             self.assertIn(expected, text)
-        self.assertNotIn("aircraft", str(help_lines(124, False)).lower())
+        c5_reference = " ".join(line[0] if isinstance(line, tuple) else line for line in help_lines(124, False))
+        self.assertNotIn("7: Aircraft / ADS-B", c5_reference)
+        self.assertNotIn("Five-minute voice buffer", c5_reference)
 
     def test_empty_view_distinguishes_missing_failed_and_fresh_telemetry(self):
         self.press("7")
@@ -546,7 +561,7 @@ class AircraftUITests(unittest.TestCase):
 
     def test_aircraft_controls_are_documented(self):
         text = "\n".join(line if isinstance(line, str) else line[0] for line in help_lines(124, True))
-        for expected in ("s sort", "f filter", "--receiver-lat", "--receiver-lon"):
+        for expected in ("s: Sort aircraft", "f: Filter aircraft", "--receiver-lat", "--receiver-lon"):
             self.assertIn(expected, text)
 
 

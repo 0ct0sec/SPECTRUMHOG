@@ -108,9 +108,18 @@ class FeatureNavigationTests(unittest.TestCase):
                 app = self.app(AIOV2_PROFILE, mode="FM")
                 app.handle_key("/")
                 self.select(app, group, key)
+                controller, menu = app.panel, app.overlay
+                selection = (menu.selected, menu.scroll)
                 app.handle_key(activation)
                 if activation == "ENTER":
                     self.assertEqual(app.overlay_kind, "help")
+                    self.assertIs(app.panel.parent, controller)
+                    app.handle_key("ESC")
+                    self.assertIs(app.panel, controller)
+                    self.assertIs(app.overlay, menu)
+                    self.assertEqual((menu.selected, menu.scroll), selection)
+                    self.assertEqual(menu.group_name, group)
+                    self.assertEqual(menu.action.key, key)
                     app.handle_key("ESC")
                 self.assertIsNone(app.overlay)
                 app.state.mode = "ADSB"

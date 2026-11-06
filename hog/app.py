@@ -19,8 +19,8 @@ from typing import Optional
 
 import numpy as np
 
-from . import actions, aircraft, aircraft_alerts, aircraft_audio, aircraft_history, aircraft_map, aircraft_map_data, aircraft_stats, aircraft_view, audiorec, carriers, gps, listen_channels, measure, navigation, power, panels, spectrum_view, theme, ui_controls, video, widgets
-from .engine import (AUDIO_MODES, BLE_ADV, CONTROL_KEYS, Engine, State, VOICE_MAX_MHZ, VOICE_MIN_MHZ, VOICE_MODES,
+from . import actions, aircraft, aircraft_alerts, aircraft_audio, aircraft_history, aircraft_map, aircraft_map_data, aircraft_stats, aircraft_view, audiorec, carriers, gps, helptext, listen_channels, measure, navigation, power, panels, spectrum_view, theme, ui_controls, video, widgets
+from .engine import (AUDIO_MODES, BLE_ADV, Engine, State, VOICE_MAX_MHZ, VOICE_MIN_MHZ, VOICE_MODES,
                      WIFI24, continuous_params, rx_tunable)
 from .proto import clean_text
 from .screen import Screen
@@ -40,205 +40,6 @@ KEYMAP = {
     # The Linux console sends F1 to F5 with a second bracket.
     "\x1b[[A": "F1", "\x1b[[B": "F2", "\x1b[[C": "F3", "\x1b[[D": "F4", "\x1b[[E": "F5",
 }
-HELP = [
-    ("MODES", theme.OVERLAY_TITLE),
-    "  / or F2     feature menu: Spectrum, Wi-Fi, Decoders, Receiver, Display, Session",
-    "  1 / 2       panorama 2.4 GHz / 5 GHz (device sweep, stitched)",
-    "               the cursor is remembered for each band",
-    "  3 / Enter   live spectrum at the cursor frequency",
-    "  4           BLE advertising catcher (channels 37/38/39)",
-    "  5           passive Wi-Fi survey with the selected settings",
-    "  6           analog VTX video at cursor; s scans 5.8 GHz presets",
-    "               video: Left/Right channel, Up/Down +/-1 MHz, f frequency",
-    "               s scan/stop, n find next, d dwell, g/G gain, Space pause",
-    "               Esc returns to the previous view and cursor",
-    "  S           survey settings: band, channel and dwell time",
-    "  Tab         next mode        Space  pause",
-    ("TUNING", theme.OVERLAY_TITLE),
-    "  Left/Right  cursor or centre -/+ 1 MHz      PgUp/PgDn  -/+ 20 MHz",
-    "  Home/End    band edges     f  type a frequency in MHz",
-    "  Trackball   click or drag the plot to tune; wheel steps 1 MHz",
-    "  In BLE, Left/Right locks one advertising channel; t resumes hopping",
-    ("RECEIVER", theme.OVERLAY_TITLE),
-    "  g / G       gain index down / up (PHY table index)   a  automatic gain",
-    "  b           analog bandwidth (0 = widest)   r  sample rate   n  FFT size",
-    "  v           averages per spectrum           t  continuous engine (live)",
-    ("DISPLAY", theme.OVERLAY_TITLE),
-    "  V  flat / isometric spectrum history (keeps the receiver mode)",
-    "  p  peak hold   x  clear peaks and waterfall",
-    "  w  carrier / Wi-Fi labels on/off    W  network list (Enter tunes)",
-    "  [ / ]  dB floor down / up   { / }  dB ceiling   z  auto range",
-    "  d  delta marker at the cursor (again on it clears)   D  clear marker",
-    ("TOOLS", theme.OVERLAY_TITLE),
-    "  i  radio diagnostics (r refresh, l LED)   S  survey settings",
-    "  s  signals (Enter tunes, i explains type, 6 video)   o  channels",
-    "  c  capture I/Q to captures/ (SigMF)   l  log   h or F1  this help   q  quit",
-    "  F10 / Ctrl-C quits from any panel or frequency entry",
-]
-# Two columns for a wide, short terminal. The long form above is one column
-# and needs a scroll on 27 rows; these lines are short enough to sit side by
-# side on the uConsole's 124 columns.
-_HELP_LEFT = [
-    ("MODES", theme.OVERLAY_TITLE),
-    "  1 / 2      2.4 / 5 GHz panorama",
-    "             cursor remembered per band",
-    "  3 / Enter  live spectrum at the cursor",
-    "  4          BLE catcher, channels 37-39",
-    "  5          Wi-Fi survey    S settings",
-    "  6          analog VTX video; s scans",
-    "  VTX        Left/Right ch; Up/Down MHz",
-    "             n next, d dwell, f MHz",
-    "  Tab        next mode       Space pause",
-    ("TUNING", theme.OVERLAY_TITLE),
-    "  Left/Right 1 MHz     PgUp/PgDn 20 MHz",
-    "  Home / End band edges",
-    "  f          type a frequency in MHz",
-    "  Plot       click or drag; wheel 1 MHz",
-    "  BLE        Left/Right locks, t hops",
-]
-_HELP_RIGHT = [
-    ("RECEIVER", theme.OVERLAY_TITLE),
-    "  g / G      gain down / up      a  auto",
-    "  b          bandwidth      r  rate",
-    "  n          FFT size       v  averages",
-    "  t          continuous engine (live)",
-    "",
-    ("DISPLAY", theme.OVERLAY_TITLE),
-    "  V          flat / isometric spectrum",
-    "  p          peak hold      x  clear",
-    "  w          labels on/off",
-    "  W          network list, Enter tunes",
-    "  [ ]        dB floor     { } ceiling",
-    "  d / D      delta marker / clear",
-    "  z          auto range",
-    ("TOOLS", theme.OVERLAY_TITLE),
-    "  / or F2    grouped feature menu",
-    "  s / o      signals (i info) / channels",
-    "  c          capture I/Q     l  log",
-    "  i          radio: status and LED",
-    "  h / F1     this help       q  quit",
-    "  F10/Ctrl-C quit from any panel",
-]
-
-_SPECTRUM_NOTES = [
-    "Levels are relative dB, not calibrated dBm.",
-    "? labels are band, width, grid and shape candidates, not decoded identities.",
-    "Spectrum width does not establish voice traffic or a drone.",
-    "No matching label does not rule out a protocol.",
-]
-_C5_NOTES = [
-    ("NOTES", theme.OVERLAY_TITLE),
-    *_SPECTRUM_NOTES,
-    "VTX: grayscale preview, no audio. RF snapshot is measured before streaming.",
-    "Channels: occupancy counts spectra above the noise floor + 8 dB.",
-    "Signals and channel power need spectrum mode; BLE uses the packet catcher.",
-    "Survey: b band, Left/Right channel, d dwell; Enter scans. Key 5 reuses settings.",
-    "Stepping channels from both bands selects 2.4 GHz. Radio country limits channels.",
-    "Scanning all channels at 1500 ms dwell can take over a minute.",
-    "Radio diagnostics briefly stop streams while querying status.",
-]
-HELP += _C5_NOTES
-
-
-def help_lines(width: int, aiov2: bool = False):
-    """Help body. Two columns when they fit; otherwise the single long form."""
-    if aiov2:
-        lines = [
-            ("AIO V2 / RTL-SDR", theme.OVERLAY_TITLE),
-            "/ or F2  feature menu: Spectrum, Audio, Aircraft, Receiver, Display, Session",
-            "1  FM panorama   2  next preset   3 / Enter  live",
-            "4  FM audio (88-108 MHz, mono; needs aplay)",
-            "5  NFM voice   6  AM voice (29.05-1740 MHz)",
-            "7  aircraft: 1090 MHz Mode S / ADS-B (needs readsb)",
-            "Aircraft: Up/Down select; Enter telemetry; 3/Esc live",
-            "Aircraft: s sort; f filter; S statistics; A altitude colours; o coverage",
-            "Aircraft: M mute/unmute arrival/departure callouts (needs aplay)",
-            "Aircraft: range/bearing uses --receiver-lat/--receiver-lon",
-            "Aircraft: GPS auto map; m map/list; -/+ range; w labels",
-            "Aircraft: --aircraft-log FILE saves sightings; 7700 and IDENT highlighted",
-            "Aircraft: ~ EST <=15s; plane orientation uses ground track",
-            "Aircraft: [/] rewind/forward 10s; {/} 60s; \\ live",
-            "Aircraft: click tracks/timeline; five-minute RAM history",
-            "Aircraft: fixed 1090 MHz / 2.4 MS/s; Space pause",
-            "Presets: FM, airband, 2m, 70cm, 863-870 MHz",
-            "Spectrum: Left/Right or wheel -/+ 10 kHz",
-            "Tab  panorama / live   Space  pause",
-            "FM: j/k seek previous/next   Esc stop seek   R RDS station data",
-            "Audio: -/+ volume   m mute (all modes need aplay)",
-            "Audio: C record/stop to captures/*.wav; voice modes skip closed squelch",
-            "FM: Left/Right 100 kHz; NFM/AM: 6.25 kHz",
-            "NFM/AM: PgUp/PgDn -/+ 1 MHz",
-            "Analog voice: ,/. squelch down/up; 0 dB opens audio",
-            "NFM: a CTCSS tone under the speech is shown when detected (no DCS)",
-            "Aircraft: L listen airband AM; Esc/L back to 1090 MHz",
-            "Airband: one tuner, so ADS-B decoding pauses while listening",
-            "Airband: Left/Right 25 kHz; Up/Down 8.33 kHz; PgUp/PgDn 1 MHz",
-            "Airband: f MHz; -/+ volume; m mute; ,/. squelch; --airband MHz",
-            "Airband: B five-minute voice buffer; [/] replay -/+10s; { oldest; \\ live",
-            "Airband: s squelch scan 118-137 MHz; n skips a channel; tuning stops it",
-            "Airband: v speech scan/stop (optional WebRTC); s returns to activity scan",
-            "Airband: N next without lockout; r clears lockouts; 1-8 recall hits",
-            "Airband: p saved channels; R reloads channel configuration",
-            "Airband: d cycles scan reply wait (1/3/5/10 seconds; default 3)",
-            "Airband: Tab pages through hits; ? shows all listening controls",
-            "f  enter MHz (decimals accepted)",
-            "Spectrum: PgUp/PgDn -/+ 20 MHz; Home/End edges",
-            "Trackball  click or drag the plot to tune",
-            "g/G  manual tuner gain down/up   a  automatic gain",
-            "Auto gain: hog steps the tuner from the I/Q level on audio and aircraft",
-            "streams (title shows auto xx dB); snapshot modes use the hardware AGC",
-            "e  voice noise reduction on/off (AM/NFM and airband listening)",
-            "AFC: voice channels are tuned digitally onto their carrier; the measured",
-            "offsets estimate the receiver's ppm error (i shows it and a ppm value)",
-            "r  sample rate   n  FFT size   v  averages",
-            "V  flat / isometric spectrum history; receiver mode stays",
-            "p  peak hold   x  clear peaks and waterfall",
-            "[ / ]  dB floor   { / }  dB ceiling   z  auto range",
-            "d  delta marker at the cursor; readout shows the cursor's offset and level",
-            "   difference from it; d on the marker or D clears it",
-            "w  carrier labels on/off",
-            "s  signals: Enter tune, i type evidence",
-            "c  capture I/Q (SigMF)",
-            "i  radio details   l  log   h  help   q  quit",
-            "F10 / Ctrl-C quits from any panel or frequency entry",
-            "Startup: --serial SERIAL, --ppm N; --list-devices",
-            ("NOTES", theme.OVERLAY_TITLE),
-            *_SPECTRUM_NOTES,
-            "FM: mono, 50 us de-emphasis; RDS decoded (R); no stereo audio.",
-            "AM/NFM: analog voice only; no digital or encrypted speech.",
-            "0.1-1740 MHz; HF uses direct sampling below 28.8 MHz.",
-            "HF direct sampling bypasses tuner gain.",
-            "Wi-Fi survey, BLE and VTX decoding need the C5.",
-        ]
-        # The generic overlay scrolls vertically, but does not wrap. Reserve
-        # its outer margin and padding so every hint survives a narrow screen.
-        return wrap_lines(lines, max(20, width - 10))
-    def plain(ln):
-        return ln[0] if isinstance(ln, tuple) else str(ln)
-
-    gap = 2
-    lw = max(len(plain(ln)) for ln in _HELP_LEFT)
-    rw = max(len(plain(ln)) for ln in _HELP_RIGHT)
-    if lw + gap + rw > width - 8:
-        return wrap_lines(HELP, max(20, width - 10))
-    rows = []
-    n = max(len(_HELP_LEFT), len(_HELP_RIGHT))
-    for i in range(n):
-        segs = []
-        if i < len(_HELP_LEFT):
-            ln = _HELP_LEFT[i]
-            text, fg = (ln[0], ln[1]) if isinstance(ln, tuple) else (ln, theme.OVERLAY_FG)
-            segs.append((text.ljust(lw), fg))
-        else:
-            segs.append((" " * lw, theme.OVERLAY_FG))
-        segs.append((" " * gap, theme.OVERLAY_FG))
-        if i < len(_HELP_RIGHT):
-            ln = _HELP_RIGHT[i]
-            text, fg = (ln[0], ln[1]) if isinstance(ln, tuple) else (ln, theme.OVERLAY_FG)
-            segs.append((text, fg))
-        rows.append(segs)
-    return rows + wrap_lines(_C5_NOTES, max(20, width - 10))
-
 
 def gain_label(gain, gain_values, auto_index=None) -> str:
     """AGC, ``auto 29.7 dB`` or ``gain 29.7 dB``; a bare index without a table."""
@@ -285,7 +86,6 @@ class App:
         self._feature_context = None
         self._feature_signature = None
         self._feature_catalogue = None
-        self._help_width = 0
         self.wf = widgets.Waterfall(10)
         self.spectrum_style = "flat"
         self.wf_mode = ""
@@ -727,11 +527,17 @@ class App:
         return self.panel.kind if self.panel is not None else ""
 
     def open_overlay(self, kind: str, mhz: Optional[float] = None):
+        if kind == "help" and self.panel is not None and self.panel.kind == "help":
+            self.panel.refresh()
+            return
         candidate = panels.create(self, kind, mhz)
         if candidate is None:
             return
         if self.panel is not None:
-            self.panel.close("replace")
+            if kind == "help":
+                candidate.parent = self.panel
+            else:
+                self.panel.close("replace")
         self.panel = candidate
         candidate.open()
 
@@ -773,19 +579,6 @@ class App:
             lines = list(self.state.log)[-60:]
         self.overlay.width = min(self.scr.w - 4, 100)
         self.overlay.lines = wrap_lines(lines or ["(empty)"], self.overlay.width - 4)
-
-    def _refresh_help_overlay(self):
-        self._help_width = self.scr.w
-        self._help_mode = self.state.mode
-        self._help_profile = self.state.profile.key
-        if self.state.mode == "ADSB":
-            self.overlay.title = "AIRCRAFT HELP"
-            self.overlay.width = min(self.scr.w - 4, 82)
-            self.overlay.lines = aircraft_view.help_lines(self.overlay.width - 4)
-        else:
-            self.overlay.title = "SPECTRUMHOG %s  HELP" % VERSION
-            self.overlay.width = None
-            self.overlay.lines = help_lines(self.scr.w, self.state.profile.key == "aiov2")
 
     def _refresh_ap_overlay(self):
         """Keep one row per frozen network while making room for its name."""
@@ -958,52 +751,16 @@ class App:
         panel.line(heading, theme.VALUE, "hero")
         self._airband_recall = {}
         if self._airband_help:
-            help_lines = wrap_lines([
-                "TUNE A CHANNEL",
-                "Left/Right or wheel: 25 kHz", "Up/Down: 8.33 kHz", "PgUp/PgDn: -/+ 1 MHz",
-                "Home/End: 118 / 136.975 MHz", "f: enter carrier MHz",
-                "SAVED CHANNELS",
-                "p: saved channels / scan hits; 1-8 or click tunes a displayed row.",
-                "Tab: next page; R: reload channel JSON (keeps the last good list on error).",
+            help_lines = helptext.wrap(helptext.context_lines(controls) + [
                 "File: %s" % self.listen_channels.path,
                 "Custom file: --airband-channels FILE. Default user file: %s" % listen_channels.default_path(),
-                "Names are saved labels, not station identifications from received audio.",
-                "FIND ACTIVITY OR SPEECH",
-                "s: activity scan/stop 118-137 MHz", "v: speech scan/stop (needs WebRTC)",
-                "s/v switches between activity and speech scans.",
-                "n: lock out parked channel", "N: next without locking out",
-                "d: scan reply wait 1/3/5/10 s (now %g s)" % delay,
-                "Wait follows squelch, or VAD speech in speech scan; a new stream restarts it.",
-                "r: clear all channel lockouts", "1-8: tune a displayed scan hit", "Tab: next page of hits or keys",
-                "Click a displayed hit or bracketed control to use it.",
-                "Hits: > tuned, x locked out; age is time since the scan heard it.",
-                "AUDIO AND RECEIVER",
-                "-/+: volume   m: mute", ",/.: squelch (0 dB monitors)",
-                "C: record/stop audio to captures/*.wav (closed squelch is skipped)",
-                "B: rolling voice buffer on/off (on by default; up to five minutes in RAM).",
-                "[ / ]: replay back/forward 10 s; {: oldest retained audio; \\ or }: live.",
-                "Replay plays a saved buffer segment, then returns live; reception and WAV recording continue.",
-                "Buffer time counts received audio, including closed squelch; scan and reception gaps are omitted.",
-                "The channel and signal readings describe reception; replay may contain earlier channels.",
-                "B off clears the buffer. Retunes and closing L keep it; leaving aircraft mode clears it.",
-                "e: noise reduction on/off (now %s)" % ("on" if denoise else "off"),
-                "g/G: manual gain   a: automatic gain (hog steps the tuner on this stream)",
-                "AFC tunes the channel digitally onto its carrier; the reading is the applied offset.",
-                "Space: pause/resume reception and stop replay; rewind also works while paused.",
-                "Esc/L: stop replay and resume 1090 MHz",
-                "RECEPTION LIMITS",
-                "One tuner: 1090 MHz decoding pauses while listening; aircraft keep aging.",
-                "Scan hits are channels heard above squelch; they do not identify a station.",
-                "Speech scan confirms probable voice; weak calls can be missed.",
-                "Calls outside the current window or during a hold can be missed.",
-                "121.500 MHz is the emergency channel; routine traffic is rare.",
-                "Enter carrier frequencies for 8.33 kHz channels, e.g. 127.833333.",
             ], columns)
             capacity = max(1, rows - 2)
             pages = max(1, math.ceil(len(help_lines) / capacity))
             page = self._airband_page % pages
-            for text in help_lines[page * capacity:(page + 1) * capacity]:
-                panel.line(text, theme.CYAN if text.isupper() else theme.OVERLAY_FG)
+            for line in help_lines[page * capacity:(page + 1) * capacity]:
+                text, colour = line if isinstance(line, tuple) else (line, theme.OVERLAY_FG)
+                panel.line(text, colour)
             panel.actions([button('TAB', label="keys %d/%d" % (page + 1, pages)), button('?', variant="back")])
         elif self._airband_saved:
             listing = self.listen_channels
@@ -1274,7 +1031,6 @@ class App:
                 self.quit = True
             return
         self._flush_pointer_tune()
-        mode = self._input_mode()
         if self.tune_entry is not None and (self.overlay is None or self.overlay_kind in ("vtx", "airband")):
             if key == "ESC":
                 self.tune_entry = None

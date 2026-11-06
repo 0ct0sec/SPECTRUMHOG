@@ -3,7 +3,8 @@
 import math
 import unittest
 
-from hog import aircraft_view, theme
+from hog import aircraft_view, actions, helptext, theme
+from hog.radios import AIOV2_PROFILE
 from hog.aircraft import Snapshot, normalize_snapshot
 
 
@@ -164,12 +165,15 @@ class InterpretationTests(unittest.TestCase):
         self.assertNotIn(theme.PINK, colours)
 
     def test_help_documents_new_controls_and_their_limits(self):
-        text = " ".join(aircraft_view.help_lines(100))
-        for expected in ("A colours aircraft by altitude", "S opens session statistics",
-                         "o shows the observed coverage outline", "7500/7600/7700", "IDENT",
-                         "128 ft/min", "sea-level receiver", "--aircraft-log FILE"):
+        context = actions.Snapshot(AIOV2_PROFILE, mode="ADSB")
+        lines = helptext.context_lines(context)
+        text = helptext.plain(lines)
+        for expected in ("A: Colour by altitude", "S: Session statistics", "o: Show coverage outline",
+                         "7500/7600/7700", "IDENT", "128 ft/min", "sea-level receiver", "--aircraft-log FILE"):
             self.assertIn(expected, text)
-        self.assertTrue(all(len(line) <= 40 for line in aircraft_view.help_lines(40)))
+        wrapped = helptext.wrap(lines, 40)
+        self.assertTrue(all(len(line) <= 40 for line in helptext.plain(wrapped).splitlines()))
+        self.assertEqual(helptext.plain(wrapped).split(), text.split())
 
 
 if __name__ == "__main__":

@@ -6,7 +6,8 @@ import unittest
 import numpy as np
 
 from hog import spectrum_view, widgets
-from hog.app import App, help_lines
+from hog.app import App
+from hog.helptext import reference_lines as help_lines
 from hog.engine import State, configure_start
 from hog.measure import SpectrumMeasurement
 from hog.radios import AIOV2_PROFILE

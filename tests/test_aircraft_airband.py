@@ -14,7 +14,8 @@ import numpy as np
 from hog import airband, aircraft, fm
 from hog.__main__ import main
 from hog.aircraft import Snapshot
-from hog.app import App, airband_text, help_lines
+from hog.app import App, airband_text
+from hog.helptext import reference_lines as help_lines
 from hog.engine import Engine, State, airband_step, configure_start
 from hog.proto import Capture, HogError, HogProtocolError, HogTimeout
 from hog.radios import AIOV2_PROFILE
@@ -832,8 +833,8 @@ class AirbandUITests(unittest.TestCase):
 
     def test_help_and_key_bar_document_listening(self):
         text = "\n".join(line if isinstance(line, str) else line[0] for line in help_lines(124, True))
-        for expected in ("L listen airband AM", "8.33 kHz", "decoding pauses while listening", "--airband",
-                         "s squelch scan 118-137 MHz"):
+        for expected in ("L: Listen to airband", "8.33 kHz", "decoding pauses while listening", "--airband",
+                         "s: Activity scan", "Scan 118-137 MHz for channels above squelch"):
             self.assertIn(expected, text)
         self.aircraft()
         self.app.draw()

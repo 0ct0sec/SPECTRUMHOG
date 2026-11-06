@@ -61,7 +61,7 @@ class ActionRegistryTests(unittest.TestCase):
         self.assertEqual(len(identities), len(set(identities)))
         for profile in (C5_PROFILE, AIOV2_PROFILE):
             for mode in profile.modes:
-                for owner in ("main", "airband", "vtx", "frequency"):
+                for owner in ("main", "features", *actions.ORDINARY_PANELS, "airband", "vtx", "frequency"):
                     for continuous in (False, True):
                         context = actions.Snapshot(profile, mode, owner, continuous=continuous)
                         bindings = [key for action in actions.eligible_actions(context) for key in action.keys]

@@ -7,6 +7,8 @@ import numpy as np
 
 from hog.aiov2 import AIOV2Radio
 from hog.app import App
+from hog import actions, helptext
+from tests.help_assertions import logical_text, rendered_segments
 from hog.engine import configure_start
 from hog.proto import Capture, Spectrum
 from hog.radios import AIOV2_PROFILE
@@ -130,8 +132,9 @@ class AIOV2UITests(unittest.TestCase):
     def test_help_and_diagnostics_describe_the_selected_radio(self):
         self.press("h")
         self.app.draw()
-        text = self.app.scr.dump_text()
-        self.assertIn("AIO V2 / RTL-SDR", text)
+        text = logical_text(self.app.overlay.lines)
+        self.assertIn("FM panorama", text)
+        self.assertNotIn("2.4 GHz panorama", text)
         self.assertIn("10 kHz", text)
         self.press("ESC", "i")
         self.assertTrue(any("HF direct sampling" in line for line in self.app.overlay.lines))
@@ -143,25 +146,22 @@ class AIOV2UITests(unittest.TestCase):
                 with self.subTest(size=size, kind=kind):
                     self.app.scr.resize(size)
                     self.app.open_overlay(kind)
-                    lines = [line[0] if isinstance(line, tuple) else line
-                             for line in self.app.overlay.lines]
-                    # Every line must be reachable by vertical scrolling;
+                    # Every segment in either help column must be reachable;
                     # clipped line endings cannot be recovered horizontally.
-                    for index, line in enumerate(lines):
+                    for index, line in enumerate(self.app.overlay.lines):
                         self.app.overlay.scroll = index
                         self.app.draw()
-                        self.assertIn(line, self.app.scr.dump_text())
+                        for segment in rendered_segments(line):
+                            self.assertIn(segment, self.app.scr.dump_text())
 
     def test_open_help_reflows_after_terminal_resize(self):
         self.app.open_overlay("help")
-        original = " ".join(line[0] if isinstance(line, tuple) else line
-                            for line in self.app.overlay.lines)
+        original = logical_text(self.app.overlay.lines)
         self.app.scr.resize((40, 12))
         self.app.draw()
-        wrapped = [line[0] if isinstance(line, tuple) else line
-                   for line in self.app.overlay.lines]
-        self.assertEqual(" ".join(wrapped).split(), original.split())
-        self.assertTrue(all(len(line) <= 30 for line in wrapped))
+        wrapped = self.app.overlay.lines
+        self.assertEqual(logical_text(wrapped).split(), original.split())
+        self.assertTrue(all(len(segment) <= 30 for line in wrapped for segment in rendered_segments(line)))
 
     def test_open_diagnostics_expand_after_terminal_resize(self):
         self.app.scr.resize((40, 12))

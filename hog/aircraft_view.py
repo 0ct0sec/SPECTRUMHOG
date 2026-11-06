@@ -69,54 +69,6 @@ TREND_FPM = 128.0  # two 64 ft/min Mode S steps before an arrow claims a climb o
 TREND_GLYPHS = {"climb": "\u2191", "descend": "\u2193"}
 
 
-def help_lines(width):
-    """Aircraft controls, wrapped to the overlay's actual body width."""
-    lines = [
-        "/ or F2 opens the grouped feature menu; Left/Right or Tab changes groups.",
-        "Up/Down or wheel selects; Enter opens telemetry.",
-        "Click a list row, map arrow or caption to select it.",
-        "PgUp/PgDn pages the list; Home/End selects its ends.",
-        "Telemetry: Left/Right previous/next aircraft; Up/Down scroll; Esc close.",
-        "Telemetry also accepts [ ] { } \\ for replay and Space to pause reception.",
-        "s sorts: address, recent, altitude, range, signal.",
-        "f filters: all, positioned, airborne, ground.",
-        "A colours aircraft by altitude band; S opens session statistics; o shows the observed coverage outline.",
-        "Squawk 7500/7600/7700, a broadcast emergency status and IDENT are highlighted and logged as sent.",
-        "Arrows mark a reported climb or descent of at least 128 ft/min.",
-        "M mutes/unmutes arrival/departure callouts (also in telemetry); needs aplay.",
-        "Traffic, traffic: new contact. Clear of conflict: contact left the live list.",
-        "Cues use the audio volume/mute; list changes only, no collision assessment.",
-        "Missing values sort last; unknown flight status stays unknown.",
-        "",
-        "m switches map/list; -/+ zooms out/in; w toggles map labels.",
-        "Map and range need GPS or --receiver-lat/--receiver-lon.",
-        "~ marks a position estimate, up to 15 s; details use observations.",
-        "[ / ] seeks back/forward 10 s; { / } seeks 60 s; \\ returns live.",
-        "Click the map timeline to seek; rewind and selected trails keep up to five minutes in RAM.",
-        "Reception continues during replay; gaps stay gaps.",
-        "",
-        "L opens airband AM listening; ? in that panel shows its controls.",
-        "In L: C toggles automatic WAV recording; B toggles the five-minute voice buffer.",
-        "In L: [ / ] replays back/forward 10 s; { oldest; \\ live. Reception continues.",
-        "One tuner: listening pauses 1090 MHz decoding. Esc/L resumes it.",
-        "Space pauses/resumes reception; g/G adjusts gain; a enables AGC.",
-        "7 retries a stopped decoder; i radio status; l log; c captures I/Q.",
-        "3 or Esc opens live spectrum; 1 FM panorama; q quits.",
-        "F10 / Ctrl-C quits from any panel or frequency entry.",
-        "",
-        "1090 MHz Mode S / ADS-B via readsb; fixed 2.4 MS/s; no 978 MHz UAT.",
-        "-- means unavailable. Age is time since the last message; messages and positions expire after 60 s.",
-        "Other fields expire in the decoder. Signal is relative dBFS, not calibrated dBm.",
-        "STALE means no fresh decoder telemetry for five seconds.",
-        "Range/bearing use the receiver and last position; spherical ground distance, not slant range.",
-        "Look direction assumes a sea-level receiver; reported altitude, not an observation.",
-        "Statistics and coverage count this session's live reports; --aircraft-log FILE keeps sightings.",
-        "The map is not a navigation chart.",
-    ]
-    return [part for line in lines
-            for part in (textwrap.wrap(line, max(20, width), break_on_hyphens=False) or [""])]
-
-
 def describe(code, meanings):
     """'code (meaning)' for a documented code; an undocumented code stays bare."""
     meaning = meanings.get(code)

@@ -594,11 +594,12 @@ class App:
             supported = "SURVEYCHAN" in s.radio_caps
             connected = s.connected
             scope = s.survey_scope
+            controls = actions.Snapshot.from_state(s, owner="survey")
         lines = [
             "Band:     %s" % {0: "both bands", 2: "2.4 GHz", 5: "5 GHz"}[band],
             "Channel:  %s" % (str(channel) if channel else "all"),
             "Dwell:    %d ms per channel" % dwell,
-            "", "b band   Left/Right channel   d dwell",
+            "", "   ".join(text for text, _ in actions.panel_hints(controls, "settings")),
             "Last scan: %s" % (scope or "none"),
         ]
         if connected and not supported:
@@ -766,11 +767,6 @@ class App:
     def _refresh_radio_overlay(self):
         self.overlay.width = min(self.scr.w - 4, 66)
         self.overlay.lines = self._radio_lines()
-        hints = [("r refresh", 0)]
-        if self.state.profile.key == "c5":
-            hints += [("l LED", 1), ("S survey", 2)]
-        hints.append(("Esc close", 0))
-        self.overlay.footer = widgets.fit_hints(hints, self.overlay.width - 8)
 
     def _refresh_log_overlay(self):
         with self.lock:
@@ -810,10 +806,6 @@ class App:
         width = min(self.scr.w - 4, 96)
         body = width - 4
         self.overlay.width = width
-        hints = [("i info", 0), ("Enter tune", 1), ("Esc", 0)]
-        if self.state.profile.key == "c5":
-            hints.append(("6 video", 2))
-        self.overlay.footer = widgets.fit_hints(hints, width - 4)
         if not self.panel.items:
             text = "Use spectrum mode for signals." if self.state.mode == "BLE" else "nothing above the noise floor"
             self.overlay.lines = wrap_lines([text], body)
@@ -874,6 +866,8 @@ class App:
                         measured_at=s.vtx_measured_at, demo=self.demo,
                         error=s.error, tune_entry=self.tune_entry,
                         notice=self.toast if time.monotonic() < self.toast_until else "")
+            controls = actions.Snapshot.from_state(s, owner="vtx", width=min(self.scr.w - 4, 116))
+        view["footer_hints"] = actions.panel_hints(controls)
         self.overlay.view = view
 
     def _refresh_airband_overlay(self):
@@ -895,22 +889,16 @@ class App:
             hits, skipped = s.aircraft_scan_hits, s.aircraft_scan_skipped
             holding = s.aircraft_scan_holding
             delay = s.aircraft_scan_delay_s
+            controls = actions.Snapshot.from_state(s, owner="airband", saved=self._airband_saved)
         panel = self.overlay
         panel.reset()
-        # A pointer chooses the label that was painted. Preserve that intent
-        # even when queued keys change a toggle before the click is processed.
-        self._airband_click_commands = {
-            "m": ("fm_mute", not muted),
-            "C": ("audio_record", not recording),
-            "B": ("aircraft_buffer", not buffering),
-            "SPACE": ("paused", not paused),
-            "s": ("aircraft_scan", not (scan and not speech_scan)),
-            "v": ("aircraft_speech_scan", not speech_scan),
-        }
-        self._airband_click_saved = not self._airband_saved
         panel.width = min(self.scr.w - 4, 96)
         columns, rows = panel.width - 4, min(21, self.scr.h - 6)
         wide = columns >= 60
+
+        def button(key, **options):
+            return actions.button_tuple(controls, key, wide=wide, **options)
+
         dashboard = rows >= 12
         retained = audiorec.duration_text(buffer_seconds) + "/5:00" if buffering else "off"
         playback = "LIVE" if replay_seconds is None else "REPLAY -" + audiorec.duration_text(replay_seconds)
@@ -1016,7 +1004,7 @@ class App:
             page = self._airband_page % pages
             for text in help_lines[page * capacity:(page + 1) * capacity]:
                 panel.line(text, theme.CYAN if text.isupper() else theme.OVERLAY_FG)
-            panel.actions([("TAB", "keys %d/%d" % (page + 1, pages), False), ("?", "back", False)])
+            panel.actions([button('TAB', label="keys %d/%d" % (page + 1, pages)), button('?', variant="back")])
         elif self._airband_saved:
             listing = self.listen_channels
             panel.line("SAVED CHANNELS | " + listing.name, theme.CYAN, "section")
@@ -1026,8 +1014,8 @@ class App:
             if dashboard:
                 panel.line("File: %s" % listing.path, theme.MENU_FG)
                 panel.line("Saved labels; select a row to tune its carrier.", theme.MENU_FG)
-                panel.actions([("f", "Tune MHz", False), ("m", "Unmute" if muted else "Mute", muted),
-                               ("SPACE", "Resume" if paused else "Pause", paused)])
+                panel.actions([button('f'), button('m'),
+                               button('SPACE')])
                 if wide:
                     panel.line("   %-14s %-10s %s" % ("CARRIER MHz", "CHANNEL", "NAME"), theme.MENU_FG)
             capacity = max(1, min(8, rows - len(panel.lines) - 2))
@@ -1048,14 +1036,13 @@ class App:
                            "tuned" if tuned else None, key)
             if not listing.channels:
                 panel.line("No saved channels. Edit JSON; R reloads.", theme.MENU_FG)
-            panel.actions([("TAB", "%d/%d" % (page + 1, pages), False), ("p", "Hits", False)])
-            panel.actions([("R", "Reload", False), ("?", "Help", False)])
+            panel.actions([button('TAB', label="%d/%d" % (page + 1, pages)), button('p')])
+            panel.actions([button('R'), button('?')])
         else:
             if dashboard:
-                panel.actions([("f", "Tune MHz" if wide else "Tune", not scan),
-                               ("s", ("Stop activity" if wide else "Stop") if scan and not speech_scan else
-                                "Activity" if wide else "Scan", scan and not speech_scan),
-                               ("v", ("Stop speech" if wide else "Stop") if speech_scan else "Speech", speech_scan)])
+                panel.actions([button('f'),
+                               button('s'),
+                               button('v')])
             panel.line(status, theme.YELLOW if error or paused or not connected or stale else theme.OVERLAY_FG)
             receiving = current and not sweeping
             squelch = ("MONITOR" if squelch_db <= 0 else "OPEN" if squelch_open else "closed") if receiving else "--"
@@ -1073,21 +1060,21 @@ class App:
                 panel.line("%s | d wait %gs" % (volume_text, delay))
             if dashboard:
                 audio_rows = panel.action_rows([
-                    [("m", "Unmute" if muted else "Mute", muted),
-                     ("SPACE", "Resume" if paused else "Pause", paused)],
-                    [("C", "Stop rec" if recording else "Record", recording)],
-                    [("B", "Buffer off" if buffering else "Buffer on", buffering)],
-                    [("-", "Vol -", False), ("+", "Vol +", False)],
-                    [(",", "SQL -", False), (".", "SQL +", False)],
+                    [button('m'),
+                     button('SPACE')],
+                    [button('C')],
+                    [button('B')],
+                    [button('-'), button('+')],
+                    [button(','), button('.')],
                 ])
                 scan_rows = []
                 if scan:
                     scan_rows = panel.action_rows([
-                        [("N", "Next", False), ("n", "Lockout", False)],
-                        [("d", "Wait %gs" % delay, False), ("r", "Clear lockouts", False)],
+                        [button('N'), button('n')],
+                        [button('d'), button('r')],
                     ])
                 elif skipped:
-                    scan_rows = [[("r", "Clear lockouts", False)]]
+                    scan_rows = [[button('r')]]
                 # Spend spare rows on complete controls before adding hits.
                 # Keep one hit, its pager, the reception warning and scan
                 # progress visible even on the shortest dashboard.
@@ -1097,15 +1084,15 @@ class App:
                 control_rows -= min(len(audio_rows), control_rows)
                 if wide and rows >= 14:
                     tune_rows = panel.action_rows([
-                        [("LEFT", "25kHz -", False), ("RIGHT", "25kHz +", False)],
-                        [("UP", "8.33kHz +", False), ("DOWN", "8.33kHz -", False)],
+                        [button('LEFT'), button('RIGHT')],
+                        [button('UP'), button('DOWN')],
                     ])
                     for buttons in tune_rows[:control_rows]:
                         panel.actions(buttons)
                     control_rows -= min(len(tune_rows), control_rows)
                 replay_rows = panel.action_rows([
-                    [("[", "-10s", False), ("]", "+10s", False)],
-                    [("{", "Oldest", False), ("\\", "Live", replay_seconds is None)],
+                    [button('['), button(']')],
+                    [button('{'), button('\\')],
                 ]) if buffering else []
                 for buttons in replay_rows[:control_rows]:
                     panel.actions(buttons)
@@ -1147,7 +1134,7 @@ class App:
                              "Scanning 118-137 MHz; no hits yet." if scan else "No scan hits yet. Find a channel:")
                     panel.line(empty, theme.MENU_FG)
                     if capacity >= 2:
-                        panel.line("s activity / v speech / f tune MHz", theme.CYAN)
+                        panel.line(" / ".join(text for text, _ in actions.panel_hints(controls, "empty")), theme.CYAN)
                     if capacity >= 3:
                         panel.line("121.500 MHz: emergency; routine traffic is rare." if mhz == 121.5 else
                                    "Hits show received channels, not station identities.", theme.MENU_FG)
@@ -1161,14 +1148,16 @@ class App:
                 panel.line("One tuner: 1090 MHz decoding paused; aircraft keep aging." if wide else
                            "One tuner: ADS-B reception paused.", theme.MENU_FG)
             if hits:
-                panel.actions([("p", "Saved", False), ("TAB", "%d/%d" % (page + 1, pages), False),
-                               ("?", "Help", False)], prefix="1-8 / click tune" if wide and dashboard else "")
+                panel.actions([button('p'), button('TAB', label="%d/%d" % (page + 1, pages)),
+                               button('?')], prefix="".join(text for text, _ in actions.panel_hints(controls, "recall")) if wide and dashboard else "")
             else:
-                panel.actions([("p", "Saved", False), ("?", "All controls" if wide else "Help", False)])
+                panel.actions([button('p'), button('?', variant="empty")])
         panel.recall = dict(self._airband_recall)
+        self.panel.painted = actions.painted_actions(controls, panel.recall)
         panel.height = len(panel.lines) + 4
         panel.footer = ("MHz %s_ Enter/Esc" % self.tune_entry if self.tune_entry is not None
-                        else "Esc / L resume 1090 MHz")
+                        else "  ".join(text for text, _ in actions.panel_hints(controls)))
+        panel.close_key = None if self.tune_entry is not None else actions.resolve(controls, "ESC").key
 
     def _channel_lines(self):
         chans = self.panel.items
@@ -1196,8 +1185,6 @@ class App:
 
     def _refresh_channel_overlay(self):
         self.overlay.width = min(self.scr.w - 4, 48)
-        self.overlay.footer = widgets.fit_hints(
-            (("Enter tune", 0), ("Esc close", 0)), self.overlay.width - 4)
         self.overlay.title, self.overlay.lines = self._channel_lines()
 
     def _measurement_applies(self, measurement, mode, band, centre, gain, bandwidth, rate, nfft, navg, continuous):
@@ -1467,10 +1454,6 @@ class App:
                 else:
                     status = "LIVE"
             self.overlay.title += " | " + status
-        # The generic overlay appends a scroll indicator to this footer.
-        self.overlay.footer = widgets.fit_hints(
-            [("Left/Right browse", 0), ("Up/Down scroll", 1), ("[/] rewind", 2),
-             ("\\ live", 2), ("Esc close", 0)], self.overlay.width - 8)
         self.overlay.lines = replay_lines + aircraft_view.detail_lines(row, self.overlay.width - 4)
 
     def _observe_live_aircraft(self, rows, snapshot, now, available, rate):
@@ -1830,10 +1813,11 @@ class App:
             self._seen_capture = last_capture
             self.say("saved %s" % os.path.basename(last_capture), 3.0)
         mode_items, active_key = ui_controls.mode_keys(profile.key, mode)
-        tail_items = (("h", "Help"), ("q", "Quit"))
-        if self.overlay is not None or self.tune_entry is not None:
-            mode_items = [("Esc", "Cancel" if self.tune_entry is not None else "Back")]
-            tail_items = (("F10", "Quit"),)
+        header_context = actions.Snapshot(profile, mode=mode, owner=(
+            "frequency" if self.tune_entry is not None else self.overlay_kind if self.panel is not None else "main"))
+        tail_items = actions.panel_keybar(header_context, "header")
+        if self.panel is not None or self.tune_entry is not None:
+            mode_items = actions.panel_keybar(header_context, "header_navigation")
             active_key = None
         cursor_txt = (airband_text(aircraft_comms) if self.overlay is not None and self.overlay_kind == "airband"
                       else widgets.fmt_mhz(centre, max(1, profile.frequency_digits)))
@@ -1971,9 +1955,9 @@ class App:
         widgets.draw_status_bar(scr, scr.h - 2, left, rightbar)
         show_spectrum = mode in ("PANO", "LIVE", "WIFI") or (mode in AUDIO_MODES and ih >= 9)
         if self.tune_entry is not None:
-            keys = [("Enter", "tune"), ("Esc", "cancel"), ("Backspace", "delete")]
+            keys = actions.panel_keybar(actions.Snapshot(profile, mode=mode, owner="frequency"))
         elif self.overlay is not None and self.overlay_kind == "aircraft":
-            keys = [("Space", "resume" if paused else "pause"), ("M", "unmute" if fm_muted else "mute")]
+            keys = actions.panel_keybar(actions.Snapshot(profile, mode=mode, owner="aircraft", paused=paused, muted=fm_muted))
         elif self.overlay is not None and self.overlay_kind != "airband":
             # Panels carry their own controls; main-view shortcuts do not run here.
             keys = []

@@ -17,7 +17,7 @@ class Panel:
     title = ""
     renderer = None
     width = None
-    footer = "Esc close"
+    footer_margin = 4
     invalidates_on_change = False
 
     def __init__(self, app, *, parent=None, mhz=None):
@@ -27,7 +27,7 @@ class Panel:
         self.mode = app._input_mode()
         self.opened = False
         self.closed = False
-        self.view = widgets.Overlay(self.title, [], width=self.width, footer=self.footer)
+        self.view = widgets.Overlay(self.title, [], width=self.width, footer="")
 
     @classmethod
     def validate(cls, app, mhz=None):
@@ -49,6 +49,14 @@ class Panel:
     def refresh(self):
         if self.renderer:
             getattr(self.app, self.renderer)()
+        self.refresh_footer()
+
+    def refresh_footer(self):
+        from dataclasses import replace
+        from . import actions
+        width = self.view.width or self.app.scr.w - 4
+        context = replace(actions.snapshot(self.app, owner=self.kind), width=width)
+        self.view.footer = widgets.fit_hints(actions.panel_hints(context), width - self.footer_margin)
 
     def handle_key(self, key):
         from . import actions
@@ -99,6 +107,10 @@ class FeaturePanel(Panel):
     def refresh(self):
         self.view.refresh(self.app._feature_groups())
         self.app._feature_context = (self.app.state.profile.key, self.app.state.mode)
+        from . import actions
+        context = actions.snapshot(self.app, owner=self.kind)
+        self.view.footer = "  ".join(text for text, _ in actions.panel_hints(context))
+        self.view.group_hint = "  ".join(text for text, _ in actions.panel_hints(context, "navigation"))
 
     def handle_key(self, key):
         app, menu = self.app, self.view
@@ -158,6 +170,7 @@ class LogPanel(Panel):
 
 
 class RadioPanel(Panel):
+    footer_margin = 8
     kind = "radio"
     title = "RADIO DIAGNOSTICS"
     renderer = "_refresh_radio_overlay"
@@ -169,7 +182,6 @@ class RadioPanel(Panel):
 class SurveyPanel(Panel):
     kind = "survey"
     title = "PASSIVE WI-FI SURVEY"
-    footer = "Enter scan  Esc close"
 
     @classmethod
     def validate(cls, app, mhz=None):
@@ -181,6 +193,7 @@ class SurveyPanel(Panel):
     def refresh(self):
         self.view.width = min(self.app.scr.w - 4, 66)
         self.view.lines = self.app._survey_lines()
+        self.refresh_footer()
 
     def scan(self):
         self.app._post_mode("WIFI")
@@ -191,10 +204,10 @@ class SurveyPanel(Panel):
 class CapturePanel(Panel):
     kind = "capture"
     title = "CAPTURE I/Q"
-    footer = "Enter capture  Esc cancel"
 
     def refresh(self):
         self.view.lines = self.app._capture_lines()
+        self.refresh_footer()
 
     def capture(self):
         app = self.app
@@ -228,7 +241,6 @@ class RDSPanel(Panel):
 class ListPanel(Panel):
     """One frozen row identity per item; scrolling and tuning share one path."""
     title = ""
-    footer = "Enter tune  Esc close"
 
     def __init__(self, app, **options):
         super().__init__(app, **options)
@@ -314,7 +326,6 @@ class ChannelsPanel(ListPanel):
 class SignalInfoPanel(Panel):
     kind = "signal_info"
     title = "CARRIER TYPE EVIDENCE"
-    footer = "Up/Down scroll  Esc signals"
     renderer = "_refresh_signal_info"
 
     def __init__(self, app, *, peak, **options):
@@ -331,9 +342,9 @@ class SignalInfoPanel(Panel):
 
 
 class AircraftPanel(Panel):
+    footer_margin = 8
     kind = "aircraft"
     title = "AIRCRAFT"
-    footer = "Up/Down scroll  Esc close"
     renderer = "_refresh_aircraft_overlay"
 
     @classmethod
@@ -371,7 +382,6 @@ class AircraftPanel(Panel):
 class AircraftStatsPanel(Panel):
     kind = "aircraft_stats"
     title = "AIRCRAFT SESSION"
-    footer = "Up/Down scroll  x reset  Esc close"
     renderer = "_refresh_aircraft_stats_overlay"
 
     @classmethod
@@ -435,6 +445,7 @@ class AirbandPanel(Panel):
     def __init__(self, app, **options):
         super().__init__(app, **options)
         self.view = airband_view.AirbandOverlay()
+        self.painted = {}
 
     @classmethod
     def validate(cls, app, mhz=None):
@@ -465,6 +476,9 @@ class AirbandPanel(Panel):
         if reason in ("user", "replace"):
             self.app.engine.post("aircraft_listen", False)
 
+    def refresh_footer(self):
+        pass
+
     def handle_key(self, key):
         from . import actions
         actions.dispatch(self.app, key, owner=self.kind)
@@ -476,15 +490,9 @@ class AirbandPanel(Panel):
         wheel = btn & ~0b11100
         if wheel == 0:
             key = self.view.click(col, row, (app.scr.w, app.scr.h))
-            if key:
-                if key == "p":
-                    app._set_airband_saved(app._airband_click_saved)
-                    return
-                command = app._airband_click_commands.get(key)
-                if command:
-                    app.engine.post(command[0], command[1])
-                else:
-                    self.handle_key(key)
+            intent = self.painted.get(key)
+            if intent is not None:
+                intent.run(app)
         elif wheel in (64, 65):
             self.handle_key("RIGHT" if wheel == 64 else "LEFT")
 

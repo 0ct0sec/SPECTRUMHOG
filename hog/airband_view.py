@@ -15,7 +15,8 @@ class AirbandOverlay(widgets.Overlay):
 
     def __init__(self):
         super().__init__("AIRBAND LISTEN / ADS-B PAUSED", [], width=84,
-                         footer="Esc / L resume 1090 MHz", shadow=False)
+                         footer="", shadow=False)
+        self.close_key = None
         self.targets = []
         self._size = None
         self.reset()
@@ -106,6 +107,6 @@ class AirbandOverlay(widgets.Overlay):
         footer = " " + self.footer + " "
         fx = max(x - 1, x + w - 3 - len(footer) - 1)
         # Frequency-entry footer is an input prompt, not a close button.
-        if self.footer == "Esc / L resume 1090 MHz":
-            self.targets.append((fx, y + h - 3, min(len(footer), x + w - 3 - fx), "ESC"))
+        if self.close_key is not None:
+            self.targets.append((fx, y + h - 3, min(len(footer), x + w - 3 - fx), self.close_key))
         self._size = (scr.w, scr.h)

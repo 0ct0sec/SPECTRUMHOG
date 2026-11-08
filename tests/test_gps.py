@@ -72,6 +72,52 @@ class GPSFixTests(unittest.TestCase):
         self.assertIn("stale", self.client.snapshot(15.01).text)
         self.assertIsNone(self.client.snapshot(9).fix)
 
+    def test_stale_followed_device_does_not_block_another_receivers_fresh_fix(self):
+        wall = 1793318400
+        first = tpv(device="/dev/ttyS0", time="2026-10-30T00:00:00Z")
+        for heartbeat in (first, {"class": "TPV", "device": "/dev/ttyS0", "mode": 3, "speed": 0}):
+            with self.subTest(heartbeat=heartbeat):
+                self.client._connected()
+                self.client._report(first, now=10, wall_time=wall)
+                for second in range(1, 7):
+                    self.client._report(heartbeat, now=10 + second, wall_time=wall + second)
+                self.assertIsNone(self.client.snapshot(16).fix)
+                self.client._report(tpv(device="/dev/ttyACM0", lat=1, lon=2,
+                                        time="2026-10-30T00:00:06Z"),
+                                    now=16.1, wall_time=wall + 6.1)
+                self.assertEqual(self.client.snapshot(16.1).fix.receiver, (1, 2))
+
+    def test_interleaved_receivers_can_verify_time_with_an_unsynchronized_host_clock(self):
+        wall = 1793318400 + 3600
+        for second in range(3):
+            for device, offset in (("/dev/ttyS0", 0), ("/dev/ttyACM0", 0.5)):
+                self.client._report(tpv(device=device, time="2026-10-30T00:00:0%dZ" % second),
+                                    now=10 + second + offset, wall_time=wall + second + offset)
+        status = self.client.snapshot(12.5)
+        self.assertIsNotNone(status.fix)
+        self.assertEqual(status.fix.updated_at, 12)
+
+    def test_malformed_competing_receiver_does_not_revoke_a_healthy_fix(self):
+        self.client._report(tpv(device="/dev/ttyS0"), now=10)
+        original = self.client.snapshot(10)
+        for fields in ({"lat": float("nan")}, {"time": "invalid"}, {"mode": 1}):
+            self.client._report(tpv(device="/dev/ttyACM0", **fields), now=11)
+            self.assertEqual(self.client.snapshot(11), original)
+
+    def test_unverified_device_cannot_keep_its_preference_forever(self):
+        wall = 1793318400
+        # This source's clock advances too slowly to be trustworthy. Each new
+        # bad candidate must not restart the grace period for choosing a GPS.
+        for second in range(7):
+            self.client._report(tpv(device="/dev/ttyS0",
+                                    time="2026-10-30T01:00:00.%03dZ" % second),
+                                now=10 + 3 * second, wall_time=wall + 3 * second)
+        self.assertIsNone(self.client.snapshot(28).fix)
+        self.client._report(tpv(device="/dev/ttyACM0", lat=1, lon=2,
+                                time="2026-10-30T00:00:18Z"),
+                            now=28.1, wall_time=wall + 18.1)
+        self.assertEqual(self.client.snapshot(28.1).fix.receiver, (1, 2))
+
     def test_no_fix_and_disconnect_revoke_immediately(self):
         for report in ({"class": "TPV", "mode": 1}, {"class": "TPV", "mode": 0},
                        {"class": "TPV", "mode": True}, {"class": "ERROR", "message": "bad"}):

@@ -51,7 +51,7 @@ PILOT_STEREO = 0.02       # a pilot this strong means the station transmits ster
 FREQUENCY_SEARCH_HZ = 60  # residual subcarrier offset searched either side of zero
 PAIRING_BIAS = 0.25       # extra opposite-sign fraction needed to re-pair half-symbols
 SYNC_WINDOW = 16          # recent blocks judged for loss of synchronisation
-SYNC_MIN_GOOD = 5         # fewer good blocks in that window drops synchronisation
+SYNC_MIN_GOOD = 5         # fewer uncorrected blocks in that window drops synchronisation
 
 GENERATOR = 0x5B9         # x^10 + x^8 + x^7 + x^5 + x^4 + x^3 + 1
 OFFSETS = {"A": 0x0FC, "B": 0x198, "C": 0x168, "C'": 0x350, "D": 0x1B4}
@@ -234,9 +234,11 @@ class _Station:
         self.ps = [None] * 8
         self.rt = [None] * 64
         self.rt_ab = None
+        self.rt_version = None
         self.rt_length = 64
         self.pty = self.tp = self.ta = self.music = self.stereo = None
         self.ptyn = [None] * 8
+        self.ptyn_ab = None
         self.af = set()
         self.ct = None
         self.counts = collections.Counter()
@@ -246,8 +248,10 @@ class _Station:
         self.ps = [None] * 8
         self.rt = [None] * 64
         self.rt_ab = None
+        self.rt_version = None
         self.rt_length = 64
         self.ptyn = [None] * 8
+        self.ptyn_ab = None
         self.af = set()
         self.ct = None
         self.pty = self.tp = self.ta = self.music = self.stereo = None
@@ -284,10 +288,11 @@ class _Station:
                         self.af.add(mhz)
         elif gtype == 2:
             flag = (b >> 4) & 1
-            if flag != self.rt_ab:
+            if flag != self.rt_ab or version != self.rt_version:
                 self.rt = [None] * 64
                 self.rt_length = 64 if version == 0 else 32
                 self.rt_ab = flag
+                self.rt_version = version
             segment = b & 0xF
             if version == 0:
                 codes = [*_bytes(c), *_bytes(d)]
@@ -305,6 +310,10 @@ class _Station:
         elif gtype == 4 and version == 0 and c is not None and d is not None:
             self.ct = clock_time(b, c, d) or self.ct
         elif gtype == 10 and version == 0:
+            flag = (b >> 4) & 1
+            if flag != self.ptyn_ab:
+                self.ptyn = [None] * 8
+                self.ptyn_ab = flag
             segment = b & 1
             for index, code in enumerate((*_bytes(c), *_bytes(d))):
                 if code is not None:
@@ -379,6 +388,10 @@ class _BlockSync:
     def _store(self, name, data, station):
         index = SEQUENCE.index("C" if name == "C'" else name)
         self.group[index] = data
+        if name == "C'" and self.group[0] is None:
+            # Version B repeats the PI here, including when initial block
+            # synchronisation or an uncorrectable error lost block A.
+            self.group[0] = data
         self.expected = (index + 1) % 4
         if self.expected == 0:
             station.group(*self.group)
@@ -387,30 +400,40 @@ class _BlockSync:
     def _block(self, station):
         expected = SEQUENCE[self.expected]
         names = ("C", "C'") if expected == "C" else (expected,)
+        if expected == "C" and self.group[1] is not None:
+            names = ("C'" if self.group[1] >> 11 & 1 else "C",)
         value = syndrome(self.reg)
         name = OFFSET_NAMES.get(value)
         corrected = False
         if name not in names:
             name = None
+            candidates = []
             for candidate in names:
                 error = BURSTS.get(value ^ OFFSETS[candidate])
                 if error is not None:
-                    self.reg ^= error
-                    name, corrected = candidate, True
-                    break
+                    candidates.append((candidate, error))
+            # Without a valid block B the two offset words can give
+            # different plausible repairs. Do not invent a word or PI.
+            if len(candidates) == 1:
+                name, error = candidates[0]
+                self.reg ^= error
+                corrected = True
         self.blocks += 1
         if name is not None:
             self.corrected += corrected
-            self.recent.append(True)
+            # More than a third of random syndromes have a burst repair.
+            # Corrections recover payload, but only exact offset matches
+            # establish that this is still the aligned block stream.
+            self.recent.append(not corrected)
             self._store(name, self.reg >> 10, station)
-            return
-        self.errors += 1
-        self.recent.append(False)
-        self.group[self.expected] = None
-        self.expected = (self.expected + 1) % 4
-        if self.expected == 0:
-            station.group(*self.group)
-            self.group = [None] * 4
+        else:
+            self.errors += 1
+            self.recent.append(False)
+            self.group[self.expected] = None
+            self.expected = (self.expected + 1) % 4
+            if self.expected == 0:
+                station.group(*self.group)
+                self.group = [None] * 4
         if len(self.recent) == SYNC_WINDOW and sum(self.recent) < SYNC_MIN_GOOD:
             self.synced = False
             self.candidates.clear()

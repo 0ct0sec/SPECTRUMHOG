@@ -60,6 +60,18 @@ class LevelTests(unittest.TestCase):
         self.assertEqual(rfauto.default_index(()), 0)
         self.assertEqual(rfauto.default_index((0, 90, 140, 280, 496)), 3)
 
+    def test_rms_samples_both_iq_planes_without_phase_aliasing(self):
+        # A 300 kHz carrier at 2.4 MS/s repeats every eight I/Q pairs.
+        # Sampling every sixteenth byte measures only I at one phase and
+        # can report silence for a strong carrier whose phase is pi/2.
+        position = np.arange(240_000)
+        for phase in (0.0, np.pi / 4, np.pi / 2):
+            carrier = 64 * np.exp(1j * (2 * np.pi * position / 8 + phase))
+            values = np.column_stack((carrier.real, carrier.imag)).round().astype(np.int8)
+            expected = 20 * np.log10(np.sqrt(np.mean(values.astype(np.float32) ** 2)) / 128)
+            with self.subTest(phase=phase):
+                self.assertAlmostEqual(rfauto.levels(values.tobytes()).rms_dbfs, expected, delta=0.03)
+
 
 class GainControllerTests(unittest.TestCase):
     def test_gain_rises_by_at_least_2_db_after_half_a_second_of_headroom(self):

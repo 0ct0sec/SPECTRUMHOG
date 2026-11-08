@@ -58,12 +58,14 @@ class Session:
 
     def __init__(self):
         self.observed_at = None
+        self._reset_at = None
         self.reset()
 
     def reset(self):
         # A decoder already running at the reset counts its messages from
         # its current total; a decoder started later counts from zero.
-        self._reset_at = self.observed_at
+        if self.observed_at is not None:
+            self._reset_at = self.observed_at
         self.started_at = None
         self.observed_at = None
         self.available_s = 0.0

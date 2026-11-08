@@ -51,9 +51,9 @@ def group_4a(pi, mjd, hour, minute, offset_half_hours, *, negative=0, pty=10, tp
     return encode_blocks((pi, b, c, d), ("A", "B", "C", "D"))
 
 
-def group_10a(pi, segment, text, *, pty=10, tp=1):
+def group_10a(pi, segment, text, *, pty=10, tp=1, ab=0):
     codes = [ord(char) for char in text] + [0x20] * (4 - len(text))
-    b = block_b(10, 0, tp, pty, segment)
+    b = block_b(10, 0, tp, pty, (ab << 4) | segment)
     return encode_blocks((pi, b, (codes[0] << 8) | codes[1], (codes[2] << 8) | codes[3]), ("A", "B", "C", "D"))
 
 
@@ -291,10 +291,59 @@ class GroupTests(unittest.TestCase):
         rng = random.Random(5)
         self.feed([rng.getrandbits(1) for _ in range(26 * 40)], station, sync)
         self.assertFalse(sync.synced)
-        self.assertGreaterEqual(sync.errors, rds.SYNC_WINDOW - rds.SYNC_MIN_GOOD)
+        self.assertGreaterEqual(sync.errors + sync.corrected, rds.SYNC_WINDOW - rds.SYNC_MIN_GOOD)
         self.feed(group_0a(0x1234, 3, "GH") * 2, station, sync)
         self.assertTrue(sync.synced)
         self.assertEqual(station.ps[6:], [ord("G"), ord("H")])
+
+    def test_clean_and_sparsely_corrupted_streams_keep_lock(self):
+        clean = [group_0a(0x1234, index, "ABCDEFGH"[2 * index:2 * index + 2])
+                 for index in range(4)]
+        for damaged in (False, True):
+            with self.subTest(damaged=damaged):
+                bits = sum(clean, []) * 2
+                for index in range(16):
+                    group = clean[index % 4].copy()
+                    if damaged:
+                        # One damaged block per group, rotating through A-D.
+                        group[26 * (index % 4) + 25] ^= 1
+                    bits += group
+                station, sync = self.feed(bits)
+                info = self.snapshot(station, sync)
+                self.assertTrue(sync.synced)
+                self.assertEqual((info.pi, info.ps), (0x1234, "ABCDEFGH"))
+                self.assertEqual(sync.errors, 0)
+                self.assertEqual(sync.corrected, 16 if damaged else 0)
+
+    def test_corrected_blocks_alone_cannot_sustain_lock(self):
+        station, sync = self.feed(group_0a(0x1234, 0, "AB") * 8)
+        self.assertTrue(sync.synced)
+        before = sync.blocks
+        bits = group_0a(0x1234, 0, "AB") * (rds.SYNC_WINDOW // 4)
+        for index in range(25, len(bits), 26):
+            bits[index] ^= 1
+        # Keep differential phase continuous: every subsequent block has
+        # exactly one damaged check bit and a valid burst repair.
+        coded, last = [], sync.last_bit
+        for bit in bits:
+            last ^= bit
+            coded.append(last)
+        sync.feed(coded, station)
+        self.assertFalse(sync.synced)
+        self.assertLessEqual(sync.blocks - before, rds.SYNC_WINDOW)
+        self.assertEqual(sync.errors, 0)
+        self.assertGreater(sync.corrected, 0)
+
+    def test_noise_after_a_station_loses_lock_within_one_confidence_window(self):
+        station, sync = self.feed(station_bits(repeats=1))
+        self.assertTrue(sync.synced)
+        rng = random.Random(9)
+        before = sync.blocks
+        # This deterministic noise previously kept lock for 194 blocks,
+        # including 85 false repairs and invented station identifiers.
+        sync.feed([rng.getrandbits(1) for _ in range(26 * rds.SYNC_WINDOW)], station)
+        self.assertFalse(sync.synced)
+        self.assertLessEqual(sync.blocks - before, rds.SYNC_WINDOW)
 
     def test_new_pi_resets_texts_and_radiotext_flag_clears_text(self):
         station, sync = self.feed(station_bits(pi=0x1111, ps="ONE     ", rt="FIRST\r", repeats=1))
@@ -319,6 +368,54 @@ class GroupTests(unittest.TestCase):
         self.assertTrue(info.rt_complete)
         self.assertEqual(dict(info.group_counts), {"2B": 5})
         self.assertEqual(sync.errors, 0)
+
+    def test_version_b_recovers_pi_when_synchronization_misses_block_a(self):
+        station, sync = self.feed(group_2b(0x5678, 0, "AB"))
+        self.assertTrue(sync.synced)
+        self.assertEqual(self.snapshot(station, sync).pi, 0x5678)
+
+    def test_third_block_burst_correction_respects_group_version(self):
+        # C and C' use different offsets whose burst syndromes overlap.
+        # Trying C first used to turn even one flipped C' check bit into
+        # a different, apparently corrected PI value.
+        for version, offset in ((0, "C"), (1, "C'")):
+            for error in rds.BURSTS.values():
+                with self.subTest(version=version, error=error):
+                    sync = rds._BlockSync()
+                    sync.expected = 2
+                    sync.group = [None, block_b(2, version, 1, 10, 0), None, None]
+                    sync.reg = ((0x5678 << 10) | rds.check_word(0x5678, offset)) ^ error
+                    sync._block(rds._Station())
+                    self.assertEqual(sync.group[2], 0x5678)
+                    self.assertEqual((sync.errors, sync.corrected), (0, 1))
+
+    def test_ambiguous_third_block_correction_without_block_b_is_rejected(self):
+        sync = rds._BlockSync()
+        sync.expected = 2
+        sync.reg = ((0x5678 << 10) | rds.check_word(0x5678, "C'")) ^ 1
+        sync._block(rds._Station())
+        self.assertIsNone(sync.group[2])
+        self.assertEqual((sync.errors, sync.corrected), (1, 0))
+
+    def test_programme_type_name_change_flag_discards_previous_segments(self):
+        station, sync = self.feed(group_10a(0x1234, 0, "POP ")
+                                  + group_10a(0x1234, 1, "RADI"))
+        self.assertEqual(self.snapshot(station, sync).ptyn, "POP RADI")
+        self.feed(group_10a(0x1234, 0, "NEWS", ab=1), station, sync)
+        self.assertEqual(self.snapshot(station, sync).ptyn, "NEWS")
+        self.feed(group_10a(0x1234, 1, " NOW", ab=1), station, sync)
+        self.assertEqual(self.snapshot(station, sync).ptyn, "NEWS NOW")
+
+    def test_radiotext_format_change_discards_old_layout_with_same_flag(self):
+        # A receiver can miss an intervening message and both flag changes.
+        # A 2A/2B format change must not reuse the old segment addresses.
+        station, sync = self.feed(group_2a(0x1234, 0, "ABCD") * 2)
+        self.feed(group_2b(0x1234, 0, "XY"), station, sync)
+        self.assertEqual(self.snapshot(station, sync).rt, "XY")
+        self.assertEqual(station.rt_length, 32)
+        self.feed(group_2a(0x1234, 1, "LONG"), station, sync)
+        self.assertEqual(self.snapshot(station, sync).rt, "    LONG")
+        self.assertEqual(station.rt_length, 64)
 
 
 class DemodulationTests(unittest.TestCase):

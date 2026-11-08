@@ -60,9 +60,9 @@ def _dbfs(magnitude: float) -> float:
 def levels(iq) -> Levels:
     """Measure the peak, RMS and clipped share of signed interleaved I/Q bytes.
 
-    Each I and Q value counts once. The RMS is sampled on every sixteenth
-    value: it is a level, not a spectrum, and a 100 ms block holds 480,000
-    values. The peak and clipping use every value.
+    Each I and Q value counts once. The RMS samples every sixteenth I/Q
+    pair, keeping both planes so a carrier's phase cannot hide its power.
+    A 100 ms block holds 480,000 values; peak and clipping use every value.
     """
     values = np.frombuffer(iq, dtype=np.int8)
     count = len(values)
@@ -70,7 +70,7 @@ def levels(iq) -> Levels:
         return Levels(-math.inf, -math.inf, 0.0, 0)
     peak = max(int(values.max()), -int(values.min()))
     clipped = int(np.count_nonzero(values >= 127)) + int(np.count_nonzero(values <= -128))
-    subset = values[::16].astype(np.float32)
+    subset = (values[:count - count % 2].reshape(-1, 2)[::16] if count > 1 else values).astype(np.float32)
     rms = float(np.sqrt(np.mean(subset * subset)))
     return Levels(_dbfs(peak), _dbfs(rms), clipped / count, count)
 

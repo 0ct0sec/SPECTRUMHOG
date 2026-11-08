@@ -249,12 +249,12 @@ def _mode(mode):
 
 def _panorama(app, key):
     if key == "1":
-        app.engine.post("band", app.state.profile.default_band)
+        command = ("band", (app.state.profile.default_band,))
     elif app.state.profile.key == "aiov2":
-        app.engine.post("band_next")
+        command = ("band_next", ())
     else:
-        app.engine.post("band", "5")
-    app._post_mode("PANO")
+        command = ("band", ("5",))
+    app._post_mode_commands("PANO", (command, ("mode", ("PANO",))))
 
 
 def _survey(app, key):
@@ -328,9 +328,11 @@ def _range(app, key):
 
 def _seek(app, key):
     mode = app._input_mode()
-    done = app.engine.post("fm_seek", -1 if key == "j" else 1)
-    if mode not in ("NFM", "AM"):
-        app._mode_request = ("FM", done)
+    direction = -1 if key == "j" else 1
+    if mode in ("NFM", "AM"):
+        app.engine.post("fm_seek", direction)
+    else:
+        app._post_mode_commands("FM", (("fm_seek", (direction,)),))
 
 
 def _aircraft_map(app, key):

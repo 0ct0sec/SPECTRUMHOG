@@ -373,13 +373,19 @@ class App:
         return self.state.mode
 
     def _post_mode(self, mode, key=None):
+        command = ("control", (key,)) if key else ("mode", (mode,))
+        self._post_mode_commands(mode, (command,))
+
+    def _post_mode_commands(self, mode, commands):
+        """Release cue playback before any command can change receiver mode."""
         if mode != "ADSB" and not self._aircraft_audio.cancel(wait=True):
             self.say("Aircraft sound output still closing; retry the mode change")
             return
         # State can still describe the previous view while the receiver stops
         # streaming. Retire this intent by acknowledgement, not by matching a
         # mode value: a queued round trip can end at the already visible mode.
-        done = self.engine.post("control", key) if key else self.engine.post("mode", mode)
+        for command, args in commands:
+            done = self.engine.post(command, *args)
         self._mode_request = (mode, done)
 
     # ------------------------------------------------------------ actions

@@ -356,7 +356,7 @@ class FrequencyCorrectionTests(unittest.TestCase):
             decoder.process(iq_bytes(signal))
         self.assertEqual(decoder.afc_hz, 2000.0 + voice.AFC_LIMIT_HZ["AM"])
         with self.assertRaises(HogError):
-            voice.Demodulator("AM", afc_hz=200_000.0)
+            voice.Demodulator("AM", afc_hz=1_000_000.0)
         with self.assertRaises(HogError):
             voice.Demodulator("NFM", afc_hz=float("nan"))
 
@@ -376,6 +376,39 @@ class FrequencyCorrectionTests(unittest.TestCase):
         self.assertAlmostEqual(learned.carrier_hz, 6_000, delta=25)
         frequency = np.fft.rfftfreq(len(audio), 1 / fm.AUDIO_RATE)[np.abs(np.fft.rfft(audio)).argmax()]
         self.assertAlmostEqual(frequency, 1000, delta=5)
+
+    def test_large_learned_offsets_keep_noise_references_inside_the_passband(self):
+        rng = np.random.default_rng(5)
+        raw = rng.normal(0, 20, fm.BLOCK_SAMPLES * 6).round().clip(-128, 127).astype(np.int8).tobytes()
+        for mode, speech_squelch in (("NFM", False), ("AM", False), ("AM", True)):
+            for offset in (-90_000, -50_000, 50_000, 90_000):
+                with self.subTest(mode=mode, speech=speech_squelch, offset=offset):
+                    decoder = voice.Demodulator(mode, afc_hz=offset, afc=True,
+                                                speech_squelch=speech_squelch)
+                    audio = decoder.process(raw)
+                    self.assertFalse(decoder.squelch_open)
+                    self.assertLess(abs(decoder.snr_db), 2)
+                    self.assertIsNone(decoder.carrier_hz)
+                    self.assertEqual(decoder.afc_hz, offset)
+                    np.testing.assert_array_equal(audio, 0)
+
+    def test_large_receiver_error_is_removed_before_channel_filter_and_tracks_residual(self):
+        # 99 ppm measured at 100 MHz becomes 172 kHz at the upper tuning
+        # limit, beyond the old post-decimation correction and wide filter.
+        n = fm.BLOCK_SAMPLES
+        for mode, baseline in (("AM", 172_235.25), ("NFM", -172_235.25)):
+            with self.subTest(mode=mode, baseline=baseline):
+                offset = baseline + 700
+                decoder = voice.Demodulator(mode, afc_hz=baseline, afc=True)
+                for block in range(12):
+                    signal = transmission(mode, n, offset=250_000 + offset, amplitude=40, t0=block * n)
+                    audio = decoder.process(iq_bytes(signal))
+                self.assertTrue(decoder.squelch_open)
+                self.assertAlmostEqual(decoder.carrier_hz, offset, delta=25)
+                self.assertAlmostEqual(decoder.afc_hz, offset, delta=50)
+                frequency = np.fft.rfftfreq(len(audio), 1 / fm.AUDIO_RATE)[np.abs(np.fft.rfft(audio)).argmax()]
+                self.assertAlmostEqual(frequency, 1000, delta=5)
+                self.assertGreater(float(np.std(audio)), 0.1)
 
 
 if __name__ == "__main__":

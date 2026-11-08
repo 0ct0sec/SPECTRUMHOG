@@ -39,6 +39,8 @@ class Panel:
     def open(self):
         if not self.opened:
             self.opened = True
+            if self.parent is not None:
+                self.parent.view.invalidate_pointer()
             self.on_open()
         self.refresh()
 
@@ -311,6 +313,12 @@ class ListPanel(Panel):
         if item is not None:
             self.app._tune_mhz(self.frequency(item))
         self.close("action")
+
+    def handle_mouse(self, btn, col, row, down):
+        if down and btn & ~0b11100 == 0:
+            self.view.select_at(col, row, self.app.scr)
+        else:
+            super().handle_mouse(btn, col, row, down)
 
 
 class NetworksPanel(ListPanel):

@@ -241,6 +241,7 @@ def panel(kind):
 
 def tune_entry(app, key):
     app.tune_entry = ""
+    app.tune_error = ""
 
 
 def _mode(mode):
@@ -748,7 +749,7 @@ MAIN_ACTIONS = (
               footer=(hint("l", "log", 51, lambda c: main(c) and c.mode != "VTX"),)),
     ActionDef("help", ("h", "?", "F1"), "Session", 3, "Keyboard help",
               "Read shortcuts and measurement limitations.", panel("help"), eligible=contextual_help,
-              panel_footer=(panel_hint("h", "Help", 0, when=main, surface="header"),)),
+              panel_footer=(panel_hint("h", "Help", 0, when=contextual_help, surface="header"),)),
     ActionDef("quit", ("q",), "Session", 4, "Quit", "Close the application and release the receiver.", _quit,
               panel_footer=(panel_hint("q", "Quit", 1, when=main, surface="header"),)),
     ActionDef("quit.global", ("F10", "CTRL-C"), "Session", 5, "Quit from any context",

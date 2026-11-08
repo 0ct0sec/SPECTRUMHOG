@@ -1,5 +1,5 @@
  / Menu h Help q Quit   2437 MHz  12:34
-╔ SPECTRUMHOG  LIV.. AGC  peak  1 sig ═╗
+╔ LIVE 2437 MHz ════ AGC  peak  1 sig ═╗
 ║ -20 │ ble37 ········ Zigbee? ·· ch13 ║
 ║ -40 │··╿·············┆·█╿▂········╿··║
 ║ -60 │▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▅███▃▂▂▂▂▂▂▂▂▂▂║

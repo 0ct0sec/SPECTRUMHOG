@@ -1,0 +1,126 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Rejected MHz stays editable and cannot dispatch main-view shortcuts."""
+import unittest
+from unittest.mock import patch
+
+from hog.app import App
+from hog.engine import configure_start
+from hog.radios import AIOV2_PROFILE, C5_PROFILE
+
+
+class FrequencyEntryTests(unittest.TestCase):
+    def app(self, owner=None, size=(40, 12)):
+        app = App(lambda: None, headless=True, size=size)
+        self.addCleanup(app.scr.out.close)
+        app.state.profile = C5_PROFILE if owner == "vtx" else AIOV2_PROFILE
+        configure_start(app.state, app.state.profile.default_band,
+                        "ADSB" if owner == "airband" else "LIVE")
+        if owner:
+            app.open_overlay(owner)
+            while not app.engine.cmds.empty():
+                app.engine.cmds.get_nowait()
+        app.handle_key("f")
+        return app
+
+    def test_rejected_entry_stays_editable_and_correction_posts_once(self):
+        for owner, invalid, valid, command in (
+            (None, "9999", "98.5", "tune"),
+            ("vtx", "433", "5885", "tune"),
+            ("airband", "28.9", "121.5", "aircraft_comms"),
+        ):
+            with self.subTest(owner=owner):
+                app = self.app(owner)
+                panel = app.panel
+                for key in invalid:
+                    app.handle_key(key)
+                app.handle_key("ENTER")
+                self.assertEqual(app.tune_entry, invalid)
+                self.assertTrue(app.tune_error)
+                self.assertTrue(app.engine.cmds.empty())
+                # Digits after rejection belong to the input, never modes or
+                # saved channels. Backspace can correct the original value.
+                app.handle_key("1")
+                self.assertEqual(app.tune_entry, invalid + "1")
+                self.assertFalse(app.tune_error)
+                self.assertTrue(app.engine.cmds.empty())
+                for _ in range(len(invalid) + 1):
+                    app.handle_key("BACKSPACE")
+                for key in valid:
+                    app.handle_key(key)
+                app.handle_key("ENTER")
+                self.assertIsNone(app.tune_entry)
+                self.assertFalse(app.tune_error)
+                self.assertIs(app.panel, panel)
+                self.assertEqual(list(app.engine.cmds.queue), [(command, (float(valid),))])
+
+    def test_empty_decimal_and_nonfinite_values_remain_modal_until_cancelled(self):
+        for owner in (None, "vtx", "airband"):
+            for invalid in ("", ".", "nan", "inf"):
+                with self.subTest(owner=owner, invalid=invalid):
+                    app = self.app(owner)
+                    panel = app.panel
+                    # Nonfinite values also exercise the tuning helper's guard;
+                    # ordinary keyboard input already excludes their letters.
+                    app.tune_entry = invalid
+                    app.handle_key("ENTER")
+                    self.assertEqual(app.tune_entry, invalid)
+                    self.assertTrue(app.tune_error)
+                    self.assertTrue(app.engine.cmds.empty())
+                    app.handle_key("q")
+                    self.assertFalse(app.quit)
+                    self.assertEqual(app.tune_entry, invalid)
+                    app.handle_key("ESC")
+                    self.assertIsNone(app.tune_entry)
+                    self.assertFalse(app.tune_error)
+                    self.assertIs(app.panel, panel)
+                    app.handle_key("f")
+                    self.assertEqual(app.tune_entry, "")
+                    self.assertFalse(app.tune_error)
+
+    def test_validation_and_input_remain_visible_after_toast_expires(self):
+        for owner, value, error, prompt in (
+            (None, "9999", "9999 MHz is outside the receiver", "9999_ MHz"),
+            ("vtx", "433", "433 MHz is outside the receiver", "433_ MHz"),
+            ("airband", "28.9", "airband audio tunes 29.05", "MHz 28.9_"),
+        ):
+            for size in ((40, 12), (80, 24), (124, 27)):
+                with self.subTest(owner=owner, size=size):
+                    app = self.app(owner, size)
+                    app.tune_entry = value
+                    app.handle_key("ENTER")
+                    # The disconnected state and expired toast must not hide a
+                    # correction prompt. No receiver is required for validation.
+                    with patch("time.monotonic", return_value=app.toast_until + 10):
+                        app.draw()
+                    rendered = app.scr.dump_text()
+                    self.assertIn(error, rendered)
+                    self.assertIn(prompt, rendered)
+                    self.assertIn("Esc Cancel", rendered)
+                    self.assertIn("Enter tune", rendered)
+                    self.assertTrue(app.engine.cmds.empty())
+
+    def test_airband_inline_help_keeps_frequency_validation_visible(self):
+        app = self.app("airband")
+        app._airband_help = True
+        app.tune_entry = "28.9"
+        app.handle_key("ENTER")
+        app.draw()
+        self.assertIn("airband audio tunes 29.05", app.scr.dump_text())
+        self.assertIn("MHz 28.9_", app.scr.dump_text())
+        app.handle_key("BACKSPACE")
+        self.assertEqual(app.tune_entry, "28.")
+        self.assertFalse(app.tune_error)
+        self.assertNotIn("airband audio tunes", app.toast)
+
+    def test_wrapped_validation_covers_underlying_connection_message(self):
+        app = self.app()
+        app.tune_entry = "99999999"
+        app.handle_key("ENTER")
+        app.draw()
+        row = "".join(cell[0] for cell in app.scr.cells[4])
+        self.assertEqual(row[2:-2].strip(), "receiver")
+        self.assertIn("99999999 MHz is outside the", app.scr.dump_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

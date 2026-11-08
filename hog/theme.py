@@ -6,7 +6,7 @@
 BG = (6, 4, 14)                 # near-black with a blue tint
 PANEL_BG = (10, 6, 24)
 TEXT = (212, 208, 230)
-DIM = (96, 84, 128)
+DIM = (148, 136, 172)          # secondary text stays readable on dark panels
 GRID = (56, 40, 92)
 CYAN = (0, 240, 255)
 MAGENTA = (255, 0, 229)

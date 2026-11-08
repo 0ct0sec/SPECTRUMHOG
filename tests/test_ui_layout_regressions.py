@@ -234,8 +234,9 @@ class UiLayoutRegressions(unittest.TestCase):
                     footer = "".join(cell[0] for cell in app.scr.cells[-1])
                     for hint in ("Esc Back", "F10 Quit", "MHz"):
                         self.assertIn(hint, header)
-                    for inactive in ("/ Menu", "h Help", "q Quit", "Spectrum"):
+                    for inactive in ("/ Menu", "q Quit", "Spectrum"):
                         self.assertNotIn(inactive, header)
+                    self.assertEqual("h Help" in header, kind not in ("help", "airband"))
                     if kind == "airband" and size[1] < 18:
                         self.assertIn("n lockout", footer)
                     elif kind == "aircraft":
@@ -252,6 +253,49 @@ class UiLayoutRegressions(unittest.TestCase):
                     app.open_overlay(kind)
                     app.handle_key("F10")
                     self.assertTrue(app.quit)
+
+    def test_compact_titles_keep_the_workflow_and_operating_state(self):
+        for profile, modes in ((C5_PROFILE, ("PANO", "LIVE", "BLE", "WIFI")),
+                               (AIOV2_PROFILE, ("PANO", "LIVE", "FM", "NFM", "AM", "ADSB"))):
+            for mode in modes:
+                for paused in (False, True):
+                    with self.subTest(profile=profile.key, mode=mode, paused=paused):
+                        app = self.app((40, 12))
+                        app.state.profile, app.state.band = profile, profile.default_band
+                        app.state.mode, app.state.paused = mode, paused
+                        app.state.centre_mhz = 2437 if profile.key == "c5" else 98.123456
+                        app.state.fm_muted = True
+                        app.state.audio_record = True
+                        app.state.audio_record_seconds = 65
+                        app.draw()
+                        title = app.scr.dump_text().splitlines()[1]
+                        label = {"PANO": "PANORAMA", "WIFI": "WI-FI SURVEY", "ADSB": "ADS-B"}.get(mode, mode)
+                        self.assertIn(label, title)
+                        if paused:
+                            self.assertIn("PAUSED", title)
+                        elif mode in ("FM", "NFM", "AM"):
+                            self.assertIn("MUTED", title)
+                            self.assertIn("REC 1:05", title)
+                        self.assertEqual((title[0], title[-1]), ("╔", "╗"))
+
+    def test_panel_help_yields_to_a_long_exact_frequency_in_compact_header(self):
+        app = self.app((40, 12))
+        app.state.profile, app.state.band = AIOV2_PROFILE, "fm"
+        app.state.mode, app.state.centre_mhz = "LIVE", 1740.123456
+        app.open_overlay("log")
+        app.draw()
+        header = app.scr.dump_text().splitlines()[0]
+        for hint in ("Esc Back", "F10 Quit", "1740.123456 MHz"):
+            self.assertIn(hint, header)
+        app.scr.resize((80, 24))
+        app.draw()
+        self.assertIn("h Help", app.scr.dump_text().splitlines()[0])
+        parent = app.panel
+        app.handle_key("h")
+        app.draw()
+        self.assertNotIn("h Help", app.scr.dump_text().splitlines()[0])
+        app.handle_key("ESC")
+        self.assertIs(app.panel, parent)
 
     def test_frequency_entry_bars_follow_input_until_cancelled(self):
         for kind in (None, "vtx", "airband"):

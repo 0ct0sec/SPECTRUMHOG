@@ -5,6 +5,7 @@ resolution, a half-block waterfall, DOS-style overlays, menu and status bars."""
 from __future__ import annotations
 
 import math
+import textwrap
 import time
 from typing import Iterable, Optional, Sequence
 
@@ -430,6 +431,26 @@ class Overlay:
         self.shadow = shadow
         self.user_scrolled = False
         self._visible_rows = 1
+        self._row_targets = []
+        self._painted_cells = None
+
+    @property
+    def pinned_rows(self):
+        return 1 if self.selectable and self.select_min == 1 and self.lines else 0
+
+    def invalidate_pointer(self):
+        """A hidden or resized panel must be painted before it accepts clicks."""
+        self._row_targets = []
+        self._painted_cells = None
+
+    def select_at(self, col, row, scr: Screen):
+        """Select the row the operator saw; never tune or recalculate its index."""
+        if not self.selectable or self._painted_cells is not scr.cells:
+            return
+        for x, y, width, index in self._row_targets:
+            if row == y and x <= col < x + width and self.select_min <= index < len(self.lines):
+                self.selected = index
+                return
 
     def page_rows(self, scr: Screen) -> int:
         """Visible content rows at the current size, even before the next draw."""
@@ -437,48 +458,63 @@ class Overlay:
         return max(5, min(h, scr.h - 2)) - 4
 
     def draw(self, scr: Screen):
+        self.invalidate_pointer()
         inner = [_line_segments(ln) for ln in self.lines]
         texts = ["".join(t for t, _ in segs) for segs in inner]
-        footer = self.footer
-        w = self.width or min(scr.w - 6, max(len(self.title) + 6, max((len(t) for t in texts), default=20) + 4, len(footer) + 6))
-        w = max(20, min(w, scr.w - 4))
+        pinned = self.pinned_rows
         rows = self.page_rows(scr)
+        total = len(inner) - pinned
+        max_scroll = max(0, total - rows)
+        w = self.width or min(scr.w - 6, max(len(self.title) + 6, max((len(t) for t in texts), default=20) + 4,
+                                            len(self.footer) + 6, 32 if max_scroll or self.selectable else 0))
+        w = max(20, min(w, scr.w - 4))
         self._visible_rows = rows
         h = rows + 4
         x = (scr.w - w) // 2
         y = (scr.h - h) // 2
         scr.box(x, y, w, h, theme.OVERLAY_BORDER, theme.OVERLAY_BG, theme.DOUBLE, self.title, theme.OVERLAY_TITLE, shadow=self.shadow)
-        max_scroll = max(0, len(inner) - rows)
         if self.selectable:
-            if self.selected < self.scroll:
-                self.scroll = self.selected
-            elif self.selected >= self.scroll + rows:
-                self.scroll = self.selected - rows + 1
+            if self.selected - pinned < self.scroll:
+                self.scroll = self.selected - pinned
+            elif self.selected - pinned >= self.scroll + rows:
+                self.scroll = self.selected - pinned - rows + 1
         elif self.follow_end and not self.user_scrolled:
             self.scroll = max_scroll
         self.scroll = max(0, min(self.scroll, max_scroll))
-        if max_scroll:
-            footer = self.footer + "  ↑↓"
-        for i in range(rows):
-            idx = self.scroll + i
-            if idx >= len(inner):
-                break
+        visible = [(y + 1, 0)] if pinned else []
+        visible += [(y + 2 + i, self.scroll + pinned + i)
+                    for i in range(min(rows, total - self.scroll))]
+        for line_y, idx in visible:
             text, segs = texts[idx], inner[idx]
             if self.selectable and idx == self.selected:
-                scr.fill(x + 1, y + 2 + i, w - 2, 1, " ", theme.SELECT_FG, theme.SELECT_BG)
-                scr.put(x + 2, y + 2 + i, text, theme.SELECT_FG, theme.SELECT_BG, True, maxw=w - 4)
+                scr.fill(x + 1, line_y, w - 2, 1, " ", theme.SELECT_FG, theme.SELECT_BG)
+                scr.put(x + 2, line_y, text, theme.SELECT_FG, theme.SELECT_BG, True, maxw=w - 4)
             else:
                 cx = x + 2
                 for part, fg in segs:
-                    scr.put(cx, y + 2 + i, part, fg, theme.OVERLAY_BG, maxw=x + w - 2 - cx)
+                    scr.put(cx, line_y, part, theme.OVERLAY_TITLE if pinned and idx == 0 else fg,
+                            theme.OVERLAY_BG, bold=bool(pinned and idx == 0), maxw=x + w - 2 - cx)
                     cx += len(part)
+            if self.selectable and idx >= self.select_min:
+                self._row_targets.append((x + 1, line_y, w - 2, idx))
         if max_scroll:
             pos = int((self.scroll / max_scroll) * (rows - 1))
             for i in range(rows):
                 scr.cell(x + w - 1, y + 2 + i, "█" if i == pos else "░", theme.OVERLAY_BORDER, theme.OVERLAY_BG)
-        foot = " %s " % footer
+        if max_scroll or self.selectable:
+            position = ("Row %d/%d" % (self.selected - self.select_min + 1, len(inner) - self.select_min)
+                        if self.selectable else "Rows %d-%d/%d" % (self.scroll + 1, min(total, self.scroll + rows), total))
+            hint = "↑↓ PgUp/PgDn" if max_scroll else "↑↓ / click"
+            progress = position + "  " + hint
+            if len(progress) > w - 4:
+                progress = position.removeprefix("Rows ").removeprefix("Row ") + "  " + hint
+            if len(progress) > w - 4:
+                progress = position
+            scr.put(x + 2, y + h - 2, progress, theme.MENU_FG, theme.OVERLAY_BG, maxw=w - 4)
+        foot = " %s " % self.footer
         fx = max(x + 1, x + w - 1 - len(foot) - 1)
         scr.put(fx, y + h - 1, foot, theme.OVERLAY_TITLE, theme.OVERLAY_BG, maxw=x + w - 1 - fx)
+        self._painted_cells = scr.cells
 
     def move(self, delta: int):
         if self.selectable and self.lines:
@@ -624,6 +660,10 @@ class VideoOverlay(Overlay):
         if v.get("tune_entry") is not None:
             prompt = "Tune %s_ MHz / Enter OK / Esc cancel" % v["tune_entry"]
             line(x + 2, y + 3, prompt.ljust(w - 4), w - 4, theme.VALUE)
+            if v.get("tune_error"):
+                errors = textwrap.wrap(v["tune_error"], w - 4)[:2]
+                for index, error in enumerate(errors):
+                    line(x + 2, y + 3 - len(errors) + index, error.ljust(w - 4), w - 4, theme.WARN)
         elif v.get("notice"):
             line(x + 2, y + 3, v["notice"].ljust(w - 4), w - 4, theme.WARN)
         scr.fill(image_x, image_y, image_w, image_h, " ", theme.DIM, theme.BLACK)

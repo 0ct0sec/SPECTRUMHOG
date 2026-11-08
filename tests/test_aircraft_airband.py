@@ -711,6 +711,9 @@ class AirbandUITests(unittest.TestCase):
         self.press("f", *"28.9", "ENTER")
         self.assertEqual(s.aircraft_comms_mhz, 118.1)
         self.assertIn("29.05", self.app.toast)
+        self.assertEqual(self.app.tune_entry, "28.9")
+        self.press("ESC")  # Cancel the rejected entry before operating the radio.
+        self.assertEqual(self.app.overlay_kind, "airband")
         self.press("-", "m", ".", "PGDN", "HOME", "END")
         self.assertEqual((s.fm_volume, s.fm_muted, s.voice_squelch_db), (0.4, True, 9))
         self.assertEqual(s.aircraft_comms_mhz, 136.975)

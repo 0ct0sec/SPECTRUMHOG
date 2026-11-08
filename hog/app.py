@@ -106,6 +106,7 @@ class App:
         self.toast = ""
         self.toast_until = 0.0
         self.tune_entry: Optional[str] = None
+        self.tune_error = ""
         self._keybuf = b""
         self._tty_active = False
         self._sigwinch_installed = False
@@ -663,7 +664,7 @@ class App:
                         connected=s.connected, paused=s.paused, gain=s.vtx_gain,
                         level=s.vtx_level_db, snr=s.vtx_snr_db,
                         measured_at=s.vtx_measured_at, demo=self.demo,
-                        error=s.error, tune_entry=self.tune_entry,
+                        error=s.error, tune_entry=self.tune_entry, tune_error=self.tune_error,
                         notice=self.toast if time.monotonic() < self.toast_until else "")
             controls = actions.Snapshot.from_state(s, owner="vtx", width=min(self.scr.w - 4, 116))
         view["footer_hints"] = actions.panel_hints(controls)
@@ -874,6 +875,15 @@ class App:
         panel.footer = ("MHz %s_ Enter/Esc" % self.tune_entry if self.tune_entry is not None
                         else "  ".join(text for text, _ in actions.panel_hints(controls)))
         panel.close_key = None if self.tune_entry is not None else actions.resolve(controls, "ESC").key
+        if self.tune_entry is not None and self.tune_error:
+            # Keep both the editable footer and its validation visible, even
+            # when inline help or a receiver error owns the usual status row.
+            for index, line in enumerate(wrap_lines([self.tune_error], columns), 1):
+                if index >= len(panel.lines):
+                    break
+                panel.lines[index] = (line, theme.WARN)
+                panel._styles.pop(index, None)
+                panel._actions = [action for action in panel._actions if action[0] != index]
 
     def _channel_lines(self):
         chans = self.panel.items
@@ -928,14 +938,15 @@ class App:
         profile = self.state.profile
         if not math.isfinite(mhz):
             self.say("need a finite frequency in MHz")
-            return
+            return False
         mhz = round(mhz, profile.frequency_digits)
         if not rx_tunable(mhz, profile.rx_windows):
             self.say("%s is outside the receiver" % widgets.fmt_mhz(mhz, profile.frequency_digits))
-            return
+            return False
         # Resolve the mode and band after earlier input queued this frame.
         self.engine.post("tune", mhz)
         self.say("tune %s" % widgets.fmt_mhz(mhz, profile.frequency_digits))
+        return True
 
     def _tune_airband(self, mhz: float):
         """Change the aircraft-mode listening channel without touching 1090 MHz."""
@@ -943,10 +954,17 @@ class App:
         if (not math.isfinite(mhz) or not VOICE_MIN_MHZ <= mhz <= VOICE_MAX_MHZ
                 or not rx_tunable(mhz, profile.rx_windows)):
             self.say("airband audio tunes 29.05 to 1740 MHz")
-            return
+            return False
         mhz = round(mhz, profile.frequency_digits)
         self.engine.post("aircraft_comms", mhz)
         self.say("listen %s" % airband_text(mhz))
+        return True
+
+    def _clear_tune_error(self):
+        if self.tune_error and self.toast == self.tune_error:
+            self.toast = ""
+            self.toast_until = 0.0
+        self.tune_error = ""
 
     def _reload_airband_channels(self):
         try:
@@ -993,23 +1011,31 @@ class App:
         if self.tune_entry is not None and (self.overlay is None or self.overlay_kind in ("vtx", "airband")):
             if key == "ESC":
                 self.tune_entry = None
+                self._clear_tune_error()
             elif key == "ENTER":
                 text = self.tune_entry.strip()
-                self.tune_entry = None
                 try:
                     mhz = float(text)
                 except ValueError:
                     self.say("need a frequency in MHz")
+                    accepted = False
                 else:
                     if self.overlay is not None and self.overlay_kind == "airband":
-                        self._tune_airband(mhz)
+                        accepted = self._tune_airband(mhz)
                     else:
-                        self._tune_mhz(mhz)
+                        accepted = self._tune_mhz(mhz)
+                if accepted:
+                    self.tune_entry = None
+                    self._clear_tune_error()
+                else:
+                    self.tune_error = self.toast
             elif key == "BACKSPACE":
                 self.tune_entry = self.tune_entry[:-1]
+                self._clear_tune_error()
             elif len(key) == 1 and key in "0123456789." and len(self.tune_entry) < max(8, 5 + s.profile.frequency_digits):
                 if key != "." or "." not in self.tune_entry:
                     self.tune_entry += key
+                    self._clear_tune_error()
             return
         if self.panel is not None:
             self.panel.handle_key(key)
@@ -1538,6 +1564,14 @@ class App:
                       else widgets.fmt_mhz(centre, max(1, profile.frequency_digits)))
         if scr.w >= 60 and mode in ("PANO", "WIFI") and not (pano_f0 <= centre <= pano_f1):
             cursor_txt += " off"
+        if self.panel is not None and self.tune_entry is None:
+            # Keep Back, global Quit and the exact frequency at every size.
+            # Contextual Help uses spare columns before battery and clock.
+            essential = mode_items[:1] + tail_items
+            hint_width = sum(len(key) + len(label) + 1 for key, label in essential)
+            hint_width += (1 if scr.w < 60 else 2) * max(0, len(essential) - 1)
+            if hint_width + len(cursor_txt) + 3 > scr.w:
+                tail_items = [item for item in tail_items if item[0] != "h"]
         widgets.draw_menu_bar(scr, 0, mode_items, right=cursor_txt, right_fg=theme.VALUE,
                               tail_items=tail_items, gap=1 if scr.w < 60 else 2,
                               active_key=active_key, right_options=self._header_readouts(cursor_txt))
@@ -1564,7 +1598,16 @@ class App:
             right += "  peak"
         if self.signals and mode in ("PANO", "LIVE", "WIFI"):
             right += "  %d sig" % len(self.signals)
-        scr.box(0, 1, scr.w, scr.h - 3, theme.BORDER, None, theme.DOUBLE, "SPECTRUMHOG  " + title, theme.TITLE, title_right=right)
+        frame_title = "SPECTRUMHOG  " + title
+        if len(frame_title) + len(right) + 7 > scr.w:
+            frame_title = title
+        if len(frame_title) + len(right) + 7 > scr.w:
+            # Frequency is already in the header. Preserve the workflow and
+            # its state before repeating it or the application name.
+            frame_title = {"PANO": "PANORAMA", "WIFI": "WI-FI SURVEY",
+                           "BLE": "BLE", "VTX": "ANALOG VIDEO", "ADSB": "ADS-B",
+                           "FM": "FM AUDIO", "NFM": "NFM VOICE", "AM": "AM VOICE"}.get(mode, mode)
+        scr.box(0, 1, scr.w, scr.h - 3, theme.BORDER, None, theme.DOUBLE, frame_title, theme.TITLE, title_right=right)
         ix, iy, iw, ih = 1, 2, scr.w - 2, scr.h - 5
         if mode == "BLE":
             self._wf_pending = None
@@ -1686,6 +1729,12 @@ class App:
         if self.tune_entry is not None:
             t = " tune %s_ MHz " % self.tune_entry
             scr.put(max(2, scr.w - 2 - len(t)), 2, t, theme.BLACK, theme.YELLOW, True, maxw=scr.w - 4)
+            for row, line in enumerate(wrap_lines([self.tune_error], scr.w - 6), 3):
+                if row >= scr.h - 3:
+                    break
+                if line:
+                    scr.put(2, row, (" " + line + " ").ljust(scr.w - 4),
+                            theme.BLACK, theme.YELLOW, maxw=scr.w - 4)
         elif self.toast and time.monotonic() < self.toast_until:
             # A long message is cut inside the frame, not drawn over its border.
             t = " %s " % self.toast

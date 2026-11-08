@@ -1,4 +1,4 @@
- Esc Back F10 Quit      2437 MHz  12:34
+ Esc Back h Help F10 Quit      2437 MHz
 ╔ ╔════════════ FEATURES ══════ 3/4 ═╗═╗
 ║ ║ < Spectrum 1/6                 > ║ ║
 ║ ║   2.4 GHz panorama             1 █·║

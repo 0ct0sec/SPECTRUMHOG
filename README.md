@@ -51,6 +51,11 @@ from any panel. The wheel scrolls panels and selects rows in lists; in the
 airband listening panel it tunes the channel. For scripts or a shell without
 a terminal, use `--demo --frames 12 --size 124x27 --dump /tmp/hog-frame.txt`.
 
+Click a signal, Wi-Fi network or channel row to select it, then press Enter
+to tune. List headings stay visible while scrolling; long panels show position
+and PgUp/PgDn hints. Invalid frequency entries stay open for correction with
+Backspace; Esc cancels.
+
 Jump to [AIO receiver selection](#aio-v2-rtl-sdr),
 [FM audio](#fm-broadcast-audio), [analog voice](#analog-amnfm-voice),
 [audio recording](#audio-recording),
@@ -1423,6 +1428,9 @@ commands briefly stop a continuous-spectrum or BLE stream, then resume it.
 The selected LED state is preserved across surveys and resets at board boot.
 
 ## Checks
+
+The UI usability audit records the compact-layout
+findings, implementation plan and offline validation.
 
 Run the host suites from the repository root; neither opens a receiver:
 

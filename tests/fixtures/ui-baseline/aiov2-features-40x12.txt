@@ -1,4 +1,4 @@
- Esc Back F10 Quit        98 MHz  12:34
+ Esc Back h Help F10 Quit 98 MHz  12:34
 ╔ ╔════════════ FEATURES ══════ 3/4 ═╗═╗
 ║ ║ < Spectrum 1/6                 > ║·║
 ║ ║   FM panorama                  1 █·║

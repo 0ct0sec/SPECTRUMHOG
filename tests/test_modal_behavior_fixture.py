@@ -129,8 +129,11 @@ def observe(cls, scenario, key):
         view = None
         if app.overlay is not None:
             view = dict(selected=app.overlay.selected,
-                        # Generated help has intentionally different wrapping/page lengths.
-                        scroll=app.overlay.scroll if panel != 'help' else None,
+                        # Generated help wraps differently; pinned list headings no
+                        # longer count toward the scroll offset. Commands and selected
+                        # identities still match, with visible-page coverage tested in
+                        # test_panel_usability.py.
+                        scroll=app.overlay.scroll if panel != 'help' and not app.overlay.pinned_rows else None,
                         user_scrolled=app.overlay.user_scrolled)
             if panel == 'features':
                 view.update(group=app.overlay.group_name, key=app.overlay.action.key)
@@ -151,7 +154,10 @@ class ModalBehaviorFixtureTests(unittest.TestCase):
             for group in case['groups']:
                 for key in group['keys']:
                     with self.subTest(**scenario, key=key):
-                        self.assertEqual(observe(App, scenario, key), group['effect'])
+                        expected = deepcopy(group['effect'])
+                        if expected['panel'] in ('signals', 'aps', 'channels') and expected['view']:
+                            expected['view']['scroll'] = None
+                        self.assertEqual(observe(App, scenario, key), expected)
 
 
 if __name__ == '__main__':

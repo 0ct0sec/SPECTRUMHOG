@@ -161,6 +161,7 @@ class Demodulator:
 
     def process(self, iq):
         samples = _complex(iq)
+        self.multiplex = np.empty(0, dtype=np.float32)
         if not len(samples):
             return np.empty(0, dtype=np.float32)
         self._mixer.process(samples)

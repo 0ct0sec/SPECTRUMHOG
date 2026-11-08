@@ -1854,6 +1854,9 @@ class Engine(threading.Thread):
         self._stop_streams()
         if self._needs_sync:
             raise HogTimeout("airband speech scan needs resync")
+        # A hit retains this stream for playback, bypassing the ordinary
+        # audio-start path. Establish automatic gain before that handoff.
+        self._rf_stream_start()
         windows = airband.scan_windows()
         index = self._airband_scan_index % len(windows)
         centre, carriers = windows[index]
@@ -1880,6 +1883,7 @@ class Engine(threading.Thread):
         if not current():
             self._stop_fm()
             return
+        self._rf_gain_update(cap)
         hits = airband.activity(cap.iq, cap.rate_hz, self._rf_centre(centre), carriers, s.voice_squelch_db)
         candidates = [hit for hit in hits if hit[0] not in self._airband_skip]
         # In an unusually crowded/interfered window, examine bounded batches

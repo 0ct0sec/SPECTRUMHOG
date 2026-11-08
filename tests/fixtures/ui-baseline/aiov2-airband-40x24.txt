@@ -2,23 +2,23 @@
   ╔═ LIVE 2:05/5:00 | ADS-B PAUSED ══╗
   ║                                  ║
   ║ 121.500 MHz | AGC                ║
-  ║ [f] Tune  [s] Scan  [v] Speech   ║
   ║ Listening                        ║
   ║ SQL 8 OPEN | SNR 12.5 dB         ║
   ║ volume 50% | d wait 3s           ║
+  ║ [f] Tune  [p] Saved  [?] Help    ║
   ║ [m] Mute  [Space] Pause          ║
-  ║ [C] Record  [B] Buffer off       ║
-  ║ [-] Vol -  [+] Vol +             ║
-  ║ [,] SQL -  [.] SQL +             ║
+  ║ [C] Record  [-] Vol -  [+] Vol + ║
+  ║ [,] SQL -  [.] SQL +  [e] NR off ║
+  ║ [s] Scan  [v] Speech             ║
+  ║ [B] Buffer off                   ║
   ║ [[] -10s  []] +10s               ║
   ║ [{] Oldest  [\] Live             ║
-  ║ MANUAL / 0 locked out ────────── ║
+  ║ SCAN HITS ────────────────────── ║
   ║ 1  121.508333 MHz   12dB  30s    ║
   ║ 2  121.533333 MHz   13dB  30s    ║
   ║ 3  121.558333 MHz   14dB  30s    ║
   ║ 4  121.583333 MHz   15dB  30s    ║
-  ║ One tuner: ADS-B reception pa... ║
-  ║ [p] Saved  [Tab] 1/2  [?] Help   ║
+  ║ [Tab] Page 1/2                   ║
   ║                                  ║
   ╚════════ Esc / L resume 1090 MHz ═╝
- p saved  s scan  n lockout  N next
+

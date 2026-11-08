@@ -535,7 +535,9 @@ MAIN_ACTIONS = (
               eligible=lambda c: c.owner == "airband" or (main(c) and c.mode in ("NFM", "AM")),
               visible=lambda c: main(c) and c.mode in ("NFM", "AM"), active=lambda c: c.denoise,
               footer=(hint("e", "nr", lambda c: 16 if c.owner == "airband" else 4,
-                           lambda c: c.owner == "airband" or (main(c) and c.mode in ("NFM", "AM"))),)),
+                           lambda c: c.owner == "airband" or (main(c) and c.mode in ("NFM", "AM"))),),
+              button=lambda c, key, wide, variant: "NR off" if c.denoise else "NR on",
+              button_active=lambda c, key: c.denoise, pointer=pointer_toggle("rf_denoise", "denoise")),
     ActionDef("mode.aircraft", ("7",), "Aircraft", 0, "Aircraft / ADS-B",
               "Receive 1090 MHz aircraft reports; requires readsb.", _aircraft_mode,
               eligible=lambda c: main(c) and "ADSB" in c.profile.modes,
@@ -649,7 +651,7 @@ MAIN_ACTIONS = (
               footer=(hint("f", lambda c: "tune" if c.owner == "vtx" else "MHz" if c.aio or c.audio else "mhz",
                            lambda c: 5 if c.owner == "vtx" else 11 if c.owner == "airband" else 17 if c.audio else 1,
                            lambda c: c.owner in ("vtx", "airband") or _spectrum(c)),),
-              button=lambda c, key, wide, variant: "Tune MHz" if wide or c.saved else "Tune", button_active=lambda c, key: not c.scan and not c.saved, panel_footer=(panel_hint("f", "tune", 6, 3, owners("vtx")), panel_hint("f", "tune MHz", 2, when=owners("airband"), surface="empty"),)),
+              button=lambda c, key, wide, variant: "Tune MHz" if wide else "Tune", button_active=lambda c, key: not c.scan and not c.saved, panel_footer=(panel_hint("f", "tune", 6, 3, owners("vtx")), panel_hint("f", "tune MHz", 2, when=owners("airband"), surface="empty"),)),
     ActionDef("gain.down", ("g",), "Receiver", 1, "Gain down", "Lower receiver gain by one step.",
               control, eligible=_receiver,
               footer=(hint("g/G", "gain", 30, _receiver),),
@@ -821,7 +823,7 @@ STREAM_ACTIONS = (
     *(ActionDef("airband.tune." + identity, keys, "Aircraft", 7 + index, label, detail,
                 lambda app, key: app.engine.post("aircraft_comms_step", key), eligible=owners("airband"), visible=never,
                 footer=(hint(shortkey, shortlabel, 8 + index, owners("airband")),) if shortkey else (),
-              button=lambda c, key, wide, variant: {"LEFT": "25kHz -", "RIGHT": "25kHz +", "UP": "8.33kHz +", "DOWN": "8.33kHz -"}.get(key, key))
+              button=lambda c, key, wide, variant: {"LEFT": "-25kHz", "RIGHT": "+25kHz", "UP": "+8.33kHz", "DOWN": "-8.33kHz"}.get(key, key))
       for index, (identity, keys, label, detail, shortkey, shortlabel) in enumerate((
           ("channel", ("LEFT", "RIGHT"), "Tune 25 kHz", "Step airband frequency down/up by 25 kHz; wheel also tunes. Stops scanning.", "←→", "25kHz"),
           ("fine", ("UP", "DOWN"), "Tune 8.33 kHz", "Step airband frequency up/down by 8.33 kHz; stops scanning.", "↑↓", "8.33kHz"),

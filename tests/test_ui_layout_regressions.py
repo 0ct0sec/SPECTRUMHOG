@@ -236,7 +236,7 @@ class UiLayoutRegressions(unittest.TestCase):
                         self.assertIn(hint, header)
                     for inactive in ("/ Menu", "h Help", "q Quit", "Spectrum"):
                         self.assertNotIn(inactive, header)
-                    if kind == "airband":
+                    if kind == "airband" and size[1] < 18:
                         self.assertIn("n lockout", footer)
                     elif kind == "aircraft":
                         self.assertIn("Space pause", footer)

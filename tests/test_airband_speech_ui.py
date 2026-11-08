@@ -78,12 +78,13 @@ class AirbandSpeechUITests(unittest.TestCase):
                                  "outside the current window", "1090 MHz decoding pauses"):
                     self.assertIn(expected, joined)
 
-    def test_main_help_and_wide_footer_expose_speech_scan(self):
+    def test_main_help_and_control_dock_expose_speech_scan(self):
         text = "\n".join(line if isinstance(line, str) else line[0] for line in help_lines(124, True))
         self.assertIn("v: Speech scan", text)
         app = self.app()
         app.draw()
-        self.assertIn("v speech", app.scr.dump_text().splitlines()[-1])
+        self.assertIn("[v] Speech", app.scr.dump_text())
+        self.assertIn("v", {key for _, _, _, key in app.overlay.targets})
 
 
 if __name__ == "__main__":

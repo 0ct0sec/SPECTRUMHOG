@@ -2,23 +2,23 @@
   ╔══════════════════ LIVE | BUF 2:05/5:00 | ADS-B PAUSED ═══════════════════╗
   ║                                                                          ║
   ║ 121.500 MHz  AM voice  |  MANUAL / CHANNEL                               ║
-  ║ [f] Tune MHz  [s] Activity  [v] Speech                                   ║
   ║ Listening                                                                ║
   ║ Squelch 8 dB OPEN | SNR 12.5 dB | volume 50%                             ║
   ║ AGC | AFC -- | NR on | d wait 3s                                         ║
-  ║ [m] Mute  [Space] Pause  [C] Record  [B] Buffer off                      ║
-  ║ [-] Vol -  [+] Vol +  [,] SQL -  [.] SQL +                               ║
-  ║ [Left] 25kHz -  [Right] 25kHz +  [Up] 8.33kHz +  [Down] 8.33kHz -        ║
-  ║ [[] -10s  []] +10s  [{] Oldest  [\] Live                                 ║
-  ║ SCAN HITS  |  MANUAL / 0 locked out ──────────────────────────────────── ║
-  ║    CARRIER         LEVEL   AGE   STATE                                   ║
+  ║ Tune    [f] Tune MHz  [p] Saved  [?] Help                                ║
+  ║ Step    [Left] -25kHz  [Right] +25kHz  [Up] +8.33kHz  [Down] -8.33kHz    ║
+  ║ Audio   [m] Mute  [Space] Pause  [C] Record  [-] Vol -  [+] Vol +        ║
+  ║ Filter  [,] SQL -  [.] SQL +  [e] NR off                                 ║
+  ║ Scan    [s] Activity  [v] Speech                                         ║
+  ║ Replay  [B] Buffer off  [[] -10s  []] +10s  [{] Oldest  [\] Live         ║
+  ║ SCAN HITS ────────────────────────────────────────────────────────────── ║
   ║ 1  121.508333 MHz   12dB   30s   HEARD                                   ║
   ║ 2  121.533333 MHz   13dB   30s   HEARD                                   ║
   ║ 3  121.558333 MHz   14dB   30s   HEARD                                   ║
   ║ 4  121.583333 MHz   15dB   30s   HEARD                                   ║
   ║ 5  121.608333 MHz   16dB   30s   HEARD                                   ║
   ║ One tuner: 1090 MHz decoding paused; aircraft keep aging.                ║
-  ║ 1-8 / click tune  [p] Saved  [Tab] 1/2  [?] Help                         ║
+  ║ 1-8 / click tune  [Tab] Page 1/2                                         ║
   ║                                                                          ║
   ╚════════════════════════════════════════════════ Esc / L resume 1090 MHz ═╝
- p saved  s scan  n lockout  N next  v speech  Space pause  d wait  Esc 1090
+

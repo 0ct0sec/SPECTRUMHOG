@@ -127,6 +127,19 @@ class AirbandDashboardTests(unittest.TestCase):
         self.assertTrue(app._airband_help)
         self.assertFalse(self.queued(app))
 
+    def test_noise_reduction_click_preserves_the_painted_toggle_intent(self):
+        app = self.app()
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled):
+                app.state.rf_denoise = enabled
+                app.draw()
+                target = self.target(app, "e")
+                self.assertIn("[e] NR " + ("off" if enabled else "on"), app.scr.dump_text())
+                app.state.rf_denoise = not enabled
+                self.click(app, target)
+                self.assertEqual(self.queued(app), [("rf_denoise", (not enabled,))])
+                self.assertEqual(app.overlay_kind, "airband")
+
     def test_clicks_keep_visible_toggle_intent_after_keyboard_changes(self):
         for key in ("m", "SPACE", "s", "v"):
             for enabled in (False, True):
@@ -240,6 +253,55 @@ class AirbandDashboardTests(unittest.TestCase):
                 heard.add(frequency)
             app.handle_key("TAB")
         self.assertEqual(heard, {hit[0] for hit in app.state.aircraft_scan_hits})
+
+    def test_channel_lists_share_stable_audio_and_tuning_controls(self):
+        for size in ((80, 24), (124, 27)):
+            with self.subTest(size=size):
+                app = self.app(size)
+                app.state.aircraft_buffer_seconds = 120
+                app.draw()
+                keys = {"f", "m", "SPACE", "-", "+", "C", "s", "v"}
+                replay_keys = {"B", "[", "]", "{", "\\"}
+                if size[0] >= 124:
+                    keys.update(replay_keys)
+                else:
+                    keys.update(replay_keys & {key for _, _, _, key in app.overlay.targets})
+                original = {key: self.target(app, key) for key in keys}
+                for saved in (True, False):
+                    app.handle_key("p")
+                    app.draw()
+                    self.assertEqual(app._airband_saved, saved)
+                    for key in keys:
+                        with self.subTest(saved=saved, key=key):
+                            self.assertEqual(self.target(app, key), original[key])
+                    self.assertTrue(app._airband_recall)
+
+    def test_saved_channels_keep_audio_status_and_hide_inactive_measurements(self):
+        for size in ((80, 24), (124, 27)):
+            with self.subTest(size=size):
+                app = self.app(size)
+                state = app.state
+                state.fm_muted = state.audio_record = True
+                state.audio_record_seconds = 65
+                app.handle_key("p")
+                app.draw()
+                text = "\n".join(line for line, _ in app.overlay.lines)
+                for expected in ("SAVED CHANNELS", "MUTED", "REC 1:05", "OPEN", "SNR 12.5 dB"):
+                    self.assertIn(expected, text)
+                for inactive, expected in (("paused", "PAUSED"),
+                                           ("disconnected", "USB disconnected"),
+                                           ("stale", "STALE")):
+                    with self.subTest(inactive=inactive):
+                        state.paused = inactive == "paused"
+                        state.connected = inactive != "disconnected"
+                        state.error = "USB disconnected" if inactive == "disconnected" else ""
+                        state.aircraft_audio_at = time.monotonic() - (6 if inactive == "stale" else 0)
+                        app.draw()
+                        text = "\n".join(line for line, _ in app.overlay.lines)
+                        for visible in (expected, "MUTED", "REC 1:05", "SNR --"):
+                            self.assertIn(visible, text)
+                        self.assertNotIn("OPEN", text)
+                        self.assertNotIn("12.5 dB", text)
 
 
 if __name__ == "__main__":

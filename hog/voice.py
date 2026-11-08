@@ -27,7 +27,7 @@ LO_OFFSET_MHZ = fm.LO_OFFSET_MHZ
 AFC_SNR_DB = 8.0
 AFC_LIMIT_HZ = {"NFM": 3_000.0, "AM": 2_500.0}
 AFC_GAIN = {"NFM": 0.25, "AM": 0.5}
-AFC_BASE_LIMIT_HZ = 100_000.0
+AFC_COARSE_STEP_HZ = 25_000.0
 
 
 class Demodulator:
@@ -79,18 +79,25 @@ class Demodulator:
         self.snr_db = 0.0
         self.squelch_open = self.squelch_db <= 0
         self.squelch_closed_samples = 0
-        self._mixer = fm._Mixer(rate_hz, offset_hz)
+        if not math.isfinite(afc_hz):
+            raise HogError("voice fine tuning is outside the sampled span")
+        # Move large learned errors before the wide filter. Shifting them
+        # afterwards can discard the carrier or move a noise reference into
+        # the filter stopband, making plain noise look like a strong signal.
+        # Coarse 25 kHz steps keep a short repeating full-rate oscillator at
+        # the normal LO offset; the remaining <=12.5 kHz and tracking run at
+        # one tenth the rate, with all noise references inside the passband.
+        self._afc_coarse = round(afc_hz / AFC_COARSE_STEP_HZ) * AFC_COARSE_STEP_HZ
+        if abs(offset_hz + self._afc_coarse) > rate_hz / 2 - 120_000:
+            raise HogError("voice fine tuning is outside the sampled span")
+        self._mixer = fm._Mixer(rate_hz, offset_hz + self._afc_coarse)
         self._wide = fm._Decimator(fm._lowpass(481, 100_000, rate_hz), 10, np.complex64)
-        # Fine tuning after the first decimation, where a general oscillator
-        # costs 24,000 complex exponentials per 100 ms instead of 240,000.
-        if not math.isfinite(afc_hz) or abs(afc_hz) > AFC_BASE_LIMIT_HZ:
-            raise HogError("voice fine tuning is outside the channel filter")
         self.afc = bool(afc)
         self.afc_hz = float(afc_hz)
         self._afc_base = float(afc_hz)
         self._fine = fm._Mixer(rate_hz / 10, 0.0)
         if self.afc_hz:
-            self._fine.retune(self.afc_hz)
+            self._fine.retune(self.afc_hz - self._afc_coarse)
         self.carrier_hz = None
         cutoff = 6_000 if mode == "NFM" else 4_000
         channel_filter = fm._lowpass(481, cutoff, rate_hz / 10)
@@ -290,7 +297,7 @@ class Demodulator:
                 limit = AFC_LIMIT_HZ[self.mode]
                 corrected = self.afc_hz + AFC_GAIN[self.mode] * residual
                 self.afc_hz = max(self._afc_base - limit, min(self._afc_base + limit, corrected))
-                self._fine.retune(self.afc_hz)
+                self._fine.retune(self.afc_hz - self._afc_coarse)
         self.tone_audio = audio
         audio = self._audio.process(audio)
         if self.speech_squelch:

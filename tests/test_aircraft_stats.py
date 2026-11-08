@@ -70,6 +70,18 @@ class SessionStatsTests(unittest.TestCase):
             session.observe([], now=104, snapshot=Snapshot((), 8, 104, 104, 1104, decoder_started_at=103.5))
         self.assertEqual((session.messages, session.decoder_restarts), (265, 2))
 
+    def test_repeated_reset_before_next_observation_keeps_message_baseline(self):
+        session = aircraft_stats.Session()
+        session.observe([], now=100, snapshot=Snapshot(messages=1000, decoder_started_at=10))
+        session.reset()
+        session.reset()
+        session.observe([], now=101, snapshot=Snapshot(messages=1000, decoder_started_at=10))
+        self.assertEqual(session.messages, 0)
+        session.observe([], now=102, snapshot=Snapshot(messages=1050, decoder_started_at=10))
+        self.assertEqual(session.messages, 50)
+        session.observe([], now=103, snapshot=Snapshot(messages=7, decoder_started_at=102.5))
+        self.assertEqual((session.messages, session.decoder_restarts), (57, 1))
+
     def test_sectors_keep_the_farthest_report_and_coverage_follows_bearing_order(self):
         session = aircraft_stats.Session()
         session.observe([row("AAAAAA", _range_nm=40, _bearing_deg=15, alt_baro=30000),

@@ -2,6 +2,7 @@
 """Panel ownership, frozen row identity and one-time lifecycle effects."""
 import unittest
 from dataclasses import replace
+from unittest.mock import patch
 
 from hog.app import App
 from hog.measure import Peak, ChannelPower
@@ -152,6 +153,17 @@ class PanelControllerTests(unittest.TestCase):
                 app.handle_key("4")
                 self.assertIs(app.panel, original)
                 self.assertEqual(self.commands(app), [])
+
+    def test_reopened_aircraft_statistics_render_within_same_clock_second(self):
+        app = self.app(aio=True, mode="ADSB")
+        with patch("hog.app.time.monotonic", return_value=100):
+            app.open_overlay("aircraft_stats")
+            original = list(app.overlay.lines)
+            self.assertTrue(original)
+            app.handle_key("ESC")
+            self.assertIsNone(app.overlay)
+            app.open_overlay("aircraft_stats")
+            self.assertEqual(app.overlay.lines, original)
 
 
 if __name__ == "__main__":

@@ -437,6 +437,10 @@ class AircraftStatsPanel(Panel):
             return False
         return True
 
+    def on_open(self):
+        # The cached signature belongs to the previous panel's rendered rows.
+        self.app._aircraft_stats_key = None
+
     def reset(self):
         app = self.app
         app._aircraft_stats.reset()

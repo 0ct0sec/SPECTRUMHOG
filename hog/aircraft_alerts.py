@@ -64,12 +64,13 @@ class Alerts:
 
     def __init__(self):
         self._active = {}
+        self._expires = {}
         self._quiet_until = {}
         self._session = None
 
     def _suspend(self, now):
         for address in self._active:
-            self._quiet_until.setdefault(address, now + AIRCRAFT_TTL)
+            self._quiet_until.setdefault(address, self._expires.get(address, now + AIRCRAFT_TTL))
 
     def update(self, rows, *, now=None, available=True, session=None):
         now = time.monotonic() if now is None else now
@@ -79,6 +80,13 @@ class Alerts:
         if session != self._session:
             self._suspend(now)
             self._session = session
+        # Expire interrupted episodes before comparing recovered reports.
+        # A contact can return in the first document after a long outage.
+        for address, until in list(self._quiet_until.items()):
+            if until < now:
+                self._quiet_until.pop(address)
+                self._active.pop(address, None)
+                self._expires.pop(address, None)
         events = []
         current = {}
         present = set()
@@ -87,6 +95,9 @@ class Alerts:
             if not isinstance(address, str):
                 continue
             present.add(address)
+            age = row.get("_age")
+            age = max(0.0, age) if aircraft_view.number(age) else 0.0
+            self._expires[address] = now + AIRCRAFT_TTL - age
             state = aircraft_view.alert(row)
             if state is not None:
                 current[address] = state
@@ -102,4 +113,5 @@ class Alerts:
             elif address in self._active:
                 current[address] = self._active[address]
         self._active = current
+        self._expires = {address: self._expires[address] for address in current}
         return tuple(events)

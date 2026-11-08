@@ -869,6 +869,25 @@ class LiveGainTests(unittest.TestCase):
         self.assertIs(radio.read_stream(129, 0), capture)
         radio._connection.send.assert_called_once_with(("read_stream", (129, 0)))
 
+    def test_gain_is_applied_when_consuming_the_last_prefetched_block(self):
+        radio = AIOV2Radio(timeout=0.5)
+        connection = radio._connection = Mock()
+        radio._process = Mock()
+        radio._process.is_alive.return_value = True
+        connection.poll.return_value = True
+        first = Capture(129, 2400000, 97.75, bytes(258))
+        prefetched = Capture(129, 2400000, 97.75, bytes([1]) * 258)
+        connection.recv.side_effect = [("ok", first, 512), ("ok", prefetched, 1024),
+                                       ("ok", None, 1024)]
+        self.assertIs(radio.read_stream(129, 0, gain=4), first)
+        connection.send.reset_mock()
+        # The caller keeps the already acquired block, but disabling the
+        # next prefetch must not silently drop the requested gain change.
+        self.assertIs(radio.read_stream(129, 0, gain=2, prefetch=False), prefetched)
+        connection.send.assert_called_once_with(("gain_live", (2,)))
+        self.assertEqual(connection.recv.call_count, 3)
+        self.assertIsNone(radio._stream_pending)
+
 
 if __name__ == "__main__":
     unittest.main()

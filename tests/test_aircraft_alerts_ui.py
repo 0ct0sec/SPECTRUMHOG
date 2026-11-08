@@ -185,13 +185,30 @@ class AircraftAlertsUITests(unittest.TestCase):
     def test_failed_audio_release_keeps_requested_transition_unposted(self):
         self.player.cancel.return_value = False
         for transition in (lambda: self.app._post_mode("FM"),
-                           lambda: self.app.open_overlay("airband")):
+                           lambda: self.app.open_overlay("airband"),
+                           *(lambda key=key: self.app.handle_key(key) for key in ("j", "k", "1", "2"))):
             with self.subTest(transition=transition), patch.object(self.app.engine, "post") as post:
                 transition()
                 post.assert_not_called()
                 self.assertIsNone(self.app._mode_request)
                 self.assertIsNone(self.app.overlay)
         self.assertEqual(self.app.state.mode, "ADSB")
+
+    def test_seek_and_panorama_release_cues_before_any_receiver_command(self):
+        for key, commands, mode in (
+                ("j", [call.post("fm_seek", -1)], "FM"),
+                ("k", [call.post("fm_seek", 1)], "FM"),
+                ("1", [call.post("band", "fm"), call.post("mode", "PANO")], "PANO"),
+                ("2", [call.post("band_next"), call.post("mode", "PANO")], "PANO")):
+            with self.subTest(key=key):
+                self.app._mode_request = None
+                order = Mock()
+                order.attach_mock(self.player.cancel, "cancel")
+                with patch.object(self.app.engine, "post", wraps=self.app.engine.post) as post:
+                    order.attach_mock(post, "post")
+                    self.app.handle_key(key)
+                self.assertEqual(order.mock_calls, [call.cancel(wait=True), *commands])
+                self.assertEqual(self.app._input_mode(), mode)
 
     def test_pending_mode_transition_suppresses_new_cues_before_engine_acknowledges(self):
         self.update()

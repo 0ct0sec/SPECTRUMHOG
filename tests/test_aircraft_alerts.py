@@ -121,6 +121,29 @@ if __name__ == "__main__":
 
 
 class AircraftAlertTests(unittest.TestCase):
+    def test_first_recovered_document_can_start_a_new_alert_episode_after_expiry(self):
+        from hog.aircraft_alerts import Alerts
+        for fields in ({"squawk": "7700"}, {"spi": True}):
+            for gap_reported in (False, True):
+                with self.subTest(fields=fields, gap_reported=gap_reported):
+                    tracker = Alerts()
+                    rows = [{"hex": "AAAAAA", "_age": 0, **fields}]
+                    first = tracker.update(rows, now=100, session=1)
+                    self.assertEqual(len(first), 1)
+                    if gap_reported:
+                        tracker.update([], now=101, available=False)
+                    self.assertEqual(tracker.update(rows, now=161, session=2), first)
+                    self.assertEqual(tracker.update(rows, now=162, session=2), ())
+
+    def test_interrupted_alert_expires_from_its_last_message_not_the_gap(self):
+        from hog.aircraft_alerts import Alerts
+        tracker = Alerts()
+        row = {"hex": "AAAAAA", "squawk": "7700", "_age": 59}
+        first = tracker.update([row], now=100, session=1)
+        tracker.update([], now=100.5, available=False)
+        self.assertEqual(tracker.update([], now=101, session=2), ())
+        self.assertEqual(tracker.update([dict(row, _age=0)], now=101.1, session=2), first)
+
     def test_each_episode_is_reported_once_and_survives_reception_gaps(self):
         from hog.aircraft_alerts import Alerts
         tracker = Alerts()

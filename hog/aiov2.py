@@ -482,8 +482,8 @@ def _worker(connection, device, serial, ppm):
                 connection.send(("ok", None, radio.bytes_in))
                 return
             try:
-                if operation not in ("sync", "set_freq", "gain_hardware", "gain_manual", "bandwidth", "capture",
-                                     "read_stream", "stop_stream"):
+                if operation not in ("sync", "set_freq", "gain_hardware", "gain_manual", "gain_live", "bandwidth",
+                                     "capture", "read_stream", "stop_stream"):
                     raise HogError("unknown RTL-SDR operation")
                 result = getattr(radio, operation)(*args)
                 connection.send(("ok", result, radio.bytes_in))
@@ -700,6 +700,11 @@ class AIOV2Radio:
         args = (n, rate) if gain is None else (n, rate, gain)
         if self._stream_pending == (n, rate):
             result = self._drain_stream()
+            if not prefetch and gain is not None:
+                # No following read will carry this gain request. Apply it
+                # explicitly while preserving the block already acquired and
+                # the native stream's continuity.
+                self._request("gain_live", gain)
         else:
             result = self._request("read_stream", *args)
         if prefetch:

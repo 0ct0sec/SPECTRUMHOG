@@ -64,6 +64,8 @@ class Client:
         # device at a time: two receivers' epochs interleave and would revoke
         # each other's fix as "time moved backwards" on every other report.
         self._device = None
+        # Last complete fix, or the start of clock verification. Repeated and
+        # partial reports must not extend our preference for a stale source.
         self._device_at = None
 
     def start(self):
@@ -137,14 +139,18 @@ class Client:
             located = type(mode) is int and mode in (2, 3)
             if self._device is not None and device != self._device:
                 # Another receiver on the same gpsd. Stay with the followed
-                # one while it keeps reporting a fix; switch when it has gone
-                # quiet or lost its lock and this one offers a position.
-                heard = self._device_at is not None and 0 <= now - self._device_at <= FIX_TTL
-                if heard and (self._status.fix is not None or not located):
+                # one while its fix is fresh, including a bounded opportunity
+                # to verify its clock, then let another source take over.
+                preferred = self._device_at is not None and 0 <= now - self._device_at <= FIX_TTL
+                fix = self._status.fix
+                fresh = fix is not None and 0 <= now - fix.updated_at <= FIX_TTL
+                if preferred and (fresh or self._candidate_epoch is not None or not located):
                     return
                 self._epoch = self._epoch_at = None
                 self._candidate_epoch = self._candidate_at = None
-            self._device, self._device_at = device, now
+            if self._device != device or self._device_at is None:
+                self._device_at = now
+            self._device = device
             if not located:
                 self._epoch = None
                 self._epoch_at = None
@@ -179,6 +185,7 @@ class Client:
                     # corrected clock instead of waiting for old UTC to return.
                     self._epoch = self._epoch_at = None
                     self._candidate_epoch, self._candidate_at = epoch, now
+                    self._device_at = now
                     self._status = Status(connected=True, text="GPS time moved backwards")
                     return
                 # A handheld can have a drifting/offline RTC. Accept a plausible
@@ -194,6 +201,8 @@ class Client:
                     if not progressing:
                         # Unconfirmed timestamps must not poison the accepted
                         # epoch if a receiver next corrects its startup clock.
+                        if self._candidate_epoch is None:
+                            self._device_at = now
                         self._candidate_epoch, self._candidate_at = epoch, now
                         self._status = Status(connected=True, text="GPS verifying time")
                         return
@@ -205,6 +214,7 @@ class Client:
                 self._candidate_epoch = self._candidate_at = None
             self._status = Status(Fix(float(lat), float(lon), mode, now), True,
                                   "GPS %dD lock" % mode)
+            self._device_at = now
 
     def _listen(self, conn):
         buffer = bytearray()

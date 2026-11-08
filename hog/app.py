@@ -768,45 +768,10 @@ class App:
                 text, colour = line if isinstance(line, tuple) else (line, theme.OVERLAY_FG)
                 panel.line(text, colour)
             panel.actions([button('TAB', label="keys %d/%d" % (page + 1, pages)), button('?', variant="back")])
-        elif self._airband_saved:
-            listing = self.listen_channels
-            panel.line("SAVED CHANNELS | " + listing.name, theme.CYAN, "section")
-            panel.line(self._airband_channels_error or status,
-                       theme.YELLOW if self._airband_channels_error or error or paused or not current
-                       else theme.OVERLAY_FG)
-            if dashboard:
-                panel.line("File: %s" % listing.path, theme.MENU_FG)
-                panel.line("Saved labels; select a row to tune its carrier.", theme.MENU_FG)
-                panel.actions([button('f'), button('m'),
-                               button('SPACE')])
-                if wide:
-                    panel.line("   %-14s %-10s %s" % ("CARRIER MHz", "CHANNEL", "NAME"), theme.MENU_FG)
-            capacity = max(1, min(8, rows - len(panel.lines) - 2))
-            pages = max(1, math.ceil(len(listing.channels) / capacity))
-            page = self._airband_page % pages
-            start = page * capacity
-            for index, channel in enumerate(listing.channels[start:start + capacity], 1):
-                key = str(index)
-                self._airband_recall[key] = channel.frequency_mhz
-                tuned = channel.frequency_mhz == mhz
-                carrier = airband_text(channel.frequency_mhz).removesuffix(" MHz")
-                if wide:
-                    line = "%s%s %-14s %-10s %s" % (key, ">" if tuned else " ", carrier,
-                                                   channel.channel or "-", channel.name)
-                else:
-                    line = "%s%s %s %s" % (key, ">" if tuned else " ", carrier, channel.name)
-                panel.line(line, theme.VALUE if tuned else theme.OVERLAY_FG,
-                           "tuned" if tuned else None, key)
-            if not listing.channels:
-                panel.line("No saved channels. Edit JSON; R reloads.", theme.MENU_FG)
-            panel.actions([button('TAB', label="%d/%d" % (page + 1, pages)), button('p')])
-            panel.actions([button('R'), button('?')])
         else:
-            if dashboard:
-                panel.actions([button('f'),
-                               button('s'),
-                               button('v')])
-            panel.line(status, theme.YELLOW if error or paused or not connected or stale else theme.OVERLAY_FG)
+            status = self._airband_channels_error if self._airband_saved and self._airband_channels_error else status
+            panel.line(status, theme.YELLOW if error or paused or not connected or stale
+                       or (self._airband_saved and self._airband_channels_error) else theme.OVERLAY_FG)
             receiving = current and not sweeping
             squelch = ("MONITOR" if squelch_db <= 0 else "OPEN" if squelch_open else "closed") if receiving else "--"
             level = "%.1f dB" % snr if receiving and snr is not None else "--"
@@ -821,100 +786,88 @@ class App:
             else:
                 panel.line("SQL %g %s | SNR %s" % (squelch_db, squelch, level))
                 panel.line("%s | d wait %gs" % (volume_text, delay))
+
+            # The same dock owns both lists. Reserve a section heading, a
+            # channel and its pager before spending any rows on extra controls.
+            warning = dashboard and wide and rows >= 18
             if dashboard:
-                audio_rows = panel.action_rows([
-                    [button('m'),
-                     button('SPACE')],
-                    [button('C')],
-                    [button('B')],
-                    [button('-'), button('+')],
-                    [button(','), button('.')],
-                ])
-                scan_rows = []
-                if scan:
-                    scan_rows = panel.action_rows([
-                        [button('N'), button('n')],
-                        [button('d'), button('r')],
-                    ])
-                elif skipped:
-                    scan_rows = [[button('r')]]
-                # Spend spare rows on complete controls before adding hits.
-                # Keep one hit, its pager, the reception warning and scan
-                # progress visible even on the shortest dashboard.
-                control_rows = max(0, rows - len(panel.lines) - len(scan_rows) - (1 if scan else 0) - 3)
-                for buttons in audio_rows[:control_rows]:
-                    panel.actions(buttons)
-                control_rows -= min(len(audio_rows), control_rows)
-                if wide and rows >= 14:
-                    tune_rows = panel.action_rows([
-                        [button('LEFT'), button('RIGHT')],
-                        [button('UP'), button('DOWN')],
-                    ])
-                    for buttons in tune_rows[:control_rows]:
-                        panel.actions(buttons)
-                    control_rows -= min(len(tune_rows), control_rows)
-                replay_rows = panel.action_rows([
-                    [button('['), button(']')],
-                    [button('{'), button('\\')],
-                ]) if buffering else []
-                for buttons in replay_rows[:control_rows]:
-                    panel.actions(buttons)
-                for buttons in scan_rows:
-                    panel.actions(buttons)
-            # Reserve a hit and a pager even at 40x12. Larger panels put the
-            # scan's progress and evidence labels beside the recent channels.
-            detailed_hits = dashboard and rows - len(panel.lines) >= 4
-            if detailed_hits:
-                summary = "%s %d/%d  %d locked out" % (scan_label, scan_position, scan_total, len(skipped)) if scan else (
-                    "%s / %d locked out" % ("MANUAL", len(skipped)))
-                panel.line("SCAN HITS  |  " + summary if wide else summary, theme.CYAN, "section")
-                if wide and rows - len(panel.lines) >= 4:
-                    panel.line("   %-14s %6s %5s   %s" % ("CARRIER", "LEVEL", "AGE", "STATE"), theme.MENU_FG)
-            capacity = max(1, min(8, rows - len(panel.lines) - (2 if dashboard else 1)))
-            pages = max(1, math.ceil(len(hits) / capacity))
+                control_rows = max(0, rows - len(panel.lines) - 3 - int(warning))
+                panel.controls(button, rows=control_rows, scan=scan, skipped=skipped,
+                               buffering=buffering, wide=wide)
+                if self._airband_saved:
+                    summary = "SAVED CHANNELS | " + self.listen_channels.name
+                else:
+                    summary = "SCAN HITS"
+                    if scan:
+                        summary = ("SCAN HITS | " if wide else "") + "%s %d/%d  %d locked out" % (
+                            scan_label, scan_position, scan_total, len(skipped))
+                    elif skipped:
+                        summary += " | %d locked out" % len(skipped)
+                panel.line(summary, theme.CYAN, "section")
+                if self._airband_saved and wide and rows - len(panel.lines) - int(warning) >= 4:
+                    panel.line("   %-14s %-10s %s" % ("CARRIER MHz", "CHANNEL", "NAME"), theme.MENU_FG)
+            # Short panels retain one complete channel plus navigation. Saved
+            # channels get the same audio readouts instead of a separate page.
+            listing = self.listen_channels
+            channels = listing.channels if self._airband_saved else hits
+            capacity = max(1, min(8, rows - len(panel.lines) - 1 - int(warning)))
+            pages = max(1, math.ceil(len(channels) / capacity))
             page = self._airband_page % pages
-            for index in range(page * capacity, min(len(hits), (page + 1) * capacity)):
-                channel, strength, heard_at = hits[index]
-                key = str(index + 1)
+            start = page * capacity
+            for index, item in enumerate(channels[start:start + capacity]):
+                if self._airband_saved:
+                    key = str(index + 1)
+                    channel = item.frequency_mhz
+                    tuned = channel == mhz
+                    carrier = airband_text(channel).removesuffix(" MHz")
+                    if wide:
+                        line = "%s%s %-14s %-10s %s" % (
+                            key, ">" if tuned else " ", carrier, item.channel or "-", item.name)
+                    else:
+                        line = "%s%s %s %s" % (key, ">" if tuned else " ", carrier, item.name)
+                    locked = False
+                else:
+                    key = str(start + index + 1)
+                    channel, strength, heard_at = item
+                    age = max(0, int(now - heard_at))
+                    age_text = "%ds" % age if age < 60 else "%dm" % (age // 60)
+                    locked, tuned = channel in skipped, channel == mhz
+                    marker = "x" if locked else ">" if tuned else " "
+                    line = "%s%s %s %4.0fdB %4s" % (key, marker, airband_text(channel), strength, age_text)
+                    if wide and dashboard:
+                        label = "LAST TUNED" if tuned and sweeping else "TUNED" if tuned else "HEARD"
+                        if locked:
+                            label = label + " / LOCKED" if tuned else "LOCKED OUT"
+                        line = "%s%s %-14s %4.0fdB %5s   %s" % (key, marker, airband_text(channel), strength, age_text, label)
                 self._airband_recall[key] = channel
-                age = max(0, int(now - heard_at))
-                age_text = "%ds" % age if age < 60 else "%dm" % (age // 60)
-                locked, tuned = channel in skipped, channel == mhz
-                marker = "x" if locked else ">" if tuned else " "
-                line = "%s%s %s %4.0fdB %4s" % (key, marker, airband_text(channel), strength, age_text)
-                if wide and dashboard:
-                    label = "LAST TUNED" if tuned and sweeping else "TUNED" if tuned else "HEARD"
-                    if locked:
-                        label = label + " / LOCKED" if tuned else "LOCKED OUT"
-                    line = "%s%s %-14s %4.0fdB %5s   %s" % (key, marker, airband_text(channel), strength, age_text, label)
                 panel.line(line, theme.DIM if locked else theme.VALUE if tuned else theme.OVERLAY_FG,
                            "tuned" if tuned else None, key)
-            if not hits:
-                if dashboard:
+            if not channels:
+                if self._airband_saved:
+                    empty = "No saved channels; R reloads."
+                else:
                     empty = ("No scan hits yet; reception paused." if paused else
                              "No scan hits yet; receiver offline." if not connected else
                              "No scan hits recorded." if error else
-                             "Scanning 118-137 MHz; no hits yet." if scan else "No scan hits yet. Find a channel:")
-                    panel.line(empty, theme.MENU_FG)
-                    if capacity >= 2:
-                        panel.line(" / ".join(text for text, _ in actions.panel_hints(controls, "empty")), theme.CYAN)
-                    if capacity >= 3:
-                        panel.line("121.500 MHz: emergency; routine traffic is rare." if mhz == 121.5 else
-                                   "Hits show received channels, not station identities.", theme.MENU_FG)
-                else:
-                    panel.line("No hits: s activity / v speech", theme.CYAN)
+                             "Scanning 118-137 MHz; no hits yet." if scan else "No scan hits yet. Tune or start a scan.")
+                    if not dashboard and not (paused or error or not connected or scan):
+                        empty = "No hits: s activity / v speech"
+                panel.line(empty, theme.MENU_FG)
+                if capacity >= 2 and not self._airband_saved:
+                    panel.line("121.500 MHz: emergency; routine traffic is rare." if mhz == 121.5 else
+                               "Hits show received channels, not station identities.", theme.MENU_FG)
             if dashboard:
-                # Keep the dashboard steady as hits arrive, without adding
-                # blank pages or hiding controls on short terminals.
-                while len(panel.lines) < rows - 2:
+                while len(panel.lines) < rows - 1 - int(warning):
                     panel.line("")
-                panel.line("One tuner: 1090 MHz decoding paused; aircraft keep aging." if wide else
-                           "One tuner: ADS-B reception paused.", theme.MENU_FG)
-            if hits:
-                panel.actions([button('p'), button('TAB', label="%d/%d" % (page + 1, pages)),
-                               button('?')], prefix="".join(text for text, _ in actions.panel_hints(controls, "recall")) if wide and dashboard else "")
+            if warning:
+                panel.line("One tuner: 1090 MHz decoding paused; aircraft keep aging.", theme.MENU_FG)
+            if dashboard:
+                navigation = [button('TAB', label="Page %d/%d" % (page + 1, pages))]
+                if self._airband_saved:
+                    navigation.append(button('R'))
+                panel.actions(navigation, prefix="1-8 / click tune" if wide else "")
             else:
-                panel.actions([button('p'), button('?', variant="empty")])
+                panel.actions([button('p'), button('TAB', label="%d/%d" % (page + 1, pages)), button('?')])
         panel.recall = dict(self._airband_recall)
         self.panel.painted = actions.painted_actions(controls, panel.recall)
         panel.height = len(panel.lines) + 4
@@ -1720,7 +1673,7 @@ class App:
             keys = actions.panel_keybar(actions.Snapshot(profile, mode=mode, owner="frequency"))
         elif self.overlay is not None and self.overlay_kind == "aircraft":
             keys = actions.panel_keybar(actions.Snapshot(profile, mode=mode, owner="aircraft", paused=paused, muted=fm_muted))
-        elif self.overlay is not None and self.overlay_kind != "airband":
+        elif self.overlay is not None and (self.overlay_kind != "airband" or scr.h >= 18):
             # Panels carry their own controls; main-view shortcuts do not run here.
             keys = []
         else:

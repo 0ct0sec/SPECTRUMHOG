@@ -301,6 +301,7 @@ class AirbandPanelTests(unittest.TestCase):
                 if size[0] == 68:
                     commands.update({key: ("aircraft_comms_step", (key,))
                                      for key in ("LEFT", "RIGHT", "UP", "DOWN")})
+                    commands["B"] = ("aircraft_buffer", (False,))
                 for key, command in commands.items():
                     with self.subTest(key=key):
                         self.assertIn(key, targets)
@@ -335,15 +336,21 @@ class AirbandPanelTests(unittest.TestCase):
                     app.handle_key("TAB")
                 self.assertEqual(heard, {hit[0] for hit in app.state.aircraft_scan_hits})
 
-    def test_key_bar_distinguishes_lockout_from_next_even_on_small_terminals(self):
+    def test_scan_controls_distinguish_lockout_from_next_without_a_duplicate_key_bar(self):
         app = self.app()
+        app.state.aircraft_scan = True
         for size in ((40, 12), (80, 24), (124, 27)):
             with self.subTest(size=size):
                 app.scr.resize(size)
                 self.assert_fits(app)
-                bar = app.scr.dump_text().splitlines()[-1]
-                self.assertIn("n lockout", bar)
-                self.assertIn("N next", bar)
+                bar = "".join(cell[0] for cell in app.scr.cells[-1])
+                if size[1] < 18:
+                    self.assertIn("n lockout", bar)
+                    self.assertIn("N next", bar)
+                else:
+                    self.assertFalse(bar.strip())
+                    self.assertIn("[n] Lockout", app.scr.dump_text())
+                    self.assertIn("[N] Next", app.scr.dump_text())
 
 
 if __name__ == "__main__":

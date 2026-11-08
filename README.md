@@ -444,10 +444,12 @@ write files; use `C` to save WAV recordings.
 
 The dedicated listening panel keeps `ADS-B PAUSED` visible. Larger terminals
 show `MANUAL`, `ACTIVITY` or `SPEECH`, distinguish a scan's `SWEEP` from a
-channel `HOLD`, and group tuning, scan and audio controls beside their readings.
-Click a bracketed control to use its displayed keyboard action. Related buttons
-stay together; when height allows, narrow panels wrap controls onto extra rows
-and page the hit list to make room. The panel
+channel `HOLD`, and share one control block above scan hits or saved channels.
+Tuning, audio, filter, scan and replay controls occupy grouped rows as space
+allows. Controls and audio readouts stay in place when switching lists, and
+these screens omit the duplicate bottom shortcut bar. Click a bracketed control
+to use its displayed keyboard action. Related buttons wrap together; compact
+terminals retain the readouts, a paged channel list and the shortcut bar. The panel
 shows the channel, squelch state, estimated SNR, volume and receiver gain
 (`auto` with the gain hog's loop chose, `gain` for manual gain, or `AGC`
 before a stream starts), the applied `AFC` offset and whether noise
@@ -479,7 +481,9 @@ Press **`p` in the listening panel** to open the saved frequency list. Click
 a row or press its displayed **`1`–`8`** key to tune; **`Tab`** shows the next
 page and **`p`** returns to scan hits. Selecting a saved channel stops a running
 activity or speech scan and keeps AM listening open. The arrow keys still tune
-normally. The list and its controls also fit a 40×12 terminal.
+normally, and the shared audio controls remain available above the list on
+larger terminals. The compact list also fits a 40×12 terminal; `?` shows all
+shortcuts, including controls omitted to fit the screen.
 
 The bundled [Kraków/Balice list](hog/data/airband-channels.json) contains Tower,
 three Approach channels, Ground, Delivery, ATIS and both Kraków Information

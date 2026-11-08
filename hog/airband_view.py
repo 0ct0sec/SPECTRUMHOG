@@ -51,10 +51,10 @@ class AirbandOverlay(widgets.Overlay):
             self._actions.append((row, start, len(button), key, active))
         self.line(text, theme.CYAN)
 
-    def action_rows(self, groups):
+    def action_rows(self, groups, prefix=""):
         """Pack related buttons together so a +/- pair never loses one side."""
         rows, current = [], []
-        used, columns = 0, self.width - 4
+        used, columns = 0, self.width - 4 - (len(prefix) + 2 if prefix else 0)
         for group in groups:
             width = sum(len(_button_text(item)) for item in group) + 2 * (len(group) - 1)
             if not group or width > columns:
@@ -67,6 +67,42 @@ class AirbandOverlay(widgets.Overlay):
         if current:
             rows.append(current)
         return rows
+
+    def controls(self, button, *, rows, scan, skipped, buffering, wide):
+        """One shared control dock; reserve space for channels before reflowing.
+
+        Priority determines which complete rows fit, never the order in which
+        they are drawn. Switching channel lists therefore leaves controls put.
+        """
+        candidates = []
+
+        def group(label, groups, priority, first_priority=None):
+            prefix = label.ljust(6) if wide else ""
+            for index, items in enumerate(self.action_rows(groups, prefix)):
+                rank = first_priority if index == 0 and first_priority is not None else priority
+                candidates.append((rank, prefix if index == 0 else " " * len(prefix), items))
+
+        group("Tune", [[button('f'), button('p'), button('?')]], 0)
+        if wide:
+            group("Step", [[button('LEFT'), button('RIGHT')],
+                           [button('UP'), button('DOWN')]], 4)
+        group("Audio", [[button('m'), button('SPACE')], [button('C')],
+                        [button('-'), button('+')]], 2, first_priority=0)
+        group("Filter", [[button(','), button('.')], [button('e')]], 3)
+        group("Scan", [[button('s'), button('v')]], 1)
+        if scan:
+            group("", [[button('N'), button('n')], [button('d'), button('r')]], 0)
+        elif skipped:
+            group("", [[button('r')]], 2)
+        if buffering:
+            group("Replay", [[button('B')], [button('['), button(']')],
+                             [button('{'), button('\\')]], 5)
+        else:
+            group("Buffer", [[button('B')]], 5)
+        chosen = set(sorted(range(len(candidates)), key=lambda i: candidates[i][0])[:rows])
+        for index, (_, prefix, items) in enumerate(candidates):
+            if index in chosen:
+                self.actions(items, prefix=prefix)
 
     def click(self, col, row, size):
         # A resize can arrive before the next paint. Old coordinates no longer

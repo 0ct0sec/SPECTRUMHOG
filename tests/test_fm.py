@@ -133,6 +133,18 @@ class DemodulatorTests(unittest.TestCase):
         np.testing.assert_allclose(np.concatenate(parts), whole, atol=2e-7)
         self.assertEqual(len(decoder.process(b"")), 0)
 
+    def test_multiplex_contains_only_samples_produced_by_the_current_chunk(self):
+        signal = broadcast(2000)
+        whole = fm.Demodulator()
+        whole.process(signal)
+        decoder = fm.Demodulator()
+        boundaries = (0, 1, 1, 2, 9, 10, 11, 37, 2000, 2000)
+        multiplex = []
+        for lo, hi in zip(boundaries, boundaries[1:]):
+            decoder.process(signal[2 * lo:2 * hi])
+            multiplex.append(decoder.multiplex.copy())
+        np.testing.assert_allclose(np.concatenate(multiplex), whole.multiplex, atol=2e-7)
+
     def test_stereo_pilot_and_subcarrier_are_rejected_from_mono_audio(self):
         low = fm.Demodulator().process(broadcast(fm.BLOCK_SAMPLES * 2, tone=1000, deviation=7500))
         pilot = fm.Demodulator().process(broadcast(fm.BLOCK_SAMPLES * 2, tone=19000, deviation=7500))

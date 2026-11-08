@@ -466,6 +466,17 @@ class DemodulationTests(unittest.TestCase):
         self.assertIsNone(decoder.info.pi)
         self.assertEqual(decoder.info.groups, 0)
 
+    def test_loss_of_symbol_clock_expires_sync_and_allows_reacquisition(self):
+        mpx = multiplex(station_bits(repeats=2), tail_s=0.0)
+        decoder = decode(mpx)
+        self.assertTrue(decoder.info.synced)
+        for _ in range(10):
+            decoder.process(np.zeros(RATE // 10, dtype=np.float32))
+        self.assertFalse(decoder.info.synced)
+        decode(mpx, decoder)
+        self.assertTrue(decoder.info.synced)
+        self.assertEqual((decoder.info.pi, decoder.info.ps), (0x3201, "RMF FM"))
+
     def test_weak_subcarrier_still_decodes_with_corrections(self):
         bits = station_bits(pi=0x1357, ps="WEAK SIG", rt="NOISY\r", repeats=3)
         info = decode(multiplex(bits, level=0.012, noise=0.03, audio=0.5)).info

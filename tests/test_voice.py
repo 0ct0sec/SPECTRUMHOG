@@ -45,6 +45,20 @@ class VoiceDemodulatorTests(unittest.TestCase):
                 pieces = [decoder.process(raw[2 * lo:2 * hi]) for lo, hi in zip(boundaries, boundaries[1:])]
                 np.testing.assert_allclose(np.concatenate(pieces), whole, atol=2e-6)
 
+    def test_tone_audio_contains_only_samples_produced_by_the_current_chunk(self):
+        for mode in ("AM", "NFM"):
+            with self.subTest(mode=mode):
+                raw = iq_bytes(transmission(mode, 2000))
+                whole = voice.Demodulator(mode)
+                whole.process(raw)
+                decoder = voice.Demodulator(mode)
+                boundaries = (0, 1, 1, 2, 10, 11, 49, 50, 51, 2000, 2000)
+                tones = []
+                for lo, hi in zip(boundaries, boundaries[1:]):
+                    decoder.process(raw[2 * lo:2 * hi])
+                    tones.append(decoder.tone_audio.copy())
+                np.testing.assert_allclose(np.concatenate(tones), whole.tone_audio, atol=2e-6)
+
     def test_strong_neighbor_does_not_replace_wanted_voice(self):
         n = fm.BLOCK_SAMPLES * 3
         for mode in ("AM", "NFM"):

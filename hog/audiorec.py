@@ -21,6 +21,9 @@ from .proto import HogError
 
 RATE = 48_000
 DIRECTORY = "captures"
+# The RIFF chunk length includes 36 header bytes before the mono int16 data.
+# Refuse the next block before wave writes an unrepresentable 32-bit length.
+_MAX_FRAMES = (0xFFFFFFFF - 36) // 2
 
 
 def file_name(mhz: float, label: str, when: float = None, directory: str = DIRECTORY) -> str:
@@ -59,6 +62,8 @@ class Recorder:
         if self.skip_silence and not np.any(samples):
             self.skipped += len(samples)
             return
+        if self.frames + len(samples) > _MAX_FRAMES:
+            raise HogError("audio recording reached the WAV size limit; start a new recording")
         if self._file is None:
             self._open()
         samples = np.nan_to_num(samples, nan=0.0, posinf=1.0, neginf=-1.0)

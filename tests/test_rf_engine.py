@@ -209,6 +209,48 @@ class RFEngineTests(unittest.TestCase):
         self.assertEqual(e.state.rf_gain_index, 17)
         self.assertEqual(gain_label(None, GAINS, 17), "auto 32.8 dB")
 
+    def test_speech_scan_handoff_starts_automatic_gain_and_keeps_it_running(self):
+        e = self.engine(mode="ADSB", centre_mhz=1090)
+        self.blocks = [iq(16)] * 9
+        with patch("hog.engine.speech.SpeechDetector") as detector_class, \
+                patch("hog.engine.airband.activity", return_value=[(121.5, 20.0)]):
+            detector = detector_class.return_value
+            detector.process.return_value = True
+            detector.speech_open = True
+            detector.closed_samples = 0
+            e._apply("aircraft_listen", (True,))
+            e._apply("aircraft_speech_scan", (True,))
+            e._comms_once()
+            self.assertTrue(e.state.aircraft_scan_holding)
+            e.radio.gain_manual.assert_called_once_with(16)
+            self.assertEqual(e.state.rf_gain_index, 16)
+            # The captured onset and following blocks keep the probe's USB
+            # stream. Gain must run even though no new audio stream starts.
+            for _ in range(8):
+                e._comms_once()
+            self.assertIn(17, self.reads)
+            self.assertEqual(e.state.rf_gain_index, 17)
+            e.radio.set_freq.assert_called_once()
+            e.radio.stop_stream.assert_not_called()
+
+    def test_speech_scan_misses_adjust_gain_before_speech_is_found(self):
+        for data, windows, expected in ((iq(16), 6, 17), (iq(64, clipped=48), 2, 14)):
+            with self.subTest(expected=expected):
+                e = self.engine(mode="ADSB", centre_mhz=1090)
+                self.blocks = [data] * windows
+                with patch("hog.engine.speech.SpeechDetector"), \
+                        patch("hog.engine.airband.activity", return_value=[]):
+                    e._apply("aircraft_listen", (True,))
+                    e._apply("aircraft_speech_scan", (True,))
+                    for _ in range(windows):
+                        e._comms_once()
+                self.assertFalse(e.state.aircraft_scan_holding)
+                self.assertEqual(e.state.rf_gain_index, expected)
+                self.assertIsNotNone(e.state.rf_level_dbfs)
+                self.assertEqual(e._rf_gain_applied, expected)
+                self.assertEqual([call.args for call in e.radio.gain_manual.call_args_list],
+                                 [(16,), (expected,)])
+
     def test_reconnect_forgets_the_tuner_state_but_not_the_reference_error(self):
         e = self.engine()
         e._fm_once()

@@ -4,6 +4,7 @@ import os
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 import wave
 
 import numpy as np
@@ -91,6 +92,22 @@ class RecorderTests(unittest.TestCase):
             recorder.write(np.ones(10, dtype=np.float32))
         self.assertIn("cannot record audio", str(caught.exception))
         self.assertIsNone(recorder.close())
+
+    def test_wav_size_limit_preserves_the_completed_file(self):
+        # Exercise the RIFF boundary without writing a four-gigabyte fixture.
+        with patch("hog.audiorec._MAX_FRAMES", 5):
+            recorder = audiorec.Recorder(self.path())
+            self.addCleanup(recorder.close)
+            recorder.write(np.full(4, 0.25, dtype=np.float32))
+            recorder.write(np.full(1, 0.5, dtype=np.float32))
+            with self.assertRaisesRegex(HogError, "WAV size limit"):
+                recorder.write(np.ones(1, dtype=np.float32))
+            self.assertEqual(recorder.frames, 5)
+            self.assertEqual(recorder.close(), self.path())
+        with wave.open(self.path(), "rb") as handle:
+            self.assertEqual(handle.getnframes(), 5)
+            data = np.frombuffer(handle.readframes(6), dtype="<i2")
+        np.testing.assert_array_equal(data, [8191, 8191, 8191, 8191, 16383])
 
 
 if __name__ == "__main__":

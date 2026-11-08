@@ -397,6 +397,13 @@ class _BlockSync:
             station.group(*self.group)
             self.group = [None] * 4
 
+    def _lose_sync(self):
+        self.synced = False
+        self.count = 0
+        self.candidates.clear()
+        self.recent.clear()
+        self.group = [None] * 4
+
     def _block(self, station):
         expected = SEQUENCE[self.expected]
         names = ("C", "C'") if expected == "C" else (expected,)
@@ -435,10 +442,7 @@ class _BlockSync:
                 station.group(*self.group)
                 self.group = [None] * 4
         if len(self.recent) == SYNC_WINDOW and sum(self.recent) < SYNC_MIN_GOOD:
-            self.synced = False
-            self.candidates.clear()
-            self.recent.clear()
-            self.group = [None] * 4
+            self._lose_sync()
 
 
 class Decoder:
@@ -459,6 +463,7 @@ class Decoder:
         self._phase = None
         self._pending = np.empty(0, dtype=np.float32)
         self._paired = False
+        self._no_clock_samples = 0
         self._sync = _BlockSync()
         self._station = _Station()
         self.pilot_level = 0.0
@@ -487,6 +492,16 @@ class Decoder:
         data = self._derotate(data)
         symbols = self._symbols(data)
         bits = self._bits(symbols)
+        if bits:
+            self._no_clock_samples = 0
+        else:
+            # With no symbol clock, no blocks reach the ordinary loss-of-lock
+            # window. Expire it in signal time as well, or a silent multiplex
+            # keeps the last station marked synchronized indefinitely.
+            self._no_clock_samples += len(data)
+            if self._no_clock_samples >= SYNC_WINDOW * 26 * RATE / BIT_RATE:
+                self._sync._lose_sync()
+                self._paired = False
         self._sync.feed(bits, self._station)
         sync = self._sync
         self.info = self._station.snapshot(synced=sync.synced, pilot_level=self.pilot_level,

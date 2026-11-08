@@ -154,6 +154,7 @@ class Demodulator:
         if squelch_db is not None:
             self.squelch_db = self._threshold(squelch_db)
         samples = fm._complex(iq)
+        self.tone_audio = np.empty(0, dtype=np.float32)
         if not len(samples):
             return np.empty(0, dtype=np.float32)
         self._mixer.process(samples)

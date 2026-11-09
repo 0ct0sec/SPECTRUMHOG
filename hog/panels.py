@@ -334,6 +334,15 @@ class NetworksPanel(ListPanel):
     def frequency(self, item):
         return item[1]
 
+    def tune(self):
+        if self.app.state.profile.key != "ac1200":
+            return super().tune()
+        item = self.selected_item
+        if item is not None:
+            self.app.engine.post("wifi_select", item[1])
+            self.app.say("Passive scan requested at %d MHz" % item[1])
+        self.close("action")
+
 
 class SignalsPanel(ListPanel):
     kind = "signals"
@@ -359,6 +368,9 @@ class ChannelsPanel(ListPanel):
 
     @classmethod
     def validate(cls, app, mhz=None):
+        if app.state.profile.key == "ac1200":
+            app.say("AC1200 reports Wi-Fi advertisements, not spectrum occupancy")
+            return False
         if app.state.profile.key == "aiov2":
             app.say("Wi-Fi channel occupancy is unavailable on AIO v2")
             return False

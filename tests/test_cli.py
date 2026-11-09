@@ -7,7 +7,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -50,7 +49,7 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, 2)
         self.assertIn("--mode FM is unavailable on c5; choose PANO, LIVE, BLE", err.getvalue())
         self.assertNotIn("VTX", err.getvalue())
-        self.assertNotIn("WIFI", err.getvalue())
+        self.assertIn("WIFI", err.getvalue())
         app.assert_not_called()
 
     def test_path_arguments_preserve_spaces(self):
@@ -128,6 +127,7 @@ class RadioSelectionTests(unittest.TestCase):
              mock.patch("hog.proto.find_port", return_value=port) as find_port, \
              mock.patch("hog.aiov2.device_count", return_value=count, side_effect=detection_error) as devices, \
              mock.patch("hog.aiov2.AIOV2Radio") as aio, \
+             mock.patch("hog.ac1200.find_interface", return_value=None), \
              mock.patch("hog.proto.C5Radio") as c5:
             result = main(["--frames", "1", *args])
             factory = make_app.call_args.args[0]
@@ -136,15 +136,14 @@ class RadioSelectionTests(unittest.TestCase):
         app.run.assert_called_once()
         return app, radio, aio, c5, find_port, devices
 
-    def test_auto_prefers_c5_without_querying_rtl_devices(self):
+    def test_auto_prefers_aio_even_when_legacy_c5_is_attached(self):
         app, radio, aio, c5, find_port, devices = self.launch([], port="/dev/ttyACM0")
-        self.assertEqual(app.state.profile.key, "c5")
-        self.assertEqual((app.state.band, app.state.mode), ("2.4", "PANO"))
-        self.assertIs(radio, c5.return_value)
-        c5.assert_called_once_with(None)
-        find_port.assert_called_once_with(espressif_only=True)
-        devices.assert_not_called()
-        aio.assert_not_called()
+        self.assertEqual(app.state.profile.key, "aiov2")
+        self.assertEqual((app.state.band, app.state.mode), ("fm", "PANO"))
+        self.assertIs(radio, aio.return_value)
+        find_port.assert_not_called()
+        devices.assert_called_once_with()
+        c5.assert_not_called()
 
     def test_auto_selects_installed_aio_with_fm_panorama(self):
         app, radio, aio, c5, find_port, devices = self.launch([])
@@ -155,43 +154,15 @@ class RadioSelectionTests(unittest.TestCase):
         aio.assert_called_once_with(device=0)
         c5.assert_not_called()
 
-    def test_auto_checks_usb_identity_before_rtl_and_retains_c5_fallback(self):
-        from hog.engine import State
-        from hog.proto import C5Radio
-        unrelated = SimpleNamespace(device="/dev/ttyACM0", vid=0x1234, pid=0x5678)
-        c5_port = SimpleNamespace(device="/dev/ttyACM1", vid=0x303A, pid=0x1001)
-        for ports, count, selected, device in (
-                ([unrelated], 1, "aiov2", None),
-                ([unrelated, c5_port], 1, "c5", "/dev/ttyACM1"),
-                ([unrelated], 0, "c5", "/dev/ttyACM0")):
-            with self.subTest(ports=ports, count=count):
-                app = mock.Mock(state=State())
-                with mock.patch("hog.proto.serial.tools.list_ports.comports", return_value=ports), \
-                     mock.patch("hog.aiov2.device_count", return_value=count) as devices, \
-                     mock.patch("hog.aiov2.AIOV2Radio") as aio, \
-                     mock.patch("hog.app.App", return_value=app) as make_app:
-                    self.assertEqual(main(["--frames", "1"]), 0)
-                    radio = make_app.call_args.args[0]()
-                self.assertEqual(app.state.profile.key, selected)
-                if device:
-                    self.assertIsInstance(radio, C5Radio)
-                    self.assertEqual(radio.port_name, device)
-                    aio.assert_not_called()
-                else:
-                    self.assertIs(radio, aio.return_value)
-                if c5_port in ports:
-                    devices.assert_not_called()
-                else:
-                    devices.assert_called_once_with()
-
-    def test_missing_rtl_library_or_device_keeps_c5_retry_path(self):
+    def test_missing_rtl_library_or_device_keeps_aio_retry_path(self):
         from hog.proto import HogError
         for error in (None, HogError("library absent"), OSError("loader failed")):
             with self.subTest(error=error):
                 app, radio, aio, c5, find_port, devices = self.launch([], count=0, detection_error=error)
-                self.assertEqual(app.state.profile.key, "c5")
-                self.assertIs(radio, c5.return_value)
-                aio.assert_not_called()
+                self.assertEqual(app.state.profile.key, "aiov2")
+                self.assertIs(radio, aio.return_value)
+                c5.assert_not_called()
+                find_port.assert_not_called()
 
     def test_explicit_serial_port_selects_c5_without_rtl_probe(self):
         app, radio, aio, c5, find_port, devices = self.launch(["--port", "/dev/ttyACM9"])
@@ -254,7 +225,7 @@ class RadioSelectionTests(unittest.TestCase):
                 _, _, aio, *_ = self.launch(["--radio", "aiov2", "--ppm", str(value)])
                 aio.assert_called_once_with(device=0, ppm=value)
 
-    def test_serial_and_ppm_follow_auto_selection_without_overriding_c5(self):
+    def test_serial_and_ppm_follow_auto_selection_and_reject_explicit_c5(self):
         _, _, aio, *_ = self.launch(["--serial", "001234", "--ppm", "12"])
         aio.assert_called_once_with(device=0, serial="001234", ppm=12)
         for option, value in (("--serial", "001234"), ("--ppm", "0")):
@@ -263,7 +234,7 @@ class RadioSelectionTests(unittest.TestCase):
                     mock.patch("hog.aiov2.device_count") as devices, \
                     contextlib.redirect_stderr(io.StringIO()) as err:
                 with self.assertRaises(SystemExit) as raised:
-                    main(["--frames", "1", option, value])
+                    main(["--radio", "c5", "--frames", "1", option, value])
                 self.assertEqual(raised.exception.code, 2)
                 self.assertIn(option, err.getvalue())
                 app.assert_not_called()

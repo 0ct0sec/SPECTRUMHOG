@@ -23,6 +23,17 @@ C5_NOTES = (
     "Scanning all channels at 1500 ms dwell can take over a minute.",
     "Radio diagnostics briefly stop streams while querying status.",
 )
+AC1200_NOTES = (
+    "AC1200 shows decoded Wi-Fi advertisements from passive scans, with driver RSSI in dBm.",
+    "BW is the advertised channel width in MHz when available; -- means unknown. It is not a measured spectrum width.",
+    "One scan runs at startup. Press 5 to refresh; results stay visible between scans.",
+    "S chooses band, channel and requested dwell. The driver and country rules limit channels and timing.",
+    "W opens the complete network list. Enter scans only the selected network's frequency.",
+    "2.4, 5 and 6 GHz channel numbers overlap; MHz identifies the band unambiguously.",
+    "The scan preserves interface mode and network configuration; it does not associate with a network.",
+    "No raw I/Q or FFT is available through this driver. BLE and VTX decoding remain legacy C5 functions.",
+    "A quiet scan means no advertisements observed in that scan's scope, not an empty RF band.",
+)
 AIO_NOTES = (
     "Audio modes require aplay. Aircraft decoding requires readsb.",
     "Presets: FM, airband, 2m, 70cm, 863-870 MHz.",
@@ -36,7 +47,7 @@ AIO_NOTES = (
     "Auto gain: hog steps the tuner from the I/Q level on audio and aircraft streams (the title shows auto xx dB); snapshot modes use the hardware AGC.",
     "AFC: voice channels are tuned digitally onto their carrier; measured offsets estimate the receiver's ppm error, shown in radio diagnostics.",
     "Voice WAV recordings skip closed squelch.",
-    "Wi-Fi survey, BLE and VTX decoding need the C5.",
+    "Use --radio ac1200 for passive Wi-Fi surveys. BLE and VTX decoding need the legacy C5.",
     "Startup: --serial SERIAL, --ppm N; --list-devices.",
 )
 AIRCRAFT_NOTES = (
@@ -166,6 +177,8 @@ def context_lines(context):
         lines += list(AIRBAND_NOTES)
     elif context.mode == 'ADSB' or context.owner in ('aircraft', 'aircraft_stats'):
         lines += list(AIRCRAFT_NOTES)
+    elif context.profile.key == 'ac1200':
+        lines += list(AC1200_NOTES)
     else:
         lines += list(SPECTRUM_NOTES)
         lines += list(AIO_NOTES if context.aio else C5_NOTES)
@@ -179,6 +192,10 @@ def reference_contexts(profile):
         if mode == 'VTX':
             continue  # The video controller owns its input.
         yield mode, Snapshot(profile=profile, mode=mode, band=profile.default_band)
+    if profile.key == 'ac1200':
+        for owner in ('features', 'log', 'radio', 'survey', 'aps', 'help'):
+            yield owner, Snapshot(profile=profile, mode='WIFI', owner=owner, band=profile.default_band)
+        return
     ordinary = [('features', 'PANO'), ('signals', 'LIVE'), ('signal_info', 'LIVE'),
                 ('log', 'LIVE'), ('radio', 'LIVE'), ('capture', 'LIVE'), ('help', 'LIVE')]
     ordinary += ([('rds', 'FM'), ('aircraft', 'ADSB'), ('aircraft_stats', 'ADSB'), ('airband', 'ADSB')]

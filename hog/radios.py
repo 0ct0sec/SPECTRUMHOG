@@ -63,3 +63,16 @@ AIOV2_PROFILE = RadioProfile(
     capture_description="SPECTRUMHOG capture from AIO v2 RTL-SDR (signed I/Q, standard orientation)",
     live_period_s=0.04,
 )
+
+
+# Linux exposes decoded Wi-Fi observations from this adapter, not raw I/Q.
+# The zero sample rate is a sentinel for shared state, never an FFT input.
+AC1200_PROFILE = RadioProfile(
+    key="ac1200",
+    bands={"2.4": {"name": "2.4 GHz", "f0": 2400, "f1": 2500},
+           "5": {"name": "5 GHz", "f0": 5150, "f1": 5895},
+           "6": {"name": "6 GHz", "f0": 5925, "f1": 7125}},
+    rates={0: 0}, rx_windows=(), bandwidths=(), default_band="2.4",
+    tune_step=0, frequency_digits=0, modes=("WIFI",), continuous=False,
+    capture_description="",
+)

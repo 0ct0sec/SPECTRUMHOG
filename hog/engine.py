@@ -12,7 +12,8 @@ Modes
   NFM/AM AIO v2 analog voice audio with adjustable squelch
   ADSB   AIO v2 1090 MHz aircraft transponders and received telemetry; an
          airband AM listen retunes the single tuner and pauses decoding
-  WIFI   one Wi-Fi survey of both bands (SPECTRUMHOG firmware), then back to the previous mode
+  WIFI   AC1200 passive scan observations retained until the next requested scan;
+         legacy C5 surveys return to the previous spectrum mode
 
 Commands from the UI arrive through a queue; results are written under a lock.
 """
@@ -229,6 +230,8 @@ class State:
     survey_band: int = 0
     survey_channel: int = 0
     survey_scope: str = ""
+    survey_running: bool = False
+    survey_requested: bool = True
     # device diagnostics, queried between streams
     radio_caps: frozenset = field(default_factory=frozenset)
     radio_status: dict = field(default_factory=dict)
@@ -487,6 +490,26 @@ class Engine(threading.Thread):
         return None
 
     def _apply(self, cmd: str, args) -> bool:
+        if self.state.profile.key == "ac1200":
+            if cmd not in ("mode", "survey_control", "wifi_select", "radio_status", "quit"):
+                with self.lock:
+                    self.state.error = "AC1200 provides Wi-Fi scans; this control needs an I/Q receiver"
+                return False
+            if cmd == "wifi_select":
+                from .ac1200 import frequency_channel
+                try:
+                    band, channel = frequency_channel(args[0])
+                    if not band:
+                        raise ValueError("not a Wi-Fi channel")
+                except (ValueError, TypeError):
+                    with self.lock:
+                        self.state.error = "Select a supported Wi-Fi channel frequency"
+                    return False
+                with self.lock:
+                    self.state.survey_band = band
+                    self.state.survey_channel = channel
+                    self.state.survey_requested = True
+                return True
         if cmd == "control":
             resolved = self._resolve_control(args[0])
             if resolved is None:
@@ -824,6 +847,9 @@ class Engine(threading.Thread):
                     self._stop_streams()
                 with self.lock:
                     if s.mode == args[0]:
+                        if s.profile.key == "ac1200" and s.mode == "WIFI":
+                            s.survey_requested = True
+                            return True
                         if s.mode == "ADSB" and s.aircraft_error:
                             if s.error == s.aircraft_error:
                                 s.error = ""
@@ -1016,7 +1042,7 @@ class Engine(threading.Thread):
                 with self.lock:
                     key = args[0]
                     if key == "b":
-                        bands = (0, 2, 5)
+                        bands = (0, 2, 5, 6) if s.profile.key == "ac1200" else (0, 2, 5)
                         s.survey_band = bands[(bands.index(s.survey_band) + 1) % len(bands)]
                         s.survey_channel = 0
                     elif key == "d":
@@ -1024,8 +1050,15 @@ class Engine(threading.Thread):
                     elif key in ("LEFT", "RIGHT"):
                         if s.survey_band == 0:
                             s.survey_band = 2
-                        channels = (0,) + SURVEY_CHANNELS[s.survey_band]
-                        index = channels.index(s.survey_channel)
+                        if s.profile.key == "ac1200":
+                            from .ac1200 import SURVEY_CHANNELS as wifi_channels
+                            available = getattr(r, "channels", ()) if r is not None else ()
+                            channels = (0,) + (tuple(ch for band, ch, _ in available if band == s.survey_band)
+                                               if isinstance(available, tuple) and available
+                                               else wifi_channels[s.survey_band])
+                        else:
+                            channels = (0,) + SURVEY_CHANNELS[s.survey_band]
+                        index = channels.index(s.survey_channel) if s.survey_channel in channels else 0
                         s.survey_channel = channels[(index + (-1 if key == "LEFT" else 1)) % len(channels)]
                 return False
             if cmd in ("radio_status", "led_toggle"):
@@ -1099,6 +1132,8 @@ class Engine(threading.Thread):
         return not self.stop_flag
 
     def _restore_receiver(self, gain, bandwidth: int):
+        if self.state.profile.key == "ac1200":
+            return  # A Wi-Fi scan device has no raw-I/Q gain or bandwidth control.
         try:
             if gain is None:
                 self.radio.gain_hardware()
@@ -1170,7 +1205,7 @@ class Engine(threading.Thread):
             s.radio_status_time = time.time()
             s.radio_status_error = ""
             s.temperature = temperature
-            if status:
+            if "led" in status:
                 s.led_on = bool(status["led"])
 
     def _connect(self):
@@ -1207,7 +1242,7 @@ class Engine(threading.Thread):
             if isinstance(profile, RadioProfile) and profile != s.profile:
                 s.profile = profile
                 band = s.band if s.band in profile.bands else profile.default_band
-                mode = s.mode if s.mode in profile.modes else "PANO"
+                mode = s.mode if s.mode in profile.modes else profile.modes[0]
                 configure_start(s, band, mode)
                 s.rate = s.rate if s.rate in profile.rates else next(iter(profile.rates))
                 s.bandwidth = s.bandwidth if s.bandwidth in profile.bandwidths else 0
@@ -1231,6 +1266,8 @@ class Engine(threading.Thread):
             s.radio_status = {}
             s.radio_status_time = 0.0
             s.radio_status_error = ""
+            if profile.key == "ac1200":
+                s.survey_requested = True
             s.led_on = None
             self._clear_video()
             gain_range = info.limits.get("gain") if isinstance(info.limits, dict) else None
@@ -1348,11 +1385,25 @@ class Engine(threading.Thread):
                         self._aircraft_once()
                     aircraft_acquisition = False
                 elif mode == "WIFI":
-                    try:
-                        self._survey()
-                    finally:
-                        with self.lock:
-                            s.mode = self._prev_mode
+                    if s.profile.key == "ac1200":
+                        if s.survey_requested:
+                            with self.lock:
+                                s.survey_requested = False
+                                s.survey_running = True
+                                s.error = ""
+                            try:
+                                self._survey()
+                            finally:
+                                with self.lock:
+                                    s.survey_running = False
+                        else:
+                            self._drain_cmds(0.1)
+                    else:
+                        try:
+                            self._survey()
+                        finally:
+                            with self.lock:
+                                s.mode = self._prev_mode
                 else:
                     time.sleep(0.05)
                 spectrum_acquisition = False
@@ -2404,7 +2455,8 @@ class Engine(threading.Thread):
         s = self.state
         s.vtx_snapshot = None
         s.vtx_frequency = s.centre_mhz
-        s.vtx_lo_mhz = float(max(rx_window(s.centre_mhz, s.profile.rx_windows)[0], s.centre_mhz - 2))
+        s.vtx_lo_mhz = (float(max(rx_window(s.centre_mhz, s.profile.rx_windows)[0], s.centre_mhz - 2))
+                        if s.profile.rx_windows else 0.0)
         s.vtx_level_db = s.vtx_snr_db = None
         s.vtx_measured_at = s.vtx_started_at = 0.0
         s.vtx_status = "waiting for video sync"
@@ -2613,16 +2665,19 @@ class Engine(threading.Thread):
                 self._restore_receiver(s.gain, s.bandwidth)
         best = {}
         for ap in res["aps"]:
-            prev = best.get(ap[0])
+            identity = (ap[0], ap[1]) if s.profile.key == "ac1200" else ap[0]
+            prev = best.get(identity)
             if prev is None or ap[2] > prev[2]:
-                best[ap[0]] = ap
+                best[identity] = ap
         aps = sorted(best.values(), key=lambda a: -a[2])
         with self.lock:
             s.aps = aps
             s.survey_time = time.time()
-            s.survey_scope = "%s, %s, %d ms/channel" % (
-                {0: "both bands", 2: "2.4 GHz", 5: "5 GHz"}[band],
-                "channel %d" % channel if channel else "all channels", dwell)
+            s.survey_scope = res.get("scope") or "%s, %s, %d ms/channel%s" % (
+                {0: "all enabled bands" if s.profile.key == "ac1200" else "both bands",
+                 2: "2.4 GHz", 5: "5 GHz", 6: "6 GHz"}[band],
+                "channel %d" % channel if channel else "all channels", dwell,
+                " requested" if s.profile.key == "ac1200" else "")
         self.log("survey: %d access points in %.1f s" % (len(aps), time.monotonic() - t))
 
     def _capture(self, n: int, centre_mhz=None, rate=None):

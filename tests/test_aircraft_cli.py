@@ -165,7 +165,7 @@ class AircraftLaunchTests(unittest.TestCase):
                         self.assertEqual(app.gps_endpoint, None if flag == ["--no-gps"] else ("localhost", 2948))
                     else:
                         with self.assertRaises(SystemExit) as raised:
-                            main(["--frames", "1", *flag])
+                            main(["--radio", "c5", "--frames", "1", *flag])
                         self.assertEqual(raised.exception.code, 2)
                         make_app.assert_not_called()
 

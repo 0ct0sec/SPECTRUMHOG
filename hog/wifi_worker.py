@@ -62,17 +62,18 @@ class WiFiWorker(threading.Thread):
         stopped kernel scan from cancelling an iw process. A timeout leaves
         I/Q blocked and lets the scan finish under its original owner.
         """
-        self._suspended.set()
         with self._condition:
+            self._released.clear()
+            self._suspended.set()
+            if self.ident is None and self.radio is None:
+                self._released.set()
             self._condition.notify_all()
-        if self.ident is None and self.radio is None:
-            self._released.set()
         return self._released.wait(timeout)
 
     def resume(self):
-        self._released.clear()
-        self._suspended.clear()
         with self._condition:
+            self._released.clear()
+            self._suspended.clear()
             self._condition.notify_all()
 
     def post(self, name, *args):
@@ -259,8 +260,9 @@ class WiFiWorker(threading.Thread):
                     break
                 if self._suspended.is_set():
                     self._close()
-                    if not self._unsafe_scan:
-                        self._released.set()
+                    with self._condition:
+                        if self._suspended.is_set() and not self._unsafe_scan:
+                            self._released.set()
                     with self.lock:
                         self.state.wifi_status = {"idle": True}
                     self._drain(0.1)
@@ -285,6 +287,8 @@ class WiFiWorker(threading.Thread):
                         continue
                     # Settings may have arrived while USB discovery was waiting.
                     self._drain()
+                    if self._suspended.is_set():
+                        continue
                 if self._stop_requested.is_set():
                     break
                 try:

@@ -1,0 +1,586 @@
+diff --git a/driver/mt76_connac_mac.c b/driver/mt76_connac_mac.c
+index 7b48c71..4d818cc 100644
+--- a/driver/mt76_connac_mac.c
++++ b/driver/mt76_connac_mac.c
+@@ -421,20 +421,18 @@ mt76_connac2_mac_write_txwi_80211(struct mt76_dev *dev, __le32 *txwi,
+ 	u8 fc_type, fc_stype;
+ 	u32 val;
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 2, 0)
+-	/* 7.2 moved action_code next to category and dropped the inner union */
+-	if (ieee80211_is_action(fc) &&
+-	    skb->len >= IEEE80211_MIN_ACTION_SIZE(addba_req) &&
+-	    mgmt->u.action.category == WLAN_CATEGORY_BACK &&
+-	    mgmt->u.action.action_code == WLAN_ACTION_ADDBA_REQ) {
+-		u16 capab = le16_to_cpu(mgmt->u.action.addba_req.capab);
+-#else
++	/* The action union layout changed before 7.2 in some kernel trees.
++	 * ADDBA's wire layout is stable: category, action, token, capability,
++	 * timeout, starting sequence (nine bytes). Do not infer C member names
++	 * from a version number or read capability from a truncated request.
++	 */
++	const u8 *action = (const u8 *)&mgmt->u.action;
++
+ 	if (ieee80211_is_action(fc) &&
+-	    skb->len >= IEEE80211_MIN_ACTION_SIZE + 1 &&
+-	    mgmt->u.action.category == WLAN_CATEGORY_BACK &&
+-	    mgmt->u.action.u.addba_req.action_code == WLAN_ACTION_ADDBA_REQ) {
+-		u16 capab = le16_to_cpu(mgmt->u.action.u.addba_req.capab);
+-#endif
++	    skb->len >= offsetof(struct ieee80211_mgmt, u.action) + 9 &&
++	    action[0] == WLAN_CATEGORY_BACK &&
++	    action[1] == WLAN_ACTION_ADDBA_REQ) {
++		u16 capab = get_unaligned_le16(action + 3);
+ 
+ 		txwi[5] |= cpu_to_le32(MT_TXD5_ADD_BA);
+ 		tid = (capab >> 2) & IEEE80211_QOS_CTL_TID_MASK;
+diff --git a/driver/mt7921/iqstream.c b/driver/mt7921/iqstream.c
+index a002e6a..a5cae2d 100644
+--- a/driver/mt7921/iqstream.c
++++ b/driver/mt7921/iqstream.c
+@@ -36,6 +36,16 @@
+ #include "iqstream.h"
+ #include "iqstream_ioctl.h"
+ 
++/* Host capability proof must be visible before opening the device.  Read-only
++ * parameters cannot change the meaning of an already-open session.
++ */
++static bool iq_snapshot_only = true;
++module_param(iq_snapshot_only, bool, 0444);
++MODULE_PARM_DESC(iq_snapshot_only, "Idle open, explicit one-shot 5 GHz RAW80 capture only (default)");
++static unsigned int iq_snapshot_abi = 1;
++module_param(iq_snapshot_abi, uint, 0444);
++MODULE_PARM_DESC(iq_snapshot_abi, "SPECTRUMHOG snapshot-only ABI version");
++
+ static unsigned int iq_stream_mb = 64;
+ module_param(iq_stream_mb, uint, 0444);
+ MODULE_PARM_DESC(iq_stream_mb, "IQB2 stream ring size in MiB (power of two, 0 disables)");
+@@ -262,6 +272,7 @@ struct mt7921_iqs {
+ 	struct work_struct realign_work;
+ 	/* 80 MHz: repeated frozen-ring snapshots instead of a stream */
+ 	bool snap_mode;
++	bool stop_unconfirmed; /* never restore/tune after an unacknowledged stop */
+ 	struct delayed_work snap_work;
+ 	u32 snaps, snap_errors, snap_fail_run;
+ 	u32 tunes;
+@@ -336,6 +347,44 @@ static struct mt7921_iqs *mt7921_iqs_get(struct mt792x_dev *dev)
+ 	return dev->spectrum ? dev->spectrum->iqs : NULL;
+ }
+ 
++/* Called under the mt792x mutex by mac80211 entry points. */
++bool mt7921_iqs_snapshot_owned(struct mt792x_dev *dev)
++{
++	struct mt7921_iqs *iqs = mt7921_iqs_get(dev);
++
++	return iq_snapshot_only && iqs && READ_ONCE(iqs->opened);
++}
++
++static void mt7921_iqs_count_interfaces(void *priv, u8 *mac,
++				       struct ieee80211_vif *vif)
++{
++	unsigned int *counts = priv;
++
++	counts[vif->type == NL80211_IFTYPE_MONITOR ? 0 : 1]++;
++}
++
++/* A character-device owner does not alone exclude mac80211 scans.  Scan
++ * entry points refuse new work while opened; these checks reject work that
++ * began before the open and reject shared managed/monitor configurations.
++ */
++static int mt7921_iqs_snapshot_exclusive(struct mt792x_dev *dev)
++{
++	unsigned int counts[2] = {};
++	int ret = 0;
++
++	mt792x_mutex_acquire(dev);
++	ieee80211_iterate_active_interfaces(mt76_hw(dev),
++					    IEEE80211_IFACE_ITER_RESUME_ALL,
++					    mt7921_iqs_count_interfaces, counts);
++	if (counts[0] != 1 || counts[1] ||
++	    test_bit(MT76_SCANNING, &dev->mphy.state) ||
++	    test_bit(MT76_HW_SCANNING, &dev->mphy.state) ||
++	    test_bit(MT76_HW_SCHED_SCANNING, &dev->mphy.state))
++		ret = -EBUSY;
++	mt792x_mutex_release(dev);
++	return ret;
++}
++
+ static void mt7921_iqs_copy_in(struct mt7921_iqs *iqs, struct sk_buff *skb,
+ 			       int offset, u64 pos, u32 len)
+ {
+@@ -415,7 +464,7 @@ bool mt7921_iqs_rx(struct mt792x_dev *dev, struct sk_buff *skb)
+ 	 * generation is dropped and restarted, up to IQS_REALIGN_MAX times in
+ 	 * a row.
+ 	 */
+-	if (payload_len && gen != iqs->align_gen) {
++	if (!iq_snapshot_only && payload_len && gen != iqs->align_gen) {
+ 		iqs->align_gen = gen;
+ 		if (mt7921_iqs_slip_align(le32_to_cpu(hdr->flags),
+ 					  le32_to_cpu(hdr->cursor)) &&
+@@ -753,7 +802,7 @@ static int mt7921_iqs_fw_check(struct mt7921_iqs *iqs)
+ 	iqs->fw_ver = mt7921_iqs_fw_version(dev);
+ 	if (iqs->fw_ver >= IQ_FW_MIN)
+ 		return 0;
+-	if (!iq_fw_check) {
++	if (!iq_snapshot_only && !iq_fw_check) {
+ 		dev_warn_ratelimited(dev->mt76.dev,
+ 				     "iq: firmware %s is not an I/Q build, streaming anyway (iq_fw_check=0)\n",
+ 				     mt76_hw(dev)->wiphy->fw_version);
+@@ -1228,6 +1277,8 @@ static int mt7921_iqs_gain_sync(struct mt7921_iqs *iqs)
+ /* ---- 80 MHz snapshots ---------------------------------------------------- */
+ 
+ static void mt7921_iqs_end(struct mt7921_iqs *iqs);
++static void mt7921_iqs_fw_stop(struct mt7921_iqs *iqs);
++static void mt7921_iqs_builder_stop(struct mt7921_iqs *iqs);
+ 
+ #define IQ_STOP_PTR		0x800210b4
+ #define IQ_SNAP_BLOCK		4096
+@@ -1314,15 +1365,19 @@ static int mt7921_iqs_snap_once(struct mt7921_iqs *iqs)
+ 	mt76_wr(dev, IQ_TRIGGER_ORDER, 1);
+ 	mt76_wr(dev, IQ_CUSTOM_RANGE, 1);
+ 	ret = mt7921_spectrum_iq_arm(dev);
+-	if (ret)
++	if (ret) {
++		iqs->stop_unconfirmed = iq_snapshot_only;
+ 		goto out;
++	}
+ 	ret = mt7921_iqs_wait_armed(dev);
+ 	if (ret) {
++		iqs->stop_unconfirmed = iq_snapshot_only;
+ 		mt7921_spectrum_iq_disarm(dev);
+ 		goto out;
+ 	}
+ 	ret = mt7921_iqs_set_ring(dev, iqs->ring);
+ 	if (ret) {
++		iqs->stop_unconfirmed = iq_snapshot_only;
+ 		mt7921_spectrum_iq_disarm(dev);
+ 		goto out;
+ 	}
+@@ -1332,16 +1387,27 @@ static int mt7921_iqs_snap_once(struct mt7921_iqs *iqs)
+ 	/* Freeze: the capture stop (a queued MCU command) leaves the last
+ 	 * ring in place; wait until the write pointer stands still.
+ 	 */
+-	mt7921_spectrum_iq_disarm(dev);
++	ret = mt7921_spectrum_iq_disarm(dev);
++	if (ret) {
++		iqs->stop_unconfirmed = iq_snapshot_only;
++		goto out;
++	}
+ 	timeout = jiffies + msecs_to_jiffies(IQ_FREEZE_TIMEOUT_MS);
+ 	stop = mt76_rr(dev, IQ_STOP_PTR);
+ 	for (;;) {
+ 		usleep_range(300, 500);
+ 		s2 = mt76_rr(dev, IQ_STOP_PTR);
++		if (iq_snapshot_only && (s2 == U32_MAX ||
++		    !mt7921_iqs_hw_ok(iqs))) {
++			iqs->stop_unconfirmed = true;
++			ret = -EIO;
++			goto out;
++		}
+ 		if (s2 == stop)
+ 			break;
+ 		stop = s2;
+ 		if (time_after(jiffies, timeout)) {
++			iqs->stop_unconfirmed = iq_snapshot_only;
+ 			ret = -EAGAIN;		/* still writing */
+ 			goto out;
+ 		}
+@@ -1374,6 +1440,8 @@ static int mt7921_iqs_snap_once(struct mt7921_iqs *iqs)
+ 	mt76_wr(dev, IQ_MODE, IQ_MODE_STREAM);
+ 	ret = mt7921_spectrum_iq_dump_begin(dev);
+ 	if (ret) {
++		/* MCU timeout cannot establish whether the builder started. */
++		iqs->stop_unconfirmed = iq_snapshot_only;
+ 		mt76_wr(dev, IQ_MODE, 0);
+ 		mt76_wr(dev, IQ_SER_ENABLE, iqs->saved.ser);
+ 		goto out;
+@@ -1393,16 +1461,26 @@ static int mt7921_iqs_snap_once(struct mt7921_iqs *iqs)
+ 
+ 	mutex_lock(&iqs->hw_lock);
+ 	if (iqs->builder_live) {
+-		iqs->builder_live = false;
+-		mt76_wr(dev, IQ_MODE, 0);
+-		mt76_wr(dev, IQ_SER_ENABLE, iqs->saved.ser);
++		if (!acked && iq_snapshot_only) {
++			/* A timed-out drain is not proof the firmware has stopped. */
++			mt7921_iqs_builder_stop(iqs);
++			iqs->stop_unconfirmed = !iqs->builder_acked;
++		} else {
++			iqs->builder_live = false;
++			mt76_wr(dev, IQ_MODE, 0);
++			mt76_wr(dev, IQ_SER_ENABLE, iqs->saved.ser);
++		}
++	} else if (!acked && iq_snapshot_only) {
++		/* The MCU guard may already have requested the stop. */
++		iqs->stop_unconfirmed = !iqs->builder_acked;
+ 	}
+ 	mutex_unlock(&iqs->hw_lock);
+ 	ret = acked ? 0 : -ETIMEDOUT;
+ 	if (!ret && mt76_rr(dev, IQ_CTL_STATE) == IQ_CTL_STATE_BADCTL)
+ 		ret = -EINVAL;		/* control block rejected (ring size) */
+ out:
+-	mt76_wr(dev, IQ_ICAP_PACK, iqs->saved.pack);
++	if (!iqs->stop_unconfirmed)
++		mt76_wr(dev, IQ_ICAP_PACK, iqs->saved.pack);
+ 	if (ret)
+ 		iqs->snap_errors++;
+ 	else
+@@ -1422,6 +1500,14 @@ static void mt7921_iqs_snap_work(struct work_struct *work)
+ 		return;
+ 	}
+ 	ret = mt7921_iqs_snap_once(iqs);
++	if (iq_snapshot_only) {
++		/* Exactly one capture per SNAP ioctl, including on failure. */
++		mt7921_iqs_fw_stop(iqs);
++		if (ret)
++			mt7921_iqs_end(iqs);
++		mutex_unlock(&iqs->ctl_lock);
++		return;
++	}
+ 	if (ret)
+ 		iqs->snap_fail_run++;
+ 	else
+@@ -1451,8 +1537,18 @@ static int mt7921_iqs_fw_start(struct mt7921_iqs *iqs)
+ 
+ 	if (!mt7921_iqs_hw_ok(iqs))
+ 		return -ENODEV;
++	/* This gate also covers all legacy restart/realignment callers. */
++	if (iq_snapshot_only && (iqs->stop_unconfirmed || iq_dense ||
++	    iqs->bw_mhz != 80 || iqs->freq_khz < 5035000 ||
++	    iqs->freq_khz > 5965000))
++		return -EOPNOTSUPP;
+ 	if (!(mt76_hw(dev)->conf.flags & IEEE80211_CONF_MONITOR))
+ 		return -ENETDOWN;
++	if (iq_snapshot_only) {
++		ret = mt7921_iqs_snapshot_exclusive(dev);
++		if (ret)
++			return ret;
++	}
+ 	if (iq_block != 4096 && iq_block != 8192 && iq_block != 14336)
+ 		return -EINVAL;
+ 	ret = mt7921_iqs_fw_check(iqs);
+@@ -1464,16 +1560,23 @@ static int mt7921_iqs_fw_start(struct mt7921_iqs *iqs)
+ 
+ 	mt7921_iqs_save(iqs);
+ 	iqs->ring = mt7921_iqs_ring_bytes(dev);
+-	dense = iq_dense && iqs->bw_mhz >= 40;
++	dense = !iq_snapshot_only && iq_dense && iqs->bw_mhz >= 40;
+ 	if (mt7921_iqs_wide24(iqs) && !dense)
+ 		return -EOPNOTSUPP;	/* iq_dense switched off since the tune */
+ 	if (iqs->bw_mhz == 80 && !dense) {
+ 		/* 80 MHz: snapshots of the 80 MS/s tap; one generation for
+ 		 * all snapshots of this start.
+ 		 */
+-		do {
+-			gen = get_random_u32() & 0x7fffffff;
+-		} while (!gen || gen == iqs->fw_gen);
++		if (iq_snapshot_only) {
++			/* Unique for this device lifetime, including reopen/retune. */
++			gen = (iqs->fw_gen + 1) & 0x7fffffff;
++			if (!gen)
++				gen = 1;
++		} else {
++			do {
++				gen = get_random_u32() & 0x7fffffff;
++			} while (!gen || gen == iqs->fw_gen);
++		}
+ 		iqs->fw_gen = gen;
+ 		iqs->starts++;
+ 		iqs->snap_fail_run = 0;
+@@ -1653,7 +1756,8 @@ static void mt7921_iqs_builder_stop(struct mt7921_iqs *iqs)
+ 	iqs->builder_acked = false;
+ 
+ 	mt76_wr(dev, IQ_MODE, IQ_MODE_STOP);
+-	timeout = jiffies + msecs_to_jiffies(IQ_STOP_TIMEOUT_MS);
++	timeout = jiffies + msecs_to_jiffies(iq_snapshot_only ?
++					 IQ_SNAP_TIMEOUT_MS : IQ_STOP_TIMEOUT_MS);
+ 	do {
+ 		if (mt76_rr(dev, IQ_ACK) == iqs->fw_gen) {
+ 			iqs->builder_acked = true;
+@@ -1682,6 +1786,13 @@ static void mt7921_iqs_fw_stop(struct mt7921_iqs *iqs)
+ 	if (!iqs->fw_running)
+ 		return;
+ 	iqs->fw_running = false;
++	if (iq_snapshot_only && iqs->stop_unconfirmed) {
++		iqs->snap_mode = false;
++		cancel_delayed_work(&iqs->snap_work);
++		/* Device recovery/replug is required; no unsafe MCU commands. */
++		mt7921_iqs_restore(iqs, false);
++		return;
++	}
+ 	/* Every MCU command that follows (channel set, close) runs under AGC;
+ 	 * the next start applies the hold again.
+ 	 */
+@@ -1759,8 +1870,9 @@ void mt7921_iqs_mcu_guard(struct mt792x_dev *dev, int cmd)
+ 		dev_info(dev->mt76.dev,
+ 			 "iq: MCU command 0x%08x interrupts generation %u\n",
+ 			 cmd, iqs->fw_gen);
+-		schedule_delayed_work(&iqs->restart_work,
+-				      msecs_to_jiffies(IQ_RESTART_DELAY_MS));
++		if (!iq_snapshot_only)
++			schedule_delayed_work(&iqs->restart_work,
++					      msecs_to_jiffies(IQ_RESTART_DELAY_MS));
+ 	}
+ 	mutex_unlock(&iqs->hw_lock);
+ }
+@@ -1774,7 +1886,8 @@ static void mt7921_iqs_restart_work(struct work_struct *work)
+ 	mutex_lock(&iqs->ctl_lock);
+ 	if (iqs->dev && !iqs->builder_live) {
+ 		mt7921_iqs_fw_stop(iqs);
+-		if (iqs->opened && !iqs->ended && mt7921_iqs_fw_start(iqs))
++		if (!iq_snapshot_only && iqs->opened && !iqs->ended &&
++		    mt7921_iqs_fw_start(iqs))
+ 			mt7921_iqs_end(iqs);
+ 	}
+ 	mutex_unlock(&iqs->ctl_lock);
+@@ -1790,7 +1903,7 @@ static void mt7921_iqs_realign_work(struct work_struct *work)
+ 	if (iqs->dev && iqs->opened && iqs->fw_running &&
+ 	    iqs->fw_gen == READ_ONCE(iqs->bad_gen)) {
+ 		mt7921_iqs_fw_stop(iqs);
+-		if (!iqs->ended && mt7921_iqs_fw_start(iqs))
++		if (!iq_snapshot_only && !iqs->ended && mt7921_iqs_fw_start(iqs))
+ 			mt7921_iqs_end(iqs);
+ 	}
+ 	mutex_unlock(&iqs->ctl_lock);
+@@ -1957,10 +2070,20 @@ static long mt7921_iqs_tune(struct mt7921_iqs *iqs, struct mt7921_iq_tune *t)
+ 	u8 ch;
+ 	int ret;
+ 
+-	if (t->flags & ~MT7921_IQ_TUNE_FLAGS)
+-		return -EINVAL;
+ 	mutex_lock(&iqs->ctl_lock);
++	if (iq_snapshot_only)
++		mt7921_iqs_fw_stop(iqs);
++	if (t->flags & ~MT7921_IQ_TUNE_FLAGS) {
++		ret = -EINVAL;
++		goto out;
++	}
+ 	bw = t->bw_mhz ?: iqs->bw_mhz;
++	if (iq_snapshot_only && (bw != 80 || t->flags || iq_dense ||
++	    t->freq_khz < 5035000 || t->freq_khz > 5965000 ||
++	    t->freq_khz % 5000)) {
++		ret = -EOPNOTSUPP;
++		goto out;
++	}
+ 	if (bw != 20 && bw != 40 && bw != 80) {
+ 		ret = -EINVAL;
+ 		goto out;
+@@ -1968,11 +2091,16 @@ static long mt7921_iqs_tune(struct mt7921_iqs *iqs, struct mt7921_iq_tune *t)
+ 	ret = mt7921_iqs_freq_to_chan(t->freq_khz, bw, &band, &ch);
+ 	if (ret)
+ 		goto out;
+-	if (!iqs->dev || iqs->ended) {
++	if (!iqs->dev || iqs->ended || iqs->stop_unconfirmed) {
+ 		ret = -ENODEV;
+ 		goto out;
+ 	}
+ 	mt7921_iqs_fw_stop(iqs);
++	if (iq_snapshot_only) {
++		ret = mt7921_iqs_snapshot_exclusive(iqs->dev);
++		if (ret)
++			goto out;
++	}
+ 	ret = mt7921_iqs_set_sniffer(iqs->dev, band, ch, bw, false);
+ 	if (!ret) {
+ 		iqs->freq_khz = mt7921_iqs_chan_to_khz(band, ch);
+@@ -1980,7 +2108,10 @@ static long mt7921_iqs_tune(struct mt7921_iqs *iqs, struct mt7921_iq_tune *t)
+ 	}
+ 	iqs->chain = !!(t->flags & MT7921_IQ_TUNE_CHAIN1);
+ 	/* Restart even after a failed retune: the reader keeps a stream. */
+-	if (mt7921_iqs_fw_start(iqs)) {
++	if (iq_snapshot_only && ret) {
++		/* No successful tune remains available after a failed retune. */
++		iqs->freq_khz = 0;
++	} else if (!iq_snapshot_only && mt7921_iqs_fw_start(iqs)) {
+ 		mt7921_iqs_end(iqs);
+ 		ret = ret ?: -EIO;
+ 	}
+@@ -1990,6 +2121,8 @@ static long mt7921_iqs_tune(struct mt7921_iqs *iqs, struct mt7921_iq_tune *t)
+ 	t->bw_mhz = iqs->bw_mhz;
+ 	t->flags = iqs->chain ? MT7921_IQ_TUNE_CHAIN1 : 0;
+ out:
++	if (iq_snapshot_only && ret)
++		iqs->freq_khz = 0;
+ 	mutex_unlock(&iqs->ctl_lock);
+ 	return ret;
+ }
+@@ -2039,6 +2172,53 @@ static long mt7921_iqs_gain_ioctl(struct mt7921_iqs *iqs, unsigned int cmd,
+ 	return ret;
+ }
+ 
++/* SNAP starts one worker; STOP waits for its bounded hardware waits.  An
++ * unconfirmed device stop is an error, never a successful cancellation.
++ */
++static long mt7921_iqs_snapshot_ioctl(struct mt7921_iqs *iqs,
++				    unsigned int cmd, unsigned long arg)
++{
++	struct mt7921_iq_tune t = {};
++	long ret = 0;
++
++	if (!iq_snapshot_only)
++		return -EOPNOTSUPP;
++	mutex_lock(&iqs->ctl_lock);
++	if (!iqs->dev) {
++		ret = -ENODEV;
++		goto out;
++	}
++	if (cmd == MT7921_IQ_IOC_STOP) {
++		mt7921_iqs_fw_stop(iqs);
++		ret = iqs->stop_unconfirmed ? -EIO : 0;
++		goto out;
++	}
++	if (iqs->ended || iqs->stop_unconfirmed) {
++		ret = -EIO;
++		goto out;
++	}
++	if (iqs->fw_running) {
++		ret = -EBUSY;
++		goto out;
++	}
++	ret = mt7921_iqs_reset_ring(iqs);
++	if (ret)
++		goto out;
++	ret = mt7921_iqs_fw_start(iqs);
++	if (ret)
++		goto out;
++	t.freq_khz = iqs->freq_khz;
++	t.generation = iqs->fw_gen;
++	t.bw_mhz = iqs->bw_mhz;
++	if (copy_to_user((void __user *)arg, &t, sizeof(t))) {
++		mt7921_iqs_fw_stop(iqs);
++		ret = -EFAULT;
++	}
++out:
++	mutex_unlock(&iqs->ctl_lock);
++	return ret;
++}
++
+ static long mt7921_iqs_ioctl(struct file *file, unsigned int cmd,
+ 			     unsigned long arg)
+ {
+@@ -2047,6 +2227,9 @@ static long mt7921_iqs_ioctl(struct file *file, unsigned int cmd,
+ 	long ret;
+ 
+ 	switch (cmd) {
++	case MT7921_IQ_IOC_SNAP:
++	case MT7921_IQ_IOC_STOP:
++		return mt7921_iqs_snapshot_ioctl(iqs, cmd, arg);
+ 	case MT7921_IQ_IOC_SET_GAIN:
+ 	case MT7921_IQ_IOC_GET_GAIN:
+ 		return mt7921_iqs_gain_ioctl(iqs, cmd, arg);
+@@ -2088,6 +2271,10 @@ static int mt7921_iqs_misc_open(struct inode *inode, struct file *file)
+ 		ret = -EBUSY;
+ 		goto out;
+ 	}
++	if (iqs->stop_unconfirmed) {
++		ret = -EIO; /* Rebind/replug, not reopen, clears an uncertain stop. */
++		goto out;
++	}
+ 	ret = mt7921_iqs_reset_ring(iqs);
+ 	if (ret)
+ 		goto out;
+@@ -2108,7 +2295,8 @@ static int mt7921_iqs_misc_open(struct inode *inode, struct file *file)
+ 	iqs->align_gen = 0;
+ 	iqs->bad_gen = 0;
+ 	iqs->realign_run = 0;
+-	ret = mt7921_iqs_fw_start(iqs);
++	ret = iq_snapshot_only ? mt7921_iqs_fw_check(iqs) :
++				 mt7921_iqs_fw_start(iqs);
+ 	if (ret)
+ 		goto out;
+ 
+@@ -2137,7 +2325,7 @@ static int mt7921_iqs_misc_release(struct inode *inode, struct file *file)
+ 	if (iqs->dev) {
+ 		mt7921_iqs_fw_stop(iqs);
+ 		/* Hand the receiver back to mac80211's channel. */
+-		if (iqs->freq_khz && mt7921_iqs_hw_ok(iqs))
++		if (iqs->freq_khz && !iqs->stop_unconfirmed && mt7921_iqs_hw_ok(iqs))
+ 			mt7921_iqs_set_sniffer(iqs->dev, 0, 0, 0, true);
+ 	}
+ 	iqs->freq_khz = 0;
+@@ -2260,6 +2448,7 @@ int mt7921_iqs_init(struct mt792x_dev *dev, struct dentry *dir)
+ 	iqs->misc.minor = MISC_DYNAMIC_MINOR;
+ 	iqs->misc.name = iqs->name;
+ 	iqs->misc.fops = &mt7921_iqs_misc_fops;
++	iqs->misc.parent = dev->mt76.dev;
+ 	if (misc_register(&iqs->misc))
+ 		dev_warn(dev->mt76.dev, "iq: %s not registered\n", iqs->name);
+ 	else
+diff --git a/driver/mt7921/iqstream.h b/driver/mt7921/iqstream.h
+index 0581295..56669f8 100644
+--- a/driver/mt7921/iqstream.h
++++ b/driver/mt7921/iqstream.h
+@@ -47,6 +47,8 @@ struct mt792x_dev;
+ struct sk_buff;
+ struct dentry;
+ 
++bool mt7921_iqs_snapshot_owned(struct mt792x_dev *dev);
++
+ bool mt7921_iqs_rx(struct mt792x_dev *dev, struct sk_buff *skb);
+ int mt7921_iqs_init(struct mt792x_dev *dev, struct dentry *dir);
+ void mt7921_iqs_mcu_guard(struct mt792x_dev *dev, int cmd);
+diff --git a/driver/mt7921/iqstream_ioctl.h b/driver/mt7921/iqstream_ioctl.h
+index 4ad2fd8..d5c4cf6 100644
+--- a/driver/mt7921/iqstream_ioctl.h
++++ b/driver/mt7921/iqstream_ioctl.h
+@@ -151,4 +151,16 @@ struct mt7921_iq_gain {
+ #define MT7921_IQ_IOC_SET_GAIN	_IOWR('q', 3, struct mt7921_iq_gain)
+ #define MT7921_IQ_IOC_GET_GAIN	_IOR('q', 4, struct mt7921_iq_gain)
+ 
++/* SPECTRUMHOG snapshot-only ABI 1. Require read-only module parameters
++ * iq_snapshot_only=1 and iq_snapshot_abi=1 BEFORE opening. Open is idle;
++ * TUNE configures 5 GHz, 80 MHz, exact 5 MHz centers without starting RX.
++ * SNAP schedules exactly one frozen RAW80 ring and returns its unique
++ * generation. Read only records with that generation. STOP waits for the
++ * worker and fails with EIO if the firmware stop was not confirmed. A failed
++ * snapshot ends the session; an uncertain stop requires device rebind/replug.
++ * No SNAP/STOP ioctls are available in legacy streaming mode.
++ */
++#define MT7921_IQ_IOC_SNAP	_IOR('q', 5, struct mt7921_iq_tune)
++#define MT7921_IQ_IOC_STOP	_IO('q', 6)
++
+ #endif /* __MT7921_IQSTREAM_IOCTL_H */
+diff --git a/driver/mt7921/main.c b/driver/mt7921/main.c
+index 5312e1d..af82da0 100644
+--- a/driver/mt7921/main.c
++++ b/driver/mt7921/main.c
+@@ -9,6 +9,7 @@
+ #include "mt7921.h"
+ #include "regd.h"
+ #include "mcu.h"
++#include "iqstream.h"
+ 
+ static int
+ mt7921_init_he_caps(struct mt792x_phy *phy, enum nl80211_band band,
+@@ -307,6 +308,10 @@ mt7921_add_interface(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
+ 	int idx, ret = 0;
+ 
+ 	mt792x_mutex_acquire(dev);
++	if (mt7921_iqs_snapshot_owned(dev)) {
++		ret = -EBUSY;
++		goto out;
++	}
+ 
+ 	mvif->bss_conf.mt76.idx = __ffs64(~dev->mt76.vif_mask);
+ 	if (mvif->bss_conf.mt76.idx >= MT792x_MAX_INTERFACES) {
+@@ -1060,7 +1065,8 @@ mt7921_hw_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 	int err;
+ 
+ 	mt792x_mutex_acquire(dev);
+-	err = mt76_connac_mcu_hw_scan(mphy, vif, req);
++	err = mt7921_iqs_snapshot_owned(dev) ? -EBUSY :
++		mt76_connac_mcu_hw_scan(mphy, vif, req);
+ 	mt792x_mutex_release(dev);
+ 
+ 	return err;
+@@ -1088,6 +1094,10 @@ mt7921_start_sched_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+ 
+ 	mt792x_mutex_acquire(dev);
+ 
++	if (mt7921_iqs_snapshot_owned(dev)) {
++		err = -EBUSY;
++		goto out;
++	}
+ 	err = mt76_connac_mcu_sched_scan_req(mphy, vif, req);
+ 	if (err < 0)
+ 		goto out;

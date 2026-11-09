@@ -111,6 +111,14 @@ class RoutedUITests(unittest.TestCase):
         app.state.wifi_status = {"idle": True}
         self.assertEqual(app._wifi_status_text(), "idle")
 
+    def test_snapshot_plot_pointer_snaps_to_supported_tuning_grid(self):
+        app = self.app(MEDIATEK_PROFILE)
+        app._plot = (1, 2, 11, 5, 5140, 5220)
+        # A pixel at 5188 MHz selects the nearest supported 5190 MHz centre.
+        app._handle_mouse(0, 8, 4, True)
+        app._flush_pointer_tune()
+        self.assertEqual(list(app.engine.cmds.queue), [("centre", (5190.0,))])
+
 
 class SnapshotLaunchTests(unittest.TestCase):
     def test_explicit_snapshot_launch_requires_exact_adapter_and_live_mode(self):

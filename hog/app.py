@@ -356,7 +356,10 @@ class App:
             return
         mhz = self._mhz_at(x - 1, y - 1)
         if mhz is not None:
-            self._pointer_mhz = round(mhz, self.state.profile.frequency_digits)
+            profile = self.state.profile
+            if profile.tune_grid_mhz:
+                mhz = round(mhz / profile.tune_grid_mhz) * profile.tune_grid_mhz
+            self._pointer_mhz = round(mhz, profile.frequency_digits)
 
     def _flush_pointer_tune(self):
         if self._pointer_mhz is not None:

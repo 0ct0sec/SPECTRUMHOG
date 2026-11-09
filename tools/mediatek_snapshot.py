@@ -48,6 +48,20 @@ def firmware_bytes(path: Path) -> bytes:
     return path.read_bytes()
 
 
+def installed_firmware_paths(root: Path = Path("/lib/firmware"), *,
+                             release: str | None = None, custom: str | None = None) -> list[Path]:
+    """Inspect firmware loader precedence, including updates and custom paths."""
+    release = release or platform.release()
+    if custom is None:
+        parameter = Path("/sys/module/firmware_class/parameters/path")
+        custom = parameter.read_text().strip() if parameter.exists() else ""
+    directories = ([Path(custom)] if custom else []) + [
+        root / "updates" / release, root / "updates", root / release, root,
+    ]
+    return [path for directory in directories for suffix in ("", ".zst", ".xz")
+            if (path := directory / "mediatek" / (FIRMWARE_NAME + suffix)).is_file()]
+
+
 def adapter_identity(interface: str, sys_root: Path = Path("/sys")) -> dict:
     if not re.fullmatch(r"[a-zA-Z0-9_.:-]+", interface):
         raise ValueError("invalid interface name")
@@ -120,10 +134,9 @@ def preflight(args) -> dict:
     else:
         report["blockers"].append("provide --firmware-input with the separately verified stock firmware")
     report["installed_firmware"] = []
-    for suffix in ("", ".xz", ".zst"):
-        path = Path("/lib/firmware/mediatek") / (FIRMWARE_NAME + suffix)
-        if path.exists():
-            report["installed_firmware"].append({"path": str(path), "sha256": sha256(path.read_bytes())})
+    for path in installed_firmware_paths():
+        report["installed_firmware"].append({"path": str(path), "sha256": sha256(path.read_bytes())})
+    report["firmware_precedence_note"] = "Listed in loader path order; updates/custom paths can override the ordinary firmware file. Verify the loaded version after reload."
     report["ready_to_build"] = not report["blockers"]
     report["hardware_validated"] = False
     return report
@@ -174,8 +187,7 @@ def backup(args) -> dict:
     identity = adapter_identity(args.interface)
     if args.output.exists():
         raise ValueError("backup output already exists; refusing to overwrite it")
-    sources = [p for suffix in ("", ".xz", ".zst")
-               if (p := Path("/lib/firmware/mediatek") / (FIRMWARE_NAME + suffix)).exists()]
+    sources = installed_firmware_paths()
     if not sources:
         raise ValueError("no installed firmware to preserve")
     for name in MODULES:

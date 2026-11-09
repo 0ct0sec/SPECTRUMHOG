@@ -28,7 +28,7 @@ import time
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from hog.mediatek import MediaTekRadio, snapshot_spectrum  # noqa: E402
+from hog.mediatek import MediaTekRadio, PROFILE, snapshot_spectrum  # noqa: E402
 from hog.proto import HogCancelled  # noqa: E402
 
 SCHEMA = "spectrumhog.mediatek.snapshot-evidence.v1"
@@ -138,10 +138,12 @@ def _worker(args):
         print(json.dumps(value, allow_nan=False), flush=True)
 
     radio = MediaTekRadio(args.interface, timeout=min(3.0, args.max_seconds))
-    status, error, stopped = "complete", "", None
+    status, error, stopped, session_opened = "complete", "", None, False
     radio.cancelled = lambda: stopping
     try:
         radio.open()
+        session_opened = True
+        emit({"event": "opened"})
         capture_evidence(radio, args.output, frequencies=args.frequency, count=args.count,
                          hz=args.hz, cancelled=lambda: stopping, emit=emit,
                          expected_tone_mhz=args.expected_tone_mhz)
@@ -152,10 +154,13 @@ def _worker(args):
     finally:
         try:
             radio.close()
-            stopped = True
+            # A failed preflight followed by a no-op close provides no device
+            # stop acknowledgement: no snapshot session was opened at all.
+            stopped = True if session_opened else None
         except Exception as exc:
             status, error, stopped = "error", (error + "; " if error else "") + str(exc), False
-    emit({"event": "finished", "status": status, "error": error, "stop_confirmed": stopped})
+    emit({"event": "finished", "status": status, "error": error,
+          "session_opened": session_opened, "stop_confirmed": stopped})
     return 0 if status == "complete" else 1
 
 
@@ -173,6 +178,7 @@ def supervise(command, *, output, max_seconds, interface, frequencies, count, hz
               "interface": interface, "frequencies_mhz": frequencies,
               "requested_count": count, "requested_hz": hz, "max_seconds": max_seconds,
               "snapshots": [], "status": "running", "stop_confirmed": None,
+              "session_opened": None,
               "hardware_rf_validated": False, "automatic_route_enabled": False,
               "validation_note": "Review known-signal frequency/orientation, retunes, gaps, drops and recovery before enabling a route."}
     pending, signalled, killed, finished, process = b"", False, False, None, None
@@ -207,6 +213,8 @@ def supervise(command, *, output, max_seconds, interface, frequencies, count, hz
                         event = json.loads(line)
                         if event.get("event") == "snapshot":
                             report["snapshots"].append(event["file"])
+                        elif event.get("event") == "opened":
+                            report["session_opened"] = True
                         elif event.get("event") == "finished":
                             finished = event
             if process.poll() is None:
@@ -214,6 +222,7 @@ def supervise(command, *, output, max_seconds, interface, frequencies, count, hz
                 process.kill()
             if finished is not None and not killed:
                 report.update(status=finished["status"], error=finished["error"],
+                              session_opened=finished["session_opened"],
                               stop_confirmed=finished["stop_confirmed"])
             else:
                 report.update(status="timeout" if signalled or killed else "error", stop_confirmed=None,
@@ -247,8 +256,8 @@ def main(argv=None):
     parser.add_argument("--expected-tone-mhz", type=float, help="known source to compare with the strongest FFT bin")
     parser.add_argument("--_worker", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    if not all(math.isfinite(value) and 5035 <= value <= 5965 for value in args.frequency):
-        parser.error("RAW80 centres must be between 5035 and 5965 MHz")
+    if not all(PROFILE.supports_frequency(value) for value in args.frequency):
+        parser.error("RAW80 centres must be exact 5 MHz steps from 5035 to 5965 MHz")
     if not 1 <= args.count <= 10000:
         parser.error("count must be between 1 and 10000")
     if not math.isfinite(args.hz) or not 0 < args.hz <= 10:
@@ -272,8 +281,11 @@ def main(argv=None):
         command.extend(["--expected-tone-mhz", str(args.expected_tone_mhz)])
     report = supervise(command, output=args.output, max_seconds=args.max_seconds, interface=args.interface,
                        frequencies=args.frequency, count=args.count, hz=args.hz)
-    print("%s: %d snapshots; device stop %s; %s" %
-          (report["status"], len(report["snapshots"]), "confirmed" if report["stop_confirmed"] else "unconfirmed",
+    stop_status = ("no snapshot session opened" if report["session_opened"] is False
+                   and report["stop_confirmed"] is None else
+                   "device stop " + ("confirmed" if report["stop_confirmed"] else "unconfirmed"))
+    print("%s: %d snapshots; %s; %s" %
+          (report["status"], len(report["snapshots"]), stop_status,
            args.output / "report.json"))
     return 0 if report["status"] == "complete" else 1
 

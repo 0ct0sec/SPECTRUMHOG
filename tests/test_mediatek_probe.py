@@ -9,13 +9,14 @@ from pathlib import Path
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 
 from hog.mediatek import SAMPLE_RATE_HZ, Snapshot
-from hog.proto import HogCancelled
+from hog.proto import HogCancelled, HogError
 from tools import mediatek_probe
 
 
@@ -94,11 +95,12 @@ class SupervisorTests(unittest.TestCase):
         code = ('import json; '
                 'print(json.dumps({"event":"snapshot","file":"snapshot-0000.json"}), flush=True); '
                 'print(json.dumps({"event":"finished","status":"complete","error":"",'
-                '"stop_confirmed":True}), flush=True)')
+                '"session_opened":True,"stop_confirmed":True}), flush=True)')
         with tempfile.TemporaryDirectory() as root:
             report = self.supervise(code, root)
             self.assertEqual(report["status"], "complete")
             self.assertTrue(report["stop_confirmed"])
+            self.assertTrue(report["session_opened"])
             self.assertFalse(report["hardware_rf_validated"])
             self.assertEqual(report["snapshots"], ["snapshot-0000.json"])
             self.assertEqual(json.loads((Path(root) / "report.json").read_text()), report)
@@ -128,9 +130,45 @@ class SupervisorTests(unittest.TestCase):
             for args in ([], base + ["--output", root],
                          base + ["--output", root + "/new", "--hz", "nan"],
                          base + ["--output", root + "/new", "--frequency", "2400"],
+                         base + ["--output", root + "/new", "--frequency", "5182"],
                          base + ["--output", root + "/new", "--max-seconds", "0"]):
                 with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                     mediatek_probe.main(args)
+
+    def test_refused_open_never_reports_a_confirmed_device_stop(self):
+        args = SimpleNamespace(interface="wlan1", max_seconds=5, output="unused",
+                               frequency=[5180], count=1, hz=5, expected_tone_mhz=None)
+        for close_error in (None, HogError("stop unconfirmed")):
+            radio = Mock()
+            radio.open.side_effect = HogError("snapshot-only driver unavailable")
+            radio.close.side_effect = close_error
+            out = io.StringIO()
+            with patch.object(mediatek_probe, "MediaTekRadio", return_value=radio), \
+                 patch.object(mediatek_probe.signal, "signal"), \
+                 patch.object(mediatek_probe, "capture_evidence") as capture, \
+                 contextlib.redirect_stdout(out):
+                self.assertEqual(mediatek_probe._worker(args), 1)
+            capture.assert_not_called()
+            result = json.loads(out.getvalue().splitlines()[-1])
+            self.assertFalse(result["session_opened"])
+            if close_error is None:
+                self.assertIsNone(result["stop_confirmed"])
+            else:
+                self.assertIs(result["stop_confirmed"], False)
+
+    def test_cli_distinguishes_no_session_from_unconfirmed_partial_stop(self):
+        with tempfile.TemporaryDirectory() as root:
+            for index, stopped in enumerate((None, False)):
+                out = io.StringIO()
+                report = {"status": "error", "snapshots": [], "session_opened": False,
+                          "stop_confirmed": stopped}
+                with patch.object(mediatek_probe, "supervise", return_value=report), \
+                     contextlib.redirect_stdout(out):
+                    result = mediatek_probe.main(["--interface", "wlan1", "--frequency", "5180",
+                                                 "--output", str(Path(root) / str(index))])
+                self.assertEqual(result, 1)
+                self.assertIn("no snapshot session opened" if stopped is None else
+                              "device stop unconfirmed", out.getvalue())
 
 
 if __name__ == "__main__":

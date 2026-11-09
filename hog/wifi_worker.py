@@ -269,6 +269,9 @@ class WiFiWorker(threading.Thread):
                     continue
                 if self.radio is None:
                     if not self.auto_scan and not self._want_scan and not self._want_status:
+                        with self._condition:
+                            if not self._commands:
+                                self.activity_done.set()
                         self._drain(0.1)
                         continue
                     wait = self._next_connect - time.monotonic()

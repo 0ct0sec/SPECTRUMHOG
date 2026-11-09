@@ -287,6 +287,10 @@ class RoutingTests(unittest.TestCase):
         try:
             self.assertTrue(worker.post("control", "b").wait(1))
             factory.assert_not_called()
+            self.assertTrue(worker.post("select", 1234).wait(1))
+            self.assertTrue(worker.activity_done.wait(1))
+            self.assertIn("supported Wi-Fi", worker.state.wifi_error)
+            factory.assert_not_called()
             worker.post("scan")
             self.assertTrue(radio.started.wait(1))
             self.assertTrue(worker.activity_done.wait(1))

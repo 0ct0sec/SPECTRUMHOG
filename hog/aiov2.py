@@ -527,8 +527,11 @@ class AIOV2Radio:
         self._process = None
         self._connection = None
         self._stream_pending = None
+        self._stop_unconfirmed = False
 
     def _check_cancelled(self):
+        if self._stop_unconfirmed:
+            raise HogError("RTL-SDR worker stop unconfirmed; USB ownership has not been released")
         if self.cancelled():
             self._abort()
             raise HogCancelled()
@@ -536,7 +539,10 @@ class AIOV2Radio:
     def _abort(self):
         self._stream_pending = None
         connection, self._connection = self._connection, None
-        process, self._process = self._process, None
+        # Keep the owner reachable until process death is confirmed. A child
+        # stuck in the kernel can survive SIGKILL; losing its reference would
+        # let a second close/open falsely report that USB ownership is free.
+        process = self._process
         if connection is not None:
             connection.close()
         if process is not None:
@@ -546,8 +552,12 @@ class AIOV2Radio:
             if process.is_alive():
                 process.kill()
                 process.join(0.25)
-            if not process.is_alive():
-                process.close()
+            if process.is_alive():
+                self._stop_unconfirmed = True
+                raise HogError("RTL-SDR worker stop unconfirmed after terminate/kill; USB ownership has not been released")
+            self._process = None
+            process.close()
+        self._stop_unconfirmed = False
 
     def _reply(self, timeout=None, cancellable=True):
         deadline = time.monotonic() + (self.timeout if timeout is None else timeout)

@@ -58,6 +58,14 @@ class Radio:
         return Spectrum(self.frequency, nfft, self.profile.rates[rate],
                         np.full(nfft, -5000, dtype="<i2").tobytes())
 
+    def sweep(self, f0, f1, step, rate, nfft, navg, on_step=None):
+        out = []
+        for index in range(int((f1 - f0) / step + 1e-9) + 1):
+            self.set_freq(f0 + index * step)
+            self.events.append((self.profile.key, "tile", self.frequency))
+            out.append(self.spec(rate, nfft, navg))
+        return out
+
 
 class SurveyRadio(Radio):
     channels = ((5, 36, 5180),)
@@ -80,14 +88,14 @@ class SurveyRadio(Radio):
 
 
 class RoutingTests(unittest.TestCase):
-    def make_engine(self, *, wide_factory=None, wifi_resource=""):
+    def make_engine(self, *, wide_factory=None, wifi_resource="", wide_profile=WIDE):
         events = []
         aio = Radio(AIOV2_PROFILE, events)
-        wide = Radio(WIDE, events)
+        wide = Radio(wide_profile, events)
         state = State(profile=AIOV2_PROFILE, mode="LIVE", band="fm", centre_mhz=98)
         engine = Engine(lambda: aio, state, threading.Lock())
         engine.configure_receivers((ReceiverRoute(AIOV2_PROFILE, lambda: aio, validated=True),
-                                   ReceiverRoute(WIDE, wide_factory or (lambda: wide), validated=True, resource=wifi_resource)))
+                                   ReceiverRoute(wide_profile, wide_factory or (lambda: wide), validated=True, resource=wifi_resource)))
         return engine, aio, wide, events
 
     def wait_for(self, predicate):
@@ -253,6 +261,28 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual((engine.state.profile.key, engine.state.band, engine.state.mode), ("test-wide", "5", "LIVE"))
         engine._apply("band_next", ())
         self.assertEqual((engine.state.profile.key, engine.state.band, engine.state.mode), ("aiov2", "fm", "PANO"))
+
+    def test_band_selection_into_a_panorama_capable_snapshot_route_sweeps_its_plan(self):
+        panorama = replace(WIDE, key="test-pano", modes=("PANO", "LIVE"), bands={
+            "5": {"name": "5 GHz", "f0": 5035, "f1": 5155, "centres": (5065, 5125, 60),
+                  "rate": 0, "nfft": 1024, "navg": 2}})
+        engine, aio, wide, events = self.make_engine(wide_profile=panorama)
+        engine._connect()
+        engine._apply("band", ("5",))
+        state = engine.state
+        self.assertIs(state.profile, panorama)
+        self.assertEqual((state.mode, state.band), ("PANO", "5"))
+        self.assertLess(events.index(("aiov2", "close")), events.index(("test-pano", "open")))
+        engine._pano_once()
+        self.assertEqual(state.pano_rows, 1)
+        self.assertEqual((state.pano_f0, state.pano_f1), (5035.0, 5155.0))
+        self.assertEqual(len(state.pano), 2 * 768)
+        self.assertEqual([event[2] for event in events if event[:2] == ("test-pano", "tile")], [5065, 5125])
+        self.assertIsNone(state.live)
+        # Returning to the AIO restores its own workflow, not the panorama's tiles.
+        engine._apply("tune", (99.5,))
+        self.assertIs(state.profile, AIOV2_PROFILE)
+        self.assertIsNone(state.pano)
 
     def test_unsupported_capture_and_gain_never_touch_snapshot_hardware(self):
         engine, _, wide, _ = self.make_engine()

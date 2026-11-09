@@ -151,7 +151,8 @@ def main(argv=None):
     ap.add_argument("--keys", choices=("c5", "aiov2", "aiov2-wifi", "ac1200", "mediatek"),
                     help="print the receiver's keyboard reference as Markdown, then exit")
     ap.add_argument("--radio", choices=["auto", "c5", "aiov2", "ac1200", "mediatek"], default="auto",
-                    help="primary receiver (auto: AIO v2 with idle AC1200 companion, then AC1200 alone; mediatek: experimental snapshot-only driver)")
+                    help="primary receiver (auto: AIO v2 with idle AC1200 companion, then AC1200 alone; "
+                         "mediatek: experimental snapshot-only driver, routed beside a detected AIO v2)")
     ap.add_argument("--port", type=path_argument, help="serial port of the C5 (default: auto-detect)")
     ap.add_argument("--wifi-interface", type=path_argument, metavar="IFACE",
                     help="AC1200 interface; companion on AIO v2, standalone on ac1200; required exact adapter for experimental mediatek snapshots")
@@ -331,8 +332,12 @@ def main(argv=None):
         validate_survey(a.survey_dwell, survey_band, a.survey_channel)
     except ValueError as exc:
         ap.error("--survey-channel / --survey-band: %s" % exc)
-    for option, value in (("--device", a.device), ("--serial", a.serial), ("--ppm", a.ppm),
-                          ("--receiver-lat", a.receiver_lat), ("--receiver-lon", a.receiver_lon),
+    # The RTL-SDR options also configure the AIO route that an explicit
+    # MediaTek session registers beside its snapshot receiver.
+    for option, value in (("--device", a.device), ("--serial", a.serial), ("--ppm", a.ppm)):
+        if value is not None and selected not in ("aiov2", "mediatek"):
+            ap.error("%s requires an AIO v2 RTL-SDR receiver; use --radio aiov2" % option)
+    for option, value in (("--receiver-lat", a.receiver_lat), ("--receiver-lon", a.receiver_lon),
                           ("--gpsd", a.gpsd), ("--no-gps", True if a.no_gps else None),
                           ("--airband", a.airband), ("--airband-channels", a.airband_channels),
                           ("--aircraft-log", a.aircraft_log)):
@@ -341,8 +346,7 @@ def main(argv=None):
     band = a.band or profile.default_band
     if band not in profile.bands:
         ap.error("--band %s is unavailable on %s; choose %s" % (band, selected, ", ".join(profile.bands)))
-    mode = a.mode or ("WIFI" if selected == "ac1200" else
-                      "LIVE" if selected == "mediatek" or a.frequency is not None else "PANO")
+    mode = a.mode or ("WIFI" if selected == "ac1200" else "LIVE" if a.frequency is not None else "PANO")
     if mode not in profile.modes:
         ap.error("--mode %s is unavailable on %s; choose %s" % (
             mode, selected, ", ".join(name for name in profile.modes if name in MODE_CHOICES)))
@@ -386,17 +390,20 @@ def main(argv=None):
 
     from .app import App
     from .engine import configure_start
-    if a.demo:
-        from .demo import DemoRadio
-        factory = DemoRadio
-    elif selected == "aiov2":
+    aio_factory = None
+    if selected in ("aiov2", "mediatek"):
         from .aiov2 import AIOV2Radio
         receiver_options = {"device": a.device if a.device is not None else 0}
         if a.serial is not None:
             receiver_options["serial"] = a.serial
         if a.ppm is not None:
             receiver_options["ppm"] = a.ppm
-        factory = lambda: AIOV2Radio(**receiver_options)  # noqa: E731
+        aio_factory = lambda: AIOV2Radio(**receiver_options)  # noqa: E731
+    if a.demo:
+        from .demo import DemoRadio
+        factory = DemoRadio
+    elif selected == "aiov2":
+        factory = aio_factory
     elif selected == "ac1200":
         from .ac1200 import AC1200Radio
         factory = lambda: AC1200Radio(interface=a.wifi_interface)  # noqa: E731
@@ -417,6 +424,21 @@ def main(argv=None):
         app.listen_channels = listening_channels
         app.listen_channels_path = listening_channels.path if a.airband_channels is not None else None
     app.state.profile = profile
+    if selected == "mediatek":
+        # The explicit snapshot session is the operator's admission of the
+        # experimental route. A detected or named AIO v2 joins the same
+        # catalogue, so frequency entry and band keys reach either receiver;
+        # automatic launches never register the MediaTek route.
+        from .radios import ReceiverRoute
+        routes = [ReceiverRoute(profile, factory, validated=True, resource="ac1200")]
+        from .aiov2 import device_count
+        try:
+            have_aio = a.device is not None or a.serial is not None or device_count() > 0
+        except (HogError, OSError):
+            have_aio = False
+        if have_aio:
+            routes.append(ReceiverRoute(AIOV2_PROFILE, aio_factory, validated=True))
+        app.engine.configure_receivers(routes)
     if companion:
         from .ac1200 import AC1200Radio
         app.engine.configure_wifi(lambda: AC1200Radio(interface=a.wifi_interface), auto_scan=bool(a.survey))

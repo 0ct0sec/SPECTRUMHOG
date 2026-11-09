@@ -52,7 +52,9 @@ MEDIATEK_NOTES = (
     "The host FFT uses the reported sample rate, approximately 80.0032 MS/s, and one receive lane.",
     "Levels are uncalibrated 14-bit dBFS. They are not C5 gain indices or calibrated dBm.",
     "The experimental driver must open idle in snapshot-only mode; stock drivers cannot provide this data.",
-    "LIVE spectra only. Panorama, raw recording, selectable gain, BLE and VTX are unavailable.",
+    "The 5 GHz panorama stitches fifteen 60 MHz tiles, one snapshot each, from 5035 to 5935 MHz; LIVE shows one 80 MHz snapshot.",
+    "Raw recording, selectable gain, BLE and VTX are unavailable.",
+    "With an AIO v2 detected, --radio mediatek registers both receivers: frequency entry and band keys choose the receiver; the previous one stops first.",
     "Automatic routes must be validated on the adapter. Wi-Fi scan bands do not establish raw-I/Q coverage.",
 )
 AIO_NOTES = (

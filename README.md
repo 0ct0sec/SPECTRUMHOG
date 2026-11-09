@@ -177,20 +177,26 @@ status and leave the primary receiver running. Use `--no-wifi` to disable
 the companion. `--band` still selects the AIO panorama; `--survey-band` and
 `--survey-channel` control the AC1200 independently.
 
-The experimental LIVE snapshot path is selected explicitly, after following
+The experimental snapshot path is selected explicitly, after following
 the [build, backup and validation procedure](docs/mediatek-snapshots.md):
 
 ```sh
-/usr/bin/python3 -m hog --radio mediatek --wifi-interface IFACE --frequency 5500
+/usr/bin/python3 -m hog --radio mediatek --wifi-interface IFACE                   # 5 GHz panorama
+/usr/bin/python3 -m hog --radio mediatek --wifi-interface IFACE --frequency 5500  # one 80 MHz snapshot
 ```
 
 This path refuses the stock driver before opening an I/Q node. Its initial
 code range is 5035–5965 MHz on a 5 MHz grid, with 80,003,200 samples/s,
 uncalibrated 14-bit levels and gaps between snapshots. This is an experimental
-code range, not validated board coverage. Panorama, raw recording, manual gain,
-BLE and VTX remain unavailable. The receiver registry supports serialized
-handoffs and per-receiver settings; no MediaTek route is admitted automatically
-from Wi-Fi scan coverage or from the presence of an I/Q device node.
+code range, not validated board coverage. The panorama stitches fifteen 60 MHz
+tiles, one snapshot each, from 5035 to 5935 MHz; LIVE shows one snapshot and
+flags the 20 MHz Wi-Fi channels it contains. Raw recording, manual gain,
+BLE and VTX remain unavailable. With an AIO v2 detected, or named with
+`--device` or `--serial`, the explicit session registers both receivers:
+frequency entry and the band keys (`1`, `2`) select the receiver, and the
+previous one stops before the next starts. Automatic launches never register
+the MediaTek route; Wi-Fi scan coverage and the presence of an I/Q device
+node do not admit it either.
 
 ### Standalone Wi-Fi view
 

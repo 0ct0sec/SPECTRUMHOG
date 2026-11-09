@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Receiver-specific tuning plans shared by the engine and terminal UI."""
 from dataclasses import dataclass
+import math
+from typing import Callable
 
 from .proto import RATE_HZ
 
@@ -27,6 +29,17 @@ class RadioProfile:
     # The C5's three-argument SPEC captures at most 16380 samples and does
     # not advertise that in LIMITS?; it answers ERR spec_args beyond it.
     snapshot_samples: int = 0
+    # Host FFTs put a bin centre at -fs/2; the display consumes bin edges.
+    fft_bin_centres: bool = False
+    level_reference: str = "relative dB"
+    raw_capture: bool = True
+    gain_control: bool = True
+    tune_grid_mhz: float = 0.0
+
+    def supports_frequency(self, mhz):
+        return (math.isfinite(mhz) and any(low <= mhz <= high for low, high in self.rx_windows)
+                and (not self.tune_grid_mhz or math.isclose(
+                    mhz / self.tune_grid_mhz, round(mhz / self.tune_grid_mhz), abs_tol=1e-9, rel_tol=0)))
 
 
 C5_BANDS = {
@@ -62,6 +75,7 @@ AIOV2_PROFILE = RadioProfile(
     tune_step=0.01, frequency_digits=6, modes=("PANO", "LIVE", "FM", "NFM", "AM", "ADSB"), continuous=False,
     capture_description="SPECTRUMHOG capture from AIO v2 RTL-SDR (signed I/Q, standard orientation)",
     live_period_s=0.04,
+    fft_bin_centres=True, level_reference="uncalibrated dBFS (CS8)",
 )
 
 
@@ -75,4 +89,57 @@ AC1200_PROFILE = RadioProfile(
     rates={0: 0}, rx_windows=(), bandwidths=(), default_band="2.4",
     tune_step=0, frequency_digits=0, modes=("WIFI",), continuous=False,
     capture_description="",
+    raw_capture=False, gain_control=False,
 )
+
+
+@dataclass(frozen=True)
+class ReceiverRoute:
+    """One independently configured receiver, admitted only after validation.
+
+    A resource identifies shared hardware (e.g. AC1200 survey and I/Q). It
+    does not broaden the profile's tuning windows or imply RF validation.
+    """
+    profile: RadioProfile
+    factory: Callable
+    validated: bool = False
+    resource: str = ""
+
+
+class ReceiverRegistry:
+    """Session catalogue, separate from the active hardware profile."""
+
+    def __init__(self, routes):
+        self.routes = tuple(routes)
+        keys = [route.profile.key for route in self.routes]
+        if not keys or len(keys) != len(set(keys)):
+            raise ValueError("receiver routes need distinct profile keys")
+        if any(not route.validated for route in self.routes):
+            raise ValueError("unvalidated receiver routes cannot be selected automatically")
+
+    @property
+    def profiles(self):
+        return tuple(route.profile for route in self.routes)
+
+    @property
+    def bands(self):
+        return tuple(dict.fromkeys(name for profile in self.profiles for name in profile.bands))
+
+    def get(self, key):
+        return next(route for route in self.routes if route.profile.key == key)
+
+    def resolve(self, *, frequency=None, band=None, mode=None, current=None):
+        """Resolve intent without touching hardware; prefer the current receiver."""
+        candidates = []
+        for route in self.routes:
+            profile = route.profile
+            if mode is not None and mode not in profile.modes:
+                continue
+            if band is not None and band not in profile.bands:
+                continue
+            if frequency is not None and not profile.supports_frequency(frequency):
+                continue
+            candidates.append(route)
+        if not candidates:
+            raise ValueError("no validated receiver route supports this frequency, band and mode")
+        return next((route for route in candidates if route.profile.key == current), candidates[0])

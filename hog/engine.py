@@ -36,7 +36,7 @@ import numpy as np
 
 from . import airband, aircraft, audio_buffer, audiorec, ble, ctcss, denoise, fm, measure, rds, rfauto, speech, video, voice
 from .proto import HogCancelled, HogError, HogProtocolError, HogTimeout, RATE_HZ, SURVEY_CHANNELS
-from .radios import C5_PROFILE, RadioProfile
+from .radios import C5_PROFILE, RadioProfile, ReceiverRegistry
 
 # Compatibility aliases for C5 callers and existing integrations.
 BANDS = C5_PROFILE.bands
@@ -159,19 +159,19 @@ def continuous_params(rate: int, nfft: int):
     return rate, nfft, max(1, min(16, 4096 // nfft))
 
 
-def snapshot_spectrum(sp, aiov2: bool) -> tuple:
+def snapshot_spectrum(sp, fft_bin_centres: bool) -> tuple:
     """dB bins and bin-edge bounds (MHz) of one snapshot spectrum.
 
     The residual LO spur sits in the centre bins. Host FFT bin zero is at
     -fs/2, while display and measurement bounds describe bin edges, so the
-    RTL-SDR's bounds shift by half a bin to align the centres without
+    host FFT bounds shift by half a bin to align the centres without
     resampling the FFT.
     """
     db = np.frombuffer(sp.bins, dtype="<i2").astype(float) / 100.0
     m = len(db) // 2
     db[m - 1:m + 2] = np.minimum(db[m - 1:m + 2], (db[m - 3] + db[m + 3]) / 2.0)
     fs = sp.rate_hz / 1e6
-    half_bin = fs / (2 * sp.nfft) if aiov2 else 0.0
+    half_bin = fs / (2 * sp.nfft) if fft_bin_centres else 0.0
     return db, sp.mhz - fs / 2.0 - half_bin, sp.mhz + fs / 2.0 - half_bin
 
 
@@ -183,6 +183,9 @@ def _clamp_gain(index: int, limits: tuple[int, int, int]) -> int:
 @dataclass
 class State:
     profile: RadioProfile = field(default_factory=lambda: C5_PROFILE)
+    receiver_profiles: tuple = ()
+    receiver_status: str = ""
+    acquisition_generation: int = 0
     mode: str = "PANO"
     band: str = "2.4"
     connected: bool = False
@@ -347,6 +350,14 @@ class Engine(threading.Thread):
         self.lock = lock
         self.cmds: queue.Queue = queue.Queue()
         self.radio = None
+        self.receivers = None
+        self._receiver_settings = {}
+        self._pending_route = None
+        self._route_blocked = False
+        self._ownership_uncertain = ""
+        self._survey_active = False
+        self._survey_deadline = 0.0
+        self._acquisition_cancel = threading.Event()
         self.wifi_worker = None
         self.stop_flag = False
         self.retry_s = 2.0
@@ -402,14 +413,201 @@ class Engine(threading.Thread):
         self._rf_denoiser = None
 
     # ------------------------------------------------------------ helpers
-    def configure_wifi(self, radio_factory):
+    def configure_receivers(self, routes):
+        """Install the validated session catalogue before the owner starts."""
+        if self.ident is not None or self.receivers is not None:
+            raise RuntimeError("configure receiver routes once, before starting hog")
+        registry = ReceiverRegistry(routes)
+        route = registry.get(self.state.profile.key)
+        self.receivers = registry
+        self.radio_factory = route.factory
+        with self.lock:
+            self.state.receiver_profiles = registry.profiles
+            self.state.receiver_status = "idle: %s" % route.profile.key
+
+    def _route_intent(self, cmd, args):
+        if self.receivers is None:
+            return None
+        s = self.state
+        if cmd in ("tune", "centre"):
+            frequency = float(args[0])
+            # Explicit frequency entry can leave an unsupported workflow.
+            mode = "LIVE" if cmd == "tune" else s.mode
+            return self.receivers.resolve(frequency=frequency, mode=mode, current=s.profile.key)
+        if cmd == "band":
+            return self.receivers.resolve(band=args[0], current=s.profile.key)
+        if cmd == "mode":
+            return self.receivers.resolve(mode=args[0], current=s.profile.key)
+        return None
+
+    def _save_receiver_settings(self):
+        s = self.state
+        names = ("mode", "band", "centre_mhz", "gain", "bandwidth", "rate", "nfft", "navg", "continuous")
+        self._receiver_settings[s.profile.key] = {name: getattr(s, name) for name in names}
+        self._receiver_settings[s.profile.key]["band_mhz"] = dict(s.band_mhz)
+
+    def _clear_receiver_history(self):
+        """No DSP result, pending command or RF estimate crosses a handoff."""
+        s = self.state
+        self._capture_pending.clear()
+        self._status_pending = False
+        self._led_pending = None
+        self._shapes.clear()
+        self._floor.clear()
+        self._floor_rx = None
+        self._rf_frequency = rfauto.FrequencyEstimate()
+        self._rf_gain = self._rf_gain_pending = self._rf_gain_applied = None
+        self._rf_denoiser = None
+        self._needs_sync = self._rx_dirty = False
+        self._spectrum_acquisition_error = ""
+        self._airband_buffer.clear()
+        with self.lock:
+            s.pano = s.pano_peak = s.live = s.live_peak = s.wf_acc = None
+            s.pano_measurement = s.live_measurement = None
+            s.pano_rows = s.live_rows = 0
+            s.wf_acquired_at = None
+            s.frames_per_s = s.sweeps_per_s = s.bytes_per_s = 0.0
+            s.occupancy.update(None, (), time.monotonic())
+            s.rf_gain_index = s.rf_level_dbfs = s.rf_afc_hz = s.rf_ppm_estimate = None
+            s.rf_ppm_channels = 0
+            s.aircraft_snapshot = None
+            s.aircraft_listen = False
+            s.radio_caps = frozenset()
+            s.radio_status = {}
+            s.gain_values = ()
+
+    def _handoff(self, route, cmd, args):
+        """Only the acquisition owner may close/open handles or publish profiles."""
+        s = self.state
+        if self._streaming:
+            self._pending_route = (route, cmd, args)
+            return True  # Let the stream's finally block drain and stop first.
+        requested_mode = s.mode
+        self._save_receiver_settings()
+        self._route_blocked = False
+        self._survey_active = False
+        with self.lock:
+            s.acquisition_generation += 1
+            s.receiver_status = "switching %s -> %s" % (s.profile.key, route.profile.key)
+            s.connected = False
+        try:
+            self._cancel_airband_replay()
+            self._stop_streams()
+            # Close is a barrier, not a best-effort hint. If it fails, the
+            # destination must not start on potentially shared USB hardware.
+            self._close_receiver()
+            self._acquisition_cancel.clear()
+            self._clear_receiver_history()
+            self._prepare_route_resource(route)
+            with self.lock:
+                profile = route.profile
+                s.profile = profile
+                defaults = dict(mode="LIVE" if "LIVE" in profile.modes else profile.modes[0],
+                                band=profile.default_band, centre_mhz=band_default_mhz(profile.default_band, profile.bands),
+                                gain=None, bandwidth=profile.bandwidths[0] if profile.bandwidths else 0,
+                                rate=next(iter(profile.rates)), nfft=1024, navg=4, continuous=False,
+                                band_mhz={})
+                defaults.update(self._receiver_settings.get(profile.key, {}))
+                for name, value in defaults.items():
+                    setattr(s, name, value)
+                if cmd in ("tune", "centre"):
+                    s.centre_mhz = tuned_mhz(args[0], profile)
+                    s.mode = "LIVE" if cmd == "tune" else requested_mode
+                elif cmd == "band":
+                    s.band = args[0]
+                    s.centre_mhz = s.band_mhz.get(s.band, band_default_mhz(s.band, profile.bands))
+                    s.mode = "PANO" if "PANO" in profile.modes else "LIVE"
+                s.navg = min(s.navg, max(snapshot_averages(s.nfft, profile)))
+                plan = profile.bands[s.band]
+                s.pano_f0, s.pano_f1 = float(plan["f0"]), float(plan["f1"])
+            self.radio_factory = route.factory
+            if cmd == "mode":
+                self._apply("mode", args)
+            self._connect()
+        except (HogError, OSError) as exc:
+            self._route_blocked = True
+            with self.lock:
+                s.connected = False
+                s.pano = s.pano_peak = s.live = s.live_peak = s.wf_acc = None
+                s.receiver_status = "handoff failed: %s" % route.profile.key
+                s.error = "%s: %s" % (s.receiver_status, exc)
+            self.log(s.error)
+        return True
+
+    def _close_receiver(self):
+        if self._ownership_uncertain:
+            raise HogError("receiver stop unconfirmed; recover the device and restart: " + self._ownership_uncertain)
+        if self.radio is not None:
+            try:
+                self.radio.close()
+            except (HogError, OSError) as exc:
+                self._ownership_uncertain = str(exc)
+                raise
+            self.radio = None
+
+    def _prepare_route_resource(self, route):
+        if self.wifi_worker is None:
+            return
+        if route.resource == "ac1200":
+            if not self.wifi_worker.suspend(timeout=2.0):
+                raise HogError("AC1200 survey has not confirmed completion; I/Q remains stopped")
+        else:
+            self.wifi_worker.resume()
+
+    def _wifi_conflicts(self):
+        return self.receivers is not None and (
+            self._survey_active or self.receivers.get(self.state.profile.key).resource == "ac1200")
+
+    def _routed_survey(self, command, args):
+        """Lend AC1200 to an explicit survey, then restore the selected route."""
+        try:
+            if not self._survey_active:
+                with self.lock:
+                    self.state.acquisition_generation += 1
+                    self.state.connected = False
+                    self.state.receiver_status = "AC1200 survey; spectrum idle"
+                self._stop_streams()
+                self._close_receiver()
+                self._acquisition_cancel.clear()
+                self._clear_receiver_history()
+                self._survey_active = True
+                self._route_blocked = False
+                self._survey_deadline = time.monotonic() + 185.0
+                self.wifi_worker.resume()
+            self.wifi_worker.post(command, *args)
+        except (HogError, OSError) as exc:
+            self._route_blocked = True
+            with self.lock:
+                self.state.error = "survey handoff failed: %s" % exc
+        return True
+
+    def _finish_routed_survey(self):
+        if not self._survey_active:
+            return
+        if not self.wifi_worker.activity_done.is_set():
+            if time.monotonic() < self._survey_deadline:
+                return
+            self._route_blocked = True
+            self._survey_active = False
+            with self.lock:
+                self.state.error = "survey did not confirm completion; I/Q remains stopped"
+            return
+        self._survey_active = False
+        try:
+            self._connect()  # Resource barrier proves the Wi-Fi owner released.
+        except (HogError, OSError) as exc:
+            self._route_blocked = True
+            with self.lock:
+                self.state.error = "survey restore failed: %s" % exc
+
+    def configure_wifi(self, radio_factory, *, auto_scan=True):
         """Attach the independent Wi-Fi receiver before starting the engine."""
         if self.ident is not None or self.wifi_worker is not None:
             raise RuntimeError("configure the Wi-Fi receiver once, before starting hog")
         if self.state.profile.key != "aiov2":
             raise ValueError("a companion Wi-Fi receiver requires the AIO v2 profile")
         from .wifi_worker import WiFiWorker
-        self.wifi_worker = WiFiWorker(radio_factory, self.state, self.lock)
+        self.wifi_worker = WiFiWorker(radio_factory, self.state, self.lock, auto_scan=auto_scan)
         with self.lock:
             self.state.wifi_enabled = True
 
@@ -425,7 +623,7 @@ class Engine(threading.Thread):
 
     def post(self, cmd: str, *args):
         wifi_command = self._wifi_command(cmd)
-        if wifi_command is not None:
+        if wifi_command is not None and (not self._wifi_conflicts() or wifi_command == "control"):
             # Wi-Fi never waits for an AIO read or asks its stream to stop.
             return self.wifi_worker.post(wifi_command, *args)
         if cmd == "quit":
@@ -435,6 +633,19 @@ class Engine(threading.Thread):
             if self.wifi_worker is not None:
                 self.wifi_worker.post("quit")
         request = _Command(cmd, args)
+        if self.receivers is not None and cmd in ("tune", "centre", "band", "mode"):
+            # Reject gaps before invalidating a perfectly good acquisition.
+            # Generation advances at request time so a slow old snapshot
+            # cannot publish while its handoff waits in this queue.
+            with self.lock:
+                try:
+                    route = self._route_intent(cmd, args)
+                except (ValueError, TypeError, IndexError):
+                    route = None
+                if route is not None:
+                    self.state.acquisition_generation += 1
+                    if route.profile.key != self.state.profile.key and not self._streaming:
+                        self._acquisition_cancel.set()
         self.cmds.put(request)
         return request.done
 
@@ -455,6 +666,10 @@ class Engine(threading.Thread):
                     # route input using the mode the engine actually kept.
                     if isinstance(request, _Command):
                         request.done.set()
+                if self._pending_route is not None:
+                    # Resolve later intent against the destination profile,
+                    # after the running stream's finally block has stopped.
+                    break
         except queue.Empty:
             pass
         self._refresh_airband_buffer()
@@ -525,8 +740,19 @@ class Engine(threading.Thread):
     def _apply(self, cmd: str, args) -> bool:
         wifi_command = self._wifi_command(cmd)
         if wifi_command is not None:
+            if self._wifi_conflicts() and wifi_command != "control":
+                return self._routed_survey(wifi_command, args)
             self.wifi_worker.post(wifi_command, *args)
             return False  # The primary acquisition has no work to interrupt.
+        if self.receivers is not None and cmd in ("tune", "centre", "band", "mode"):
+            try:
+                route = self._route_intent(cmd, args)
+            except (ValueError, TypeError, IndexError) as exc:
+                with self.lock:
+                    self.state.error = str(exc)
+                return False
+            if route.profile.key != self.state.profile.key or self._route_blocked:
+                return self._handoff(route, cmd, args)
         if self.state.profile.key == "ac1200":
             if cmd not in ("mode", "survey_control", "wifi_select", "radio_status", "quit"):
                 with self.lock:
@@ -552,16 +778,16 @@ class Engine(threading.Thread):
             if resolved is None:
                 return False
             cmd, value = resolved
-            args = (value,)
+            return self._apply(cmd, (value,))
         s = self.state
         if cmd == "band_next":
-            names = tuple(s.profile.bands)
+            names = self.receivers.bands if self.receivers else tuple(s.profile.bands)
             index = names.index(s.band) if s.band in names else -1
             return self._apply("band", (names[(index + 1) % len(names)],))
         if cmd == "tune":
             if s.mode == "ADSB":
                 return self._apply("centre", args)
-            if not rx_tunable(float(args[0]), s.profile.rx_windows):
+            if not s.profile.supports_frequency(float(args[0])):
                 return False
             mhz = tuned_mhz(args[0], s.profile)
             changed = False
@@ -580,6 +806,10 @@ class Engine(threading.Thread):
         if self._needs_sync:
             self._rx_dirty = True
         try:
+            if cmd == "capture" and not s.profile.raw_capture:
+                raise HogError("raw recording is not supported by this receiver's sample format")
+            if cmd == "gain" and not s.profile.gain_control:
+                raise HogError("this receiver has no validated gain control")
             requested_mode = args[0] if cmd == "mode" else "VTX" if cmd.startswith("vtx_") and cmd != "vtx_close" else None
             if requested_mode and requested_mode not in s.profile.modes:
                 raise HogError("%s does not support %s mode" % (s.profile.key, requested_mode))
@@ -971,7 +1201,7 @@ class Engine(threading.Thread):
                     if float(args[0]) != aircraft.FREQUENCY_MHZ:
                         raise HogError("Aircraft reception stays at 1090 MHz; press 3 for live tuning")
                     return False
-                if not rx_tunable(float(args[0]), s.profile.rx_windows):
+                if not s.profile.supports_frequency(float(args[0])):
                     raise HogError("frequency is outside the receiver")
                 if s.mode == "FM":
                     if not 88 <= float(args[0]) <= 108:
@@ -1174,7 +1404,9 @@ class Engine(threading.Thread):
         if self.state.profile.key == "ac1200":
             return  # A Wi-Fi scan device has no raw-I/Q gain or bandwidth control.
         try:
-            if gain is None:
+            if not self.state.profile.gain_control:
+                pass
+            elif gain is None:
                 self.radio.gain_hardware()
             else:
                 self.radio.gain_manual(int(gain))
@@ -1185,7 +1417,8 @@ class Engine(threading.Thread):
         except HogError as e:
             self.log("gain not restored: %s" % e)
         try:
-            self.radio.bandwidth(int(bandwidth))
+            if self.state.profile.bandwidths:
+                self.radio.bandwidth(int(bandwidth))
         except (HogTimeout, HogProtocolError, OSError):
             self._rx_dirty = True
             raise
@@ -1195,6 +1428,12 @@ class Engine(threading.Thread):
     def _apply_deferred(self):
         """Send what arrived while a stream was running. Errors go to the
         serve loop like any other command's."""
+        if self._pending_route is not None:
+            route, cmd, args = self._pending_route
+            self._pending_route = None
+            self._handoff(route, cmd, args)
+            self._drain_cmds()
+            return
         if self._rf_gain_applied is not None and self.state.mode not in STREAM_MODES:
             # Automatic gain left the tuner on a manual index for its
             # stream. The snapshot modes expect what the state says.
@@ -1251,15 +1490,22 @@ class Engine(threading.Thread):
         """Open a radio, replacing one that has stopped answering."""
         self._stop_streams()
         old = self.radio
-        self.radio = None
-        if old is not None:
+        if self.receivers is not None or self.state.profile.key == "mediatek":
+            self._close_receiver()
+        elif old is not None:
+            self.radio = None
             try:
                 old.close()
             except Exception:  # noqa: BLE001
                 pass
+        if self.receivers is not None:
+            self._prepare_route_resource(self.receivers.get(self.state.profile.key))
+        self._acquisition_cancel.clear()
         self.radio = self.radio_factory()
-        self.radio.cancelled = lambda: self.stop_flag
+        self.radio.cancelled = lambda: self.stop_flag or self._acquisition_cancel.is_set()
         info = self.radio.open()
+        if self.stop_flag:
+            raise HogCancelled()
         try:
             temp = self.radio.temperature()
         except (HogTimeout, HogProtocolError):
@@ -1267,6 +1513,8 @@ class Engine(threading.Thread):
         except HogError:
             temp = None
         profile = getattr(self.radio, "profile", C5_PROFILE)
+        if self.receivers is not None and profile != self.state.profile:
+            raise HogError("opened receiver does not match the selected route")
         if (isinstance(profile, RadioProfile) and self.state.mode == "ADSB"
                 and "ADSB" not in profile.modes):
             # A replacement receiver can force a mode change without passing
@@ -1294,7 +1542,7 @@ class Engine(threading.Thread):
                 s.occupancy.update(None, (), time.monotonic())
                 self._shapes.clear()
                 self._floor.clear()
-            s.connected = True
+            s.connected = False
             s.error = ""
             s.aircraft_error = ""
             self._spectrum_acquisition_error = ""
@@ -1338,6 +1586,10 @@ class Engine(threading.Thread):
         self._rx_dirty = False
         self._needs_sync = False
         self._bytes_mark = (time.monotonic(), self.radio.bytes_in)
+        with self.lock:
+            s.connected = True
+            if self.receivers is not None:
+                s.receiver_status = "active: %s" % s.profile.key
 
     # ------------------------------------------------------------ main loop
     def run(self):
@@ -1346,8 +1598,20 @@ class Engine(threading.Thread):
             if self.wifi_worker is not None and not self.stop_flag:
                 self.wifi_worker.start()
             while not self.stop_flag:
+                if self._survey_active:
+                    self._finish_routed_survey()
+                    self._wait(0.1)
+                    continue
+                if self._route_blocked:
+                    self._wait(0.1)
+                    continue
                 try:
                     self._connect()
+                except HogCancelled:
+                    if self.stop_flag:
+                        break
+                    self._drain_cmds()
+                    continue
                 except (HogError, OSError) as e:
                     with self.lock:
                         s.connected = False
@@ -1398,6 +1662,12 @@ class Engine(threading.Thread):
                 if self._needs_sync:
                     raise HogTimeout("radio reply still needs resync")
                 self._apply_deferred()
+                if self._survey_active:
+                    self._finish_routed_survey()
+                    self._drain_cmds(0.1)
+                    continue
+                if self.receivers is not None and not s.connected:
+                    return True
                 # Pause freezes the sweeping modes. A survey is the command the
                 # operator just asked for, so it still runs and then returns
                 # to whatever was on screen.
@@ -1468,7 +1738,12 @@ class Engine(threading.Thread):
                 self._drain_cmds(0.0)
             except HogCancelled:
                 self._stop_streams()
-                return False
+                if self.stop_flag or self.receivers is None:
+                    return False
+                self._drain_cmds()
+                if not s.connected:
+                    return True
+                continue
             except (HogTimeout, HogProtocolError) as e:
                 self._stop_streams()
                 self._needs_sync = True
@@ -2319,6 +2594,7 @@ class Engine(threading.Thread):
 
     def _pano_once(self):
         s = self.state
+        generation, radio, profile = s.acquisition_generation, self.radio, s.profile
         plan = s.profile.bands[s.band]
         c0, c1, step = plan["centres"]
         nfft, rate = plan["nfft"], plan["rate"]
@@ -2329,6 +2605,8 @@ class Engine(threading.Thread):
         acquired_at = time.monotonic()
         dt = acquired_at - t
         if not steps:
+            return
+        if (generation, radio, profile) != (s.acquisition_generation, self.radio, s.profile):
             return
         parts = []
         for st in steps:
@@ -2341,7 +2619,7 @@ class Engine(threading.Thread):
             offsets = (np.arange(nfft) - nfft / 2) * (st.rate_hz / 1e6) / nfft
             # AIO tiles are sampled at the centres of their displayed bins;
             # retain the existing C5 grid and passband correction unchanged.
-            bin_offset = 0.5 if s.profile.key == "aiov2" else 0.0
+            bin_offset = 0.5 if s.profile.fft_bin_centres else 0.0
             tile = ((np.arange(keep) + bin_offset) / keep - 0.5) * step
             seg = np.interp(tile, offsets, db)
             parts.append(seg)
@@ -2363,6 +2641,8 @@ class Engine(threading.Thread):
         f0 = steps[0].mhz - step / 2.0
         f1 = steps[-1].mhz + step / 2.0
         with self.lock:
+            if self.stop_flag or (generation, radio, profile) != (s.acquisition_generation, self.radio, s.profile):
+                return
             s.pano = pano
             s.pano_f0, s.pano_f1 = f0, f1
             s.pano_rows += 1
@@ -2374,6 +2654,7 @@ class Engine(threading.Thread):
 
     def _live_once(self):
         s = self.state
+        token = (s.acquisition_generation, self.radio, s.profile, s.centre_mhz, s.rate, s.nfft, s.navg)
         self.radio.set_freq(tuned_mhz(s.centre_mhz, s.profile))
         t = time.monotonic()
         sp = self.radio.spec(s.rate, s.nfft, s.navg)
@@ -2382,8 +2663,12 @@ class Engine(threading.Thread):
         # The profile's period paces receivers whose snapshot returns in a few
         # milliseconds; the displayed rate is the paced one.
         period = max(dt, s.profile.live_period_s)
-        db, f0, f1 = snapshot_spectrum(sp, s.profile.key == "aiov2")
+        db, f0, f1 = snapshot_spectrum(sp, s.profile.fft_bin_centres)
         with self.lock:
+            if token != (s.acquisition_generation, self.radio, s.profile, s.centre_mhz, s.rate, s.nfft, s.navg):
+                return
+            if self.stop_flag:
+                return
             s.live = db
             s.live_f0, s.live_f1 = f0, f1
             s.live_rows += 1
@@ -2727,6 +3012,8 @@ class Engine(threading.Thread):
 
     def _capture(self, n: int, centre_mhz=None, rate=None):
         s = self.state
+        if not s.profile.raw_capture:
+            raise HogError("raw recording is not supported by this receiver's sample format")
         with self.lock:
             centre = tuned_mhz(s.centre_mhz if centre_mhz is None else centre_mhz, s.profile)
             rate = s.rate if rate is None else rate
@@ -2764,6 +3051,8 @@ class Engine(threading.Thread):
 
     def _save_capture(self, cap, captured_at):
         s = self.state
+        if not s.profile.raw_capture or len(cap.iq) != cap.n * 2:
+            raise HogError("CS8 recording requires exactly two signed bytes per complex sample")
         os.makedirs("captures", exist_ok=True)
         stamp = captured_at.strftime("%Y%m%d-%H%M%S")
         stem = os.path.join("captures", "hog_%sMHz_%sMSps_%s" % (format(cap.mhz, ".9g"), format(cap.rate_hz / 1_000_000, "g"), stamp))

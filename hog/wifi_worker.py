@@ -32,7 +32,7 @@ class WiFiWorker(threading.Thread):
 
     max_pending = 128
 
-    def __init__(self, radio_factory, state, lock):
+    def __init__(self, radio_factory, state, lock, *, auto_scan=True):
         super().__init__(name="hog-wifi", daemon=True)
         self.radio_factory = radio_factory
         self.state = state
@@ -43,10 +43,37 @@ class WiFiWorker(threading.Thread):
         self._stop_requested = threading.Event()
         self._condition = threading.Condition()
         self._commands = collections.deque()
-        self._want_scan = True
+        self.auto_scan = auto_scan
+        self._want_scan = auto_scan
         self._want_status = False
+        self._suspended = threading.Event()
+        self._released = threading.Event()
+        self._unsafe_scan = False
+        self.activity_done = threading.Event()
+        if not auto_scan:
+            self.activity_done.set()
+        with self.lock:
+            self.state.wifi_status = {"idle": not auto_scan}
         self._next_connect = 0.0
         self._next_health = 0.0
+
+    def suspend(self, timeout=2.0):
+        """Wait for completed scanning and closed ownership; never infer a
+        stopped kernel scan from cancelling an iw process. A timeout leaves
+        I/Q blocked and lets the scan finish under its original owner.
+        """
+        self._suspended.set()
+        with self._condition:
+            self._condition.notify_all()
+        if self.ident is None and self.radio is None:
+            self._released.set()
+        return self._released.wait(timeout)
+
+    def resume(self):
+        self._released.clear()
+        self._suspended.clear()
+        with self._condition:
+            self._condition.notify_all()
 
     def post(self, name, *args):
         """Acknowledge applied intent, not scan completion; quit cancels reads."""
@@ -67,6 +94,8 @@ class WiFiWorker(threading.Thread):
                 overflow = True
                 request.done.set()
             else:
+                if name in ("scan", "select", "status"):
+                    self.activity_done.clear()
                 self._commands.append(request)
                 self._condition.notify()
         if overflow:
@@ -91,7 +120,7 @@ class WiFiWorker(threading.Thread):
             try:
                 radio.close()
             except Exception:  # noqa: BLE001 - cleanup must not strand the other receiver
-                pass
+                self._unsafe_scan = True
         with self.lock:
             self.state.wifi_connected = False
             self.state.survey_running = False
@@ -113,7 +142,8 @@ class WiFiWorker(threading.Thread):
             self.state.wifi_status = {}
             self.state.wifi_status_time = 0.0
             self.state.wifi_error = ""
-        self._want_scan = self._want_status = True
+        self._want_scan = self._want_scan or self.auto_scan
+        self._want_status = True
         self._next_health = time.monotonic() + self.health_period_s
         self._log("connected: %s" % self.state.wifi_device)
 
@@ -197,7 +227,9 @@ class WiFiWorker(threading.Thread):
             s.survey_running = True
             s.wifi_error = ""
         try:
+            self._unsafe_scan = True
             result = self.radio.survey(dwell, band, channel=channel)
+            self._unsafe_scan = False
             best = {}
             for ap in result["aps"]:
                 identity = (ap[0], ap[1])
@@ -225,7 +257,18 @@ class WiFiWorker(threading.Thread):
                 self._drain()
                 if self._stop_requested.is_set():
                     break
+                if self._suspended.is_set():
+                    self._close()
+                    if not self._unsafe_scan:
+                        self._released.set()
+                    with self.lock:
+                        self.state.wifi_status = {"idle": True}
+                    self._drain(0.1)
+                    continue
                 if self.radio is None:
+                    if not self.auto_scan and not self._want_scan and not self._want_status:
+                        self._drain(0.1)
+                        continue
                     wait = self._next_connect - time.monotonic()
                     if wait > 0:
                         self._drain(min(wait, 0.1))
@@ -264,6 +307,13 @@ class WiFiWorker(threading.Thread):
                     self._error(exc)  # Permission, timeout and busy failures need an explicit rescan.
                 except Exception as exc:  # noqa: BLE001 - a Wi-Fi bug must not stop the other radio
                     self._error("internal error: %s: %s" % (type(exc).__name__, exc))
+                if not self.auto_scan and not self._want_scan and not self._want_status:
+                    self._close()
+                    with self.lock:
+                        self.state.wifi_status["idle"] = True
+                with self._condition:
+                    if not self._want_scan and not self._want_status and not self._commands:
+                        self.activity_done.set()
                 self._drain(0.1)
         finally:
             self._stop_requested.set()

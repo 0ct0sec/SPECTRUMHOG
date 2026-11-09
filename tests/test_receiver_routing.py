@@ -1,0 +1,342 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Ownership, settings and publication barriers across receiver handoffs."""
+from dataclasses import replace
+import threading
+import time
+import unittest
+from unittest.mock import Mock
+
+import numpy as np
+
+from hog.engine import Engine, State
+from hog.proto import DeviceInfo, HogCancelled, HogError, Spectrum
+from hog.radios import AIOV2_PROFILE, ReceiverRegistry, ReceiverRoute
+from hog.wifi_worker import WiFiWorker
+
+
+WIDE = replace(AIOV2_PROFILE, key="test-wide", bands={
+    "5": {"name": "5 GHz", "f0": 5035, "f1": 5965}},
+    default_band="5", rates={0: 80_003_200}, rx_windows=((5035, 5965),),
+    modes=("LIVE",), tune_step=5, snapshot_samples=8192,
+    raw_capture=False, gain_control=False, live_period_s=0.01)
+
+
+class Radio:
+    bytes_in = 0
+    port_name = "fixture"
+
+    def __init__(self, profile, events):
+        self.profile, self.events = profile, events
+        self.frequency = None
+        self.cancelled = lambda: False
+        self.frames = 0
+
+    def open(self):
+        self.events.append((self.profile.key, "open"))
+        return DeviceInfo(family=self.profile.key, limits={"gain": [0, 84, 1]})
+
+    def close(self):
+        self.events.append((self.profile.key, "close"))
+
+    def temperature(self):
+        return None
+
+    def gain_hardware(self):
+        pass
+
+    def gain_manual(self, gain):
+        self.events.append((self.profile.key, "gain", gain))
+
+    def bandwidth(self, value):
+        pass
+
+    def set_freq(self, frequency):
+        self.frequency = frequency
+
+    def spec(self, rate, nfft, navg):
+        self.frames += 1
+        return Spectrum(self.frequency, nfft, self.profile.rates[rate],
+                        np.full(nfft, -5000, dtype="<i2").tobytes())
+
+
+class SurveyRadio(Radio):
+    channels = ((5, 36, 5180),)
+
+    def __init__(self, events):
+        super().__init__(replace(WIDE, key="wifi"), events)
+        self.started = threading.Event()
+        self.release = threading.Event()
+
+    def hog_status(self):
+        return {"interface": "fixture"}
+
+    def survey(self, *args, **kwargs):
+        self.events.append(("wifi", "scan"))
+        self.started.set()
+        while not self.release.wait(0.01):
+            if self.cancelled():
+                raise HogCancelled()
+        return {"aps": [("00:11:22:33:44:55", 5180, -50, 20, "fixture")]}
+
+
+class RoutingTests(unittest.TestCase):
+    def make_engine(self, *, wide_factory=None, wifi_resource=""):
+        events = []
+        aio = Radio(AIOV2_PROFILE, events)
+        wide = Radio(WIDE, events)
+        state = State(profile=AIOV2_PROFILE, mode="LIVE", band="fm", centre_mhz=98)
+        engine = Engine(lambda: aio, state, threading.Lock())
+        engine.configure_receivers((ReceiverRoute(AIOV2_PROFILE, lambda: aio, validated=True),
+                                   ReceiverRoute(WIDE, wide_factory or (lambda: wide), validated=True, resource=wifi_resource)))
+        return engine, aio, wide, events
+
+    def wait_for(self, predicate):
+        end = time.monotonic() + 3
+        while not predicate() and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertTrue(predicate())
+
+    def test_registry_refuses_unvalidated_routes_and_unsupported_modes(self):
+        with self.assertRaisesRegex(ValueError, "unvalidated"):
+            ReceiverRegistry([ReceiverRoute(WIDE, lambda: None, validated=False)])
+        registry = ReceiverRegistry([ReceiverRoute(AIOV2_PROFILE, lambda: None, validated=True), ReceiverRoute(WIDE, lambda: None, validated=True)])
+        for frequency, mode in ((2500, "LIVE"), (5180, "FM"), (float("nan"), "LIVE")):
+            with self.subTest(frequency=frequency, mode=mode), self.assertRaises(ValueError):
+                registry.resolve(frequency=frequency, mode=mode)
+
+    def test_close_precedes_open_and_settings_do_not_cross_profiles(self):
+        engine, aio, wide, events = self.make_engine()
+        engine._connect()
+        engine._apply("rate", (2,))
+        engine._apply("gain", (35,))
+        engine._apply("nfft", (512,))
+        engine._apply("navg", (8,))
+        engine._capture_pending.append((256, 98, 2))
+        engine.state.live = np.ones(3)
+        engine.state.rf_ppm_estimate = 3.2
+        engine._apply("tune", (5180,))
+        self.assertLess(events.index(("aiov2", "close")), events.index(("test-wide", "open")))
+        self.assertIs(engine.state.profile, WIDE)
+        self.assertEqual((engine.state.rate, engine.state.gain, engine.state.nfft, engine.state.navg), (0, None, 1024, 4))
+        self.assertIsNone(engine.state.live)
+        self.assertIsNone(engine.state.rf_ppm_estimate)
+        self.assertFalse(engine._capture_pending)
+        engine._apply("tune", (99.5,))
+        self.assertEqual((engine.state.rate, engine.state.gain, engine.state.nfft, engine.state.navg), (2, 35, 512, 8))
+        self.assertEqual(engine.state.centre_mhz, 99.5)
+        self.assertIs(engine.state.profile, AIOV2_PROFILE)
+
+    def test_gap_rejection_preserves_source_and_its_frame(self):
+        engine, aio, _, events = self.make_engine()
+        engine._connect()
+        engine.state.live = frame = np.ones(3)
+        generation = engine.state.acquisition_generation
+        done = engine.post("tune", 3000)
+        engine._drain_cmds()
+        self.assertTrue(done.is_set())
+        self.assertIs(engine.radio, aio)
+        self.assertIs(engine.state.live, frame)
+        self.assertEqual(generation, engine.state.acquisition_generation)
+        self.assertNotIn(("aiov2", "close"), events)
+        self.assertIn("no validated receiver", engine.state.error)
+
+    def test_failed_destination_is_explicit_and_never_relabels_source_frame(self):
+        def missing():
+            raise HogError("adapter missing")
+        engine, _, _, events = self.make_engine(wide_factory=missing)
+        engine._connect()
+        engine.state.live = np.ones(10)
+        engine._apply("tune", (5180,))
+        self.assertFalse(engine.state.connected)
+        self.assertIsNone(engine.state.live)
+        self.assertEqual(engine.state.profile, WIDE)
+        self.assertIn("adapter missing", engine.state.error)
+        self.assertTrue(engine._route_blocked)
+        self.assertIn(("aiov2", "close"), events)
+        engine._apply("tune", (98,))
+        self.assertTrue(engine.state.connected)
+        self.assertFalse(engine._route_blocked)
+
+    def test_unconfirmed_close_never_opens_destination(self):
+        engine, aio, _, events = self.make_engine()
+        engine._connect()
+        aio.close = Mock(side_effect=HogError("stop unconfirmed"))
+        engine._apply("tune", (5180,))
+        self.assertNotIn(("test-wide", "open"), events)
+        self.assertFalse(engine.state.connected)
+        self.assertIn("stop unconfirmed", engine.state.error)
+        # A second close may be a no-op after the backend drops its fd; that
+        # cannot establish a device stop or authorize another receiver.
+        aio.close.side_effect = None
+        engine._apply("tune", (5180,))
+        self.assertNotIn(("test-wide", "open"), events)
+        self.assertIn("recover the device", engine.state.error)
+
+    def test_mode_handoff_uses_destination_workflow_initialization(self):
+        for mode, expected in (("FM", 98.0), ("ADSB", 1090.0)):
+            with self.subTest(mode=mode):
+                engine, _, _, _ = self.make_engine()
+                engine._connect()
+                engine._apply("tune", (121.5,))
+                engine._apply("tune", (5180,))
+                engine._apply("mode", (mode,))
+                self.assertEqual((engine.state.profile.key, engine.state.mode, engine.state.centre_mhz),
+                                 ("aiov2", mode, expected))
+
+    def test_slow_old_frame_is_discarded_at_request_time_even_when_returning_to_same_frequency(self):
+        engine, aio, _, _ = self.make_engine()
+        engine._connect()
+        original = aio.spec
+        def delayed(*args):
+            result = original(*args)
+            engine.post("tune", 5180)
+            engine.post("tune", 98)
+            return result
+        aio.spec = delayed
+        engine._live_once()
+        self.assertIsNone(engine.state.live)
+        engine._drain_cmds()
+        self.assertEqual((engine.state.profile.key, engine.state.centre_mhz), ("aiov2", 98))
+        self.assertIsNone(engine.state.live)
+
+    def test_handoff_cancellation_does_not_quit_engine(self):
+        engine, aio, wide, _ = self.make_engine()
+        began = threading.Event()
+        def blocked(*_):
+            began.set()
+            end = time.monotonic() + 2
+            while not aio.cancelled() and time.monotonic() < end:
+                time.sleep(0.005)
+            raise HogCancelled()
+        aio.spec = blocked
+        engine.start()
+        try:
+            self.assertTrue(began.wait(2))
+            self.assertTrue(engine.post("tune", 5180).wait(2))
+            self.wait_for(lambda: wide.frames > 1)
+            self.assertTrue(engine.is_alive())
+            self.assertFalse(engine.stop_flag)
+        finally:
+            engine.post("quit")
+            engine.join(3)
+        self.assertFalse(engine.is_alive())
+
+    def test_stream_handoff_waits_for_its_finally_cleanup(self):
+        engine, _, _, events = self.make_engine()
+        engine._connect()
+        engine._streaming = True
+        self.assertTrue(engine._apply("tune", (5180,)))
+        self.assertNotIn(("aiov2", "close"), events)
+        engine._streaming = False
+        engine._apply_deferred()
+        self.assertIn(("test-wide", "open"), events)
+
+    def test_streamed_opposing_route_requests_keep_queue_order_and_latest_intent(self):
+        engine, _, _, events = self.make_engine()
+        engine._connect()
+        engine._streaming = True
+        engine.post("tune", 5180)
+        engine.post("tune", 98)
+        engine._drain_cmds()
+        self.assertNotIn(("test-wide", "open"), events)
+        engine._streaming = False
+        engine._apply_deferred()
+        self.assertEqual((engine.state.profile.key, engine.state.centre_mhz), ("aiov2", 98))
+        self.assertIsNone(engine._pending_route)
+        self.assertTrue(engine.cmds.empty())
+
+    def test_global_band_navigation_selects_live_for_snapshot_only_receiver(self):
+        engine, _, _, _ = self.make_engine()
+        engine._connect()
+        engine.state.band = "ism"
+        engine._apply("band_next", ())
+        self.assertEqual((engine.state.profile.key, engine.state.band, engine.state.mode), ("test-wide", "5", "LIVE"))
+        engine._apply("band_next", ())
+        self.assertEqual((engine.state.profile.key, engine.state.band, engine.state.mode), ("aiov2", "fm", "PANO"))
+
+    def test_unsupported_capture_and_gain_never_touch_snapshot_hardware(self):
+        engine, _, wide, _ = self.make_engine()
+        engine._connect()
+        engine._apply("tune", (5180,))
+        wide.capture = Mock()
+        wide.gain_manual = Mock()
+        engine._apply("capture", (1024,))
+        self.assertIn("sample format", engine.state.error)
+        engine._apply("gain", (12,))
+        self.assertIn("no validated gain", engine.state.error)
+        wide.capture.assert_not_called()
+        wide.gain_manual.assert_not_called()
+
+    def test_unknown_scan_completion_blocks_snapshot_open(self):
+        engine, _, _, events = self.make_engine(wifi_resource="ac1200")
+        engine._connect()
+        engine.wifi_worker = Mock()
+        engine.wifi_worker.suspend.return_value = False
+        engine._apply("tune", (5180,))
+        self.assertNotIn(("test-wide", "open"), events)
+        self.assertIn("survey has not confirmed", engine.state.error)
+        self.assertFalse(engine.state.connected)
+
+    def test_lazy_wifi_never_opens_until_explicit_scan_and_then_returns_idle(self):
+        events = []
+        radio = SurveyRadio(events)
+        radio.release.set()
+        factory = Mock(return_value=radio)
+        worker = WiFiWorker(factory, State(), threading.Lock(), auto_scan=False)
+        worker.start()
+        try:
+            self.assertTrue(worker.post("control", "b").wait(1))
+            factory.assert_not_called()
+            worker.post("scan")
+            self.assertTrue(radio.started.wait(1))
+            self.assertTrue(worker.activity_done.wait(1))
+            self.assertEqual(events.count(("wifi", "scan")), 1)
+            self.assertIn(("wifi", "close"), events)
+            self.assertTrue(worker.state.wifi_status["idle"])
+        finally:
+            worker.post("quit")
+            worker.join(2)
+        self.assertFalse(worker.is_alive())
+
+    def test_survey_lends_the_snapshot_adapter_and_restores_it_after_confirmed_completion(self):
+        engine, _, wide, events = self.make_engine(wifi_resource="ac1200")
+        wifi = SurveyRadio(events)
+        engine.configure_wifi(lambda: wifi, auto_scan=False)
+        engine.start()
+        try:
+            self.assertTrue(engine.post("tune", 5180).wait(2))
+            self.wait_for(lambda: wide.frames >= 2)
+            engine.post("wifi_scan")
+            self.assertTrue(wifi.started.wait(2))
+            self.assertLess(events.index(("test-wide", "close")), events.index(("wifi", "scan")))
+            self.assertFalse(engine.state.connected)
+            before = wide.frames
+            wifi.release.set()
+            self.wait_for(lambda: wide.frames > before and engine.state.connected)
+            self.assertLess(events.index(("wifi", "close")),
+                            len(events) - 1 - events[::-1].index(("test-wide", "open")))
+            self.assertEqual(engine.state.aps[0][1], 5180)
+            self.assertEqual((engine.state.profile, engine.state.centre_mhz), (WIDE, 5180))
+        finally:
+            engine.post("quit")
+            engine.join(3)
+        self.assertFalse(engine.is_alive())
+
+    def test_suspending_an_active_scan_does_not_treat_userspace_cancellation_as_release(self):
+        wifi = SurveyRadio([])
+        worker = WiFiWorker(lambda: wifi, State(), threading.Lock())
+        worker.start()
+        try:
+            self.assertTrue(wifi.started.wait(1))
+            self.assertFalse(worker.suspend(timeout=0.02))
+            self.assertFalse(wifi.cancelled())
+            wifi.release.set()
+            self.assertTrue(worker.suspend(timeout=1))
+            self.assertIsNone(worker.radio)
+        finally:
+            worker.post("quit")
+            worker.join(2)
+
+
+if __name__ == "__main__":
+    unittest.main()

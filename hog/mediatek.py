@@ -52,6 +52,7 @@ MEDIATEK_PROFILE = RadioProfile(
     continuous=False, capture_description="", live_period_s=0.2,
     snapshot_samples=8192, fft_bin_centres=True,
     level_reference="uncalibrated 14-bit dBFS", raw_capture=False, gain_control=False,
+    tune_grid_mhz=5.0,
 )
 PROFILE = MEDIATEK_PROFILE
 

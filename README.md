@@ -6,17 +6,21 @@ HackerGadgets AC1200 Wi-Fi card, which replaces the Seeed XIAO ESP32-C5.
 The AIO supplies live spectra, panoramas, waterfalls, audio and raw I/Q.
 The AC1200 supplies passive Wi-Fi surveys through its Linux driver, with
 network frequency, received signal level and advertised channel width.
-Both run in the same UI: AC1200 scans and network panels leave AIO spectrum,
-audio and aircraft reception running.
+Both belong to the same UI. The AC1200 companion stays idle until a scan is
+requested; explicit surveys and network panels leave AIO spectrum, audio and
+aircraft reception running.
 
 ```
  AIO v2 RTL-SDR -------- librtlsdr / raw I/Q ------> hog spectrum / audio / ADS-B
  AC1200 (MT7921AUN) ---- Linux mt7921u / iw -------> hog Wi-Fi network survey
 ```
 
-The AC1200 is a Wi-Fi receiver in this application, not a replacement raw-I/Q
-path. Its survey view does not claim a 2.4/5/6 GHz FFT, non-Wi-Fi signal
-coverage, BLE decoding or analog VTX video. The C5 backend and firmware remain
+With its stock driver, the AC1200 supplies Wi-Fi observations only. An
+experimental [USB2 snapshot backend](docs/mediatek-snapshots.md) requires the
+pinned snapshot-only driver and firmware; automatic raw-spectrum routing stays
+disabled until hardware validation. Its survey view does not claim a
+2.4/5/6 GHz FFT, non-Wi-Fi signal coverage, BLE decoding or analog VTX video.
+The C5 backend and firmware remain
 available for older setups through explicit `--radio c5` or `--port` selection.
 
 ## Quick start
@@ -36,7 +40,7 @@ neither present, it waits for the AIO. It no longer searches for a C5:
 
 ```sh
 /usr/bin/python3 -m hog --demo
-/usr/bin/python3 -m hog                 # AIO spectrum plus detected AC1200 Wi-Fi
+/usr/bin/python3 -m hog                 # AIO spectrum; detected AC1200 stays idle
 /usr/bin/python3 -m hog --radio aiov2    # same pair; keep retrying if AIO is off
 /usr/bin/python3 -m hog --radio ac1200   # standalone Wi-Fi survey view
 /usr/bin/python3 -m hog --list-wifi      # identify the onboard Wi-Fi interface
@@ -150,7 +154,7 @@ into monitor mode.
 
 With both receivers connected, plain `hog` or `--radio aiov2` uses the AIO
 for spectrum, audio or ADS-B and adds the AC1200 as an independent Wi-Fi
-receiver. One passive scan runs when the companion connects. Press `U` to
+receiver. The companion stays idle until requested. Press `U` to
 scan again or `W` to inspect the network list; `S` in that list opens scan
 settings. Main-view `S` also opens scan settings in spectrum and audio modes.
 ADS-B keeps `S` for aircraft statistics, so use `W` then `S` there.
@@ -167,11 +171,26 @@ run. Enter on a network scans its Wi-Fi channel; it does not retune the AIO.
 ```
 
 Discovery runs at startup. `--wifi-interface` selects an exact companion,
-and `--survey` enables it even when temporarily absent; its worker retries
+and `--survey` requests a startup scan and enables it even when temporarily absent; its worker retries
 without restarting the AIO. Wi-Fi errors and reconnects belong to the Wi-Fi
 status and leave the primary receiver running. Use `--no-wifi` to disable
 the companion. `--band` still selects the AIO panorama; `--survey-band` and
 `--survey-channel` control the AC1200 independently.
+
+The experimental LIVE snapshot path is selected explicitly, after following
+the [build, backup and validation procedure](docs/mediatek-snapshots.md):
+
+```sh
+/usr/bin/python3 -m hog --radio mediatek --wifi-interface IFACE --frequency 5500
+```
+
+This path refuses the stock driver before opening an I/Q node. Its initial
+code range is 5035–5965 MHz on a 5 MHz grid, with 80,003,200 samples/s,
+uncalibrated 14-bit levels and gaps between snapshots. This is an experimental
+code range, not validated board coverage. Panorama, raw recording, manual gain,
+BLE and VTX remain unavailable. The receiver registry supports serialized
+handoffs and per-receiver settings; no MediaTek route is admitted automatically
+from Wi-Fi scan coverage or from the presence of an I/Q device node.
 
 ### Standalone Wi-Fi view
 

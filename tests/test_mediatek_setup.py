@@ -56,6 +56,17 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(setup.firmware_bytes(path), b"exact stock bytes")
             self.assertNotEqual(setup.sha256(setup.firmware_bytes(path)), setup.STOCK_SHA256)
 
+    def test_firmware_inventory_includes_precedence_overrides(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = []
+            for directory in (root / "custom", root / "updates/test-kernel", root / "updates", root / "test-kernel", root):
+                path = directory / "mediatek" / setup.FIRMWARE_NAME
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(str(path).encode())
+                paths.append(path)
+            self.assertEqual(setup.installed_firmware_paths(root, release="test-kernel", custom=str(root / "custom")), paths)
+
     def test_source_pin_and_patch_must_both_match(self):
         with patch.object(setup, "run", side_effect=["wrong"]):
             with self.assertRaisesRegex(ValueError, "pinned"):

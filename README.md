@@ -6,6 +6,8 @@ HackerGadgets AC1200 Wi-Fi card, which replaces the Seeed XIAO ESP32-C5.
 The AIO supplies live spectra, panoramas, waterfalls, audio and raw I/Q.
 The AC1200 supplies passive Wi-Fi surveys through its Linux driver, with
 network frequency, received signal level and advertised channel width.
+Both run in the same UI: AC1200 scans and network panels leave AIO spectrum,
+audio and aircraft reception running.
 
 ```
  AIO v2 RTL-SDR -------- librtlsdr / raw I/Q ------> hog spectrum / audio / ADS-B
@@ -28,14 +30,15 @@ sudo apt install python3-numpy python3-serial
 
 Use `/usr/bin/python3` below so a shell's active virtual environment does not
 hide those packages. Try the display without a receiver, or select the
-hardware explicitly. Automatic selection prefers the AIO v2 spectrum receiver,
-then AC1200; it no longer searches for a C5. With neither present, it waits
-for the AIO receiver:
+hardware explicitly. Automatic selection uses the AIO v2 spectrum receiver
+with a detected AC1200 companion. Without an AIO it uses AC1200 alone; with
+neither present, it waits for the AIO. It no longer searches for a C5:
 
 ```sh
 /usr/bin/python3 -m hog --demo
-/usr/bin/python3 -m hog --radio aiov2     # spectrum/audio; needs librtlsdr0
-/usr/bin/python3 -m hog --radio ac1200    # Wi-Fi survey; needs iw and scan privileges
+/usr/bin/python3 -m hog                 # AIO spectrum plus detected AC1200 Wi-Fi
+/usr/bin/python3 -m hog --radio aiov2    # same pair; keep retrying if AIO is off
+/usr/bin/python3 -m hog --radio ac1200   # standalone Wi-Fi survey view
 /usr/bin/python3 -m hog --list-wifi      # identify the onboard Wi-Fi interface
 ```
 
@@ -143,6 +146,35 @@ and monitor-mode support; this integration uses passive managed-interface
 scans through `iw`. It needs no C5 firmware and does not put the interface
 into monitor mode.
 
+### AIO v2 and AC1200 in one UI
+
+With both receivers connected, plain `hog` or `--radio aiov2` uses the AIO
+for spectrum, audio or ADS-B and adds the AC1200 as an independent Wi-Fi
+receiver. One passive scan runs when the companion connects. Press `U` to
+scan again or `W` to inspect the network list; `S` in that list opens scan
+settings. Main-view `S` also opens scan settings in spectrum and audio modes.
+ADS-B keeps `S` for aircraft statistics, so use `W` then `S` there.
+The AIO's existing `5` shortcut still selects NFM.
+The AIO keeps its mode, frequency and stream while scans and Wi-Fi panels
+run. Enter on a network scans its Wi-Fi channel; it does not retune the AIO.
+
+```sh
+/usr/bin/python3 -m hog
+/usr/bin/python3 -m hog --radio aiov2 --wifi-interface wlan1
+/usr/bin/python3 -m hog --radio aiov2 --mode FM --frequency 98.0 --survey
+/usr/bin/python3 -m hog --radio aiov2 --mode ADSB --survey-band 6
+/usr/bin/python3 -m hog --radio aiov2 --no-wifi  # AIO alone
+```
+
+Discovery runs at startup. `--wifi-interface` selects an exact companion,
+and `--survey` enables it even when temporarily absent; its worker retries
+without restarting the AIO. Wi-Fi errors and reconnects belong to the Wi-Fi
+status and leave the primary receiver running. Use `--no-wifi` to disable
+the companion. `--band` still selects the AIO panorama; `--survey-band` and
+`--survey-channel` control the AC1200 independently.
+
+### Standalone Wi-Fi view
+
 ```sh
 sudo apt install iw
 /usr/bin/python3 -m hog --list-wifi
@@ -153,9 +185,10 @@ sudo apt install iw
 /usr/bin/python3 -m hog --radio ac1200 --survey-band 6
 ```
 
-`--wifi-interface` also selects the AC1200 when `--radio` is automatic.
-`--survey` with automatic selection opens the AC1200 Wi-Fi view; use
-`--radio c5 --survey` only for the legacy panorama-label workflow.
+`--radio ac1200` or `--mode WIFI` explicitly opens the standalone Wi-Fi
+view. With automatic selection, `--wifi-interface` and `--survey` add Wi-Fi
+to an available AIO; without an AIO they select the standalone AC1200.
+Use `--radio c5 --survey` for the legacy panorama-label workflow.
 
 Use the interface reported by `--list-wifi`; `wlan1` is the name on the
 validated uConsole, not a naming guarantee. Discovery checks USB identity and
@@ -171,7 +204,7 @@ password inside the TUI. If sudo authorization is missing, establish it in the
 shell with `sudo -v` before starting hog, or use your existing administrator
 policy for `iw`. Hog does not install a sudo rule or grant capabilities.
 
-The AC1200 opens its Wi-Fi view and scans once. Press `5` to repeat, `S` to
+The standalone AC1200 opens its Wi-Fi view and scans once. Press `5` to repeat, `S` to
 choose band/channel/dwell, `W` to inspect the network list, or `i` for interface
 and scan diagnostics. Enter in the network list scans the selected network's
 channel. The list shows access points received during the last successful
@@ -201,11 +234,12 @@ the AC1200 integration record.
 ## AIO v2 RTL-SDR
 
 The AIO v2 uses the installed `librtlsdr` driver; it needs no SPECTRUMHOG
-firmware. At startup, `hog` chooses an available AIO v2 RTL-SDR first, then
-the AC1200. Use `--radio aiov2` to select the internal spectrum receiver
+firmware. At startup, `hog` chooses an available AIO v2 RTL-SDR and attaches
+a detected AC1200 Wi-Fi companion. Use `--radio aiov2` to select the internal spectrum receiver
 explicitly, including when it is temporarily powered off. Use `--radio ac1200`
 for the Wi-Fi survey view. The legacy C5 requires `--radio c5` or `--port`.
-Receiver selection stays fixed for that run; reconnects reopen the same type.
+The primary receiver stays fixed for that run. Its reconnects and those of
+the AC1200 companion are independent.
 
 ```
 /usr/bin/python3 -m hog                          # auto-select; AIO starts with FM panorama
@@ -996,8 +1030,9 @@ effect in the HF direct-sampling path. Displayed signal levels remain relative,
 not calibrated dBm. Saved samples are signed 8-bit
 I/Q in standard orientation.
 
-BLE decoding, Wi-Fi surveys, analog VTX video, the C5 continuous engine, and
-its temperature/LED controls require the C5. AIO mode keeps automatic tuner
+BLE decoding, analog VTX video, the C5 continuous engine, and its
+temperature/LED controls require the C5. Wi-Fi surveys use the AC1200
+companion. AIO mode keeps automatic tuner
 bandwidth; it does not provide the C5 bandwidth presets. The receiver backend
 uses the RTL-SDR receiver and can read aircraft-mode GPS fixes from gpsd;
 it does not control LoRa, GPS power or the RTC, and does not enable the SDR bias tee.
@@ -1143,7 +1178,7 @@ ESPsoup pin for the C5). See `firmware/README.md`.
 ## Running the UI
 
 ```
-python3 -m hog                          # auto-selects AIO v2, then AC1200
+python3 -m hog                          # AIO v2 plus detected AC1200 companion
 python3 -m hog --radio ac1200            # onboard Wi-Fi survey
 python3 -m hog --radio c5 --survey       # Wi-Fi survey at start (network labels)
 python3 -m hog --radio c5 --survey --survey-band 5 --survey-channel 36 --survey-dwell 250
@@ -1208,9 +1243,11 @@ appear only for snapshots; its sample rate remains adjustable. The continuous
 acquisition hint appears only on the C5.
 Use the feature menu for actions that do not fit the bottom bar.
 
-The legacy C5 and AIO keyboard references follow. Generate a fresh reference
-without opening hardware or a terminal with `python3 -m hog --keys ac1200`,
-`python3 -m hog --keys aiov2` or `python3 -m hog --keys c5`. The option cannot
+The legacy C5 and AIO keyboard references follow. Generate the combined
+receiver reference with `python3 -m hog --keys aiov2-wifi`. The standalone
+references are `python3 -m hog --keys ac1200`, `python3 -m hog --keys aiov2`
+and `python3 -m hog --keys c5`. These commands open no hardware or terminal.
+The option cannot
 be combined with launch options.
 
 Outside frequency entry, `h`, `?` and F1 open help for the current panel.

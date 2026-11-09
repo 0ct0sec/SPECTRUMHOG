@@ -25,9 +25,9 @@ class WiFiLaunchTests(unittest.TestCase):
                 make.call_args.args[0]()
         return app, radio
 
-    def test_standalone_and_wifi_intent_choose_scan_mode_with_aio_present(self):
-        for args in (["--radio", "ac1200"], ["--mode", "WIFI"], ["--survey"],
-                     ["--wifi-interface", "wlan1"]):
+    def test_standalone_and_wifi_mode_choose_scan_view_with_aio_present(self):
+        for args in (["--radio", "ac1200"], ["--mode", "WIFI"],
+                     ["--radio", "ac1200", "--wifi-interface", "wlan1"]):
             with self.subTest(args=args):
                 app, radio = self.launch(args)
                 self.assertEqual((app.state.profile.key, app.state.mode), ("ac1200", "WIFI"))

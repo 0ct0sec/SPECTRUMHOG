@@ -225,6 +225,8 @@ class RadioPanel(Panel):
 
     def on_open(self):
         self.app.engine.post("radio_status")
+        if self.app.state.wifi_enabled:
+            self.app.engine.post("wifi_status")
 
 
 class SurveyPanel(Panel):
@@ -233,7 +235,7 @@ class SurveyPanel(Panel):
 
     @classmethod
     def validate(cls, app, mhz=None):
-        if "WIFI" not in app.state.profile.modes:
+        if "WIFI" not in app.state.profile.modes and not app.state.wifi_enabled:
             app.say("Wi-Fi survey is unavailable on AIO v2")
             return False
         return True
@@ -244,8 +246,7 @@ class SurveyPanel(Panel):
         self.refresh_footer()
 
     def scan(self):
-        self.app._post_mode("WIFI")
-        self.app.say("Wi-Fi survey running...")
+        actions._survey(self.app, "ENTER")
         self.close("action")
 
 
@@ -329,13 +330,38 @@ class NetworksPanel(ListPanel):
 
     def freeze(self):
         with self.app.lock:
+            self.scan_time = self.app.state.survey_time
             return tuple(self.app.state.aps)
+
+    def refresh(self):
+        super().refresh()
+        if self.app.state.wifi_enabled:
+            self.view.title = "WI-FI (%d) - %s" % (len(self.items), self.app._wifi_status_text())
+
+    def draw(self):
+        if self.app.state.wifi_enabled:
+            with self.app.lock:
+                sampled = self.app.state.survey_time
+                current = tuple(self.app.state.aps)
+            if sampled != self.scan_time:
+                # Replace rows only immediately before painting them. Input
+                # between frames still acts on the identities the user saw.
+                selected = self.selected_item
+                identity = selected[:2] if selected is not None else None
+                self.items, self.scan_time = current, sampled
+                self.view.selectable = bool(current)
+                self.view.select_min = 1 if current else 0
+                self.view.selected = next((i + 1 for i, ap in enumerate(current) if ap[:2] == identity),
+                                          1 if current else 0)
+                self.view.invalidate_pointer()
+                self.refresh()
+        super().draw()
 
     def frequency(self, item):
         return item[1]
 
     def tune(self):
-        if self.app.state.profile.key != "ac1200":
+        if self.app.state.profile.key != "ac1200" and not self.app.state.wifi_enabled:
             return super().tune()
         item = self.selected_item
         if item is not None:

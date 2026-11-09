@@ -20,6 +20,7 @@ from typing import Optional
 import numpy as np
 
 from . import actions, aircraft, aircraft_alerts, aircraft_audio, aircraft_history, aircraft_map, aircraft_map_data, aircraft_stats, aircraft_view, audiorec, carriers, gps, helptext, listen_channels, measure, navigation, power, panels, spectrum_view, theme, ui_controls, video, widgets
+from .ac1200 import frequency_channel
 from .engine import (AUDIO_MODES, BLE_ADV, Engine, State, VOICE_MAX_MHZ, VOICE_MIN_MHZ, VOICE_MODES,
                      WIFI24, continuous_params, rx_tunable)
 from .proto import clean_text
@@ -134,6 +135,10 @@ class App:
         self._mode_request = None  # intended input context until this command finishes
         self.signals: list = []
         self.channels: list = []
+        self._wifi_selected = None   # (BSSID, MHz) of the highlighted survey row
+        self._wifi_scroll = 0
+        self._wifi_page = 5          # rows the last survey table showed
+        self._wifi_table = None      # last drawn table bounds and row identities
         self._aircraft_selected = None
         self._aircraft_detail = None
         self._aircraft_scroll = 0
@@ -367,6 +372,15 @@ class App:
                     nearest = min(self._aircraft_targets, key=lambda p: abs(p[0] - col) + abs(p[1] - row) * 2)
                     if abs(nearest[0] - col) <= 2 and abs(nearest[1] - row) <= 1:
                         self._aircraft_selected = nearest[2]
+            return
+        if self.state.profile.key == "ac1200":
+            if kind in (64, 65):
+                self.handle_key("UP" if kind == 64 else "DOWN")
+            elif kind == 0 and self._wifi_table:
+                left, top, width, identities = self._wifi_table
+                col, row = x - 1, y - 1
+                if left <= col < left + width and 0 <= row - top < len(identities):
+                    self._wifi_selected = identities[row - top]
             return
         if kind in (64, 65):
             self.handle_key("RIGHT" if kind == 64 else "LEFT")
@@ -1711,7 +1725,7 @@ class App:
         if not profile.gain_control:
             right = "PAUSED" if paused else "SNAPSHOT"
         if profile.key == "ac1200":
-            right = "SCANNING" if survey_running else "%d networks" % len(aps)
+            right = "SCANNING" if survey_running else "%d network%s" % (len(aps), "" if len(aps) == 1 else "s")
         if "HF_DIRECT" in radio_caps and mode == "LIVE" and centre < 28.8 and not paused:
             right = "HF direct"
         if mode == "VTX" and not paused:
@@ -1896,51 +1910,226 @@ class App:
                 self.panel.draw()
         scr.flush()
 
+    # ------------------------------------------------------------ survey view
+    def _wifi_rows(self):
+        """Networks as the last completed survey listed them, strongest first."""
+        with self.lock:
+            return list(self.state.aps)
+
+    @staticmethod
+    def _wifi_identity(ap):
+        return ap[0], ap[1]
+
+    def _select_wifi(self, rows):
+        identities = [self._wifi_identity(ap) for ap in rows]
+        if self._wifi_selected not in identities:
+            self._wifi_selected = identities[0] if identities else None
+            self._wifi_scroll = 0
+
+    def _wifi_select(self, key):
+        rows = self._wifi_rows()
+        self._select_wifi(rows)
+        if not rows:
+            return
+        identities = [self._wifi_identity(ap) for ap in rows]
+        index = identities.index(self._wifi_selected)
+        page = max(1, self._wifi_page)
+        step = {"UP": -1, "DOWN": 1, "PGUP": -page, "PGDN": page,
+                "HOME": -len(rows), "END": len(rows)}[key]
+        self._wifi_selected = identities[max(0, min(len(rows) - 1, index + step))]
+
+    def _scan_selected_wifi(self):
+        """Scan the highlighted network's channel; a scan is the only tuning here."""
+        rows = self._wifi_rows()
+        self._select_wifi(rows)
+        if self._wifi_selected is None:
+            self.say("No network selected; 5 scans with the saved settings")
+            return
+        mhz = self._wifi_selected[1]
+        self.engine.post("wifi_select", mhz)
+        self.say("Passive scan requested at %d MHz" % mhz)
+
+    @staticmethod
+    def _wifi_strip_layout(aps, width, selected=None):
+        """Per-channel network counts for the selected or busiest band, or None.
+
+        Returns (band, plan, counts, columns per channel, selected channel).
+        The counts are decoded advertisements per 20 MHz primary channel; they
+        are not channel power, duty cycle or occupancy.
+        """
+        counts = {}
+        for ap in aps:
+            band, channel = frequency_channel(int(ap[1]))
+            if band and channel:
+                counts[(band, channel)] = counts.get((band, channel), 0) + 1
+        if not counts:
+            return None
+        # The highlighted network's band, so its channel is shown among its
+        # neighbours; without a selection, the band with most observations.
+        band = frequency_channel(int(selected[1]))[0] if selected is not None else 0
+        if not any(key[0] == band for key in counts):
+            band = max((2, 5, 6), key=lambda b: (sum(c for (bb, _), c in counts.items() if bb == b), -b))
+        plan = {2: [ch for ch, _, _ in measure.WIFI_24], 5: [ch for ch, _, _ in measure.WIFI_5],
+                6: list(range(1, 234, 4))}[band]
+        available = width - 2 - 8
+        columns = max(1, min(3, available // len(plan)))
+        if columns * len(plan) > available:
+            return None
+        selected_channel = None
+        if selected is not None:
+            sel_band, sel_channel = frequency_channel(int(selected[1]))
+            if sel_band == band:
+                selected_channel = sel_channel
+        return band, plan, {ch: c for (b, ch), c in counts.items() if b == band}, columns, selected_channel
+
+    def _draw_wifi_strip(self, x, y, w, layout):
+        """Two rows: a bar per channel scaled to the busiest channel, then labels."""
+        scr = self.scr
+        band, plan, counts, columns, selected = layout
+        scr.put(x + 1, y, "APs/ch", theme.DIM, maxw=7)
+        scr.put(x + 1, y + 1, {2: "2.4 GHz", 5: "5 GHz", 6: "6 GHz"}[band], theme.DIM, maxw=7)
+        left = x + 1 + 8
+        right = x + w - 1
+        peak = max(counts.values())
+        bar_cells = columns if columns == 1 else columns - 1
+        every = max(1, math.ceil((len(str(plan[-1])) + 1) / columns))
+        label_end = -1
+        for index, channel in enumerate(plan):
+            cx = left + index * columns
+            count = counts.get(channel, 0)
+            colour = theme.CURSOR if channel == selected else theme.LIME
+            if count:
+                glyph = theme.EIGHTHS[max(1, round(count / peak * 8))]
+                for cell in range(bar_cells):
+                    if cx + cell < right:
+                        scr.cell(cx + cell, y, glyph, colour, theme.BG)
+            if index % every == 0 or channel == selected:
+                label = str(channel)
+                if cx >= label_end and cx + len(label) <= right:
+                    scr.put(cx, y + 1, label, colour if channel == selected else theme.DIM, maxw=right - cx)
+                    label_end = cx + len(label) + 1
+
     def _draw_wifi(self, x, y, w, h, aps, connected, running, sampled, scope, error):
-        """Show scan observations without implying a broadband RF measurement."""
-        if not connected:
-            status = error or "Connecting to AC1200..."
-        elif running:
-            status = "Passive scan running; previous results remain below."
-        elif error:
-            status = "Scan failed: " + clean_text(error, 200)
-        elif sampled:
-            age = max(0, int(time.time() - sampled))
-            status = "Last scan %ds ago: %d networks. Press 5 to scan again." % (age, len(aps))
+        """Survey observations as a selectable table; never a spectrum.
+
+        Rows are decoded advertisements with the driver's RSSI in dBm. Level
+        colours, bars and the channel strip describe those rows alone. Enter
+        scans the highlighted network's channel; nothing here tunes I/Q.
+        """
+        scr = self.scr
+        self._wifi_table = None
+        self._select_wifi(aps)
+        age = max(0, int(time.time() - sampled)) if sampled else None
+        counts = {}
+        for ap in aps:
+            band, _ = frequency_channel(int(ap[1]))
+            counts[band] = counts.get(band, 0) + 1
+        bands = "  ".join("%s %d" % ({2: "2.4 GHz", 5: "5 GHz", 6: "6 GHz"}[band], count)
+                          for band, count in sorted(counts.items()) if band in (2, 5, 6))
+        if age is None:
+            saved = "no completed scan"
+        elif running or error or not connected:
+            saved = "Saved scan %ds ago" % age
         else:
-            status = "Waiting for the first passive scan."
-        lines = wrap_lines([status], max(1, w - 2))[:max(1, min(2, h - 3))]
-        for offset, line in enumerate(lines):
-            self.scr.put(x + 1, y + offset, line, theme.WARN if error else theme.CYAN, maxw=w - 2)
-        row = y + len(lines)
-        scope_line = "Scope: " + scope if scope else ""
-        if sampled and (running or error or not connected):
-            scope_line = "Saved scan %ds ago%s" % (max(0, int(time.time() - sampled)),
-                                                   " | " + scope if scope else "")
-        if scope_line and row < y + h - 2:
-            self.scr.put(x + 1, row, scope_line, theme.DIM, maxw=w - 2)
-            row += 1
-        wide = w >= 75
-        header = "%4s %4s %3s  %s" % ("MHz", "dBm", "BW", "SSID")
+            saved = "scanned %ds ago" % age
+        summary = "%d network%s | %s" % (len(aps), "" if len(aps) == 1 else "s", saved)
+        if bands and w >= 60:
+            summary += " | " + bands
+        scr.put(x + 1, y, summary, theme.CYAN, maxw=w - 2)
+        if not connected:
+            status, colour = error or "Connecting to AC1200...", theme.WARN if error else theme.YELLOW
+        elif running:
+            status, colour = "SCANNING - passive scan in progress; saved observations stay listed", theme.YELLOW
+        elif error:
+            status, colour = "Scan failed: " + clean_text(error, 200), theme.WARN
+        elif sampled:
+            status, colour = "Last scan: " + (scope or "completed"), theme.YELLOW
+        else:
+            status, colour = "Waiting for the first passive scan; 5 scans with the saved settings.", theme.YELLOW
+        scr.put(x + 1, y + 1, clean_text(status, 240), colour, maxw=w - 2)
+        wide, medium, counted = w >= 96, w >= 75, w >= 52
         if wide:
-            header = "%-17s  " % "BSSID" + header
-        self.scr.put(x + 1, row, header, theme.VALUE, maxw=w - 2)
-        row += 1
-        capacity = max(0, y + h - row - 1)
-        for ap in aps[:capacity]:
-            text = "%4d %4d %3s  %s" % (ap[1], ap[2], ap[3] or "--", ap[4] or "(hidden)")
+            header = "%-17s %5s %4s %4s %4s %4s  %s" % ("BSSID", "MHz", "ch", "GHz", "dBm", "BW", "SSID")
+        elif medium:
+            header = "%-17s %5s %4s %4s %4s  %s" % ("BSSID", "MHz", "ch", "dBm", "BW", "SSID")
+        elif counted:
+            header = "%5s %4s %4s %4s  %s" % ("MHz", "ch", "dBm", "BW", "SSID")
+        else:
+            header = "%4s %4s %3s  %s" % ("MHz", "dBm", "BW", "SSID")
+        scr.put(x + 1, y + 2, header, theme.LABEL, None, True, maxw=w - 2)
+        top = y + 3
+        if h >= 12:
+            scr.hline(x + 1, top, w - 2, "─", theme.GRID)
+            top += 1
+        layout = self._wifi_strip_layout(aps, w, self._wifi_selected) if h >= 11 and w >= 48 else None
+        bottom = y + h - 1 - (2 if layout is not None else 0)
+        visible = max(1, bottom - top)
+        self._wifi_page = visible
+        identities = [self._wifi_identity(ap) for ap in aps]
+        index = identities.index(self._wifi_selected) if self._wifi_selected in identities else 0
+        self._wifi_scroll = max(0, min(self._wifi_scroll, max(0, len(aps) - visible)))
+        if index < self._wifi_scroll:
+            self._wifi_scroll = index
+        elif index >= self._wifi_scroll + visible:
+            self._wifi_scroll = index - visible + 1
+        if not aps:
+            if sampled:
+                empty, hint = "No networks observed in this scan.", "Change the scope with S, then 5 scans again."
+            elif connected:
+                empty, hint = "No networks listed yet.", "5 scans with the saved settings; W lists results."
+            else:
+                empty, hint = "Survey results unavailable.", "Check the interface in radio diagnostics (i)."
+            scr.put(x + 1, top, empty, theme.DIM, maxw=w - 2)
+            if visible > 1:
+                scr.put(x + 1, top + 1, hint, theme.DIM, maxw=w - 2)
+        shown = aps[self._wifi_scroll:self._wifi_scroll + visible]
+        self._wifi_table = (x + 1, top, w - 2, tuple(self._wifi_identity(ap) for ap in shown))
+        text_width = w - 12 if wide else w - 2
+        for offset, ap in enumerate(shown):
+            bssid, mhz, rssi, width, ssid = ap[0], int(ap[1]), ap[2], ap[3], ap[4]
+            band, channel = frequency_channel(mhz)
+            selected = self._wifi_identity(ap) == self._wifi_selected
+            level = theme.WHITE if rssi >= -55 else theme.TEXT if rssi >= -75 else theme.DIM
+            fg, bg = (theme.SELECT_FG, theme.SELECT_BG) if selected else (level, None)
+            parts = []
+            if medium:
+                parts.append(("%-17s " % bssid, fg))
+            if counted:
+                parts.append(("%5d %4s " % (mhz, channel or "--"), fg))
+                if wide:
+                    parts.append(("%4s " % {2: "2.4", 5: "5", 6: "6"}.get(band, "--"), fg))
+                parts.append(("%4d " % rssi, fg))
+                parts.append(("%4s" % (width or "--"), fg if selected else _BW_COLOR.get(width, theme.DIM)))
+            else:
+                parts.append(("%4d %4d " % (mhz, rssi), fg))
+                parts.append(("%3s" % (width or "--"), fg if selected else _BW_COLOR.get(width, theme.DIM)))
+            parts.append(("  " + clean_text(ssid or "(hidden)", 40), fg))
+            row = top + offset
+            if selected:
+                scr.fill(x + 1, row, w - 2, 1, " ", fg, bg)
+            cx = x + 1
+            for text, colour in parts:
+                if cx >= x + 1 + text_width:
+                    break
+                scr.put(cx, row, text, colour, bg, selected, maxw=x + 1 + text_width - cx)
+                cx += len(text)
             if wide:
-                text = "%-17s  " % ap[0] + text
-            self.scr.put(x + 1, row, clean_text(text, w - 2), theme.TEXT, maxw=w - 2)
-            row += 1
-        if not aps and sampled and row < y + h - 1:
-            self.scr.put(x + 1, row, "No networks observed in this scan.", theme.DIM, maxw=w - 2)
-        if h >= 5:
-            footer = ("W: list; Enter: scan channel" if w < 60 else
-                      "W: inspect all %d networks; Enter scans a selected channel" % len(aps))
-            if len(aps) > capacity:
-                footer = "%d of %d shown; W opens the full list" % (capacity, len(aps))
-            self.scr.put(x + 1, y + h - 1, footer, theme.DIM, maxw=w - 2)
+                bar = "█" * max(0, min(8, int((rssi + 90) / 6)))
+                scr.put(x + w - 10, row, bar, fg if selected else
+                        theme.LIME if rssi >= -60 else theme.YELLOW if rssi >= -75 else theme.DIM, bg)
+        if layout is not None:
+            self._draw_wifi_strip(x, bottom, w, layout)
+        parts = []
+        if aps and len(aps) > visible:
+            parts.append("%d/%d" % (index + 1, len(aps)))
+        if self._wifi_selected is not None:
+            band, channel = frequency_channel(int(self._wifi_selected[1]))
+            parts.append("Enter scans ch %s (%d MHz)" % (channel or "--", self._wifi_selected[1])
+                         if w >= 60 else "Enter scan ch %s" % (channel or "--"))
+        else:
+            parts.append("5 scans with the saved settings")
+        parts.append("W list  S settings" if w >= 60 else "W list")
+        scr.put(x + 1, y + h - 1, " | ".join(parts), theme.DIM, maxw=w - 2)
 
     def _draw_spectrum_area(self, x, y, w, h, mode, band, pano, pano_peak, live, live_peak,
                             pano_f0, pano_f1, live_f0, live_f1, wf_row, aps,

@@ -231,10 +231,16 @@ policy for `iw`. Hog does not install a sudo rule or grant capabilities.
 
 The standalone AC1200 opens its Wi-Fi view and scans once. Press `5` to repeat, `S` to
 choose band/channel/dwell, `W` to inspect the network list, or `i` for interface
-and scan diagnostics. Enter in the network list scans the selected network's
-channel. The list shows access points received during the last successful
-scan, with its age; a failed scan keeps those observations and reports the
-error. It is not a continuous RF trace.
+and scan diagnostics. The view is a table in the same style as the aircraft
+and BLE lists: BSSID, frequency, channel, band, driver RSSI and advertised
+width, strongest first, with level bars on wide terminals and the width
+column in the spectrum views' 20/40/80/160 colours. Up/Down, Page keys,
+Home/End, the wheel or a click select a row; Enter scans that network's
+channel. Below the rows, when the terminal is tall enough, a strip counts
+networks per 20 MHz channel in the selected network's band; it counts decoded
+advertisements, not channel power. The list shows access points received
+during the last successful scan, with its age; a failed scan keeps those
+observations and reports the error. It is not a continuous RF trace.
 
 The band selector includes 2.4, 5 and 6 GHz. Channel numbers need a band:
 `--survey-band 6 --survey-channel 1` means 5955 MHz, while 2.4 GHz channel 1

@@ -1659,6 +1659,10 @@ class Engine(threading.Thread):
             spectrum_mode = s.mode in ("PANO", "LIVE", *AUDIO_MODES)
             spectrum_acquisition = False
             try:
+                if self.receivers is not None:
+                    self._drain_cmds()
+                    if self.stop_flag:
+                        return False
                 if self._needs_sync:
                     raise HogTimeout("radio reply still needs resync")
                 self._apply_deferred()

@@ -41,6 +41,12 @@ DUAL_RADIO_NOTES = (
     "The network list refreshes when a completed scan is painted. Enter scans the selected network's channel on AC1200.",
     "Wi-Fi failures leave AIO reception running and preserve the last completed scan with its age.",
 )
+ROUTED_RADIO_NOTES = (
+    "The selected receiver acquires spectra; inactive receivers stay idle.",
+    "An explicit Wi-Fi scan releases AC1200 snapshot ownership first, then restores the requested receiver after the scan finishes.",
+    "AIO reception can continue during an explicitly requested AC1200 survey. Selecting AC1200 for I/Q waits for confirmed scan completion.",
+    "Saved Wi-Fi observations remain readable between scans; their timestamp is the last completed survey.",
+)
 MEDIATEK_NOTES = (
     "RAW80 captures one frozen ring at a time. Gaps between snapshots can hide short transmissions.",
     "The host FFT uses the reported sample rate, approximately 80.0032 MS/s, and one receive lane.",
@@ -204,7 +210,7 @@ def context_lines(context):
         notes = AIO_NOTES if context.aio else C5_NOTES
         lines += [note for note in notes if not (context.wifi_enabled and note.startswith("Use --radio ac1200"))]
     if context.wifi_enabled:
-        lines += list(DUAL_RADIO_NOTES)
+        lines += list(ROUTED_RADIO_NOTES if context.routed else DUAL_RADIO_NOTES)
     if context.routed:
         lines += ["Frequency entry and next-band selection choose the validated receiver automatically; the previous receiver stops first."]
     return lines

@@ -232,6 +232,15 @@ class State:
     survey_scope: str = ""
     survey_running: bool = False
     survey_requested: bool = True
+    # An independent AC1200 can survey while the AIO keeps its tuner/stream.
+    wifi_enabled: bool = False
+    wifi_connected: bool = False
+    wifi_device: str = ""
+    wifi_error: str = ""
+    wifi_status: dict = field(default_factory=dict)
+    wifi_status_time: float = 0.0
+    wifi_channels: tuple = ()
+    wifi_caps: frozenset = field(default_factory=frozenset)
     # device diagnostics, queried between streams
     radio_caps: frozenset = field(default_factory=frozenset)
     radio_status: dict = field(default_factory=dict)
@@ -338,6 +347,7 @@ class Engine(threading.Thread):
         self.lock = lock
         self.cmds: queue.Queue = queue.Queue()
         self.radio = None
+        self.wifi_worker = None
         self.stop_flag = False
         self.retry_s = 2.0
         self._link_failures = 0
@@ -392,15 +402,38 @@ class Engine(threading.Thread):
         self._rf_denoiser = None
 
     # ------------------------------------------------------------ helpers
+    def configure_wifi(self, radio_factory):
+        """Attach the independent Wi-Fi receiver before starting the engine."""
+        if self.ident is not None or self.wifi_worker is not None:
+            raise RuntimeError("configure the Wi-Fi receiver once, before starting hog")
+        if self.state.profile.key != "aiov2":
+            raise ValueError("a companion Wi-Fi receiver requires the AIO v2 profile")
+        from .wifi_worker import WiFiWorker
+        self.wifi_worker = WiFiWorker(radio_factory, self.state, self.lock)
+        with self.lock:
+            self.state.wifi_enabled = True
+
+    def _wifi_command(self, cmd):
+        if self.wifi_worker is None:
+            return None
+        return {"wifi_scan": "scan", "wifi_select": "select", "wifi_status": "status",
+                "survey_control": "control"}.get(cmd)
+
     def log(self, msg: str):
         with self.lock:
             self.state.log.append("%s %s" % (time.strftime("%H:%M:%S"), msg))
 
     def post(self, cmd: str, *args):
+        wifi_command = self._wifi_command(cmd)
+        if wifi_command is not None:
+            # Wi-Fi never waits for an AIO read or asks its stream to stop.
+            return self.wifi_worker.post(wifi_command, *args)
         if cmd == "quit":
             # Reads poll this flag even while a synchronous scan is waiting
             # for its first reply. The queue wakes a disconnected/paused wait.
             self.stop_flag = True
+            if self.wifi_worker is not None:
+                self.wifi_worker.post("quit")
         request = _Command(cmd, args)
         self.cmds.put(request)
         return request.done
@@ -490,6 +523,10 @@ class Engine(threading.Thread):
         return None
 
     def _apply(self, cmd: str, args) -> bool:
+        wifi_command = self._wifi_command(cmd)
+        if wifi_command is not None:
+            self.wifi_worker.post(wifi_command, *args)
+            return False  # The primary acquisition has no work to interrupt.
         if self.state.profile.key == "ac1200":
             if cmd not in ("mode", "survey_control", "wifi_select", "radio_status", "quit"):
                 with self.lock:
@@ -1100,6 +1137,8 @@ class Engine(threading.Thread):
                 return True
             if cmd == "quit":
                 self.stop_flag = True
+                if self.wifi_worker is not None:
+                    self.wifi_worker.post("quit")
                 return True
         except (HogTimeout, HogProtocolError, OSError) as e:
             # A missing acknowledgement can arrive later. Keep applying UI
@@ -1304,6 +1343,8 @@ class Engine(threading.Thread):
     def run(self):
         s = self.state
         try:
+            if self.wifi_worker is not None and not self.stop_flag:
+                self.wifi_worker.start()
             while not self.stop_flag:
                 try:
                     self._connect()
@@ -1322,6 +1363,8 @@ class Engine(threading.Thread):
         except HogCancelled:
             pass
         finally:
+            if self.wifi_worker is not None:
+                self.wifi_worker.post("quit")
             self._airband_replay.close()
             self._airband_buffer.clear()
             self._refresh_airband_buffer()
@@ -1331,6 +1374,8 @@ class Engine(threading.Thread):
                     self.radio.close()
             except Exception:  # noqa: BLE001
                 pass
+            if self.wifi_worker is not None and self.wifi_worker.ident is not None:
+                self.wifi_worker.join(timeout=2.0)
             with self.lock:
                 s.connected = False
 

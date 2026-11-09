@@ -398,24 +398,48 @@ class App:
         with self.lock:
             s = self.state
             band, channel, dwell = s.survey_band, s.survey_channel, s.survey_dwell_ms
-            supported = "SURVEYCHAN" in s.radio_caps
-            connected = s.connected
+            native = s.profile.key == "ac1200" or s.wifi_enabled
+            supported = "SURVEYCHAN" in (s.wifi_caps if s.wifi_enabled else s.radio_caps)
+            connected = s.wifi_connected if s.wifi_enabled else s.connected
             scope = s.survey_scope
+            wifi_error = s.wifi_error
+            sampled = s.survey_time
             controls = actions.Snapshot.from_state(s, owner="survey")
         lines = [
-            "Band:     %s" % {0: "all bands" if s.profile.key == "ac1200" else "both bands",
+            "Band:     %s" % {0: "all bands" if native else "both bands",
                                    2: "2.4 GHz", 5: "5 GHz", 6: "6 GHz"}[band],
             "Channel:  %s" % (str(channel) if channel else "all"),
-            "Dwell:    %d ms per channel%s" % (dwell, " requested" if s.profile.key == "ac1200" else ""),
+            "Dwell:    %d ms per channel%s" % (dwell, " requested" if native else ""),
             "", "   ".join(text for text, _ in actions.panel_hints(controls, "settings")),
             "Last scan: %s" % (scope or "none"),
         ]
-        if s.profile.key == "ac1200":
+        if s.wifi_enabled:
+            lines += ["AC1200: " + self._wifi_status_text(), "AIO reception continues during scans."]
+            if sampled:
+                lines.append("Saved observations: %ds old" % max(0, int(time.time() - sampled)))
+            if wifi_error:
+                lines.append("Wi-Fi error: " + clean_text(wifi_error, 300))
+        if native:
             lines += ["Driver and country rules limit scan channels and dwell.",
                       "Scanning leaves the interface in its existing mode."]
         if connected and not supported:
             lines.append("Single-channel scan needs SURVEYCHAN firmware.")
         return wrap_lines(lines, max(20, min(self.scr.w - 4, 66) - 4))
+
+    def _wifi_status_text(self):
+        """Compact companion state; errors never overwrite AIO receiver status."""
+        with self.lock:
+            s = self.state
+            connected, running, error = s.wifi_connected, s.survey_running, s.wifi_error
+            sampled, count = s.survey_time, len(s.aps)
+        age = "%ds" % max(0, int(time.time() - sampled)) if sampled else ""
+        if running:
+            return "scanning" + ("; saved " + age if age else "")
+        if error:
+            return "error" + ("; saved " + age if age else "")
+        if not connected:
+            return "connecting" + ("; saved " + age if age else "")
+        return "%d APs, %s" % (count, age) if sampled else "ready"
 
     def _radio_lines(self):
         with self.lock:
@@ -427,6 +451,8 @@ class App:
             ppm = s.freq_correction_ppm
             gain, auto_index, level = s.gain, s.rf_gain_index, s.rf_level_dbfs
             estimate, voters, mode = s.rf_ppm_estimate, s.rf_ppm_channels, s.mode
+            wifi_enabled, wifi_device, wifi_error = s.wifi_enabled, s.wifi_device, s.wifi_error
+            wifi_status = dict(s.wifi_status)
         if profile.key == "ac1200":
             lines = [device if connected else "No AC1200 connected", "Driver: %s" % (status.get("driver") or fw or "mt7921u"),
                      "Interface: %s   PHY: %s" % (status.get("interface", "--"), status.get("phy", "--")),
@@ -467,6 +493,15 @@ class App:
                      "Tuner gain: %d steps" % len(gain_values), gain_line]
             if error:
                 lines += [clean_text(error, 100)]
+            if wifi_enabled:
+                lines += ["", "AC1200 companion: " + self._wifi_status_text(),
+                          "Wi-Fi interface: %s" % (wifi_status.get("interface") or wifi_device or "pending"),
+                          "Wi-Fi driver: %s   USB: %s" % (wifi_status.get("driver", "pending"), wifi_status.get("usb_id", "--")),
+                          "Wi-Fi bands: %s; %s enabled channels" % (wifi_status.get("bands", "pending"), wifi_status.get("channels", "--")),
+                          "U scans, W lists networks, S changes scan settings.",
+                          "Wi-Fi scans leave AIO tuning and playback running."]
+                if wifi_error:
+                    lines.append("Wi-Fi error: " + clean_text(wifi_error, 300))
             return wrap_lines(lines, max(20, min(self.scr.w - 4, 66) - 4))
         lines = [device if connected else "No radio connected", "Firmware: %s" % (fw or "--"),
                  "Temperature: %s" % ("%.1f C" % temperature if temperature is not None else "--")]
@@ -576,7 +611,7 @@ class App:
                                            coverage=self._aircraft_coverage)
         signature = (s.profile.key, s.mode, s.band, s.paused, s.muted, s.peak_hold, s.recording, s.denoise,
                      s.continuous, s.gain is None, s.ble_hop, s.spectrum_style, s.labels,
-                     s.map_mode, s.altitude_colours, s.coverage)
+                     s.map_mode, s.altitude_colours, s.coverage, s.wifi_enabled)
         if signature != self._feature_signature:
             self._feature_catalogue = navigation.feature_groups(
                 s, spectrum_style=s.spectrum_style, labels=s.labels, map_mode=s.map_mode,
@@ -612,7 +647,7 @@ class App:
         if body_width >= 55:
             lines = ["%-17s %6s %5s %4s  %s" % ("BSSID", "MHz", "dBm", "BW", "SSID")]
             lines += ["%-17s %6d %5d %4s  %s" % (
-                a[0], a[1], a[2], "--" if self.state.profile.key == "ac1200" and not a[3] else a[3], a[4])
+                a[0], a[1], a[2], "--" if (self.state.profile.key == "ac1200" or self.state.wifi_enabled) and not a[3] else a[3], a[4])
                       for a in self.panel.items]
         else:
             lines = [" MHz  dBm SSID"]
@@ -1505,6 +1540,7 @@ class App:
             return
         with self.lock:
             profile, gain_values, radio_caps = s.profile, s.gain_values, s.radio_caps
+            wifi_enabled = s.wifi_enabled
             mode, band = s.mode, s.band
             pano, pano_peak = s.pano, s.pano_peak
             live, live_peak = s.live, s.live_peak
@@ -1542,7 +1578,7 @@ class App:
             sweeps_per_s, frames_per_s, ble_packets = s.sweeps_per_s, s.frames_per_s, s.ble_packets
         if survey_time and survey_time != getattr(self, "_seen_survey", 0.0):
             self._seen_survey = survey_time
-            if profile.key != "ac1200":
+            if profile.key != "ac1200" and not wifi_enabled:
                 self.say("survey: %d networks" % len(aps))
         self._validate_panel()
         if mode in ("PANO", "WIFI"):
@@ -1579,8 +1615,8 @@ class App:
         if last_capture and last_capture != getattr(self, "_seen_capture", ""):
             self._seen_capture = last_capture
             self.say("saved %s" % os.path.basename(last_capture), 3.0)
-        mode_items, active_key = ui_controls.mode_keys(profile.key, mode)
-        header_context = actions.Snapshot(profile, mode=mode, owner=(
+        mode_items, active_key = ui_controls.mode_keys(profile.key, mode, wifi_enabled=wifi_enabled)
+        header_context = actions.Snapshot(profile, mode=mode, wifi_enabled=wifi_enabled, owner=(
             "frequency" if self.tune_entry is not None else self.overlay_kind if self.panel is not None else "main"))
         tail_items = actions.panel_keybar(header_context, "header")
         if self.panel is not None or self.tune_entry is not None:
@@ -1746,6 +1782,10 @@ class App:
         if profile.key == "ac1200":
             left = (device or "AC1200") if connected else (err or "connecting to AC1200...")
             rightbar = "passive Wi-Fi | driver RSSI (dBm)"
+        elif wifi_enabled:
+            left = "%s | Wi-Fi %s" % ("AIO v2" if connected else "AIO offline", self._wifi_status_text())
+            if not connected and err:
+                rightbar = clean_text(err, 200)
         widgets.draw_status_bar(scr, scr.h - 2, left, rightbar)
         show_spectrum = mode in ("PANO", "LIVE", "WIFI") or (mode in AUDIO_MODES and ih >= 9)
         if self.tune_entry is not None:
@@ -1760,7 +1800,8 @@ class App:
                 profile.key, mode, spectrum_style=self.spectrum_style, show_spectrum=show_spectrum,
                 airband=self.overlay is not None and self.overlay_kind == "airband",
                 map_mode=self._aircraft_map_mode, width=scr.w, paused=paused,
-                muted=fm_muted, ble_hop=ble_hop, continuous=continuous, recording=recording)
+                muted=fm_muted, ble_hop=ble_hop, continuous=continuous, recording=recording,
+                wifi_enabled=wifi_enabled)
         widgets.draw_menu_bar(scr, scr.h - 1, keys, theme.MENU_BG, theme.MENU_FG, theme.CYAN)
         if self.tune_entry is not None:
             t = " tune %s_ MHz " % self.tune_entry
@@ -2174,7 +2215,7 @@ class App:
             self.engine.start()
             cleanup.callback(self.engine.join, timeout=3.0)
             try:
-                if survey and self.state.profile.key != "ac1200":
+                if survey and self.state.profile.key != "ac1200" and not self.state.wifi_enabled:
                     self.engine.post("mode", "WIFI")
                 if not self.headless:
                     cleanup.callback(self._restore_tty)

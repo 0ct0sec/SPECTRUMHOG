@@ -34,6 +34,12 @@ AC1200_NOTES = (
     "No raw I/Q or FFT is available through this driver. BLE and VTX decoding remain legacy C5 functions.",
     "A quiet scan means no advertisements observed in that scan's scope, not an empty RF band.",
 )
+DUAL_RADIO_NOTES = (
+    "AIO v2 and AC1200 run independently. Wi-Fi scans do not retune or pause AIO spectrum, audio or aircraft reception.",
+    "U scans with AC1200; W opens its network list over the current AIO view. S changes scan scope; in ADS-B use W then S because main-view S opens aircraft statistics.",
+    "The network list refreshes when a completed scan is painted. Enter scans the selected network's channel on AC1200.",
+    "Wi-Fi failures leave AIO reception running and preserve the last completed scan with its age.",
+)
 AIO_NOTES = (
     "Audio modes require aplay. Aircraft decoding requires readsb.",
     "Presets: FM, airband, 2m, 70cm, 863-870 MHz.",
@@ -173,7 +179,9 @@ def context_lines(context):
         lines += [('HELP NAVIGATION', theme.OVERLAY_TITLE)]
         lines += control_lines(replace(context, owner='help'))
     lines += [('NOTES', theme.OVERLAY_TITLE)]
-    if context.owner == 'airband':
+    if context.wifi_enabled and context.owner in ('survey', 'aps'):
+        lines += [note.replace("Press 5", "Press U") for note in AC1200_NOTES]
+    elif context.owner == 'airband':
         lines += list(AIRBAND_NOTES)
     elif context.mode == 'ADSB' or context.owner in ('aircraft', 'aircraft_stats'):
         lines += list(AIRCRAFT_NOTES)
@@ -181,17 +189,20 @@ def context_lines(context):
         lines += list(AC1200_NOTES)
     else:
         lines += list(SPECTRUM_NOTES)
-        lines += list(AIO_NOTES if context.aio else C5_NOTES)
+        notes = AIO_NOTES if context.aio else C5_NOTES
+        lines += [note for note in notes if not (context.wifi_enabled and note.startswith("Use --radio ac1200"))]
+    if context.wifi_enabled:
+        lines += list(DUAL_RADIO_NOTES)
     return lines
 
 
-def reference_contexts(profile):
+def reference_contexts(profile, *, wifi_enabled=False):
     """Stable receiver-specific contexts, independent of an application instance."""
     from .actions import Snapshot
     for mode in profile.modes:
         if mode == 'VTX':
             continue  # The video controller owns its input.
-        yield mode, Snapshot(profile=profile, mode=mode, band=profile.default_band)
+        yield mode, Snapshot(profile=profile, mode=mode, band=profile.default_band, wifi_enabled=wifi_enabled)
     if profile.key == 'ac1200':
         for owner in ('features', 'log', 'radio', 'survey', 'aps', 'help'):
             yield owner, Snapshot(profile=profile, mode='WIFI', owner=owner, band=profile.default_band)
@@ -200,9 +211,11 @@ def reference_contexts(profile):
                 ('log', 'LIVE'), ('radio', 'LIVE'), ('capture', 'LIVE'), ('help', 'LIVE')]
     ordinary += ([('rds', 'FM'), ('aircraft', 'ADSB'), ('aircraft_stats', 'ADSB'), ('airband', 'ADSB')]
                  if profile.key == 'aiov2' else [('survey', 'WIFI'), ('aps', 'WIFI'), ('channels', 'LIVE'), ('vtx', 'VTX')])
+    if wifi_enabled:
+        ordinary += [('survey', 'PANO'), ('aps', 'PANO')]
     for owner, mode in ordinary:
-        yield owner, Snapshot(profile=profile, mode=mode, owner=owner, band=profile.default_band)
-    yield 'Frequency entry', Snapshot(profile=profile, mode='LIVE', owner='frequency')
+        yield owner, Snapshot(profile=profile, mode=mode, owner=owner, band=profile.default_band, wifi_enabled=wifi_enabled)
+    yield 'Frequency entry', Snapshot(profile=profile, mode='LIVE', owner='frequency', wifi_enabled=wifi_enabled)
 
 
 def reference_lines(width, aiov2=False):

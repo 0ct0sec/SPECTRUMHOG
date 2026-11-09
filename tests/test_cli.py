@@ -254,7 +254,7 @@ class RadioSelectionTests(unittest.TestCase):
             (["--radio", "aiov2", "--band", "5"], "--band"),
             (["--radio", "c5", "--band", "fm"], "--band"),
             (["--radio", "aiov2", "--mode", "BLE"], "--mode"),
-            (["--radio", "aiov2", "--survey"], "--survey"),
+            (["--radio", "aiov2", "--survey", "--no-wifi"], "--survey"),
             (["--radio", "aiov2", "--frequency", "2400"], "--frequency"),
             (["--radio", "aiov2", "--frequency", "0.099"], "--frequency"),
             (["--radio", "c5", "--frequency", "4000"], "--frequency"),

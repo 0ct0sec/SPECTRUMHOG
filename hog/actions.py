@@ -38,6 +38,11 @@ class Snapshot:
     delay: float = 3
     saved: bool = False
     wifi_enabled: bool = False
+    receiver_profiles: tuple = ()
+
+    @property
+    def routed(self):
+        return len(self.receiver_profiles) > 1
 
     @property
     def wifi(self):
@@ -258,6 +263,18 @@ def _mode(mode):
 
 
 def _panorama(app, key):
+    profiles = app.state.receiver_profiles
+    if len(profiles) > 1:
+        # The engine resolves the destination's supported mode together with
+        # the band; a snapshot-only route must never receive a PANO command.
+        if not app._aircraft_audio.cancel(wait=True):
+            app.say("Aircraft sound output still closing; retry the band change")
+            return
+        if key == "1":
+            app.engine.post("band", profiles[0].default_band)
+        else:
+            app.engine.post("band_next")
+        return
     if key == "1":
         command = ("band", (app.state.profile.default_band,))
     elif app.state.profile.key == "aiov2":
@@ -270,7 +287,7 @@ def _panorama(app, key):
 def _survey(app, key):
     if app.state.wifi_enabled:
         app.engine.post("wifi_scan")
-        app.say("AC1200 scan requested; AIO reception continues")
+        app.say("AC1200 scan requested")
     else:
         app._post_mode("WIFI")
         app.say("Wi-Fi survey running...")
@@ -470,11 +487,13 @@ def _tuning_label(c):
 GROUP_ORDER = ("Spectrum", "Audio", "Aircraft", "Wi-Fi", "Decoders", "Receiver", "Display", "Session", "Navigation")
 MAIN_ACTIONS = (
     ActionDef("panorama.default", ("1",), "Spectrum", 0,
-              lambda c: "FM panorama" if c.aio else "2.4 GHz panorama",
+              lambda c: "First receiver band" if c.routed else "FM panorama" if c.aio else "2.4 GHz panorama",
+              lambda c: "Select the first receiver's default band and restore its saved cursor." if c.routed else
               "Sweep the default band; restore its saved cursor.", _panorama,
               active=lambda c: c.mode == "PANO" and c.band == c.profile.default_band, launch=True),
     ActionDef("panorama.next", ("2",), "Spectrum", 1,
-              lambda c: "Next panorama preset" if c.aio else "5 GHz panorama",
+              lambda c: "Next receiver band" if c.routed else "Next panorama preset" if c.aio else "5 GHz panorama",
+              lambda c: "Select the next supported band and its receiver." if c.routed else
               "Switch band and start its panorama sweep.", _panorama,
               active=lambda c: not c.aio and c.mode == "PANO" and c.band == "5", launch=True),
     ActionDef("mode.live", ("3",), "Spectrum", 2, "Live spectrum",
@@ -1032,7 +1051,24 @@ def all_actions():
 
 
 def available(action, context):
-    """A scan-only adapter must not inherit hidden I/Q receiver shortcuts."""
+    """Every advertised or hidden control must belong to this receiver."""
+    identity = action.identity
+    profile = context.profile
+    if identity.startswith("panorama.") and "PANO" not in profile.modes and not context.routed:
+        return False
+    if identity in ("mode.vtx", "signal.video") and "VTX" not in profile.modes:
+        return False
+    if identity == "mode.ble" and "BLE" not in profile.modes:
+        return False
+    if identity.startswith("gain.") and not profile.gain_control:
+        return False
+    if identity in ("capture", "capture.confirm") and not profile.raw_capture:
+        return False
+    if profile.key == "mediatek":
+        if identity in ("bandwidth", "sample_rate", "continuous", "channels"):
+            return False
+        if identity.startswith("survey.") and not context.wifi_enabled:
+            return False
     if context.profile.key != "ac1200":
         return True
     return action.identity in {
@@ -1092,11 +1128,15 @@ def active_workflow(profile_key, mode):
 
 def _profile(key):
     from .radios import AC1200_PROFILE, AIOV2_PROFILE, C5_PROFILE
+    if key == "mediatek":
+        from .mediatek import PROFILE
+        return PROFILE
     return {"ac1200": AC1200_PROFILE, "aiov2": AIOV2_PROFILE, "c5": C5_PROFILE}[key]
 
 
-def mode_keys(profile_key, mode, *, wifi_enabled=False):
-    context = Snapshot(profile=_profile(profile_key), mode=mode, wifi_enabled=wifi_enabled)
+def mode_keys(profile_key, mode, *, wifi_enabled=False, receiver_profiles=()):
+    context = Snapshot(profile=_profile(profile_key), mode=mode, wifi_enabled=wifi_enabled,
+                       receiver_profiles=receiver_profiles)
     groups = []
     for group in GROUP_ORDER:
         keys = [action.key for action in MAIN_ACTIONS if available(action, context) and action.group == group and action.launch and action.visible(context)]
@@ -1109,11 +1149,13 @@ def mode_keys(profile_key, mode, *, wifi_enabled=False):
 
 def context_keys(profile_key, mode, *, spectrum_style="flat", show_spectrum=True,
                  airband=False, map_mode=False, width=124, paused=False,
-                 muted=False, ble_hop=True, continuous=False, recording=False, wifi_enabled=False):
+                 muted=False, ble_hop=True, continuous=False, recording=False, wifi_enabled=False,
+                 receiver_profiles=()):
     context = Snapshot(profile=_profile(profile_key), mode=mode,
                        owner="airband" if mode == "ADSB" and airband else "vtx" if mode == "VTX" else "main",
                        spectrum_style=spectrum_style, show_spectrum=show_spectrum, map_mode=map_mode,
                        width=width, paused=paused, muted=muted, ble_hop=ble_hop,
-                       continuous=continuous, recording=recording, wifi_enabled=wifi_enabled)
+                       continuous=continuous, recording=recording, wifi_enabled=wifi_enabled,
+                       receiver_profiles=receiver_profiles)
     hints = [footer for action in all_actions() for footer in action.footer if available(action, context) and footer.when(context)]
     return [(footer.key, value(footer.label, context)) for footer in sorted(hints, key=lambda footer: value(footer.order, context))]

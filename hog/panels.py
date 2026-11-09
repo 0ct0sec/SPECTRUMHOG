@@ -254,6 +254,13 @@ class CapturePanel(Panel):
     kind = "capture"
     title = "CAPTURE I/Q"
 
+    @classmethod
+    def validate(cls, app, mhz=None):
+        if not app.state.profile.raw_capture:
+            app.say("Raw recording is unavailable for this receiver")
+            return False
+        return True
+
     def refresh(self):
         self.view.lines = self.app._capture_lines()
         self.refresh_footer()
@@ -399,6 +406,9 @@ class ChannelsPanel(ListPanel):
             return False
         if app.state.profile.key == "aiov2":
             app.say("Wi-Fi channel occupancy is unavailable on AIO v2")
+            return False
+        if app.state.profile.key == "mediatek":
+            app.say("Snapshot gaps do not establish Wi-Fi channel occupancy")
             return False
         return True
 

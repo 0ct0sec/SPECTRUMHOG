@@ -36,9 +36,18 @@ AC1200_NOTES = (
 )
 DUAL_RADIO_NOTES = (
     "AIO v2 and AC1200 run independently. Wi-Fi scans do not retune or pause AIO spectrum, audio or aircraft reception.",
+    "The companion stays idle at startup unless --survey requests a scan. Cached networks remain readable.",
     "U scans with AC1200; W opens its network list over the current AIO view. S changes scan scope; in ADS-B use W then S because main-view S opens aircraft statistics.",
     "The network list refreshes when a completed scan is painted. Enter scans the selected network's channel on AC1200.",
     "Wi-Fi failures leave AIO reception running and preserve the last completed scan with its age.",
+)
+MEDIATEK_NOTES = (
+    "RAW80 captures one frozen ring at a time. Gaps between snapshots can hide short transmissions.",
+    "The host FFT uses the reported sample rate, approximately 80.0032 MS/s, and one receive lane.",
+    "Levels are uncalibrated 14-bit dBFS. They are not C5 gain indices or calibrated dBm.",
+    "The experimental driver must open idle in snapshot-only mode; stock drivers cannot provide this data.",
+    "LIVE spectra only. Panorama, raw recording, selectable gain, BLE and VTX are unavailable.",
+    "Automatic routes must be validated on the adapter. Wi-Fi scan bands do not establish raw-I/Q coverage.",
 )
 AIO_NOTES = (
     "Audio modes require aplay. Aircraft decoding requires readsb.",
@@ -180,19 +189,24 @@ def context_lines(context):
         lines += control_lines(replace(context, owner='help'))
     lines += [('NOTES', theme.OVERLAY_TITLE)]
     if context.wifi_enabled and context.owner in ('survey', 'aps'):
-        lines += [note.replace("Press 5", "Press U") for note in AC1200_NOTES]
+        lines += [note.replace("One scan runs at startup.", "Use --survey to scan at startup.").replace("Press 5", "Press U")
+                  for note in AC1200_NOTES]
     elif context.owner == 'airband':
         lines += list(AIRBAND_NOTES)
     elif context.mode == 'ADSB' or context.owner in ('aircraft', 'aircraft_stats'):
         lines += list(AIRCRAFT_NOTES)
     elif context.profile.key == 'ac1200':
         lines += list(AC1200_NOTES)
+    elif context.profile.key == 'mediatek':
+        lines += list(MEDIATEK_NOTES)
     else:
         lines += list(SPECTRUM_NOTES)
         notes = AIO_NOTES if context.aio else C5_NOTES
         lines += [note for note in notes if not (context.wifi_enabled and note.startswith("Use --radio ac1200"))]
     if context.wifi_enabled:
         lines += list(DUAL_RADIO_NOTES)
+    if context.routed:
+        lines += ["Frequency entry and next-band selection choose the validated receiver automatically; the previous receiver stops first."]
     return lines
 
 
@@ -206,6 +220,10 @@ def reference_contexts(profile, *, wifi_enabled=False):
     if profile.key == 'ac1200':
         for owner in ('features', 'log', 'radio', 'survey', 'aps', 'help'):
             yield owner, Snapshot(profile=profile, mode='WIFI', owner=owner, band=profile.default_band)
+        return
+    if profile.key == 'mediatek':
+        for owner in ('features', 'signals', 'signal_info', 'log', 'radio', 'help', 'frequency'):
+            yield owner, Snapshot(profile=profile, mode='LIVE', owner=owner, band=profile.default_band)
         return
     ordinary = [('features', 'PANO'), ('signals', 'LIVE'), ('signal_info', 'LIVE'),
                 ('log', 'LIVE'), ('radio', 'LIVE'), ('capture', 'LIVE'), ('help', 'LIVE')]

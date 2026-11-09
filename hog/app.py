@@ -432,11 +432,14 @@ class App:
             s = self.state
             connected, running, error = s.wifi_connected, s.survey_running, s.wifi_error
             sampled, count = s.survey_time, len(s.aps)
+            idle = s.wifi_status.get("idle", False)
         age = "%ds" % max(0, int(time.time() - sampled)) if sampled else ""
         if running:
             return "scanning" + ("; saved " + age if age else "")
         if error:
             return "error" + ("; saved " + age if age else "")
+        if idle:
+            return "idle" + ("; saved " + age if age else "")
         if not connected:
             return "connecting" + ("; saved " + age if age else "")
         return "%d APs, %s" % (count, age) if sampled else "ready"
@@ -453,6 +456,23 @@ class App:
             estimate, voters, mode = s.rf_ppm_estimate, s.rf_ppm_channels, s.mode
             wifi_enabled, wifi_device, wifi_error = s.wifi_enabled, s.wifi_device, s.wifi_error
             wifi_status = dict(s.wifi_status)
+            receiver_status = s.receiver_status
+            receiver_profiles = s.receiver_profiles
+        if profile.key == "mediatek":
+            lines = [device if connected else "No MediaTek snapshot receiver connected",
+                     "Receiver: %s" % receiver_status,
+                     "Driver: %s" % (fw or "snapshot-only mt7921u"),
+                     "Acquisition: bounded RAW80 snapshots; gaps between captures",
+                     "Sample rate: %g MS/s" % (profile.rates[0] / 1_000_000),
+                     "Levels: %s" % profile.level_reference,
+                     "Format: CS16, 14 valid bits; one receive lane",
+                     "Supported mode: LIVE; no panorama or raw recording",
+                     "Interface: %s" % status.get("interface", "--"),
+                     "Snapshot: %s" % status.get("snapshot", "waiting for capture"),
+                     "Other receivers: %s" % (", ".join(p.key for p in receiver_profiles if p.key != profile.key) or "none")]
+            if error:
+                lines.append(clean_text(error, 200))
+            return wrap_lines(lines, max(20, min(self.scr.w - 4, 76) - 4))
         if profile.key == "ac1200":
             lines = [device if connected else "No AC1200 connected", "Driver: %s" % (status.get("driver") or fw or "mt7921u"),
                      "Interface: %s   PHY: %s" % (status.get("interface", "--"), status.get("phy", "--")),
@@ -984,7 +1004,7 @@ class App:
             elif continuous:
                 rate, nfft, navg = continuous_params(rate, nfft)
             fs = self.state.profile.rates[rate] / 1e6
-            half_bin = fs / (2 * nfft) if self.state.profile.key == "aiov2" else 0.0
+            half_bin = fs / (2 * nfft) if self.state.profile.fft_bin_centres else 0.0
             return measurement.key == (centre - fs / 2 - half_bin, centre + fs / 2 - half_bin,
                                        kind, gain, bandwidth, nfft, navg)
         return False
@@ -992,13 +1012,24 @@ class App:
     def _tune_mhz(self, mhz: float):
         """Move the cursor. Stay on the panorama when the frequency is inside
         one, or stay in the video overlay; otherwise open the live view.
-        Tuning precision and receiver windows follow the selected radio."""
+        Tuning precision follows the destination receiver's validated route."""
         profile = self.state.profile
         if not math.isfinite(mhz):
             self.say("need a finite frequency in MHz")
             return False
+        # Resolve the intent before validating against the active receiver.
+        # A frequency typed on AIO can select the GHz receiver and vice versa.
+        profiles = self.state.receiver_profiles or (profile,)
+        if self.overlay_kind == "vtx":
+            profiles = (profile,)
+        destination = next((candidate for candidate in (profile, *profiles)
+                            if candidate in profiles and candidate.supports_frequency(mhz)), None)
+        if destination is None:
+            self.say("%s is outside the receiver" % widgets.fmt_mhz(mhz, profile.frequency_digits))
+            return False
+        profile = destination
         mhz = round(mhz, profile.frequency_digits)
-        if not rx_tunable(mhz, profile.rx_windows):
+        if not profile.supports_frequency(mhz):
             self.say("%s is outside the receiver" % widgets.fmt_mhz(mhz, profile.frequency_digits))
             return False
         # Resolve the mode and band after earlier input queued this frame.
@@ -1090,7 +1121,8 @@ class App:
             elif key == "BACKSPACE":
                 self.tune_entry = self.tune_entry[:-1]
                 self._clear_tune_error()
-            elif len(key) == 1 and key in "0123456789." and len(self.tune_entry) < max(8, 5 + s.profile.frequency_digits):
+            elif len(key) == 1 and key in "0123456789." and len(self.tune_entry) < max(
+                    8, 5 + max(profile.frequency_digits for profile in (s.receiver_profiles or (s.profile,)))):
                 if key != "." or "." not in self.tune_entry:
                     self.tune_entry += key
                     self._clear_tune_error()
@@ -1540,6 +1572,8 @@ class App:
             return
         with self.lock:
             profile, gain_values, radio_caps = s.profile, s.gain_values, s.radio_caps
+            receiver_profiles, receiver_status = s.receiver_profiles, s.receiver_status
+            acquisition_generation = s.acquisition_generation
             wifi_enabled = s.wifi_enabled
             mode, band = s.mode, s.band
             pano, pano_peak = s.pano, s.pano_peak
@@ -1615,8 +1649,10 @@ class App:
         if last_capture and last_capture != getattr(self, "_seen_capture", ""):
             self._seen_capture = last_capture
             self.say("saved %s" % os.path.basename(last_capture), 3.0)
-        mode_items, active_key = ui_controls.mode_keys(profile.key, mode, wifi_enabled=wifi_enabled)
-        header_context = actions.Snapshot(profile, mode=mode, wifi_enabled=wifi_enabled, owner=(
+        mode_items, active_key = ui_controls.mode_keys(profile.key, mode, wifi_enabled=wifi_enabled,
+                                                     receiver_profiles=receiver_profiles)
+        header_context = actions.Snapshot(profile, mode=mode, wifi_enabled=wifi_enabled,
+                                         receiver_profiles=receiver_profiles, owner=(
             "frequency" if self.tune_entry is not None else self.overlay_kind if self.panel is not None else "main"))
         tail_items = actions.panel_keybar(header_context, "header")
         if self.panel is not None or self.tune_entry is not None:
@@ -1650,6 +1686,8 @@ class App:
             scan_title = "  SPEECH" if aircraft_scan_speech else "  SCAN"
             title += "  LISTEN %s AM" % airband_text(aircraft_comms) + (scan_title if aircraft_scan else "")
         right = "PAUSED" if paused else gain_label(gain, gain_values, rf_gain_index)
+        if not profile.gain_control:
+            right = "PAUSED" if paused else "SNAPSHOT"
         if profile.key == "ac1200":
             right = "SCANNING" if survey_running else "%d networks" % len(aps)
         if "HF_DIRECT" in radio_caps and mode == "LIVE" and centre < 28.8 and not paused:
@@ -1695,7 +1733,7 @@ class App:
                 scr.put(ix + 2, iy + 2, "VTX active",
                         theme.DIM, maxw=iw - 4)
         else:
-            acquisition = (gain, bandwidth)
+            acquisition = (profile.key, acquisition_generation, gain, bandwidth)
             if mode == "LIVE":
                 actual = continuous_params(rate, nfft) if continuous else (rate, nfft, navg)
                 acquisition += (centre, continuous, *actual)
@@ -1786,6 +1824,20 @@ class App:
             left = "%s | Wi-Fi %s" % ("AIO v2" if connected else "AIO offline", self._wifi_status_text())
             if not connected and err:
                 rightbar = clean_text(err, 200)
+        if len(receiver_profiles) > 1 or profile.key == "mediatek":
+            inactive = ",".join(p.key for p in receiver_profiles if p.key != profile.key)
+            status_text = receiver_status or ("active" if connected else "connecting")
+            if status_text in ("active: " + profile.key, "idle: " + profile.key):
+                status_text = status_text.split(":", 1)[0]
+            left = "%s %s%s" % (profile.key.upper(), status_text,
+                                 " | idle " + inactive if inactive else "")
+            if status_text.startswith(("switching", "handoff failed")):
+                left = status_text
+            if profile.key == "mediatek":
+                rightbar = "%g MS/s snapshots; gaps | %s" % (
+                    profile.rates[rate] / 1_000_000, profile.level_reference)
+            if not connected and err:
+                rightbar = clean_text(err, 200)
         widgets.draw_status_bar(scr, scr.h - 2, left, rightbar)
         show_spectrum = mode in ("PANO", "LIVE", "WIFI") or (mode in AUDIO_MODES and ih >= 9)
         if self.tune_entry is not None:
@@ -1801,7 +1853,7 @@ class App:
                 airband=self.overlay is not None and self.overlay_kind == "airband",
                 map_mode=self._aircraft_map_mode, width=scr.w, paused=paused,
                 muted=fm_muted, ble_hop=ble_hop, continuous=continuous, recording=recording,
-                wifi_enabled=wifi_enabled)
+                wifi_enabled=wifi_enabled, receiver_profiles=receiver_profiles)
         widgets.draw_menu_bar(scr, scr.h - 1, keys, theme.MENU_BG, theme.MENU_FG, theme.CYAN)
         if self.tune_entry is not None:
             t = " tune %s_ MHz " % self.tune_entry
@@ -2192,7 +2244,8 @@ class App:
         logo_h = len(theme.LOGO)
         widgets.draw_logo(scr, max(1, scr.h // 2 - logo_h), small=False)
         sub = "spectrum hog for the uConsole  ·  %s  ·  v%s" % (
-            {"aiov2": "AIO v2 RTL-SDR", "ac1200": "HackerGadgets AC1200 Wi-Fi"}.get(
+            {"aiov2": "AIO v2 RTL-SDR", "ac1200": "HackerGadgets AC1200 Wi-Fi",
+             "mediatek": "AC1200 RAW80 snapshots"}.get(
                 self.state.profile.key, "XIAO ESP32-C5 radio"), VERSION)
         scr.put((scr.w - len(sub)) // 2, scr.h // 2 + 2, sub, theme.CYAN)
         tip = "connecting to the radio..." if not self.demo else "demo radio, no hardware"

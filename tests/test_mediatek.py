@@ -51,6 +51,12 @@ def ring_data(iq=None, ring=16384):
     return raw.tobytes()
 
 
+def end_records(count=4, *, generation=7, seq=4, fmt=0, cursor=0, **changes):
+    """The firmware's trailer: one empty record per ring block, flags clear."""
+    return b"".join(record(b"", fmt=fmt, seq=seq, cursor=cursor, generation=generation,
+                           tick=2000 + index, **changes) for index in range(count))
+
+
 def records(raw=None, *, generation=7, frequency=5500000, stop=None):
     raw = ring_data() if raw is None else raw
     yield metadata(ring=len(raw), generation=generation, frequency=frequency, stop=stop)
@@ -160,11 +166,82 @@ class SnapshotAssemblyTests(unittest.TestCase):
         with self.assertRaisesRegex(HogProtocolError, "invalid bits"):
             assembled(raw)
 
-    def test_data_after_complete_ring_invalidates_capture(self):
+    def test_firmware_end_records_after_the_ring_are_accepted(self):
+        ring = b"".join(records())
+        trailer = end_records()
+        flagged = end_records(2, flags=0x8000) + end_records(2, flags=0x8000 | 0x100)
+        for name, chunks in (("same read", (ring + trailer,)),
+                             ("later reads", (ring, trailer[:40], trailer[40:])),
+                             ("partial header", (ring + trailer[:10],)),
+                             ("partial end record later", (ring, trailer, trailer[:31])),
+                             ("producer-defined high bits", (ring + flagged,))):
+            with self.subTest(name=name):
+                assembler = SnapshotAssembler(7, 5500000)
+                for chunk in chunks:
+                    assembler.feed(chunk)
+                self.assertTrue(assembler.complete)
+                self.assertEqual(assembler.end_record_flags, 0x8100 if name == "producer-defined high bits" else 0)
+                snapshot = assembler.finish()
+                self.assertEqual(snapshot.samples, 2048)
+                np.testing.assert_array_equal(
+                    np.frombuffer(snapshot.iq, dtype="<i2").reshape(-1, 2)[:2], [[-8192, 8191], [-8191, 8190]])
+
+    def test_unexpected_records_after_the_ring_invalidate_capture(self):
+        ring = b"".join(records())
+        cases = (("garbage header", b"x" * IQB2.size, "invalid IQB2 header"),
+                 ("late block", record(bytes(4096), seq=4, cursor=0), "after the completed ring"),
+                 ("other generation", end_records(generation=8), "after the completed ring"),
+                 ("wrong sequence", end_records(seq=3), "after the completed ring"),
+                 ("raw80 flags", end_records(fmt=4), "after the completed ring"),
+                 ("follow flag", end_records(flags=0x8001), "after the completed ring"),
+                 ("ring code", end_records(flags=0x4), "after the completed ring"),
+                 ("cursor", end_records(cursor=4096), "after the completed ring"))
+        for name, trailer, message in cases:
+            with self.subTest(name=name):
+                assembler = SnapshotAssembler(7, 5500000)
+                with self.assertRaisesRegex(HogProtocolError, message):
+                    assembler.feed(ring + trailer)
+                self.assertFalse(assembler.complete)
+                with self.assertRaises(HogProtocolError):
+                    assembler.finish()
         assembler = SnapshotAssembler(7, 5500000)
-        with self.assertRaisesRegex(HogProtocolError, "trailing"):
-            assembler.feed(b"".join(records()) + b"extra")
+        assembler.feed(ring)
+        with self.assertRaisesRegex(HogProtocolError, "after the completed ring"):
+            assembler.feed(record(bytes(4096), seq=4, cursor=0))
         self.assertFalse(assembler.complete)
+
+    def test_late_end_records_of_an_earlier_generation_are_skipped_anywhere(self):
+        stale = end_records(1, generation=6, seq=16, flags=0x8000)
+        parts = list(records())
+        for name, stream in (("before metadata", stale + b"".join(parts)),
+                             ("between blocks", parts[0] + parts[1] + stale + b"".join(parts[2:])),
+                             ("after the ring", b"".join(parts) + stale + end_records())):
+            with self.subTest(name=name):
+                assembler = SnapshotAssembler(7, 5500000)
+                assembler.feed(stream)
+                self.assertTrue(assembler.complete)
+                self.assertEqual(assembler.stale_records, 1)
+                self.assertEqual(assembler.finish().samples, 2048)
+        for name, foreign in (("payload of an earlier generation", record(bytes(4096), generation=6)),
+                              ("empty record of a newer generation", end_records(1, generation=8)),
+                              ("earlier generation with flags", end_records(1, generation=6, fmt=4)),
+                              ("earlier generation with a cursor", end_records(1, generation=6, cursor=4096))):
+            with self.subTest(name=name):
+                assembler = SnapshotAssembler(7, 5500000)
+                with self.assertRaises(HogProtocolError):
+                    assembler.feed(foreign + b"".join(parts))
+                self.assertEqual(assembler.stale_records, 0)
+                self.assertFalse(assembler.complete)
+
+    def test_empty_records_before_coverage_are_still_invalid(self):
+        assembler = SnapshotAssembler(7, 5500000)
+        assembler.feed(metadata())
+        with self.assertRaisesRegex(HogProtocolError, "unsupported format"):
+            assembler.feed(end_records(1, seq=0))
+        assembler = SnapshotAssembler(7, 5500000)
+        assembler.feed(metadata())
+        with self.assertRaisesRegex(HogProtocolError, "invalid payload length"):
+            assembler.feed(end_records(1, seq=0, fmt=4, ring=16384))
 
 
 class SnapshotDSPTests(unittest.TestCase):
@@ -209,6 +286,8 @@ class SnapshotDSPTests(unittest.TestCase):
         self.assertFalse(PROFILE.gain_control)
         self.assertEqual(PROFILE.modes, ("PANO", "LIVE"))
         self.assertEqual(radio.hog_status()["samples"], 2048)
+        self.assertEqual(radio.hog_status()["stale_records"], 0)
+        self.assertEqual(radio.hog_status()["end_record_flags"], "0x0")
         with self.assertRaises(HogError):
             radio.gain_manual(1)
         with self.assertRaises(HogError):

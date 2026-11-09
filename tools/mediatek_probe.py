@@ -159,8 +159,10 @@ def _worker(args):
             stopped = True if session_opened else None
         except Exception as exc:
             status, error, stopped = "error", (error + "; " if error else "") + str(exc), False
+    stale = getattr(getattr(radio, "transport", None), "stale_records", 0)
     emit({"event": "finished", "status": status, "error": error,
-          "session_opened": session_opened, "stop_confirmed": stopped})
+          "session_opened": session_opened, "stop_confirmed": stopped,
+          "stale_records": stale if type(stale) is int else 0})
     return 0 if status == "complete" else 1
 
 
@@ -223,7 +225,8 @@ def supervise(command, *, output, max_seconds, interface, frequencies, count, hz
             if finished is not None and not killed:
                 report.update(status=finished["status"], error=finished["error"],
                               session_opened=finished["session_opened"],
-                              stop_confirmed=finished["stop_confirmed"])
+                              stop_confirmed=finished["stop_confirmed"],
+                              stale_records=finished.get("stale_records", 0))
             else:
                 report.update(status="timeout" if signalled or killed else "error", stop_confirmed=None,
                               error="Worker ended without a confirmed device stop; forced termination cannot prove RF idle")

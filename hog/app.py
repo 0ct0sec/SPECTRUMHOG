@@ -403,12 +403,16 @@ class App:
             scope = s.survey_scope
             controls = actions.Snapshot.from_state(s, owner="survey")
         lines = [
-            "Band:     %s" % {0: "both bands", 2: "2.4 GHz", 5: "5 GHz"}[band],
+            "Band:     %s" % {0: "all bands" if s.profile.key == "ac1200" else "both bands",
+                                   2: "2.4 GHz", 5: "5 GHz", 6: "6 GHz"}[band],
             "Channel:  %s" % (str(channel) if channel else "all"),
-            "Dwell:    %d ms per channel" % dwell,
+            "Dwell:    %d ms per channel%s" % (dwell, " requested" if s.profile.key == "ac1200" else ""),
             "", "   ".join(text for text, _ in actions.panel_hints(controls, "settings")),
             "Last scan: %s" % (scope or "none"),
         ]
+        if s.profile.key == "ac1200":
+            lines += ["Driver and country rules limit scan channels and dwell.",
+                      "Scanning leaves the interface in its existing mode."]
         if connected and not supported:
             lines.append("Single-channel scan needs SURVEYCHAN firmware.")
         return wrap_lines(lines, max(20, min(self.scr.w - 4, 66) - 4))
@@ -423,6 +427,20 @@ class App:
             ppm = s.freq_correction_ppm
             gain, auto_index, level = s.gain, s.rf_gain_index, s.rf_level_dbfs
             estimate, voters, mode = s.rf_ppm_estimate, s.rf_ppm_channels, s.mode
+        if profile.key == "ac1200":
+            lines = [device if connected else "No AC1200 connected", "Driver: %s" % (status.get("driver") or fw or "mt7921u"),
+                     "Interface: %s   PHY: %s" % (status.get("interface", "--"), status.get("phy", "--")),
+                     "USB identity: %s" % status.get("usb_id", "--"),
+                     "Available bands: %s" % status.get("bands", "pending"),
+                     "Available scan channels: %s" % status.get("channels", "--"),
+                     "Scan: passive; interface mode is preserved",
+                     "Dwell: requested per channel; the driver sets actual timing",
+                     "Data: decoded Wi-Fi advertisements and driver RSSI in dBm",
+                     "No raw I/Q, spectrum FFT, BLE catcher or VTX decoding.",
+                     "Status sampled: %s" % (time.strftime("%H:%M:%S", time.localtime(updated)) if updated else "pending")]
+            if error:
+                lines += [clean_text(error, 200)]
+            return wrap_lines(lines, max(20, min(self.scr.w - 4, 76) - 4))
         if profile.key == "aiov2":
             direct = not connected or "HF_DIRECT" in caps
             if gain is None and auto_index is not None:
@@ -593,12 +611,17 @@ class App:
         body_width = self.overlay.width - 4
         if body_width >= 55:
             lines = ["%-17s %6s %5s %4s  %s" % ("BSSID", "MHz", "dBm", "BW", "SSID")]
-            lines += ["%-17s %6d %5d %4d  %s" % (a[0], a[1], a[2], a[3], a[4]) for a in self.panel.items]
+            lines += ["%-17s %6d %5d %4s  %s" % (
+                a[0], a[1], a[2], "--" if self.state.profile.key == "ac1200" and not a[3] else a[3], a[4])
+                      for a in self.panel.items]
         else:
             lines = [" MHz  dBm SSID"]
             lines += ["%4d %4d %s" % (a[1], a[2], a[4] or "(hidden)") for a in self.panel.items]
         if not self.panel.items:
-            lines.append("no survey yet: press 5")
+            if self.state.survey_time:
+                lines.append("No networks observed in the last scan.")
+            else:
+                lines.append("no survey yet: press 5")
         self.overlay.lines = lines
 
     def _refresh_signal_overlay(self):
@@ -1493,6 +1516,7 @@ class App:
             aps = list(s.aps)
             devices = {key: dict(device) for key, device in s.ble_devices.items()}
             err, survey_time = s.error, s.survey_time
+            survey_running, survey_scope = s.survey_running, s.survey_scope
             last_capture = s.last_capture
             ble_channel, ble_hop = s.ble_channel, s.ble_hop
             centre, paused, gain = s.centre_mhz, s.paused, s.gain
@@ -1518,7 +1542,8 @@ class App:
             sweeps_per_s, frames_per_s, ble_packets = s.sweeps_per_s, s.frames_per_s, s.ble_packets
         if survey_time and survey_time != getattr(self, "_seen_survey", 0.0):
             self._seen_survey = survey_time
-            self.say("survey: %d networks" % len(aps))
+            if profile.key != "ac1200":
+                self.say("survey: %d networks" % len(aps))
         self._validate_panel()
         if mode in ("PANO", "WIFI"):
             spec, sf0, sf1, gen = pano, pano_f0, pano_f1, pano_rows
@@ -1547,7 +1572,8 @@ class App:
             self._visible_meas_key = None
         if connected and err and err != getattr(self, "_seen_err", ""):
             self._seen_err = err
-            self.say(err, 3.5)
+            if profile.key != "ac1200":
+                self.say(err, 3.5)
         elif not err:
             self._seen_err = ""
         if last_capture and last_capture != getattr(self, "_seen_capture", ""):
@@ -1562,6 +1588,8 @@ class App:
             active_key = None
         cursor_txt = (airband_text(aircraft_comms) if self.overlay is not None and self.overlay_kind == "airband"
                       else widgets.fmt_mhz(centre, max(1, profile.frequency_digits)))
+        if profile.key == "ac1200":
+            cursor_txt = "AC1200"
         if scr.w >= 60 and mode in ("PANO", "WIFI") and not (pano_f0 <= centre <= pano_f1):
             cursor_txt += " off"
         if self.panel is not None and self.tune_entry is None:
@@ -1586,6 +1614,8 @@ class App:
             scan_title = "  SPEECH" if aircraft_scan_speech else "  SCAN"
             title += "  LISTEN %s AM" % airband_text(aircraft_comms) + (scan_title if aircraft_scan else "")
         right = "PAUSED" if paused else gain_label(gain, gain_values, rf_gain_index)
+        if profile.key == "ac1200":
+            right = "SCANNING" if survey_running else "%d networks" % len(aps)
         if "HF_DIRECT" in radio_caps and mode == "LIVE" and centre < 28.8 and not paused:
             right = "HF direct"
         if mode == "VTX" and not paused:
@@ -1594,7 +1624,7 @@ class App:
             right = "MUTED" if fm_muted else "volume %d%%" % round(fm_volume * 100)
             if recording:
                 right += "  REC " + audiorec.duration_text(record_seconds)
-        if peak_hold and not paused and mode not in ("VTX", "ADSB", *AUDIO_MODES):
+        if peak_hold and not paused and profile.key != "ac1200" and mode not in ("VTX", "ADSB", *AUDIO_MODES):
             right += "  peak"
         if self.signals and mode in ("PANO", "LIVE", "WIFI"):
             right += "  %d sig" % len(self.signals)
@@ -1609,7 +1639,10 @@ class App:
                            "FM": "FM AUDIO", "NFM": "NFM VOICE", "AM": "AM VOICE"}.get(mode, mode)
         scr.box(0, 1, scr.w, scr.h - 3, theme.BORDER, None, theme.DOUBLE, frame_title, theme.TITLE, title_right=right)
         ix, iy, iw, ih = 1, 2, scr.w - 2, scr.h - 5
-        if mode == "BLE":
+        if profile.key == "ac1200":
+            self._wf_pending = self._wf_pending_time = None
+            self._draw_wifi(ix, iy, iw, ih, aps, connected, survey_running, survey_time, survey_scope, err)
+        elif mode == "BLE":
             self._wf_pending = None
             self._wf_pending_time = None
             self._draw_ble(ix, iy, iw, ih, devices, ble_channel, ble_packets, ble_hop, gain)
@@ -1710,6 +1743,9 @@ class App:
         extra += " │ bw %s" % ("wide" if mode == "VTX" or not bandwidth else "%d MHz" % bandwidth)
         rightbar = "%s%s │ %.0f kB/s │ %s │ ui %.0f fps" % (rates, extra, bytes_per_s / 1000.0,
                                                            "%.1f°C" % temperature if temperature is not None else "--°C", self.fps)
+        if profile.key == "ac1200":
+            left = (device or "AC1200") if connected else (err or "connecting to AC1200...")
+            rightbar = "passive Wi-Fi | driver RSSI (dBm)"
         widgets.draw_status_bar(scr, scr.h - 2, left, rightbar)
         show_spectrum = mode in ("PANO", "LIVE", "WIFI") or (mode in AUDIO_MODES and ih >= 9)
         if self.tune_entry is not None:
@@ -1744,6 +1780,52 @@ class App:
             if self.panel is not None:
                 self.panel.draw()
         scr.flush()
+
+    def _draw_wifi(self, x, y, w, h, aps, connected, running, sampled, scope, error):
+        """Show scan observations without implying a broadband RF measurement."""
+        if not connected:
+            status = error or "Connecting to AC1200..."
+        elif running:
+            status = "Passive scan running; previous results remain below."
+        elif error:
+            status = "Scan failed: " + clean_text(error, 200)
+        elif sampled:
+            age = max(0, int(time.time() - sampled))
+            status = "Last scan %ds ago: %d networks. Press 5 to scan again." % (age, len(aps))
+        else:
+            status = "Waiting for the first passive scan."
+        lines = wrap_lines([status], max(1, w - 2))[:max(1, min(2, h - 3))]
+        for offset, line in enumerate(lines):
+            self.scr.put(x + 1, y + offset, line, theme.WARN if error else theme.CYAN, maxw=w - 2)
+        row = y + len(lines)
+        scope_line = "Scope: " + scope if scope else ""
+        if sampled and (running or error or not connected):
+            scope_line = "Saved scan %ds ago%s" % (max(0, int(time.time() - sampled)),
+                                                   " | " + scope if scope else "")
+        if scope_line and row < y + h - 2:
+            self.scr.put(x + 1, row, scope_line, theme.DIM, maxw=w - 2)
+            row += 1
+        wide = w >= 75
+        header = "%4s %4s %3s  %s" % ("MHz", "dBm", "BW", "SSID")
+        if wide:
+            header = "%-17s  " % "BSSID" + header
+        self.scr.put(x + 1, row, header, theme.VALUE, maxw=w - 2)
+        row += 1
+        capacity = max(0, y + h - row - 1)
+        for ap in aps[:capacity]:
+            text = "%4d %4d %3s  %s" % (ap[1], ap[2], ap[3] or "--", ap[4] or "(hidden)")
+            if wide:
+                text = "%-17s  " % ap[0] + text
+            self.scr.put(x + 1, row, clean_text(text, w - 2), theme.TEXT, maxw=w - 2)
+            row += 1
+        if not aps and sampled and row < y + h - 1:
+            self.scr.put(x + 1, row, "No networks observed in this scan.", theme.DIM, maxw=w - 2)
+        if h >= 5:
+            footer = ("W: list; Enter: scan channel" if w < 60 else
+                      "W: inspect all %d networks; Enter scans a selected channel" % len(aps))
+            if len(aps) > capacity:
+                footer = "%d of %d shown; W opens the full list" % (capacity, len(aps))
+            self.scr.put(x + 1, y + h - 1, footer, theme.DIM, maxw=w - 2)
 
     def _draw_spectrum_area(self, x, y, w, h, mode, band, pano, pano_peak, live, live_peak,
                             pano_f0, pano_f1, live_f0, live_f1, wf_row, aps,
@@ -2069,7 +2151,8 @@ class App:
         logo_h = len(theme.LOGO)
         widgets.draw_logo(scr, max(1, scr.h // 2 - logo_h), small=False)
         sub = "spectrum hog for the uConsole  ·  %s  ·  v%s" % (
-            "AIO v2 RTL-SDR" if self.state.profile.key == "aiov2" else "XIAO ESP32-C5 radio", VERSION)
+            {"aiov2": "AIO v2 RTL-SDR", "ac1200": "HackerGadgets AC1200 Wi-Fi"}.get(
+                self.state.profile.key, "XIAO ESP32-C5 radio"), VERSION)
         scr.put((scr.w - len(sub)) // 2, scr.h // 2 + 2, sub, theme.CYAN)
         tip = "connecting to the radio..." if not self.demo else "demo radio, no hardware"
         scr.put((scr.w - len(tip)) // 2, scr.h // 2 + 4, tip, theme.DIM)
@@ -2091,7 +2174,7 @@ class App:
             self.engine.start()
             cleanup.callback(self.engine.join, timeout=3.0)
             try:
-                if survey:
+                if survey and self.state.profile.key != "ac1200":
                     self.engine.post("mode", "WIFI")
                 if not self.headless:
                     cleanup.callback(self._restore_tty)

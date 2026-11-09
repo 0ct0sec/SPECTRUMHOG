@@ -44,7 +44,7 @@ class Snapshot:
 
     @property
     def spectrum(self):
-        return self.mode in ("PANO", "LIVE", "WIFI", "FM", "NFM", "AM")
+        return self.profile.key != "ac1200" and self.mode in ("PANO", "LIVE", "WIFI", "FM", "NFM", "AM")
 
     @property
     def audio(self):
@@ -155,7 +155,7 @@ def panel_hint(key, label, order, priority=0, when=lambda c: True, surface="foot
 
 def panel_hints(context, surface="footer"):
     hints = [hint for action in all_actions() for hint in action.panel_footer
-             if hint.surface == surface and hint.when(context)]
+             if available(action, context) and hint.surface == surface and hint.when(context)]
     result = []
     for hint in sorted(hints, key=lambda hint: hint.order):
         label = value(hint.label, context)
@@ -165,7 +165,7 @@ def panel_hints(context, surface="footer"):
 
 def panel_keybar(context, surface="keybar"):
     hints = [hint for action in all_actions() for hint in action.panel_footer
-             if hint.surface == surface and hint.when(context)]
+             if available(action, context) and hint.surface == surface and hint.when(context)]
     return [(hint.key, str(value(hint.label, context))) for hint in sorted(hints, key=lambda hint: hint.order)]
 
 
@@ -606,19 +606,23 @@ MAIN_ACTIONS = (
     ActionDef("survey.run", ("5",), "Wi-Fi", 0, "Run Wi-Fi survey",
               "Run a passive scan using the saved survey settings.", _survey,
               eligible=lambda c: main(c) and "WIFI" in c.profile.modes,
-              visible=lambda c: main(c) and not c.aio, active=lambda c: c.mode == "WIFI", launch=True),
+              visible=lambda c: main(c) and not c.aio, active=lambda c: c.mode == "WIFI", launch=True,
+              footer=(hint("5", "scan", 0, lambda c: main(c) and c.profile.key == "ac1200"),)),
     ActionDef("survey.settings", ("S",), "Wi-Fi", 1, "Wi-Fi survey settings",
               lambda c: "Wi-Fi survey is unavailable on AIO v2." if c.aio else
               "Choose band, channel and dwell; Enter starts a scan.", panel("survey"), eligible=_ordinary,
               visible=lambda c: main(c) and not c.aio,
-              footer=(hint("S", "scan", lambda c: 5 if c.mode == "WIFI" else 6,
-                           lambda c: _spectrum(c) and not c.aio and not c.audio),)),
+              footer=(hint("S", lambda c: "settings" if c.profile.key == "ac1200" else "scan", lambda c: 5 if c.mode == "WIFI" else 6,
+                           lambda c: (_spectrum(c) and not c.aio and not c.audio) or
+                           (main(c) and c.profile.key == "ac1200")),)),
     ActionDef("survey.networks", ("W",), "Wi-Fi", 2, "Wi-Fi networks",
               lambda c: "Wi-Fi survey is unavailable on AIO v2." if c.aio else
+              "Inspect the last survey; Enter scans the selected network's channel." if c.profile.key == "ac1200" else
               "Inspect the last survey; Enter tunes a network.", panel("aps"),
               visible=lambda c: main(c) and not c.aio,
               footer=(hint("W", "list", lambda c: 4 if c.mode == "WIFI" else 5,
-                           lambda c: _spectrum(c) and not c.aio and not c.audio),)),
+                           lambda c: (_spectrum(c) and not c.aio and not c.audio) or
+                           (main(c) and c.profile.key == "ac1200")),)),
     ActionDef("channels", ("o",), "Wi-Fi", 3, "Channel occupancy",
               lambda c: "Wi-Fi channel occupancy is unavailable on AIO v2." if c.aio else
               "Compare channel power and eight-second occupancy.", panel("channels"), eligible=_ordinary,
@@ -693,7 +697,9 @@ MAIN_ACTIONS = (
               visible=lambda c: main(c) and c.mode == "LIVE" and c.profile.continuous, active=lambda c: c.continuous,
               footer=(hint("t", "cont", 36, lambda c: main(c) and c.mode == "LIVE" and not c.aio),)),
     ActionDef("radio", ("i",), "Receiver", 9, "Radio diagnostics",
-              "Read receiver status; opening this briefly stops streams.", panel("radio")),
+              lambda c: "Read interface, driver and scan diagnostics." if c.profile.key == "ac1200" else
+              "Read receiver status; opening this briefly stops streams.", panel("radio"),
+              footer=(hint("i", "radio", 6, lambda c: main(c) and c.profile.key == "ac1200"),)),
     ActionDef("tune.step", ("LEFT", "RIGHT"), "Receiver", 10, "Tune frequency",
               lambda c: "Ignored during ADS-B reception; the receiver stays at 1090 MHz." if c.mode == "ADSB" else
               "Step the cursor or centre by " + ("100 kHz." if c.mode == "FM" else "6.25 kHz."
@@ -918,10 +924,14 @@ def _panel_actions():
                   "Run the selected action, or press its displayed key in the current workflow.",
                   eligible=owners("features"), visible=never,
               panel_footer=(panel_hint("Enter", "run", 1, when=owners("features")),)),
-        ActionDef("list.tune", ("ENTER",), "Receiver", 0, "Tune selected row",
-                  "Tune the frozen selected signal, network or channel and close the panel.",
+        ActionDef("list.tune", ("ENTER",), "Receiver", 0,
+                  lambda c: "Scan selected channel" if c.profile.key == "ac1200" else "Tune selected row",
+                  lambda c: "Run a passive scan on the selected network's frequency and close the panel."
+                  if c.profile.key == "ac1200" else "Tune the frozen selected signal, network or channel and close the panel.",
                   lambda app, key: app.panel.tune(), eligible=owners("signals", "aps", "channels"), visible=never,
-              panel_footer=(panel_hint("Enter", "tune", 1, 1, owners("signals")), panel_hint("Enter", "tune", 0, when=owners("aps", "channels")),)),
+              panel_footer=(panel_hint("Enter", "tune", 1, 1, owners("signals")),
+                            panel_hint("Enter", lambda c: "scan channel" if c.profile.key == "ac1200" else "tune",
+                                       0, when=owners("aps", "channels")),)),
         ActionDef("signal.info", ("i",), "Spectrum", 0, "Carrier type evidence",
                   "Inspect the selected signal's measured evidence; return to the same list.",
                   lambda app, key: app.panel.details(), eligible=owners("signals"), visible=never,
@@ -934,6 +944,7 @@ def _panel_actions():
                   "Restore the original signal list, selection and scroll position.",
                   lambda app, key: app.panel.close("user"), eligible=owners("signal_info"), visible=never),
         ActionDef("radio.refresh", ("r",), "Receiver", 0, "Refresh diagnostics",
+                  lambda c: "Read interface, driver and available scan channels again." if c.profile.key == "ac1200" else
                   "Request receiver status again; briefly stops streams.", post("radio_status"),
                   eligible=owners("radio"), visible=never,
               panel_footer=(panel_hint("r", "refresh", 0, when=owners("radio")),)),
@@ -943,8 +954,8 @@ def _panel_actions():
               panel_footer=(panel_hint("l", "LED", 1, 1, lambda c: c.owner == "radio" and c.profile.key == "c5"),)),
         ActionDef("radio.survey", ("S",), "Wi-Fi", 2, "Survey settings",
                   "Open the saved survey settings.", lambda app, key: app.open_overlay("survey"),
-                  eligible=lambda c: c.owner == "radio" and c.profile.key == "c5", visible=never,
-              panel_footer=(panel_hint("S", "survey", 2, 2, lambda c: c.owner == "radio" and c.profile.key == "c5"),)),
+                  eligible=lambda c: c.owner == "radio" and "WIFI" in c.profile.modes, visible=never,
+              panel_footer=(panel_hint("S", "survey", 2, 2, lambda c: c.owner == "radio" and "WIFI" in c.profile.modes),)),
         ActionDef("survey.control", ("b", "d", "LEFT", "RIGHT"), "Wi-Fi", 0, "Survey settings",
                   "b cycles bands; Left/Right choose a channel; d cycles dwell time.",
                   lambda app, key: app.engine.post("survey_control", key), eligible=owners("survey"), visible=never,
@@ -985,8 +996,20 @@ def all_actions():
     return MAIN_ACTIONS + STREAM_ACTIONS + ENTRY_ACTIONS + PANEL_ACTIONS
 
 
+def available(action, context):
+    """A scan-only adapter must not inherit hidden I/Q receiver shortcuts."""
+    if context.profile.key != "ac1200":
+        return True
+    return action.identity in {
+        "survey.run", "survey.settings", "survey.networks", "survey.control", "survey.start",
+        "radio", "radio.refresh", "radio.survey", "log", "help", "quit", "quit.global", "menu",
+        "panel.close", "panel.dismiss", "panel.scroll", "menu.close", "menu.group",
+        "menu.select", "menu.activate", "list.tune",
+    }
+
+
 def eligible_actions(context):
-    return tuple(action for action in all_actions() if action.eligible(context))
+    return tuple(action for action in all_actions() if available(action, context) and action.eligible(context))
 
 
 def resolve(context, key):
@@ -1000,7 +1023,7 @@ def resolve(context, key):
 def resolve_rendered(context, rendered):
     """Revalidate the painted identity and meaning before a menu action runs."""
     definition = next((action for action in all_actions() if action.identity == rendered.identity), None)
-    if (definition is not None and definition.eligible(context) and definition.visible(context)
+    if (definition is not None and available(definition, context) and definition.eligible(context) and definition.visible(context)
             and definition.present(context) == rendered):
         return definition
     return None
@@ -1019,26 +1042,29 @@ def feature_groups(state, *, spectrum_style="flat", labels=True, map_mode=False,
     options = dict(spectrum_style=spectrum_style, labels=labels, map_mode=map_mode,
                    altitude_colours=altitude_colours, coverage=coverage)
     context = replace(state, **options) if isinstance(state, Snapshot) else Snapshot.from_state(state, **options)
-    visible = [action for action in all_actions() if action.visible(context)]
+    visible = [action for action in all_actions() if available(action, context) and action.visible(context)]
     return [(group, [action.present(context) for action in sorted(visible, key=lambda action: action.order)
                      if action.group == group])
             for group in GROUP_ORDER if any(action.group == group for action in visible)]
 
 
 def active_workflow(profile_key, mode):
-    from .radios import AIOV2_PROFILE, C5_PROFILE
-    profile = AIOV2_PROFILE if profile_key == "aiov2" else C5_PROFILE
+    profile = _profile(profile_key)
     context = Snapshot(profile=profile, mode=mode)
     return next((action.group for action in MAIN_ACTIONS
-                 if action.launch and action.visible(context) and value(action.active, context)), "Spectrum")
+                 if available(action, context) and action.launch and action.visible(context) and value(action.active, context)), "Spectrum")
+
+
+def _profile(key):
+    from .radios import AC1200_PROFILE, AIOV2_PROFILE, C5_PROFILE
+    return {"ac1200": AC1200_PROFILE, "aiov2": AIOV2_PROFILE, "c5": C5_PROFILE}[key]
 
 
 def mode_keys(profile_key, mode):
-    from .radios import AIOV2_PROFILE, C5_PROFILE
-    context = Snapshot(profile=AIOV2_PROFILE if profile_key == "aiov2" else C5_PROFILE, mode=mode)
+    context = Snapshot(profile=_profile(profile_key), mode=mode)
     groups = []
     for group in GROUP_ORDER:
-        keys = [action.key for action in MAIN_ACTIONS if action.group == group and action.launch and action.visible(context)]
+        keys = [action.key for action in MAIN_ACTIONS if available(action, context) and action.group == group and action.launch and action.visible(context)]
         if keys:
             groups.append(("/".join(keys), group))
     workflow = active_workflow(profile_key, mode)
@@ -1049,11 +1075,10 @@ def mode_keys(profile_key, mode):
 def context_keys(profile_key, mode, *, spectrum_style="flat", show_spectrum=True,
                  airband=False, map_mode=False, width=124, paused=False,
                  muted=False, ble_hop=True, continuous=False, recording=False):
-    from .radios import AIOV2_PROFILE, C5_PROFILE
-    context = Snapshot(profile=AIOV2_PROFILE if profile_key == "aiov2" else C5_PROFILE, mode=mode,
+    context = Snapshot(profile=_profile(profile_key), mode=mode,
                        owner="airband" if mode == "ADSB" and airband else "vtx" if mode == "VTX" else "main",
                        spectrum_style=spectrum_style, show_spectrum=show_spectrum, map_mode=map_mode,
                        width=width, paused=paused, muted=muted, ble_hop=ble_hop,
                        continuous=continuous, recording=recording)
-    hints = [footer for action in all_actions() for footer in action.footer if footer.when(context)]
+    hints = [footer for action in all_actions() for footer in action.footer if available(action, context) and footer.when(context)]
     return [(footer.key, value(footer.label, context)) for footer in sorted(hints, key=lambda footer: value(footer.order, context))]

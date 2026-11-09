@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""python3 -m hog [--radio auto|c5|aiov2] [--frequency MHz] [--demo]"""
+"""python3 -m hog [--radio auto|aiov2|ac1200|c5] [--frequency MHz] [--demo]"""
 import argparse
 import ipaddress
 import math
 import sys
 import threading
 
-# Modes that can start from the command line; VTX and WIFI are entered from
+# Modes that can start from the command line; VTX is entered from
 # the running UI only, so a receiver's mode list is filtered by this.
-MODE_CHOICES = ("PANO", "LIVE", "BLE", "FM", "NFM", "AM", "ADSB")
+MODE_CHOICES = ("PANO", "LIVE", "BLE", "FM", "NFM", "AM", "ADSB", "WIFI")
 
 
 def positive_int(text):
@@ -147,12 +147,15 @@ def survey_dwell(text):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    ap = argparse.ArgumentParser(prog="hog", description="SPECTRUMHOG: uConsole spectrum display for XIAO ESP32-C5 and AIO v2 RTL-SDR")
-    ap.add_argument("--keys", choices=("c5", "aiov2"),
+    ap = argparse.ArgumentParser(prog="hog", description="SPECTRUMHOG: AIO v2 spectrum and AC1200 Wi-Fi survey for uConsole")
+    ap.add_argument("--keys", choices=("c5", "aiov2", "ac1200"),
                     help="print the receiver's keyboard reference as Markdown, then exit")
-    ap.add_argument("--radio", choices=["auto", "c5", "aiov2"], default="auto",
-                    help="receiver (default: auto; prefer C5, then AIO v2 RTL-SDR)")
+    ap.add_argument("--radio", choices=["auto", "c5", "aiov2", "ac1200"], default="auto",
+                    help="receiver (default: auto; AIO v2, then AC1200; C5 requires explicit selection)")
     ap.add_argument("--port", type=path_argument, help="serial port of the C5 (default: auto-detect)")
+    ap.add_argument("--wifi-interface", type=path_argument, metavar="IFACE",
+                    help="AC1200 interface (selects AC1200; default: identify mt7921u USB adapter)")
+    ap.add_argument("--list-wifi", action="store_true", help="list AC1200 interfaces, drivers and USB IDs, then exit")
     receiver = ap.add_mutually_exclusive_group()
     receiver.add_argument("--device", type=device_index, metavar="N", help="RTL-SDR device index, starting at 0 (AIO v2 only)")
     receiver.add_argument("--serial", type=device_serial, metavar="SERIAL",
@@ -176,7 +179,7 @@ def main(argv=None):
     ap.add_argument("--size", type=terminal_size, metavar="WxH", help="terminal size WxH, for a headless run (minimum: 40x12)")
     ap.add_argument("--fps", type=frame_rate, default=12.0, help="UI frames per second (default: %(default)s)")
     ap.add_argument("--mode", choices=list(MODE_CHOICES),
-                    help="initial mode; AIO v2: FM broadcast, NFM/AM voice, ADSB aircraft (needs readsb); default: PANO, or LIVE with --frequency")
+                    help="initial mode; WIFI selects AC1200; AIO v2: FM, NFM/AM, ADSB (needs readsb); default: PANO, LIVE with --frequency, or WIFI on AC1200")
     ap.add_argument("--squelch", type=squelch_db, metavar="DB",
                     help="AM/NFM and aircraft airband squelch threshold, 0-40 dB; 0 opens audio (default: 8)")
     ap.add_argument("--airband", type=frequency_mhz, metavar="MHz",
@@ -186,16 +189,16 @@ def main(argv=None):
                     help="JSON list of named AM listening channels (AIO v2; default: user config or bundled Krakow list)")
     ap.add_argument("--aircraft-log", type=path_argument, metavar="FILE",
                     help="append one JSON line per aircraft sighting when it leaves the live list (AIO v2)")
-    ap.add_argument("--band", choices=["2.4", "5", "5lo", "5hi", "fm", "air", "2m", "70cm", "ism"],
+    ap.add_argument("--band", choices=["2.4", "5", "6", "5lo", "5hi", "fm", "air", "2m", "70cm", "ism"],
                     help="panorama MHz: C5 2.4 (2400-2520), 5 (5150-5910), 5lo (5150-5350), 5hi (5470-5910); "
-                         "AIO v2 fm/air/2m/70cm/ism (default: 2.4 or fm)")
-    ap.add_argument("--survey", action="store_true", help="Wi-Fi survey at start, then label the panorama")
-    ap.add_argument("--survey-band", choices=["all", "2.4", "5"], default="all",
+                         "AIO v2 fm/air/2m/70cm/ism; AC1200 scan band 2.4/5/6")
+    ap.add_argument("--survey", action="store_true", help="Wi-Fi survey at start (auto selects AC1200; legacy C5 labels its panorama)")
+    ap.add_argument("--survey-band", choices=["all", "2.4", "5", "6"], default="all",
                     help="passive survey band (default: %(default)s)")
     ap.add_argument("--survey-dwell", type=survey_dwell, default=120, metavar="MS",
-                    help="passive dwell per channel, 20–1500 ms (default: %(default)s)")
+                    help="passive dwell per channel, 20-1500 ms (AC1200: requested, driver timed; default: %(default)s)")
     ap.add_argument("--survey-channel", type=int, default=0, metavar="N",
-                    help="one Wi-Fi channel; requires --survey-band 2.4 or 5 and SURVEYCHAN firmware (0: all)")
+                    help="one Wi-Fi channel; select a survey band (6 GHz: AC1200 only; 0: all)")
     a = ap.parse_args(argv)
     if a.keys:
         # Reject explicit operational options even when they equal defaults.
@@ -208,10 +211,13 @@ def main(argv=None):
         from .key_reference import markdown
         print(markdown(a.keys), end="")
         return 0
-    from .proto import C5Radio, HogError, clean_text, find_port, validate_survey
-    from .radios import AIOV2_PROFILE, C5_PROFILE
-    if a.list_devices:
-        conflicts = (("--radio c5", a.radio == "c5"), ("--port", a.port is not None),
+    from .proto import C5Radio, HogError, clean_text, validate_survey
+    from .radios import AC1200_PROFILE, AIOV2_PROFILE, C5_PROFILE
+    if a.list_devices or a.list_wifi:
+        listing = "--list-wifi" if a.list_wifi else "--list-devices"
+        conflicts = (("--radio", a.radio not in ("auto", "ac1200" if a.list_wifi else "aiov2")),
+                     ("--list-devices", a.list_devices and a.list_wifi),
+                     ("--wifi-interface", a.wifi_interface is not None), ("--port", a.port is not None),
                      ("--demo", a.demo), ("--device", a.device is not None),
                      ("--serial", a.serial is not None), ("--ppm", a.ppm is not None),
                      ("--receiver-lat", a.receiver_lat is not None),
@@ -228,7 +234,20 @@ def main(argv=None):
                      ("--fps", a.fps != 12.0))
         for option, supplied in conflicts:
             if supplied:
-                ap.error("--list-devices cannot be used with %s" % option)
+                ap.error("%s cannot be used with %s" % (listing, option))
+        if a.list_wifi:
+            from .ac1200 import list_devices as list_wifi_devices
+            try:
+                devices = list_wifi_devices()
+            except (HogError, OSError) as exc:
+                print("hog: %s" % clean_text(str(exc), 1000), file=sys.stderr)
+                return 1
+            if not devices:
+                print("No AC1200 found; check USB power, mt7921u and MediaTek firmware.")
+            for device in devices:
+                print("%s / %s / %s / USB %s" % tuple(clean_text(value, 100) for value in
+                      (device.interface, device.phy, device.driver, device.usb_id)))
+            return 0
         from .aiov2 import list_devices
         try:
             devices = list_devices()
@@ -250,32 +269,45 @@ def main(argv=None):
         return 0
     if (a.receiver_lat is None) != (a.receiver_lon is None):
         ap.error("--receiver-lat and --receiver-lon must be supplied together")
-    survey_band = {"all": 0, "2.4": 2, "5": 5}[a.survey_band]
-    try:
-        validate_survey(a.survey_dwell, survey_band, a.survey_channel)
-    except ValueError as exc:
-        ap.error("--survey-channel: %s" % exc)
+    survey_band = {"all": 0, "2.4": 2, "5": 5, "6": 6}[a.survey_band]
     headless = a.frames is not None
     if not headless and not (sys.stdin.isatty() and sys.stdout.isatty()):
         ap.error("interactive mode needs a terminal; use --frames N for a headless run")
 
-    if a.radio == "aiov2" and a.port:
-        ap.error("--port selects a C5 serial receiver; it cannot be used with --radio aiov2")
-    if a.demo and a.radio == "aiov2":
-        ap.error("--demo simulates the C5; it cannot be used with --radio aiov2")
+    if a.radio in ("aiov2", "ac1200") and a.port:
+        ap.error("--port selects a C5 serial receiver; it cannot be used with --radio %s" % a.radio)
+    if a.demo and a.radio in ("aiov2", "ac1200"):
+        ap.error("--demo simulates the C5; it cannot be used with --radio %s" % a.radio)
+    if a.wifi_interface and (a.radio not in ("auto", "ac1200") or a.port or a.demo):
+        ap.error("--wifi-interface selects AC1200; it conflicts with another receiver or --demo")
     selected = a.radio
     if a.demo or a.port:
         selected = "c5"
+    elif a.wifi_interface or (selected == "auto" and (a.mode == "WIFI" or a.survey)):
+        selected = "ac1200"
     elif selected == "auto":
-        selected = "c5"
-        if not find_port(espressif_only=True):
-            from .aiov2 import device_count
-            try:
-                if device_count() > 0:
-                    selected = "aiov2"
-            except (HogError, OSError):
-                pass  # C5 operation does not require the RTL-SDR library.
-    profile = AIOV2_PROFILE if selected == "aiov2" else C5_PROFILE
+        from .aiov2 import device_count
+        from .ac1200 import find_interface
+        selected = "aiov2"  # Keep retrying the installed SDR when USB power is off.
+        try:
+            have_aio = device_count() > 0
+        except (HogError, OSError):
+            have_aio = False
+        if not have_aio and find_interface():
+            selected = "ac1200"
+    profile = {"aiov2": AIOV2_PROFILE, "ac1200": AC1200_PROFILE, "c5": C5_PROFILE}[selected]
+    if selected == "ac1200":
+        from .ac1200 import validate_survey
+        if a.band and a.survey_band == "all":
+            survey_band = {"2.4": 2, "5": 5, "6": 6}.get(a.band, 0)
+        elif a.band and a.band != a.survey_band:
+            ap.error("--band and --survey-band must agree for AC1200")
+        if a.frequency is not None:
+            ap.error("--frequency needs an I/Q receiver; use --survey-band and --survey-channel for AC1200")
+    try:
+        validate_survey(a.survey_dwell, survey_band, a.survey_channel)
+    except ValueError as exc:
+        ap.error("--survey-channel / --survey-band: %s" % exc)
     for option, value in (("--device", a.device), ("--serial", a.serial), ("--ppm", a.ppm),
                           ("--receiver-lat", a.receiver_lat), ("--receiver-lon", a.receiver_lon),
                           ("--gpsd", a.gpsd), ("--no-gps", True if a.no_gps else None),
@@ -286,7 +318,7 @@ def main(argv=None):
     band = a.band or profile.default_band
     if band not in profile.bands:
         ap.error("--band %s is unavailable on %s; choose %s" % (band, selected, ", ".join(profile.bands)))
-    mode = a.mode or ("LIVE" if a.frequency is not None else "PANO")
+    mode = a.mode or ("WIFI" if selected == "ac1200" else "LIVE" if a.frequency is not None else "PANO")
     if mode not in profile.modes:
         ap.error("--mode %s is unavailable on %s; choose %s" % (
             mode, selected, ", ".join(name for name in profile.modes if name in MODE_CHOICES)))
@@ -309,7 +341,7 @@ def main(argv=None):
     if a.airband is not None and not 29.05 <= a.airband <= 1740:
         ap.error("--airband must be 29.05-1740 MHz, the AM voice range")
     if a.survey and selected == "aiov2":
-        ap.error("--survey needs the C5 Wi-Fi receiver")
+        ap.error("--survey needs a Wi-Fi receiver; use --radio ac1200")
     if a.frequency is not None:
         if not any(lo <= a.frequency <= hi for lo, hi in profile.rx_windows):
             ranges = ", ".join("%g-%g" % window for window in profile.rx_windows)
@@ -342,6 +374,9 @@ def main(argv=None):
         if a.ppm is not None:
             receiver_options["ppm"] = a.ppm
         factory = lambda: AIOV2Radio(**receiver_options)  # noqa: E731
+    elif selected == "ac1200":
+        from .ac1200 import AC1200Radio
+        factory = lambda: AC1200Radio(interface=a.wifi_interface)  # noqa: E731
     else:
         factory = lambda: C5Radio(a.port)  # noqa: E731
     app = App(factory, demo=a.demo, size=a.size, headless=headless)

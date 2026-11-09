@@ -4,7 +4,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from hog import actions, helptext
+from hog import actions, helptext, theme
 from hog.app import App
 from hog.engine import configure_start
 from hog.key_reference import markdown
@@ -169,6 +169,146 @@ class AC1200UITests(unittest.TestCase):
         app.handle_key("W")
         app.draw()
         self.assertIn("  --  Width unknown", app.scr.dump_text())
+
+    SAMPLE = (("aa:bb:cc:dd:ee:01", 5180, -42, 80, "Lab-5G"), ("aa:bb:cc:dd:ee:02", 2437, -48, 20, "Lab-2G"),
+              ("aa:bb:cc:dd:ee:03", 5500, -62, 80, "it hurts when IP"), ("aa:bb:cc:dd:ee:04", 2412, -66, 40, "UPC"),
+              ("aa:bb:cc:dd:ee:05", 2462, -71, 20, ""), ("aa:bb:cc:dd:ee:06", 5745, -74, 160, "Orange_5G"),
+              ("aa:bb:cc:dd:ee:07", 2437, -78, 20, "FunBox"), ("aa:bb:cc:dd:ee:08", 5580, -80, 0, "guest"),
+              ("aa:bb:cc:dd:ee:09", 2472, -83, 20, "Vectra"), ("aa:bb:cc:dd:ee:0a", 5955, -85, 80, "Six"),
+              ("aa:bb:cc:dd:ee:0b", 2437, -88, 20, "printer"), ("aa:bb:cc:dd:ee:0c", 5220, -89, 40, "DIRECT"),
+              ("aa:bb:cc:dd:ee:0d", 2452, -90, 20, "iot"), ("aa:bb:cc:dd:ee:0e", 5300, -91, 80, "neighbour"))
+
+    def surveyed(self, size=(80, 24)):
+        app = self.app(size)
+        app.state.aps = list(self.SAMPLE)
+        app.state.survey_time = time.time() - 15
+        app.state.survey_scope = "all enabled bands, 64 enabled channels; requested 120 ms/channel, driver timing"
+        return app
+
+    def row_of(self, app, text):
+        for index, line in enumerate(app.scr.dump_text().splitlines()):
+            if text in line:
+                return index, line
+        self.fail("%r not drawn" % text)
+
+    def test_table_has_channel_level_and_width_columns_in_the_shared_table_style(self):
+        app = self.surveyed()
+        app.draw()
+        text = app.scr.dump_text()
+        header_row, header = self.row_of(app, "BSSID")
+        for column in ("MHz", "ch", "dBm", "BW", "SSID"):
+            self.assertIn(column, header)
+        self.assertEqual(app.scr.cells[header_row][2][1], theme.LABEL)
+        self.assertTrue(app.scr.cells[header_row][2][3])
+        self.assertEqual(app.scr.cells[header_row + 1][2][0], "─")
+        self.assertIn("5500  100  -62   80  it hurts when IP", text)
+        self.assertIn("5580  116  -80   --  guest", text)
+        self.assertIn("14 networks | scanned 15s ago | 2.4 GHz 7  5 GHz 6  6 GHz 1", text)
+        self.assertIn("Last scan: all enabled bands", text)
+        row, line = self.row_of(app, "Orange_5G")
+        self.assertEqual(app.scr.cells[row][line.index("160") + 2][1], theme.PINK)
+        row, line = self.row_of(app, "Lab-5G")
+        self.assertEqual(app.scr.cells[row][line.index(" 80 ") + 3][1], theme.SELECT_FG)
+        self.assertEqual(app.scr.cells[row][line.index(" 80 ") + 3][2], theme.SELECT_BG)
+        row, line = self.row_of(app, "DIRECT")
+        self.assertEqual(app.scr.cells[row][line.index("DIRECT")][1], theme.DIM)
+        self.assertNotIn("neighbour", text)   # the fourteenth row waits behind the strip; 1/14 paging shows it
+        row, line = self.row_of(app, "Lab-2G")
+        self.assertEqual(app.scr.cells[row][line.index("Lab-2G")][1], theme.WHITE)
+
+    def test_selection_follows_keys_wheel_and_clicks_and_enter_scans_that_channel(self):
+        app = self.surveyed()
+        app.draw()
+        self.assertEqual(app._wifi_selected, ("aa:bb:cc:dd:ee:01", 5180))
+        app.handle_key("DOWN")
+        app.handle_key("DOWN")
+        app.draw()
+        self.assertEqual(app._wifi_selected, ("aa:bb:cc:dd:ee:03", 5500))
+        self.assertIn("3/14 | Enter scans ch 100 (5500 MHz) | W list  S settings", app.scr.dump_text())
+        app.handle_key("ENTER")
+        self.assertEqual(list(app.engine.cmds.queue), [("wifi_select", (5500,))])
+        self.assertIn("5500 MHz", app.toast)
+        app.handle_key("END")
+        app.draw()
+        self.assertEqual(app._wifi_selected, ("aa:bb:cc:dd:ee:0e", 5300))
+        self.assertIn("14/14", app.scr.dump_text())
+        app.handle_key("HOME")
+        app.handle_key("PGDN")
+        app.draw()
+        expected = app.state.aps[min(len(app.state.aps) - 1, app._wifi_page)]
+        self.assertEqual(app._wifi_selected, (expected[0], expected[1]))
+        self.assertGreater(app._wifi_page, 4)
+        app.handle_key("HOME")
+        app.draw()
+        left, top, width, identities = app._wifi_table
+        app._handle_mouse(0, left + 3, top + 2 + 1, True)   # third drawn row, one-based pointer coordinates
+        self.assertEqual(app._wifi_selected, identities[2])
+        app._handle_mouse(64, left + 3, top + 1, True)       # wheel up moves the selection up one row
+        self.assertEqual(app._wifi_selected, identities[1])
+        app._handle_mouse(0, left + 3, top + 40, True)       # outside the table changes nothing
+        self.assertEqual(app._wifi_selected, identities[1])
+
+    def test_channel_strip_counts_networks_per_channel_for_the_selected_band_when_room_allows(self):
+        app = self.surveyed()
+        app.draw()
+        text = app.scr.dump_text()
+        strip_row, line = self.row_of(app, "APs/ch")
+        self.assertIn("5 GHz", app.scr.dump_text().splitlines()[strip_row + 1])
+        self.assertIn(" 36 ", app.scr.dump_text().splitlines()[strip_row + 1])
+        app.handle_key("DOWN")   # 2.4 GHz network: the strip follows its band
+        app.draw()
+        strip_row, line = self.row_of(app, "APs/ch")
+        labels = app.scr.dump_text().splitlines()[strip_row + 1]
+        self.assertIn("2.4 GHz", labels)
+        self.assertRegex(labels, r"1 +2 +3 +4 +5 +6 ")
+        bars = [cell for cell in app.scr.cells[strip_row] if cell[0] in theme.EIGHTHS[1:]]
+        self.assertTrue(bars)
+        # Channel 6 holds three observations: the tallest bar, in the cursor colour because it is selected.
+        six = line.index("APs/ch") + 8 + 5 * 3
+        self.assertEqual(app.scr.cells[strip_row][six][0], theme.EIGHTHS[8])
+        self.assertEqual(app.scr.cells[strip_row][six][1], theme.CURSOR)
+        for size in ((40, 12), (60, 12)):
+            with self.subTest(size=size):
+                compact = self.surveyed(size)
+                compact.draw()
+                text = compact.scr.dump_text()
+                self.assertNotIn("APs/ch", text)
+                self.assertIn("5180  -42  80  Lab-5G" if size[0] < 52 else "5180   36  -42   80  Lab-5G", text)
+
+    def test_empty_states_and_selection_without_networks_stay_explicit(self):
+        app = self.app()
+        app.draw()
+        text = app.scr.dump_text()
+        self.assertIn("0 networks | no completed scan", text)
+        self.assertIn("Waiting for the first passive scan", text)
+        self.assertIn("No networks listed yet.", text)
+        self.assertIn("5 scans with the saved settings | W list  S settings", text)
+        app.handle_key("ENTER")
+        app.handle_key("DOWN")
+        self.assertTrue(app.engine.cmds.empty())
+        self.assertIn("No network selected", app.toast)
+        app.state.survey_time = time.time()
+        app.draw()
+        self.assertIn("No networks observed in this scan.", app.scr.dump_text())
+        app.state.survey_time = 0.0
+        app.state.connected = False
+        app.state.error = "no AC1200 MT7921 USB interface found"
+        app.draw()
+        text = app.scr.dump_text()
+        self.assertIn("no AC1200 MT7921 USB interface found", text)
+        self.assertIn("Survey results unavailable.", text)
+
+    def test_selection_survives_a_reordered_scan_and_resets_when_its_network_disappears(self):
+        app = self.surveyed()
+        app.handle_key("DOWN")
+        app.draw()
+        app.state.aps = [app.state.aps[1], app.state.aps[0]]
+        app.draw()
+        self.assertEqual(app._wifi_selected, ("aa:bb:cc:dd:ee:02", 2437))
+        self.assertIn("1/2" if False else "Enter scans ch 6 (2437 MHz)", app.scr.dump_text())
+        app.state.aps = [app.state.aps[1]]
+        app.draw()
+        self.assertEqual(app._wifi_selected, ("aa:bb:cc:dd:ee:01", 5180))
 
 
 if __name__ == "__main__":

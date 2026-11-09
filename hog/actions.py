@@ -463,6 +463,11 @@ def _receiver(c):
     return c.owner in ("main", "airband", "vtx")
 
 
+def _survey_view(c):
+    """The standalone AC1200 table; the companion's list lives in its panel."""
+    return main(c) and c.profile.key == "ac1200"
+
+
 def _aircraft(c):
     return main(c) and c.mode == "ADSB"
 
@@ -659,6 +664,14 @@ MAIN_ACTIONS = (
               footer=(hint("S", lambda c: "settings" if c.native_wifi else "scan", lambda c: 5 if c.mode == "WIFI" else 6,
                            lambda c: (_spectrum(c) and not c.aio and not c.audio) or
                            (main(c) and c.native_wifi and c.mode != "ADSB")),)),
+    ActionDef("wifi.select", ("UP", "DOWN", "PGUP", "PGDN", "HOME", "END"), "Wi-Fi", 3, "Select network",
+              "Move through the listed networks; Page keys move a screen, Home/End choose the ends.",
+              lambda app, key: app._wifi_select(key), eligible=_survey_view, visible=never,
+              footer=(hint("Up/Dn", "select", 1, _survey_view),)),
+    ActionDef("wifi.scan_selected", ("ENTER",), "Wi-Fi", 4, "Scan selected channel",
+              "Request a passive scan of the highlighted network's channel; the list keeps the saved scan until it completes.",
+              lambda app, key: app._scan_selected_wifi(), eligible=_survey_view, visible=never,
+              footer=(hint("Enter", "scan ch", 2, _survey_view),)),
     ActionDef("survey.networks", ("W",), "Wi-Fi", 2, "Wi-Fi networks",
               lambda c: "Wi-Fi survey is unavailable on AIO v2." if c.aio and not c.wifi_enabled else
               "Inspect the last survey; Enter scans the selected network's channel." if c.native_wifi else
@@ -1073,6 +1086,7 @@ def available(action, context):
         return True
     return action.identity in {
         "survey.run", "survey.settings", "survey.networks", "survey.control", "survey.start",
+        "wifi.select", "wifi.scan_selected",
         "radio", "radio.refresh", "radio.survey", "log", "help", "quit", "quit.global", "menu",
         "panel.close", "panel.dismiss", "panel.scroll", "menu.close", "menu.group",
         "menu.select", "menu.activate", "list.tune",

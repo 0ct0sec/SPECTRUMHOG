@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""python3 -m hog [--radio auto|aiov2|ac1200|c5] [--frequency MHz] [--demo]"""
+"""python3 -m hog [--radio auto|aiov2|ac1200|mediatek|c5] [--frequency MHz] [--demo]"""
 import argparse
 import ipaddress
 import math
@@ -148,13 +148,13 @@ def survey_dwell(text):
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     ap = argparse.ArgumentParser(prog="hog", description="SPECTRUMHOG: AIO v2 spectrum and AC1200 Wi-Fi survey for uConsole")
-    ap.add_argument("--keys", choices=("c5", "aiov2", "aiov2-wifi", "ac1200"),
+    ap.add_argument("--keys", choices=("c5", "aiov2", "aiov2-wifi", "ac1200", "mediatek"),
                     help="print the receiver's keyboard reference as Markdown, then exit")
-    ap.add_argument("--radio", choices=["auto", "c5", "aiov2", "ac1200"], default="auto",
-                    help="primary receiver (auto: AIO v2 with detected AC1200 companion, then AC1200 alone; C5 is explicit)")
+    ap.add_argument("--radio", choices=["auto", "c5", "aiov2", "ac1200", "mediatek"], default="auto",
+                    help="primary receiver (auto: AIO v2 with idle AC1200 companion, then AC1200 alone; mediatek: experimental snapshot-only driver)")
     ap.add_argument("--port", type=path_argument, help="serial port of the C5 (default: auto-detect)")
     ap.add_argument("--wifi-interface", type=path_argument, metavar="IFACE",
-                    help="AC1200 interface; companion on AIO v2, standalone on --radio ac1200 (default: identify mt7921u USB adapter)")
+                    help="AC1200 interface; companion on AIO v2, standalone on ac1200; required exact adapter for experimental mediatek snapshots")
     ap.add_argument("--no-wifi", action="store_true", help="disable the AC1200 companion on AIO v2")
     ap.add_argument("--list-wifi", action="store_true", help="list AC1200 interfaces, drivers and USB IDs, then exit")
     receiver = ap.add_mutually_exclusive_group()
@@ -276,14 +276,19 @@ def main(argv=None):
     if not headless and not (sys.stdin.isatty() and sys.stdout.isatty()):
         ap.error("interactive mode needs a terminal; use --frames N for a headless run")
 
-    if a.radio in ("aiov2", "ac1200") and a.port:
+    if a.radio in ("aiov2", "ac1200", "mediatek") and a.port:
         ap.error("--port selects a C5 serial receiver; it cannot be used with --radio %s" % a.radio)
-    if a.demo and a.radio in ("aiov2", "ac1200"):
+    if a.demo and a.radio in ("aiov2", "ac1200", "mediatek"):
         ap.error("--demo simulates the C5; it cannot be used with --radio %s" % a.radio)
     if a.wifi_interface and (a.radio == "c5" or a.port or a.demo):
         ap.error("--wifi-interface selects AC1200; it conflicts with C5 selection or --demo")
     if a.no_wifi and (a.wifi_interface or a.radio == "ac1200" or a.mode == "WIFI"):
         ap.error("--no-wifi conflicts with AC1200 selection or --wifi-interface")
+    if a.radio == "mediatek":
+        if not a.wifi_interface:
+            ap.error("--radio mediatek requires --wifi-interface to identify the exact adapter")
+        if a.survey or a.survey_band != "all" or a.survey_channel or a.survey_dwell != 120:
+            ap.error("--radio mediatek owns the AC1200 for snapshots; survey options require --radio ac1200")
     selected = a.radio
     detected_wifi = None
     if a.demo or a.port:
@@ -308,7 +313,11 @@ def main(argv=None):
     companion = selected == "aiov2" and not a.no_wifi and bool(detected_wifi or a.wifi_interface or a.survey)
     if selected == "aiov2" and a.no_wifi and a.survey:
         ap.error("--survey needs the AC1200 companion; remove --no-wifi")
-    profile = {"aiov2": AIOV2_PROFILE, "ac1200": AC1200_PROFILE, "c5": C5_PROFILE}[selected]
+    if selected == "mediatek":
+        from .mediatek import PROFILE
+        profile = PROFILE
+    else:
+        profile = {"aiov2": AIOV2_PROFILE, "ac1200": AC1200_PROFILE, "c5": C5_PROFILE}[selected]
     if selected == "ac1200" or companion:
         from .ac1200 import validate_survey
     if selected == "ac1200":
@@ -332,7 +341,8 @@ def main(argv=None):
     band = a.band or profile.default_band
     if band not in profile.bands:
         ap.error("--band %s is unavailable on %s; choose %s" % (band, selected, ", ".join(profile.bands)))
-    mode = a.mode or ("WIFI" if selected == "ac1200" else "LIVE" if a.frequency is not None else "PANO")
+    mode = a.mode or ("WIFI" if selected == "ac1200" else
+                      "LIVE" if selected == "mediatek" or a.frequency is not None else "PANO")
     if mode not in profile.modes:
         ap.error("--mode %s is unavailable on %s; choose %s" % (
             mode, selected, ", ".join(name for name in profile.modes if name in MODE_CHOICES)))
@@ -355,9 +365,10 @@ def main(argv=None):
     if a.airband is not None and not 29.05 <= a.airband <= 1740:
         ap.error("--airband must be 29.05-1740 MHz, the AM voice range")
     if a.frequency is not None:
-        if not any(lo <= a.frequency <= hi for lo, hi in profile.rx_windows):
+        if not profile.supports_frequency(a.frequency):
             ranges = ", ".join("%g-%g" % window for window in profile.rx_windows)
-            ap.error("--frequency is outside the %s receiver (%s MHz)" % (selected, ranges))
+            grid = "; %g MHz grid" % profile.tune_grid_mhz if profile.tune_grid_mhz else ""
+            ap.error("--frequency is outside the %s receiver's supported tuning (%s MHz%s)" % (selected, ranges, grid))
         if mode == "BLE":
             ap.error("--frequency needs --mode LIVE or PANO; BLE uses advertising channels")
         a.frequency = round(a.frequency, profile.frequency_digits)
@@ -389,6 +400,9 @@ def main(argv=None):
     elif selected == "ac1200":
         from .ac1200 import AC1200Radio
         factory = lambda: AC1200Radio(interface=a.wifi_interface)  # noqa: E731
+    elif selected == "mediatek":
+        from .mediatek import MediaTekRadio
+        factory = lambda: MediaTekRadio(interface=a.wifi_interface)  # noqa: E731
     else:
         factory = lambda: C5Radio(a.port)  # noqa: E731
     app = App(factory, demo=a.demo, size=a.size, headless=headless)
@@ -405,7 +419,7 @@ def main(argv=None):
     app.state.profile = profile
     if companion:
         from .ac1200 import AC1200Radio
-        app.engine.configure_wifi(lambda: AC1200Radio(interface=a.wifi_interface))
+        app.engine.configure_wifi(lambda: AC1200Radio(interface=a.wifi_interface), auto_scan=bool(a.survey))
     app.gps_endpoint = None if a.no_gps else a.gpsd or ("127.0.0.1", 2947)
     if a.receiver_lat is not None:
         app.state.aircraft_receiver = (a.receiver_lat, a.receiver_lon)

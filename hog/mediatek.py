@@ -4,8 +4,14 @@
 The IQB2 layout is from Mtk79ICAP commit 358cd7fbd359f07c1db86c8ff9022c9658b46816.
 Only the repository's snapshot-only ABI is accepted. Each trigger has its own
 capture generation. Missing, repeated or overlapping blocks invalidate the
-whole capture. RAW80 carries two lanes of signed 14-bit I/Q; one selected lane
-is exported as CS16, without adopting the ESP32's Q inversion.
+whole capture. The firmware closes a dump with one empty record per ring
+block (measured on the board on 2026-11-09: payload-free, format, ring-size
+and follow bits clear, cursor 0, the sequence number after the last block,
+sometimes with producer-defined bit 15 set); those are accepted after full
+coverage, a late one from an earlier generation is skipped, and nothing else
+may follow the ring. RAW80 carries two lanes of
+signed 14-bit I/Q; one selected lane is exported as CS16, without adopting
+the ESP32's Q inversion.
 
 No coverage is certified by this module. A route must be separately validated
 on its adapter before automatic selection is enabled; explicit ``--radio
@@ -119,6 +125,8 @@ class SnapshotAssembler:
         self._tick = None
         self._broken = False
         self._snapshot = None
+        self.stale_records = 0
+        self.end_record_flags = 0   # OR of producer-defined bits seen on end records
 
     def _fail(self, message):
         self._broken = True
@@ -129,16 +137,41 @@ class SnapshotAssembler:
     def feed(self, data):
         if self._broken:
             raise HogProtocolError("MediaTek snapshot assembler is invalid; start a new capture")
-        if self._snapshot is not None and data:
-            self._fail("data after the completed ring")
-        # Keep memory bounded even when a driver or fixture reports bogus lengths.
-        if len(self._input) + len(data) > MAX_RING_BYTES + 65 * IQB2.size + META.size:
+        # Keep memory bounded even when a driver or fixture reports bogus
+        # lengths: metadata, one header per ring block and one per end record.
+        if len(self._input) + len(data) > MAX_RING_BYTES + 130 * IQB2.size + META.size:
             self._fail("oversized record input")
         self._input.extend(data)
         while len(self._input) >= IQB2.size:
             magic, version, size, length, seq, cursor, flags, generation, tick = IQB2.unpack_from(self._input)
             if magic != IQB2_MAGIC or version != 1 or size != IQB2.size:
                 self._fail("invalid IQB2 header")
+            # End records are payload-free, with format, ring-size and follow
+            # bits clear; bits above them are producer-defined (0x8000 was
+            # seen on the board) and only recorded for diagnostics.
+            end_record = not length and not flags & 0xFF and not cursor
+            if (end_record and generation != self.generation
+                    and 0 < (self.generation - generation) & 0xFFFFFFFF < 0x80000000):
+                # An end record of an earlier generation delivered late: the
+                # host stops reading at full coverage while the firmware is
+                # still closing that dump, and the driver's two delivery paths
+                # can reorder it into this capture. It carries no samples and
+                # cannot alter a covered ring, so it is counted and skipped.
+                self.stale_records += 1
+                self.end_record_flags |= flags
+                del self._input[:size]
+                continue
+            if self._snapshot is not None:
+                # Only the firmware's end records may follow a complete ring.
+                # A late block, another generation or any payload means the
+                # stream is confused, and the capture is not trusted.
+                if not end_record or generation != self.generation or seq != self._next_seq:
+                    self._fail("unexpected record after the completed ring (generation %d, length %d, flags %#x, "
+                               "cursor %d, seq %d, expected seq %d)" % (generation, length, flags, cursor, seq,
+                                                                        self._next_seq))
+                self.end_record_flags |= flags
+                del self._input[:size]
+                continue
             fmt = flags >> 4 & 15
             ring_code = flags >> 1 & 7
             if flags & ~0xFE or ring_code > 4 or fmt not in (4, 15):
@@ -186,9 +219,6 @@ class SnapshotAssembler:
                     if not all(self._coverage):
                         self._fail("incomplete ring coverage")
                     self._decode()
-                    if self._input:
-                        self._fail("trailing data after snapshot")
-                    return
 
     def _decode(self):
         words = np.frombuffer(self._ring, dtype="<u4")
@@ -210,7 +240,10 @@ class SnapshotAssembler:
         return self._snapshot is not None and not self._broken
 
     def finish(self):
-        if not self.complete or self._input:
+        # Bytes shorter than a header after a complete ring are the start of
+        # an end record the reader did not wait for; they cannot alter the
+        # uniquely covered ring and are not an error.
+        if not self.complete:
             self._fail("incomplete or truncated snapshot")
         return self._snapshot
 
@@ -263,6 +296,8 @@ class LinuxSnapshotTransport:
         self.frequency_khz = None
         self._generation = None
         self.bytes_in = 0
+        self.stale_records = 0
+        self.end_record_flags = 0
         self.cancelled = lambda: False
 
     def _identity(self):
@@ -355,6 +390,8 @@ class LinuxSnapshotTransport:
                 self.bytes_in += len(payload)
                 assembler.feed(payload)
             snapshot = assembler.finish()
+            self.stale_records += assembler.stale_records
+            self.end_record_flags |= assembler.end_record_flags
         finally:
             # An error here replaces cancellation: ownership cannot be declared
             # released if the device has not acknowledged its stop.
@@ -424,6 +461,10 @@ class MediaTekRadio:
                   "snapshot": "waiting for a valid snapshot",
                   "level_reference": self.profile.level_reference,
                   "sample_format": "ci16_le (14 valid bits)", "continuous": False}
+        stale = getattr(self.transport, "stale_records", 0)
+        result["stale_records"] = stale if type(stale) is int else 0
+        end_flags = getattr(self.transport, "end_record_flags", 0)
+        result["end_record_flags"] = "%#x" % end_flags if type(end_flags) is int else "0x0"
         snap = self.last_snapshot
         if snap is not None:
             result.update(generation=snap.generation, capture_id=snap.capture_id,

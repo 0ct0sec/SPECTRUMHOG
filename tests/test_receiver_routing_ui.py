@@ -104,6 +104,11 @@ class RoutedUITests(unittest.TestCase):
         self.assertNotIn("Analog VTX video", reference)
         self.assertNotIn("Gain up", reference)
         self.assertIn("FFT size", reference)
+        routed = actions.Snapshot(MEDIATEK_PROFILE, mode="LIVE", wifi_enabled=True,
+                                  receiver_profiles=(AIOV2_PROFILE, MEDIATEK_PROFILE))
+        lines = "\n".join(item[0] if isinstance(item, tuple) else item for item in context_lines(routed))
+        self.assertIn("releases AC1200 snapshot ownership first", lines)
+        self.assertNotIn("AIO v2 and AC1200 run independently", lines)
 
     def test_lazy_companion_is_shown_as_idle(self):
         app = self.app()

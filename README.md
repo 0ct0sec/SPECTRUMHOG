@@ -1444,7 +1444,6 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | signals, signal_info, log, radio, capture, help, rds, aircraft, aircraft_stats | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row. |
 | signals | `ENTER` | Tune selected row | Tune the frozen selected signal, network or channel and close the panel. |
 | signals | `i` | Carrier type evidence | Inspect the selected signal's measured evidence; return to the same list. |
-| signals | `6` | Video at selected signal | Open video at the selected signal's frequency; requires C5. |
 | signal_info | `ENTER` | Return to signals | Restore the original signal list, selection and scroll position. |
 | log, radio, rds, aircraft, aircraft_stats | `ENTER` | Close panel | Return to the underlying view. |
 | radio | `r` | Refresh diagnostics | Request receiver status again; briefly stops streams. |

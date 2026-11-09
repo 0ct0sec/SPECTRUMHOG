@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import numpy as np
 
@@ -207,7 +207,7 @@ class SnapshotDSPTests(unittest.TestCase):
         self.assertEqual(spectrum.mhz, 5500)
         self.assertFalse(PROFILE.raw_capture)
         self.assertFalse(PROFILE.gain_control)
-        self.assertEqual(PROFILE.modes, ("LIVE",))
+        self.assertEqual(PROFILE.modes, ("PANO", "LIVE"))
         self.assertEqual(radio.hog_status()["samples"], 2048)
         with self.assertRaises(HogError):
             radio.gain_manual(1)
@@ -218,6 +218,41 @@ class SnapshotDSPTests(unittest.TestCase):
             radio.spec(0, 1024, 2)
         radio.close()
         self.assertIsNone(radio.last_snapshot)
+
+
+    def test_panorama_plan_tiles_sit_on_the_tuning_grid_inside_the_snapshot_passband(self):
+        plan = PROFILE.bands["5"]
+        c0, c1, step = plan["centres"]
+        centres = [c0 + index * step for index in range(int((c1 - c0) / step) + 1)]
+        self.assertEqual(len(centres), 15)
+        self.assertTrue(all(PROFILE.supports_frequency(centre) for centre in centres))
+        self.assertEqual((plan["f0"], plan["f1"]), (c0 - step / 2, c1 + step / 2))
+        # A 60 MHz tile keeps the edges of the 80 MHz capture out of the panorama.
+        self.assertLess(step, SAMPLE_RATE_HZ / 1e6)
+        self.assertEqual(int(round(plan["nfft"] * step / (SAMPLE_RATE_HZ / 1e6))), 768)
+
+    def test_sweep_takes_one_snapshot_per_grid_centre_and_stays_bounded(self):
+        transport = Mock(bytes_in=0)
+        transport.configure.side_effect = lambda mhz: float(mhz)
+        radio = MediaTekRadio("wlan1", transport=transport)
+        transport.snapshot.side_effect = lambda: replace(assembled(), frequency_khz=round(radio.mhz * 1000))
+        radio.open()
+        seen = []
+        spectra = radio.sweep(5065, 5905, 60, 0, 1024, 2, on_step=lambda spectrum: seen.append(spectrum.mhz))
+        self.assertEqual([spectrum.mhz for spectrum in spectra], [5065 + 60 * index for index in range(15)])
+        self.assertEqual(seen, [spectrum.mhz for spectrum in spectra])
+        self.assertEqual(transport.configure.call_args_list, [call(5065 + 60 * index) for index in range(15)])
+        self.assertEqual(transport.snapshot.call_count, 15)
+        for arguments, message in (((5065, 5905, 60, 1, 1024, 2), "rate"),
+                                   ((5062, 5902, 60, 0, 1024, 2), "5 MHz steps"),
+                                   ((5035, 5965, 5, 0, 1024, 2), "too many"),
+                                   ((5905, 5065, 60, 0, 1024, 2), "invalid"),
+                                   ((5065, 5125, 60, 0, 1024, 16), "FFT settings")):
+            with self.subTest(arguments=arguments), self.assertRaisesRegex(HogError, message):
+                radio.sweep(*arguments)
+        radio.cancelled = lambda: True
+        with self.assertRaises(HogCancelled):
+            radio.sweep(5065, 5125, 60, 0, 1024, 2)
 
 
 class TransportLifecycleTests(unittest.TestCase):

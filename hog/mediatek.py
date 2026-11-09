@@ -8,7 +8,8 @@ whole capture. RAW80 carries two lanes of signed 14-bit I/Q; one selected lane
 is exported as CS16, without adopting the ESP32's Q inversion.
 
 No coverage is certified by this module. A route must be separately validated
-on its adapter before automatic selection is enabled. Levels are uncalibrated
+on its adapter before automatic selection is enabled; explicit ``--radio
+mediatek`` is the operator's admission of the route for one session. Levels are uncalibrated
 14-bit dBFS. Snapshot timestamps are MCU submission ticks, not an RF clock or
 a promise of continuity between captures. Raw recording is deliberately absent.
 """
@@ -43,12 +44,17 @@ IOC_TUNE = 0xC0107101
 IOC_SNAPSHOT = 0x80107105
 IOC_STOP = 0x00007106
 
+# A panorama stitches fifteen 60 MHz tiles from 80 MHz snapshots, so the
+# analog passband edges of each capture stay out of the displayed span. Tiles
+# are centred on the 5 MHz tuning grid; the span ends where the last tile does.
+PANORAMA_STEP_MHZ = 60
+MAX_SWEEP_STEPS = 64
 MEDIATEK_PROFILE = RadioProfile(
     key="mediatek",
-    bands={"5": {"name": "5 GHz snapshots", "f0": 5035, "f1": 5965,
-                  "centres": (5035, 5965, 5), "rate": 0, "nfft": 1024, "navg": 4}},
+    bands={"5": {"name": "5 GHz", "f0": 5035, "f1": 5935,
+                  "centres": (5065, 5905, PANORAMA_STEP_MHZ), "rate": 0, "nfft": 1024, "navg": 4}},
     rates={0: SAMPLE_RATE_HZ}, rx_windows=((5035, 5965),), bandwidths=(0,),
-    default_band="5", tune_step=5.0, frequency_digits=3, modes=("LIVE",),
+    default_band="5", tune_step=5.0, frequency_digits=3, modes=("PANO", "LIVE"),
     continuous=False, capture_description="", live_period_s=0.2,
     snapshot_samples=8192, fft_bin_centres=True,
     level_reference="uncalibrated 14-bit dBFS", raw_capture=False, gain_control=False,
@@ -374,7 +380,12 @@ class LinuxSnapshotTransport:
 
 
 class MediaTekRadio:
-    """Engine-compatible LIVE spectrum backend with no continuous/raw API."""
+    """Engine-compatible snapshot spectrum backend with no continuous/raw API.
+
+    LIVE takes one snapshot per frame; PANO retunes through a bounded list of
+    centres and takes one snapshot at each, which the engine stitches like the
+    other receivers' sweeps. Every centre is a validated RAW80 tuning.
+    """
 
     profile = MEDIATEK_PROFILE
 
@@ -453,3 +464,26 @@ class MediaTekRadio:
         spectrum = snapshot_spectrum(snapshot, nfft, navg)
         self.last_snapshot = snapshot
         return spectrum
+
+    def sweep(self, f0, f1, step, rate, nfft, navg, on_step=None):
+        """One snapshot spectrum per centre from f0 to f1; gaps remain between them."""
+        if rate != 0:
+            raise HogError("MediaTek snapshot rate must be RAW80 (0)")
+        if not all(math.isfinite(value) for value in (f0, f1, step)) or step <= 0 or f1 < f0:
+            raise HogError("invalid MediaTek sweep span")
+        count = int(math.floor((f1 - f0) / step + 1e-9)) + 1
+        if count > MAX_SWEEP_STEPS:
+            raise HogError("MediaTek sweep has too many snapshots")
+        centres = [f0 + index * step for index in range(count)]
+        if not all(self.profile.supports_frequency(centre) for centre in centres):
+            raise HogError("MediaTek sweep centres must be 5 MHz steps from 5035 to 5965 MHz")
+        out = []
+        for centre in centres:
+            if self.cancelled():
+                raise HogCancelled()
+            self.set_freq(centre)
+            spectrum = self.spec(rate, nfft, navg)
+            out.append(spectrum)
+            if on_step:
+                on_step(spectrum)
+        return out

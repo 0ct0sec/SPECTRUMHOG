@@ -41,6 +41,25 @@ KEYMAP = {
     "\x1b[[A": "F1", "\x1b[[B": "F2", "\x1b[[C": "F3", "\x1b[[D": "F4", "\x1b[[E": "F5",
 }
 
+def channel_markers(f0: float, f1: float, plot_w: int) -> list:
+    """Channel-plan flags for a span: 2.4 GHz primaries with BLE advertising
+    channels, or the 5 GHz 20 MHz channels thinned to the columns available.
+
+    A flag needs about seven columns, so a wide panorama labels every n-th
+    channel while an 80 MHz snapshot names each channel it contains."""
+    if not (math.isfinite(f0) and math.isfinite(f1) and f1 > f0):
+        return []
+    if f0 < 3000:
+        markers = [("ch%d" % ch, mhz, theme.BLUE) for ch, mhz in WIFI24.items() if ch in (1, 6, 11, 13)]
+        return markers + [("ble%d" % ch, mhz, theme.PURPLE) for ch, mhz in BLE_ADV.items()]
+    if f1 < 5000 or f0 > 6000:
+        return []
+    in_view = [(ch, mhz) for ch, mhz, _ in measure.WIFI_5 if f0 <= mhz <= f1]
+    columns = plot_w * 20.0 / (f1 - f0)
+    every = max(1, math.ceil(7 / columns)) if columns > 0 else 1
+    return [("ch%d" % ch, mhz, theme.BLUE) for index, (ch, mhz) in enumerate(in_view) if index % every == 0]
+
+
 def gain_label(gain, gain_values, auto_index=None) -> str:
     """AGC, ``auto 29.7 dB`` or ``gain 29.7 dB``; a bare index without a table."""
     index = gain if gain is not None else auto_index
@@ -2007,12 +2026,7 @@ class App:
             if self.show_labels:
                 carrier_markers = [(p.hint.label, p.mhz, theme.ORANGE)
                                    for p in self.signals if p.hint is not None]
-                if f0 < 3000:
-                    for ch, mhz in WIFI24.items():
-                        if ch in (1, 6, 11, 13):
-                            markers.append(("ch%d" % ch, mhz, theme.BLUE))
-                    for ch, mhz in BLE_ADV.items():
-                        markers.append(("ble%d" % ch, mhz, theme.PURPLE))
+                markers.extend(channel_markers(f0, f1, plot_w))
                 # Strongest in this span, not the strongest anywhere. A loud
                 # 2.4 GHz list used to crowd out every 5 GHz name.
                 in_view = [a for a in aps if f0 <= a[1] <= f1]

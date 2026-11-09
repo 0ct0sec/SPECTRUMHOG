@@ -797,6 +797,45 @@ class WorkerTransportTests(unittest.TestCase):
         process.kill.assert_called_once()
         self.assertEqual([call.args for call in process.join.call_args_list], [(0.25,), (0.25,)])
 
+    def test_surviving_worker_keeps_ownership_across_cancel_close_and_open(self):
+        radio = self.radio()
+        process, connection = radio._process, radio._connection
+        process.is_alive.return_value = True  # Kernel wait survives SIGKILL.
+        radio.cancelled = lambda: True
+        with self.assertRaisesRegex(HogError, "stop unconfirmed"):
+            radio.capture(256, 0)
+        self.assertIs(radio._process, process)
+        self.assertTrue(radio._stop_unconfirmed)
+        self.assertIsNone(radio._connection)
+        connection.close.assert_called_once()
+        process.close.assert_not_called()
+        process.kill.assert_called_once()
+        self.assertEqual([call.args for call in process.join.call_args_list], [(0.25,), (0.25,)])
+        radio.cancelled = lambda: False
+        with self.assertRaisesRegex(HogError, "stop unconfirmed"):
+            radio.set_freq(98.5)
+        # Cleanup cannot turn the lost acknowledgement into an idle receiver.
+        for _ in range(2):
+            with self.assertRaisesRegex(HogError, "stop unconfirmed"):
+                radio.close()
+        with patch("hog.aiov2.multiprocessing.get_context") as context:
+            with self.assertRaisesRegex(HogError, "stop unconfirmed"):
+                radio.open()
+            context.assert_not_called()
+        self.assertIs(radio._process, process)
+
+    def test_cleanup_can_confirm_a_previously_stuck_worker_has_exited(self):
+        radio = self.radio()
+        process = radio._process
+        with self.assertRaises(HogError):
+            radio._abort()
+        process.is_alive.return_value = False
+        radio.close()
+        self.assertIsNone(radio._process)
+        self.assertFalse(radio._stop_unconfirmed)
+        process.close.assert_called_once()
+        radio.close()  # Confirmed stop is idempotent.
+
     def test_close_is_bounded_and_idempotent(self):
         radio = self.radio()
         process, connection = radio._process, radio._connection

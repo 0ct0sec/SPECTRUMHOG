@@ -1,0 +1,352 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Snapshot corruption, spectral coordinates and safe driver lifecycle."""
+from dataclasses import replace
+import math
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+import numpy as np
+
+from hog.mediatek import (IQB2, IQB2_MAGIC, IOC_SNAPSHOT, IOC_STOP, IOC_TUNE,
+                          LinuxSnapshotTransport, META, META_MAGIC, MediaTekRadio,
+                          PROFILE, SAMPLE_RATE_HZ, Snapshot, SnapshotAssembler,
+                          TUNE, snapshot_spectrum)
+from hog.proto import HogCancelled, HogError, HogProtocolError, HogTimeout
+
+
+def record(payload, *, fmt=4, seq=0, cursor=0, generation=7, tick=1000,
+           ring=16384, **changes):
+    code = int(math.log2(ring // 16384))
+    fields = dict(magic=IQB2_MAGIC, version=1, size=IQB2.size, length=len(payload),
+                  seq=seq, cursor=cursor, flags=(fmt << 4) | (code << 1),
+                  generation=generation, tick=tick)
+    fields.update(changes)
+    return IQB2.pack(*fields.values()) + payload
+
+
+def metadata(*, ring=16384, stop=None, frequency=5500000, generation=7, **changes):
+    stop = ring // 4 - 4 if stop is None else stop
+    fields = dict(fmt=15, cursor=stop, generation=generation, tick=0, ring=ring)
+    fields.update(changes)
+    return record(META.pack(META_MAGIC, stop, frequency, 80, ring),
+                  **fields)
+
+
+def words(iq):
+    values = np.asarray(iq, dtype=np.int32)
+    return (((values[:, 0] & 0x3FFF).astype(np.uint32) << 16)
+            | (values[:, 1] & 0x3FFF).astype(np.uint32))
+
+
+def ring_data(iq=None, ring=16384):
+    n = ring // 8
+    if iq is None:
+        iq = np.column_stack((np.arange(n) % 16384 - 8192, 8191 - np.arange(n) % 16384))
+    raw = np.empty(n * 2, dtype="<u4")
+    raw[::2] = words(iq)
+    raw[1::2] = words(-np.asarray(iq) // 2)
+    return raw.tobytes()
+
+
+def records(raw=None, *, generation=7, frequency=5500000, stop=None):
+    raw = ring_data() if raw is None else raw
+    yield metadata(ring=len(raw), generation=generation, frequency=frequency, stop=stop)
+    for seq, offset in enumerate(range(0, len(raw), 4096)):
+        yield record(raw[offset:offset + 4096], seq=seq, cursor=offset,
+                     generation=generation, ring=len(raw))
+
+
+def assembled(raw=None, **kwargs):
+    assembler = SnapshotAssembler(kwargs.get("generation", 7), kwargs.get("frequency", 5500000))
+    for value in records(raw, **kwargs):
+        assembler.feed(value)
+    return assembler.finish()
+
+
+class SnapshotAssemblyTests(unittest.TestCase):
+    def test_fragmented_records_decode_signed_14_bit_samples(self):
+        stream = b"".join(records())
+        assembler = SnapshotAssembler(7, 5500000)
+        for offset in range(0, len(stream), 137):
+            assembler.feed(stream[offset:offset + 137])
+        snapshot = assembler.finish()
+        iq = np.frombuffer(snapshot.iq, dtype="<i2").reshape(-1, 2)
+        np.testing.assert_array_equal(iq[:3], [[-8192, 8191], [-8191, 8190], [-8190, 8189]])
+        self.assertEqual(snapshot.samples, 2048)
+        self.assertEqual(snapshot.sample_rate_hz, SAMPLE_RATE_HZ)
+        self.assertEqual(snapshot.valid_bits, 14)
+        self.assertEqual(snapshot.t0_us, 1000)
+        self.assertAlmostEqual(snapshot.duration_s, 2048 / SAMPLE_RATE_HZ)
+
+    def test_ring_rotation_and_selected_lane(self):
+        assembler = SnapshotAssembler(7, 5500000, lane=1)
+        for value in records(stop=3):
+            assembler.feed(value)
+        iq = np.frombuffer(assembler.finish().iq, dtype="<i2").reshape(-1, 2)
+        # Stop in first four-word record: chronological data starts at sample 2.
+        np.testing.assert_array_equal(iq[0], [4095, -4095])
+        np.testing.assert_array_equal(iq[-2], [4096, -4096])
+
+    def test_duplicate_bytes_with_new_sequence_never_complete(self):
+        assembler = SnapshotAssembler(7, 5500000)
+        assembler.feed(metadata())
+        assembler.feed(record(bytes(4096)))
+        with self.assertRaisesRegex(HogProtocolError, "overlapping"):
+            assembler.feed(record(bytes(4096), seq=1))
+        self.assertFalse(assembler.complete)
+        with self.assertRaises(HogProtocolError):
+            assembler.finish()
+
+    def test_missing_and_reordered_sequences_fail(self):
+        for sequence in (0, 2):
+            with self.subTest(sequence=sequence):
+                assembler = SnapshotAssembler(7, 5500000)
+                assembler.feed(metadata())
+                assembler.feed(record(bytes(4096)))
+                with self.assertRaisesRegex(HogProtocolError, "sequence"):
+                    assembler.feed(record(bytes(4096), seq=sequence, cursor=4096))
+
+    def test_sequence_wrap_is_allowed(self):
+        assembler = SnapshotAssembler(7, 5500000)
+        assembler.feed(metadata())
+        for index in range(4):
+            assembler.feed(record(bytes(4096), seq=(0xFFFFFFFE + index) & 0xFFFFFFFF,
+                                  cursor=index * 4096))
+        self.assertTrue(assembler.complete)
+
+    def test_missing_ring_coverage_fails_at_finish(self):
+        assembler = SnapshotAssembler(7, 5500000)
+        assembler.feed(metadata())
+        assembler.feed(record(bytes(4096)))
+        with self.assertRaisesRegex(HogProtocolError, "incomplete"):
+            assembler.finish()
+
+    def test_generation_frequency_and_metadata_are_strict(self):
+        invalid = [metadata(generation=8), metadata(frequency=5505000),
+                   metadata(stop=4096), metadata(cursor=0), metadata(tick=1)]
+        for value in invalid:
+            with self.subTest(value=value[:32]):
+                with self.assertRaises(HogProtocolError):
+                    SnapshotAssembler(7, 5500000).feed(value)
+
+    def test_no_metadata_replacement_or_raw_before_metadata(self):
+        assembler = SnapshotAssembler(7, 5500000)
+        with self.assertRaises(HogProtocolError):
+            assembler.feed(record(bytes(4096)))
+        assembler = SnapshotAssembler(7, 5500000)
+        assembler.feed(metadata())
+        with self.assertRaises(HogProtocolError):
+            assembler.feed(metadata())
+
+    def test_invalid_headers_rejected_without_waiting_for_payload(self):
+        for change in ({"version": 2}, {"size": 36}, {"magic": 0},
+                       {"flags": 0x45}, {"flags": 0x50}, {"flags": 0x4A},
+                       {"length": 0xFFFFFFFC}, {"length": 3}):
+            with self.subTest(change=change), self.assertRaises(HogProtocolError):
+                SnapshotAssembler(7, 5500000).feed(record(b"", **change)[:32])
+
+    def test_data_bounds_format_generation_and_spare_bits(self):
+        for change in ({"cursor": 1}, {"cursor": 16384}, {"cursor": 12288},
+                       {"generation": 8}, {"ring": 65536}, {"flags": 0x41}):
+            assembler = SnapshotAssembler(7, 5500000)
+            assembler.feed(metadata())
+            with self.subTest(change=change), self.assertRaises(HogProtocolError):
+                assembler.feed(record(bytes(8192), **change))
+        raw = bytearray(ring_data())
+        raw[3] |= 0x80
+        with self.assertRaisesRegex(HogProtocolError, "invalid bits"):
+            assembled(raw)
+
+    def test_data_after_complete_ring_invalidates_capture(self):
+        assembler = SnapshotAssembler(7, 5500000)
+        with self.assertRaisesRegex(HogProtocolError, "trailing"):
+            assembler.feed(b"".join(records()) + b"extra")
+        self.assertFalse(assembler.complete)
+
+
+class SnapshotDSPTests(unittest.TestCase):
+    def test_tone_frequency_orientation_and_dBFS(self):
+        nfft, navg = 1024, 8
+        for bin_offset in (-137, 137):
+            phase = np.arange(nfft * navg) * (2 * np.pi * bin_offset / nfft)
+            iq = np.rint(4096 * np.column_stack((np.cos(phase), np.sin(phase))))
+            snapshot = assembled(ring_data(iq, ring=65536))
+            spectrum = snapshot_spectrum(snapshot, nfft, navg)
+            db = spectrum.as_db()
+            peak = np.argmax(db)
+            self.assertEqual(peak, nfft // 2 + bin_offset)
+            self.assertAlmostEqual(db[peak], -6.02, places=2)
+            self.assertEqual(spectrum.rate_hz, SAMPLE_RATE_HZ)
+            self.assertAlmostEqual((peak - nfft // 2) * spectrum.rate_hz / nfft,
+                                   bin_offset * SAMPLE_RATE_HZ / nfft)
+
+    def test_mean_removed_and_unsupported_formats_rejected(self):
+        snapshot = assembled()
+        for malformed in (replace(snapshot, sample_format="ci8"),
+                          replace(snapshot, valid_bits=16),
+                          replace(snapshot, iq=b"\x00\x40" * (len(snapshot.iq) // 2)),
+                          replace(snapshot, sample_rate_hz=0)):
+            with self.subTest(malformed=malformed.sample_format), self.assertRaises(HogProtocolError):
+                snapshot_spectrum(malformed, 1024, 1)
+        with self.assertRaises(HogError):
+            snapshot_spectrum(snapshot, 1024, 4)
+        with self.assertRaises(HogError):
+            snapshot_spectrum(snapshot, 333, 1)
+
+    def test_radio_exposes_only_snapshot_capabilities_and_current_tuning(self):
+        transport = Mock(bytes_in=1234)
+        transport.configure.return_value = 5500.0
+        transport.snapshot.return_value = assembled()
+        radio = MediaTekRadio("wlan1", transport=transport)
+        radio.open()
+        radio.set_freq(5500)
+        spectrum = radio.spec(0, 1024, 2)
+        self.assertEqual(spectrum.mhz, 5500)
+        self.assertFalse(PROFILE.raw_capture)
+        self.assertFalse(PROFILE.gain_control)
+        self.assertEqual(PROFILE.modes, ("LIVE",))
+        self.assertEqual(radio.hog_status()["samples"], 2048)
+        with self.assertRaises(HogError):
+            radio.gain_manual(1)
+        with self.assertRaises(HogError):
+            radio.spec(1, 1024, 2)
+        transport.snapshot.return_value = replace(assembled(), frequency_khz=5510000)
+        with self.assertRaises(HogProtocolError):
+            radio.spec(0, 1024, 2)
+        radio.close()
+        self.assertIsNone(radio.last_snapshot)
+
+
+class TransportLifecycleTests(unittest.TestCase):
+    def transport(self):
+        transport = LinuxSnapshotTransport("wlan1")
+        transport.fd = 10
+        transport.frequency_khz = 5500000
+        transport._generation = 6
+        return transport
+
+    def test_unsafe_unpatched_driver_rejected_before_device_open(self):
+        with tempfile.TemporaryDirectory() as root:
+            params = Path(root) / "module/mt7921_common/parameters"
+            params.mkdir(parents=True)
+            (params / "iq_snapshot_only").write_text("N\n")
+            (params / "iq_snapshot_abi").write_text("1\n")
+            with patch("hog.mediatek.os.open") as opened, self.assertRaises(HogError):
+                LinuxSnapshotTransport("wlan1", sysfs=root).open()
+            opened.assert_not_called()
+
+    def test_exact_adapter_and_device_number_are_required(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            params = root / "module/mt7921_common/parameters"
+            params.mkdir(parents=True)
+            (params / "iq_snapshot_only").write_text("Y\n")
+            (params / "iq_snapshot_abi").write_text("1\n")
+            interface = root / "class/net/wlan1"
+            interface.mkdir(parents=True)
+            phy = root / "class/ieee80211/phy3"
+            phy.mkdir(parents=True)
+            adapter = root / "devices/usb1/1-1"
+            adapter.mkdir(parents=True)
+            driver = root / "drivers/mt7921u"
+            driver.mkdir(parents=True)
+            (interface / "phy80211").symlink_to(phy)
+            (interface / "device").symlink_to(adapter)
+            (adapter / "driver").symlink_to(driver)
+            misc = root / "class/misc/mt7921_iq_phy3"
+            misc.mkdir(parents=True)
+            (misc / "device").symlink_to(adapter)
+            device = os.stat("/dev/null").st_rdev
+            (misc / "dev").write_text("%d:%d\n" % (os.major(device), os.minor(device)))
+            transport = LinuxSnapshotTransport("wlan1", "/dev/null", sysfs=root)
+            path, identity, dev = transport._identity()
+            self.assertEqual(path, Path("/dev/null"))
+            self.assertEqual(identity, adapter)
+            self.assertEqual(dev, device)
+            (misc / "dev").write_text("99:99\n")
+            with self.assertRaisesRegex(HogError, "device path"):
+                transport._identity()
+            (misc / "device").unlink()
+            (misc / "device").symlink_to(driver)
+            with self.assertRaisesRegex(HogError, "different adapter"):
+                transport._identity()
+
+    def test_adapter_change_during_open_closes_handle(self):
+        transport = LinuxSnapshotTransport("wlan1")
+        transport._identity = Mock(side_effect=[(Path("/dev/null"), Path("usb1"), 1),
+                                                (Path("/dev/null"), Path("usb2"), 1)])
+        with patch("hog.mediatek.os.open", return_value=10), \
+             patch("hog.mediatek.os.fstat", return_value=Mock(st_rdev=1)), \
+             patch("hog.mediatek.os.close") as closed, self.assertRaises(HogError):
+            transport.open()
+        closed.assert_called_once_with(10)
+        self.assertIsNone(transport.fd)
+
+    def test_snapshot_reads_new_generation_then_confirms_stop(self):
+        transport = self.transport()
+        transport._ioctl = Mock(return_value=(5500000, 7, 0, 80))
+        with patch("hog.mediatek.select.select", return_value=([10], [], [])), \
+             patch("hog.mediatek.os.read", return_value=b"".join(records())), \
+             patch("hog.mediatek.fcntl.ioctl") as ioctl:
+            snapshot = transport.snapshot()
+        self.assertEqual(snapshot.generation, 7)
+        self.assertGreater(snapshot.elapsed_us, 0)
+        self.assertEqual(transport._ioctl.call_args.args, (IOC_SNAPSHOT,))
+        ioctl.assert_called_once_with(10, IOC_STOP)
+
+    def test_stale_trigger_rejected_and_stop_still_acknowledged(self):
+        transport = self.transport()
+        transport._ioctl = Mock(return_value=(5500000, 6, 0, 80))
+        with patch("hog.mediatek.fcntl.ioctl") as ioctl, \
+             self.assertRaisesRegex(HogProtocolError, "stale generation"):
+            transport.snapshot()
+        ioctl.assert_called_once_with(10, IOC_STOP)
+
+    def test_cancel_wait_and_stop_failure_remain_distinct(self):
+        transport = self.transport()
+        transport._ioctl = Mock(return_value=(5500000, 7, 0, 80))
+        transport.cancelled = Mock(side_effect=[False, True])
+        with patch("hog.mediatek.fcntl.ioctl") as ioctl, self.assertRaises(HogCancelled):
+            transport.snapshot()
+        ioctl.assert_called_once_with(10, IOC_STOP)
+        transport.cancelled = Mock(side_effect=[False, True])
+        with patch("hog.mediatek.fcntl.ioctl", side_effect=OSError("USB timeout")), \
+             self.assertRaisesRegex(HogError, "stop unconfirmed"):
+            transport.snapshot()
+
+    def test_timeout_and_unplug_stop_before_raising(self):
+        for payload in (None, b""):
+            transport = self.transport()
+            transport._ioctl = Mock(return_value=(5500000, 7, 0, 80))
+            with patch("hog.mediatek.fcntl.ioctl") as ioctl:
+                if payload is None:
+                    with patch("hog.mediatek.time.monotonic", side_effect=[0, 4]), \
+                         self.assertRaises(HogTimeout):
+                        transport.snapshot()
+                else:
+                    with patch("hog.mediatek.select.select", return_value=([10], [], [])), \
+                         patch("hog.mediatek.os.read", return_value=payload), self.assertRaises(HogError):
+                        transport.snapshot()
+            ioctl.assert_called_once_with(10, IOC_STOP)
+
+    def test_failed_tuning_invalidates_old_frequency(self):
+        transport = self.transport()
+        with patch("hog.mediatek.fcntl.ioctl", side_effect=[None, OSError("tune failed")]), \
+             self.assertRaises(OSError):
+            transport.configure(5510)
+        self.assertIsNone(transport.frequency_khz)
+
+    def test_close_releases_fd_but_surfaces_failed_stop(self):
+        transport = self.transport()
+        with patch("hog.mediatek.fcntl.ioctl", side_effect=OSError("failed")), \
+             patch("hog.mediatek.os.close") as closed, self.assertRaises(HogError):
+            transport.close()
+        closed.assert_called_once_with(10)
+        self.assertIsNone(transport.fd)
+
+
+if __name__ == "__main__":
+    unittest.main()

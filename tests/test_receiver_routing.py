@@ -337,6 +337,33 @@ class RoutingTests(unittest.TestCase):
             worker.post("quit")
             worker.join(2)
 
+    def test_resuming_during_close_cannot_leave_a_stale_ownership_acknowledgement(self):
+        wifi = SurveyRadio([])
+        worker = WiFiWorker(lambda: wifi, State(), threading.Lock(), auto_scan=False)
+        close_started, close_release = threading.Event(), threading.Event()
+        original_close = worker._close
+        def slow_close():
+            if not close_started.is_set():
+                close_started.set()
+                close_release.wait(1)
+            original_close()
+        worker._close = slow_close
+        worker.start()
+        try:
+            self.assertFalse(worker.suspend(timeout=0.02))
+            self.assertTrue(close_started.wait(1))
+            worker.resume()
+            worker.post("scan")
+            close_release.set()
+            self.assertTrue(wifi.started.wait(1))
+            self.assertFalse(worker.suspend(timeout=0.02))
+            wifi.release.set()
+            self.assertTrue(worker.suspend(timeout=1))
+        finally:
+            close_release.set()
+            worker.post("quit")
+            worker.join(2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -176,9 +176,11 @@ class Capture:
     n: int
     rate_hz: int
     mhz: int
-    iq: bytes              # int8 I,Q interleaved
+    iq: bytes              # I,Q interleaved in the declared datatype
     elapsed_us: int = 0
     t0_us: int = 0
+    datatype: str = "ci8"  # SigMF core:datatype; "ci16_le" for 16-bit receivers
+    note: str = ""         # receiver-specific context appended to the description
 
 
 def find_port(*, espressif_only: bool = False) -> Optional[str]:

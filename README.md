@@ -185,13 +185,25 @@ the [build, backup and validation procedure](docs/mediatek-snapshots.md):
 /usr/bin/python3 -m hog --radio mediatek --wifi-interface IFACE --frequency 5500  # one 80 MHz snapshot
 ```
 
+`tools/mediatek_session.py` brings the built driver up around one command and
+always rolls the system back afterwards (saved firmware, distribution modules,
+managed mode, NetworkManager and the card's Bluetooth function); the command
+runs as the calling user:
+
+```sh
+sudo tools/mediatek_session.py run --interface IFACE --build /path/to/mtk79-build \
+    -- /usr/bin/python3 -m hog --radio mediatek --wifi-interface IFACE
+```
+
 This path refuses the stock driver before opening an I/Q node. Its initial
 code range is 5035–5965 MHz on a 5 MHz grid, with 80,003,200 samples/s,
 uncalibrated 14-bit levels and gaps between snapshots. This is an experimental
 code range, not validated board coverage. The panorama stitches fifteen 60 MHz
 tiles, one snapshot each, from 5035 to 5935 MHz; LIVE shows one snapshot and
-flags the 20 MHz Wi-Fi channels it contains. Raw recording, manual gain,
-BLE and VTX remain unavailable. With an AIO v2 detected, or named with
+flags the 20 MHz Wi-Fi channels it contains. `c` saves one frozen snapshot
+(8192 samples, about 102 microseconds) as `captures/*.cs16` with SigMF
+metadata; there is no continuous recording. Manual gain, BLE and VTX remain
+unavailable. With an AIO v2 detected, or named with
 `--device` or `--serial`, the explicit session registers both receivers:
 frequency entry and the band keys (`1`, `2`) select the receiver, and the
 previous one stops before the next starts. Automatic launches never register
@@ -1331,7 +1343,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, BLE, WIFI | `}` | Raise dB ceiling | Raise the display ceiling by 5 dB; disable auto range. |
 | PANO, LIVE, BLE, WIFI | `x` | Clear spectrum history | Clear peak traces and the waterfall. |
 | PANO, LIVE, BLE, vtx | `SPACE` | Pause reception | Pause or resume receiver acquisition. |
-| PANO, LIVE, BLE, WIFI | `c` | Capture I/Q | Review then save 16k I/Q samples (SigMF); briefly stops streams. |
+| PANO, LIVE, BLE, WIFI | `c` | Capture I/Q | Review then save one I/Q snapshot (SigMF); briefly stops streams. |
 | PANO, LIVE, BLE, WIFI | `l` | Event log | Inspect recent receiver events and errors. |
 | PANO, LIVE, BLE, WIFI, features, signals, signal_info, log, radio, capture, survey, aps, channels, vtx | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
 | PANO, LIVE, BLE, WIFI | `q` | Quit | Close the application and release the receiver. |
@@ -1357,7 +1369,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | radio | `r` | Refresh diagnostics | Request receiver status again; briefly stops streams. |
 | radio | `l` | Toggle LED | Toggle the receiver's indicator LED. |
 | radio | `S` | Survey settings | Open the saved survey settings. |
-| capture | `ENTER` | Capture I/Q | Save the displayed capture settings as 16k I/Q samples (SigMF). |
+| capture | `ENTER` | Capture I/Q | Save one I/Q snapshot at the displayed settings (SigMF). |
 | help | `ESC` / `q` | Close panel | Restore the retained parent panel, or return to the main view. Help keys do not nest help. |
 | help | `ENTER` | Close panel | Restore the retained parent panel, or return to the main view. |
 | survey | `b` / `d` / `LEFT` / `RIGHT` | Survey settings | b cycles bands; Left/Right choose a channel; d cycles dwell time. |
@@ -1428,7 +1440,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, FM, NFM, AM | `}` | Raise dB ceiling | Raise the display ceiling by 5 dB; disable auto range. |
 | PANO, LIVE, FM, NFM, AM, ADSB | `x` | Clear spectrum history | Clear peak traces and the waterfall. |
 | PANO, LIVE, FM, NFM, AM, ADSB, airband | `SPACE` | Pause reception | Pause or resume receiver acquisition. |
-| PANO, LIVE, FM, NFM, AM, ADSB | `c` | Capture I/Q | Review then save 16k I/Q samples (SigMF); briefly stops streams. |
+| PANO, LIVE, FM, NFM, AM, ADSB | `c` | Capture I/Q | Review then save one I/Q snapshot (SigMF); briefly stops streams. |
 | PANO, LIVE, FM, NFM, AM, ADSB | `l` | Event log | Inspect recent receiver events and errors. |
 | PANO, LIVE, FM, NFM, AM, ADSB, features, signals, signal_info, log, radio, capture, rds, aircraft, aircraft_stats | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
 | PANO, LIVE, FM, NFM, AM, ADSB | `q` | Quit | Close the application and release the receiver. |
@@ -1478,7 +1490,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | signal_info | `ENTER` | Return to signals | Restore the original signal list, selection and scroll position. |
 | log, radio, rds, aircraft, aircraft_stats | `ENTER` | Close panel | Return to the underlying view. |
 | radio | `r` | Refresh diagnostics | Request receiver status again; briefly stops streams. |
-| capture | `ENTER` | Capture I/Q | Save the displayed capture settings as 16k I/Q samples (SigMF). |
+| capture | `ENTER` | Capture I/Q | Save one I/Q snapshot at the displayed settings (SigMF). |
 | help | `ESC` / `q` | Close panel | Restore the retained parent panel, or return to the main view. Help keys do not nest help. |
 | help | `ENTER` | Close panel | Restore the retained parent panel, or return to the main view. |
 | aircraft | `[` / `]` / `{` / `}` / `\` | Replay aircraft history | [ / ] move -/+10 seconds; { / } move -/+60 seconds; \ returns to live aircraft reports. |

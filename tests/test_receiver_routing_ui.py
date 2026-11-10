@@ -60,9 +60,9 @@ class RoutedUITests(unittest.TestCase):
                 labels = [action.label for _, entries in groups for action in entries]
                 self.assertIn("Next receiver band", labels)
 
-    def test_snapshot_receiver_has_no_hidden_c5_or_recording_controls(self):
+    def test_snapshot_receiver_has_no_hidden_c5_controls_and_records_one_snapshot(self):
         app = self.app(MEDIATEK_PROFILE, routed=False)
-        for key in ("4", "6", "g", "G", "a", "b", "r", "t", "o", "c", "U", "S"):
+        for key in ("4", "6", "g", "G", "a", "b", "r", "t", "o", "U", "S"):
             with self.subTest(key=key):
                 app.handle_key(key)
                 self.assertTrue(app.engine.cmds.empty())
@@ -70,9 +70,17 @@ class RoutedUITests(unittest.TestCase):
         app.handle_key("n")
         app.handle_key("v")
         self.assertEqual(list(app.engine.cmds.queue), [("control", ("n",)), ("control", ("v",))])
-        app.open_overlay("capture")
+        app.engine.cmds.queue.clear()
+        app.state.connected = True
+        app.state.centre_mhz = 5530.0
+        app.handle_key("c")
+        self.assertEqual(app.panel.kind, "capture")
+        text = "\n".join(app.panel.view.lines)
+        for expected in ("5530 MHz", "80.0032 MS/s", "8192 samples", "captures/*.cs16", "not a continuous recording"):
+            self.assertIn(expected, text)
+        app.handle_key("ENTER")
         self.assertIsNone(app.panel)
-        self.assertIn("unavailable", app.toast)
+        self.assertEqual(list(app.engine.cmds.queue), [("capture", (8192, 5530.0, 0))])
 
     def test_snapshot_receiver_band_keys_start_its_own_panorama(self):
         app = self.app(MEDIATEK_PROFILE, routed=False)
@@ -128,7 +136,7 @@ class RoutedUITests(unittest.TestCase):
         self.assertIn("uncalibrated", lines)
         self.assertNotIn("heap", lines)
 
-    def test_snapshot_help_avoids_legacy_capture_and_gain_promises(self):
+    def test_snapshot_help_states_capture_limits_and_avoids_gain_promises(self):
         from hog.helptext import context_lines
         from hog.key_reference import markdown
         lines = "\n".join(item[0] if isinstance(item, tuple) else item
@@ -136,7 +144,8 @@ class RoutedUITests(unittest.TestCase):
         self.assertIn("Gaps between snapshots", lines)
         self.assertNotIn("Manual gain selects", lines)
         reference = markdown("mediatek")
-        self.assertNotIn("Capture I/Q", reference)
+        self.assertIn("not a continuous recording", lines)
+        self.assertIn("| capture | `ENTER` | Capture I/Q |", reference)
         self.assertNotIn("BLE advertising", reference)
         self.assertNotIn("Analog VTX video", reference)
         self.assertNotIn("Gain up", reference)

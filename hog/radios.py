@@ -33,6 +33,8 @@ class RadioProfile:
     fft_bin_centres: bool = False
     level_reference: str = "relative dB"
     raw_capture: bool = True
+    # Complex samples in one saved I/Q capture.
+    capture_samples: int = 16384
     gain_control: bool = True
     tune_grid_mhz: float = 0.0
 

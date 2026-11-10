@@ -1,0 +1,494 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Bring the built MT7921 snapshot driver up for one session, and roll it back.
+
+    sudo tools/mediatek_session.py run --interface wlan1 --build /dev/shm/mtk79-build \\
+        -- python3 -m hog --radio mediatek --wifi-interface wlan1
+    sudo tools/mediatek_session.py start --interface wlan1 --build /dev/shm/mtk79-build
+    tools/mediatek_session.py status
+    sudo tools/mediatek_session.py stop
+
+``start`` saves the effective firmware file and the adapter's NetworkManager
+state, then loads the seven built modules straight from the build directory
+with the patched firmware at the effective loader path, and leaves the adapter
+as the PHY's only interface in monitor mode. Nothing is written under
+/lib/modules. ``stop`` restores the saved firmware bytes, the distribution
+modules, managed mode and NetworkManager's state, verifying each. ``run`` does
+both around one command and always rolls back. The card's own Bluetooth
+function (btusb on the same USB device) is unbound for the session and bound
+again afterwards, because its recovery resets the whole device.
+
+The state directory must survive a reboot: a session interrupted by one leaves
+the patched firmware on disk until ``stop`` restores the saved file. A
+successful start validates neither RF coverage nor any automatic route.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import pwd
+import signal
+import subprocess
+import sys
+import time
+
+try:
+    from . import mediatek_mode
+    from .mediatek_snapshot import (FIRMWARE_NAME, PATCHED_SHA256, adapter_identity,
+                                    installed_firmware_paths, sha256)
+except ImportError:  # Direct script execution.
+    import mediatek_mode
+    from mediatek_snapshot import (FIRMWARE_NAME, PATCHED_SHA256, adapter_identity,
+                                   installed_firmware_paths, sha256)
+
+DEFAULT_STATE = Path("/var/lib/spectrumhog/mediatek-session")
+# Build outputs in load order, and module names in unload order.
+MODULE_FILES = ("mt76.ko", "mt76-usb.ko", "mt76-connac-lib.ko", "mt792x-lib.ko", "mt792x-usb.ko",
+                "mt7921/mt7921-common.ko", "mt7921/mt7921u.ko")
+UNLOAD = ("mt7921u", "mt7921_common", "mt792x_usb", "mt792x_lib", "mt76_connac_lib", "mt76_usb", "mt76")
+SNAPSHOT_PARAMETER = Path("/sys/module/mt7921_common/parameters/iq_snapshot_only")
+SYS = Path("/sys")
+PROC = Path("/proc")
+INTERFACE_WAIT_S = 20.0
+BTUSB = Path("/sys/bus/usb/drivers/btusb")
+# After btusb binds again its setup can reset the whole USB device once; the
+# Wi-Fi interface is only judged after that has had time to happen.
+BLUETOOTH_SETTLE_S = 3.0
+
+
+class SessionError(Exception):
+    pass
+
+
+def run(command, timeout=60):
+    return subprocess.run(command, check=True, capture_output=True, text=True,
+                          timeout=timeout).stdout.strip()
+
+
+def is_root():
+    return os.geteuid() == 0
+
+
+def snapshot_driver_loaded():
+    try:
+        return SNAPSHOT_PARAMETER.read_text().strip() == "Y"
+    except OSError:
+        return False
+
+
+def find_interface(usb_path, sys_root=None):
+    """The mt7921u network interface of one USB device; names can change on reload."""
+    root = sys_root or SYS
+    try:
+        entries = sorted((root / "class/net").iterdir())
+    except OSError:
+        return None
+    for net in entries:
+        try:
+            device = (net / "device").resolve(strict=True)
+            if (str(device).startswith(usb_path.rstrip("/") + "/") or str(device) == usb_path) \
+                    and (device / "driver").resolve(strict=True).name == "mt7921u":
+                return net.name
+        except OSError:
+            continue
+    return None
+
+
+def wait_for_interface(usb_path, *, need_node=False, deadline_s=None, sleep=time.sleep):
+    deadline = time.monotonic() + (INTERFACE_WAIT_S if deadline_s is None else deadline_s)
+    while True:
+        name = find_interface(usb_path)
+        if name is not None:
+            try:
+                identity = adapter_identity(name)
+                if not need_node or Path(identity["iq_node"]).exists():
+                    return identity
+            except (OSError, ValueError):
+                pass
+        if time.monotonic() >= deadline:
+            raise SessionError("the adapter's interface did not appear after the driver reload")
+        sleep(0.25)
+
+
+def bluetooth_interfaces(usb_path):
+    """USB interfaces of the same adapter bound to btusb (the card's own Bluetooth half).
+
+    Measured on the board on 2026-11-10: reloading the Wi-Fi driver resets the
+    USB device, the Bluetooth half then fails its setup and, about 4.6 s after
+    the reload, resets the device again. That second reset re-probes the Wi-Fi
+    function under an open snapshot session: new PHY, new IQ node, interface
+    back in managed mode. Unbinding btusb for the session prevents it.
+    """
+    found = []
+    try:
+        children = sorted(Path(usb_path).iterdir())
+    except OSError:
+        return found
+    for child in children:
+        try:
+            if (child / "driver").resolve(strict=True).name == "btusb":
+                found.append(child.name)
+        except OSError:
+            continue
+    return found
+
+
+def bluetooth_bind(name, bind):
+    (BTUSB / ("bind" if bind else "unbind")).write_text(name)
+
+
+def iq_holders(proc_root=None):
+    """PIDs with an MT7921 IQ node open; the driver cannot unload under them."""
+    holders = []
+    for entry in (proc_root or PROC).iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            for fd in (entry / "fd").iterdir():
+                if os.readlink(fd).startswith("/dev/mt7921_iq_"):
+                    holders.append(int(entry.name))
+                    break
+        except OSError:
+            continue
+    return sorted(holders)
+
+
+def _save(state_dir, state):
+    temporary = state_dir / "state.json.tmp"
+    with temporary.open("w") as stream:
+        stream.write(json.dumps(state, indent=2, sort_keys=True) + "\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    temporary.replace(state_dir / "state.json")
+
+
+def _load(state_dir):
+    try:
+        state = json.loads((state_dir / "state.json").read_text())
+    except FileNotFoundError:
+        return None
+    if state.get("version") != 1 or "firmware_path" not in state or "adapter" not in state:
+        raise SessionError("unsupported session state in %s" % state_dir)
+    return state
+
+
+def _install(source, destination):
+    """Replace one firmware file atomically with world-readable bytes."""
+    temporary = destination.with_name(destination.name + ".spectrumhog-tmp")
+    data = Path(source).read_bytes()
+    with temporary.open("wb") as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.chmod(temporary, 0o644)
+    temporary.replace(destination)
+    return sha256(data)
+
+
+def _owner(name):
+    if not name:
+        return None
+    try:
+        entry = pwd.getpwnam(name)
+    except KeyError as exc:
+        raise SessionError("unknown --owner user %s" % name) from exc
+    return {"name": entry.pw_name, "uid": entry.pw_uid, "gid": entry.pw_gid, "home": entry.pw_dir}
+
+
+def start(interface, build, state_dir, owner=None, log=lambda message: None):
+    """Load the snapshot driver for `interface`; roll back on any failure."""
+    if not is_root():
+        raise SessionError("start needs root (modules, firmware and interface mode)")
+    build, state_dir = Path(build), Path(state_dir)
+    owner = _owner(owner)
+    modules = [build / "driver" / name for name in MODULE_FILES]
+    patched = build / FIRMWARE_NAME
+    missing = [str(path) for path in (*modules, patched) if not path.is_file()]
+    if missing:
+        raise SessionError("build directory is incomplete: missing %s" % ", ".join(missing))
+    if sha256(patched.read_bytes()) != PATCHED_SHA256:
+        raise SessionError("patched firmware in the build directory does not have the pinned hash")
+    previous = _load(state_dir)
+    if previous is not None and previous.get("phase") != "restored":
+        raise SessionError("a session is recorded as %s in %s; run stop first" % (previous.get("phase"), state_dir))
+    if snapshot_driver_loaded():
+        raise SessionError("a snapshot driver is already loaded without a recorded session")
+    identity = adapter_identity(interface)
+    mediatek_mode.ensure_single_interface(identity)
+    if run(["iw", "dev", interface, "link"]) != "Not connected.":
+        raise SessionError("refusing to replace the driver of an associated interface")
+    managed = run(["nmcli", "-g", "GENERAL.NM-MANAGED", "device", "show", interface])
+    if managed not in ("yes", "no"):
+        raise SessionError("NetworkManager management state is unknown")
+    effective = installed_firmware_paths()
+    if not effective:
+        raise SessionError("no installed MT7961 firmware file was found")
+    firmware_path = effective[0]
+    if firmware_path.name != FIRMWARE_NAME:
+        raise SessionError("the effective firmware %s is compressed; this tool only replaces a plain file" % firmware_path)
+    original = firmware_path.read_bytes()
+    state_dir.mkdir(parents=True, exist_ok=True)
+    saved = state_dir / "firmware-original.bin"
+    with saved.open("wb") as stream:
+        stream.write(original)
+        stream.flush()
+        os.fsync(stream.fileno())
+    (state_dir / "mode.json").unlink(missing_ok=True)
+    state = {"version": 1, "adapter": identity, "firmware_path": str(firmware_path),
+             "firmware_sha256": sha256(original), "nm_managed": managed, "build": str(build),
+             "bluetooth_interfaces": bluetooth_interfaces(identity["usb_path"]),
+             "owner": owner["name"] if owner else None, "started_unix": time.time(),
+             "phase": "prepared", "errors": []}
+    # The durable record and the saved firmware exist before the first change.
+    _save(state_dir, state)
+    try:
+        run(["nmcli", "device", "set", interface, "managed", "no"])
+        for name in state["bluetooth_interfaces"]:
+            # btusb claims its sibling interfaces from the first one, so
+            # releasing that one releases them all.
+            if name in bluetooth_interfaces(identity["usb_path"]):
+                bluetooth_bind(name, False)
+        log("unloading the distribution driver")
+        run(["modprobe", "-r", *UNLOAD])
+        state["phase"] = "firmware"
+        _save(state_dir, state)
+        if _install(patched, firmware_path) != PATCHED_SHA256:
+            raise SessionError("patched firmware changed while installing")
+        run(["modprobe", "mac80211"])
+        log("loading the snapshot driver from %s" % build)
+        for module in modules:
+            run(["insmod", str(module)])
+        state["phase"] = "loaded"
+        _save(state_dir, state)
+        live = wait_for_interface(identity["usb_path"], need_node=True)
+        if not snapshot_driver_loaded():
+            raise SessionError("the loaded driver does not report snapshot-only mode")
+        state["session_adapter"] = live
+        _save(state_dir, state)
+        mediatek_mode.monitor(live["interface"], state_dir / "mode.json")
+        if owner is not None:
+            os.chown(live["iq_node"], owner["uid"], owner["gid"])
+        state["phase"] = "active"
+        _save(state_dir, state)
+        log("snapshot session active on %s (%s)" % (live["interface"], live["iq_node"]))
+        return state
+    except BaseException as original_error:
+        log("start failed (%s); rolling back" % original_error)
+        try:
+            stop(state_dir, log=log)
+        except SessionError as cleanup:
+            raise SessionError("start failed: %s; rollback incomplete: %s" % (original_error, cleanup)) from original_error
+        if isinstance(original_error, (SessionError, KeyboardInterrupt)):
+            raise
+        raise SessionError("start failed and was rolled back: %s" % original_error) from original_error
+
+
+def stop(state_dir, log=lambda message: None):
+    """Restore firmware, distribution modules, managed mode and NetworkManager state."""
+    if not is_root():
+        raise SessionError("stop needs root (modules, firmware and interface mode)")
+    state_dir = Path(state_dir)
+    state = _load(state_dir)
+    if state is None:
+        raise SessionError("no session is recorded in %s" % state_dir)
+    if state.get("phase") == "restored":
+        return state
+    holders = iq_holders()
+    if holders:
+        # Nothing has been changed: a busy driver cannot unload, and restoring
+        # only part of the system would leave it harder to reason about.
+        raise SessionError("the IQ node is still open by PID %s; close that program, then stop again"
+                           % ", ".join(map(str, holders)))
+    errors = []
+
+    def step(name, action):
+        try:
+            return action()
+        except (OSError, ValueError, KeyError, RuntimeError, SessionError, subprocess.SubprocessError) as exc:
+            detail = getattr(exc, "stderr", None)
+            errors.append("%s: %s" % (name, (detail or str(exc)).strip()))
+            return None
+
+    usb_path = state["adapter"]["usb_path"]
+    mode_file = state_dir / "mode.json"
+    if mode_file.exists() and find_interface(usb_path) is not None:
+        try:
+            mode_phase = json.loads(mode_file.read_text()).get("phase")
+        except (OSError, ValueError):
+            mode_phase = None
+        if mode_phase != "restored":
+            step("interface mode", lambda: mediatek_mode.restore(mode_file))
+    log("restoring the saved firmware and the distribution driver")
+    step("unload", lambda: run(["modprobe", "-r", *UNLOAD]))
+    firmware_path = Path(state["firmware_path"])
+
+    def restore_firmware():
+        saved = state_dir / "firmware-original.bin"
+        if sha256(saved.read_bytes()) != state["firmware_sha256"]:
+            raise SessionError("the saved firmware copy does not match its recorded hash")
+        if _install(saved, firmware_path) != state["firmware_sha256"]:
+            raise SessionError("restored firmware does not match its recorded hash")
+
+    step("firmware", restore_firmware)
+    step("load", lambda: run(["modprobe", "mt7921u"]))
+    restored = step("interface", lambda: wait_for_interface(usb_path))
+    wanted = state.get("bluetooth_interfaces", [])
+    if any(name not in bluetooth_interfaces(usb_path) for name in wanted):
+        log("returning the adapter's Bluetooth interfaces to btusb")
+
+        def rebind():
+            for name in wanted:
+                # Binding the first interface claims its siblings as well.
+                if name not in bluetooth_interfaces(usb_path):
+                    bluetooth_bind(name, True)
+            missing = [name for name in wanted if name not in bluetooth_interfaces(usb_path)]
+            if missing:
+                raise SessionError("%s did not return to btusb" % ", ".join(missing))
+
+        step("Bluetooth", rebind)
+        time.sleep(BLUETOOTH_SETTLE_S)
+        restored = step("interface after Bluetooth", lambda: wait_for_interface(usb_path))
+    if restored is not None:
+        name = restored["interface"]
+        step("NetworkManager", lambda: run(["nmcli", "device", "set", name, "managed", state["nm_managed"]]))
+
+        def verify():
+            if snapshot_driver_loaded():
+                raise SessionError("the snapshot driver is still loaded")
+            if mediatek_mode.interface_type(name) != "managed":
+                raise SessionError("%s is not in managed mode" % name)
+            if sha256(firmware_path.read_bytes()) != state["firmware_sha256"]:
+                raise SessionError("the effective firmware is not the saved original")
+
+        step("verification", verify)
+        state["restored_adapter"] = restored
+    state["errors"] = errors
+    state["phase"] = "rollback-incomplete" if errors else "restored"
+    state["stopped_unix"] = time.time()
+    _save(state_dir, state)
+    if errors:
+        raise SessionError("; ".join(errors))
+    log("restored: %s managed, original firmware, distribution driver" % state["restored_adapter"]["interface"])
+    return state
+
+
+def status(state_dir):
+    """Recorded state beside what the system shows now; changes nothing."""
+    state = _load(Path(state_dir))
+    result = {"state_directory": str(state_dir), "recorded": state,
+              "snapshot_driver_loaded": snapshot_driver_loaded(), "iq_holders": []}
+    try:
+        result["iq_holders"] = iq_holders()
+    except OSError:
+        pass
+    if state is not None:
+        path = Path(state["firmware_path"])
+        try:
+            digest = sha256(path.read_bytes())
+            result["firmware"] = ("original" if digest == state["firmware_sha256"] else
+                                  "patched" if digest == PATCHED_SHA256 else "unknown " + digest)
+        except OSError as exc:
+            result["firmware"] = "unreadable: %s" % exc
+        name = find_interface(state["adapter"]["usb_path"])
+        result["interface"] = name
+        if name is not None:
+            try:
+                result["interface_type"] = mediatek_mode.interface_type(name)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                result["interface_type"] = "unknown: %s" % exc
+        result["needs_stop"] = state.get("phase") != "restored"
+    return result
+
+
+def run_command(interface, build, state_dir, command, owner=None, log=lambda message: None):
+    """start, one command (as the owner when named), stop; the command's exit code."""
+    if not command:
+        raise SessionError("run needs a command after --")
+    account = _owner(owner)
+
+    def interrupted(signum, frame):
+        raise KeyboardInterrupt
+
+    previous = {number: signal.signal(number, interrupted) for number in (signal.SIGTERM, signal.SIGHUP)}
+    code = 1
+    try:
+        state = start(interface, build, state_dir, owner, log)
+
+        def demote():
+            os.setgroups(os.getgrouplist(account["name"], account["gid"]))
+            os.setgid(account["gid"])
+            os.setuid(account["uid"])
+
+        environment = dict(os.environ, HOG_MEDIATEK_INTERFACE=state["session_adapter"]["interface"])
+        if account is not None:
+            environment.update(HOME=account["home"], USER=account["name"], LOGNAME=account["name"])
+        process = subprocess.Popen(command, env=environment, preexec_fn=demote if account else None)
+        try:
+            code = process.wait()
+        except KeyboardInterrupt:
+            # The terminal's interrupt already reached the command; give it a
+            # bounded moment to close its IQ handle before the rollback.
+            for action in (process.terminate, process.kill):
+                try:
+                    code = process.wait(timeout=10)
+                    break
+                except subprocess.TimeoutExpired:
+                    action()
+            else:
+                code = process.wait()
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+        recorded = _load(Path(state_dir))
+        if recorded is not None and recorded.get("phase") != "restored":
+            stop(state_dir, log)
+    return code
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    default_owner = os.environ.get("SUDO_USER") if os.environ.get("SUDO_USER") not in (None, "", "root") else None
+    for name in ("start", "run"):
+        sub = commands.add_parser(name)
+        sub.add_argument("--interface", required=True, help="exact MT7921 interface, for example wlan1")
+        sub.add_argument("--build", type=Path, required=True, help="prepared and built Mtk79ICAP directory")
+        sub.add_argument("--state", type=Path, default=DEFAULT_STATE, help="persistent state directory")
+        sub.add_argument("--owner", default=default_owner,
+                         help="user given the IQ node (and who runs the command); default: the sudo caller")
+        if name == "run":
+            sub.add_argument("argv", nargs=argparse.REMAINDER, help="-- command to run during the session")
+    for name in ("stop", "status"):
+        commands.add_parser(name).add_argument("--state", type=Path, default=DEFAULT_STATE)
+    args = parser.parse_args(argv)
+
+    def log(message):
+        print("mediatek-session: " + message, file=sys.stderr, flush=True)
+
+    try:
+        if args.command == "status":
+            print(json.dumps(status(args.state), indent=2, sort_keys=True))
+            return 0
+        if args.command == "stop":
+            stop(args.state, log)
+            return 0
+        if args.command == "start":
+            state = start(args.interface, args.build, args.state, args.owner, log)
+            print(json.dumps({"interface": state["session_adapter"]["interface"],
+                              "iq_node": state["session_adapter"]["iq_node"], "state": str(args.state)}, indent=2))
+            return 0
+        command = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
+        return run_command(args.interface, args.build, args.state, command, args.owner, log)
+    except KeyboardInterrupt:
+        log("interrupted")
+        return 130
+    except (SessionError, OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
+        detail = getattr(exc, "stderr", None)
+        log("%s%s" % (exc, ": " + detail.strip() if detail else ""))
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

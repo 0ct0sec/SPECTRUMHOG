@@ -50,6 +50,14 @@ class RadioProfile:
         offset = next((offset for low, high, offset in self.tune_grid_offsets if low <= mhz <= high), 0.0)
         return round((mhz - offset) / self.tune_grid_mhz) * self.tune_grid_mhz + offset
 
+    def nearest_centre(self, mhz):
+        """The tunable frequency closest to one outside the tuning windows."""
+        if not math.isfinite(mhz) or not self.rx_windows:
+            return None
+        low, high = min(self.rx_windows, key=lambda window: max(window[0] - mhz, mhz - window[1], 0.0))
+        centre = self.grid_snap(min(max(mhz, low), high))
+        return centre if self.supports_frequency(centre) else None
+
     def supports_frequency(self, mhz):
         return (math.isfinite(mhz) and any(low <= mhz <= high for low, high in self.rx_windows)
                 and (not self.tune_grid_mhz or math.isclose(mhz, self.grid_snap(mhz), abs_tol=1e-9, rel_tol=0)))

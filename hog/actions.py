@@ -50,12 +50,11 @@ class Snapshot:
 
     @property
     def native_wifi(self):
-        return self.wifi_enabled or self.profile.key in ("ac1200", "mediatek")
+        return native_wifi(self.profile, self.wifi_enabled)
 
     @property
     def scan_on_enter(self):
-        """The network panel's Enter scans a channel (stock driver) instead of tuning a spectrum."""
-        return self.wifi_enabled or self.profile.key == "ac1200"
+        return scan_on_enter(self.profile, self.wifi_enabled)
 
     @property
     def list_view(self):
@@ -88,6 +87,17 @@ class Snapshot:
         values = {field.name: getattr(state, aliases.get(field.name, field.name), field.default)
                   for field in fields(cls) if field.name not in options}
         return cls(**values, **options)
+
+
+def native_wifi(profile, wifi_enabled=False):
+    """The AC1200 itself lists the networks (either driver), not a C5 survey."""
+    return wifi_enabled or profile.key in ("ac1200", "mediatek")
+
+
+def scan_on_enter(profile, wifi_enabled=False):
+    """The stock driver surveys: Enter on a network scans its channel instead
+    of tuning a spectrum. Labels and the panel itself both ask here."""
+    return wifi_enabled or profile.key == "ac1200"
 
 
 def snapshot(app, *, owner="main"):

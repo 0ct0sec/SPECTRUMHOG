@@ -368,9 +368,11 @@ class NetworksPanel(ListPanel):
         return item[1]
 
     def tune(self):
-        if self.app.state.profile.key != "ac1200" and not self.app.state.wifi_enabled:
-            return super().tune()
         item = self.selected_item
+        if not actions.scan_on_enter(self.app.state.profile, self.app.state.wifi_enabled):
+            if item is not None:
+                self.app._tune_network(item[1])
+            return self.close("action")
         if item is not None:
             self.app.engine.post("wifi_select", item[1])
             self.app.say("Passive scan requested at %d MHz" % item[1])

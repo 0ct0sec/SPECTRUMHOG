@@ -37,11 +37,22 @@ class RadioProfile:
     capture_samples: int = 16384
     gain_control: bool = True
     tune_grid_mhz: float = 0.0
+    # (low, high, offset) spans whose tuning grid is offset + n * tune_grid_mhz.
+    tune_grid_offsets: tuple = ()
+    # Bands the two panorama keys select, when they are not the default band
+    # and "5" (the C5 layout).
+    band_keys: tuple = ()
+
+    def grid_snap(self, mhz):
+        """The nearest tunable grid frequency (the value itself without a grid)."""
+        if not self.tune_grid_mhz:
+            return mhz
+        offset = next((offset for low, high, offset in self.tune_grid_offsets if low <= mhz <= high), 0.0)
+        return round((mhz - offset) / self.tune_grid_mhz) * self.tune_grid_mhz + offset
 
     def supports_frequency(self, mhz):
         return (math.isfinite(mhz) and any(low <= mhz <= high for low, high in self.rx_windows)
-                and (not self.tune_grid_mhz or math.isclose(
-                    mhz / self.tune_grid_mhz, round(mhz / self.tune_grid_mhz), abs_tol=1e-9, rel_tol=0)))
+                and (not self.tune_grid_mhz or math.isclose(mhz, self.grid_snap(mhz), abs_tol=1e-9, rel_tol=0)))
 
 
 C5_BANDS = {
@@ -89,7 +100,7 @@ AC1200_PROFILE = RadioProfile(
            "5": {"name": "5 GHz", "f0": 5150, "f1": 5895},
            "6": {"name": "6 GHz", "f0": 5925, "f1": 7125}},
     rates={0: 0}, rx_windows=(), bandwidths=(), default_band="2.4",
-    tune_step=0, frequency_digits=0, modes=("WIFI",), continuous=False,
+    tune_step=0, frequency_digits=0, modes=("WIFI", "BLE"), continuous=False,
     capture_description="",
     raw_capture=False, gain_control=False,
 )

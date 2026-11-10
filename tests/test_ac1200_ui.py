@@ -44,22 +44,27 @@ class AC1200UITests(unittest.TestCase):
 
     def test_legacy_shortcuts_cannot_queue_receiver_operations(self):
         app = self.app()
-        for key in ("1", "2", "3", "4", "6", "7", "ENTER", "TAB", "f", "g", "G", "a",
+        for key in ("1", "2", "3", "6", "7", "ENTER", "TAB", "f", "g", "G", "a",
                     "b", "r", "n", "v", "t", "c", "s", "o", "d", "V", "LEFT", "RIGHT", "SPACE"):
             with self.subTest(key=key):
                 app.handle_key(key)
                 self.assertTrue(app.engine.cmds.empty())
                 self.assertIsNone(app.panel)
                 self.assertIsNone(app.tune_entry)
+        # The card's own Bluetooth is a view of this receiver, not a legacy one.
+        app.handle_key("4")
+        self.assertEqual(list(app.engine.cmds.queue), [("mode", ("BLE",))])
 
     def test_feature_menu_and_reference_contain_only_supported_workflows(self):
         app = self.app()
         groups = actions.feature_groups(app.state)
-        self.assertEqual([name for name, _ in groups], ["Wi-Fi", "Receiver", "Session"])
+        self.assertEqual([name for name, _ in groups], ["Wi-Fi", "Decoders", "Receiver", "Session"])
         context = actions.Snapshot(AC1200_PROFILE, mode="WIFI")
         self.assertFalse(context.spectrum)
         text = markdown("ac1200")
         self.assertIn("Scan selected channel", text)
+        self.assertIn("Network or station details", text)
+        self.assertIn("Bluetooth LE devices", text)
         self.assertIn("`5`", text)
         self.assertNotIn("Capture I/Q", text)
         self.assertNotIn("Live spectrum", text)
@@ -201,8 +206,10 @@ class AC1200UITests(unittest.TestCase):
         self.assertEqual(app.scr.cells[header_row][2][1], theme.LABEL)
         self.assertTrue(app.scr.cells[header_row][2][3])
         self.assertEqual(app.scr.cells[header_row + 1][2][0], "─")
-        self.assertIn("5500  100  -62   80  it hurts when IP", text)
-        self.assertIn("5580  116  -80   --  guest", text)
+        for column in ("SECURITY", "STA"):
+            self.assertIn(column, header)
+        self.assertRegex(text, r"5500  100  -62   80  --  +--  +it hurts when IP")
+        self.assertRegex(text, r"5580  116  -80   --  --  +--  +guest")
         self.assertIn("14 networks | scanned 15s ago | 2.4 GHz 7  5 GHz 6  6 GHz 1", text)
         self.assertIn("Last scan: all enabled bands", text)
         row, line = self.row_of(app, "Orange_5G")
@@ -224,10 +231,16 @@ class AC1200UITests(unittest.TestCase):
         app.handle_key("DOWN")
         app.draw()
         self.assertEqual(app._wifi_selected, ("aa:bb:cc:dd:ee:03", 5500))
-        self.assertIn("3/14 | Enter scans ch 100 (5500 MHz) | W list  S settings", app.scr.dump_text())
-        app.handle_key("ENTER")
+        self.assertIn("3/14 | Enter details | t scans ch 100 (5500 MHz) | W list  S settings", app.scr.dump_text())
+        app.handle_key("t")
         self.assertEqual(list(app.engine.cmds.queue), [("wifi_select", (5500,))])
         self.assertIn("5500 MHz", app.toast)
+        app.handle_key("ENTER")
+        self.assertEqual(app.panel.kind, "details")
+        app.draw()
+        self.assertIn("aa:bb:cc:dd:ee:03", app.scr.dump_text())
+        app.handle_key("ESC")
+        self.assertIsNone(app.panel)
         app.handle_key("END")
         app.draw()
         self.assertEqual(app._wifi_selected, ("aa:bb:cc:dd:ee:0e", 5300))
@@ -273,7 +286,7 @@ class AC1200UITests(unittest.TestCase):
                 compact.draw()
                 text = compact.scr.dump_text()
                 self.assertNotIn("APs/ch", text)
-                self.assertIn("5180  -42  80  Lab-5G" if size[0] < 52 else "5180   36  -42   80  Lab-5G", text)
+                self.assertRegex(text, r"5180  -42  80  Lab-5G" if size[0] < 52 else r"5180   36  -42   80  --  +Lab-5G")
 
     def test_empty_states_and_selection_without_networks_stay_explicit(self):
         app = self.app()
@@ -305,7 +318,7 @@ class AC1200UITests(unittest.TestCase):
         app.state.aps = [app.state.aps[1], app.state.aps[0]]
         app.draw()
         self.assertEqual(app._wifi_selected, ("aa:bb:cc:dd:ee:02", 2437))
-        self.assertIn("1/2" if False else "Enter scans ch 6 (2437 MHz)", app.scr.dump_text())
+        self.assertIn("t scans ch 6 (2437 MHz)", app.scr.dump_text())
         app.state.aps = [app.state.aps[1]]
         app.draw()
         self.assertEqual(app._wifi_selected, ("aa:bb:cc:dd:ee:01", 5180))

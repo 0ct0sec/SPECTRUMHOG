@@ -62,7 +62,7 @@ class RoutedUITests(unittest.TestCase):
 
     def test_snapshot_receiver_has_no_hidden_c5_controls_and_records_one_snapshot(self):
         app = self.app(MEDIATEK_PROFILE, routed=False)
-        for key in ("4", "6", "g", "G", "a", "b", "r", "t", "o", "U", "S"):
+        for key in ("g", "G", "a", "b", "r", "t", "o", "U"):
             with self.subTest(key=key):
                 app.handle_key(key)
                 self.assertTrue(app.engine.cmds.empty())
@@ -81,14 +81,18 @@ class RoutedUITests(unittest.TestCase):
         app.handle_key("ENTER")
         self.assertIsNone(app.panel)
         self.assertEqual(list(app.engine.cmds.queue), [("capture", (8192, 5530.0, 0))])
+        # The workspace views are this receiver's own: Bluetooth here, Wi-Fi on 5.
+        app.engine.cmds.queue.clear()
+        app.handle_key("4")
+        self.assertEqual(list(app.engine.cmds.queue), [("mode", ("BLE",))])
 
     def test_snapshot_receiver_band_keys_start_its_own_panorama(self):
         app = self.app(MEDIATEK_PROFILE, routed=False)
-        for key in ("1", "2"):
+        for key, band in (("1", "2.4"), ("2", "5")):
             with self.subTest(key=key):
                 app.engine.cmds.queue.clear()
                 app.handle_key(key)
-                self.assertEqual(list(app.engine.cmds.queue), [("band", ("5",)), ("mode", ("PANO",))])
+                self.assertEqual(list(app.engine.cmds.queue), [("band", (band,)), ("mode", ("PANO",))])
         app.state.mode = "PANO"
         app.state.pano_f0, app.state.pano_f1 = 5035.0, 5935.0
         app.draw()
@@ -123,7 +127,7 @@ class RoutedUITests(unittest.TestCase):
                 app.state.receiver_status = "active: mediatek"
                 app.draw()
                 text = app.scr.dump_text()
-                self.assertIn("MEDIATEK active", text)
+                self.assertIn("AC1200 active", text)
                 self.assertIn("idle aiov2", text)
                 self.assertIn("SNAPSHOT", text)
                 self.assertNotIn("g/G gain", text)
@@ -147,7 +151,9 @@ class RoutedUITests(unittest.TestCase):
         self.assertIn("not a continuous recording", lines)
         self.assertIn("| capture | `ENTER` | Capture I/Q |", reference)
         self.assertNotIn("BLE advertising", reference)
-        self.assertNotIn("Analog VTX video", reference)
+        self.assertIn("Bluetooth LE devices", reference)
+        self.assertIn("Analog VTX video", reference)
+        self.assertIn("Hold / hop channel", reference)
         self.assertNotIn("Gain up", reference)
         self.assertIn("FFT size", reference)
         routed = actions.Snapshot(MEDIATEK_PROFILE, mode="LIVE", wifi_enabled=True,

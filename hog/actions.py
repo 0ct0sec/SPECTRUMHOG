@@ -50,7 +50,17 @@ class Snapshot:
 
     @property
     def native_wifi(self):
-        return self.wifi_enabled or self.profile.key == "ac1200"
+        return self.wifi_enabled or self.profile.key in ("ac1200", "mediatek")
+
+    @property
+    def list_view(self):
+        """A table of decoded observations owns the main view, not a spectrum."""
+        return self.profile.key == "ac1200" or (self.profile.key == "mediatek" and self.mode in ("WIFI", "BLE"))
+
+    @property
+    def workspace(self):
+        """The AC1200 receivers, whose Wi-Fi and Bluetooth views are tables."""
+        return self.profile.key in ("ac1200", "mediatek")
 
     @property
     def aio(self):
@@ -58,7 +68,7 @@ class Snapshot:
 
     @property
     def spectrum(self):
-        return self.profile.key != "ac1200" and self.mode in ("PANO", "LIVE", "WIFI", "FM", "NFM", "AM")
+        return not self.list_view and self.mode in ("PANO", "LIVE", "WIFI", "FM", "NFM", "AM")
 
     @property
     def audio(self):
@@ -234,7 +244,7 @@ def owners(*names):
 
 
 ORDINARY_PANELS = ("help", "log", "radio", "survey", "capture", "rds", "aps", "signals",
-                  "channels", "signal_info", "aircraft", "aircraft_stats")
+                  "channels", "signal_info", "aircraft", "aircraft_stats", "details")
 
 
 def contextual_help(context):
@@ -264,6 +274,11 @@ def _mode(mode):
 
 def _panorama(app, key):
     profiles = app.state.receiver_profiles
+    band_keys = app.state.profile.band_keys
+    if band_keys and len(profiles) <= 1:
+        band = band_keys[0] if key == "1" else band_keys[-1]
+        app._post_mode_commands("PANO", (("band", (band,)), ("mode", ("PANO",))))
+        return
     if len(profiles) > 1:
         # The engine resolves the destination's supported mode together with
         # the band; a snapshot-only route must never receive a PANO command.
@@ -271,7 +286,8 @@ def _panorama(app, key):
             app.say("Aircraft sound output still closing; retry the band change")
             return
         if key == "1":
-            app.engine.post("band", profiles[0].default_band)
+            first = profiles[0]
+            app.engine.post("band", first.band_keys[0] if first.band_keys else first.default_band)
         else:
             app.engine.post("band_next")
         return
@@ -288,6 +304,8 @@ def _survey(app, key):
     if app.state.wifi_enabled:
         app.engine.post("wifi_scan")
         app.say("AC1200 scan requested")
+    elif app.state.profile.key == "mediatek":
+        app._post_mode("WIFI")
     else:
         app._post_mode("WIFI")
         app.say("Wi-Fi survey running...")
@@ -464,8 +482,12 @@ def _receiver(c):
 
 
 def _survey_view(c):
-    """The standalone AC1200 table; the companion's list lives in its panel."""
-    return main(c) and c.profile.key == "ac1200"
+    """The AC1200 network table; the companion's list lives in its panel."""
+    return main(c) and c.list_view and c.mode != "BLE"
+
+
+def _bluetooth_view(c):
+    return main(c) and c.list_view and c.mode == "BLE"
 
 
 def _aircraft(c):
@@ -492,10 +514,13 @@ def _tuning_label(c):
 GROUP_ORDER = ("Spectrum", "Audio", "Aircraft", "Wi-Fi", "Decoders", "Receiver", "Display", "Session", "Navigation")
 MAIN_ACTIONS = (
     ActionDef("panorama.default", ("1",), "Spectrum", 0,
-              lambda c: "First receiver band" if c.routed else "FM panorama" if c.aio else "2.4 GHz panorama",
+              lambda c: "First receiver band" if c.routed else "FM panorama" if c.aio else
+              "%s panorama" % c.profile.bands[c.profile.band_keys[0]]["name"] if c.profile.band_keys else "2.4 GHz panorama",
               lambda c: "Select the first receiver's default band and restore its saved cursor." if c.routed else
               "Sweep the default band; restore its saved cursor.", _panorama,
-              active=lambda c: c.mode == "PANO" and c.band == c.profile.default_band, launch=True),
+              active=lambda c: c.mode == "PANO" and c.band == (
+                  c.profile.band_keys[0] if c.profile.band_keys and not c.routed else c.profile.default_band),
+              launch=True),
     ActionDef("panorama.next", ("2",), "Spectrum", 1,
               lambda c: "Next receiver band" if c.routed else "Next panorama preset" if c.aio else "5 GHz panorama",
               lambda c: "Select the next supported band and its receiver." if c.routed else
@@ -650,7 +675,7 @@ MAIN_ACTIONS = (
               "Run a passive scan using the saved survey settings.", _survey,
               eligible=lambda c: main(c) and "WIFI" in c.profile.modes,
               visible=lambda c: main(c) and not c.aio, active=lambda c: c.mode == "WIFI", launch=True,
-              footer=(hint("5", "scan", 0, lambda c: main(c) and c.profile.key == "ac1200"),)),
+              footer=(hint("5", "scan", 0, lambda c: main(c) and c.profile.key == "ac1200" and c.mode != "BLE"),)),
     ActionDef("wifi.scan", ("U",), "Wi-Fi", 0, "Run AC1200 survey",
               "Scan with AC1200 while AIO spectrum, audio or aircraft reception continues.", _survey,
               eligible=lambda c: main(c) and c.wifi_enabled,
@@ -668,10 +693,34 @@ MAIN_ACTIONS = (
               "Move through the listed networks; Page keys move a screen, Home/End choose the ends.",
               lambda app, key: app._wifi_select(key), eligible=_survey_view, visible=never,
               footer=(hint("Up/Dn", "select", 1, _survey_view),)),
-    ActionDef("wifi.scan_selected", ("ENTER",), "Wi-Fi", 4, "Scan selected channel",
+    ActionDef("wifi.details", ("ENTER",), "Wi-Fi", 4, "Network or station details",
+              "Open everything decoded about the highlighted row: security, standard, load and the stations seen with it.",
+              lambda app, key: app._open_wifi_details(), eligible=_survey_view, visible=never,
+              footer=(hint("Enter", "details", 2, _survey_view),)),
+    ActionDef("wifi.hold", ("t",), "Wi-Fi", 5,
+              lambda c: "Hold / hop channel" if c.profile.key == "mediatek" else "Scan selected channel",
+              lambda c: "Keep the frame receiver on the highlighted row's channel so its stations fill in; t again resumes hopping."
+              if c.profile.key == "mediatek" else
               "Request a passive scan of the highlighted network's channel; the list keeps the saved scan until it completes.",
-              lambda app, key: app._scan_selected_wifi(), eligible=_survey_view, visible=never,
-              footer=(hint("Enter", "scan ch", 2, _survey_view),)),
+              lambda app, key: app._scan_selected_wifi(), eligible=_survey_view, visible=_survey_view,
+              footer=(hint("t", lambda c: "hold/hop" if c.profile.key == "mediatek" else "scan ch", 3, _survey_view),)),
+    ActionDef("wifi.view", ("TAB",), "Wi-Fi", 6, "Networks / stations",
+              "Switch the table between access points and the stations seen with them (needs frame capture).",
+              lambda app, key: app._wifi_toggle_view(), eligible=_survey_view,
+              visible=lambda c: _survey_view(c) and c.profile.key == "mediatek",
+              footer=(hint("Tab", "stations", 4, lambda c: _survey_view(c) and c.profile.key == "mediatek"),)),
+    ActionDef("ble.select", ("UP", "DOWN", "PGUP", "PGDN", "HOME", "END"), "Decoders", 5, "Select device",
+              "Move through the listed Bluetooth devices; Page keys move a screen, Home/End choose the ends.",
+              lambda app, key: app._bluetooth_select(key), eligible=_bluetooth_view, visible=never,
+              footer=(hint("Up/Dn", "select", 1, _bluetooth_view),)),
+    ActionDef("ble.details", ("ENTER",), "Decoders", 6, "Device details",
+              "Open the decoded advertisement of the highlighted device.",
+              lambda app, key: app._open_bluetooth_details(), eligible=_bluetooth_view, visible=never,
+              footer=(hint("Enter", "details", 2, _bluetooth_view),)),
+    ActionDef("ble.retry", ("r",), "Decoders", 7, "Restart Bluetooth scan",
+              "Start the passive Bluetooth scan again after an error.",
+              post("bluetooth_retry"), eligible=_bluetooth_view, visible=_bluetooth_view,
+              footer=(hint("r", "rescan", 3, _bluetooth_view),)),
     ActionDef("survey.networks", ("W",), "Wi-Fi", 2, "Wi-Fi networks",
               lambda c: "Wi-Fi survey is unavailable on AIO v2." if c.aio and not c.wifi_enabled else
               "Inspect the last survey; Enter scans the selected network's channel." if c.native_wifi else
@@ -686,12 +735,15 @@ MAIN_ACTIONS = (
               visible=lambda c: _spectrum(c) and not c.aio,
               footer=(hint("o", "ch", lambda c: 6 if c.mode == "WIFI" else 4,
                            lambda c: _spectrum(c) and not c.aio and not c.audio),)),
-    ActionDef("mode.ble", ("4",), "Decoders", 0, "BLE advertising",
-              "Catch advertisements on channels 37, 38 and 39.", _mode("BLE"),
+    ActionDef("mode.ble", ("4",), "Decoders", 0,
+              lambda c: "Bluetooth LE devices" if c.workspace else "BLE advertising",
+              lambda c: "List advertisers heard by the card's own Bluetooth controller; a passive scan."
+              if c.workspace else "Catch advertisements on channels 37, 38 and 39.", _mode("BLE"),
               eligible=lambda c: main(c) and "BLE" in c.profile.modes,
               visible=lambda c: main(c) and not c.aio, active=lambda c: c.mode == "BLE", launch=True),
     ActionDef("mode.vtx", ("6",), "Decoders", 1, "Analog VTX video",
-              "Open video at the cursor; Esc restores the view.", panel("vtx"),
+              lambda c: "Scan the 5.8 GHz presets for line sync and watch a carrier's sampled lines; Esc restores the view."
+              if c.profile.key == "mediatek" else "Open video at the cursor; Esc restores the view.", panel("vtx"),
               eligible=lambda c: main(c) and "AM" not in c.profile.modes,
               visible=lambda c: main(c) and not c.aio, active=lambda c: c.mode == "VTX", launch=True),
     ActionDef("ble.previous", ("LEFT",), "Decoders", 2, "Previous BLE channel",
@@ -944,14 +996,14 @@ PANEL_SCROLL_KEYS = ("UP", "DOWN", "PGUP", "PGDN", "HOME", "END")
 def _panel_actions():
     """Controls owned by the ordinary panel controllers."""
     ordinary = ORDINARY_PANELS
-    closable = ("help", "log", "radio", "rds", "aircraft", "aircraft_stats")
+    closable = ("help", "log", "radio", "rds", "aircraft", "aircraft_stats", "details")
     return (
         ActionDef("panel.close", ("ESC", "q"), "Navigation", 0, "Close panel",
                   lambda c: "Restore the retained parent panel, or return to the main view. Help keys do not nest help."
                   if c.owner == "help" else "Return to the underlying view.", lambda app, key: app.panel.close("user"),
                   eligible=owners(*ordinary), visible=never,
               panel_footer=(
-                  panel_hint("Esc", "close", 99, when=owners("help", "log", "radio", "rds", "aircraft", "aircraft_stats", "survey", "aps", "channels")),
+                  panel_hint("Esc", "close", 99, when=owners("help", "log", "radio", "rds", "aircraft", "aircraft_stats", "survey", "aps", "channels", "details")),
                   panel_hint("Esc", "cancel", 99, when=owners("capture")),
                   panel_hint("Esc", "", 2, when=owners("signals")),
                   panel_hint("Esc", "signals", 99, when=owners("signal_info")),
@@ -964,7 +1016,7 @@ def _panel_actions():
                   "Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row.",
                   lambda app, key: app.panel.navigate(key), eligible=owners(*ordinary), visible=never,
               panel_footer=(
-                  panel_hint("Up/Down", "scroll", 0, when=owners("signal_info", "aircraft_stats")),
+                  panel_hint("Up/Down", "scroll", 0, when=owners("signal_info", "aircraft_stats", "details")),
                   panel_hint("Up/Down", "scroll", 1, 1, owners("aircraft")),
               )),
         ActionDef("menu.close", ("ESC", "q", "/", "F2"), "Navigation", 0, "Close feature menu",
@@ -1073,6 +1125,10 @@ def available(action, context):
         return False
     if identity == "mode.ble" and "BLE" not in profile.modes:
         return False
+    if identity in ("ble.previous", "ble.next", "ble.hop") and profile.key != "c5":
+        return False    # advertising-channel controls of the I/Q catcher
+    if identity in ("ble.select", "ble.details", "ble.retry", "wifi.view") and not context.workspace:
+        return False
     if identity.startswith("gain.") and not profile.gain_control:
         return False
     if identity in ("capture", "capture.confirm") and not profile.raw_capture:
@@ -1080,17 +1136,22 @@ def available(action, context):
     if profile.key == "mediatek":
         if identity in ("bandwidth", "sample_rate", "continuous", "channels"):
             return False
-        if identity.startswith("survey.") and not context.wifi_enabled:
-            return False
+    if profile.key == "mediatek" and context.owner == "main" and context.list_view:
+        # The tables own the arrow keys, Enter and Tab; the mode keys remain.
+        return identity in LIST_VIEW_ACTIONS or identity in (
+            "panorama.default", "panorama.next", "mode.live", "mode.vtx", "pause", "aircraft.unavailable")
     if context.profile.key != "ac1200":
         return True
-    return action.identity in {
-        "survey.run", "survey.settings", "survey.networks", "survey.control", "survey.start",
-        "wifi.select", "wifi.scan_selected",
-        "radio", "radio.refresh", "radio.survey", "log", "help", "quit", "quit.global", "menu",
-        "panel.close", "panel.dismiss", "panel.scroll", "menu.close", "menu.group",
-        "menu.select", "menu.activate", "list.tune",
-    }
+    return action.identity in LIST_VIEW_ACTIONS
+
+
+LIST_VIEW_ACTIONS = frozenset((
+    "survey.run", "survey.settings", "survey.networks", "survey.control", "survey.start",
+    "wifi.select", "wifi.details", "wifi.hold", "wifi.view", "mode.ble", "ble.select", "ble.details",
+    "ble.retry", "radio", "radio.refresh", "radio.survey", "log", "help", "quit", "quit.global", "menu",
+    "panel.close", "panel.dismiss", "panel.scroll", "menu.close", "menu.group",
+    "menu.select", "menu.activate", "list.tune",
+))
 
 
 def eligible_actions(context):

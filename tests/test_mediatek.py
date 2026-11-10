@@ -312,7 +312,7 @@ class SnapshotDSPTests(unittest.TestCase):
         self.assertEqual(spectrum.mhz, 5500)
         self.assertTrue(PROFILE.raw_capture)
         self.assertFalse(PROFILE.gain_control)
-        self.assertEqual(PROFILE.modes, ("PANO", "LIVE"))
+        self.assertEqual(PROFILE.modes, ("PANO", "LIVE", "BLE", "WIFI", "VTX"))
         self.assertEqual(radio.hog_status()["samples"], 2048)
         self.assertEqual(radio.hog_status()["stale_records"], 0)
         self.assertEqual(radio.hog_status()["end_record_flags"], "0x0")

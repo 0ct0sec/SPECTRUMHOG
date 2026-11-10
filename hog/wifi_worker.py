@@ -243,6 +243,7 @@ class WiFiWorker(threading.Thread):
                 "channel %d" % channel if channel else "all enabled channels", dwell)
             with self.lock:
                 s.aps = aps
+                s.wifi_details = dict(result.get("details") or {})
                 s.survey_time = time.time()
                 s.survey_scope = scope
                 s.wifi_channels = tuple(self.radio.channels)

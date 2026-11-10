@@ -419,7 +419,7 @@ class App(WorkspaceViews):
         """True while a table of decoded observations owns the main view."""
         profile = self.state.profile if profile is None else profile
         mode = self.state.mode if mode is None else mode
-        return profile.key == "ac1200" or (profile.key == "mediatek" and mode in ("WIFI", "BLE"))
+        return actions.list_view(profile, mode)
 
     def _input_mode(self):
         if self._mode_request is not None:
@@ -1130,16 +1130,19 @@ class App(WorkspaceViews):
         # Resolve the intent before validating against the active receiver.
         # A frequency typed on AIO can select the GHz receiver and vice versa.
         profiles = self.state.receiver_profiles or (profile,)
+        supports = type(profile).supports_frequency
         if self.overlay_kind == "vtx":
-            profiles = (profile,)
+            # The video view stays on its receiver, which may watch a carrier
+            # between its tuning steps.
+            profiles, supports = (profile,), type(profile).supports_video
         destination = next((candidate for candidate in (profile, *profiles)
-                            if candidate in profiles and candidate.supports_frequency(mhz)), None)
+                            if candidate in profiles and supports(candidate, mhz)), None)
         if destination is None:
             self.say("%s is outside the receiver" % widgets.fmt_mhz(mhz, profile.frequency_digits))
             return False
         profile = destination
         mhz = round(mhz, profile.frequency_digits)
-        if not profile.supports_frequency(mhz):
+        if not supports(profile, mhz):
             self.say("%s is outside the receiver" % widgets.fmt_mhz(mhz, profile.frequency_digits))
             return False
         # Resolve the mode and band after earlier input queued this frame.

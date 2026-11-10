@@ -194,7 +194,10 @@ def analyse(iq: np.ndarray, sample_rate_hz: float, offset_hz: float) -> LineEvid
     return replace(best, mean_hz=float(np.mean(frequency)))
 
 
-def nearest_presets(candidates, separation_mhz: float = 12.0) -> list:
+CARRIER_SEPARATION_MHZ = 12.0   # estimates closer than this are one carrier
+
+
+def nearest_presets(candidates, separation_mhz: float = CARRIER_SEPARATION_MHZ) -> list:
     """Keep one preset per carrier from (MHz, ..., evidence) candidates.
 
     A video carrier also shows line sync when analysed from a preset a few

@@ -123,14 +123,12 @@ def detect(iq, sample_rate_hz, centre_mhz, *, limit=3):
         samples = shifted[:usable].reshape(-1, DECIMATION).mean(axis=1)
         rate = sample_rate_hz / DECIMATION
         best = None
-        scores = {}
         for sf in SPREADING_FACTORS:
             segment = int(round(2 ** sf / BANDWIDTH_HZ * rate))
             slope = BANDWIDTH_HZ ** 2 / 2 ** sf
             plain = _concentration(samples, rate, 0.0, segment)
             for up in (True, False):
                 score = _concentration(samples, rate, slope if up else -slope, segment)
-                scores[(sf, up)] = score
                 if best is None or score - plain > best[0]:
                     best = (score - plain, score, sf, up)
         if best is None:

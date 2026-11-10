@@ -16,6 +16,17 @@ or written to the controller beyond the scan parameters.
 bluetoothd keeps its own view of the controller. This relay does not change
 power, discoverability or stored devices; a discovery started elsewhere while
 it runs can replace its scan parameters.
+
+A controller that is already scanning when the relay arrives (the host keeps
+a background scan for the devices paired with it) refuses new parameters. The
+relay then takes the scan over and, on exit, leaves a scan with the host's
+own background parameters running instead of switching scanning off, so
+those devices can still reconnect. The host replaces it on its next update.
+
+A MediaTek controller that has sat idle for hours can leave its first command
+unanswered. Linux then resets the device (the driver's command-timeout
+recovery) and the controller returns a few seconds later, so the relay waits
+for it and asks once more before reporting a failure.
 """
 import json
 import os
@@ -41,6 +52,11 @@ OCF_LE_SET_SCAN_ENABLE = 0x000C
 OCF_LE_SET_EXT_SCAN_PARAMETERS = 0x0041
 OCF_LE_SET_EXT_SCAN_ENABLE = 0x0042
 INTERVAL = 0x0060   # 60 ms scan interval and window: the receiver listens all the time
+# Linux's background scan for paired devices: 60 ms interval, 30 ms window.
+HOST_INTERVAL, HOST_WINDOW = 0x0060, 0x0030
+UNKNOWN_COMMAND = 0x01
+DISALLOWED = 0x0C   # scan parameters are refused while a scan is enabled
+RECOVERY_S = 15.0   # a reset controller was back, set up and powered within 4 s here
 
 
 def opcode(ogf, ocf):
@@ -102,37 +118,111 @@ class Controller:
             if event == EVT_LE_META:
                 self.pending.append(packet)
 
-    def scan(self, enable):
-        """Passive scan with extended commands where the controller has them."""
-        if enable:
-            # 1M and Coded PHY first; a controller without Coded rejects the
-            # pair, and one without extended scanning rejects the command.
-            for phys in (0x05, 0x01):
-                entries = b"".join(struct.pack("<BHH", 0, INTERVAL, INTERVAL) for bit in (1, 4) if phys & bit)
-                status, _ = self.command(OGF_LE, OCF_LE_SET_EXT_SCAN_PARAMETERS,
-                                         struct.pack("<BBB", 0, 0, phys) + entries)
+    def start(self, interval=INTERVAL, window=INTERVAL, duplicates=0):
+        """Passive scan with extended commands where the controller has them.
+
+        Returns (mode, PHY mask), or (None, 0) when a scan is already
+        enabled: the first parameter command the controller knows is then
+        answered Command Disallowed and nothing has been changed.
+        """
+        legacy_only = False
+        # 1M and Coded PHY first; a controller without Coded rejects the
+        # pair, and one without extended scanning rejects the command.
+        for phys in (0x05, 0x01):
+            entries = b"".join(struct.pack("<BHH", 0, interval, window) for bit in (1, 4) if phys & bit)
+            status, _ = self.command(OGF_LE, OCF_LE_SET_EXT_SCAN_PARAMETERS,
+                                     struct.pack("<BBB", 0, 0, phys) + entries)
+            if status == DISALLOWED:
+                return None, 0
+            if status == 0:
+                status, _ = self.command(OGF_LE, OCF_LE_SET_EXT_SCAN_ENABLE,
+                                         struct.pack("<BBHH", 1, duplicates, 0, 0))
                 if status == 0:
-                    status, _ = self.command(OGF_LE, OCF_LE_SET_EXT_SCAN_ENABLE, struct.pack("<BBHH", 1, 0, 0, 0))
-                    if status == 0:
-                        return "extended", phys
-                    break
-                if status == 0x01:      # unknown HCI command: legacy controller
-                    break
-            status, _ = self.command(OGF_LE, OCF_LE_SET_SCAN_PARAMETERS,
-                                     struct.pack("<BHHBB", 0, INTERVAL, INTERVAL, 0, 0))
-            if status:
-                raise OSError("LE Set Scan Parameters failed with HCI status %#04x" % status)
-            status, _ = self.command(OGF_LE, OCF_LE_SET_SCAN_ENABLE, struct.pack("<BB", 1, 0))
-            if status:
-                raise OSError("LE Set Scan Enable failed with HCI status %#04x" % status)
-            return "legacy", 0x01
+                    return "extended", phys
+                break
+            if status == UNKNOWN_COMMAND:
+                legacy_only = True
+                break
+        status, _ = self.command(OGF_LE, OCF_LE_SET_SCAN_PARAMETERS,
+                                 struct.pack("<BHHBB", 0, interval, window, 0, 0))
+        if status == DISALLOWED and legacy_only:
+            return None, 0
+        if status:
+            raise OSError("LE Set Scan Parameters failed with HCI status %#04x" % status)
+        status, _ = self.command(OGF_LE, OCF_LE_SET_SCAN_ENABLE, struct.pack("<BB", 1, duplicates))
+        if status:
+            raise OSError("LE Set Scan Enable failed with HCI status %#04x" % status)
+        return "legacy", 0x01
+
+    def stop(self):
         for ocf, parameters in ((OCF_LE_SET_EXT_SCAN_ENABLE, struct.pack("<BBHH", 0, 0, 0, 0)),
                                 (OCF_LE_SET_SCAN_ENABLE, struct.pack("<BB", 0, 0))):
             try:
                 self.command(OGF_LE, ocf, parameters, timeout=1.0)
             except (OSError, TimeoutError):
                 pass
-        return "off", 0
+
+
+def contact(index, *, opener=None, sleep=time.sleep, clock=time.monotonic):
+    """Open the controller and read its address: (controller, status, address).
+
+    An unanswered first command is retried once the controller is back from
+    the reset Linux gives it; a second silence is reported.
+    """
+    opener = opener or Controller
+    controller = opener(index)
+    try:
+        return (controller, *controller.command(OGF_INFO, OCF_READ_BD_ADDR))
+    except TimeoutError:
+        controller.sock.close()
+    deadline = clock() + RECOVERY_S
+    while True:
+        sleep(0.5)
+        try:
+            controller = opener(index)          # ENODEV while it is away
+        except OSError:
+            if clock() >= deadline:
+                raise
+            continue
+        try:
+            return (controller, *controller.command(OGF_INFO, OCF_READ_BD_ADDR))
+        except TimeoutError:                    # (an OSError itself) silent again: give up
+            controller.sock.close()
+            raise
+        except OSError:                         # ENETDOWN until its setup has finished
+            controller.sock.close()
+            if clock() >= deadline:
+                raise
+
+
+def acquire(controller):
+    """Start the relay's scan: (mode, PHY mask, borrowed).
+
+    ``borrowed`` says a scan was already running and has been taken over;
+    `release` then hands one back.
+    """
+    mode, phys = controller.start()
+    if mode is not None:
+        return mode, phys, False
+    controller.stop()
+    try:
+        mode, phys = controller.start()
+        if mode is None:
+            raise OSError("the controller keeps refusing scan parameters; another program is scanning on it")
+    except (OSError, TimeoutError):
+        release(controller, True)
+        raise
+    return mode, phys, True
+
+
+def release(controller, borrowed):
+    """Switch the relay's scan off; leave a host-style scan where one was found."""
+    controller.stop()
+    if borrowed:
+        try:
+            controller.start(HOST_INTERVAL, HOST_WINDOW, duplicates=1)
+        except (OSError, TimeoutError):
+            pass
 
 
 def main(argv):
@@ -142,21 +232,19 @@ def main(argv):
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(number, lambda *_: stop.append(True))
     try:
-        controller = Controller(int(argv[1][3:]))
-    except OSError as exc:
+        controller, status, address = contact(int(argv[1][3:]))
+    except (OSError, TimeoutError) as exc:
         return fail("cannot open %s: %s" % (argv[1], exc))
-    started = False
+    started = borrowed = False
     try:
-        status, address = controller.command(OGF_INFO, OCF_READ_BD_ADDR)
         status2, version = controller.command(OGF_INFO, OCF_READ_LOCAL_VERSION)
-        controller.scan(False)
-        mode, phys = controller.scan(True)
+        mode, phys, borrowed = acquire(controller)
         started = True
         info(controller=argv[1],
              address=":".join("%02x" % byte for byte in address[5::-1]) if not status and len(address) >= 6 else "",
              hci_version=version[0] if not status2 and version else None,
              manufacturer=struct.unpack_from("<H", version, 4)[0] if not status2 and len(version) >= 6 else None,
-             scan=mode, phys=phys, passive=True)
+             scan=mode, phys=phys, passive=True, borrowed=borrowed)
         for packet in controller.pending:
             record(2, struct.pack("<d", time.monotonic()) + packet)
         controller.pending.clear()
@@ -173,7 +261,7 @@ def main(argv):
             return fail(exc)
     finally:
         if started:
-            controller.scan(False)
+            release(controller, borrowed)
         controller.sock.close()
     return 0
 

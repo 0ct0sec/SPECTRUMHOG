@@ -40,6 +40,12 @@ class WorkspaceViews:
         return sorted(clients.values(), key=lambda station: (
             station.get("signal") is None, -(station.get("signal") or 0.0), station["mac"]))
 
+    @staticmethod
+    def _scroll_to(scroll, index, count, visible):
+        """The first visible row that keeps the selected one on screen."""
+        scroll = max(0, min(scroll, max(0, count - visible)))
+        return index if index < scroll else index - visible + 1 if index >= scroll + visible else scroll
+
     def _list_step(self, key, count, index, page):
         step = {"UP": -1, "DOWN": 1, "PGUP": -page, "PGDN": page, "HOME": -count, "END": count}[key]
         return max(0, min(count - 1, index + step))
@@ -254,11 +260,7 @@ class WorkspaceViews:
         self._wifi_page = visible
         identities = [self._wifi_identity(ap) for ap in aps]
         index = identities.index(self._wifi_selected) if self._wifi_selected in identities else 0
-        self._wifi_scroll = max(0, min(self._wifi_scroll, max(0, len(aps) - visible)))
-        if index < self._wifi_scroll:
-            self._wifi_scroll = index
-        elif index >= self._wifi_scroll + visible:
-            self._wifi_scroll = index - visible + 1
+        self._wifi_scroll = self._scroll_to(self._wifi_scroll, index, len(aps), visible)
         if not aps:
             if capturing:
                 empty, hint = "No networks heard yet.", "Beacons arrive as the hop reaches each channel."
@@ -405,11 +407,7 @@ class WorkspaceViews:
         visible = max(1, bottom - top)
         self._wifi_page = visible
         index = addresses.index(self._station_selected) if self._station_selected in addresses else 0
-        self._wifi_scroll = max(0, min(self._wifi_scroll, max(0, len(rows) - visible)))
-        if index < self._wifi_scroll:
-            self._wifi_scroll = index
-        elif index >= self._wifi_scroll + visible:
-            self._wifi_scroll = index - visible + 1
+        self._wifi_scroll = self._scroll_to(self._wifi_scroll, index, len(rows), visible)
         if not rows:
             scr.put(x + 1, top, "No stations seen yet.", theme.DIM, maxw=w - 2)
             if visible > 1:
@@ -492,11 +490,7 @@ class WorkspaceViews:
         visible = max(1, bottom - top)
         self._ble_page = visible
         index = keys.index(self._ble_selected) if self._ble_selected in keys else 0
-        self._ble_scroll = max(0, min(self._ble_scroll, max(0, len(rows) - visible)))
-        if index < self._ble_scroll:
-            self._ble_scroll = index
-        elif index >= self._ble_scroll + visible:
-            self._ble_scroll = index - visible + 1
+        self._ble_scroll = self._scroll_to(self._ble_scroll, index, len(rows), visible)
         if not rows:
             scr.put(x + 1, top, "No advertisers heard yet." if status.get("running") else
                     "No Bluetooth devices listed.", theme.DIM, maxw=w - 2)

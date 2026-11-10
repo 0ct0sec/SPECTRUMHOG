@@ -28,29 +28,19 @@ import time
 from typing import Optional
 
 from . import oui, remoteid
+from .ble import COMPANIES
 from .proto import clean_text
 
 SYS_BLUETOOTH = Path("/sys/class/bluetooth")
 HELPER = Path(__file__).with_name("hci_helper.py")
 EXPIRE_S = 120.0        # an advertiser unheard for this long leaves the table
 MAX_DEVICES = 1024
+MAX_CHAIN_BYTES = 1650     # the longest advertising data a chain can carry
 RECORD = struct.Struct("<BH")
 PHYS = {1: "1M", 2: "2M", 3: "Coded"}
 ADDRESS_KINDS = {"public": "pub", "static": "static", "private": "RPA", "nonresolvable": "NRPA",
                  "anonymous": "anon"}
 
-COMPANIES = {
-    0x004C: "Apple", 0x0006: "Microsoft", 0x00E0: "Google", 0x0075: "Samsung", 0x0059: "Nordic",
-    0x02E5: "Espressif", 0x0157: "Huami", 0x038F: "Xiaomi", 0x0087: "Garmin", 0x000F: "Broadcom",
-    0x0001: "Nokia", 0x0046: "MediaTek", 0x012D: "Sony", 0x0171: "Amazon", 0x0131: "Cypress",
-    0x067C: "Tile", 0x0822: "Adafruit", 0x05A7: "Sonos", 0x022B: "Tesla", 0x00D2: "Dialog",
-    0x000D: "Texas Instruments", 0x0002: "Intel", 0x001D: "Qualcomm", 0x000A: "Qualcomm",
-    0x0499: "Ruuvi", 0x0000: "Ericsson", 0x0030: "ST", 0x0047: "Polar", 0x009E: "Bose",
-    0x00CD: "Microchip", 0x0101: "Fugoo", 0x01DA: "Logitech", 0x0183: "Disney", 0x03DA: "Bang & Olufsen",
-    0x0057: "Harman", 0x0010: "Qualcomm", 0x0003: "IBM", 0x0078: "Nike", 0x00C4: "LG",
-    0x027D: "Huawei", 0x0397: "Anker", 0x0118: "Radius", 0x0600: "iRobot", 0x08A9: "DJI",
-    0x0A7B: "Skydio", 0x0969: "Shelly", 0x0A0C: "Govee",
-}
 SERVICES = {
     0x1800: "GAP", 0x1801: "GATT", 0x180A: "Device Info", 0x180D: "Heart Rate", 0x180F: "Battery",
     0x1812: "HID", 0x1816: "Cycling", 0x181A: "Environment", 0x181C: "User Data", 0x1826: "Fitness",
@@ -180,9 +170,10 @@ def parse_reports(packet: bytes) -> list:
                 "scan_response": bool(event & 8), "legacy": legacy,
                 "phy": PHYS.get(secondary or primary, "1M") if not legacy else "1M",
                 "tx_power": None if tx_power == 127 else tx_power,
-                # Bits 6:5 report incomplete or truncated data; such a
-                # fragment is listed but its content is not interpreted.
-                "truncated": bool(event & 0x60)})
+                # Bits 6:5: 1 is a fragment with more to come (a chained
+                # advertisement), 2 a chain the controller cut short. Content
+                # is interpreted only once it is whole.
+                "more": event >> 5 & 3 == 1, "truncated": event >> 5 & 3 >= 2})
             offset = end
         else:
             break
@@ -328,10 +319,15 @@ def observe(devices: dict, report: dict, now: float) -> dict:
         entry["phy"] = report["phy"]
     if report.get("tx_power") is not None:
         entry["tx_power"] = report["tx_power"]
-    if report.get("truncated") or not report["data"]:
+    pending = "scan_fragments" if report["scan_response"] else "fragments"
+    if report.get("more"):
+        entry[pending] = (entry.get(pending, b"") + report["data"])[:MAX_CHAIN_BYTES]
         return entry
-    entry["scan_data" if report["scan_response"] else "data"] = report["data"]
-    decoded = decode_advertisement(report["data"])
+    data = entry.pop(pending, b"") + report["data"]
+    if report.get("truncated") or not data:
+        return entry
+    entry["scan_data" if report["scan_response"] else "data"] = data
+    decoded = decode_advertisement(data)
     if decoded["name"] and (decoded["name_complete"] or not entry["name_complete"]
                             or not entry["name"].startswith(decoded["name"])):
         entry["name"], entry["name_complete"] = decoded["name"], decoded["name_complete"]
@@ -478,6 +474,7 @@ class BluetoothWorker(threading.Thread):
         process = self._process
         buffer = bytearray()
         next_expiry = time.monotonic() + 5.0
+        oui.preload()       # 5 MB of registry: not while the state lock is held for a report
         try:
             descriptor = process.stdout.fileno()
             while not self._stop_requested.is_set():
@@ -501,6 +498,8 @@ class BluetoothWorker(threading.Thread):
         except (OSError, ValueError) as exc:
             self._status(error="Bluetooth relay failed: %s" % clean_text(str(exc), 160))
         finally:
+            # stop() below marks the end as requested; ask before it does.
+            requested = self._stop_requested.is_set()
             self.stop()
             try:
                 process.wait(timeout=3.0)
@@ -511,19 +510,24 @@ class BluetoothWorker(threading.Thread):
                 except subprocess.TimeoutExpired:
                     process.kill()
             detail = ""
-            if process.returncode and not self._stop_requested.is_set() or (
-                    process.returncode and not self.state.bt_status.get("scan")):
+            if process.returncode and (not requested or not self.state.bt_status.get("scan")):
                 try:
                     detail = clean_text((process.stderr.read() or b"").decode("utf-8", "replace"), 200)
                 except (OSError, ValueError):
                     detail = ""
                 if "password" in detail or "sudo" in detail:
                     detail = "sudo -n was refused; run sudo -v first or grant the relay"
+            for pipe in (process.stdout, process.stderr):
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
             with self.lock:
                 status = dict(self.state.bt_status)
                 status["running"] = False
                 if detail and not status.get("error"):
                     status["error"] = detail
-                elif not self._stop_requested.is_set() and not status.get("error"):
-                    status["error"] = "the Bluetooth relay stopped"
+                elif not requested and not status.get("error"):
+                    status["error"] = "the Bluetooth relay stopped%s - r starts it again" % (
+                        " (exit status %d)" % process.returncode if process.returncode else "")
                 self.state.bt_status = status

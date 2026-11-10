@@ -10,10 +10,20 @@ from typing import Optional
 
 PDU_TYPES = {0: "ADV_IND", 1: "ADV_DIRECT", 2: "ADV_NONCONN", 3: "SCAN_REQ", 4: "SCAN_RSP",
              5: "CONNECT_IND", 6: "ADV_SCAN", 7: "ADV_EXT"}
-COMPANIES = {0x004C: "Apple", 0x0006: "Microsoft", 0x00E0: "Google", 0x0075: "Samsung", 0x0059: "Nordic",
-             0x02E5: "Espressif", 0x0157: "Anhui Huami", 0x038F: "Xiaomi", 0x0087: "Garmin", 0x000F: "Broadcom",
-             0x0001: "Nokia", 0x0046: "Sony", 0x0171: "Amazon", 0x0310: "SGL Italia", 0x0131: "Cypress",
-             0x004F: "Tile", 0x0822: "adafruit", 0x05A7: "Sonos", 0x0A12: "Tesla", 0x00D2: "Dialog"}
+# Bluetooth SIG company identifiers seen in manufacturer data. Every entry
+# was checked against the table in BlueZ 5.66 (btmon); identifiers it does
+# not know are left out rather than guessed.
+COMPANIES = {
+    0x004C: "Apple", 0x0006: "Microsoft", 0x00E0: "Google", 0x0075: "Samsung", 0x0059: "Nordic",
+    0x02E5: "Espressif", 0x0157: "Huami", 0x038F: "Xiaomi", 0x0087: "Garmin", 0x000F: "Broadcom",
+    0x0001: "Nokia", 0x0046: "MediaTek", 0x012D: "Sony", 0x0171: "Amazon", 0x0131: "Cypress",
+    0x067C: "Tile", 0x0822: "Adafruit", 0x05A7: "Sonos", 0x022B: "Tesla", 0x00D2: "Dialog",
+    0x000D: "Texas Instruments", 0x0002: "Intel", 0x001D: "Qualcomm", 0x000A: "CSR",
+    0x0499: "Ruuvi", 0x0000: "Ericsson", 0x0030: "ST", 0x0047: "Bluegiga", 0x009E: "Bose",
+    0x00CD: "Microchip", 0x0101: "Fugoo", 0x01DA: "Logitech", 0x0183: "Disney", 0x03DA: "EnOcean",
+    0x0057: "Harman", 0x0003: "IBM", 0x0078: "Nike", 0x00C4: "LG",
+    0x027D: "Huawei", 0x0397: "LEGO", 0x0118: "Radius", 0x0600: "iRobot", 0x08AA: "DJI",
+}
 
 
 def parse_advertisement(pdu: bytes) -> Optional[dict]:

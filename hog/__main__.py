@@ -451,9 +451,11 @@ def main(argv=None):
             routes.append(ReceiverRoute(AIOV2_PROFILE, aio_factory, validated=True))
         app.engine.configure_receivers(routes)
     if selected in ("ac1200", "mediatek"):
-        # Passive observers beside the tuned receiver. The Bluetooth reader
-        # starts when its view first opens; frames are read only where the
-        # interface is a monitor, which is the snapshot session.
+        # Passive observers beside the tuned receiver. Frames are read only
+        # where the interface is a monitor, which is the snapshot session.
+        # There the Bluetooth reader starts with the session, because an idle
+        # controller's reset would take the receiver with it; on the stock
+        # driver it starts when its view first opens.
         def bluetooth_reader(state, lock):
             from .ac1200 import SYS_NET, find_interface
             from .bluetooth import BluetoothWorker, find_controller
@@ -474,7 +476,8 @@ def main(argv=None):
             def monitor_reader(state, lock):
                 from .wifi_monitor import MonitorWorker
                 return MonitorWorker(a.wifi_interface, state, lock)
-        app.engine.configure_observers(monitor=monitor_reader, bluetooth=bluetooth_reader)
+        app.engine.configure_observers(monitor=monitor_reader, bluetooth=bluetooth_reader,
+                                       bluetooth_at_start=selected == "mediatek" and a.bluetooth != "off")
     if companion:
         from .ac1200 import AC1200Radio
         app.engine.configure_wifi(lambda: AC1200Radio(interface=a.wifi_interface), auto_scan=bool(a.survey))

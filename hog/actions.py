@@ -58,8 +58,7 @@ class Snapshot:
 
     @property
     def list_view(self):
-        """A table of decoded observations owns the main view, not a spectrum."""
-        return self.profile.key == "ac1200" or (self.profile.key == "mediatek" and self.mode in ("WIFI", "BLE"))
+        return list_view(self.profile, self.mode)
 
     @property
     def workspace(self):
@@ -92,6 +91,11 @@ class Snapshot:
 def native_wifi(profile, wifi_enabled=False):
     """The AC1200 itself lists the networks (either driver), not a C5 survey."""
     return wifi_enabled or profile.key in ("ac1200", "mediatek")
+
+
+def list_view(profile, mode):
+    """A table of decoded observations owns the main view, not a spectrum."""
+    return profile.key == "ac1200" or (profile.key == "mediatek" and mode in ("WIFI", "BLE"))
 
 
 def scan_on_enter(profile, wifi_enabled=False):
@@ -1156,7 +1160,8 @@ def available(action, context):
     if profile.key == "mediatek" and context.owner == "main" and context.list_view:
         # The tables own the arrow keys, Enter and Tab; the mode keys remain.
         return identity in LIST_VIEW_ACTIONS or identity in (
-            "panorama.default", "panorama.next", "mode.live", "mode.vtx", "pause", "aircraft.unavailable")
+            "panorama.default", "panorama.next", "mode.live", "mode.vtx", "pause", "aircraft.unavailable"
+        ) or (identity == "mode.next" and context.mode == "BLE")    # Tab is the Wi-Fi table's own key
     if context.profile.key != "ac1200":
         return True
     return action.identity in LIST_VIEW_ACTIONS

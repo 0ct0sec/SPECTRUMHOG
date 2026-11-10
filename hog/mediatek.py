@@ -49,7 +49,6 @@ FORMAT_RAW80 = 4
 FORMAT_RAW = 0
 TUNE_RING256 = 1 << 4
 TUNE_PRIMARY_SHIFT = 8
-LONG_RING_BYTES = 262144
 MAX_RING_BYTES = 262144
 RING_BYTES = (16384, 32768, 65536, 131072, 262144)
 IQB2 = struct.Struct("<IHHIIIIII")
@@ -84,6 +83,7 @@ MEDIATEK_PROFILE = RadioProfile(
     level_reference="uncalibrated 14-bit dBFS", raw_capture=True, gain_control=False,
     # Wi-Fi channel rasters: 5000 + 5n MHz, and 2407 + 5n MHz on 2.4 GHz.
     tune_grid_mhz=5.0, tune_grid_offsets=((2400.0, 2500.0, 2.0),), band_keys=("2.4", "5"),
+    video_window=(5040.0, 5960.0),
 )
 PROFILE = MEDIATEK_PROFILE
 
@@ -530,6 +530,7 @@ class MediaTekRadio:
         self.log = lambda message: None
         self.mhz = 5500.0
         self.long_ring = False
+        self._wifi_tuning = None    # (MHz, width, control subchannel) the frame receiver is pointed at
         self.info = DeviceInfo(family="AC1200 MT7921", protocol=1, mode="snapshot",
                                max_samples=8192, caps={"SPEC", "SPECDB", "HOGSTAT"},
                                fwopt="snapshot-only ABI 1", limits={"gain": (0, 0, 1)})
@@ -548,12 +549,14 @@ class MediaTekRadio:
 
     def close(self):
         self.last_snapshot = None
+        self._wifi_tuning = None
         self.transport.close()
 
     def temperature(self):
         return None
 
     def sync(self):
+        self._wifi_tuning = None
         self.transport.stop()
 
     def hog_status(self):
@@ -578,15 +581,24 @@ class MediaTekRadio:
 
     def set_freq(self, mhz):
         self.last_snapshot = None
+        self._wifi_tuning = None
         if self.long_ring:
             self.mhz = self.transport.configure(mhz, 80, long_ring=True)
         else:
             self.mhz = self.transport.configure(mhz)
 
     def tune_wifi(self, mhz, width=20, primary=0):
-        """Point the monitor receiver at a Wi-Fi channel; no capture is taken."""
+        """Point the monitor receiver at a Wi-Fi channel; no capture is taken.
+
+        A held channel comes round again every dwell. It is already tuned:
+        setting it again would stop reception for a channel change to itself.
+        """
         self.last_snapshot = None
-        self.mhz = self.transport.configure(mhz, width, primary=primary)
+        tuning = (float(mhz), width, primary)
+        if tuning != self._wifi_tuning:
+            self._wifi_tuning = None
+            self.mhz = self.transport.configure(mhz, width, primary=primary)
+            self._wifi_tuning = tuning
 
     def gain_hardware(self):
         # Every idle open starts with AGC. No manual gains are exposed until

@@ -17,12 +17,13 @@ from unittest.mock import patch
 
 import numpy as np
 
-from hog import bluetooth, dot11, lora, remoteid, video, vtxsnap, wifi_monitor
+from hog import bluetooth, dot11, hci_helper, lora, remoteid, video, vtxsnap, wifi_monitor
 from hog.engine import Engine, State
 from hog.mediatek import (IQB2, IQB2_MAGIC, LinuxSnapshotTransport, MEDIATEK_PROFILE, META, META_MAGIC,
-                          NARROW_SAMPLE_RATE_HZ, SAMPLE_RATE_HZ, Snapshot, SnapshotAssembler, TUNE_RING256,
-                          tuning_supported, wifi_hop_plan)
+                          MediaTekRadio, NARROW_SAMPLE_RATE_HZ, SAMPLE_RATE_HZ, Snapshot, SnapshotAssembler,
+                          TUNE_RING256, tuning_supported, wifi_hop_plan)
 from hog.proto import HogError, HogProtocolError
+from hog.radios import AC1200_PROFILE, ReceiverRoute
 
 FS = float(SAMPLE_RATE_HZ)
 
@@ -155,6 +156,115 @@ class BluetoothTests(unittest.TestCase):
         bluetooth.expire(devices, 102.0 + bluetooth.EXPIRE_S + 1)
         self.assertEqual(devices, {})
 
+    def test_a_chained_advertisement_is_decoded_once_it_is_whole(self):
+        devices = {}
+        name = ad(0x09, b"Long range beacon")
+        address = "c0:00:00:00:00:07"
+        first, = bluetooth.parse_reports(extended_report(address, name[:7], event=0x20))     # more to come
+        self.assertTrue(first["more"])
+        entry = bluetooth.observe(devices, first, 1.0)
+        self.assertEqual((entry["name"], entry["data"], entry["count"]), ("", b"", 1))
+        last, = bluetooth.parse_reports(extended_report(address, name[7:], event=0x00))
+        entry = bluetooth.observe(devices, last, 1.1)
+        self.assertEqual((entry["name"], entry["data"], entry["count"]), ("Long range beacon", name, 2))
+        self.assertNotIn("fragments", entry)
+        # A chain the controller cut short is listed, never interpreted.
+        bluetooth.observe(devices, bluetooth.parse_reports(extended_report(address, ad(0x09, b"Wrong")[:4],
+                                                                           event=0x20))[0], 2.0)
+        cut, = bluetooth.parse_reports(extended_report(address, b"\x02\x01", event=0x40))
+        self.assertTrue(cut["truncated"])
+        entry = bluetooth.observe(devices, cut, 2.1)
+        self.assertEqual((entry["name"], entry["data"]), ("Long range beacon", name))
+        self.assertNotIn("fragments", entry)
+        whole, = bluetooth.parse_reports(extended_report(address, ad(0x09, b"Next"), event=0x00))
+        self.assertEqual(bluetooth.observe(devices, whole, 3.0)["name"], "Next")
+
+    def test_relay_takes_over_a_running_scan_and_hands_one_back(self):
+        class Fake(hci_helper.Controller):
+            def __init__(self, answers):
+                self.answers, self.sent = dict(answers), []
+
+            def command(self, ogf, ocf, parameters=b"", timeout=2.0):
+                self.sent.append((ocf, bytes(parameters)))
+                answer = self.answers.get(ocf, 0)
+                return (answer.pop(0) if isinstance(answer, list) else answer), b""
+
+        ext_params, ext_enable = hci_helper.OCF_LE_SET_EXT_SCAN_PARAMETERS, hci_helper.OCF_LE_SET_EXT_SCAN_ENABLE
+        params, enable = hci_helper.OCF_LE_SET_SCAN_PARAMETERS, hci_helper.OCF_LE_SET_SCAN_ENABLE
+        idle = Fake({})
+        self.assertEqual(hci_helper.acquire(idle), ("extended", 5, False))
+        hci_helper.release(idle, False)
+        self.assertEqual([ocf for ocf, _ in idle.sent], [ext_params, ext_enable, ext_enable, enable])
+        self.assertEqual(idle.sent[-2][1][0], 0)                       # the scan is switched off
+
+        busy = Fake({ext_params: [hci_helper.DISALLOWED, 0, 0]})
+        self.assertEqual(hci_helper.acquire(busy), ("extended", 5, True))
+        hci_helper.release(busy, True)
+        handed_back = busy.sent[-2:]
+        self.assertEqual([ocf for ocf, _ in handed_back], [ext_params, ext_enable])
+        # Passive, on the host's 60 ms interval and 30 ms window, duplicates filtered.
+        self.assertEqual(handed_back[0][1][3:8], struct.pack("<BHH", 0, 0x60, 0x30))
+        self.assertEqual(handed_back[1][1][:2], b"\x01\x01")
+
+        legacy = Fake({ext_params: hci_helper.UNKNOWN_COMMAND, params: [hci_helper.DISALLOWED, 0, 0]})
+        self.assertEqual(hci_helper.acquire(legacy), ("legacy", 1, True))
+        # After the extended commands were accepted, the same answer to a
+        # legacy command is a failure, not somebody else's scan.
+        mixed = Fake({ext_enable: 0x12, params: hci_helper.DISALLOWED})
+        with self.assertRaises(OSError):
+            mixed.start()
+        stubborn = Fake({ext_params: hci_helper.DISALLOWED})
+        with self.assertRaises(OSError):
+            hci_helper.acquire(stubborn)
+
+    def test_relay_waits_for_a_controller_that_ignored_its_first_command(self):
+        class Socket:
+            closed = False
+
+            def close(self):
+                self.closed = True
+
+        class Fake:
+            def __init__(self, outcome):
+                self.outcome, self.sock = outcome, Socket()
+
+            def command(self, ogf, ocf, parameters=b"", timeout=2.0):
+                if isinstance(self.outcome, Exception):
+                    raise self.outcome
+                return self.outcome
+
+        def opener(sequence):
+            made = []
+
+            def make(index):
+                step = sequence.pop(0)
+                if isinstance(step, OSError) and step.errno == 19:
+                    raise step
+                made.append(Fake(step))
+                return made[-1]
+            return make, made
+
+        clock = iter(range(1000))
+        waits = []
+        answer = (0, bytes(range(6)))
+        # Silent, away for two looks (ENODEV), back but still being set up (ENETDOWN), then answering.
+        make, made = opener([TimeoutError("timed out"), OSError(19, "No such device"), OSError(19, "No such device"),
+                             OSError(100, "Network is down"), answer])
+        controller, status, address = hci_helper.contact(1, opener=make, sleep=waits.append,
+                                                         clock=lambda: next(clock))
+        self.assertEqual((status, address, len(waits)), (0, bytes(range(6)), 4))
+        self.assertIs(controller, made[-1])
+        self.assertEqual([fake.sock.closed for fake in made], [True, True, False])
+        make, made = opener([answer])
+        self.assertEqual(hci_helper.contact(1, opener=make, sleep=waits.append)[1:], answer)
+        self.assertEqual(len(waits), 4)                                # an answering controller is not delayed
+        make, made = opener([TimeoutError("timed out"), TimeoutError("timed out")])
+        with self.assertRaises(TimeoutError):                          # silent twice: reported
+            hci_helper.contact(1, opener=make, sleep=waits.append, clock=lambda: next(clock))
+        make, made = opener([TimeoutError("timed out")] + [OSError(19, "No such device")] * 40)
+        with self.assertRaises(OSError):                               # it never came back
+            hci_helper.contact(1, opener=make, sleep=waits.append, clock=lambda: next(clock))
+
     def test_controller_choice_prefers_the_cards_own_and_never_takes_another(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
@@ -198,6 +308,14 @@ class BluetoothTests(unittest.TestCase):
         failing = bluetooth.BluetoothWorker(state, lock, "hci9", command=["/nonexistent/relay"])
         failing.run()
         self.assertIn("cannot start", state.bt_status["error"])
+        # A relay that dies by itself after the scan was up says so.
+        for ending, expected in (("sys.stderr.write('controller went away'); sys.exit(1)", "controller went away"),
+                                 ("sys.exit(0)", "the Bluetooth relay stopped - r starts it again")):
+            died = ("import sys,struct\no=sys.stdout.buffer\ni=%r.encode()\n"
+                    "o.write(struct.pack('<BH',1,len(i))+i); o.flush()\n%s\n" % (info, ending))
+            worker = bluetooth.BluetoothWorker(state, lock, "hci9", command=[sys.executable, "-c", died])
+            worker.run()
+            self.assertEqual((state.bt_status["running"], state.bt_status["error"]), (False, expected))
 
 
 # ------------------------------------------------------------------- 802.11
@@ -275,6 +393,9 @@ class Dot11Tests(unittest.TestCase):
         self.assertEqual(label(rates + rsn(8), True), "WPA3")
         self.assertEqual(label(rates + rsn(18), True), "OWE")
         self.assertEqual(label(rates + rsn(1), True), "WPA2-EAP")
+        self.assertEqual(label(rates + rsn(14), True), "WPA2-EAP")       # FILS
+        # A suite the table does not name is still protection, never WEP.
+        self.assertEqual(label(rates + rsn(99), True), "RSN")
         self.assertEqual(dot11.parse_elements(rates + rsn(8), privacy=True)["mfp"], "required")
         hidden = dot11.parse_elements(element(0, b"\0\0\0") + element(1, b"\x82"))
         self.assertTrue(hidden["hidden"])
@@ -310,6 +431,69 @@ class Dot11Tests(unittest.TestCase):
         self.assertIn("not heard directly", "\n".join(v for _, v in dot11.station_lines(addressed, rows, 6.0)))
         obs.expire(5.0 + dot11.STATION_EXPIRE_S + 1)
         self.assertEqual(obs.publish(), ([], {}, {}))
+
+    def test_a_probe_response_is_not_membership_and_a_deauthentication_ends_it(self):
+        obs = dot11.Observatory()
+        second = bytes.fromhex("02aabbcc0002")
+        for bssid in (AP, second):
+            obs.packet(radiotap(5500, -50) + management(8, BROADCAST, bssid, bssid, beacon_body()), 1.0)
+        phone = bytes.fromhex("0c1122330009")
+        obs.packet(radiotap(5500, -70) + management(4, BROADCAST, phone, BROADCAST, element(0, b"")), 2.0)
+        for bssid in (AP, second):                                       # every network in range answers
+            obs.packet(radiotap(5500, -50) + management(5, phone, bssid, bssid, beacon_body()), 2.1)
+        rows, details, stations = obs.publish()
+        self.assertEqual(stations["0c:11:22:33:00:09"]["bssid"], "")
+        self.assertEqual([details[row[:2]]["clients"] for row in rows], [0, 0])
+        obs.packet(radiotap(5500, -70) + management(0, AP, phone, AP), 3.0)                   # association request
+        self.assertEqual(obs.publish()[2]["0c:11:22:33:00:09"]["bssid"], "02:aa:bb:cc:00:01")
+        obs.packet(radiotap(5500, -50) + management(5, phone, second, second, beacon_body()), 3.5)
+        self.assertEqual(obs.publish()[2]["0c:11:22:33:00:09"]["bssid"], "02:aa:bb:cc:00:01")
+        obs.packet(radiotap(5500, -50) + management(12, phone, second, second, b"\x03\x00"), 4.0)
+        self.assertEqual(obs.publish()[2]["0c:11:22:33:00:09"]["bssid"], "02:aa:bb:cc:00:01")  # not its network
+        obs.packet(radiotap(5500, -50) + management(12, phone, AP, AP, b"\x03\x00"), 4.5)      # deauthenticated
+        self.assertEqual(obs.publish()[2]["0c:11:22:33:00:09"]["bssid"], "")
+        obs.packet(radiotap(5500, -70) + data_frame(AP, phone, AP, to_ds=True), 5.0)
+        obs.packet(radiotap(5500, -70) + management(10, AP, phone, AP, b"\x08\x00"), 5.5)      # it leaves by itself
+        station = obs.publish()[2]["0c:11:22:33:00:09"]
+        self.assertEqual((station["bssid"], station["heard"]), ("", True))
+
+    def test_a_beacon_replaces_what_it_said_before_and_a_probe_response_only_adds(self):
+        def load(stations, airtime):
+            return element(11, struct.pack("<HBH", stations, airtime, 0))
+        obs = dot11.Observatory()
+        key = ("02:aa:bb:cc:00:01", 5500)
+
+        def details(subtype, body, when):
+            obs.packet(radiotap(5500, -50) + management(subtype, BROADCAST, AP, AP, body), when)
+            return obs.publish()[1][key]
+        self.assertEqual(details(8, beacon_body(extra=load(7, 128)), 1.0)["stations"], 7)
+        quiet = struct.pack("<QHH", 1, 100, 0x0011) + element(0, b"hangar") + element(1, b"\x8c") + element(
+            3, bytes([100])) + load(0, 0)
+        info = details(8, quiet, 2.0)
+        self.assertEqual((info["stations"], info["utilisation"], info["wps"]), (0, 0, False))
+        # A probe response without the load element leaves the beacon's count.
+        obs.packet(radiotap(5500, -50) + management(8, BROADCAST, AP, AP, beacon_body(extra=load(4, 51))), 3.0)
+        bare = struct.pack("<QHH", 1, 100, 0x0011) + element(0, b"hangar") + element(1, b"\x8c")
+        info = details(5, bare, 3.5)
+        self.assertEqual((info["stations"], info["wps"], info["security"]), (4, True, "WPA2/3"))
+        # A hidden network keeps the name its probe response gave.
+        hidden = dot11.Observatory()
+        hidden.packet(radiotap(5500, -50) + management(8, BROADCAST, AP, AP, beacon_body(b"\0\0\0\0")), 1.0)
+        hidden.packet(radiotap(5500, -50) + management(5, STA, AP, AP, beacon_body(b"cellar")), 2.0)
+        hidden.packet(radiotap(5500, -50) + management(8, BROADCAST, AP, AP, beacon_body(b"\0\0\0\0")), 3.0)
+        rows, found, _ = hidden.publish()
+        self.assertEqual((rows[0][4], found[key]["ssid"], found[key]["hidden"]), ("cellar", "cellar", True))
+
+    def test_a_beacon_flood_cannot_grow_the_table_or_push_real_networks_out(self):
+        obs = dot11.Observatory()
+        for when in range(20):
+            obs.packet(radiotap(5500, -50) + management(8, BROADCAST, AP, AP, beacon_body()), float(when))
+        for number in range(dot11.MAX_APS + 300):
+            fake = b"\x02\xee" + struct.pack(">I", number)
+            obs.packet(radiotap(5500, -40) + management(8, BROADCAST, fake, fake, beacon_body(b"free wifi")), 30.0)
+        rows = obs.publish()[0]
+        self.assertEqual(len(rows), dot11.MAX_APS)
+        self.assertIn("02:aa:bb:cc:00:01", [row[0] for row in rows])
 
     def test_bad_checksums_truncation_and_foreign_packets_are_dropped(self):
         obs = dot11.Observatory()
@@ -661,6 +845,138 @@ class WorkspaceEngineTests(unittest.TestCase):
         self.assertEqual((radio.tuned[-1][0], state.vtx_frequency), (5660.0, 5658.0))
         self.assertFalse(state.vtx_snapshot.locked)
 
+    def test_next_walks_upwards_through_the_carriers_and_wraps(self):
+        engine, state, radio = self.engine("VTX")
+        carriers = (5658.0, 5800.0)                                    # R1 and F4, in different tunings
+
+        def source(mhz):
+            iq = np.random.default_rng(1).standard_normal(32768) * 40 + 0j
+            for carrier in carriers:
+                if abs(carrier - mhz) < 35:
+                    iq = iq + vtxsnap.synthesise(32768, FS, (carrier - mhz) * 1e6, snr_db=15)
+            return snapshot_of(iq, mhz)
+        radio.source = source
+
+        def scan(command):
+            self.assertTrue(engine._apply(command, ()))
+            for _ in range(12):
+                if state.vtx_scanning:
+                    engine._vtx_snapshot_round()
+            self.assertFalse(state.vtx_scanning)
+            return state.centre_mhz
+        self.assertEqual(scan("vtx_open"), 5658.0)
+        self.assertEqual(scan("vtx_seek"), 5800.0)
+        self.assertIn("line sync found on F4", state.vtx_status)
+        self.assertEqual(scan("vtx_seek"), 5658.0)                     # past the top: wraps to the first
+        self.assertEqual([hit[0] for hit in state.vtx_hits], [5658, 5800])
+        # With one carrier on air, next looks everywhere once and comes back to it.
+        carriers = (5800.0,)
+        state.centre_mhz = 5800.0
+        before = len(radio.tuned)
+        self.assertEqual(scan("vtx_seek"), 5800.0)
+        self.assertEqual({mhz for mhz, _ in radio.tuned[before:]}, {centre for centre, _ in vtxsnap.scan_groups()})
+        engine._apply("vtx_seek", ())
+        engine._vtx_snapshot_round()
+        self.assertEqual(state.vtx_status, "looking for the next video carrier")
+        self.assertTrue(engine._apply("vtx_scan", ()))                 # s stops it
+        self.assertIsNone(engine._vtx_seek)
+
+    def test_a_video_carrier_between_tuning_steps_is_accepted_with_routes_configured(self):
+        engine, state, radio = self.engine("VTX")
+        engine.configure_receivers((ReceiverRoute(MEDIATEK_PROFILE, lambda: radio, validated=True),))
+        radio.source = lambda mhz: snapshot_of(np.random.default_rng(1).standard_normal(32768) * 40 + 0j, mhz)
+        for mhz in (5658.0, 5733.0, 5917.0):
+            self.assertTrue(engine._apply("tune", (mhz,)), mhz)
+            self.assertEqual((state.centre_mhz, state.mode, state.error), (mhz, "VTX", ""))
+        engine._vtx_snapshot_round()
+        self.assertEqual((radio.tuned[-1][0], state.vtx_frequency), (5915.0, 5917.0))
+        self.assertFalse(engine._apply("tune", (6100.0,)))
+        self.assertTrue(MEDIATEK_PROFILE.supports_video(5658.0))
+        self.assertFalse(MEDIATEK_PROFILE.supports_frequency(5658.0))
+        self.assertFalse(MEDIATEK_PROFILE.supports_video(2437.0))
+        # Outside the video view the same frequency is still off the grid.
+        state.mode = "LIVE"
+        self.assertFalse(engine._apply("tune", (5658.0,)))
+
+    def test_escape_from_video_returns_to_the_wifi_table_it_was_opened_from(self):
+        engine, state, radio = self.engine("WIFI")
+        engine._prev_mode = "PANO"
+        self.assertTrue(engine._apply("vtx_open", ()))
+        self.assertTrue(engine._apply("vtx_close", ()))
+        self.assertEqual(state.mode, "WIFI")
+
+    def test_a_band_key_leaves_the_tables_and_the_video_view_for_the_panorama(self):
+        for mode, band in (("WIFI", "5"), ("BLE", "5"), ("VTX", "5"), ("WIFI", "2.4")):
+            with self.subTest(mode=mode, band=band):
+                engine, state, radio = self.engine(mode)
+                state.band = band
+                self.assertTrue(engine._apply("band", ("2.4",)))
+                self.assertEqual((state.mode, state.band), ("PANO", "2.4"))
+        engine, state, radio = self.engine("LIVE")
+        state.band = "5"
+        engine._apply("band", ("2.4",))
+        self.assertEqual((state.mode, state.band), ("LIVE", "2.4"))    # live keeps its view of the new band
+
+    def test_a_refused_channel_moves_the_hop_on_and_is_logged_once(self):
+        engine, state, radio = self.engine("WIFI")
+        state.survey_dwell_ms = 20
+        logged = []
+        engine.log = logged.append
+
+        def refuse(mhz, width=20, primary=0):
+            radio.wifi.append((mhz, width, primary))
+            raise HogError("this tuning needs the snapshot driver's ABI 2; rebuild it from the current patch")
+        accept, radio.tune_wifi = radio.tune_wifi, refuse
+        for _ in range(3):
+            engine._wifi_hop_round()
+        self.assertEqual(radio.wifi, [(2412, 20, 0), (2417, 20, 0), (2422, 20, 0)])
+        self.assertEqual(len(logged), 1)
+        self.assertIn("Wi-Fi channel 2422 MHz: this tuning needs", state.error)
+        self.assertFalse(state.survey_running)
+        radio.tune_wifi = accept
+        engine._wifi_hop_round()
+        self.assertEqual((state.error, state.survey_running, state.wifi_channel_mhz), ("", True, 2427))
+
+    def test_a_scope_chosen_in_the_settings_is_what_a_later_hold_returns_to(self):
+        engine, state, radio = self.engine("WIFI")
+        self.assertTrue(engine._apply("wifi_select", (5560,)))
+        engine._apply("survey_control", ("b",))                        # 2.4 GHz, hopping
+        engine._apply("survey_control", ("RIGHT",))                    # one channel of it
+        self.assertEqual((state.survey_band, state.survey_channel), (2, 1))
+        self.assertTrue(engine._apply("wifi_select", (2437,)))
+        self.assertTrue(engine._apply("wifi_select", (0,)))
+        self.assertEqual((state.survey_band, state.survey_channel), (2, 0))
+
+    def test_returning_to_the_stock_survey_from_bluetooth_scans_again(self):
+        state = State()
+        state.profile, state.mode, state.connected, state.survey_requested = AC1200_PROFILE, "BLE", True, False
+        engine = Engine(lambda: None, state, threading.Lock())
+        engine._apply("mode", ("WIFI",))
+        self.assertEqual((state.mode, state.survey_requested), ("WIFI", True))
+
+    def test_a_held_channel_is_tuned_once(self):
+        configured = []
+
+        class Transport:
+            bytes_in = 0
+
+            def configure(self, mhz, width=80, *, primary=0, long_ring=False):
+                configured.append((mhz, width, primary))
+                return float(mhz)
+
+            def stop(self):
+                pass
+
+        radio = MediaTekRadio("wlan1", transport=Transport())
+        for _ in range(3):
+            radio.tune_wifi(5530, 80, 3)
+        radio.tune_wifi(5530, 80, 2)
+        radio.set_freq(5530)                                           # a spectrum capture in between
+        radio.tune_wifi(5530, 80, 2)
+        radio.sync()
+        radio.tune_wifi(5530, 80, 2)
+        self.assertEqual(configured, [(5530, 80, 3), (5530, 80, 2), (5530, 80, 0), (5530, 80, 2), (5530, 80, 2)])
+
     def test_chirps_in_two_point_four_captures_reach_the_state(self):
         engine, state, radio = self.engine("LIVE")
         radio.last_snapshot = snapshot_of(lora.synthesise(32768, FS, -4.6e6, 6, snr_db=15), 2442.0)
@@ -691,7 +1007,33 @@ class WorkspaceEngineTests(unittest.TestCase):
         for _ in range(3):
             engine._ble_host_round()
         self.assertEqual(len(started), 1)
+        # r pressed while a reader is alive is not kept for when it ends.
+        alive = Reader()
+        alive.is_alive = lambda: True
+        engine.bluetooth_worker = alive
+        engine._apply("bluetooth_retry", ())
+        engine._ble_host_round()
+        self.assertFalse(engine._bluetooth_retry)
+        alive.is_alive = lambda: False
+        engine._ble_host_round()
+        self.assertIs(engine.bluetooth_worker, alive)
         self.assertEqual(radio.tuned, [])                              # the tuner is never touched
+
+        # A snapshot session starts the reader with the engine: an idle
+        # controller would be reset, and the receiver with it.
+        eager, eager_state, _ = self.engine("PANO")
+        eager.configure_observers(bluetooth=lambda state, lock: Reader(), bluetooth_at_start=True)
+        eager._start_observers()
+        eager.bluetooth_worker.join(timeout=5)
+        self.assertEqual(len(started), 2)
+        lazy, _, _ = self.engine("PANO")
+        lazy.configure_observers(bluetooth=lambda state, lock: Reader())
+        lazy._start_observers()
+        self.assertIsNone(lazy.bluetooth_worker)
+        off, _, _ = self.engine("PANO")
+        off.configure_observers(bluetooth=None, bluetooth_at_start=True)
+        off._start_observers()
+        self.assertEqual(off.state.bt_status, {})
 
         def refused(state, lock):
             raise OSError("the AC1200's Bluetooth function is not bound (btusb)")

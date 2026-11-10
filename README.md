@@ -91,6 +91,16 @@ With the AC1200:
 * **Scan controls** for band, channel and requested dwell, with interface,
   driver and scan diagnostics. Frequencies identify networks across bands;
   channel 1 alone does not.
+* **Network details**: security (WPA2, WPA3, PMF, WPS), Wi-Fi generation and
+  streams, the station count and airtime a network reports about itself,
+  country, uptime, vendor. Enter opens them for the highlighted row.
+* **Bluetooth LE devices** (`4`) heard by the card's own controller in a
+  passive scan: address type, level, name, vendor and what the advertisement
+  is (iBeacon, Find My, Fast Pair, Swift Pair, Remote ID).
+* In a **snapshot session** (experimental driver, below) the same card is a
+  workspace: 2.4 and 5 GHz panoramas and live spectrum, the stations seen
+  with each network, analog video line sync on the 5.8 GHz presets, and
+  LoRa chirp evidence for ELRS-like links on 2.4 GHz.
 
 With the AIO v2 receiver, in addition to its panoramas, live spectrum,
 aircraft and airband modes described below:
@@ -146,9 +156,11 @@ PHY table index, so levels are relative, not dBm. The stock XIAO antenna is a
 The [HackerGadgets AC1200](https://hackergadgets.com/products/ac1200-usb-c-wifi-card)
 uses a MediaTek MT7921AUN. The installed card was identified as USB
 `0e8d:7961`, with Linux driver `mt7921u`. The manufacturer lists Wi-Fi 6E
-and monitor-mode support; this integration uses passive managed-interface
-scans through `iw`. It needs no C5 firmware and does not put the interface
-into monitor mode.
+and monitor-mode support. On the stock driver hog uses passive
+managed-interface scans through `iw` and the card's Bluetooth controller; it
+needs no C5 firmware and leaves the interface in managed mode. The
+[AC1200 workspace](#ac1200-workspace) below needs the experimental snapshot
+driver for one session.
 
 ### AIO v2 and AC1200 in one UI
 
@@ -202,13 +214,93 @@ code range, not validated board coverage. The panorama stitches fifteen 60 MHz
 tiles, one snapshot each, from 5035 to 5935 MHz; LIVE shows one snapshot and
 flags the 20 MHz Wi-Fi channels it contains. `c` saves one frozen snapshot
 (8192 samples, about 102 microseconds) as `captures/*.cs16` with SigMF
-metadata; there is no continuous recording. Manual gain, BLE and VTX remain
-unavailable. With an AIO v2 detected, or named with
+metadata; there is no continuous recording and no manual gain. The
+[workspace](#ac1200-workspace) section describes the 2.4 GHz band and the
+Wi-Fi, Bluetooth and video views of this session. With an AIO v2 detected, or named with
 `--device` or `--serial`, the explicit session registers both receivers:
 frequency entry and the band keys (`1`, `2`) select the receiver, and the
 previous one stops before the next starts. Automatic launches never register
 the MediaTek route; Wi-Fi scan coverage and the presence of an I/Q device
 node do not admit it either.
+
+### AC1200 workspace
+
+```sh
+sudo tools/mediatek_session.py run --interface wlan1 --build /path/to/mtk79-build
+```
+
+Without a command the session tool runs `hog --radio mediatek` on the
+adapter and rolls everything back when hog exits. The driver patch in this
+repository provides snapshot ABI 2; an older build (ABI 1) still gives the
+5 GHz views and says which views need the rebuild. The keys follow the C5
+layout:
+
+| Key | View | What it shows |
+| --- | --- | --- |
+| `1` | 2.4 GHz panorama | 2402 to 2482 MHz from two captures, with Wi-Fi channel flags, the BLE advertising channels and labels of the networks heard |
+| `2` | next band | the 5 GHz panorama, then the AIO v2 bands when that receiver is present |
+| `3` | live | one 80 MHz capture at the cursor, about four per second on 2.4 GHz and five on 5 GHz |
+| `4` | Bluetooth | advertisers heard by the card's own controller |
+| `5` | Wi-Fi | networks and, with `Tab`, stations, from frames received on the hopped control channel |
+| `6` | video | 5.8 GHz preset scan for line sync, then one carrier's evidence |
+
+**Wi-Fi.** The engine hops the 2.4 and 5 GHz control channels (120 ms each by
+default; `S` sets band, channel and dwell) while a reader takes frames from
+the monitor interface through `dumpcap` (unprivileged where it has file
+capabilities, as in Debian's `wireshark` group) or `sudo -n tcpdump`. The
+table lists each network with security, Wi-Fi generation and the number of
+stations seen with it; the two rows under the table describe the highlighted
+network. `Tab` switches to the stations: address, level, network, frames,
+vendor and the names a station probed for. A station whose level is `--` was
+only addressed by its network and never heard itself. `Enter` opens
+everything decoded about the highlighted row, including a network's
+stations. `t` holds the hop on the highlighted row's channel, which is how
+one network's stations fill in quickly; `t` again resumes the scope that was
+hopping. A 5 GHz channel is tuned as its 80 MHz block with that channel as
+the control subchannel, so 20, 40 and 80 MHz frames can all be received.
+Frames with a failed checksum are never used, payloads are never inspected,
+and 6 GHz is outside this driver's tuning plan (the stock-driver survey
+covers it).
+
+**Bluetooth.** `4` starts a passive LE scan on the card's own controller the
+first time it opens, and the list keeps filling while other views are open.
+The scan runs in `hog/hci_helper.py`, a standard-library relay started with
+`sudo -n python3 -I`; it sets passive scan parameters (extended scanning on
+1M and Coded PHY where the controller has it), copies report events to hog
+and switches the scan off when hog exits. Nothing is paired, connected or
+asked: only advertisements are listed, so the two ends of a connection are
+not visible, and a phone's private address changes every few minutes.
+`Enter` shows the decoded advertisement; `r` restarts the scan after an
+error. `--bluetooth hciN` names another controller and `--bluetooth off`
+disables the scan; another controller is never taken implicitly. The same
+view works on the stock driver (`--radio ac1200`).
+
+**Video.** `6` opens scanning: five tunings hold all 39 presets, and every
+preset whose band rises above the noise is demodulated and searched for
+horizontal sync pulses of the right width with blanking on both sides. Two
+pulses one line apart give the standard (64.000 us PAL, 63.556 us NTSC); a
+carrier is reported after three agreeing captures of the last eight. The
+view then watches that carrier: captures with sync, measured line period,
+sync-tip and blanking offsets, band level, and the lines sampled, newest
+last. It is not a picture. A capture lasts 410 microseconds (six lines) and
+carries no usable capture time, so a line's position in the frame is
+unknown; the transport cannot stream continuously over USB 2.0. `s` scans
+again, the arrows choose presets and single megahertz, `f` enters a
+frequency.
+
+**ELRS-like links.** Every 2.4 GHz capture is tested for LoRa chirps at the
+ELRS bandwidth (812.5 kHz, spreading factors 5 to 9): a narrow signal that
+turns into steady tones when the expected frequency ramp is removed. The
+title shows `LoRa SF6 chirps x3` for chirps, and `ELRS? LoRa SF6 hopping 12
+ch` once chirps were seen on four or more of the 80 ELRS channels within 30
+seconds. The chirp and its spreading factor are measured; that the link is
+ELRS is an inference, and ELRS's FLRC modes are not LoRa and are not
+detected. On 868 MHz the AIO v2's `LoRa/ELRS?` label still applies.
+
+**Remote ID.** ASTM F3411 broadcasts are decoded where they appear: in
+Bluetooth advertisements (rows marked `RID`) and in Wi-Fi beacons. The
+details show the identifier, aircraft type, status, position, height and
+operator fields the sender broadcasts; nothing authenticates them.
 
 ### Standalone Wi-Fi view
 
@@ -242,13 +334,14 @@ shell with `sudo -v` before starting hog, or use your existing administrator
 policy for `iw`. Hog does not install a sudo rule or grant capabilities.
 
 The standalone AC1200 opens its Wi-Fi view and scans once. Press `5` to repeat, `S` to
-choose band/channel/dwell, `W` to inspect the network list, or `i` for interface
-and scan diagnostics. The view is a table in the same style as the aircraft
-and BLE lists: BSSID, frequency, channel, band, driver RSSI and advertised
-width, strongest first, with level bars on wide terminals and the width
-column in the spectrum views' 20/40/80/160 colours. Up/Down, Page keys,
-Home/End, the wheel or a click select a row; Enter scans that network's
-channel. Below the rows, when the terminal is tall enough, a strip counts
+choose band/channel/dwell, `W` to inspect the network list, `4` for the
+Bluetooth device list, or `i` for interface and scan diagnostics. The view is
+a table in the same style as the aircraft list: BSSID, frequency, channel,
+driver RSSI, advertised width, security, Wi-Fi generation and the station
+count the network reports (marked `*`), strongest first, with level bars on
+wide terminals and the width column in the spectrum views' 20/40/80/160
+colours. Up/Down, Page keys, Home/End, the wheel or a click select a row;
+Enter opens that network's details and `t` scans its channel. Below the rows, when the terminal is tall enough, a strip counts
 networks per 20 MHz channel in the selected network's band; it counts decoded
 advertisements, not channel power. The list shows access points received
 during the last successful scan, with its age; a failed scan keeps those
@@ -269,8 +362,9 @@ process; a scan already handed to the kernel may finish naturally.
 
 RSSI is the driver's received level for Wi-Fi frames, and width comes from
 access-point advertisements. Neither is a calibrated spectrum measurement.
-The current backend does not provide raw I/Q, FFTs, occupancy measurements,
-packet capture, BLE decoding or VTX video. Use the AIO v2 for its supported
+The stock driver does not provide raw I/Q, FFTs, occupancy measurements or
+packet capture, so spectrum, stations and video sync need the
+[workspace session](#ac1200-workspace). Use the AIO v2 for its supported
 spectrum/audio bands. The migration plan, hardware evidence and checks are in
 the AC1200 integration record.
 
@@ -1677,7 +1771,10 @@ or press `q` or Ctrl-C to quit. Other keys are ignored while the panel is hidden
 
 ## Analog VTX video
 
-This decoder requires the legacy C5 raw-I/Q path; it is unavailable on AC1200.
+This section describes the legacy C5's decoder, which streams lines and
+assembles a preview. The AC1200 workspace's `6` measures line sync from
+short captures instead and shows sampled lines without a picture; see
+[AC1200 workspace](#ac1200-workspace).
 Tune the video carrier with `f`, then press `6`. From the signal list (`s`),
 select a signal and press `6` to inspect it. In the video overlay, `s` makes
 one pass over 39 distinct common 5.8 GHz channel frequencies; the scan stops

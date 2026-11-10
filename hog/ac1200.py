@@ -232,6 +232,126 @@ def parse_scan(output: str, *, frequencies=None, max_age_ms: float | None = None
     return sorted(rows.values(), key=lambda row: (-row[2], row[1], row[0]))
 
 
+_AKM_NAMES = {"PSK": "PSK", "FT/PSK": "PSK", "PSK/SHA-256": "PSK", "SAE": "SAE", "FT/SAE": "SAE",
+              "SAE-EXT-KEY": "SAE", "FT/SAE-EXT-KEY": "SAE", "OWE": "OWE", "IEEE 802.1X": "EAP",
+              "FT/IEEE 802.1X": "EAP", "IEEE 802.1X/SHA-256": "EAP", "IEEE 802.1X/SUITE-B": "EAP192",
+              "IEEE 802.1X/SUITE-B-192": "EAP192"}
+
+
+def parse_scan_details(output: str) -> dict:
+    """What each scanned network advertises, keyed by (BSSID, MHz).
+
+    The fields match the monitor reader's: security, standards, streams,
+    reported station count and airtime, country, uptime. They come from
+    iw's own decoding of the beacon or probe response; nothing is inferred
+    beyond the labels of `dot11.security_label` and `standard_label`.
+    """
+    from . import dot11, oui
+    result = {}
+    current = None
+    section = ""
+
+    def finish():
+        if current is None or current.get("mhz") is None:
+            return
+        info = current["info"]
+        info["security"] = dot11.security_label(info, current["privacy"])
+        info["standards"] = list(dict.fromkeys(info["standards"]))
+        if not info["standards"] and info["rates"]:
+            info["standards"] = ["a" if current["mhz"] >= 3000 else
+                                 "b" if set(info["rates"]) <= {1.0, 2.0, 5.5, 11.0} else "g"]
+        info["roaming"] = "".join(sorted(set(info["roaming"])))
+        result[(current["bssid"], current["mhz"])] = info
+
+    for line in output.splitlines():
+        match = _BSS.match(line)
+        if match:
+            finish()
+            bssid = match[1].lower()
+            current = {"bssid": bssid, "mhz": None, "privacy": False, "info": {
+                "ssid": None, "rates": [], "akm": [], "ciphers": [], "rsn": False, "wpa1": False, "mfp": "",
+                "wps": False, "standards": [], "streams": 0, "stations": None, "utilisation": None,
+                "country": "", "roaming": [], "dtim": None, "remote_id": {}, "dji": False,
+                "vendor": oui.vendor(bssid), "source": "scan"}}
+            section = ""
+            continue
+        if current is None:
+            continue
+        info = current["info"]
+        text = line.strip()
+        lower = text.casefold()
+        top = line.startswith("\t") and not line.startswith("\t\t")
+        try:
+            if top and text.startswith("freq:"):
+                current["mhz"] = int(float(text.split()[1]))
+            elif top and text.startswith("capability:"):
+                current["privacy"] = "privacy" in lower.split()
+            elif top and text.startswith("SSID:"):
+                info["ssid"] = _ssid(text[5:].lstrip())
+            elif top and lower.startswith(("supported rates:", "extended supported rates:")):
+                info["rates"] += [float(value.rstrip("*")) for value in text.split(":", 1)[1].split()]
+            elif top and text.startswith("beacon interval:"):
+                info["interval_tu"] = int(text.split()[2])
+            elif top and text.startswith("TSF:"):
+                info["uptime_s"] = int(text.split()[1]) / 1e6
+            elif top and text.startswith("TIM:"):
+                period = re.search(r"DTIM Period (\d+)", text)
+                if period:
+                    info["dtim"] = int(period[1])
+            elif top and text.startswith("Country:"):
+                info["country"] = clean_text(text.split()[1], 2)
+            if top:
+                section = lower.split(":", 1)[0] if ":" in lower else ""
+                if section == "rsn":
+                    info["rsn"] = True
+                elif section == "wpa":
+                    info["wpa1"] = True
+                elif section == "wps":
+                    info["wps"] = True
+                elif section == "ht capabilities":
+                    info["standards"].append("n")
+                elif section == "vht capabilities":
+                    info["standards"].append("ac")
+                elif section == "he capabilities":
+                    info["standards"].append("ax")
+                elif section == "eht capabilities":
+                    info["standards"].append("be")
+                elif section == "rm enabled capabilities":
+                    info["roaming"].append("k")
+                elif section == "mobility domain":
+                    info["roaming"].append("r")
+                elif section == "extended capabilities" and "bss transition" in lower:
+                    info["roaming"].append("v")
+            if section in ("rsn", "wpa"):
+                if "authentication suites:" in lower:
+                    for name in re.split(r"\s+", text.split(":", 1)[1].strip()):
+                        akm = _AKM_NAMES.get(name.upper())
+                        if akm and akm not in info["akm"]:
+                            info["akm"].append(akm)
+                elif "pairwise ciphers:" in lower or "group cipher:" in lower:
+                    for name in text.split(":", 1)[1].split():
+                        if name in ("CCMP", "TKIP", "GCMP", "GCMP-256", "CCMP-256") and name not in info["ciphers"]:
+                            info["ciphers"].append(name)
+                elif section == "rsn" and "capabilities:" in lower:
+                    info["mfp"] = "required" if "mfp-required" in lower else "capable" if "mfp-capable" in lower else ""
+            elif section == "bss load":
+                if "station count:" in lower:
+                    info["stations"] = int(text.rsplit(":", 1)[1])
+                elif "channel utilisation:" in lower:
+                    info["utilisation"] = round(int(text.rsplit(":", 1)[1].split("/")[0]) * 100 / 255)
+            elif section == "ht capabilities" and "rx mcs rate indexes supported:" in lower:
+                highest = max(int(value) for value in re.findall(r"\d+", text.split(":", 1)[1]))
+                info["streams"] = max(info["streams"], min(4, highest // 8 + 1))
+            elif section == "vht capabilities" and re.match(r"\d streams: mcs", lower):
+                info["streams"] = max(info["streams"], int(lower[0]))
+            elif section == "extended capabilities" and "bss transition" in lower:
+                info["roaming"].append("v")
+        except (ValueError, IndexError):
+            continue
+    finish()
+    return result
+
+
 class _CommandError(HogError):
     def __init__(self, detail: str):
         super().__init__(detail)
@@ -391,7 +511,7 @@ class AC1200Radio:
         if not frequencies:
             raise HogError("no enabled channels for this survey scope; inspect the driver regulatory plan")
         duration_tu = max(1, round(dwell_ms / 1.024))
-        args = ["dev", self.interface, "scan", "freq", *map(str, frequencies),
+        args = ["dev", self.interface, "scan", "-u", "freq", *map(str, frequencies),
                 "duration", str(duration_tu), "flush", "passive"]
         timeout = min(180.0, 10.0 + len(frequencies) * dwell_ms / 1000.0)
         busy_until = time.monotonic() + 5.0
@@ -426,5 +546,7 @@ class AC1200Radio:
         if on_line:
             for ap in aps:
                 on_line("SVA %s %d %.1f %d %s" % ap)
+        listed = {(ap[0], ap[1]) for ap in aps}
+        details = {key: value for key, value in parse_scan_details(output).items() if key in listed}
         return {"channels": [], "aps": aps, "elapsed_us": round(elapsed * 1e6), "scope": scope,
-                "frequencies": tuple(frequencies), "dwell_requested_ms": dwell_ms}
+                "frequencies": tuple(frequencies), "dwell_requested_ms": dwell_ms, "details": details}

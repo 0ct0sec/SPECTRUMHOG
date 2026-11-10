@@ -443,6 +443,25 @@ class SignalInfoPanel(Panel):
             self.parent.refresh()
 
 
+class DetailPanel(Panel):
+    """Decoded details of one listed network, station or Bluetooth device.
+
+    The rows are read again on every frame, so levels, counts and newly
+    decoded fields stay current while the panel is open.
+    """
+    kind = "details"
+    renderer = "_refresh_detail_overlay"
+
+    def __init__(self, app, *, title, lines, **options):
+        super().__init__(app, **options)
+        self.view.title = title
+        self.lines = lines
+
+    def draw(self):
+        self.refresh()
+        super().draw()
+
+
 class AircraftPanel(Panel):
     footer_margin = 8
     kind = "aircraft"

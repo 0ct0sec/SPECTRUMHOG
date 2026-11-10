@@ -14,9 +14,12 @@ with the patched firmware at the effective loader path, and leaves the adapter
 as the PHY's only interface in monitor mode. Nothing is written under
 /lib/modules. ``stop`` restores the saved firmware bytes, the distribution
 modules, managed mode and NetworkManager's state, verifying each. ``run`` does
-both around one command and always rolls back. The card's own Bluetooth
-function (btusb on the same USB device) is unbound for the session and bound
-again afterwards, because its recovery resets the whole device.
+both around one command and always rolls back; without a command it runs the
+hog AC1200 workspace. The card's own Bluetooth function (btusb on the same
+USB device) is unbound around every driver reload, because its recovery
+resets the whole device, and bound again once the snapshot driver is up, so
+the workspace can list Bluetooth devices (``--no-bluetooth`` leaves it
+unbound for the session).
 
 The state directory must survive a reboot: a session interrupted by one leaves
 the patched firmware on disk until ``stop`` restores the saved file. A
@@ -197,8 +200,15 @@ def _owner(name):
     return {"name": entry.pw_name, "uid": entry.pw_uid, "gid": entry.pw_gid, "home": entry.pw_dir}
 
 
-def start(interface, build, state_dir, owner=None, log=lambda message: None):
-    """Load the snapshot driver for `interface`; roll back on any failure."""
+def start(interface, build, state_dir, owner=None, log=lambda message: None, *, bluetooth=True):
+    """Load the snapshot driver for `interface`; roll back on any failure.
+
+    With ``bluetooth`` the card's Bluetooth function returns to btusb once
+    the adapter is a monitor. Measured on 2026-11-10: binding it then set the
+    controller up in 0.12 s without a device reset, and a passive scan ran
+    beside 39 snapshots. If the adapter changes identity anyway, start fails
+    and rolls back; ``--no-bluetooth`` avoids the bind.
+    """
     if not is_root():
         raise SessionError("start needs root (modules, firmware and interface mode)")
     build, state_dir = Path(build), Path(state_dir)
@@ -270,6 +280,18 @@ def start(interface, build, state_dir, owner=None, log=lambda message: None):
         mediatek_mode.monitor(live["interface"], state_dir / "mode.json")
         if owner is not None:
             os.chown(live["iq_node"], owner["uid"], owner["gid"])
+        state["bluetooth_in_session"] = False
+        if bluetooth and state["bluetooth_interfaces"]:
+            log("returning the adapter's Bluetooth to btusb for the session")
+            first = state["bluetooth_interfaces"][0]
+            if first not in bluetooth_interfaces(identity["usb_path"]):
+                bluetooth_bind(first, True)
+            time.sleep(BLUETOOTH_SETTLE_S)
+            settled = wait_for_interface(identity["usb_path"], need_node=True)
+            if (settled != live or mediatek_mode.interface_type(settled["interface"]) != "monitor"
+                    or not snapshot_driver_loaded()):
+                raise SessionError("binding the card's Bluetooth re-probed the adapter; retry with --no-bluetooth")
+            state["bluetooth_in_session"] = True
         state["phase"] = "active"
         _save(state_dir, state)
         log("snapshot session active on %s (%s)" % (live["interface"], live["iq_node"]))
@@ -321,6 +343,15 @@ def stop(state_dir, log=lambda message: None):
         if mode_phase != "restored":
             step("interface mode", lambda: mediatek_mode.restore(mode_file))
     log("restoring the saved firmware and the distribution driver")
+
+    def release_bluetooth():
+        # A driver reload under a bound btusb resets the device twice.
+        bound = bluetooth_interfaces(usb_path)
+        for name in state.get("bluetooth_interfaces", []):
+            if name in bound and name in bluetooth_interfaces(usb_path):
+                bluetooth_bind(name, False)
+
+    step("Bluetooth release", release_bluetooth)
     step("unload", lambda: run(["modprobe", "-r", *UNLOAD]))
     firmware_path = Path(state["firmware_path"])
 
@@ -402,10 +433,15 @@ def status(state_dir):
     return result
 
 
-def run_command(interface, build, state_dir, command, owner=None, log=lambda message: None):
+def workspace_command(interface):
+    """The default command of ``run``: hog's AC1200 workspace on the session's adapter."""
+    package = Path(__file__).resolve().parents[1]
+    return ["/usr/bin/env", "PYTHONPATH=%s" % package, sys.executable or "/usr/bin/python3", "-m", "hog",
+            "--radio", "mediatek", "--wifi-interface", interface]
+
+
+def run_command(interface, build, state_dir, command, owner=None, log=lambda message: None, *, bluetooth=True):
     """start, one command (as the owner when named), stop; the command's exit code."""
-    if not command:
-        raise SessionError("run needs a command after --")
     account = _owner(owner)
 
     def interrupted(signum, frame):
@@ -414,7 +450,9 @@ def run_command(interface, build, state_dir, command, owner=None, log=lambda mes
     previous = {number: signal.signal(number, interrupted) for number in (signal.SIGTERM, signal.SIGHUP)}
     code = 1
     try:
-        state = start(interface, build, state_dir, owner, log)
+        state = start(interface, build, state_dir, owner, log, bluetooth=bluetooth)
+        if not command:
+            command = workspace_command(state["session_adapter"]["interface"])
 
         def demote():
             os.setgroups(os.getgrouplist(account["name"], account["gid"]))
@@ -458,8 +496,11 @@ def main(argv=None):
         sub.add_argument("--state", type=Path, default=DEFAULT_STATE, help="persistent state directory")
         sub.add_argument("--owner", default=default_owner,
                          help="user given the IQ node (and who runs the command); default: the sudo caller")
+        sub.add_argument("--no-bluetooth", action="store_true",
+                         help="leave the card's Bluetooth function unbound for the session")
         if name == "run":
-            sub.add_argument("argv", nargs=argparse.REMAINDER, help="-- command to run during the session")
+            sub.add_argument("argv", nargs=argparse.REMAINDER,
+                             help="-- command to run during the session (default: the hog AC1200 workspace)")
     for name in ("stop", "status"):
         commands.add_parser(name).add_argument("--state", type=Path, default=DEFAULT_STATE)
     args = parser.parse_args(argv)
@@ -475,12 +516,14 @@ def main(argv=None):
             stop(args.state, log)
             return 0
         if args.command == "start":
-            state = start(args.interface, args.build, args.state, args.owner, log)
+            state = start(args.interface, args.build, args.state, args.owner, log,
+                          bluetooth=not args.no_bluetooth)
             print(json.dumps({"interface": state["session_adapter"]["interface"],
                               "iq_node": state["session_adapter"]["iq_node"], "state": str(args.state)}, indent=2))
             return 0
         command = args.argv[1:] if args.argv[:1] == ["--"] else args.argv
-        return run_command(args.interface, args.build, args.state, command, args.owner, log)
+        return run_command(args.interface, args.build, args.state, command, args.owner, log,
+                           bluetooth=not args.no_bluetooth)
     except KeyboardInterrupt:
         log("interrupted")
         return 130

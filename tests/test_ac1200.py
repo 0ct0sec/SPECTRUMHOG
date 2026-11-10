@@ -212,7 +212,7 @@ class SurveyTests(unittest.TestCase):
         radio._run = Mock(side_effect=[PHY, bss(mhz=5955)])
         result = radio.survey(120, 6, channel=1)
         command = radio._run.call_args_list[1].args[0]
-        self.assertEqual(command, ["dev", "wlan1", "scan", "freq", "5955", "duration", "117", "flush", "passive"])
+        self.assertEqual(command, ["dev", "wlan1", "scan", "-u", "freq", "5955", "duration", "117", "flush", "passive"])
         self.assertEqual(result["frequencies"], (5955,))
         self.assertEqual(result["channels"], [])
         self.assertEqual(result["aps"][0][1], 5955)

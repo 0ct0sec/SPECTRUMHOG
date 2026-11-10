@@ -101,8 +101,9 @@ class Fixture:
 class SessionTests(unittest.TestCase):
     def test_start_saves_firmware_before_changes_and_stop_restores_everything(self):
         with tempfile.TemporaryDirectory() as tmp, Fixture(tmp).patched_system() as fx:
-            state = session.start("wlan9", fx.build, fx.state)
+            state = session.start("wlan9", fx.build, fx.state, bluetooth=False)
             self.assertEqual(state["phase"], "active")
+            self.assertFalse(state["bluetooth_in_session"])
             self.assertEqual(state["session_adapter"]["interface"], "wlan10")
             self.assertEqual(fx.firmware.read_bytes(), b"patched")
             self.assertEqual((fx.state / "firmware-original.bin").read_bytes(), ORIGINAL)
@@ -196,6 +197,24 @@ class SessionTests(unittest.TestCase):
             self.assertEqual((report["firmware"], report["needs_stop"], report["interface_type"]),
                              ("original", False, "managed"))
 
+    def test_bluetooth_returns_for_the_session_and_is_released_around_the_rollback(self):
+        with tempfile.TemporaryDirectory() as tmp, Fixture(tmp).patched_system() as fx:
+            state = session.start("wlan9", fx.build, fx.state)
+            self.assertTrue(state["bluetooth_in_session"])
+            # Unbound for the driver reload, bound again once the monitor is up.
+            order = [c[0] for c in fx.commands if c[0] in ("bt-unbind", "bt-bind", "insmod", "mode-monitor")]
+            self.assertEqual(order[0], "bt-unbind")
+            self.assertEqual(order[-2:], ["mode-monitor", "bt-bind"])
+            self.assertEqual(fx.bluetooth, ["1-2:1.0", "1-2:1.1"])
+            fx.commands.clear()
+            session.stop(fx.state)
+            self.assertEqual(fx.commands, [["mode-restore"], ["bt-unbind", "1-2:1.0"],
+                                           ["modprobe", "-r", *session.UNLOAD], ["modprobe", "mt7921u"],
+                                           ["bt-bind", "1-2:1.0"],
+                                           ["nmcli", "device", "set", "wlan9", "managed", "yes"]])
+            self.assertEqual(fx.phase(), "restored")
+            self.assertEqual(fx.bluetooth, ["1-2:1.0", "1-2:1.1"])
+
     def test_a_damaged_saved_firmware_copy_is_never_installed(self):
         with tempfile.TemporaryDirectory() as tmp, Fixture(tmp).patched_system() as fx:
             session.start("wlan9", fx.build, fx.state)
@@ -212,8 +231,10 @@ class SessionTests(unittest.TestCase):
             self.assertEqual(code, 7)
             self.assertEqual(fx.phase(), "restored")
             self.assertEqual(fx.firmware.read_bytes(), ORIGINAL)
-            with self.assertRaisesRegex(session.SessionError, "command"):
-                session.run_command("wlan9", fx.build, fx.state, [])
+            # Without a command the session runs hog's workspace on its adapter.
+            command = session.workspace_command("wlan10")
+            self.assertEqual(command[-5:], ["hog", "--radio", "mediatek", "--wifi-interface", "wlan10"])
+            self.assertTrue(command[1].startswith("PYTHONPATH="))
             with self.assertRaises(FileNotFoundError):
                 session.run_command("wlan9", fx.build, fx.state, ["/nonexistent/program"])
             self.assertEqual(fx.phase(), "restored")

@@ -157,6 +157,9 @@ def main(argv=None):
     ap.add_argument("--wifi-interface", type=path_argument, metavar="IFACE",
                     help="AC1200 interface; companion on AIO v2, standalone on ac1200; required exact adapter for experimental mediatek snapshots")
     ap.add_argument("--no-wifi", action="store_true", help="disable the AC1200 companion on AIO v2")
+    ap.add_argument("--bluetooth", type=path_argument, metavar="hciN|off",
+                    help="Bluetooth controller for the AC1200 device list (default: the card's own; "
+                         "off disables the passive scan)")
     ap.add_argument("--list-wifi", action="store_true", help="list AC1200 interfaces, drivers and USB IDs, then exit")
     receiver = ap.add_mutually_exclusive_group()
     receiver.add_argument("--device", type=device_index, metavar="N", help="RTL-SDR device index, starting at 0 (AIO v2 only)")
@@ -285,11 +288,19 @@ def main(argv=None):
         ap.error("--wifi-interface selects AC1200; it conflicts with C5 selection or --demo")
     if a.no_wifi and (a.wifi_interface or a.radio == "ac1200" or a.mode == "WIFI"):
         ap.error("--no-wifi conflicts with AC1200 selection or --wifi-interface")
+    if a.bluetooth is not None:
+        import re
+        if not re.fullmatch(r"off|hci\d{1,3}", a.bluetooth):
+            ap.error("--bluetooth takes a controller name such as hci1, or off")
+        if a.radio in ("c5", "aiov2") or a.demo or a.port:
+            ap.error("--bluetooth belongs to the AC1200 views; use --radio ac1200 or mediatek")
     if a.radio == "mediatek":
         if not a.wifi_interface:
             ap.error("--radio mediatek requires --wifi-interface to identify the exact adapter")
-        if a.survey or a.survey_band != "all" or a.survey_channel or a.survey_dwell != 120:
-            ap.error("--radio mediatek owns the AC1200 for snapshots; survey options require --radio ac1200")
+        if a.survey:
+            ap.error("--radio mediatek lists networks from monitor frames; --mode WIFI opens that view")
+        if a.survey_band == "6":
+            ap.error("--survey-band 6 needs --radio ac1200: the snapshot driver tunes 2.4 and 5 GHz only")
     selected = a.radio
     detected_wifi = None
     if a.demo or a.port:
@@ -439,6 +450,31 @@ def main(argv=None):
         if have_aio:
             routes.append(ReceiverRoute(AIOV2_PROFILE, aio_factory, validated=True))
         app.engine.configure_receivers(routes)
+    if selected in ("ac1200", "mediatek"):
+        # Passive observers beside the tuned receiver. The Bluetooth reader
+        # starts when its view first opens; frames are read only where the
+        # interface is a monitor, which is the snapshot session.
+        def bluetooth_reader(state, lock):
+            from .ac1200 import SYS_NET, find_interface
+            from .bluetooth import BluetoothWorker, find_controller
+            if a.bluetooth == "off":
+                raise OSError("Bluetooth is switched off for this run (--bluetooth off)")
+            interface = a.wifi_interface or find_interface()
+            try:
+                device = str((SYS_NET / interface / "device").resolve(strict=True)) if interface else ""
+            except OSError:
+                device = ""
+            name, description = find_controller(device, a.bluetooth or "")
+            if name is None:
+                raise OSError(description + "; name a controller with --bluetooth hciN")
+            return BluetoothWorker(state, lock, name, description)
+
+        monitor_reader = None
+        if selected == "mediatek":
+            def monitor_reader(state, lock):
+                from .wifi_monitor import MonitorWorker
+                return MonitorWorker(a.wifi_interface, state, lock)
+        app.engine.configure_observers(monitor=monitor_reader, bluetooth=bluetooth_reader)
     if companion:
         from .ac1200 import AC1200Radio
         app.engine.configure_wifi(lambda: AC1200Radio(interface=a.wifi_interface), auto_scan=bool(a.survey))

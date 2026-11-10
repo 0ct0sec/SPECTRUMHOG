@@ -34,8 +34,10 @@ from typing import Optional
 
 import numpy as np
 
-from . import airband, aircraft, audio_buffer, audiorec, ble, ctcss, denoise, fm, measure, rds, rfauto, speech, video, voice
-from .proto import HogCancelled, HogError, HogProtocolError, HogTimeout, RATE_HZ, SURVEY_CHANNELS
+from . import (airband, aircraft, audio_buffer, audiorec, ble, ctcss, denoise, fm, lora, measure, rds, rfauto, speech,
+               video, voice, vtxsnap)
+from .mediatek import wifi_hop_plan
+from .proto import HogCancelled, HogError, HogProtocolError, HogTimeout, RATE_HZ, SURVEY_CHANNELS, clean_text
 from .radios import C5_PROFILE, RadioProfile, ReceiverRegistry
 
 # Compatibility aliases for C5 callers and existing integrations.
@@ -248,6 +250,15 @@ class State:
     wifi_status_time: float = 0.0
     wifi_channels: tuple = ()
     wifi_caps: frozenset = field(default_factory=frozenset)
+    # What the networks' own frames say, by (BSSID, MHz), and the stations
+    # seen with them, by address. The stock driver fills the details from its
+    # scan; the monitor reader of a snapshot session fills both from frames.
+    wifi_details: dict = field(default_factory=dict)
+    wifi_clients: dict = field(default_factory=dict)
+    wifi_monitor: dict = field(default_factory=dict)
+    wifi_channel_mhz: int = 0           # control channel the hop is on now
+    # Passive Bluetooth reader (host controller); devices share ble_devices.
+    bt_status: dict = field(default_factory=dict)
     # device diagnostics, queried between streams
     radio_caps: frozenset = field(default_factory=frozenset)
     radio_status: dict = field(default_factory=dict)
@@ -269,6 +280,13 @@ class State:
     vtx_measured_at: float = 0.0
     vtx_started_at: float = 0.0
     vtx_gain: Optional[int] = None
+    # Snapshot receivers measure line sync per capture: the carriers found
+    # with it, as (MHz, label, standard, level dB, seen at), and the period.
+    vtx_source: str = ""
+    vtx_hits: tuple = ()
+    vtx_period_us: Optional[float] = None
+    # LoRa chirps in recent 2.4 GHz captures (lora.Tracker.summary()).
+    lora: dict = field(default_factory=dict)
     # All audio modes share continuous I/Q, ALSA output and volume controls.
     fm_status: str = ""
     fm_seeking: bool = False
@@ -363,6 +381,7 @@ class Engine(threading.Thread):
         self._survey_deadline = 0.0
         self._acquisition_cancel = threading.Event()
         self.wifi_worker = None
+        self._bluetooth_retry = False
         self.stop_flag = False
         self.retry_s = 2.0
         self._link_failures = 0
@@ -415,6 +434,17 @@ class Engine(threading.Thread):
         self._rf_gain_applied = None     # index automatic gain wrote to the tuner, diverging from state.gain
         self._rf_frequency = rfauto.FrequencyEstimate()
         self._rf_denoiser = None
+        # Passive observers beside the tuned receiver; neither ever tunes.
+        self._monitor_factory = None
+        self._bluetooth_factory = None
+        self.monitor_worker = None
+        self.bluetooth_worker = None
+        self._wifi_hop_index = 0
+        self._wifi_hop_key = None
+        self._vtx_watch = None
+        self._vtx_group = 0
+        self._vtx_pass = 0
+        self._lora = lora.Tracker()
 
     # ------------------------------------------------------------ helpers
     def configure_receivers(self, routes):
@@ -615,6 +645,51 @@ class Engine(threading.Thread):
         with self.lock:
             self.state.wifi_enabled = True
 
+    def configure_observers(self, *, monitor=None, bluetooth=None):
+        """Install the frame and Bluetooth readers' factories before starting.
+
+        ``monitor`` returns a started-on-demand thread reading frames from the
+        receiver's monitor interface; ``bluetooth`` returns the passive LE
+        reader or raises OSError with the reason there is none.
+        """
+        if self.ident is not None:
+            raise RuntimeError("configure observers once, before starting hog")
+        self._monitor_factory, self._bluetooth_factory = monitor, bluetooth
+
+    def _ensure_monitor(self):
+        if self.monitor_worker is None and self._monitor_factory is not None and not self.stop_flag:
+            self.monitor_worker = self._monitor_factory(self.state, self.lock)
+            self.monitor_worker.start()
+
+    def _ensure_bluetooth(self):
+        """Start the passive Bluetooth reader the first time its view opens."""
+        worker = self.bluetooth_worker
+        if worker is not None and (worker.is_alive() or not self._bluetooth_retry):
+            return
+        self._bluetooth_retry = False
+        if self._bluetooth_factory is None or self.stop_flag:
+            with self.lock:
+                if not self.state.bt_status:
+                    self.state.bt_status = {"running": False, "error": "no Bluetooth controller configured"}
+            return
+        try:
+            self.bluetooth_worker = self._bluetooth_factory(self.state, self.lock)
+        except OSError as exc:
+            self.bluetooth_worker = None
+            with self.lock:
+                self.state.bt_status = {"running": False, "error": clean_text(str(exc), 200)}
+            return
+        self.bluetooth_worker.start()
+        self.log("Bluetooth: passive scan on %s" % self.bluetooth_worker.controller)
+
+    def _stop_observers(self):
+        for worker in (self.monitor_worker, self.bluetooth_worker):
+            if worker is not None:
+                worker.stop()
+        for worker in (self.monitor_worker, self.bluetooth_worker):
+            if worker is not None and worker.ident is not None:
+                worker.join(timeout=3.0)
+
     def _wifi_command(self, cmd):
         if self.wifi_worker is None:
             return None
@@ -758,7 +833,7 @@ class Engine(threading.Thread):
             if route.profile.key != self.state.profile.key or self._route_blocked:
                 return self._handoff(route, cmd, args)
         if self.state.profile.key == "ac1200":
-            if cmd not in ("mode", "survey_control", "wifi_select", "radio_status", "quit"):
+            if cmd not in ("mode", "survey_control", "wifi_select", "radio_status", "quit", "bluetooth_retry"):
                 with self.lock:
                     self.state.error = "AC1200 provides Wi-Fi scans; this control needs an I/Q receiver"
                 return False
@@ -777,6 +852,23 @@ class Engine(threading.Thread):
                     self.state.survey_channel = channel
                     self.state.survey_requested = True
                 return True
+        if cmd == "bluetooth_retry":
+            self._bluetooth_retry = True
+            return False
+        if cmd == "wifi_select" and self.state.profile.key == "mediatek":
+            # Hold the hop on one channel (0: resume hopping the chosen band).
+            from .ac1200 import frequency_channel
+            try:
+                band, channel = frequency_channel(int(args[0])) if args and args[0] else (self.state.survey_band, 0)
+                if args and args[0] and (not band or band == 6):
+                    raise ValueError("not a channel this receiver can tune")
+            except (ValueError, TypeError):
+                with self.lock:
+                    self.state.error = "Select a 2.4 or 5 GHz Wi-Fi channel"
+                return False
+            with self.lock:
+                self.state.survey_band, self.state.survey_channel = band, channel
+            return True
         if cmd == "control":
             resolved = self._resolve_control(args[0])
             if resolved is None:
@@ -791,6 +883,20 @@ class Engine(threading.Thread):
         if cmd == "tune":
             if s.mode == "ADSB":
                 return self._apply("centre", args)
+            if s.mode == "VTX" and s.profile.key == "mediatek":
+                # A video carrier need not sit on the tuning grid: the tuner
+                # takes the nearest centre and the analysis the exact offset.
+                mhz = float(args[0])
+                if not (math.isfinite(mhz) and 5040 <= mhz <= 5960):
+                    with self.lock:
+                        s.error = "video carriers are watched from 5040 to 5960 MHz"
+                    return False
+                with self.lock:
+                    s.centre_mhz = round(mhz, 3)
+                    s.error = ""
+                    self._reset_video_scan()
+                    self._clear_video()
+                return True
             if not s.profile.supports_frequency(float(args[0])):
                 return False
             mhz = tuned_mhz(args[0], s.profile)
@@ -1067,6 +1173,16 @@ class Engine(threading.Thread):
                         s.centre_mhz = tuned_mhz(args[0], s.profile)
                     self._reset_video_scan()
                     self._clear_video()
+                    if s.profile.key == "mediatek" and not args:
+                        # A pass over every preset takes about a second here,
+                        # so the view opens scanning instead of waiting on
+                        # wherever the spectrum cursor happened to be.
+                        if not 5640 <= s.centre_mhz <= 5950:
+                            s.centre_mhz = 5800.0
+                        self._vtx_group = self._vtx_pass = 0
+                        s.vtx_scanning = True
+                        s.vtx_scan_position, s.vtx_scan_total = 1, len(vtxsnap.scan_groups())
+                        s.vtx_frequency = s.centre_mhz
                     s.wf_acc = None
                 return True
             if cmd == "vtx_close":
@@ -1090,7 +1206,13 @@ class Engine(threading.Thread):
                         s.vtx_scanning = True
                         s.vtx_scan_position = 1
                         s.vtx_scan_total = len(self._vtx_scan_plan)
-                        s.centre_mhz = float(self._vtx_scan_plan[0][0])
+                        if s.profile.key == "mediatek":
+                            # The snapshot receiver tests every preset of a
+                            # tuning at once; the cursor moves when one is found.
+                            self._vtx_group = self._vtx_pass = 0
+                            s.vtx_scan_total = len(vtxsnap.scan_groups())
+                        else:
+                            s.centre_mhz = float(self._vtx_scan_plan[0][0])
                     self._clear_video()
                 return True
             if cmd == "vtx_dwell" and s.mode == "VTX":
@@ -1100,6 +1222,14 @@ class Engine(threading.Thread):
                 return False
             if cmd == "vtx_step" and s.mode == "VTX":
                 delta = int(args[0])
+                if s.profile.key == "mediatek":
+                    # Carriers are watched off-grid: the tuner takes the nearest
+                    # 5 MHz centre and the analysis follows the exact offset.
+                    with self.lock:
+                        s.centre_mhz = float(max(5645, min(5945, round(s.centre_mhz) + delta)))
+                        self._reset_video_scan()
+                        self._clear_video()
+                    return True
                 return self._apply("centre", (rx_clamp(s.centre_mhz + delta, delta, s.profile.rx_windows),))
             if cmd == "vtx_channel" and s.mode == "VTX":
                 with self.lock:
@@ -1141,6 +1271,9 @@ class Engine(threading.Thread):
                         self._clear_video()
                     self._prev_mode = s.mode if s.mode != "WIFI" else self._prev_mode
                     s.mode = args[0]
+                    if s.mode == "WIFI" and s.profile.key == "mediatek":
+                        s.error = ""
+                        self._wifi_hop_key = None
                     self._cancel_fm_seek()
                     self._fm_audio_error = ""
                     s.aircraft_error = ""
@@ -1321,7 +1454,7 @@ class Engine(threading.Thread):
                     elif key in ("LEFT", "RIGHT"):
                         if s.survey_band == 0:
                             s.survey_band = 2
-                        if s.profile.key == "ac1200":
+                        if s.profile.key in ("ac1200", "mediatek"):
                             from .ac1200 import SURVEY_CHANNELS as wifi_channels
                             available = getattr(r, "channels", ()) if r is not None else ()
                             channels = (0,) + (tuple(ch for band, ch, _ in available if band == s.survey_band)
@@ -1601,6 +1734,7 @@ class Engine(threading.Thread):
         try:
             if self.wifi_worker is not None and not self.stop_flag:
                 self.wifi_worker.start()
+            self._ensure_monitor()
             while not self.stop_flag:
                 if self._survey_active:
                     self._finish_routed_survey()
@@ -1644,6 +1778,7 @@ class Engine(threading.Thread):
                 pass
             if self.wifi_worker is not None and self.wifi_worker.ident is not None:
                 self.wifi_worker.join(timeout=2.0)
+            self._stop_observers()
             with self.lock:
                 s.connected = False
 
@@ -1679,7 +1814,7 @@ class Engine(threading.Thread):
                 # Pause freezes the sweeping modes. A survey is the command the
                 # operator just asked for, so it still runs and then returns
                 # to whatever was on screen.
-                if s.paused and s.mode != "WIFI":
+                if s.paused and (s.mode != "WIFI" or s.profile.key == "mediatek"):
                     self._stop_streams()
                     self._drain_cmds(0.1)
                     continue
@@ -1694,9 +1829,15 @@ class Engine(threading.Thread):
                     else:
                         self._live_once()
                 elif mode == "BLE":
-                    self._ble_round()
+                    if s.profile.key == "c5":
+                        self._ble_round()
+                    else:
+                        self._ble_host_round()
                 elif mode == "VTX":
-                    self._vtx_round()
+                    if s.profile.key == "mediatek":
+                        self._vtx_snapshot_round()
+                    else:
+                        self._vtx_round()
                 elif mode in AUDIO_MODES:
                     spectrum_acquisition = True
                     self._fm_once()
@@ -1707,6 +1848,8 @@ class Engine(threading.Thread):
                     else:
                         self._aircraft_once()
                     aircraft_acquisition = False
+                elif mode == "WIFI" and s.profile.key == "mediatek":
+                    self._wifi_hop_round()
                 elif mode == "WIFI":
                     if s.profile.key == "ac1200":
                         if s.survey_requested:
@@ -2609,7 +2752,12 @@ class Engine(threading.Thread):
         fs = s.profile.rates[rate] / 1e6
         keep = int(round(nfft * step / fs))          # bins inside +-step/2 of each centre
         t = time.monotonic()
-        steps = self.radio.sweep(c0, c1, step, rate, nfft, plan["navg"])
+        if profile.key == "mediatek":
+            self._snapshot_ring(s.band == "2.4")
+            steps = self.radio.sweep(c0, c1, step, rate, nfft, plan["navg"],
+                                     on_step=lambda _spectrum: self._lora_observe())
+        else:
+            steps = self.radio.sweep(c0, c1, step, rate, nfft, plan["navg"])
         acquired_at = time.monotonic()
         dt = acquired_at - t
         if not steps:
@@ -2663,9 +2811,13 @@ class Engine(threading.Thread):
     def _live_once(self):
         s = self.state
         token = (s.acquisition_generation, self.radio, s.profile, s.centre_mhz, s.rate, s.nfft, s.navg)
+        if s.profile.key == "mediatek":
+            self._snapshot_ring(s.centre_mhz < 3000)
         self.radio.set_freq(tuned_mhz(s.centre_mhz, s.profile))
         t = time.monotonic()
         sp = self.radio.spec(s.rate, s.nfft, s.navg)
+        if s.profile.key == "mediatek":
+            self._lora_observe()
         acquired_at = time.monotonic()
         dt = acquired_at - t
         # The profile's period paces receivers whose snapshot returns in a few
@@ -2798,6 +2950,8 @@ class Engine(threading.Thread):
         s.vtx_level_db = s.vtx_snr_db = None
         s.vtx_measured_at = s.vtx_started_at = 0.0
         s.vtx_status = "waiting for video sync"
+        s.vtx_period_us = None
+        self._vtx_watch = None
 
     def _vtx_round(self):
         """Decode one carrier until a control, or probe it during a preset scan.
@@ -2907,6 +3061,181 @@ class Engine(threading.Thread):
             if not s.vtx_scanning:
                 self.log("VTX scan complete: no video sync detected on %d presets" % len(self._vtx_scan_plan))
 
+    # ------------------------------------------------- AC1200 workspace modes
+    def _snapshot_ring(self, long_ring: bool):
+        """Ask the snapshot receiver for 410 us captures where analysis uses them."""
+        transport = getattr(self.radio, "transport", None)
+        abi = getattr(transport, "abi", 1)
+        self.radio.long_ring = bool(long_ring) and type(abi) is int and abi >= 2
+
+    def _lora_observe(self):
+        """Chirp-test the capture just taken, on 2.4 GHz only. Never raises."""
+        snapshot = getattr(self.radio, "last_snapshot", None)
+        if snapshot is None or snapshot.frequency_khz >= 3_000_000:
+            return
+        try:
+            chirps = lora.detect(vtxsnap.snapshot_iq(snapshot), snapshot.sample_rate_hz,
+                                 snapshot.frequency_khz / 1000.0)
+        except (ValueError, FloatingPointError):
+            return
+        now = time.time()
+        self._lora.update(chirps, now)
+        summary = self._lora.summary(now)
+        with self.lock:
+            previous = self.state.lora
+            self.state.lora = summary
+        if summary["hopping"] and not previous.get("hopping"):
+            self.log("2.4 GHz: " + lora.describe(summary))
+        elif chirps and not previous.get("chirps"):
+            self.log("2.4 GHz: LoRa chirp SF%d near %.1f MHz" % (chirps[0].sf, chirps[0].mhz))
+
+    def _ble_host_round(self):
+        """Bluetooth comes from the host controller; the tuner stays where it is."""
+        self._ensure_bluetooth()
+        self._drain_cmds(0.2)
+
+    def _wifi_hop_plan(self):
+        """[(control channel MHz, tuned centre MHz, width, control subchannel)]."""
+        s = self.state
+        key = (s.survey_band, s.survey_channel)
+        if key != self._wifi_hop_key:
+            self._wifi_hop_key = key
+            self._wifi_hop_index = 0
+        return wifi_hop_plan(s.survey_band, s.survey_channel)
+
+    def _wifi_hop_round(self):
+        """Dwell on one Wi-Fi control channel; the monitor reader takes the frames."""
+        s = self.state
+        self._ensure_monitor()
+        plan = self._wifi_hop_plan()
+        if not plan:
+            with self.lock:
+                s.error = "no channel in this scope is tunable by the snapshot receiver (2.4 and 5 GHz only)"
+                s.survey_running = False
+            self._drain_cmds(0.2)
+            return
+        control, centre, width, primary = plan[self._wifi_hop_index % len(plan)]
+        self.radio.tune_wifi(centre, width, primary)
+        with self.lock:
+            s.wifi_channel_mhz = control
+            s.survey_running = True
+            s.survey_scope = "%s, %s; %d ms per channel" % (
+                {0: "2.4 and 5 GHz", 2: "2.4 GHz", 5: "5 GHz"}.get(s.survey_band, "2.4 and 5 GHz"),
+                "holding %d MHz" % control if len(plan) == 1 else "hopping %d channels" % len(plan),
+                s.survey_dwell_ms)
+            if s.error and s.error.startswith("no channel in this scope"):
+                s.error = ""
+            dwell = s.survey_dwell_ms / 1000.0
+        deadline = time.monotonic() + dwell
+        while not self.stop_flag:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            if self._drain_cmds(min(remaining, 0.1)) or s.mode != "WIFI" or s.paused:
+                with self.lock:
+                    s.survey_running = False
+                return
+            if self._wifi_hop_key != (s.survey_band, s.survey_channel):
+                return
+        self._wifi_hop_index += 1
+
+    def _vtx_snapshot_round(self):
+        """Analog video evidence from snapshots: scan the presets, or watch one.
+
+        A scan visits five tunings that together hold every 5.8 GHz preset
+        and tests each preset whose band rises above the noise. Watching
+        keeps one carrier near the centre and accumulates its captures.
+        """
+        s, r = self.state, self.radio
+        self._snapshot_ring(True)
+        with self.lock:
+            s.vtx_source = "snapshot"
+            s.vtx_gain = None
+            scanning = s.vtx_scanning
+        now_wall = time.time()
+        if scanning:
+            groups = vtxsnap.scan_groups()
+            centre, presets = groups[self._vtx_group % len(groups)]
+            r.set_freq(centre)
+            snapshot = r.snapshot()
+            iq = vtxsnap.snapshot_iq(snapshot)
+            offsets = [(mhz - centre) * 1e6 for mhz, _ in presets]
+            levels, floor = vtxsnap.band_levels(iq, snapshot.sample_rate_hz, offsets)
+            found = None
+            hits = {hit[0]: hit for hit in s.vtx_hits if now_wall - hit[4] <= 60.0}
+            candidates = []
+            for (mhz, label), offset, level in zip(presets, offsets, levels):
+                if level is None or floor is None or level - floor < vtxsnap.POWER_MARGIN_DB:
+                    continue
+                evidence = vtxsnap.analyse(iq, snapshot.sample_rate_hz, offset)
+                if evidence.timed:
+                    candidates.append((mhz, label, level, evidence))
+            # One carrier shows sync from every preset within a few megahertz;
+            # keep the preset it actually sits on.
+            for mhz, label, level, evidence in vtxsnap.nearest_presets(candidates):
+                hits[mhz] = (mhz, label, evidence.standard, level, now_wall)
+                if found is None or level > found[3]:
+                    found = (mhz, label, evidence.standard, level)
+            self._vtx_group += 1
+            wrapped = self._vtx_group % len(groups) == 0
+            if wrapped:
+                self._vtx_pass += 1
+            with self.lock:
+                s.vtx_hits = tuple(sorted(hits.values()))
+                s.vtx_scan_position = self._vtx_group % len(groups) + 1
+                s.vtx_scan_total = len(groups)
+                if found is not None and s.vtx_scanning:
+                    # Two adjacent presets can both show the same carrier's
+                    # sync; the stronger band is the one to watch.
+                    s.vtx_scanning = False
+                    s.centre_mhz = float(found[0])
+                    self._clear_video()
+                    s.vtx_status = "%s line sync found on %s" % (found[2], found[1] or "%d MHz" % found[0])
+                    s.error = ""
+                elif s.vtx_scanning:
+                    s.vtx_status = "scanning pass %d - no video sync yet" % (self._vtx_pass + 1)
+            if found is not None:
+                self.log("VTX: %s line sync at %d MHz %s" % (found[2], found[0], found[1]))
+            self._bytes_rate()
+            self._drain_cmds(0.0)
+            return
+        carrier = float(s.centre_mhz)
+        centre = vtxsnap.watch_centre(carrier)
+        r.set_freq(centre)
+        snapshot = r.snapshot()
+        now = time.monotonic()
+        iq = vtxsnap.snapshot_iq(snapshot)
+        offset = (carrier - centre) * 1e6
+        evidence = vtxsnap.analyse(iq, snapshot.sample_rate_hz, offset)
+        levels, floor = vtxsnap.band_levels(iq, snapshot.sample_rate_hz, [offset])
+        watch = self._vtx_watch
+        if watch is None:
+            watch = self._vtx_watch = vtxsnap.Watch()
+        watch.update(evidence, now)
+        view = watch.snapshot(now)
+        with self.lock:
+            if s.mode != "VTX" or float(s.centre_mhz) != carrier:
+                return
+            s.vtx_snapshot = view
+            s.vtx_frequency, s.vtx_lo_mhz = carrier, centre
+            s.vtx_period_us = watch.period_us
+            if levels[0] is not None and floor is not None:
+                s.vtx_level_db, s.vtx_snr_db = levels[0], levels[0] - floor
+                s.vtx_measured_at = now
+            if view.locked:
+                s.vtx_status = "%s line sync detected" % view.standard
+                s.error = ""
+                label = video.channel_label(carrier)
+                hits = {hit[0]: hit for hit in s.vtx_hits if now_wall - hit[4] <= 60.0}
+                hits[carrier] = (carrier, label, view.standard, s.vtx_level_db, now_wall)
+                s.vtx_hits = tuple(sorted(hits.values()))
+            elif watch.captures >= watch.window:
+                s.vtx_status = "no video sync on this carrier"
+            else:
+                s.vtx_status = "waiting for video sync"
+        self._bytes_rate()
+        self._drain_cmds(0.03)
+
     def _ble_round(self):
         """One advertising channel for ~1.2 s with a fixed gain (the AGC breaks GFSK)."""
         s = self.state
@@ -3010,6 +3339,7 @@ class Engine(threading.Thread):
         aps = sorted(best.values(), key=lambda a: -a[2])
         with self.lock:
             s.aps = aps
+            s.wifi_details = dict(res.get("details") or {})
             s.survey_time = time.time()
             s.survey_scope = res.get("scope") or "%s, %s, %d ms/channel%s" % (
                 {0: "all enabled bands" if s.profile.key == "ac1200" else "both bands",

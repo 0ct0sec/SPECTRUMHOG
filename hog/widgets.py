@@ -530,19 +530,24 @@ class Overlay:
         self.scroll = max(0, min(current + delta, max_scroll))
 
 
-def draw_video_image(scr: Screen, x: int, y: int, w: int, h: int, pixels: np.ndarray):
+def draw_video_image(scr: Screen, x: int, y: int, w: int, h: int, pixels: np.ndarray, stretch: bool = False):
     """Fit a 4:3 grayscale picture using two square pixels per terminal cell.
 
     The decoder's rows are a field-height raster. Display aspect follows the
     analog picture, not its deliberately small horizontal sample count.
+    ``stretch`` fills the area instead: rows that are sampled lines in
+    arrival order have no picture geometry to preserve.
     """
     if w <= 0 or h <= 0 or pixels.ndim != 2 or not pixels.size:
         return
-    cols = max(1, min(w, int(h * 2 * 4 / 3)))
-    rows = max(2, min(h * 2, int(cols * 3 / 4)))
-    rows -= rows % 2
-    x += (w - cols) // 2
-    y += (h - rows // 2) // 2
+    if stretch:
+        cols, rows = w, h * 2
+    else:
+        cols = max(1, min(w, int(h * 2 * 4 / 3)))
+        rows = max(2, min(h * 2, int(cols * 3 / 4)))
+        rows -= rows % 2
+        x += (w - cols) // 2
+        y += (h - rows // 2) // 2
     # Area means keep thin received lines visible when reducing a field to
     # terminal height, instead of selecting one arbitrary source row.
     ye = np.linspace(0, pixels.shape[0], rows + 1).astype(int)
@@ -580,9 +585,11 @@ class VideoOverlay(Overlay):
         now = time.monotonic()
         snap = v.get("snapshot")
         connected, paused = v.get("connected", False), v.get("paused", False)
-        receiving = connected and not paused and snap is not None and now - snap.updated_at < STALE_SECONDS
+        stale = v.get("stale_s", STALE_SECONDS)
+        sync_name = v.get("sync_name", "H+V sync")
+        receiving = connected and not paused and snap is not None and now - snap.updated_at < stale
         sync_rows = snap.sync_rows if receiving else 0
-        fresh = snap is not None and snap.locked and now - snap.last_sync_at < STALE_SECONDS
+        fresh = snap is not None and snap.locked and now - snap.last_sync_at < stale
         live = connected and not paused and fresh
         picture = snap.image if live else None
         status = v.get("status") or "waiting for video sync"
@@ -591,10 +598,10 @@ class VideoOverlay(Overlay):
         elif paused:
             status = "PAUSED - Space resumes video"
         elif live:
-            status = "ANALOG VIDEO DETECTED - %s H+V sync" % snap.standard
+            status = "ANALOG VIDEO DETECTED - %s %s" % (snap.standard, sync_name)
         elif v.get("scanning"):
             progress = "%d/%d " % (v.get("scan_position", 0), v["scan_total"]) if v.get("scan_total") else ""
-            status = "SCANNING %s- waiting for H+V sync" % progress
+            status = "SCANNING %s- waiting for %s" % (progress, sync_name)
         elif snap is not None and snap.locked:
             status = "NO RECENT VIDEO SYNC"
         if connected and not paused and not live and v.get("error"):
@@ -604,7 +611,7 @@ class VideoOverlay(Overlay):
             return
         x, y = (scr.w - w) // 2, (scr.h - h) // 2
         if live and w < 80:
-            status = "DETECTED %s / H+V sync" % snap.standard
+            status = "DETECTED %s / %s" % (snap.standard, sync_name)
         title = "ANALOG VTX - DEMO / SYNTHETIC" if v.get("demo") else "ANALOG VTX"
         scr.box(x, y, w, h, theme.OVERLAY_BORDER, theme.OVERLAY_BG, theme.DOUBLE,
                 title, theme.OVERLAY_TITLE, shadow=True)
@@ -617,7 +624,7 @@ class VideoOverlay(Overlay):
         line(x + 2, y + 1, "%s  %s" % (fmt_mhz(mhz), label), w - 4, theme.VALUE)
         line(x + 2, y + 2, status, w - 4, theme.LIME if live else theme.WARN)
         dwell = "dwell %.1fs (d)" % v.get("dwell_s", 0.8)
-        acquisition = "sync rows %d/%d / %s" % (sync_rows, MIN_SYNC_ROWS, dwell)
+        acquisition = v.get("acquisition") or "sync rows %d/%d / %s" % (sync_rows, MIN_SYNC_ROWS, dwell)
         level, snr, measured = v.get("level"), v.get("snr"), v.get("measured_at", 0.0)
         if level is None or snr is None or not measured:
             rf = "RF snapshot: --"
@@ -637,6 +644,8 @@ class VideoOverlay(Overlay):
             "Gain %s / BW wide / 20 MS/s" % ("--" if gain is None else gain),
             "LO %s / dump source" % fmt_mhz(v.get("lo", mhz)),
         ]
+        if v.get("telemetry"):
+            telemetry = [rf if text == "{rf}" else age if text == "{age}" else text for text in v["telemetry"]]
         if w >= 80:
             line(x + 2, y + 3, acquisition, w - 4)
             image_w = min((w - 6) // 2, int((h - 6) * 8 / 3))
@@ -649,7 +658,7 @@ class VideoOverlay(Overlay):
                      theme.OVERLAY_TITLE if i == 0 else theme.OVERLAY_FG)
             footer = fit_hints(v.get("footer_hints", ()), w - 6)
         else:
-            summary = "rows %.0f%% / sync %d / %.1fs (d)" % (
+            summary = v.get("compact") or "rows %.0f%% / sync %d / %.1fs (d)" % (
                 100 * snap.coverage if live else 0, sync_rows, v.get("dwell_s", 0.8))
             line(x + 2, y + 3, summary, w - 4)
             image_x, image_y, image_w, image_h = x + 2, y + 4, w - 4, h - 7
@@ -668,7 +677,7 @@ class VideoOverlay(Overlay):
             line(x + 2, y + 3, v["notice"].ljust(w - 4), w - 4, theme.WARN)
         scr.fill(image_x, image_y, image_w, image_h, " ", theme.DIM, theme.BLACK)
         if picture is not None:
-            draw_video_image(scr, image_x, image_y, image_w, image_h, picture)
+            draw_video_image(scr, image_x, image_y, image_w, image_h, picture, bool(v.get("stretch")))
         elif image_h > 0:
             message = "PAUSED" if paused else "NO VIDEO"
             scr.put(image_x + max(0, (image_w - len(message)) // 2), image_y + image_h // 2,

@@ -455,7 +455,8 @@ class App(WorkspaceViews):
             s = self.state
             band, channel, dwell = s.survey_band, s.survey_channel, s.survey_dwell_ms
             native = s.profile.key == "ac1200" or s.wifi_enabled
-            supported = "SURVEYCHAN" in (s.wifi_caps if s.wifi_enabled else s.radio_caps)
+            hopping = s.profile.key == "mediatek"
+            supported = hopping or "SURVEYCHAN" in (s.wifi_caps if s.wifi_enabled else s.radio_caps)
             connected = s.wifi_connected if s.wifi_enabled else s.connected
             scope = s.survey_scope
             wifi_error = s.wifi_error
@@ -478,6 +479,9 @@ class App(WorkspaceViews):
         if native:
             lines += ["Driver and country rules limit scan channels and dwell.",
                       "Scanning leaves the interface in its existing mode."]
+        if hopping:
+            lines += ["The frame receiver hops these channels and dwells on each;",
+                      "a single channel is a hold. 6 GHz is outside this driver's plan."]
         if connected and not supported:
             lines.append("Single-channel scan needs SURVEYCHAN firmware.")
         return wrap_lines(lines, max(20, min(self.scr.w - 4, 66) - 4))
@@ -746,7 +750,7 @@ class App(WorkspaceViews):
         if body_width >= 55:
             lines = ["%-17s %6s %5s %4s  %s" % ("BSSID", "MHz", "dBm", "BW", "SSID")]
             lines += ["%-17s %6d %5d %4s  %s" % (
-                a[0], a[1], a[2], "--" if (self.state.profile.key == "ac1200" or self.state.wifi_enabled) and not a[3] else a[3], a[4])
+                a[0], a[1], a[2], "--" if (self.state.profile.key in ("ac1200", "mediatek") or self.state.wifi_enabled) and not a[3] else a[3], a[4])
                       for a in self.panel.items]
         else:
             lines = [" MHz  dBm SSID"]

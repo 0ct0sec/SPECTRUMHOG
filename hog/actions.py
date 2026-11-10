@@ -53,6 +53,11 @@ class Snapshot:
         return self.wifi_enabled or self.profile.key in ("ac1200", "mediatek")
 
     @property
+    def scan_on_enter(self):
+        """The network panel's Enter scans a channel (stock driver) instead of tuning a spectrum."""
+        return self.wifi_enabled or self.profile.key == "ac1200"
+
+    @property
     def list_view(self):
         """A table of decoded observations owns the main view, not a spectrum."""
         return self.profile.key == "ac1200" or (self.profile.key == "mediatek" and self.mode in ("WIFI", "BLE"))
@@ -723,7 +728,7 @@ MAIN_ACTIONS = (
               footer=(hint("r", "rescan", 3, _bluetooth_view),)),
     ActionDef("survey.networks", ("W",), "Wi-Fi", 2, "Wi-Fi networks",
               lambda c: "Wi-Fi survey is unavailable on AIO v2." if c.aio and not c.wifi_enabled else
-              "Inspect the last survey; Enter scans the selected network's channel." if c.native_wifi else
+              "Inspect the last survey; Enter scans the selected network's channel." if c.scan_on_enter else
               "Inspect the last survey; Enter tunes a network.", panel("aps"),
               visible=lambda c: main(c) and (not c.aio or c.wifi_enabled),
               footer=(hint("W", "list", lambda c: 4 if c.mode == "WIFI" else 5,
@@ -1035,12 +1040,12 @@ def _panel_actions():
                   eligible=owners("features"), visible=never,
               panel_footer=(panel_hint("Enter", "run", 1, when=owners("features")),)),
         ActionDef("list.tune", ("ENTER",), "Receiver", 0,
-                  lambda c: "Scan selected channel" if c.native_wifi and c.owner == "aps" else "Tune selected row",
+                  lambda c: "Scan selected channel" if c.scan_on_enter and c.owner == "aps" else "Tune selected row",
                   lambda c: "Run a passive scan on the selected network's frequency and close the panel."
-                  if c.native_wifi and c.owner == "aps" else "Tune the frozen selected signal, network or channel and close the panel.",
+                  if c.scan_on_enter and c.owner == "aps" else "Tune the frozen selected signal, network or channel and close the panel.",
                   lambda app, key: app.panel.tune(), eligible=owners("signals", "aps", "channels"), visible=never,
               panel_footer=(panel_hint("Enter", "tune", 1, 1, owners("signals")),
-                            panel_hint("Enter", lambda c: "scan channel" if c.native_wifi and c.owner == "aps" else "tune",
+                            panel_hint("Enter", lambda c: "scan channel" if c.scan_on_enter and c.owner == "aps" else "tune",
                                        0, when=owners("aps", "channels")),)),
         ActionDef("signal.info", ("i",), "Spectrum", 0, "Carrier type evidence",
                   "Inspect the selected signal's measured evidence; return to the same list.",
@@ -1129,6 +1134,8 @@ def available(action, context):
         return False    # advertising-channel controls of the I/Q catcher
     if identity in ("ble.select", "ble.details", "ble.retry", "wifi.view") and not context.workspace:
         return False
+    if identity == "vtx.dwell" and profile.key == "mediatek":
+        return False    # a pass over every preset takes a second; there is no dwell to choose
     if identity.startswith("gain.") and not profile.gain_control:
         return False
     if identity in ("capture", "capture.confirm") and not profile.raw_capture:

@@ -51,6 +51,7 @@ MEDIATEK_NOTES = (
     "RAW80 captures one frozen ring at a time. Gaps between snapshots can hide short transmissions.",
     "The host FFT uses the reported sample rate, approximately 80.0032 MS/s, and one receive lane.",
     "Levels are uncalibrated 14-bit dBFS. They are not C5 gain indices or calibrated dBm.",
+    "Capture saves one frozen ring as CS16 with SigMF metadata: 8192 samples, about 102 microseconds, 14 valid bits. It is not a continuous recording.",
     "The experimental driver must open idle in snapshot-only mode; stock drivers cannot provide this data.",
     "The 5 GHz panorama stitches fifteen 60 MHz tiles, one snapshot each, from 5035 to 5935 MHz; LIVE shows one 80 MHz snapshot.",
     "Raw recording, selectable gain, BLE and VTX are unavailable.",
@@ -230,7 +231,7 @@ def reference_contexts(profile, *, wifi_enabled=False):
             yield owner, Snapshot(profile=profile, mode='WIFI', owner=owner, band=profile.default_band)
         return
     if profile.key == 'mediatek':
-        for owner in ('features', 'signals', 'signal_info', 'log', 'radio', 'help', 'frequency'):
+        for owner in ('features', 'signals', 'signal_info', 'log', 'radio', 'capture', 'help', 'frequency'):
             yield owner, Snapshot(profile=profile, mode='LIVE', owner=owner, band=profile.default_band)
         return
     ordinary = [('features', 'PANO'), ('signals', 'LIVE'), ('signal_info', 'LIVE'),

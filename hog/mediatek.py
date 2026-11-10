@@ -17,7 +17,9 @@ No coverage is certified by this module. A route must be separately validated
 on its adapter before automatic selection is enabled; explicit ``--radio
 mediatek`` is the operator's admission of the route for one session. Levels are uncalibrated
 14-bit dBFS. Snapshot timestamps are MCU submission ticks, not an RF clock or
-a promise of continuity between captures. Raw recording is deliberately absent.
+a promise of continuity between captures. A saved capture is exactly one
+frozen ring (8192 samples of one lane, about 102 microseconds) as CS16; there
+is no continuous recording.
 """
 from __future__ import annotations
 
@@ -34,7 +36,7 @@ import time
 
 import numpy as np
 
-from .proto import DeviceInfo, HogCancelled, HogError, HogProtocolError, HogTimeout, Spectrum
+from .proto import Capture, DeviceInfo, HogCancelled, HogError, HogProtocolError, HogTimeout, Spectrum
 from .radios import RadioProfile
 
 SAMPLE_RATE_HZ = 80_003_200
@@ -61,9 +63,12 @@ MEDIATEK_PROFILE = RadioProfile(
                   "centres": (5065, 5905, PANORAMA_STEP_MHZ), "rate": 0, "nfft": 1024, "navg": 4}},
     rates={0: SAMPLE_RATE_HZ}, rx_windows=((5035, 5965),), bandwidths=(0,),
     default_band="5", tune_step=5.0, frequency_digits=3, modes=("PANO", "LIVE"),
-    continuous=False, capture_description="", live_period_s=0.2,
+    continuous=False, live_period_s=0.2,
+    capture_description="SPECTRUMHOG capture from AC1200 MT7921 RAW80 (one frozen snapshot, signed 14-bit "
+                        "I/Q in 16-bit words, standard orientation, uncalibrated level under AGC)",
+    capture_samples=8192,
     snapshot_samples=8192, fft_bin_centres=True,
-    level_reference="uncalibrated 14-bit dBFS", raw_capture=False, gain_control=False,
+    level_reference="uncalibrated 14-bit dBFS", raw_capture=True, gain_control=False,
     tune_grid_mhz=5.0,
 )
 PROFILE = MEDIATEK_PROFILE
@@ -505,6 +510,28 @@ class MediaTekRadio:
         spectrum = snapshot_spectrum(snapshot, nfft, navg)
         self.last_snapshot = snapshot
         return spectrum
+
+    def capture(self, n, rate):
+        """One complete frozen ring of the selected lane as CS16; never a stream."""
+        if rate != 0:
+            raise HogError("MediaTek snapshot rate must be RAW80 (0)")
+        if n != self.profile.capture_samples:
+            raise HogError("a MediaTek capture is one whole %d-sample snapshot" % self.profile.capture_samples)
+        snapshot = self.transport.snapshot()
+        if self.cancelled():
+            raise HogCancelled()
+        if snapshot.frequency_khz != round(self.mhz * 1000):
+            raise HogProtocolError("MediaTek snapshot belongs to an obsolete tuning")
+        if (snapshot.sample_format != "ci16_le" or snapshot.valid_bits != 14
+                or snapshot.samples != n or len(snapshot.iq) != n * 4):
+            raise HogProtocolError("MediaTek snapshot is not one complete CS16 ring")
+        self.last_snapshot = snapshot
+        return Capture(n, snapshot.sample_rate_hz, snapshot.frequency_khz / 1000, snapshot.iq,
+                       snapshot.elapsed_us, snapshot.t0_us, datatype="ci16_le",
+                       note="Lane %d, driver generation %d, capture %d, %.1f us of RF; 14 valid bits per "
+                            "component; snapshots are not contiguous." % (
+                                snapshot.lane, snapshot.generation, snapshot.capture_id,
+                                snapshot.duration_s * 1e6))
 
     def sweep(self, f0, f1, step, rate, nfft, navg, on_step=None):
         """One snapshot spectrum per centre from f0 to f1; gaps remain between them."""

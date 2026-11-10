@@ -630,7 +630,10 @@ class App:
             self._capture_settings = (round(self.state.centre_mhz, profile.frequency_digits), rate)
         centre, rate = self._capture_settings
         lines = ["Snapshot at %s, rate %g MS/s" % (widgets.fmt_mhz(centre, profile.frequency_digits), profile.rates[rate] / 1_000_000),
-                 "16384 samples -> captures/*.cs8 + .sigmf-meta"]
+                 "%d samples -> captures/*.%s + .sigmf-meta" % (
+                     profile.capture_samples, "cs16" if profile.key == "mediatek" else "cs8")]
+        if profile.key == "mediatek":
+            lines.append("One frozen ring (about 102 us), not a continuous recording")
         return wrap_lines(lines, max(20, self.scr.w - 10))
 
     @property

@@ -268,7 +268,7 @@ class CapturePanel(Panel):
     def capture(self):
         app = self.app
         if app.state.connected:
-            app.engine.post("capture", 16384, *app._capture_settings)
+            app.engine.post("capture", app.state.profile.capture_samples, *app._capture_settings)
             app.say("capturing...")
         else:
             app.say("no radio to capture from")

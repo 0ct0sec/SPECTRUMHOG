@@ -108,6 +108,10 @@ def rx_clamp(mhz: float, direction: float = 0, windows=RX_WINDOWS) -> float:
     return mhz
 
 
+# SigMF datatype -> dataset extension and bytes per complex sample.
+CAPTURE_FORMATS = {"ci8": (".cs8", 2), "ci16_le": (".cs16", 4)}
+
+
 def tuned_mhz(mhz: float, profile=C5_PROFILE):
     """Use the receiver's frequency precision without binary float drift."""
     value = round(float(mhz), profile.frequency_digits)
@@ -1353,7 +1357,7 @@ class Engine(threading.Thread):
                 return False
             if cmd == "capture":
                 self._stop_streams()
-                n = int(args[0]) if args else 16384
+                n = int(args[0]) if args else s.profile.capture_samples
                 with self.lock:
                     centre = tuned_mhz(args[1] if len(args) > 1 else s.centre_mhz, s.profile)
                     rate = int(args[2]) if len(args) > 2 else 0 if s.mode == "ADSB" else s.rate
@@ -3055,8 +3059,13 @@ class Engine(threading.Thread):
 
     def _save_capture(self, cap, captured_at):
         s = self.state
-        if not s.profile.raw_capture or len(cap.iq) != cap.n * 2:
-            raise HogError("CS8 recording requires exactly two signed bytes per complex sample")
+        datatype = getattr(cap, "datatype", "ci8")
+        if datatype not in CAPTURE_FORMATS:
+            raise HogError("unsupported capture datatype %s" % datatype)
+        extension, sample_bytes = CAPTURE_FORMATS[datatype]
+        if not s.profile.raw_capture or len(cap.iq) != cap.n * sample_bytes:
+            raise HogError("%s recording requires exactly %d bytes per complex sample" % (
+                extension[1:].upper(), sample_bytes))
         os.makedirs("captures", exist_ok=True)
         stamp = captured_at.strftime("%Y%m%d-%H%M%S")
         stem = os.path.join("captures", "hog_%sMHz_%sMSps_%s" % (format(cap.mhz, ".9g"), format(cap.rate_hz / 1_000_000, "g"), stamp))
@@ -3067,11 +3076,11 @@ class Engine(threading.Thread):
             if os.path.exists(base + ".sigmf-meta"):
                 continue
             try:
-                data_file = open(base + ".cs8", "xb")
+                data_file = open(base + extension, "xb")
                 break
             except FileExistsError:
                 continue
-        created = [base + ".cs8"]
+        created = [base + extension]
         saved = False
         try:
             with data_file as f:
@@ -3079,8 +3088,10 @@ class Engine(threading.Thread):
             description = s.profile.capture_description
             if s.profile.key == "aiov2" and s.freq_correction_ppm is not None:
                 description += " Frequency correction: %+d ppm (librtlsdr)." % s.freq_correction_ppm
-            meta = {"global": {"core:datatype": "ci8", "core:sample_rate": cap.rate_hz, "core:version": "1.0.0",
-                               "core:dataset": os.path.basename(base + ".cs8"),
+            if getattr(cap, "note", ""):
+                description += " " + cap.note
+            meta = {"global": {"core:datatype": datatype, "core:sample_rate": cap.rate_hz, "core:version": "1.0.0",
+                               "core:dataset": os.path.basename(base + extension),
                                "core:description": description,
                                "core:hw": s.device},
                     "captures": [{"core:sample_start": 0, "core:frequency": cap.mhz * 1e6,
@@ -3103,5 +3114,5 @@ class Engine(threading.Thread):
                     except OSError as exc:
                         self.log("cannot remove incomplete capture %s: %s" % (path, exc))
         with self.lock:
-            s.last_capture = base + ".cs8"
-        self.log("captured %d samples to %s" % (cap.n, base + ".cs8"))
+            s.last_capture = base + extension
+        self.log("captured %d samples to %s" % (cap.n, base + extension))

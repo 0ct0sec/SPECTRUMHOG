@@ -273,6 +273,34 @@ class SnapshotDSPTests(unittest.TestCase):
         with self.assertRaises(HogError):
             snapshot_spectrum(snapshot, 333, 1)
 
+    def test_capture_is_one_whole_cs16_snapshot_with_its_identity(self):
+        transport = Mock(bytes_in=0)
+        transport.configure.return_value = 5500.0
+        transport.snapshot.return_value = assembled()
+        radio = MediaTekRadio("wlan1", transport=transport)
+        radio.open()
+        radio.set_freq(5500)
+        samples = assembled().samples
+        profile = replace(PROFILE, capture_samples=samples)
+        radio.profile = profile
+        capture = radio.capture(samples, 0)
+        self.assertEqual((capture.n, capture.datatype, capture.mhz, capture.rate_hz),
+                         (samples, "ci16_le", 5500.0, 80_003_200))
+        self.assertEqual(capture.iq, assembled().iq)
+        self.assertEqual(len(capture.iq), samples * 4)
+        self.assertIn("not contiguous", capture.note)
+        self.assertIn("generation %d" % assembled().generation, capture.note)
+        for arguments in ((samples - 1, 0), (samples, 1)):
+            with self.assertRaises(HogError):
+                radio.capture(*arguments)
+        transport.snapshot.return_value = replace(assembled(), frequency_khz=5510000)
+        with self.assertRaises(HogProtocolError):
+            radio.capture(samples, 0)
+        transport.snapshot.return_value = replace(assembled(), valid_bits=16)
+        with self.assertRaises(HogProtocolError):
+            radio.capture(samples, 0)
+        self.assertEqual(PROFILE.capture_samples, 8192)
+
     def test_radio_exposes_only_snapshot_capabilities_and_current_tuning(self):
         transport = Mock(bytes_in=1234)
         transport.configure.return_value = 5500.0
@@ -282,7 +310,7 @@ class SnapshotDSPTests(unittest.TestCase):
         radio.set_freq(5500)
         spectrum = radio.spec(0, 1024, 2)
         self.assertEqual(spectrum.mhz, 5500)
-        self.assertFalse(PROFILE.raw_capture)
+        self.assertTrue(PROFILE.raw_capture)
         self.assertFalse(PROFILE.gain_control)
         self.assertEqual(PROFILE.modes, ("PANO", "LIVE"))
         self.assertEqual(radio.hog_status()["samples"], 2048)

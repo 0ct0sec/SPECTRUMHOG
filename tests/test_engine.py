@@ -552,6 +552,34 @@ class CaptureFileTests(unittest.TestCase):
                 self.assertEqual(meta["global"]["core:dataset"], path.name)
                 self.assertEqual(meta["captures"][0]["core:datetime"], "2026-10-26T12:34:56.123456Z")
 
+    def test_sixteen_bit_snapshot_saves_cs16_with_its_datatype_and_note(self):
+        from hog.mediatek import PROFILE as MEDIATEK
+        eng = self.engine()
+        eng.state.profile = MEDIATEK
+        eng.state.centre_mhz = 5530
+        iq = bytes(range(16))
+        eng.radio.capture = Mock(return_value=Capture(4, 80_003_200, 5530.0, iq, datatype="ci16_le",
+                                                      note="Lane 0; snapshots are not contiguous."))
+        with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory):
+            eng._capture(4, 5530, 0)
+            path = Path(eng.state.last_capture)
+            self.assertEqual(path.suffix, ".cs16")
+            self.assertEqual(path.read_bytes(), iq)
+            meta = json.loads(path.with_suffix(".sigmf-meta").read_text())
+            self.assertEqual(meta["global"]["core:datatype"], "ci16_le")
+            self.assertEqual(meta["global"]["core:sample_rate"], 80_003_200)
+            self.assertEqual(meta["global"]["core:dataset"], path.name)
+            self.assertIn("MT7921 RAW80", meta["global"]["core:description"])
+            self.assertIn("not contiguous", meta["global"]["core:description"])
+            self.assertEqual(meta["captures"][0]["core:frequency"], 5530e6)
+            # A byte count that is not four per sample, or an unknown datatype, saves nothing.
+            for bad in (Capture(4, 80_003_200, 5530.0, iq[:8], datatype="ci16_le"),
+                        Capture(4, 80_003_200, 5530.0, iq, datatype="cf32_le")):
+                eng.radio.capture = Mock(return_value=bad)
+                with self.assertRaises(HogError):
+                    eng._capture(4, 5530, 0)
+            self.assertEqual(len(list(Path("captures").iterdir())), 2)
+
     def test_existing_metadata_is_not_overwritten_even_without_a_dataset(self):
         eng = self.engine()
         when = datetime(2026, 10, 26, 12, 34, 56, tzinfo=timezone.utc)

@@ -628,8 +628,8 @@ class WorkspaceEngineTests(unittest.TestCase):
             engine._wifi_hop_round()
         self.assertEqual(radio.wifi[-2:], [(5530, 80, 3), (5530, 80, 3)])
         self.assertIn("holding 5560 MHz", state.survey_scope)
-        self.assertTrue(engine._apply("wifi_select", (0,)))            # resume hopping the band
-        self.assertEqual((state.survey_band, state.survey_channel), (5, 0))
+        self.assertTrue(engine._apply("wifi_select", (0,)))            # resume the scope that was hopping
+        self.assertEqual((state.survey_band, state.survey_channel), (0, 0))
         self.assertFalse(engine._apply("wifi_select", (5955,)))        # 6 GHz is not tunable here
         self.assertIn("2.4 or 5 GHz", state.error)
 

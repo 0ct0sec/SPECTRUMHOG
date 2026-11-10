@@ -1815,7 +1815,8 @@ class App(WorkspaceViews):
         if "HF_DIRECT" in radio_caps and mode == "LIVE" and centre < 28.8 and not paused:
             right = "HF direct"
         if mode == "VTX" and not paused:
-            right = "video gain %s" % ("--" if vtx_gain is None else vtx_gain)
+            right = "line sync per capture" if profile.key == "mediatek" else (
+                "video gain %s" % ("--" if vtx_gain is None else vtx_gain))
         if (mode in AUDIO_MODES or mode == "ADSB" and aircraft_listen) and not paused:
             right = "MUTED" if fm_muted else "volume %d%%" % round(fm_volume * 100)
             if recording:

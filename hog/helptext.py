@@ -28,10 +28,12 @@ AC1200_NOTES = (
     "BW is the advertised channel width in MHz when available; -- means unknown. It is not a measured spectrum width.",
     "One scan runs at startup. Press 5 to refresh; results stay visible between scans.",
     "S chooses band, channel and requested dwell. The driver and country rules limit channels and timing.",
-    "W opens the complete network list. Enter scans only the selected network's frequency.",
+    "SECURITY, STD and STA are what each network advertises; STA with * is the station count the network reports about itself.",
+    "Enter opens the highlighted network's details; t scans only its channel. W opens the complete network list.",
+    "4 lists Bluetooth LE advertisers heard by the card's own controller: a passive scan through a sudo -n relay that never pairs or connects. Private addresses change, so one device can appear as several rows.",
     "2.4, 5 and 6 GHz channel numbers overlap; MHz identifies the band unambiguously.",
     "The scan preserves interface mode and network configuration; it does not associate with a network.",
-    "No raw I/Q or FFT is available through this driver. BLE and VTX decoding remain legacy C5 functions.",
+    "No raw I/Q or FFT is available through this driver. Spectrum, stations and video need the snapshot session (tools/mediatek_session.py).",
     "A quiet scan means no advertisements observed in that scan's scope, not an empty RF band.",
 )
 DUAL_RADIO_NOTES = (
@@ -48,13 +50,18 @@ ROUTED_RADIO_NOTES = (
     "Saved Wi-Fi observations remain readable between scans; their timestamp is the last completed survey.",
 )
 MEDIATEK_NOTES = (
-    "RAW80 captures one frozen ring at a time. Gaps between snapshots can hide short transmissions.",
+    "Each capture is one frozen ring. Gaps between snapshots can hide short transmissions.",
     "The host FFT uses the reported sample rate, approximately 80.0032 MS/s, and one receive lane.",
     "Levels are uncalibrated 14-bit dBFS. They are not C5 gain indices or calibrated dBm.",
     "Capture saves one frozen ring as CS16 with SigMF metadata: 8192 samples, about 102 microseconds, 14 valid bits. It is not a continuous recording.",
     "The experimental driver must open idle in snapshot-only mode; stock drivers cannot provide this data.",
     "The 5 GHz panorama stitches fifteen 60 MHz tiles, one snapshot each, from 5035 to 5935 MHz; LIVE shows one 80 MHz snapshot.",
-    "Raw recording, selectable gain, BLE and VTX are unavailable.",
+    "2.4 GHz (driver ABI 2) stitches two 40 MHz tiles from 2402 to 2482 MHz; the channel is widened for each capture, which takes about a quarter of a second.",
+    "Wi-Fi (5) hops the control channels and lists networks and, with Tab, stations from monitor frames; t holds one channel. A station's level is that of its own frames; -- means only its network addressed it.",
+    "Bluetooth (4) lists advertisers heard by the card's own controller in a passive scan; a controller cannot see connections.",
+    "Video (6) measures line sync in each 410 microsecond capture and shows the sampled lines in arrival order. A capture has no usable time stamp, so there is no picture.",
+    "2.4 GHz captures are tested for LoRa chirps. ELRS? needs chirps on four or more of its channels and remains an inference.",
+    "Selectable gain is unavailable: captures run under the chip's AGC.",
     "With an AIO v2 detected, --radio mediatek registers both receivers: frequency entry and band keys choose the receiver; the previous one stops first.",
     "Automatic routes must be validated on the adapter. Wi-Fi scan bands do not establish raw-I/Q coverage.",
 )
@@ -71,7 +78,7 @@ AIO_NOTES = (
     "Auto gain: hog steps the tuner from the I/Q level on audio and aircraft streams (the title shows auto xx dB); snapshot modes use the hardware AGC.",
     "AFC: voice channels are tuned digitally onto their carrier; measured offsets estimate the receiver's ppm error, shown in radio diagnostics.",
     "Voice WAV recordings skip closed squelch.",
-    "Use --radio ac1200 for passive Wi-Fi surveys. BLE and VTX decoding need the legacy C5.",
+    "Use --radio ac1200 for passive Wi-Fi surveys and the Bluetooth device list; its snapshot session adds 2.4 and 5 GHz spectrum, stations and video sync.",
     "Startup: --serial SERIAL, --ppm N; --list-devices.",
 )
 AIRCRAFT_NOTES = (
@@ -227,12 +234,14 @@ def reference_contexts(profile, *, wifi_enabled=False):
             continue  # The video controller owns its input.
         yield mode, Snapshot(profile=profile, mode=mode, band=profile.default_band, wifi_enabled=wifi_enabled)
     if profile.key == 'ac1200':
-        for owner in ('features', 'log', 'radio', 'survey', 'aps', 'help'):
+        for owner in ('features', 'log', 'radio', 'survey', 'aps', 'details', 'help'):
             yield owner, Snapshot(profile=profile, mode='WIFI', owner=owner, band=profile.default_band)
         return
     if profile.key == 'mediatek':
-        for owner in ('features', 'signals', 'signal_info', 'log', 'radio', 'capture', 'help', 'frequency'):
+        for owner in ('features', 'signals', 'signal_info', 'log', 'radio', 'capture', 'survey', 'aps',
+                      'details', 'help', 'frequency'):
             yield owner, Snapshot(profile=profile, mode='LIVE', owner=owner, band=profile.default_band)
+        yield 'vtx', Snapshot(profile=profile, mode='VTX', owner='vtx', band=profile.default_band)
         return
     ordinary = [('features', 'PANO'), ('signals', 'LIVE'), ('signal_info', 'LIVE'),
                 ('log', 'LIVE'), ('radio', 'LIVE'), ('capture', 'LIVE'), ('help', 'LIVE')]

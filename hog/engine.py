@@ -441,6 +441,7 @@ class Engine(threading.Thread):
         self.bluetooth_worker = None
         self._wifi_hop_index = 0
         self._wifi_hop_key = None
+        self._wifi_scope_before_hold = None
         self._vtx_watch = None
         self._vtx_group = 0
         self._vtx_pass = 0
@@ -867,6 +868,12 @@ class Engine(threading.Thread):
                     self.state.error = "Select a 2.4 or 5 GHz Wi-Fi channel"
                 return False
             with self.lock:
+                if channel and not self.state.survey_channel:
+                    self._wifi_scope_before_hold = self.state.survey_band
+                elif not channel:
+                    # Releasing a hold returns to the scope that was hopping.
+                    band = self._wifi_scope_before_hold if self._wifi_scope_before_hold is not None else band
+                    self._wifi_scope_before_hold = None
                 self.state.survey_band, self.state.survey_channel = band, channel
             return True
         if cmd == "control":
@@ -1182,7 +1189,7 @@ class Engine(threading.Thread):
                         self._vtx_group = self._vtx_pass = 0
                         s.vtx_scanning = True
                         s.vtx_scan_position, s.vtx_scan_total = 1, len(vtxsnap.scan_groups())
-                        s.vtx_frequency = s.centre_mhz
+                        s.vtx_frequency = s.vtx_lo_mhz = s.centre_mhz
                     s.wf_acc = None
                 return True
             if cmd == "vtx_close":
@@ -3182,6 +3189,7 @@ class Engine(threading.Thread):
                 self._vtx_pass += 1
             with self.lock:
                 s.vtx_hits = tuple(sorted(hits.values()))
+                s.vtx_lo_mhz = centre
                 s.vtx_scan_position = self._vtx_group % len(groups) + 1
                 s.vtx_scan_total = len(groups)
                 if found is not None and s.vtx_scanning:

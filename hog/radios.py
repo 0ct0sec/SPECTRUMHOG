@@ -42,6 +42,10 @@ class RadioProfile:
     # Bands the two panorama keys select, when they are not the default band
     # and "5" (the C5 layout).
     band_keys: tuple = ()
+    # (low, high) MHz in which a video carrier is watched at its exact offset
+    # inside a capture, so it need not sit on the tuning grid. Empty: video
+    # tunes like everything else.
+    video_window: tuple = ()
 
     def grid_snap(self, mhz):
         """The nearest tunable grid frequency (the value itself without a grid)."""
@@ -57,6 +61,12 @@ class RadioProfile:
         low, high = min(self.rx_windows, key=lambda window: max(window[0] - mhz, mhz - window[1], 0.0))
         centre = self.grid_snap(min(max(mhz, low), high))
         return centre if self.supports_frequency(centre) else None
+
+    def supports_video(self, mhz):
+        """A frequency the video view can watch."""
+        if self.video_window:
+            return math.isfinite(mhz) and self.video_window[0] <= mhz <= self.video_window[1]
+        return self.supports_frequency(mhz)
 
     def supports_frequency(self, mhz):
         return (math.isfinite(mhz) and any(low <= mhz <= high for low, high in self.rx_windows)

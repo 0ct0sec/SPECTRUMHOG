@@ -102,10 +102,6 @@ class MonitorWorker(threading.Thread):
             except OSError:
                 pass
 
-    def clear(self):
-        """Forget every observation (a new scan scope starts from nothing)."""
-        self._clear = True
-
     def _status(self, **values):
         with self.lock:
             self.state.wifi_monitor = {**self.state.wifi_monitor, **values}
@@ -147,10 +143,6 @@ class MonitorWorker(threading.Thread):
                         self.observatory.packet(packet, wall)
                     if stream.linktype is not None and not self.state.wifi_monitor.get("source"):
                         self._status(source=label, running=True, error="")
-                if getattr(self, "_clear", False):
-                    self._clear = False
-                    self.observatory = dot11.Observatory()
-                    mark_frames = 0
                 if now - published >= PUBLISH_S:
                     if now - marked >= 1.0:
                         rate = (self.observatory.frames - mark_frames) / (now - marked)
@@ -177,6 +169,11 @@ class MonitorWorker(threading.Thread):
             except (OSError, ValueError):
                 detail = []
             problem = detail[-1] if detail else "%s stopped" % label
+        for pipe in (process.stdout, process.stderr):
+            try:
+                pipe.close()
+            except OSError:
+                pass
         return clean_text(problem, 200)
 
     def run(self):

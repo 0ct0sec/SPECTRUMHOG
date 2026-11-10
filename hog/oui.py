@@ -63,6 +63,11 @@ def _load() -> dict:
         return _table
 
 
+def preload() -> None:
+    """Read the registry now, in a thread that holds no shared lock."""
+    _load()
+
+
 def is_local(mac: str) -> bool:
     """True for locally administered addresses, which most randomised ones are."""
     try:

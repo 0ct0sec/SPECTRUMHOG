@@ -57,6 +57,17 @@ BSS 02:aa:bb:cc:00:02(on wlan1)
 \tSSID: cafe
 \tSupported rates: 1.0* 2.0* 5.5* 11.0*
 """
+ENTERPRISE = """BSS 02:aa:bb:cc:00:0%d(on wlan1)
+\tfreq: 5180
+\tcapability: ESS Privacy (0x0011)
+\tsignal: -60.00 dBm
+\tSSID: campus
+\tSupported rates: 6.0* 9.0
+\tRSN:\t * Version: 1
+\t\t * Group cipher: CCMP
+\t\t * Pairwise ciphers: CCMP
+\t\t * Authentication suites: %s
+"""
 
 AP1 = ("02:aa:bb:cc:00:01", 5500, -52.0, 80, "hangar")
 AP2 = ("02:aa:bb:cc:00:02", 2437, -80.0, 20, "cafe")
@@ -76,6 +87,17 @@ class ScanDetailTests(unittest.TestCase):
         second = details[("02:aa:bb:cc:00:02", 2437)]
         self.assertEqual((second["security"], second["standards"], second["stations"]), ("Open", ["b"], None))
         self.assertEqual(ac1200.parse_scan_details("garbage\n\tfreq: x\n"), {})
+
+    def test_authentication_suites_with_spaces_in_their_names_are_read_whole(self):
+        cases = (("IEEE 802.1X", "WPA2-EAP"), ("IEEE 802.1X FT/IEEE 802.1X", "WPA2-EAP"),
+                 ("IEEE 802.1X/SHA-256", "WPA2-EAP"), ("IEEE 802.1X/SUITE-B-192", "WPA3-EAP"),
+                 ("PSK FT/PSK", "WPA2"), ("SAE FT/SAE", "WPA3"), ("PSK SAE", "WPA2/3"), ("OWE", "OWE"),
+                 ("SAE-EXT-KEY", "WPA3"), ("FILS/SHA-256", "WPA2-EAP"),
+                 ("00-0f-ac:20", "RSN"))                                 # unnamed suite: protected, never WEP
+        for number, (suites, label) in enumerate(cases):
+            with self.subTest(suites=suites):
+                details = ac1200.parse_scan_details(ENTERPRISE % (number % 10, suites))
+                self.assertEqual([info["security"] for info in details.values()], [label])
 
 
 def station(mac, bssid="02:aa:bb:cc:00:01", signal=-60.0, **changes):
@@ -197,6 +219,27 @@ class WorkspaceViewTests(unittest.TestCase):
         self.assertEqual((MEDIATEK_PROFILE.nearest_centre(2300.0), MEDIATEK_PROFILE.nearest_centre(4000.0),
                           MEDIATEK_PROFILE.nearest_centre(6100.0), MEDIATEK_PROFILE.nearest_centre(float("nan"))),
                          (2422.0, 5035.0, 5965.0, None))
+
+    def test_tab_leaves_the_bluetooth_table_and_video_takes_a_carrier_between_steps(self):
+        app = self.app(mode="BLE")
+        app.handle_key("TAB")
+        self.assertEqual(list(app.engine.cmds.queue), [("control", ("TAB",))])
+        self.assertEqual(app._input_mode(), "PANO")
+        app = self.app(mode="VTX")
+        app.state.receiver_profiles = (MEDIATEK_PROFILE,)
+        app.open_overlay("vtx")
+        app.engine.cmds.queue.clear()
+        app.handle_key("f")
+        for key in "5658":
+            app.handle_key(key)
+        app.handle_key("ENTER")
+        self.assertIsNone(app.tune_entry)
+        self.assertEqual(list(app.engine.cmds.queue), [("tune", (5658.0,))])
+        app.handle_key("f")
+        for key in "2437":
+            app.handle_key(key)
+        app.handle_key("ENTER")
+        self.assertIn("outside the receiver", app.tune_error)
 
     def test_stock_driver_table_has_details_but_no_station_view(self):
         app = self.app(AC1200_PROFILE, monitor=False)

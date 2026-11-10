@@ -256,14 +256,19 @@ only addressed by its network and never heard itself. `Enter` opens
 everything decoded about the highlighted row, including a network's
 stations. `t` holds the hop on the highlighted row's channel, which is how
 one network's stations fill in quickly; `t` again resumes the scope that was
-hopping. A 5 GHz channel is tuned as its 80 MHz block with that channel as
+hopping. A station is listed with a network once it exchanges frames with
+it; a probe response alone is not membership. From a spectrum view `W`
+lists the networks and `Enter` tunes to one; a 2.4 GHz channel beyond the
+capture centres (1, 2, 12 to 14) is shown from the nearest centre.
+A 5 GHz channel is tuned as its 80 MHz block with that channel as
 the control subchannel, so 20, 40 and 80 MHz frames can all be received.
 Frames with a failed checksum are never used, payloads are never inspected,
 and 6 GHz is outside this driver's tuning plan (the stock-driver survey
 covers it).
 
-**Bluetooth.** `4` starts a passive LE scan on the card's own controller the
-first time it opens, and the list keeps filling while other views are open.
+**Bluetooth.** A passive LE scan on the card's own controller starts with
+the session (on the stock driver, the first time `4` opens), and the list
+keeps filling while other views are open.
 The scan runs in `hog/hci_helper.py`, a standard-library relay started with
 `sudo -n python3 -I`; it sets passive scan parameters (extended scanning on
 1M and Coded PHY where the controller has it), copies report events to hog
@@ -273,7 +278,16 @@ not visible, and a phone's private address changes every few minutes.
 `Enter` shows the decoded advertisement; `r` restarts the scan after an
 error. `--bluetooth hciN` names another controller and `--bluetooth off`
 disables the scan; another controller is never taken implicitly. The same
-view works on the stock driver (`--radio ac1200`).
+view works on the stock driver (`--radio ac1200`). On a controller whose
+host was already scanning (for its paired devices), the relay takes the scan
+over and leaves a host-style scan running when it exits.
+
+The card's controller has a habit worth knowing: left idle for about two
+minutes it stops answering commands, and Linux recovers it by resetting the
+whole USB device, Wi-Fi included. The relay waits for the controller to
+return and asks again (about six seconds on the stock driver). A snapshot
+session cannot afford that reset, which is why its scan starts at once and
+keeps the controller busy; with `--bluetooth off` nothing is sent to it.
 
 **Video.** `6` opens scanning: five tunings hold all 39 presets, and every
 preset whose band rises above the noise is demodulated and searched for
@@ -285,8 +299,9 @@ sync-tip and blanking offsets, band level, and the lines sampled, newest
 last. It is not a picture. A capture lasts 410 microseconds (six lines) and
 carries no usable capture time, so a line's position in the frame is
 unknown; the transport cannot stream continuously over USB 2.0. `s` scans
-again, the arrows choose presets and single megahertz, `f` enters a
-frequency.
+again, `n` finds the next carrier upwards from the one being watched (and
+wraps), the arrows choose presets and single megahertz, `f` enters any
+frequency from 5040 to 5960 MHz.
 
 **ELRS-like links.** Every 2.4 GHz capture is tested for LoRa chirps at the
 ELRS bandwidth (812.5 kHz, spreading factors 5 to 9): a narrow signal that

@@ -22,13 +22,14 @@ from .proto import clean_text
 AP_EXPIRE_S = 180.0
 STATION_EXPIRE_S = 300.0
 MAX_STATIONS = 2048
+MAX_APS = 1024
 MAX_PROBES = 8
 # (size, alignment) of the radiotap fields in the first presence word.
 _RADIOTAP_FIELDS = ((8, 8), (1, 1), (1, 1), (4, 2), (2, 2), (1, 1), (1, 1), (2, 2), (2, 2), (2, 2),
                     (1, 1), (1, 1), (1, 1), (1, 1), (2, 2), (2, 2), (1, 1), (1, 1), (8, 4), (3, 1),
                     (8, 4), (12, 2), (12, 8), (12, 2), (12, 2), (6, 2), (1, 1), (4, 2))
 _AKM = {1: "EAP", 2: "PSK", 3: "EAP", 4: "PSK", 5: "EAP", 6: "PSK", 8: "SAE", 9: "SAE", 11: "EAP192",
-        12: "EAP192", 13: "EAP192", 18: "OWE", 24: "SAE", 25: "SAE"}
+        12: "EAP192", 13: "EAP192", 14: "EAP", 15: "EAP", 16: "EAP", 17: "EAP", 18: "OWE", 24: "SAE", 25: "SAE"}
 _CIPHERS = {1: "WEP40", 2: "TKIP", 4: "CCMP", 5: "WEP104", 8: "GCMP", 9: "GCMP-256", 10: "CCMP-256"}
 _SUBTYPES = {(0, 0): "assoc-req", (0, 1): "assoc-resp", (0, 2): "reassoc-req", (0, 3): "reassoc-resp",
              (0, 4): "probe-req", (0, 5): "probe-resp", (0, 8): "beacon", (0, 10): "disassoc",
@@ -256,6 +257,10 @@ def security_label(details: dict, privacy: bool) -> str:
             return "OWE"
         if psk:
             return "WPA/WPA2" if details["wpa1"] else "WPA2"
+    if details["rsn"]:
+        # Protected by a key management suite this table does not name (DPP,
+        # a vendor's): the network is not open and certainly not WEP.
+        return "RSN"
     if details["wpa1"]:
         return "WPA"
     if details["ssid"] is None and not details["rates"]:
@@ -328,6 +333,11 @@ class Observatory:
         key = mac(bssid)
         entry = self.aps.get(key)
         if entry is None:
+            if len(self.aps) >= MAX_APS:
+                # Invented networks (a beacon flood) are heard once or twice
+                # each; the ones that keep beaconing stay.
+                weakest = min(self.aps, key=lambda name: (self.aps[name]["frames"], self.aps[name]["last"]))
+                del self.aps[weakest]
             entry = self.aps[key] = {"bssid": key, "mhz": radio["mhz"], "signal": None, "first": now,
                                      "last": now, "beacons": 0, "frames": 0, "ssid": "", "width": 0,
                                      "details": {}, "vendor": oui.vendor(key)}
@@ -365,15 +375,27 @@ class Observatory:
             entry["bssid"] = mac(bssid)
         return entry
 
-    def _addressed(self, address: bytes, bssid: bytes, radio: dict, now: float) -> None:
-        """A station an access point transmitted to; its own level is unknown."""
+    def _addressed(self, address: bytes, bssid: bytes, radio: dict, now: float, *, member: bool = True) -> None:
+        """A station an access point transmitted to; its own level is unknown.
+
+        ``member`` is False for frames any station in range can be sent (a
+        probe response answers a scan): they show the station exists, not
+        which network it belongs to.
+        """
         if is_group(address) or is_group(bssid):
             return
         entry = self._station(address, now)
         entry["last"] = now
         entry["frames"] += 1
-        entry["bssid"] = mac(bssid)
+        if member:
+            entry["bssid"] = mac(bssid)
         entry["mhz"] = radio["mhz"] or entry["mhz"]
+
+    def _left(self, address: bytes, bssid: bytes) -> None:
+        """A deauthentication or disassociation ends the station's membership."""
+        entry = self.stations.get(mac(address))
+        if entry is not None and entry["bssid"] == mac(bssid):
+            entry["bssid"] = ""
 
     def frame(self, radio: dict, header: dict, now: float) -> None:
         kind, subtype = header["type"], header["subtype"]
@@ -399,13 +421,20 @@ class Observatory:
                 details["interval_tu"] = interval
                 details["uptime_s"] = timestamp / 1e6
                 details["ibss"] = bool(capability & 2)
-                # A probe response can omit what the beacon carries (TIM, load).
+                # A beacon is the network's whole statement, so what it stops
+                # advertising (a load of zero, WPS switched off) goes. A probe
+                # response can omit what the beacon carries (TIM, load), and a
+                # hidden network's beacon omits the name its response gave.
                 merged = dict(entry["details"])
                 merged.update({key: value for key, value in details.items()
-                               if value not in (None, "", [], {}, 0, False) or key not in merged})
+                               if (name == "beacon" and key != "ssid") or key not in merged
+                               or value not in (None, "", [], {}, 0, False)})
+                # The label follows what is known of the network, not what
+                # this one frame happened to carry.
+                merged["security"] = security_label(merged, bool(capability & 0x10))
                 entry["details"] = merged
                 if name == "probe-resp":
-                    self._addressed(addr1, addr3, radio, now)
+                    self._addressed(addr1, addr3, radio, now, member=False)
             elif name == "probe-req":
                 self.kinds["probe"] += 1
                 station = self._heard(addr2, radio, now)
@@ -420,10 +449,15 @@ class Observatory:
                 self.kinds["other"] += 1
                 # Auth, action, deauth and the responses run in both
                 # directions; the BSSID field says which end is the network.
+                leaving = name in ("deauth", "disassoc")
                 if addr2 == addr3:
-                    self._addressed(addr1, addr3, radio, now)
+                    self._addressed(addr1, addr3, radio, now, member=not leaving)
+                    if leaving:
+                        self._left(addr1, addr3)
                 elif addr1 == addr3:
-                    self._heard(addr2, radio, now, addr3)
+                    self._heard(addr2, radio, now, None if leaving else addr3)
+                    if leaving:
+                        self._left(addr2, addr3)
             return
         if kind == 2:
             self.kinds["data"] += 1

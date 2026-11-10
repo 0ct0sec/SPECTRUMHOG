@@ -235,7 +235,11 @@ def parse_scan(output: str, *, frequencies=None, max_age_ms: float | None = None
 _AKM_NAMES = {"PSK": "PSK", "FT/PSK": "PSK", "PSK/SHA-256": "PSK", "SAE": "SAE", "FT/SAE": "SAE",
               "SAE-EXT-KEY": "SAE", "FT/SAE-EXT-KEY": "SAE", "OWE": "OWE", "IEEE 802.1X": "EAP",
               "FT/IEEE 802.1X": "EAP", "IEEE 802.1X/SHA-256": "EAP", "IEEE 802.1X/SUITE-B": "EAP192",
-              "IEEE 802.1X/SUITE-B-192": "EAP192"}
+              "IEEE 802.1X/SUITE-B-192": "EAP192", "FT/IEEE 802.1X/SHA-384": "EAP192",
+              "FILS/SHA-256": "EAP", "FILS/SHA-384": "EAP", "FT-FILS/SHA-256": "EAP", "FT-FILS/SHA-384": "EAP"}
+# iw separates the suites with spaces and "IEEE 802.1X" contains one, so the
+# names are matched whole, longest first.
+_AKM_TOKEN = re.compile("|".join(re.escape(name) for name in sorted(_AKM_NAMES, key=len, reverse=True)))
 
 
 def parse_scan_details(output: str) -> dict:
@@ -324,9 +328,9 @@ def parse_scan_details(output: str) -> dict:
                     info["roaming"].append("v")
             if section in ("rsn", "wpa"):
                 if "authentication suites:" in lower:
-                    for name in re.split(r"\s+", text.split(":", 1)[1].strip()):
-                        akm = _AKM_NAMES.get(name.upper())
-                        if akm and akm not in info["akm"]:
+                    for name in _AKM_TOKEN.findall(text.split(":", 1)[1].upper()):
+                        akm = _AKM_NAMES[name]
+                        if akm not in info["akm"]:
                             info["akm"].append(akm)
                 elif "pairwise ciphers:" in lower or "group cipher:" in lower:
                     for name in text.split(":", 1)[1].split():

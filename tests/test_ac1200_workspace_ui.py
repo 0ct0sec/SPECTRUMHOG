@@ -174,6 +174,30 @@ class WorkspaceViewTests(unittest.TestCase):
         app.handle_key("t")
         self.assertEqual(list(app.engine.cmds.queue), [("wifi_select", (0,))])
 
+    def test_enter_in_the_network_panel_shows_edge_channels_from_the_nearest_centre(self):
+        # The frame receiver hears channels 1 to 13; captures centre on 2422 to 2462 MHz.
+        cases = ((2412, 2422), (2417, 2422), (2467, 2462), (2472, 2462), (2484, 2462), (2437, 2437), (5500, 5500))
+        for mhz, tuned in cases:
+            with self.subTest(mhz=mhz):
+                app = self.app(mode="LIVE")
+                app.state.aps = [("02:aa:bb:cc:00:09", mhz, -50.0, 20, "edge")]
+                app.open_overlay("aps")
+                app.handle_key("ENTER")
+                self.assertEqual(list(app.engine.cmds.queue), [("tune", (tuned,))])
+                self.assertIsNone(app.panel)
+                self.assertEqual("%d MHz is in view" % mhz in app.toast, mhz != tuned)
+        app = self.app(mode="LIVE")
+        app.state.aps = [("02:aa:bb:cc:00:09", 6115, -50.0, 80, "six")]
+        app.open_overlay("aps")
+        app.handle_key("ENTER")
+        self.assertTrue(app.engine.cmds.empty())
+        self.assertIn("outside the receiver", app.toast)
+        context = actions.snapshot(app, owner="aps")
+        self.assertEqual(actions.value(actions.resolve(context, "ENTER").label, context), "Tune selected row")
+        self.assertEqual((MEDIATEK_PROFILE.nearest_centre(2300.0), MEDIATEK_PROFILE.nearest_centre(4000.0),
+                          MEDIATEK_PROFILE.nearest_centre(6100.0), MEDIATEK_PROFILE.nearest_centre(float("nan"))),
+                         (2422.0, 5035.0, 5965.0, None))
+
     def test_stock_driver_table_has_details_but_no_station_view(self):
         app = self.app(AC1200_PROFILE, monitor=False)
         text = self.text(app)

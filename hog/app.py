@@ -454,7 +454,7 @@ class App(WorkspaceViews):
         with self.lock:
             s = self.state
             band, channel, dwell = s.survey_band, s.survey_channel, s.survey_dwell_ms
-            native = s.profile.key == "ac1200" or s.wifi_enabled
+            native = actions.scan_on_enter(s.profile, s.wifi_enabled)
             hopping = s.profile.key == "mediatek"
             supported = hopping or "SURVEYCHAN" in (s.wifi_caps if s.wifi_enabled else s.radio_caps)
             connected = s.wifi_connected if s.wifi_enabled else s.connected
@@ -750,7 +750,7 @@ class App(WorkspaceViews):
         if body_width >= 55:
             lines = ["%-17s %6s %5s %4s  %s" % ("BSSID", "MHz", "dBm", "BW", "SSID")]
             lines += ["%-17s %6d %5d %4s  %s" % (
-                a[0], a[1], a[2], "--" if (self.state.profile.key in ("ac1200", "mediatek") or self.state.wifi_enabled) and not a[3] else a[3], a[4])
+                a[0], a[1], a[2], "--" if actions.native_wifi(self.state.profile, self.state.wifi_enabled) and not a[3] else a[3], a[4])
                       for a in self.panel.items]
         else:
             lines = [" MHz  dBm SSID"]
@@ -1146,6 +1146,21 @@ class App(WorkspaceViews):
         self.engine.post("tune", mhz)
         self.say("tune %s" % widgets.fmt_mhz(mhz, profile.frequency_digits))
         return True
+
+    def _tune_network(self, mhz: float):
+        """Show a network's channel. One outside the tuning windows (2.4 GHz
+        channels 1, 2 and 12 to 14 on the snapshot receiver) is shown from
+        the nearest centre whose capture still holds the whole channel."""
+        with self.lock:
+            profiles = self.state.receiver_profiles or (self.state.profile,)
+        if not any(profile.supports_frequency(mhz) for profile in profiles):
+            for profile in profiles:
+                centre = profile.nearest_centre(mhz)
+                half_span = min(profile.rates.values()) / 2e6
+                if centre is not None and abs(centre - mhz) + 11 <= half_span and self._tune_mhz(centre):
+                    self.say("tune %s - %d MHz is in view" % (widgets.fmt_mhz(centre, profile.frequency_digits), mhz))
+                    return True
+        return self._tune_mhz(mhz)
 
     def _tune_airband(self, mhz: float):
         """Change the aircraft-mode listening channel without touching 1090 MHz."""
@@ -2438,7 +2453,7 @@ class App(WorkspaceViews):
             self.engine.start()
             cleanup.callback(self.engine.join, timeout=3.0)
             try:
-                if survey and self.state.profile.key != "ac1200" and not self.state.wifi_enabled:
+                if survey and not actions.scan_on_enter(self.state.profile, self.state.wifi_enabled):
                     self.engine.post("mode", "WIFI")
                 if not self.headless:
                     cleanup.callback(self._restore_tty)

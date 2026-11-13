@@ -28,7 +28,7 @@ def markdown(receiver):
         '| --- | --- | --- | --- |',
     ]
     for (identity, keys, label, detail), contexts in rows.items():
-        context = 'All contexts' if identity == 'quit.global' else ', '.join(contexts)
+        context = 'All contexts' if identity in ('quit.global', 'display.redraw') else ', '.join(contexts)
         # Escape table separators while retaining literal terminal key names.
         key_text = ' / '.join('`%s`' % escape(key) for key in keys)
         lines.append('| %s | %s | %s | %s |' % (escape(context), key_text, escape(label), escape(detail)))

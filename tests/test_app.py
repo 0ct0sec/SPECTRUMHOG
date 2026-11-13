@@ -543,7 +543,7 @@ class AppTests(unittest.TestCase):
         self.assertEqual(app.overlay_kind, "help")
 
     def test_unsupported_terminal_keys_do_not_become_app_commands(self):
-        sequences = (b"\x1b[3~", b"\x1b[1;2C", b"\x1b[1;5D", b"\x1b[32;100R", b"\x1bO1;2P")
+        sequences = (b"\x1b[1;2C", b"\x1b[1;5D", b"\x1b[32;100R", b"\x1bO1;2P")
         for sequence in sequences:
             with self.subTest(sequence=sequence):
                 app = self.app()

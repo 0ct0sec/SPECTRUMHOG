@@ -15,6 +15,12 @@ from . import theme
 from .screen import Screen
 
 
+def frequency_entry(text: str, cursor: Optional[int] = None) -> str:
+    """Show the insertion point without hiding a frequency digit."""
+    cursor = len(text) if cursor is None else max(0, min(len(text), cursor))
+    return text[:cursor] + "_" + text[cursor:]
+
+
 def fmt_mhz(mhz: float, digits: int = 1) -> str:
     """Frequency for a readout. Whole megahertz stay whole; the axis is still MHz."""
     value = "%.*f" % (digits, mhz)
@@ -677,7 +683,7 @@ class VideoOverlay(Overlay):
             line(x + 2, y + h - 2, compact_rf, w - 4)
             footer = fit_hints(v.get("footer_hints", ()), w - 6, "  " if w >= 60 else " ")
         if v.get("tune_entry") is not None:
-            prompt = "Tune %s_ MHz / Enter OK / Esc cancel" % v["tune_entry"]
+            prompt = "Tune %s MHz / Enter OK / Esc cancel" % frequency_entry(v["tune_entry"], v.get("tune_cursor"))
             line(x + 2, y + 3, prompt.ljust(w - 4), w - 4, theme.VALUE)
             if v.get("tune_error"):
                 errors = textwrap.wrap(v["tune_error"], w - 4)[:2]

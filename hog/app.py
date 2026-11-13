@@ -35,12 +35,13 @@ RECEIVER_KEY_LIMIT = 64
 
 KEYMAP = {
     "\x1b[A": "UP", "\x1b[B": "DOWN", "\x1b[C": "RIGHT", "\x1b[D": "LEFT", "\x1b[H": "HOME", "\x1b[F": "END",
-    "\x1b[1~": "HOME", "\x1b[4~": "END", "\x1b[5~": "PGUP", "\x1b[6~": "PGDN", "\x1bOA": "UP", "\x1bOB": "DOWN",
+    "\x1b[1~": "HOME", "\x1b[3~": "DELETE", "\x1b[4~": "END", "\x1b[5~": "PGUP", "\x1b[6~": "PGDN", "\x1bOA": "UP", "\x1bOB": "DOWN",
     "\x1bOC": "RIGHT", "\x1bOD": "LEFT", "\x1bOH": "HOME", "\x1bOF": "END",
     "\x1bOP": "F1", "\x1bOQ": "F2", "\x1bOR": "F3", "\x1bOS": "F4", "\x1b[11~": "F1", "\x1b[12~": "F2",
     "\x1b[13~": "F3", "\x1b[14~": "F4", "\x1b[15~": "F5", "\x1b[17~": "F6", "\x1b[18~": "F7", "\x1b[19~": "F8",
     "\x1b[20~": "F9", "\x1b[21~": "F10", "\x1b": "ESC", "\r": "ENTER", "\n": "ENTER", "\t": "TAB", "\x7f": "BACKSPACE",
-    "\x03": "CTRL-C", "\x08": "BACKSPACE", "\x15": "CTRL-U", " ": "SPACE",
+    "\x03": "CTRL-C", "\x08": "BACKSPACE", "\x15": "CTRL-U", "\x0c": "CTRL-L", " ": "SPACE",
+    "\x1b[Z": "SHIFT-TAB",
     # The Linux console sends F1 to F5 with a second bracket.
     "\x1b[[A": "F1", "\x1b[[B": "F2", "\x1b[[C": "F3", "\x1b[[D": "F4", "\x1b[[E": "F5",
 }
@@ -786,6 +787,12 @@ class App(WorkspaceViews):
         """Keep one row per frozen network while making room for its name."""
         self.overlay.width = min(self.scr.w - 4, 80)
         body_width = self.overlay.width - 4
+        if not self.panel.items:
+            status = ("No networks observed in the last scan." if self.state.survey_time
+                      else "No survey yet.")
+            next_step = "Press U to scan." if self.state.wifi_enabled else "Esc, then 5 to scan."
+            self.overlay.lines = wrap_lines([status, "", next_step], body_width)
+            return
         if body_width >= 55:
             lines = ["%-17s %6s %5s %4s  %s" % ("BSSID", "MHz", "dBm", "BW", "SSID")]
             lines += ["%-17s %6d %5d %4s  %s" % (
@@ -794,11 +801,6 @@ class App(WorkspaceViews):
         else:
             lines = [" MHz  dBm SSID"]
             lines += ["%4d %4d %s" % (a[1], a[2], a[4] or "(hidden)") for a in self.panel.items]
-        if not self.panel.items:
-            if self.state.survey_time:
-                lines.append("No networks observed in the last scan.")
-            else:
-                lines.append("no survey yet: press 5")
         self.overlay.lines = lines
 
     def _refresh_signal_overlay(self):
@@ -807,8 +809,10 @@ class App(WorkspaceViews):
         body = width - 4
         self.overlay.width = width
         if not self.panel.items:
-            text = "Use spectrum mode for signals." if self.state.mode == "BLE" else "nothing above the noise floor"
-            self.overlay.lines = wrap_lines([text], body)
+            lines = (["Use spectrum mode for signals.", "", "Esc, then 3 for live spectrum."]
+                     if self.state.mode == "BLE" else
+                     ["Nothing above the noise floor.", "", "Esc, then s to refresh."])
+            self.overlay.lines = wrap_lines(lines, body)
             return
         header = "%2s %9s %-10s" % ("#", "MHz", "type")
         if body >= 40:
@@ -864,7 +868,8 @@ class App(WorkspaceViews):
                         connected=s.connected, paused=s.paused, gain=s.vtx_gain,
                         level=s.vtx_level_db, snr=s.vtx_snr_db,
                         measured_at=s.vtx_measured_at, demo=self.demo,
-                        error=s.error, tune_entry=self.tune_entry, tune_error=self.tune_error,
+                        error=s.error, tune_entry=self.tune_entry, tune_cursor=self.tune_cursor,
+                        tune_error=self.tune_error,
                         notice=self.toast if time.monotonic() < self.toast_until else "")
             best = s.vtx_scan_best
             if best:
@@ -1104,7 +1109,7 @@ class App(WorkspaceViews):
         panel.recall = dict(self._airband_recall)
         self.panel.painted = actions.painted_actions(controls, panel.recall)
         panel.height = len(panel.lines) + 4
-        panel.footer = ("MHz %s_ Enter/Esc" % self.tune_entry if self.tune_entry is not None
+        panel.footer = ("MHz %s Enter/Esc" % widgets.frequency_entry(self.tune_entry, self.tune_cursor) if self.tune_entry is not None
                         else "  ".join(text for text, _ in actions.panel_hints(controls)))
         panel.close_key = None if self.tune_entry is not None else actions.resolve(controls, "ESC").key
         if self.tune_entry is not None and self.tune_error:
@@ -1130,7 +1135,10 @@ class App(WorkspaceViews):
             title = "CHANNELS %d/%ds%s" % (count, int(measure.OCC_WINDOW_S),
                                           " incomplete" if incomplete else " spectra")
         if not chans:
-            lines = ["Use spectrum mode for channels."] if mode == "BLE" else ["no channels in this span"]
+            lines = (["Use spectrum mode for channels.", "", "Esc, then 3 for live spectrum."]
+                     if mode == "BLE" else
+                     ["No channels in this span.", "", "Esc, then 1 for a panorama."])
+            lines = wrap_lines(lines, self.overlay.width - 4)
         else:
             header = "%3s %4s %5s %5s %4s" if compact else "%4s %8s %7s %7s %5s"
             row = "%3d %4.0f %+5.0f %+5.0f %4s" if compact else "%4d %8.0f %+7.0f %+7.0f %5s"
@@ -1224,6 +1232,16 @@ class App(WorkspaceViews):
         self.say("listen %s" % airband_text(mhz))
         return True
 
+    @property
+    def tune_entry(self):
+        return self._tune_entry
+
+    @tune_entry.setter
+    def tune_entry(self, value):
+        # A fresh entry (including a supplied replacement) starts at its end.
+        self._tune_entry = value
+        self.tune_cursor = len(value) if value is not None else 0
+
     def _clear_tune_error(self):
         if self.tune_error and self.toast == self.tune_error:
             self.toast = ""
@@ -1259,6 +1277,9 @@ class App(WorkspaceViews):
             self.quit = True
             self._receiver_keys.clear()
             return
+        if key == "CTRL-L":
+            self.scr.invalidate()
+            return
         self._apply_resize()
         if self._receiver_request is not None and key == "q":
             self.quit = True
@@ -1287,6 +1308,7 @@ class App(WorkspaceViews):
             return
         self._flush_pointer_tune()
         if self.tune_entry is not None and (self.overlay is None or self.overlay_kind in ("vtx", "airband")):
+            cursor = self.tune_cursor
             if key == "ESC":
                 self.tune_entry = None
                 self._clear_tune_error()
@@ -1307,8 +1329,16 @@ class App(WorkspaceViews):
                     self._clear_tune_error()
                 else:
                     self.tune_error = self.toast
-            elif key == "BACKSPACE":
-                self.tune_entry = self.tune_entry[:-1]
+            elif key in ("LEFT", "RIGHT", "HOME", "END"):
+                self.tune_cursor = {"LEFT": max(0, cursor - 1), "RIGHT": min(len(self.tune_entry), cursor + 1),
+                                    "HOME": 0, "END": len(self.tune_entry)}[key]
+            elif key == "BACKSPACE" and cursor > 0:
+                self.tune_entry = self.tune_entry[:cursor - 1] + self.tune_entry[cursor:]
+                self.tune_cursor = cursor - 1
+                self._clear_tune_error()
+            elif key == "DELETE" and cursor < len(self.tune_entry):
+                self.tune_entry = self.tune_entry[:cursor] + self.tune_entry[cursor + 1:]
+                self.tune_cursor = cursor
                 self._clear_tune_error()
             elif key == "CTRL-U":
                 self.tune_entry = ""
@@ -1316,7 +1346,8 @@ class App(WorkspaceViews):
             elif len(key) == 1 and key in "0123456789." and len(self.tune_entry) < max(
                     8, 5 + max(profile.frequency_digits for profile in (s.receiver_profiles or (s.profile,)))):
                 if key != "." or "." not in self.tune_entry:
-                    self.tune_entry += key
+                    self.tune_entry = self.tune_entry[:cursor] + key + self.tune_entry[cursor:]
+                    self.tune_cursor = cursor + 1
                     self._clear_tune_error()
             return
         if self.panel is not None:
@@ -2123,7 +2154,7 @@ class App(WorkspaceViews):
                 wifi_enabled=wifi_enabled, receiver_profiles=receiver_profiles)
         widgets.draw_menu_bar(scr, scr.h - 1, keys, theme.MENU_BG, theme.MENU_FG, theme.CYAN)
         if self.tune_entry is not None:
-            t = " tune %s_ MHz " % self.tune_entry
+            t = " tune %s MHz " % widgets.frequency_entry(self.tune_entry, self.tune_cursor)
             scr.put(max(2, scr.w - 2 - len(t)), 2, t, theme.BLACK, theme.YELLOW, True, maxw=scr.w - 4)
             for row, line in enumerate(wrap_lines([self.tune_error], scr.w - 6), 3):
                 if row >= scr.h - 3:

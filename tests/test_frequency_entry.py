@@ -168,6 +168,98 @@ class FrequencyEntryTests(unittest.TestCase):
         self.assertEqual(row[2:-2].strip(), "receiver")
         self.assertIn("99999999 MHz is outside the", app.scr.dump_text())
 
+    def test_cursor_edits_in_place_and_only_enter_tunes(self):
+        for owner, value, command in ((None, "98.5", "tune"),
+                                      ("vtx", "5885", "tune"),
+                                      ("airband", "121.5", "aircraft_comms")):
+            with self.subTest(owner=owner):
+                app = self.app(owner)
+                panel = app.panel
+                for digit in value:
+                    app.handle_key(digit)
+                app.handle_key("HOME")
+                app.handle_key("RIGHT")
+                app.handle_key("DELETE")
+                self.assertEqual(app.tune_entry, value[:1] + value[2:])
+                self.assertEqual(app.tune_cursor, 1)
+                app.handle_key(value[1])
+                app.handle_key("LEFT")
+                app.handle_key("BACKSPACE")
+                self.assertEqual(app.tune_entry, value[1:])
+                self.assertEqual(app.tune_cursor, 0)
+                app.handle_key(value[0])
+                self.assertEqual(app.tune_entry, value)
+                self.assertEqual(app.tune_cursor, 1)
+                self.assertIs(app.panel, panel)
+                self.assertTrue(app.engine.cmds.empty())
+                app.handle_key("ENTER")
+                self.assertIsNone(app.tune_entry)
+                self.assertEqual(list(app.engine.cmds.queue), [(command, (float(value),))])
+
+    def test_cursor_and_erase_boundaries_preserve_validation_until_edit(self):
+        for owner in (None, "vtx", "airband"):
+            with self.subTest(owner=owner):
+                app = self.app(owner)
+                app.tune_entry = "9999"
+                app.handle_key("ENTER")
+                error = app.tune_error
+                for key in ("END", "RIGHT", "DELETE"):
+                    app.handle_key(key)
+                    self.assertEqual((app.tune_entry, app.tune_cursor), ("9999", 4))
+                    self.assertEqual(app.tune_error, error)
+                for key in ("HOME", "LEFT", "BACKSPACE"):
+                    app.handle_key(key)
+                    self.assertEqual((app.tune_entry, app.tune_cursor), ("9999", 0))
+                    self.assertEqual(app.tune_error, error)
+                app.handle_key("DELETE")
+                self.assertEqual((app.tune_entry, app.tune_cursor), ("999", 0))
+                self.assertFalse(app.tune_error)
+                self.assertTrue(app.engine.cmds.empty())
+
+    def test_caret_is_visible_in_each_editor_at_every_size(self):
+        for owner in (None, "vtx", "airband"):
+            for size in ((40, 12), (80, 24), (124, 27)):
+                with self.subTest(owner=owner, size=size):
+                    app = self.app(owner, size)
+                    app.tune_entry = "121.5"
+                    app.handle_key("HOME")
+                    app.handle_key("RIGHT")
+                    app.draw()
+                    self.assertIn("1_21.5", app.scr.dump_text())
+                    app.handle_key("END")
+                    app.draw()
+                    self.assertIn("121.5_", app.scr.dump_text())
+
+    def test_clear_cancel_and_replacement_reset_cursor(self):
+        app = self.app()
+        app.tune_entry = "123.5"
+        app.handle_key("HOME")
+        app.handle_key("CTRL-U")
+        self.assertEqual((app.tune_entry, app.tune_cursor), ("", 0))
+        app.handle_key("8")
+        self.assertEqual((app.tune_entry, app.tune_cursor), ("8", 1))
+        app.handle_key("ESC")
+        app.handle_key("f")
+        self.assertEqual((app.tune_entry, app.tune_cursor), ("", 0))
+        app.tune_entry = "98.5"
+        self.assertEqual(app.tune_cursor, 4)
+
+    def test_delete_sequence_is_atomic_and_inert_outside_entry(self):
+        app = self.app()
+        app.tune_entry = "98.5"
+        app.handle_key("HOME")
+        app._keybuf = b"\x1b[3~"
+        key = app._pop_key(0)
+        self.assertEqual(key, "DELETE")
+        self.assertEqual(app._keybuf, b"")
+        app.handle_key(key)
+        self.assertEqual(app.tune_entry, "8.5")
+        app.handle_key("ESC")
+        app.handle_key(key)
+        self.assertIsNone(app.tune_entry)
+        self.assertIsNone(app.panel)
+        self.assertTrue(app.engine.cmds.empty())
+
 
 if __name__ == "__main__":
     unittest.main()

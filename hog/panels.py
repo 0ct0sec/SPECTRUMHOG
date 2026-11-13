@@ -6,6 +6,8 @@ commands still pass through the application's helpers and the action catalogue.
 """
 from __future__ import annotations
 
+import textwrap
+
 from . import actions, airband_view, helptext, navigation, ui_controls, widgets
 
 
@@ -204,7 +206,6 @@ class HelpPanel(Panel):
 class LogPanel(Panel):
     kind = "log"
     title = "LOG"
-    renderer = "_refresh_log_overlay"
 
     def valid(self):
         return True
@@ -212,6 +213,41 @@ class LogPanel(Panel):
     def __init__(self, app, **options):
         super().__init__(app, **options)
         self.view.follow_end = True
+        self.events = ()
+        self._row_origins = []
+
+    def refresh(self):
+        view = self.view
+        width = min(self.app.scr.w - 4, 100)
+        anchor = None
+        if view.user_scrolled and width != view.width and self._row_origins:
+            anchor = self._row_origins[min(view.scroll, len(self._row_origins) - 1)]
+        if not view.user_scrolled:
+            with self.app.lock:
+                self.events = tuple(self.app.state.log)
+        # Retain the paused events themselves: new arrivals can evict entries
+        # from the live deque, and repeated messages are not unique identities.
+        view.width = width
+        view.lines = []
+        self._row_origins = []
+        for index, event in enumerate(self.events or ("(empty)",)):
+            parts = textwrap.wrap(event, width - 4) or [""]
+            view.lines.extend(parts)
+            self._row_origins.extend((index, row) for row in range(len(parts)))
+        if anchor is not None:
+            event, row = anchor
+            candidates = [index for index, origin in enumerate(self._row_origins) if origin[0] == event]
+            view.scroll = candidates[min(row, len(candidates) - 1)]
+        if not view.user_scrolled:
+            view.scroll = max(0, len(view.lines) - view.page_rows(self.app.scr))
+        self.refresh_footer()
+
+    def navigate(self, key):
+        # Freeze the last displayed snapshot before refresh sees new arrivals.
+        # End reloads the live deque and resumes following immediately, even
+        # when another navigation key follows in the same input batch.
+        self.view.user_scrolled = key != "END"
+        super().navigate(key)
 
 
 class RadioPanel(Panel):

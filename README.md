@@ -74,8 +74,14 @@ to tune. On the AC1200, Enter on a network starts a scan of its channel. List
 headings stay visible while scrolling; long panels show position and PgUp/PgDn
 hints. Invalid frequency entries stay open for correction. Left/Right and
 Home/End move the cursor; Backspace/Delete erase beside it. Ctrl-U clears the
-entry and Esc cancels. The event log (`l`) shows whether it is following new
-events or paused for scrolling; End resumes following.
+entry and Esc cancels. On terminals supporting bracketed paste, pasting one
+MHz value inserts it at the cursor; surrounding whitespace is ignored and
+Enter still tunes. Pastes containing multiple values or other text leave the
+entry unchanged. Pasted text outside frequency entry is ignored.
+
+The event log (`l`) follows the latest events and keeps up to 200 entries.
+Scrolling freezes the displayed history so new events cannot move the text
+under the cursor. End loads the latest events and resumes following.
 
 Jump to [AC1200 Wi-Fi survey](#ac1200-wi-fi-survey),
 [AIO receiver selection](#aio-v2-rtl-sdr),
@@ -1566,12 +1572,13 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | features | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select action | Up/Down select a row; Page Up/Down move a page; Home/End choose the first/last action. |
 | features | `ENTER` | Run selected action | Run the selected action, or press its displayed key in the current workflow. |
 | signals, signal_info, log, radio, capture, survey, aps, channels | `ESC` / `q` | Close panel | Return to the underlying view. |
-| signals, signal_info, log, radio, capture, help, survey, aps, channels | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row. |
+| signals, signal_info, radio, capture, help, survey, aps, channels | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row. |
 | signals, aps, channels | `ENTER` | Tune selected row | Tune the frozen selected signal, network or channel and close the panel. |
 | signals | `i` | Carrier type evidence | Inspect the selected signal's measured evidence; return to the same list. |
 | signals | `6` | Video at selected signal | Open video at the selected signal's frequency; requires C5. |
 | signal_info | `ENTER` | Return to signals | Restore the original signal list, selection and scroll position. |
 | log, radio | `ENTER` | Close panel | Return to the underlying view. |
+| log | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down and Page Up/Down browse a frozen event log; Home goes to its start. End loads the latest events and resumes following. |
 | radio | `r` | Refresh diagnostics | Request receiver status again; briefly stops streams. |
 | radio | `l` | Toggle LED | Toggle the receiver's indicator LED. |
 | radio | `S` | Survey settings | Open the saved survey settings. |
@@ -1586,7 +1593,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | vtx | `UP` / `DOWN` | Video frequency | Step video frequency up/down by 1 MHz. |
 | vtx | `d` | Video dwell | Cycle video scan dwell time. |
 | vtx | `ESC` / `q` / `ENTER` | Close video | Stop video and restore the previous view and cursor. |
-| Frequency entry | `0` / `1` / `2` / `3` / `4` / `5` / `6` / `7` / `8` / `9` / `.` | Frequency digits | Insert MHz digits and one decimal point at the cursor. |
+| Frequency entry | `0` / `1` / `2` / `3` / `4` / `5` / `6` / `7` / `8` / `9` / `.` | Frequency digits | Insert MHz digits and one decimal point at the cursor. Terminals supporting bracketed paste insert one MHz value without submitting it. |
 | Frequency entry | `BACKSPACE` | Erase digit | Remove the character before the cursor. |
 | Frequency entry | `DELETE` | Delete digit | Remove the character after the cursor. |
 | Frequency entry | `LEFT` / `RIGHT` / `HOME` / `END` | Move cursor | Left/Right move the cursor; Home/End go to the start/end of the frequency. |
@@ -1694,11 +1701,12 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | features | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select action | Up/Down select a row; Page Up/Down move a page; Home/End choose the first/last action. |
 | features | `ENTER` | Run selected action | Run the selected action, or press its displayed key in the current workflow. |
 | signals, signal_info, log, radio, capture, rds, aircraft, aircraft_stats | `ESC` / `q` | Close panel | Return to the underlying view. |
-| signals, signal_info, log, radio, capture, help, rds, aircraft, aircraft_stats | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row. |
+| signals, signal_info, radio, capture, help, rds, aircraft, aircraft_stats | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row. |
 | signals | `ENTER` | Tune selected row | Tune the frozen selected signal, network or channel and close the panel. |
 | signals | `i` | Carrier type evidence | Inspect the selected signal's measured evidence; return to the same list. |
 | signal_info | `ENTER` | Return to signals | Restore the original signal list, selection and scroll position. |
 | log, radio, rds, aircraft, aircraft_stats | `ENTER` | Close panel | Return to the underlying view. |
+| log | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down and Page Up/Down browse a frozen event log; Home goes to its start. End loads the latest events and resumes following. |
 | radio | `r` | Refresh diagnostics | Request receiver status again; briefly stops streams. |
 | capture | `ENTER` | Capture I/Q | Save one I/Q snapshot at the displayed settings (SigMF). |
 | help | `ESC` / `q` | Close panel | Restore the retained parent panel, or return to the main view. Help keys do not nest help. |
@@ -1725,7 +1733,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | airband | `1` / `2` / `3` / `4` / `5` / `6` / `7` / `8` | Recall channel | Tune the numbered channel on the displayed page. |
 | airband | `B` | Five-minute voice buffer | Toggle the five-minute airband audio buffer in RAM. |
 | airband | `[` / `]` / `{` / `}` / `\` | Replay buffered voice | [ / ] move -/+10 seconds; { oldest; } and \ return to live audio. |
-| Frequency entry | `0` / `1` / `2` / `3` / `4` / `5` / `6` / `7` / `8` / `9` / `.` | Frequency digits | Insert MHz digits and one decimal point at the cursor. |
+| Frequency entry | `0` / `1` / `2` / `3` / `4` / `5` / `6` / `7` / `8` / `9` / `.` | Frequency digits | Insert MHz digits and one decimal point at the cursor. Terminals supporting bracketed paste insert one MHz value without submitting it. |
 | Frequency entry | `BACKSPACE` | Erase digit | Remove the character before the cursor. |
 | Frequency entry | `DELETE` | Delete digit | Remove the character after the cursor. |
 | Frequency entry | `LEFT` / `RIGHT` / `HOME` / `END` | Move cursor | Left/Right move the cursor; Home/End go to the start/end of the frequency. |

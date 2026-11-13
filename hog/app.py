@@ -32,6 +32,8 @@ from .screen import Screen
 VERSION = "0.2.0"
 WF_ROW_S = 0.2          # waterfall advance; rows between pushes are max-held
 RECEIVER_KEY_LIMIT = 64
+PASTE_LIMIT = 256
+PASTE_END = b"\x1b[201~"
 
 KEYMAP = {
     "\x1b[A": "UP", "\x1b[B": "DOWN", "\x1b[C": "RIGHT", "\x1b[D": "LEFT", "\x1b[H": "HOME", "\x1b[F": "END",
@@ -133,6 +135,9 @@ class App(WorkspaceViews):
         self.tune_entry: Optional[str] = None
         self.tune_error = ""
         self._keybuf = b""
+        self._paste_data = None
+        self._paste_tail = b""
+        self._paste_overflow = False
         self._tty_active = False
         self._sigwinch_installed = False
         self._plot = None          # (x, y, w, h, f0, f1) of the spectrum hit target
@@ -237,15 +242,18 @@ class App(WorkspaceViews):
             ready, _, _ = select.select([self.fd], [], [], timeout)
             if not ready:
                 return None
-            chunk = os.read(self.fd, 64)
+            chunk = os.read(self.fd, 1024 if self._paste_data is not None else 64)
             if not chunk:
+                self._paste_data = None
+                self._paste_tail = b""
+                self._paste_overflow = False
                 return "CTRL-C"
             self._keybuf += chunk
-            if len(self._keybuf) > 512:
-                self._keybuf = self._keybuf[-64:]
         return self._pop_key(0.03 if timeout > 0 else 0.0)
 
     def _pop_key(self, wait: float) -> Optional[str]:
+        if self._paste_data is not None:
+            return self._pop_paste()
         buf = self._keybuf
         if not buf:
             return None
@@ -273,6 +281,32 @@ class App(WorkspaceViews):
         ch = bytes([buf[0]]).decode("latin1")
         return KEYMAP.get(ch, ch)
 
+    def _pop_paste(self):
+        """Keep pasted text atomic, retaining only a bounded body and marker tail."""
+        buf = self._paste_tail + self._keybuf
+        self._keybuf = b""
+        end = buf.find(PASTE_END)
+        if end >= 0:
+            data = buf[:end]
+            self._keybuf = buf[end + len(PASTE_END):]
+            self._paste_tail = b""
+        else:
+            # A closing marker may be split at any byte across terminal reads.
+            tail = next((n for n in range(min(len(buf), len(PASTE_END) - 1), 0, -1)
+                         if buf.endswith(PASTE_END[:n])), 0)
+            data = buf[:-tail] if tail else buf
+            self._paste_tail = buf[-tail:] if tail else b""
+        if len(self._paste_data) + len(data) > PASTE_LIMIT:
+            self._paste_overflow = True
+        room = max(0, PASTE_LIMIT - len(self._paste_data))
+        self._paste_data.extend(data[:room])
+        if end < 0:
+            return None
+        payload = None if self._paste_overflow else bytes(self._paste_data)
+        self._paste_data = None
+        self._paste_overflow = False
+        return ("paste", payload)
+
     def _pop_control_sequence(self, wait: float):
         """Consume CSI/SS3 keys atomically, including unsupported keys.
 
@@ -287,6 +321,11 @@ class App(WorkspaceViews):
                 continue
             if 0x40 <= buf[i] <= 0x7e:
                 self._keybuf = buf[i + 1:]
+                if buf[:i + 1] == b"\x1b[200~":
+                    self._paste_data = bytearray()
+                    self._paste_tail = b""
+                    self._paste_overflow = False
+                    return self._pop_paste()
                 if buf[i] == ord("c") and buf[2:3] == b"?":
                     # Primary device attributes answer the startup probe.
                     self.scr.sixel = b"4" in buf[3:i].split(b";")
@@ -311,7 +350,8 @@ class App(WorkspaceViews):
                     return self._pop_key(0)
                 self._keybuf = b""
                 return "CTRL-C"
-            self._keybuf = b""
+            if not b"\x1b[200~".startswith(buf):
+                self._keybuf = b""
         return None
 
     def _pop_mouse(self, wait: float):
@@ -776,12 +816,6 @@ class App(WorkspaceViews):
     def _refresh_radio_overlay(self):
         self.overlay.width = min(self.scr.w - 4, 66)
         self.overlay.lines = self._radio_lines()
-
-    def _refresh_log_overlay(self):
-        with self.lock:
-            lines = list(self.state.log)[-60:]
-        self.overlay.width = min(self.scr.w - 4, 100)
-        self.overlay.lines = wrap_lines(lines or ["(empty)"], self.overlay.width - 4)
 
     def _refresh_ap_overlay(self):
         """Keep one row per frozen network while making room for its name."""
@@ -1248,6 +1282,32 @@ class App(WorkspaceViews):
             self.toast_until = 0.0
         self.tune_error = ""
 
+    def _frequency_entry_limit(self):
+        profiles = self.state.receiver_profiles or (self.state.profile,)
+        return max(8, 5 + max(profile.frequency_digits for profile in profiles))
+
+    def _paste_frequency(self, payload):
+        if self.tune_entry is None or (self.panel is not None and self.overlay_kind not in ("vtx", "airband")):
+            self.say("Paste ignored outside frequency entry")
+            return
+        text = payload.strip(b" \t\r\n") if payload is not None else b""
+        candidate = self.tune_entry[:self.tune_cursor] + text.decode("ascii", errors="replace") + self.tune_entry[self.tune_cursor:]
+        if (not text or any(byte not in b"0123456789." for byte in text)
+                or not any(byte in b"0123456789" for byte in text)
+                or candidate.count(".") > 1):
+            self.say("Paste one frequency in MHz" if payload is not None
+                     else "Paste is too long; enter one frequency in MHz")
+            self.tune_error = self.toast
+            return
+        if len(candidate) > self._frequency_entry_limit():
+            self.say("Pasted frequency is too long; clear or shorten the entry")
+            self.tune_error = self.toast
+            return
+        cursor = self.tune_cursor + len(text)
+        self.tune_entry = candidate
+        self.tune_cursor = cursor
+        self._clear_tune_error()
+
     def _reload_airband_channels(self):
         try:
             listing = listen_channels.load_channels(self.listen_channels_path)
@@ -1307,6 +1367,9 @@ class App(WorkspaceViews):
                 self.quit = True
             return
         self._flush_pointer_tune()
+        if isinstance(key, tuple) and key[0] == "paste":
+            self._paste_frequency(key[1])
+            return
         if self.tune_entry is not None and (self.overlay is None or self.overlay_kind in ("vtx", "airband")):
             cursor = self.tune_cursor
             if key == "ESC":
@@ -1343,8 +1406,7 @@ class App(WorkspaceViews):
             elif key == "CTRL-U":
                 self.tune_entry = ""
                 self._clear_tune_error()
-            elif len(key) == 1 and key in "0123456789." and len(self.tune_entry) < max(
-                    8, 5 + max(profile.frequency_digits for profile in (s.receiver_profiles or (s.profile,)))):
+            elif len(key) == 1 and key in "0123456789." and len(self.tune_entry) < self._frequency_entry_limit():
                 if key != "." or "." not in self.tune_entry:
                     self.tune_entry = self.tune_entry[:cursor] + key + self.tune_entry[cursor:]
                     self.tune_cursor = cursor + 1

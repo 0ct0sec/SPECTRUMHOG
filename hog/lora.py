@@ -167,21 +167,34 @@ class Tracker:
         # Hopping evidence: chirps on several plan channels. One channel is a
         # fixed LoRa link (or one lucky capture), not a hopping one.
         hopping = len(channels) >= 4
+        # Measured hop-set evidence about the control link, not a protocol
+        # state. A running ExpressLRS link eventually visits all 80 channels;
+        # a small observed set is a fixed link, a short capture, or a reduced
+        # hop set such as a bind session, and the three are not told apart.
+        span = channels[-1] - channels[0] + 1 if channels else 0
         return {"chirps": len(hits), "captures": captures, "channels": len(channels),
                 "channel_list": tuple(channels), "sf": sf, "hopping": hopping, "total": self.total,
+                "coverage": len(channels) / ELRS_CHANNELS, "span": span,
                 "last": max((hit[0] for hit in hits), default=0.0),
                 "last_mhz": hits[-1][1] if hits else None}
 
 
 def describe(summary: dict) -> str:
-    """One status phrase; empty when nothing chirped recently."""
+    """One status phrase; empty when nothing chirped recently.
+
+    The hopping phrase reports the observed hop set against the 80-channel
+    ExpressLRS 2.4 GHz plan. Few channels is weak coverage, not proof of a
+    bind or a fixed link; the control link is characterised, never decoded.
+    """
     if not summary or not summary.get("chirps"):
         return ""
     sf = summary.get("sf")
     text = "LoRa SF%d" % sf if sf else "LoRa"
     if summary.get("hopping"):
         rate = ELRS_RATES.get(sf)
-        return "ELRS? %s hopping %d ch%s" % (text, summary["channels"], " (%s mode fits)" % rate if rate else "")
+        return "ELRS? %s hopping %d/%d ch%s" % (
+            text, summary["channels"], ELRS_CHANNELS,
+            " (%s mode fits)" % rate if rate else "")
     return "%s chirps x%d" % (text, summary["chirps"])
 
 

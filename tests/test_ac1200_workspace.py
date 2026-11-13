@@ -860,7 +860,11 @@ class ChirpTests(unittest.TestCase):
         summary = tracker.summary(12.0)
         self.assertTrue(summary["hopping"])
         self.assertEqual(summary["sf"], 6)
-        self.assertIn("ELRS? LoRa SF6 hopping 7 ch (250 Hz mode fits)", lora.describe(summary))
+        # Channels 0,7,14,21,28,35 from this walk plus the earlier fixed link
+        # on channel 37: seven distinct indices spanning 0 to 37.
+        self.assertEqual((summary["channels"], summary["span"]), (7, 38))
+        self.assertAlmostEqual(summary["coverage"], 7 / lora.ELRS_CHANNELS)
+        self.assertIn("ELRS? LoRa SF6 hopping 7/80 ch (250 Hz mode fits)", lora.describe(summary))
         self.assertIn("50 Hz mode fits", lora.describe({"chirps": 4, "sf": 8, "hopping": True, "channels": 6}))
         self.assertNotIn("mode fits", lora.describe({"chirps": 4, "sf": 9, "hopping": True, "channels": 6}))
         sf8 = lora.describe({"chirps": 4, "sf": 8, "hopping": True, "channels": 6})

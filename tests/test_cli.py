@@ -172,6 +172,62 @@ class RadioSelectionTests(unittest.TestCase):
         routes[1].factory()
         c5.assert_called_once_with("/dev/ttyACM9")
 
+    def test_discovered_c5_resolves_current_port_on_every_connection(self):
+        from hog.engine import State
+        from hog.proto import HogError
+        for args, count in (([], 1), ([], 0), (["--radio", "c5"], 0),
+                            (["--radio", "c5"], 1), (["--frequency", "5880"], 1),
+                            (["--radio", "mediatek", "--wifi-interface", "wlan9"], 1)):
+            with self.subTest(args=args, count=count):
+                app = mock.Mock(state=State())
+                with mock.patch("hog.app.App", return_value=app) as make_app, \
+                        mock.patch("hog.proto.find_port", return_value="/dev/ttyACM0") as ports, \
+                        mock.patch("hog.aiov2.device_count", return_value=count), \
+                        mock.patch("hog.ac1200.find_interface", return_value=None), \
+                        mock.patch("hog.proto.C5Radio") as c5:
+                    self.assertEqual(main(["--frames", "1", *args]), 0)
+                    c5.assert_not_called()
+                    ports.assert_called_once_with(espressif_only=True)
+                    if count:
+                        routes = app.engine.configure_receivers.call_args.args[0]
+                        factory = next(route.factory for route in routes if route.profile.key == "c5")
+                    else:
+                        app.engine.configure_receivers.assert_not_called()
+                        factory = make_app.call_args.args[0]
+                    # The route can stay idle while USB changes its tty name.
+                    ports.return_value = "/dev/ttyACM1"
+                    factory()
+                    c5.assert_called_once_with("/dev/ttyACM1")
+                    c5.reset_mock()
+                    ports.return_value = None
+                    with self.assertRaisesRegex(HogError, "no ESP32-C5"):
+                        factory()
+                    # None would trigger the legacy arbitrary-tty fallback.
+                    c5.assert_not_called()
+                    ports.return_value = "/dev/ttyACM2"
+                    factory()
+                    c5.assert_called_once_with("/dev/ttyACM2")
+                    self.assertEqual(ports.call_args_list, [mock.call(espressif_only=True)] * 4)
+
+    def test_explicit_c5_port_stays_fixed_across_connection_attempts(self):
+        from hog.engine import State
+        for args in ([], ["--radio", "aiov2"],
+                     ["--radio", "mediatek", "--wifi-interface", "wlan9"]):
+            with self.subTest(args=args):
+                app = mock.Mock(state=State())
+                with mock.patch("hog.app.App", return_value=app), \
+                        mock.patch("hog.proto.find_port") as ports, \
+                        mock.patch("hog.aiov2.device_count", return_value=1), \
+                        mock.patch("hog.ac1200.find_interface", return_value=None), \
+                        mock.patch("hog.proto.C5Radio") as c5:
+                    self.assertEqual(main(["--frames", "1", "--port", "/dev/c5", *args]), 0)
+                    routes = app.engine.configure_receivers.call_args.args[0]
+                    factory = next(route.factory for route in routes if route.profile.key == "c5")
+                    factory()
+                    factory()
+                    self.assertEqual(c5.call_args_list, [mock.call("/dev/c5")] * 2)
+                    ports.assert_not_called()
+
     def test_video_options_reach_application_and_reject_invalid_values(self):
         for width in (96, 192, 256):
             app, *_ = self.launch(["--radio", "c5", "--video-port", "8767", "--vtx-width", str(width)])

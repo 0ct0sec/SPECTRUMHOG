@@ -231,6 +231,97 @@ class RoutingTests(unittest.TestCase):
             engine.join(3)
         self.assertFalse(engine.is_alive())
 
+    def test_handoff_during_connect_retry_serves_destination_without_reopening(self):
+        engine, aio, wide, events = self.make_engine()
+        failed = threading.Event()
+
+        def absent():
+            failed.set()
+            raise HogError("AIO unplugged")
+
+        aio.open = Mock(side_effect=absent)
+        engine.retry_s = 30
+        engine.start()
+        try:
+            self.assertTrue(failed.wait(2))
+            self.assertTrue(engine.post("receiver", WIDE.key).wait(2))
+            self.wait_for(lambda: wide.frames > 1)
+            self.assertEqual(events.count((WIDE.key, "open")), 1)
+            self.assertNotIn((WIDE.key, "close"), events)
+            aio.open.assert_called_once()
+            self.assertTrue(engine.state.connected)
+        finally:
+            engine.post("quit")
+            engine.join(3)
+        self.assertFalse(engine.is_alive())
+
+    def test_failed_handoff_stays_blocked_until_explicit_retry_then_serves_once(self):
+        engine, aio, wide, events = self.make_engine()
+        failed = threading.Event()
+
+        def absent():
+            failed.set()
+            raise HogError("AIO unplugged")
+
+        aio.open = Mock(side_effect=absent)
+        opened = wide.open
+        wide.open = Mock(side_effect=HogError("destination unplugged"))
+        engine.retry_s = 30
+        engine.start()
+        try:
+            self.assertTrue(failed.wait(2))
+            self.assertTrue(engine.post("receiver", WIDE.key).wait(2))
+            self.assertFalse(engine.state.connected)
+            self.assertTrue(engine._route_blocked)
+            # Rejected input must neither resume the failed destination nor
+            # silently turn its explicit retry barrier into an automatic loop.
+            self.assertTrue(engine.post("receiver", "missing").wait(2))
+            self.assertEqual(wide.frames, 0)
+            wide.open.assert_called_once()
+            aio.open.assert_called_once()
+            wide.open.side_effect = opened
+            self.assertTrue(engine.post("receiver", WIDE.key).wait(2))
+            self.wait_for(lambda: wide.frames > 1)
+            self.assertEqual(wide.open.call_count, 2)
+            self.assertEqual(events.count((WIDE.key, "open")), 1)
+            self.assertFalse(engine._route_blocked)
+        finally:
+            engine.post("quit")
+            engine.join(3)
+        self.assertFalse(engine.is_alive())
+
+    def test_rejected_handoff_preserves_automatic_connection_retry_delay(self):
+        engine, aio, wide, events = self.make_engine()
+        failed, retried = threading.Event(), threading.Event()
+        opened = aio.open
+
+        def retry():
+            if not failed.is_set():
+                failed.set()
+                raise HogError("AIO unplugged")
+            retried.set()
+            return opened()
+
+        aio.open = Mock(side_effect=retry)
+        engine.retry_s = 1.0
+        engine.start()
+        try:
+            self.assertTrue(failed.wait(2))
+            self.assertTrue(engine.post("receiver", "missing").wait(0.5))
+            self.assertFalse(engine.state.connected)
+            self.assertFalse(engine._route_blocked)
+            self.assertFalse(retried.wait(0.1))
+            self.assertTrue(retried.wait(2))
+            self.wait_for(lambda: aio.frames > 1)
+            self.assertEqual(aio.open.call_count, 2)
+            self.assertEqual(events.count(("aiov2", "open")), 1)
+            self.assertEqual(wide.frames, 0)
+            self.assertNotIn((WIDE.key, "open"), events)
+        finally:
+            engine.post("quit")
+            engine.join(3)
+        self.assertFalse(engine.is_alive())
+
     def test_stream_handoff_waits_for_its_finally_cleanup(self):
         engine, _, _, events = self.make_engine()
         engine._connect()

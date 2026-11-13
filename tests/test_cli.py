@@ -279,28 +279,33 @@ class RadioSelectionTests(unittest.TestCase):
                 _, _, aio, *_ = self.launch(["--radio", "aiov2", "--ppm", str(value)])
                 aio.assert_called_once_with(device=0, ppm=value)
 
-    def test_serial_and_ppm_follow_auto_selection_and_reject_explicit_c5(self):
+    def test_serial_and_ppm_configure_aio_beside_an_initial_c5(self):
         _, _, aio, *_ = self.launch(["--serial", "001234", "--ppm", "12"])
         aio.assert_called_once_with(device=0, serial="001234", ppm=12)
-        for option, value in (("--serial", "001234"), ("--ppm", "0")):
-            with self.subTest(option=option), mock.patch("hog.app.App") as app, \
-                    mock.patch("hog.proto.find_port", return_value="/dev/ttyACM0"), \
-                    mock.patch("hog.aiov2.device_count") as devices, \
-                    contextlib.redirect_stderr(io.StringIO()) as err:
-                with self.assertRaises(SystemExit) as raised:
-                    main(["--radio", "c5", "--frames", "1", option, value])
-                self.assertEqual(raised.exception.code, 2)
-                self.assertIn(option, err.getvalue())
-                app.assert_not_called()
-                devices.assert_not_called()
+        cases = ((["--serial", "001234", "--ppm", "-2"], 0,
+                  dict(device=0, serial="001234", ppm=-2)),
+                 (["--device", "2"], 0, dict(device=2)),
+                 (["--ppm", "0"], 1, dict(device=0, ppm=0)))
+        for options, count, expected in cases:
+            with self.subTest(options=options):
+                app, _, aio, _, _, devices = self.launch(["--radio", "c5", *options], count=count)
+                self.assertEqual(app.state.profile.key, "c5")
+                routes = app.engine.configure_receivers.call_args.args[0]
+                self.assertEqual([route.profile.key for route in routes], ["c5", "aiov2"])
+                aio.assert_not_called()
+                routes[1].factory()
+                routes[1].factory()
+                self.assertEqual(aio.call_args_list, [mock.call(**expected)] * 2)
+                if count == 0:  # Explicit selectors work while USB power is off.
+                    devices.assert_not_called()
 
     def test_incompatible_options_fail_before_the_app_starts(self):
         cases = [
             (["--radio", "ac1200", "--port", "fake"], "--port"),
             (["--radio", "aiov2", "--demo"], "--demo"),
-            (["--radio", "c5", "--device", "0"], "--device"),
+            (["--radio", "ac1200", "--device", "0"], "--device"),
             (["--demo", "--device", "0"], "--device"),
-            (["--radio", "c5", "--serial", "123"], "--serial"),
+            (["--radio", "ac1200", "--serial", "123"], "--serial"),
             (["--demo", "--serial", "123"], "--serial"),
             (["--radio", "c5", "--ppm", "0"], "--ppm"),
             (["--demo", "--ppm", "12"], "--ppm"),
@@ -318,7 +323,8 @@ class RadioSelectionTests(unittest.TestCase):
         for args, option in cases:
             with self.subTest(args=args):
                 err = io.StringIO()
-                with mock.patch("hog.app.App") as app, contextlib.redirect_stderr(err):
+                with mock.patch("hog.app.App") as app, \
+                        mock.patch("hog.aiov2.device_count", return_value=0), contextlib.redirect_stderr(err):
                     with self.assertRaises(SystemExit) as raised:
                         main(["--frames", "1", *args])
                 self.assertEqual(raised.exception.code, 2)

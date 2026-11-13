@@ -430,6 +430,7 @@ class SnapshotLaunchTests(unittest.TestCase):
                  ["--wifi-interface", "wlan1", "--airband", "121.5"])
         for arguments in cases:
             with self.subTest(arguments=arguments), patch("hog.app.App") as app, \
+                    patch("hog.aiov2.device_count", return_value=0), \
                     patch("hog.mediatek.MediaTekRadio") as radio, contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit) as result:
                     main(["--frames", "1", "--radio", "mediatek", *arguments])

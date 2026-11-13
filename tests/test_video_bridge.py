@@ -187,16 +187,62 @@ class BridgeTests(unittest.TestCase):
         connection.request("GET", "/etc/passwd")
         self.assertEqual(connection.getresponse().status, 404)
 
+    def test_unavailable_frame_encoding_failure_stops_before_binding_a_socket(self):
+        from PIL import Image
+
+        for error in (OSError, ValueError):
+            with self.subTest(error=error):
+                bridge = VideoBridge(lambda: None, port=0)
+                with patch.object(Image.Image, "save", side_effect=error("encoder detail")), \
+                        patch("hog.video_bridge.ThreadingHTTPServer") as server:
+                    with self.assertRaisesRegex(OSError, "cannot encode unavailable frames: " + error.__name__):
+                        bridge.start()
+                server.assert_not_called()
+                self.assertIsNone(bridge._producer)
+                self.assertIsNone(bridge._serving)
+
+    def test_encoder_failure_serves_unavailable_pixels_and_producer_recovers(self):
+        from PIL import Image
+
+        bridge = self.bridge(lambda: snapshot(time.monotonic()))
+        connection = http.client.HTTPConnection("127.0.0.1", bridge.port, timeout=2)
+        self.addCleanup(connection.close)
+        with patch.object(bridge, "_encode", side_effect=OSError("private encoder detail")):
+            with bridge._condition:
+                self.assertTrue(bridge._condition.wait_for(
+                    lambda: bridge._status["reason"] == "video encoder failed: OSError", timeout=2))
+            self.assertTrue(bridge._producer.is_alive())
+            connection.request("GET", "/status.json")
+            status = json.loads(connection.getresponse().read())
+            self.assertFalse(status["available"])
+            self.assertEqual(status["reason"], "video encoder failed: OSError")
+
+            connection.request("GET", "/video.mjpg")
+            response = connection.getresponse()
+            self.assertEqual(response.readline(), b"--hogframe\r\n")
+            headers = {}
+            while True:
+                line = response.readline()
+                if line == b"\r\n":
+                    break
+                name, value = line.decode("ascii").strip().split(": ", 1)
+                headers[name] = value
+            image = np.asarray(Image.open(io.BytesIO(response.read(int(headers["Content-Length"])))))
+            self.assertEqual(headers["X-Hog-Signal"], "unavailable")
+            self.assertEqual(image.max(), 0)
+            connection.close()
+        with bridge._condition:
+            self.assertTrue(bridge._condition.wait_for(lambda: bridge._status["available"], timeout=2))
+        self.assertTrue(bridge._producer.is_alive())
+
 
 @unittest.skipUnless(importlib.util.find_spec("PIL"), "optional Pillow JPEG encoder is not installed")
 class RasterPublicationTests(unittest.TestCase):
     """Exercise decoder/export timing without a concurrent producer thread."""
 
     def setUp(self):
-        from PIL import Image
-
         self.bridge = VideoBridge(lambda: None)
-        self.bridge._image_module = Image
+        self.bridge._load_encoder()
 
     @staticmethod
     def block(seq=0, value=64):
@@ -279,6 +325,43 @@ class RasterPublicationTests(unittest.TestCase):
         sequence = self.bridge._sequence
         self.assertEqual(self.publish(second, 10).max(), 0)
         self.assertEqual(self.bridge._sequence, sequence + 1)
+
+    def test_failed_raster_replaces_previous_pixels_and_retries_without_source_change(self):
+        from PIL import Image
+
+        for height, standard, error in ((576, "PAL", OSError), (480, "NTSC", ValueError)):
+            with self.subTest(standard=standard, error=error):
+                first = replace(snapshot(), standard=standard,
+                                native_image=np.full((height, 256), 200, dtype=np.uint8),
+                                native_rows=np.ones(height, dtype=bool),
+                                native_row_times=np.full(height, 10.0))
+                self.assertGreater(self.publish(first, 10).mean(), 190)
+                sequence = self.bridge._sequence
+                second = replace(first, native_image=np.full((height, 256), 80, dtype=np.uint8))
+                with patch.object(Image.Image, "save", side_effect=error("encoder detail")):
+                    failed = self.publish(second, 10)
+                self.assertEqual(failed.shape, (height, height * 4 // 3))
+                self.assertEqual(failed.max(), 0)
+                self.assertFalse(self.bridge._status["available"])
+                self.assertEqual(self.bridge._sequence, sequence + 1)
+
+                retried = self.publish(second, 10)
+                self.assertAlmostEqual(retried.mean(), 80, delta=1)
+                self.assertTrue(self.bridge._status["available"])
+                self.assertEqual(self.bridge._sequence, sequence + 2)
+                self.publish(second, 10)
+                self.assertEqual(self.bridge._sequence, sequence + 2)
+
+    def test_source_loss_uses_prepared_black_frame_even_if_encoder_has_failed(self):
+        from PIL import Image
+
+        self.publish(snapshot(), 10)
+        with patch.object(Image.Image, "save", side_effect=OSError("encoder unavailable")) as save:
+            image = self.publish(None, 10.1)
+        save.assert_not_called()
+        self.assertEqual(image.max(), 0)
+        self.assertFalse(self.bridge._status["available"])
+        self.assertEqual(self.bridge._status["reason"], "no C5 video")
 
 
 if __name__ == "__main__":

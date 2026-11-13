@@ -522,6 +522,9 @@ class Engine(threading.Thread):
         self._lora = lora.Tracker()
         self._needs_sync = self._rx_dirty = False
         self._spectrum_acquisition_error = ""
+        # Restoring an audio mode after a receiver handoff is a fresh entry,
+        # just like leaving and re-entering it with the mode keys.
+        self._fm_audio_error = ""
         self._airband_buffer.clear()
         with self.lock:
             s.pano = s.pano_peak = s.live = s.live_peak = s.wf_acc = None
@@ -532,6 +535,9 @@ class Engine(threading.Thread):
             s.occupancy.update(None, (), time.monotonic())
             s.rf_gain_index = s.rf_level_dbfs = s.rf_afc_hz = s.rf_ppm_estimate = None
             s.rf_ppm_channels = 0
+            s.fm_status = ""
+            s.fm_snr_db = None
+            s.voice_squelch_open = False
             s.aircraft_snapshot = None
             s.aircraft_listen = False
             s.radio_caps = frozenset()

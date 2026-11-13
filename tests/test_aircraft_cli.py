@@ -72,6 +72,7 @@ class AircraftLaunchTests(unittest.TestCase):
             cases += [(["--radio", "aiov2", option + "=" + value], "use a finite") for value in values]
         for args, expected in cases:
             with self.subTest(args=args), mock.patch("hog.app.App") as app, \
+                    mock.patch("hog.aiov2.device_count", return_value=0), \
                     mock.patch("hog.aiov2.list_devices") as devices, \
                     contextlib.redirect_stderr(io.StringIO()) as error:
                 with self.assertRaises(SystemExit) as raised:
@@ -142,6 +143,7 @@ class AircraftLaunchTests(unittest.TestCase):
                       (["--list-devices", *flags], "cannot be used")]
         for args, expected in cases:
             with self.subTest(args=args), mock.patch("hog.app.App") as app, \
+                    mock.patch("hog.aiov2.device_count", return_value=0), \
                     mock.patch("hog.aiov2.list_devices") as devices, \
                     contextlib.redirect_stderr(io.StringIO()) as error:
                 with self.assertRaises(SystemExit) as raised:
@@ -155,19 +157,14 @@ class AircraftLaunchTests(unittest.TestCase):
         for flag in (["--gpsd", "localhost:2948"], ["--no-gps"]):
             for port in (None, "/dev/example-c5"):
                 app = mock.Mock(state=State())
-                with self.subTest(flag=flag, port=port), mock.patch("hog.app.App", return_value=app) as make_app, \
+                with self.subTest(flag=flag, port=port), mock.patch("hog.app.App", return_value=app), \
                         mock.patch("hog.proto.find_port", return_value=port), \
                         mock.patch("hog.aiov2.device_count", return_value=1), \
                         contextlib.redirect_stderr(io.StringIO()):
-                    if port is None:
-                        self.assertEqual(main(["--frames", "1", *flag]), 0)
-                        self.assertEqual(app.state.profile, AIOV2_PROFILE)
-                        self.assertEqual(app.gps_endpoint, None if flag == ["--no-gps"] else ("localhost", 2948))
-                    else:
-                        with self.assertRaises(SystemExit) as raised:
-                            main(["--radio", "c5", "--frames", "1", *flag])
-                        self.assertEqual(raised.exception.code, 2)
-                        make_app.assert_not_called()
+                    start = [] if port is None else ["--radio", "c5"]
+                    self.assertEqual(main([*start, "--frames", "1", *flag]), 0)
+                    self.assertEqual(app.state.profile, AIOV2_PROFILE if port is None else C5_PROFILE)
+                    self.assertEqual(app.gps_endpoint, None if flag == ["--no-gps"] else ("localhost", 2948))
 
 
 if __name__ == "__main__":
@@ -193,6 +190,7 @@ class AircraftLogLaunchTests(unittest.TestCase):
                          ["--demo", "--aircraft-log", path],
                          ["--list-devices", "--aircraft-log", path]):
                 with self.subTest(args=args), mock.patch("hog.app.App") as unused, \
+                        mock.patch("hog.aiov2.device_count", return_value=0), \
                         contextlib.redirect_stderr(io.StringIO()) as stderr:
                     with self.assertRaises(SystemExit):
                         main(["--frames", "1", *args])

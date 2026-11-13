@@ -422,8 +422,16 @@ def main(argv=None):
         if mode == "PANO" and not plan["f0"] <= a.frequency <= plan["f1"]:
             ap.error("--frequency is outside --band %s; use --mode LIVE or select another band" % band)
 
+    if not a.demo and selected in ("c5", "mediatek") and have_aio is None:
+        from .aiov2 import device_count
+        try:
+            have_aio = a.device is not None or a.serial is not None or device_count() > 0
+        except (HogError, OSError):
+            have_aio = False
     listening_channels = None
-    if selected == "aiov2":
+    if selected == "aiov2" or have_aio:
+        # The user can enter aircraft listening through an initially idle
+        # AIO route. Validate its channel list before creating the app too.
         from .listen_channels import load_channels
         try:
             listening_channels = load_channels(a.airband_channels)
@@ -474,12 +482,6 @@ def main(argv=None):
         from .radios import ReceiverRoute
         routes = [ReceiverRoute(profile, factory, validated=True,
                                 resource="ac1200" if selected == "mediatek" else "")]
-        if selected != "aiov2" and have_aio is None:
-            from .aiov2 import device_count
-            try:
-                have_aio = a.device is not None or a.serial is not None or device_count() > 0
-            except (HogError, OSError):
-                have_aio = False
         if selected != "aiov2" and have_aio:
             routes.append(ReceiverRoute(AIOV2_PROFILE, aio_factory, validated=True))
         if selected != "c5" and detected_c5:

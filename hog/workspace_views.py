@@ -141,7 +141,7 @@ class WorkspaceViews:
     def _bluetooth_rows(self, devices=None):
         if devices is None:
             with self.lock:
-                devices = {key: dict(value) for key, value in self.state.ble_devices.items()}
+                devices = {key: dict(value) for key, value in self.state.bt_devices.items()}
         return sorted(devices.values(), key=lambda device: (-device.get("rssi", -127.0), device["addr"]))
 
     def _bluetooth_select(self, key):
@@ -160,7 +160,7 @@ class WorkspaceViews:
 
         def lines():
             with self.lock:
-                entry = self.state.ble_devices.get(key)
+                entry = self.state.bt_devices.get(key)
                 entry = dict(entry) if entry is not None else None
             if entry is None:
                 return ["%s is no longer listed (not heard for two minutes)." % key[0]]

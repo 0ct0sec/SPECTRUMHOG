@@ -19,6 +19,11 @@ import numpy as np
 from .video import STALE_SECONDS
 
 
+def _fresh_rows(rows, row_times, now):
+    ages = now - row_times
+    return rows & np.isfinite(ages) & (ages >= 0) & (ages < STALE_SECONDS)
+
+
 def prepare_frame(snapshot, now, min_coverage=0.5):
     """Select measured pixels without importing a JPEG or inference runtime."""
     status = {
@@ -56,8 +61,7 @@ def prepare_frame(snapshot, now, min_coverage=0.5):
             or not np.issubdtype(row_times.dtype, np.floating)):
         status["reason"] = "measured raster unavailable"
         return None, status
-    ages = now - row_times
-    rows = rows & np.isfinite(ages) & (ages >= 0) & (ages < STALE_SECONDS)
+    rows = _fresh_rows(rows, row_times, now)
     coverage = float(rows.mean())
     status.update(coverage=coverage, native_width=image.shape[1], native_height=image.shape[0])
     if coverage < min_coverage:
@@ -173,13 +177,20 @@ class VideoBridge:
     def _publish(self):
         try:
             snapshot = self.supplier()
-            pixels, status = prepare_frame(snapshot, time.monotonic(), self.min_coverage)
+            now = time.monotonic()
+            pixels, status = prepare_frame(snapshot, now, self.min_coverage)
         except Exception as exc:
             pixels, status = prepare_frame(None, 0, self.min_coverage)
             status["reason"] = "video supplier failed: " + type(exc).__name__
         if pixels is not None:
             self._shape = pixels.shape
-            token = (snapshot.lines, snapshot.fields, snapshot.standard, status["coverage"])
+            # Counters describe the latest block, but the decoder can still
+            # be returning a cached raster. Compare the measured pixels and
+            # their receipt times instead, including the fresh-row mask.
+            # This also distinguishes a new stream with restarted counters.
+            rows = _fresh_rows(snapshot.native_rows, snapshot.native_row_times, now)
+            row_times = np.where(rows, snapshot.native_row_times, -np.inf).astype(np.float64)
+            token = (pixels.shape, pixels.tobytes(), row_times.tobytes())
             if token == self._source_token:
                 # A consumer should not count one held source raster as several
                 # fresh observations. Expiry below still publishes a blank.

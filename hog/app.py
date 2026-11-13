@@ -1769,7 +1769,10 @@ class App(WorkspaceViews):
             wf_acquired_at = s.wf_acquired_at
             pano_measurement, live_measurement = s.pano_measurement, s.live_measurement
             aps = list(s.aps)
-            devices = {key: dict(device) for key, device in s.ble_devices.items()}
+            host_bluetooth = profile.key in ("ac1200", "mediatek")
+            bluetooth_devices = s.bt_devices if host_bluetooth else s.ble_devices
+            devices = {key: dict(device) for key, device in bluetooth_devices.items()}
+            ble_packets = s.bt_packets if host_bluetooth else s.ble_packets
             wifi_details, wifi_clients = dict(s.wifi_details), dict(s.wifi_clients)
             wifi_monitor, wifi_hop_mhz = dict(s.wifi_monitor), s.wifi_channel_mhz
             survey_channel = s.survey_channel
@@ -1798,7 +1801,7 @@ class App(WorkspaceViews):
             rate, nfft, navg = s.rate, s.nfft, s.navg
             continuous, bandwidth = s.continuous, s.bandwidth
             bytes_per_s, temperature = s.bytes_per_s, s.temperature
-            sweeps_per_s, frames_per_s, ble_packets = s.sweeps_per_s, s.frames_per_s, s.ble_packets
+            sweeps_per_s, frames_per_s = s.sweeps_per_s, s.frames_per_s
         list_view = self._list_view(profile, mode)
         if survey_time and survey_time != getattr(self, "_seen_survey", 0.0):
             self._seen_survey = survey_time
@@ -2521,9 +2524,10 @@ class App(WorkspaceViews):
                 bridge.start()
                 cleanup.callback(bridge.close)
                 self.engine.log("Video feed: " + bridge.url)
-            if "ADSB" in self.state.profile.modes:
-                # A later mode switch or first GPS fix can open the map while
-                # streaming. Finish its GIL-holding JSON decode beforehand.
+            if any("ADSB" in profile.modes for profile in
+                   (self.state.receiver_profiles or (self.state.profile,))):
+                # A later receiver/mode switch or first GPS fix can open the
+                # map while streaming. Finish its JSON decode beforehand.
                 aircraft_map_data.preload()
             self.engine.start()
             cleanup.callback(self.engine.join, timeout=3.0)

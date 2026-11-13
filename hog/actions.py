@@ -1173,7 +1173,7 @@ def available(action, context):
     if profile.key == "mediatek" and context.owner == "main" and context.list_view:
         # The tables own the arrow keys, Enter and Tab; the mode keys remain.
         return identity in LIST_VIEW_ACTIONS or identity in (
-            "panorama.default", "panorama.next", "mode.live", "mode.vtx", "pause", "aircraft.unavailable"
+            "panorama.default", "panorama.next", "mode.live", "mode.vtx", "pause", "aircraft.unavailable", "receiver.next"
         ) or (identity == "mode.next" and context.mode == "BLE")    # Tab is the Wi-Fi table's own key
     if context.profile.key != "ac1200":
         return True

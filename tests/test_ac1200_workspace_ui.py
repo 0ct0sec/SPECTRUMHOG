@@ -260,7 +260,7 @@ class WorkspaceViewTests(unittest.TestCase):
             with self.subTest(profile=profile.key):
                 app = self.app(profile, "BLE", monitor=profile is MEDIATEK_PROFILE)
                 now = time.time()
-                app.state.ble_devices = {
+                app.state.bt_devices = {
                     ("f0:11:22:33:44:55", True): {
                         "addr": "f0:11:22:33:44:55", "random": True, "address_kind": "static", "name": "",
                         "name_complete": False, "vendor": "Apple", "kind": "Find My", "type": "ADV_NONCONN",
@@ -274,7 +274,7 @@ class WorkspaceViewTests(unittest.TestCase):
                         "connectable": True, "services": ["180d"], "tx_power": -4, "flags": 6, "appearance": None,
                         "data": b"\x02\x01\x06", "scan_data": b"", "remote_id": {"id": "DRONE-0001",
                                                                                    "ua_type": "multirotor"}}}
-                app.state.ble_packets = 129
+                app.state.bt_packets = 129
                 app.state.bt_status = {"running": True, "controller": "hci1", "description": "AC1200 Bluetooth",
                                        "scan": "extended", "phys": "1M+Coded", "error": ""}
                 text = self.text(app)
@@ -317,7 +317,7 @@ class WorkspaceViewTests(unittest.TestCase):
                 app.handle_key("TAB")
                 self.assertIn("0c:11:22:33:44:55", self.text(app))
                 app.state.mode = "BLE"
-                app.state.ble_devices = {("aa:bb:cc:00:00:01", False): {
+                app.state.bt_devices = {("aa:bb:cc:00:00:01", False): {
                     "addr": "aa:bb:cc:00:00:01", "random": False, "name": "Kestrel", "rssi": -70.0,
                     "last": time.time(), "count": 3}}
                 text = self.text(app)

@@ -167,6 +167,18 @@ class AppTests(unittest.TestCase):
         preload.assert_not_called()
         app.engine.start.assert_called_once_with()
 
+    def test_c5_with_an_aio_route_preloads_map_before_acquisition(self):
+        app = self.app()
+        app.state.receiver_profiles = (app.state.profile, AIOV2_PROFILE)
+        app.engine = Mock()
+        app.draw = Mock()
+        events = []
+        app.engine.start.side_effect = lambda: events.append("acquire")
+        with patch("hog.app.aircraft_map_data.preload", side_effect=lambda: events.append("map")), \
+                patch("hog.app.time.sleep"):
+            app.run(frames=1)
+        self.assertEqual(events, ["map", "acquire"])
+
     def test_terminal_settings_and_existing_resize_handler_are_restored(self):
         app = self.app()
         master, slave = os.openpty()

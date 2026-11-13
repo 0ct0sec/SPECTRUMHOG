@@ -830,6 +830,11 @@ class App(WorkspaceViews):
                         measured_at=s.vtx_measured_at, demo=self.demo,
                         error=s.error, tune_entry=self.tune_entry, tune_error=self.tune_error,
                         notice=self.toast if time.monotonic() < self.toast_until else "")
+            best = s.vtx_scan_best
+            if best:
+                label = video.channel_label(best[0])
+                view["scan_best"] = "Strongest carrier: %s%s %+.0f dB" % (
+                    "%s " % label if label else "", widgets.fmt_mhz(best[0]), best[1])
             if s.profile.key == "mediatek":
                 view.update(self._vtx_snapshot_view(snap, s.vtx_period_us, s.vtx_hits, s.vtx_lo_mhz, s.vtx_scanning))
             controls = actions.Snapshot.from_state(s, owner="vtx", width=min(self.scr.w - 4, 116))

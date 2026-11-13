@@ -280,6 +280,10 @@ class State:
     vtx_measured_at: float = 0.0
     vtx_started_at: float = 0.0
     vtx_gain: Optional[int] = None
+    # Strongest RF carrier measured during the current preset scan, as
+    # (MHz, level dB, SNR dB). A measured carrier, not a video detection: a
+    # digital link or any occupant shows here even when no analog sync locks.
+    vtx_scan_best: tuple = ()
     # Snapshot receivers measure line sync per capture: the carriers found
     # with it, as (MHz, label, standard, level dB, seen at), and the period.
     vtx_hits: tuple = ()
@@ -1232,6 +1236,7 @@ class Engine(threading.Thread):
                         self._vtx_scan_index = 0
                         self._vtx_scan_complete = False
                         s.vtx_scanning = True
+                        s.vtx_scan_best = ()
                         s.vtx_scan_position = 1
                         s.vtx_scan_total = len(self._vtx_scan_plan)
                         if s.profile.key == "mediatek":
@@ -2985,6 +2990,7 @@ class Engine(threading.Thread):
         """Caller owns the state lock. Clear progress after manual tuning."""
         self.state.vtx_scanning = False
         self.state.vtx_scan_position = self.state.vtx_scan_total = 0
+        self.state.vtx_scan_best = ()
         self._vtx_scan_index = 0
         self._vtx_scan_plan = video.CHANNELS
         self._vtx_scan_complete = False
@@ -3053,6 +3059,10 @@ class Engine(threading.Thread):
                     s.vtx_level_db = float(np.max(db[valid]))
                     s.vtx_snr_db = s.vtx_level_db - floor
                     s.vtx_measured_at = time.monotonic()
+                    # Keep the strongest carrier seen across the scan so a
+                    # live preset is not lost when its dwell ends unsynced.
+                    if s.vtx_scanning and (not s.vtx_scan_best or s.vtx_level_db > s.vtx_scan_best[1]):
+                        s.vtx_scan_best = (float(carrier), s.vtx_level_db, s.vtx_snr_db)
             # A control queued during the snapshot must win before startup.
             self._streaming = True
             if self._drain_cmds() or self.stop_flag or s.paused:

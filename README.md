@@ -188,6 +188,9 @@ even if it is temporarily disconnected. Automatic detection uses the
 Espressif USB identity, never an arbitrary serial port. If no AIO is
 present, C5 takes precedence over the standalone Wi-Fi view. An automatic
 launch with a C5-only frequency, band or mode starts on the detected C5.
+An explicit AIO `--serial` or `--device` keeps automatic startup on that AIO
+while it is disconnected; an explicit `--port` or C5-only launch setting can
+still start C5 with the configured AIO registered for a later switch.
 `--demo` stays isolated from real receivers.
 
 The AC1200 survey companion can run beside AIO or C5. Its experimental
@@ -216,6 +219,8 @@ keep their precision regardless of which receiver starts first. For example:
 Returning to an AIO audio mode retries playback if its previous audio output
 failed. A restarted host Bluetooth scan discards unfinished advertisement
 fragments and expired devices before accepting reports from the new scan.
+During a continuous scan, an address returning after its observation expires
+also starts a fresh entry, without inheriting the old identity or fragments.
 
 The snapshot route detects **LoRa-like chirps and possible ELRS hopping**.
 Stock AC1200 Wi-Fi scans cannot detect ELRS, and this adapter has no

@@ -336,9 +336,13 @@ def main(argv=None):
             have_aio = False
         if not a.no_wifi:
             detected_wifi = find_interface()
-        if not have_aio and detected_c5:
+        # An explicit RTL selector keeps its reconnect path when USB power
+        # is off. A detected fallback must not replace that configured AIO;
+        # C5-only startup settings can still select C5 below.
+        explicit_aio = a.device is not None or a.serial is not None
+        if not have_aio and not explicit_aio and detected_c5:
             selected = "c5"
-        elif not have_aio and not a.no_wifi and (detected_wifi or a.wifi_interface or a.survey):
+        elif not have_aio and not explicit_aio and not a.no_wifi and (detected_wifi or a.wifi_interface or a.survey):
             selected = "ac1200"
     if selected == "aiov2" and a.radio == "auto" and detected_c5 and not a.demo:
         # An explicit GHz frequency/band or BLE mode can choose the C5 at

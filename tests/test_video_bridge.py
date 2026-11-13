@@ -5,6 +5,8 @@ import http.client
 import importlib.util
 import io
 import json
+import socket
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -180,6 +182,71 @@ class BridgeTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             bridge.start()
 
+    def test_close_disconnects_idle_clients_and_incomplete_request_headers(self):
+        for request in (b"", b"GET /status.json HTTP/1.0\r\n"):
+            with self.subTest(request=request):
+                bridge = self.bridge(lambda: None)
+                accepted = threading.Event()
+                finish_request = bridge._server.finish_request
+                client_timeouts = []
+
+                def handle_request(*args, finish=finish_request):
+                    client_timeouts.append(args[0].gettimeout())
+                    accepted.set()
+                    finish(*args)
+
+                with patch.object(bridge._server, "finish_request", side_effect=handle_request):
+                    client = socket.create_connection(("127.0.0.1", bridge.port), timeout=2)
+                    self.addCleanup(client.close)
+                    client.sendall(request)
+                    self.assertTrue(accepted.wait(timeout=2))
+                    self.assertEqual(client_timeouts, [2.0], "timeout must precede header reads")
+                    bridge.close()
+                    self.assertEqual(client.recv(4096), b"", "shutdown must close accepted clients too")
+
+    def test_incomplete_request_times_out_while_server_keeps_running(self):
+        bridge = self.bridge(lambda: None)
+        with socket.create_connection(("127.0.0.1", bridge.port), timeout=3) as client:
+            client.sendall(b"GET /status.json HTTP/1.0\r\n")
+            self.assertEqual(client.recv(4096), b"")
+        connection = http.client.HTTPConnection("127.0.0.1", bridge.port, timeout=2)
+        self.addCleanup(connection.close)
+        connection.request("GET", "/status.json")
+        self.assertEqual(connection.getresponse().status, 200)
+        self.assertTrue(bridge._serving.is_alive())
+
+    def test_close_disconnects_streaming_consumer(self):
+        current = snapshot(time.monotonic())
+        bridge = self.bridge(lambda: current)
+        connection = http.client.HTTPConnection("127.0.0.1", bridge.port, timeout=2)
+        self.addCleanup(connection.close)
+        connection.request("GET", "/video.mjpg")
+        response = connection.getresponse()
+        self.assertEqual(response.readline(), b"--hogframe\r\n")
+        bridge.close()
+        response.read()  # Buffered bytes drain, then the closed socket supplies EOF.
+        self.assertTrue(response.isclosed())
+
+    def test_worker_start_failure_closes_socket_and_any_started_worker(self):
+        start = threading.Thread.start
+        for worker_name in ("hog-video-export", "hog-video-http"):
+            with self.subTest(worker=worker_name):
+                bridge = VideoBridge(lambda: None, port=0)
+                self.addCleanup(bridge.close)
+
+                def start_worker(worker):
+                    if worker.name == worker_name:
+                        raise RuntimeError("thread start failed")
+                    start(worker)
+
+                with patch.object(threading.Thread, "start", start_worker):
+                    with self.assertRaisesRegex(RuntimeError, "thread start failed"):
+                        bridge.start()
+                self.assertFalse(bridge._producer.is_alive())
+                self.assertFalse(bridge._serving.is_alive())
+                with socket.socket() as probe:
+                    probe.bind(("127.0.0.1", bridge.port))
+
     def test_unknown_endpoint_is_not_a_file_server(self):
         bridge = self.bridge(lambda: None)
         connection = http.client.HTTPConnection("127.0.0.1", bridge.port, timeout=2)
@@ -194,7 +261,7 @@ class BridgeTests(unittest.TestCase):
             with self.subTest(error=error):
                 bridge = VideoBridge(lambda: None, port=0)
                 with patch.object(Image.Image, "save", side_effect=error("encoder detail")), \
-                        patch("hog.video_bridge.ThreadingHTTPServer") as server:
+                        patch("hog.video_bridge._VideoHTTPServer") as server:
                     with self.assertRaisesRegex(OSError, "cannot encode unavailable frames: " + error.__name__):
                         bridge.start()
                 server.assert_not_called()

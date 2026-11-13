@@ -297,6 +297,11 @@ def observe(devices: dict, report: dict, now: float) -> dict:
     """Merge one report into the device table and return its entry."""
     key = (report["addr"], report["random"])
     entry = devices.get(key)
+    # Reports can arrive between periodic expiry sweeps. Check before
+    # refreshing last, or a returning address revives stale metadata and
+    # unfinished chains from its previous observation.
+    if entry is not None and now - entry.get("last", now) > EXPIRE_S:
+        entry = None
     if entry is None:
         kind = "anonymous" if report.get("anonymous") else address_kind(report["addr"], report["random"])
         entry = devices[key] = {

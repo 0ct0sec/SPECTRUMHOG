@@ -11,6 +11,7 @@ import io
 import json
 import math
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import socket
 import threading
 import time
 
@@ -74,6 +75,43 @@ def prepare_frame(snapshot, now, min_coverage=0.5):
     return measured, status
 
 
+class _VideoHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, *args):
+        self._clients = set()
+        self._clients_lock = threading.Lock()
+        super().__init__(*args)
+
+    def get_request(self):
+        client, address = super().get_request()
+        # Bound header reads as well as writes to slow video consumers.
+        client.settimeout(2.0)
+        with self._clients_lock:
+            self._clients.add(client)
+        return client, address
+
+    def shutdown_request(self, request):
+        try:
+            super().shutdown_request(request)
+        finally:
+            with self._clients_lock:
+                self._clients.discard(request)
+
+    def server_close(self):
+        super().server_close()
+        # ThreadingHTTPServer leaves daemon request sockets open. Wake any
+        # header read or stream write before the bridge's shutdown returns.
+        with self._clients_lock:
+            clients = tuple(self._clients)
+        for client in clients:
+            try:
+                client.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            client.close()
+
+
 class VideoBridge:
     """One bounded-rate producer shared by local MJPEG consumers.
 
@@ -115,8 +153,13 @@ class VideoBridge:
             def log_message(self, format, *args):
                 pass
 
+            def handle(self):
+                try:
+                    super().handle()
+                except OSError:
+                    pass  # Client disconnect or bridge shutdown during a request.
+
             def do_GET(self):
-                self.connection.settimeout(2.0)
                 if self.path == "/status.json":
                     with bridge._condition:
                         data = json.dumps(bridge._status, allow_nan=False).encode("utf-8")
@@ -154,8 +197,7 @@ class VideoBridge:
                 except OSError:
                     pass  # Disconnected or slow consumer; acquisition is independent.
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", self.port), Handler)
-        self._server.daemon_threads = True
+        self._server = _VideoHTTPServer(("127.0.0.1", self.port), Handler)
         self.port = self._server.server_address[1]
         try:
             self._publish()

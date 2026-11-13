@@ -187,6 +187,46 @@ class ReceiverBluetoothTests(unittest.TestCase):
         self.assertIn(IDENTITY, app.state.bt_devices)
         self.assertEqual((app.state.ble_packets, app.state.bt_packets), (1, 1))
 
+    def test_host_return_before_cleanup_does_not_revive_expired_observations(self):
+        for gap in (bluetooth.EXPIRE_S, bluetooth.EXPIRE_S + 0.1):
+            with self.subTest(gap=gap):
+                app, radio = self.app()
+                self.catch_c5(app, radio)
+                s = app.state
+                worker = bluetooth.BluetoothWorker(s, app.lock, "hci9")
+                identity = b"\x02\x12" + b"DRONE-0001".ljust(20, b"\0") + b"\0" * 3
+                service = b"\xfa\xff\x0d\x01" + identity
+                data = bytes([len(service) + 1, 0x16]) + service
+                with patch("hog.bluetooth.time.time", return_value=100.0), \
+                        patch("hog.bluetooth.oui.vendor", return_value=""):
+                    worker._record(1, b'{"scan": "extended"}')
+                    worker._record(2, host_payload(-40))
+                    worker._record(2, host_extended_payload(data, 0))
+                    worker._record(2, host_extended_payload(b"\x09\x09Ol", 0x20))
+                    worker._record(2, host_extended_payload(b"\x09\x09Sc", 0x28))
+                old = s.bt_devices[IDENTITY]
+                self.assertEqual(old["remote_id"]["id"], "DRONE-0001")
+                # No scan restart or periodic sweep occurs before this report.
+                with patch("hog.bluetooth.time.time", return_value=100.0 + gap), \
+                        patch("hog.bluetooth.oui.vendor", return_value=""):
+                    worker._record(2, host_extended_payload(b"", 0))
+                current = s.bt_devices[IDENTITY]
+                if gap <= bluetooth.EXPIRE_S:
+                    self.assertIs(current, old)
+                    self.assertEqual(current["name"], "Host")
+                    self.assertEqual(current["remote_id"]["id"], "DRONE-0001")
+                    self.assertEqual(current["count"], 5)
+                else:
+                    self.assertIsNot(current, old)
+                    self.assertEqual((current["name"], current["services"], current["remote_id"]), ("", [], {}))
+                    self.assertEqual((current["first"], current["last"]), (100.0 + gap, 100.0 + gap))
+                    self.assertEqual((current["count"], current["rssi_samples"], current["rssi"]), (1, 1, -60))
+                    self.assertNotIn("fragments", current)
+                    self.assertNotIn("scan_fragments", current)
+                self.assertTrue(s.bt_status["running"])
+                self.assertEqual((s.bt_packets, s.bt_status["reports"], s.ble_packets), (5, 5, 1))
+                self.assertEqual(s.ble_devices[IDENTITY]["name"], "C5")
+
     def test_snapshot_list_views_offer_and_apply_receiver_switching(self):
         for mode in ("WIFI", "BLE"):
             with self.subTest(mode=mode):

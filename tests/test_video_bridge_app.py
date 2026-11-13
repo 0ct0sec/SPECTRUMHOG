@@ -76,7 +76,7 @@ class VideoBridgeAppTests(unittest.TestCase):
         app = self.app()
         error = io.StringIO()
         with patch("hog.app.App", return_value=app), patch.dict("sys.modules", {"PIL": None}), \
-                patch("hog.video_bridge.ThreadingHTTPServer") as server, contextlib.redirect_stderr(error):
+                patch("hog.video_bridge._VideoHTTPServer") as server, contextlib.redirect_stderr(error):
             result = main(["--demo", "--frames", "1", "--video-port", "8767"])
         self.assertEqual(result, 1)
         self.assertEqual(error.getvalue(), "hog: video bridge needs Pillow (python3-pil)\n")

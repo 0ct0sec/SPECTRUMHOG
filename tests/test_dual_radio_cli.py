@@ -96,6 +96,20 @@ class DualRadioLaunchTests(unittest.TestCase):
         aio.assert_called_once()
         ac.assert_called_once()
 
+    def test_auto_keeps_explicit_missing_aio_with_wifi_companion(self):
+        for selector, expected in ((["--serial", "LOST"], {"device": 0, "serial": "LOST"}),
+                                   (["--device", "0"], {"device": 0})):
+            for scope in ([], ["--frequency", "145.525"], ["--mode", "ADSB"]):
+                with self.subTest(selector=selector, scope=scope):
+                    app, aio, ac, *_ = self.launch([*selector, *scope], rtl=0)
+                    self.assertEqual(app.state.profile.key, "aiov2")
+                    self.assertEqual(app.state.mode, "LIVE" if "--frequency" in scope
+                                     else "ADSB" if "--mode" in scope else "PANO")
+                    app.engine.configure_wifi.assert_called_once()
+                    self.assertEqual(app.engine.configure_wifi.call_args.kwargs, {"auto_scan": False})
+                    aio.assert_called_once_with(**expected)
+                    ac.assert_called_once_with(interface=None)
+
     def test_explicit_wifi_mode_remains_standalone(self):
         for args in (["--mode", "WIFI"], ["--radio", "ac1200"]):
             with self.subTest(args=args):

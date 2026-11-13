@@ -216,6 +216,36 @@ class RadioSelectionTests(unittest.TestCase):
                 c5.assert_not_called()
                 find_port.assert_called_once_with(espressif_only=True)
 
+    def test_auto_keeps_explicit_missing_aio_with_detected_c5(self):
+        from hog.proto import HogError
+        for selector, expected in ((["--serial", "LOST"], {"device": 0, "serial": "LOST"}),
+                                   (["--device", "0"], {"device": 0})):
+            for failure in (None, HogError("library absent"), OSError("loader failed")):
+                with self.subTest(selector=selector, failure=failure):
+                    app, _, aio, c5, *_ = self.launch(
+                        [*selector, "--frequency", "145.525"], port="/dev/ttyACM0",
+                        count=0, detection_error=failure)
+                    self.assertEqual((app.state.profile.key, app.state.mode, app.state.centre_mhz),
+                                     ("aiov2", "LIVE", 145.525))
+                    self.assertEqual([route.profile.key for route in
+                                      app.engine.configure_receivers.call_args.args[0]], ["aiov2", "c5"])
+                    aio.assert_called_once_with(**expected)
+                    c5.assert_not_called()
+
+    def test_explicit_missing_aio_preserves_c5_startup_choices(self):
+        for start in (["--port", "/dev/ttyACM0"], ["--frequency", "5880"],
+                      ["--mode", "BLE"], ["--band", "5"]):
+            with self.subTest(start=start):
+                app, _, aio, c5, *_ = self.launch(
+                    ["--serial", "LOST", *start], port="/dev/ttyACM0", count=0)
+                self.assertEqual(app.state.profile.key, "c5")
+                routes = app.engine.configure_receivers.call_args.args[0]
+                self.assertEqual([route.profile.key for route in routes], ["c5", "aiov2"])
+                c5.assert_called_once_with("/dev/ttyACM0")
+                aio.assert_not_called()
+                routes[1].factory()
+                aio.assert_called_once_with(device=0, serial="LOST")
+
     def test_explicit_serial_port_selects_c5_and_registers_detected_aio(self):
         app, radio, aio, c5, find_port, devices = self.launch(["--port", "/dev/ttyACM9"])
         c5.assert_called_once_with("/dev/ttyACM9")

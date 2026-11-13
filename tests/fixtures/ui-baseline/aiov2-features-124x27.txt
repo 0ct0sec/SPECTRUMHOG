@@ -7,7 +7,7 @@
 ║     │       ║ WORKFLOWS        │ Spectrum  (* active)                                                  3/4 ║             ║
 ║ -50 │·······║> Spectrum     4  │   FM panorama                                                           1 ║·············║
 ║ -60 │▔▔▔▔▔▔▔║  Audio        3  │   Next panorama preset                                                  2 ║▔▔▔▔▔▔▔▔▔▔▔▔▔║
-║ -70 │▇▇▇▇▇▇▇║  Aircraft     1  │ * Live spectrum                                                         3 ║▇▇▇▇▇▇▇▇▇▇▇▇▇║
+║ -70 │▇▇▇▇▇▇▇║  Aircraft     1  │>* Live spectrum                                                         3 ║▇▇▇▇▇▇▇▇▇▇▇▇▇║
 ║      ───────║  Receiver     8  │   Signals                                                               s ║──┼──────────║
 ║MHz          ║  Display     11  │                                                                           ║ 99          ║
 ╠══ WATERFALL ║  Session      5  │                                                                           ║5 dB  pk -62═╣
@@ -18,8 +18,8 @@
 ║             ║                  │                                                                           ║             ║
 ║             ║ Inspect the spectrum at the cursor frequency.                                                ║             ║
 ║             ║                                                                                              ║             ║
-║             ║ Left/Right or Tab: group                                                                     ║             ║
-║             ╚═ Up/Dn select  Enter run  Esc ═══════════════════════════════════════════════════════════════╝             ║
+║             ║ Left/Right or Tab: group  PgUp/PgDn page  Home/End first/last                                ║             ║
+║             ╚═ Up/Dn select  Enter run  Esc close ═════════════════════════════════════════════════════════╝             ║
 ║                                                                                                                          ║
 ║                                                                                                                          ║
 ╚══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╝

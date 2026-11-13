@@ -156,6 +156,8 @@ class FeatureMenu(widgets.Overlay):
             fg, bg = ((theme.SELECT_FG, theme.SELECT_BG) if selected
                       else (theme.OVERLAY_FG, theme.OVERLAY_BG))
             scr.fill(ax - 1, y + 2 + offset, aw + 2, 1, fg=fg, bg=bg)
+            if selected:
+                scr.put(ax - 1, y + 2 + offset, ">", fg, bg, True)
             scr.put(ax, y + 2 + offset, ("* " if action.active else "  ") + label, fg, bg, selected)
             scr.put(ax + aw - len(key), y + 2 + offset, key,
                     fg if selected else theme.CYAN, bg, True)

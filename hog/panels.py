@@ -115,8 +115,10 @@ class FeaturePanel(Panel):
         self.app._feature_context = (self.app.state.profile.key, self.app.state.mode)
         from . import actions
         context = actions.snapshot(self.app, owner=self.kind)
-        self.view.footer = "  ".join(text for text, _ in actions.panel_hints(context))
-        self.view.group_hint = "  ".join(text for text, _ in actions.panel_hints(context, "navigation"))
+        body = min(self.app.scr.w - 4, 96) - 4
+        self.view.footer = widgets.fit_hints(actions.panel_hints(context), body - 2,
+                                            gap=" " if context.width < 60 else "  ")
+        self.view.group_hint = widgets.fit_hints(actions.panel_hints(context, "navigation"), body)
 
     def handle_key(self, key):
         app, menu = self.app, self.view

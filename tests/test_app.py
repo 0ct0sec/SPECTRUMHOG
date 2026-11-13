@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from hog.app import App, KEYMAP
+from hog.app import App, CONTROL_SEQUENCE_LIMIT, KEYMAP
 from tests.help_assertions import logical_text, rendered_segments
 from hog.radios import AIOV2_PROFILE
 
@@ -567,6 +567,13 @@ class AppTests(unittest.TestCase):
                     app.fd = 42
                     app._keybuf = raw[:cut]
                     self.assertIsNone(app._pop_key(0))
+                    if cut >= 2:
+                        # Framing has arrived, so repeated terminal timeouts
+                        # cannot turn the delayed suffix into ordinary keys.
+                        with patch("hog.app.select.select", return_value=([], [], [])):
+                            for _ in range(2):
+                                self.assertIsNone(app._pop_key(0.03))
+                        self.assertEqual(app._keybuf, raw[:cut])
                     app._keybuf += raw[cut:] + b"q"
                     self.assertEqual(app._pop_key(0), expected)
                     self.assertEqual(app._pop_key(0), "q")
@@ -583,13 +590,23 @@ class AppTests(unittest.TestCase):
         self.assertEqual(app._read_key(0.1), "q")
         self.assertEqual(app._keybuf, b"")
 
-    def test_truncated_terminal_sequence_expires_without_executing_parameters(self):
-        app = self.app()
-        app.fd = 42
-        app._keybuf = b"\x1b[1;5"
-        with patch("hog.app.select.select", return_value=([], [], [])):
-            self.assertIsNone(app._pop_key(0.03))
-        self.assertEqual(app._keybuf, b"")
+    def test_delayed_terminal_parameters_never_become_shortcuts(self):
+        for prefix, suffix in ((b"\x1b[1;", b"5C"), (b"\x1bO1;", b"2P"),
+                               (b"\x1b[32;", b"100R")):
+            with self.subTest(prefix=prefix):
+                app = self.app()
+                read_fd, write_fd = os.pipe()
+                self.addCleanup(os.close, read_fd)
+                self.addCleanup(os.close, write_fd)
+                app.fd = read_fd
+                os.write(write_fd, prefix)
+                self.assertIsNone(app._read_key(0.01))
+                self.assertEqual(app._keybuf, prefix)
+                os.write(write_fd, suffix + b"h")
+                app.handle_key(app._read_key(0.1))
+                self.assertEqual(app.overlay_kind, "help")
+                self.assertTrue(app.engine.cmds.empty())
+                self.assertEqual(app._keybuf, b"")
 
     def test_truncated_terminal_sequence_preserves_interrupt_and_new_escape(self):
         for suffix, expected in ((b"\x03", "CTRL-C"), (b"\x1b[A", "UP")):
@@ -608,13 +625,60 @@ class AppTests(unittest.TestCase):
                 self.assertEqual(app._pop_key(0), expected)
                 self.assertEqual(app._keybuf, b"")
 
-    def test_incomplete_mouse_packet_expires_after_waiting(self):
-        app = self.app()
-        app.fd = 42
-        app._keybuf = b"\x1b[<0;10;"
-        with patch("hog.app.select.select", return_value=([], [], [])):
-            self.assertIsNone(app._pop_key(0.03))
-        self.assertEqual(app._keybuf, b"")
+    def test_delayed_mouse_packet_retains_coordinates_and_following_key(self):
+        packet = b"\x1b[<0;10;5M"
+        for cut in range(2, len(packet)):
+            with self.subTest(cut=cut):
+                app = self.app()
+                app.fd = 42
+                app._keybuf = packet[:cut]
+                with patch("hog.app.select.select", return_value=([], [], [])):
+                    for _ in range(2):
+                        self.assertIsNone(app._pop_key(0.03))
+                self.assertEqual(app._keybuf, packet[:cut])
+                app._keybuf += packet[cut:] + b"q"
+                self.assertEqual(app._pop_key(0), ("mouse", 0, 10, 5, True))
+                self.assertEqual(app._pop_key(0), "q")
+                self.assertEqual(app._keybuf, b"")
+
+    def test_oversized_terminal_packets_discard_parameters_until_the_terminator(self):
+        for prefix, final in ((b"\x1b[", b"C"), (b"\x1bO", b"P"),
+                              (b"\x1b[<", b"M"), (b"\x1b[<", b"m")):
+            for split in (False, True):
+                with self.subTest(prefix=prefix, final=final, split=split):
+                    app = self.app()
+                    params = b"1;" * CONTROL_SEQUENCE_LIMIT
+                    app._keybuf = prefix + params
+                    if split:
+                        self.assertIsNone(app._pop_key(0))
+                        for _ in range(3):
+                            self.assertEqual(app._keybuf, b"")
+                            app._keybuf += params
+                            self.assertIsNone(app._pop_key(0))
+                    app._keybuf += b"5" + final + b"h"
+                    app.handle_key(app._pop_key(0))
+                    self.assertEqual(app.overlay_kind, "help")
+                    self.assertTrue(app.engine.cmds.empty())
+                    self.assertEqual(app._keybuf, b"")
+                    self.assertIsNone(app._discard_sequence)
+
+    def test_oversized_terminal_packets_preserve_interrupt_new_escape_and_eof(self):
+        for prefix in (b"\x1b[", b"\x1bO", b"\x1b[<"):
+            for suffix, expected in ((b"\x03", "CTRL-C"), (b"\x1b[A", "UP"),
+                                     (b"\x1b[200~98.5\x1b[201~", ("paste", b"98.5")),
+                                     (b"", "CTRL-C")):
+                with self.subTest(prefix=prefix, suffix=suffix):
+                    app = self.app()
+                    app._keybuf = prefix + b"1;" * CONTROL_SEQUENCE_LIMIT
+                    self.assertIsNone(app._pop_key(0))
+                    read_fd, write_fd = os.pipe()
+                    self.addCleanup(os.close, read_fd)
+                    app.fd = read_fd
+                    os.write(write_fd, suffix)
+                    os.close(write_fd)
+                    self.assertEqual(app._read_key(0.1), expected)
+                    self.assertEqual(app._keybuf, b"")
+                    self.assertIsNone(app._discard_sequence)
 
     def test_auto_range_keeps_a_burst_and_the_peak_hold_inside_the_plot(self):
         app = self.app()

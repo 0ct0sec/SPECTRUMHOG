@@ -399,6 +399,23 @@ class WidgetTests(unittest.TestCase):
                 self.assertIn("event %02d" % (end - 1), scr.dump_text())
                 self.assertNotIn("event 19", scr.dump_text())
 
+    def test_overlay_selection_marker_moves_without_consuming_text_columns(self):
+        for size in ((40, 12), (80, 24), (124, 27)):
+            with self.subTest(size=size):
+                scr = self.screen(*size)
+                text = "1234567890" * 3 + "12"
+                overlay = Overlay("signals", ["Heading", text, "Second signal"],
+                                  width=36, selectable=True, select_min=1)
+                overlay.draw(scr)
+                self.assertIn(">" + text + " ║", scr.dump_text())
+                self.assertNotIn(">Heading", scr.dump_text())
+                overlay.move(1)
+                scr.clear()
+                overlay.draw(scr)
+                self.assertNotIn(">" + text, scr.dump_text())
+                self.assertIn(">Second signal", scr.dump_text())
+                self.assertIn(text, scr.dump_text())
+
     def test_overlay_scroll_uses_the_resized_capacity_before_drawing(self):
         scr = self.screen(80, 24)
         overlay = Overlay("log", ["event %02d" % i for i in range(40)])

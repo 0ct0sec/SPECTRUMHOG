@@ -3,10 +3,10 @@
 ║ ║ < Spectrum 1/6                 > ║ ║
 ║ ║   2.4 GHz panorama             1 █·║
 ║ ║   5 GHz panorama               2 ░▂║
-║ ║ * Live spectrum                3 ░─║
+║ ║>* Live spectrum                3 ░─║
 ║M║ Inspect the spectrum at the      ║ ║
 ╠═║ cursor frequency.                ║═╣
 ║n║                                  ║▀║
-╚═║ Left/Right or Tab: group         ║═╝
- F╚═ Up/Dn select  Enter run  Esc ═══╝s
+╚═║ ←→/Tab group  PgUp/PgDn page     ║═╝
+ F╚═ ↑↓ select Enter run Esc close ══╝s
 

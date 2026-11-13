@@ -202,6 +202,20 @@ device list, dBm levels and packet count stay separate from the C5 BLE
 catcher's dBFS observations. Switching back selects the corresponding list.
 An AIO registered beside C5 also loads saved listening channels and prepares
 aircraft map data at startup, ready for a later receiver switch.
+Its receiver, listening-channel, GPS and aircraft-log options also apply when
+C5 or MediaTek starts first. In those sessions, `--serial` or `--device`
+registers an AIO route even while that receiver is disconnected; the other
+AIO options need a detected or explicitly selected AIO. Airband frequencies
+keep their precision regardless of which receiver starts first. For example:
+
+```sh
+/usr/bin/python3 -m hog --radio c5 --serial YOUR_SERIAL --ppm -2 \
+  --airband 126.525 --airband-channels /path/to/channels.json --no-gps
+```
+
+Returning to an AIO audio mode retries playback if its previous audio output
+failed. A restarted host Bluetooth scan discards unfinished advertisement
+fragments and expired devices before accepting reports from the new scan.
 
 The snapshot route detects **LoRa-like chirps and possible ELRS hopping**.
 Stock AC1200 Wi-Fi scans cannot detect ELRS, and this adapter has no

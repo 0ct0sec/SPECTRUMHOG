@@ -374,16 +374,27 @@ def main(argv=None):
         validate_survey(a.survey_dwell, survey_band, a.survey_channel)
     except ValueError as exc:
         ap.error("--survey-channel / --survey-band: %s" % exc)
-    # The RTL-SDR options also configure the AIO route that an explicit
-    # MediaTek session registers beside its snapshot receiver.
+    # AIO options configure the whole session, including an idle route when
+    # C5 or MediaTek starts first. An explicit device selector registers an
+    # AIO even while it is disconnected; other options need a detected AIO.
+    if not a.demo and selected in ("c5", "mediatek"):
+        if a.device is not None or a.serial is not None:
+            have_aio = True
+        elif have_aio is None:
+            from .aiov2 import device_count
+            try:
+                have_aio = device_count() > 0
+            except (HogError, OSError):
+                have_aio = False
+    session_aio = not a.demo and (selected == "aiov2" or bool(have_aio))
     for option, value in (("--device", a.device), ("--serial", a.serial), ("--ppm", a.ppm)):
-        if value is not None and selected not in ("aiov2", "mediatek"):
+        if value is not None and not session_aio:
             ap.error("%s requires an AIO v2 RTL-SDR receiver; use --radio aiov2" % option)
     for option, value in (("--receiver-lat", a.receiver_lat), ("--receiver-lon", a.receiver_lon),
                           ("--gpsd", a.gpsd), ("--no-gps", True if a.no_gps else None),
                           ("--airband", a.airband), ("--airband-channels", a.airband_channels),
                           ("--aircraft-log", a.aircraft_log)):
-        if value is not None and selected != "aiov2":
+        if value is not None and not session_aio:
             ap.error("%s requires an AIO v2 RTL-SDR receiver; use --radio aiov2" % option)
     band = a.band or profile.default_band
     if band not in profile.bands:
@@ -422,14 +433,8 @@ def main(argv=None):
         if mode == "PANO" and not plan["f0"] <= a.frequency <= plan["f1"]:
             ap.error("--frequency is outside --band %s; use --mode LIVE or select another band" % band)
 
-    if not a.demo and selected in ("c5", "mediatek") and have_aio is None:
-        from .aiov2 import device_count
-        try:
-            have_aio = a.device is not None or a.serial is not None or device_count() > 0
-        except (HogError, OSError):
-            have_aio = False
     listening_channels = None
-    if selected == "aiov2" or have_aio:
+    if session_aio:
         # The user can enter aircraft listening through an initially idle
         # AIO route. Validate its channel list before creating the app too.
         from .listen_channels import load_channels
@@ -531,7 +536,7 @@ def main(argv=None):
     if a.squelch is not None:
         app.state.voice_squelch_db = a.squelch
     if a.airband is not None:
-        app.state.aircraft_comms_mhz = round(a.airband, profile.frequency_digits)
+        app.state.aircraft_comms_mhz = round(a.airband, AIOV2_PROFILE.frequency_digits)
     app.state.survey_dwell_ms = a.survey_dwell
     app.state.survey_band = survey_band
     app.state.survey_channel = a.survey_channel

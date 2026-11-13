@@ -467,10 +467,19 @@ class BluetoothWorker(threading.Thread):
                 return
             if isinstance(info, dict):
                 phys = info.get("phys")
+                now = time.time()
+                # A new scan cannot finish a chain from the previous relay.
+                # Keep recent complete observations, but discard partials and
+                # expire old metadata before a returning address refreshes it.
+                with self.lock:
+                    expire(self.state.bt_devices, now)
+                    for entry in self.state.bt_devices.values():
+                        entry.pop("fragments", None)
+                        entry.pop("scan_fragments", None)
                 self._status(running=True, error="", scan=clean_text(str(info.get("scan", "")), 20),
                              address=clean_text(str(info.get("address", "")), 20),
                              phys="1M+Coded" if phys == 5 else "1M",
-                             heard=time.time())     # quiet is counted from the scan's start
+                             heard=now)     # quiet is counted from the scan's start
         elif kind == 3:
             self._status(error=clean_text(payload.decode("utf-8", "replace"), 200), running=False)
         elif kind == 2 and len(payload) > 8:

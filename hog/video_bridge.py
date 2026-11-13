@@ -95,6 +95,7 @@ class VideoBridge:
         self._condition = threading.Condition()
         self._server = self._producer = self._serving = None
         self._image_module = None
+        self._unavailable_jpegs = {}
         self._sequence, self._jpeg = 0, b""
         self._status = prepare_frame(None, 0, self.min_coverage)[1]
         self._shape = (576, 256)
@@ -107,11 +108,7 @@ class VideoBridge:
     def start(self):
         if self._server is not None or self._stop.is_set():
             raise RuntimeError("video bridge cannot be started twice")
-        try:
-            from PIL import Image
-        except ImportError as exc:
-            raise OSError("video bridge needs Pillow (python3-pil)") from exc
-        self._image_module = Image
+        self._load_encoder()
         bridge = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -174,6 +171,32 @@ class VideoBridge:
     def _serve(self):
         self._server.serve_forever(poll_interval=0.1)
 
+    def _load_encoder(self):
+        try:
+            from PIL import Image
+        except ImportError as exc:
+            raise OSError("video bridge needs Pillow (python3-pil)") from exc
+        self._image_module = Image
+        # A failed encoder must still be able to replace a published picture.
+        # Prepare both output formats before accepting any HTTP consumers.
+        try:
+            self._unavailable_jpegs = {
+                height: self._encode(np.zeros((height, 16), dtype=np.uint8))
+                for height in (480, 576)
+            }
+        except (OSError, ValueError) as exc:
+            raise OSError("video bridge cannot encode unavailable frames: " + type(exc).__name__) from exc
+
+    def _encode(self, pixels):
+        # Composite raster pixels are not square. Expand the horizontal axis
+        # to a 4:3 picture without adding vertical detail or filling absent rows.
+        height = pixels.shape[0]
+        picture = self._image_module.fromarray(pixels).resize(
+            (height * 4 // 3, height), self._image_module.Resampling.BILINEAR)
+        encoded = io.BytesIO()
+        picture.save(encoded, format="JPEG", quality=95)
+        return encoded.getvalue()
+
     def _publish(self):
         try:
             snapshot = self.supplier()
@@ -182,6 +205,7 @@ class VideoBridge:
         except Exception as exc:
             pixels, status = prepare_frame(None, 0, self.min_coverage)
             status["reason"] = "video supplier failed: " + type(exc).__name__
+        token = None
         if pixels is not None:
             self._shape = pixels.shape
             # Counters describe the latest block, but the decoder can still
@@ -197,21 +221,19 @@ class VideoBridge:
                 with self._condition:
                     self._status.update(status)
                 return
-            self._source_token = token
+            try:
+                jpeg = self._encode(pixels)
+            except (OSError, ValueError) as exc:
+                jpeg = self._unavailable_jpegs[self._shape[0]]
+                status.update(available=False, reason="video encoder failed: " + type(exc).__name__)
+                token = None  # Retry this raster after the encoder recovers.
         else:
-            self._source_token = None
-            pixels = np.zeros(self._shape, dtype=np.uint8)
-        # Composite raster pixels are not square. Expand the horizontal axis
-        # to a 4:3 picture without adding vertical detail or filling absent rows.
-        height = pixels.shape[0]
-        width = height * 4 // 3
-        picture = self._image_module.fromarray(pixels).resize(
-            (width, height), self._image_module.Resampling.BILINEAR)
-        encoded = io.BytesIO()
-        picture.save(encoded, format="JPEG", quality=95)
-        status.update(output_width=width, output_height=height)
+            jpeg = self._unavailable_jpegs[self._shape[0]]
+        height = self._shape[0]
+        status.update(output_width=height * 4 // 3, output_height=height)
         with self._condition:
-            self._jpeg, self._status = encoded.getvalue(), status
+            self._jpeg, self._status = jpeg, status
+            self._source_token = token
             self._sequence += 1
             self._condition.notify_all()
 

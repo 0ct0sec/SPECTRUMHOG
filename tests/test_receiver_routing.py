@@ -4,12 +4,13 @@ from dataclasses import replace
 import threading
 import time
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 
+from hog import fm
 from hog.engine import Engine, State
-from hog.proto import DeviceInfo, HogCancelled, HogError, Spectrum
+from hog.proto import Capture, DeviceInfo, HogCancelled, HogError, Spectrum
 from hog.radios import AIOV2_PROFILE, C5_PROFILE, ReceiverRegistry, ReceiverRoute
 from hog.mediatek import PROFILE as MEDIATEK_PROFILE
 from hog.wifi_worker import WiFiWorker
@@ -458,6 +459,40 @@ class ExplicitReceiverTests(unittest.TestCase):
         engine._apply("receiver", ("aiov2",))
         self.assertTrue(engine.state.paused)
         self.assertFalse(engine.state.peak_hold)
+
+    def test_return_to_audio_retries_failed_output_and_clears_old_telemetry(self):
+        engine, radios, _ = self.make_engine()
+        self.addCleanup(engine._stop_streams)
+        engine._apply("mode", ("FM",))
+        radio = radios["aiov2"]
+        radio.sync = Mock()
+        radio.stop_stream = Mock()
+        radio.read_stream = Mock(return_value=Capture(
+            fm.BLOCK_SAMPLES, fm.SAMPLE_RATE, 98 + fm.LO_OFFSET_MHZ,
+            bytes(fm.BLOCK_SAMPLES * 2)))
+        output = Mock()
+        output.start.side_effect = HogError("audio output unavailable")
+        with patch("hog.engine.fm.AudioOutput", return_value=output), \
+                patch("hog.engine.fm.station_quality", return_value=(False, 0.0)):
+            engine._fm_once()
+            engine._fm_once()
+            # An active failed workflow must not repeatedly reopen aplay.
+            output.start.assert_called_once()
+            self.assertEqual(engine._fm_audio_error, "audio output unavailable")
+            output.start.side_effect = None
+            engine.state.fm_snr_db = 18.0
+            engine.state.voice_squelch_open = True
+            engine._apply("receiver", ("c5",))
+            self.assertEqual(engine.state.fm_status, "")
+            self.assertIsNone(engine.state.fm_snr_db)
+            self.assertFalse(engine.state.voice_squelch_open)
+            engine._apply("receiver", ("aiov2",))
+            self.assertEqual(engine.state.mode, "FM")
+            engine._fm_once()
+            self.assertEqual(output.start.call_count, 2)
+            output.write.assert_called_once()
+            self.assertEqual(engine.state.fm_status, "Listening")
+            self.assertEqual(engine.state.error, "")
 
     def test_unknown_and_current_receiver_leave_acquisition_untouched(self):
         for key in ("missing", "aiov2"):

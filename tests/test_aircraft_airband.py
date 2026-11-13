@@ -872,6 +872,7 @@ class AirbandLaunchTests(unittest.TestCase):
                   (["--radio", "aiov2", "--mode", "PANO", "--squelch", "8"], "--squelch requires")]
         for args, expected in cases:
             with self.subTest(args=args), mock.patch("hog.app.App") as app, \
+                    mock.patch("hog.aiov2.device_count", return_value=0), \
                     mock.patch("hog.aiov2.list_devices") as devices, \
                     contextlib.redirect_stderr(io.StringIO()) as error:
                 with self.assertRaises(SystemExit) as raised:

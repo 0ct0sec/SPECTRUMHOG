@@ -24,6 +24,12 @@ def host_payload(rssi=-60):
     return struct.pack("<d", 0.0) + b"\x04\x3e" + bytes([len(body)]) + body
 
 
+def host_extended_payload(data, event):
+    body = (b"\x0d\x01" + struct.pack("<HB", event, 0) + RAW_ADDRESS + b"\x01\x00\xff"
+            + struct.pack("<bb", 127, -60) + b"\0" * 9 + bytes([len(data)]) + data)
+    return struct.pack("<d", 0.0) + b"\x04\x3e" + bytes([len(body)]) + body
+
+
 class ReceiverBluetoothTests(unittest.TestCase):
     def app(self):
         app = App(lambda: None, headless=True, size=(124, 27))
@@ -106,6 +112,66 @@ class ReceiverBluetoothTests(unittest.TestCase):
                 self.assertNotIn("Host", app.scr.dump_text())
                 worker.start.assert_not_called()
                 worker.stop.assert_not_called()
+
+    def test_new_host_scan_discards_partial_chains_but_keeps_observations(self):
+        for replacement_worker in (False, True):
+            with self.subTest(replacement_worker=replacement_worker):
+                app, radio = self.app()
+                self.catch_c5(app, radio)
+                s = app.state
+                worker = bluetooth.BluetoothWorker(s, app.lock, "hci9")
+                with patch("hog.bluetooth.oui.vendor", return_value=""):
+                    worker._record(2, host_payload())
+                    worker._record(2, host_extended_payload(b"\x09\x09Ol", 0x20))
+                    worker._record(2, host_extended_payload(b"\x09\x09Sc", 0x28))
+                entry = s.bt_devices[IDENTITY]
+                self.assertIn("fragments", entry)
+                self.assertIn("scan_fragments", entry)
+                complete_data = entry["data"]
+                if replacement_worker:
+                    worker = bluetooth.BluetoothWorker(s, app.lock, "hci9")
+                worker._record(1, b'{"scan": "extended", "phys": 5}')
+                self.assertNotIn("fragments", entry)
+                self.assertNotIn("scan_fragments", entry)
+                self.assertEqual((entry["name"], entry["data"], entry["services"]),
+                                 ("Host", complete_data, ["180d"]))
+                self.assertEqual((entry["count"], s.bt_packets, s.ble_packets), (3, 3, 1))
+                self.assertEqual(s.ble_devices[IDENTITY]["name"], "C5")
+                for event, name, field in ((0, b"NewName", "data"), (8, b"ScanName", "scan_data")):
+                    data = bytes([len(name) + 1, 9]) + name
+                    worker._record(2, host_extended_payload(data, event))
+                    self.assertEqual((entry["name"], entry[field]), (name.decode(), data))
+                self.assertEqual((entry["count"], s.bt_packets), (5, 5))
+
+    def test_new_host_scan_expires_old_metadata_before_address_returns(self):
+        for replacement_worker in (False, True):
+            with self.subTest(replacement_worker=replacement_worker):
+                app, radio = self.app()
+                self.catch_c5(app, radio)
+                s = app.state
+                worker = bluetooth.BluetoothWorker(s, app.lock, "hci9")
+                identity = b"\x02\x12" + b"DRONE-0001".ljust(20, b"\0") + b"\0" * 3
+                service = b"\xfa\xff\x0d\x01" + identity
+                data = bytes([len(service) + 1, 0x16]) + service
+                with patch("hog.bluetooth.time.time", return_value=100.0), \
+                        patch("hog.bluetooth.oui.vendor", return_value=""):
+                    worker._record(2, host_payload())
+                    worker._record(2, host_extended_payload(data, 0))
+                old = s.bt_devices[IDENTITY]
+                self.assertEqual(old["remote_id"]["id"], "DRONE-0001")
+                self.assertIn("180d", old["services"])
+                if replacement_worker:
+                    worker = bluetooth.BluetoothWorker(s, app.lock, "hci9")
+                with patch("hog.bluetooth.time.time", return_value=100.0 + bluetooth.EXPIRE_S + 1), \
+                        patch("hog.bluetooth.oui.vendor", return_value=""):
+                    worker._record(1, b'{"scan": "extended"}')
+                    self.assertNotIn(IDENTITY, s.bt_devices)
+                    worker._record(2, host_extended_payload(b"", 0))
+                current = s.bt_devices[IDENTITY]
+                self.assertIsNot(current, old)
+                self.assertEqual((current["name"], current["services"], current["remote_id"]), ("", [], {}))
+                self.assertEqual((current["count"], s.bt_packets, s.ble_packets), (1, 3, 1))
+                self.assertEqual(s.ble_devices[IDENTITY]["name"], "C5")
 
     def test_c5_expiry_leaves_host_observations_and_counter_alone(self):
         app, radio = self.app()

@@ -158,6 +158,7 @@ class App(WorkspaceViews):
         self._ble_scroll = 0
         self._ble_page = 5
         self._ble_table = None
+        self._workspace_pointer = None  # cells and context that painted the active table
         self._aircraft_selected = None
         self._aircraft_detail = None
         self._aircraft_scroll = 0
@@ -436,13 +437,21 @@ class App(WorkspaceViews):
         if self._list_view():
             if kind in (64, 65):
                 self.handle_key("UP" if kind == 64 else "DOWN")
-            elif kind == 0 and self.state.mode == "BLE":
+                return
+            # A resize, panel or queued view change can leave old row bounds
+            # behind. Only the table actually painted in this context owns
+            # coordinates; keyboard and wheel navigation remain relative.
+            painted = self._workspace_pointer
+            if (kind != 0 or painted is None or painted[0] is not self.scr.cells
+                    or painted[1:] != (self.state.profile.key, self._input_mode(), self._wifi_view)):
+                return
+            if self.state.mode == "BLE":
                 if self._ble_table:
                     left, top, width, identities = self._ble_table
                     col, row = x - 1, y - 1
                     if left <= col < left + width and 0 <= row - top < len(identities):
                         self._ble_selected = identities[row - top]
-            elif kind == 0 and self._wifi_table:
+            elif self._wifi_table:
                 left, top, width, identities = self._wifi_table
                 col, row = x - 1, y - 1
                 if left <= col < left + width and 0 <= row - top < len(identities):
@@ -491,6 +500,7 @@ class App(WorkspaceViews):
         # keep the source profile. Resolve buffered keys after its receipt.
         self._receiver_request = done
         self._pointer_mhz = self._plot = None
+        self._workspace_pointer = None
 
     def _drain_receiver_keys(self):
         if self._receiver_request is not None:
@@ -776,6 +786,7 @@ class App(WorkspaceViews):
         candidate = panels.create(self, kind, mhz)
         if candidate is None:
             return
+        self._workspace_pointer = None
         if self.panel is not None:
             if kind == "help":
                 candidate.parent = self.panel
@@ -1871,6 +1882,8 @@ class App(WorkspaceViews):
         scr.clear()
         self._notice_bounds = None
         self._plot = None
+        self._workspace_pointer = None
+        self._wifi_table = self._ble_table = None
         self._aircraft_targets = []
         self._aircraft_table = None
         self._aircraft_timeline = None
@@ -2229,6 +2242,8 @@ class App(WorkspaceViews):
             if self.panel is not None:
                 self.panel.draw()
         self._draw_notice()
+        if list_view and self.panel is None and self.tune_entry is None:
+            self._workspace_pointer = (scr.cells, profile.key, mode, self._wifi_view)
         scr.flush()
 
     # ------------------------------------------------------------ survey view

@@ -17,6 +17,7 @@ class FeatureMenu(widgets.Overlay):
         self._targets = []
         self._group_targets = []
         self._size = None
+        self._painted_screen = None
         self._detail_cache = None
         self.group_hint = ""
         self._restore()
@@ -48,8 +49,14 @@ class FeatureMenu(widgets.Overlay):
         self.scroll = scroll if key is not None else 0
         self.lines = [action.label for action in self.actions]
         # Ignore pointer coordinates from a previously drawn group.
+        self.invalidate_pointer()
+
+    def invalidate_pointer(self):
+        super().invalidate_pointer()
         self._targets = []
         self._group_targets = []
+        self._size = None
+        self._painted_screen = None
 
     def refresh(self, groups):
         if groups == self.groups:
@@ -85,8 +92,9 @@ class FeatureMenu(widgets.Overlay):
 
     def click(self, col, row, size=None):
         # Resizing clears the screen before the menu is painted again. Match
-        # the listening panel: old pointer targets belong to the old frame.
-        if size is not None and size != self._size:
+        # the cell buffer too: resizing away and back leaves the same size.
+        if (self._painted_screen is None or self._painted_cells is not self._painted_screen.cells
+                or (size is not None and size != self._size)):
             return
         for x, y, w, group in self._group_targets:
             if y == row and x <= col < x + w:
@@ -98,6 +106,7 @@ class FeatureMenu(widgets.Overlay):
                 return
 
     def draw(self, scr):
+        self.invalidate_pointer()
         w, h, rows, detail_rows = self._layout(scr)
         x, y = (scr.w - w) // 2, (scr.h - h) // 2
         body = w - 4
@@ -170,3 +179,5 @@ class FeatureMenu(widgets.Overlay):
         scr.put(x + 2, y + h - 1, " " + self.footer + " ", theme.OVERLAY_TITLE,
                 theme.OVERLAY_BG, maxw=body)
         self._size = (scr.w, scr.h)
+        self._painted_cells = scr.cells
+        self._painted_screen = scr

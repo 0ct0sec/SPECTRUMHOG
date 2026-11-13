@@ -407,6 +407,59 @@ class FeatureNavigationTests(unittest.TestCase):
                 self.assertEqual(menu.group, group)
                 self.assertTrue(app.engine.cmds.empty())
 
+    def test_help_return_rejects_hidden_menu_targets_until_repainted(self):
+        for size in ((40, 12), (80, 24), (124, 27)):
+            with self.subTest(size=size):
+                app = self.app(size=size)
+                app.handle_key("/")
+                app.draw()
+                menu = app.overlay
+                targets = (menu._targets[-1], menu._group_targets[-1])
+                selected, group = menu.selected, menu.group
+                app.handle_key("h")
+                app.draw()
+                app.handle_key("ESC")
+                self.assertIs(app.overlay, menu)
+                for x, y, _, _ in targets:
+                    app._handle_mouse(0, x + 1, y + 1, True)
+                    self.assertEqual((menu.selected, menu.group), (selected, group))
+                app.draw()
+                x, y, _, index = menu._targets[-1]
+                app._handle_mouse(0, x + 1, y + 1, True)
+                self.assertEqual(menu.selected, index)
+                x, y, _, group = menu._group_targets[-1]
+                app._handle_mouse(0, x + 1, y + 1, True)
+                self.assertEqual(menu.group, group)
+                self.assertTrue(app.engine.cmds.empty())
+
+    def test_menu_pointer_requires_same_cell_buffer_even_when_size_matches(self):
+        for size, other in (((40, 12), (124, 27)), ((124, 27), (40, 12))):
+            for sizes in ((size,), (other, size)):
+                with self.subTest(size=size, sizes=sizes):
+                    app = self.app(size=size)
+                    app.handle_key("/")
+                    app.draw()
+                    menu = app.overlay
+                    targets = (menu._targets[-1], menu._group_targets[-1])
+                    selected, group = menu.selected, menu.group
+                    for resized in sizes:
+                        app.scr.resize(resized)
+                    # Exercise the widget directly, including callers that
+                    # omit the optional size. Equal dimensions do not make
+                    # the old rows visible in a replacement cell buffer.
+                    for supplied_size in (None, size):
+                        for x, y, _, _ in targets:
+                            menu.click(x, y, supplied_size)
+                            self.assertEqual((menu.selected, menu.group), (selected, group))
+                    app.draw()
+                    x, y, _, index = menu._targets[-1]
+                    menu.click(x, y, size)
+                    self.assertEqual(menu.selected, index)
+                    x, y, _, group = menu._group_targets[-1]
+                    menu.click(x, y, size)
+                    self.assertEqual(menu.group, group)
+                    self.assertTrue(app.engine.cmds.empty())
+
     def test_catalogue_reuses_unchanged_state_and_updates_visible_toggle_labels(self):
         app = self.app(mode="LIVE")
         app.state.peak_hold = False

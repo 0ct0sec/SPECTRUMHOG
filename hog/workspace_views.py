@@ -74,6 +74,7 @@ class WorkspaceViews:
             self.say("Stations need frame capture: start the snapshot session (see docs)", 3.5)
             return
         self._wifi_view = "stations" if self._wifi_view == "networks" else "networks"
+        self._workspace_pointer = None
 
     def _wifi_selected_mhz(self):
         if self._wifi_view == "stations":
@@ -169,6 +170,7 @@ class WorkspaceViews:
 
     def open_details(self, title, lines):
         from . import panels
+        self._workspace_pointer = None
         if self.panel is not None:
             self.panel.close("replace")
         self.panel = panels.DetailPanel(self, title=title, lines=lines)

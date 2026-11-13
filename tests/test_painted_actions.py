@@ -61,6 +61,39 @@ class PaintedActionsTests(unittest.TestCase):
         app.draw()
         self.assertNotIn("m", {key for _, _, _, key in app.overlay.targets})
 
+    def test_same_size_and_round_trip_resize_require_repainting_controls(self):
+        for sizes in (((124, 27),), ((40, 12), (124, 27))):
+            with self.subTest(sizes=sizes):
+                app = self.app()
+                app.state.fm_muted = False
+                app.state.aircraft_scan_hits = ((123.25, 15, 1),)
+                app.draw()
+                targets = {key: (x, y, width) for x, y, width, key in app.overlay.targets}
+                for size in sizes:
+                    app.scr.resize(size)
+                for key in ("m", "1", "ESC"):
+                    self.click(app, key, targets)
+                    self.assertTrue(app.engine.cmds.empty())
+                    self.assertEqual(app.overlay_kind, "airband")
+
+                app.state.fm_muted = True
+                app.draw()
+                self.click(app, "m")
+                self.assertEqual(app.engine.cmds.get_nowait(), ("fm_mute", (False,)))
+                self.click(app, "1")
+                self.assertEqual(app.engine.cmds.get_nowait(), ("aircraft_comms", (123.25,)))
+
+    def test_explicit_pointer_invalidation_requires_repainting_controls(self):
+        app = self.app()
+        app.draw()
+        targets = {key: (x, y, width) for x, y, width, key in app.overlay.targets}
+        app.overlay.invalidate_pointer()
+        self.click(app, "m", targets)
+        self.assertTrue(app.engine.cmds.empty())
+        app.draw()
+        self.click(app, "m")
+        self.assertEqual(app.engine.cmds.get_nowait(), ("fm_mute", (True,)))
+
 
 if __name__ == "__main__":
     unittest.main()

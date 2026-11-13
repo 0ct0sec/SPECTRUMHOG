@@ -72,7 +72,9 @@ a terminal, use `--demo --frames 12 --size 124x27 --dump /tmp/hog-frame.txt`.
 Click a signal, Wi-Fi network or channel row to select it, then press Enter
 to tune. On the AC1200, Enter on a network starts a scan of its channel. List
 headings stay visible while scrolling; long panels show position and PgUp/PgDn
-hints. Invalid frequency entries stay open for correction. Left/Right and
+hints. Menu, airband and workspace table clicks wait for a redraw after a
+resize; menus and tables also discard old targets when a panel covers them.
+Invalid frequency entries stay open for correction. Left/Right and
 Home/End move the cursor; Backspace/Delete erase beside it. Ctrl-U clears the
 entry and Esc cancels. On terminals supporting bracketed paste, pasting one
 MHz value inserts it at the cursor; surrounding whitespace is ignored and

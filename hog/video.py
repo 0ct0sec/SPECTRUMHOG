@@ -89,6 +89,9 @@ class VideoSnapshot:
     # Host monotonic receipt time per native row (-inf when unreceived).
     # Consumers holding a snapshot can expire its rows against their clock.
     native_row_times: Optional[np.ndarray] = None
+    # Lock lasts only while MIN_SYNC_ROWS distinct rows retain measured sync.
+    # The newest sync receipt alone cannot keep a held snapshot locked.
+    sync_expires_at: float = 0.0
 
 
 class VideoDecoder:
@@ -226,6 +229,8 @@ class VideoDecoder:
         sync = (now - self._sync_times) < STALE_SECONDS
         sync_rows = int(sync.sum())
         locked = bool(self._status & 3 == 3 and sync_rows >= MIN_SYNC_ROWS)
+        sync_expires_at = (float(np.partition(self._sync_times, -MIN_SYNC_ROWS)[-MIN_SYNC_ROWS])
+                           + STALE_SECONDS if locked else 0.0)
         coverage = float(fresh.mean()) if fresh.size and locked else 0.0
         native_fresh = (now - self._native_times) < STALE_SECONDS
         native_coverage = 0.0
@@ -273,4 +278,5 @@ class VideoDecoder:
             updated_at=self._updated_at, last_sync_at=self._last_sync_at,
             native_image=native_image, native_rows=native_rows, native_coverage=native_coverage,
             native_row_times=native_row_times,
+            sync_expires_at=sync_expires_at,
         )

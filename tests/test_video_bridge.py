@@ -25,6 +25,7 @@ def snapshot(now=10, coverage=1.0, value=200):
                          native_rows=rows, native_coverage=float(rows.mean()),
                          native_row_times=np.full(576, now, dtype=float),
                          coverage=1.0, updated_at=now, last_sync_at=now,
+                         sync_expires_at=now + STALE_SECONDS,
                          lines=576, fields=2)
 
 
@@ -54,6 +55,9 @@ class FrameSelectionTests(unittest.TestCase):
                  replace(good, last_sync_at=10 - STALE_SECONDS),
                  replace(good, updated_at=11),
                  replace(good, updated_at=float("nan")),
+                 replace(good, sync_expires_at=0),
+                 replace(good, sync_expires_at=float("nan")),
+                 replace(good, sync_expires_at=float("inf")),
                  replace(good, native_rows=None),
                  replace(good, native_row_times=None),
                  replace(good, native_rows=np.zeros(288, dtype=bool)),
@@ -82,6 +86,38 @@ class FrameSelectionTests(unittest.TestCase):
         pixels, status = prepare_frame(snap, 10.2)
         self.assertIsNone(pixels)
         self.assertFalse(status["available"])
+
+    def test_held_snapshot_loses_lock_when_distinct_sync_evidence_expires(self):
+        decoder = VideoDecoder()
+
+        def measured_block(seq, now, sync_rows):
+            base = int(now * 16_000_000)
+            lines = tuple(VfmLine(23 + i, 9 if i < sync_rows else 8, seq * 2,
+                                  base + i * 1024, bytes([213]) * 16)
+                          for i in range(288))
+            return VfmBlock(seq, int(now * 1_000_000), 16, 0, -1000, 0, 3, lines)
+
+        decoder.update(measured_block(0, 1.0, 8), 1.0)
+        held = decoder.update(measured_block(1, 1.5, 1), 1.5)
+        self.assertTrue(held.locked)
+        self.assertEqual(held.sync_rows, 8)
+        self.assertEqual(held.native_coverage, 0.5)
+        self.assertAlmostEqual(held.sync_expires_at, 1.6)
+        self.assertTrue(prepare_frame(held, 1.59)[1]["available"])
+
+        for now in (1.6, 1.7):
+            with self.subTest(now=now):
+                self.assertFalse(decoder.snapshot(now).locked)
+                pixels, status = prepare_frame(held, now)
+                self.assertIsNone(pixels)
+                self.assertFalse(status["available"])
+                self.assertEqual(status["reason"], "video sync expired")
+                self.assertLess(status["age_s"], STALE_SECONDS)
+                self.assertLess(status["sync_age_s"], STALE_SECONDS)
+
+        reacquired = decoder.update(measured_block(2, 1.7, 8), 1.7)
+        self.assertTrue(reacquired.locked)
+        self.assertTrue(prepare_frame(reacquired, 1.7)[1]["available"])
 
     def test_options_are_bounded(self):
         for kwargs in ({"port": -1}, {"port": True}, {"port": 65536}, {"min_coverage": 0},

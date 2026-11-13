@@ -68,10 +68,25 @@ class VideoTests(unittest.TestCase):
         snap = decoder.update(block(1, fresh), 1.4)
         self.assertEqual(snap.sync_rows, 8)
         self.assertTrue(snap.locked)
+        self.assertAlmostEqual(snap.sync_expires_at, 1.6)
         snap = decoder.snapshot(1.7)
         self.assertEqual(snap.sync_rows, 6)
         self.assertFalse(snap.locked)
+        self.assertEqual(snap.sync_expires_at, 0)
         self.assertEqual(decoder.snapshot(2.1).sync_rows, 0)
+
+    def test_sync_deadline_uses_eighth_newest_distinct_row(self):
+        decoder = VideoDecoder()
+        decoder.update(block(lines=[line(n) for n in range(23, 31)]), 1)
+        recent = [line(n, t16=100000 + n * 1024) for n in range(31, 39)]
+        snap = decoder.update(block(1, recent), 1.4)
+        self.assertEqual(snap.sync_rows, 16)
+        self.assertAlmostEqual(snap.sync_expires_at, 2.0)
+        snap = decoder.snapshot(1.7)
+        self.assertTrue(snap.locked, "eight newer rows outlast the older sync evidence")
+        self.assertEqual(snap.sync_rows, 8)
+        self.assertAlmostEqual(snap.sync_expires_at, 2.0)
+        self.assertFalse(decoder.snapshot(2.0).locked)
 
     def test_ntsc_second_field_and_pal_second_field_map_to_bob_rows(self):
         for status, first, second, height, ntsc in ((3, 23, 336, 288, 0), (7, 22, 285, 240, 32)):

@@ -188,6 +188,8 @@ even if it is temporarily disconnected. Automatic detection uses the
 Espressif USB identity, never an arbitrary serial port. If no AIO is
 present, C5 takes precedence over the standalone Wi-Fi view. An automatic
 launch with a C5-only frequency, band or mode starts on the detected C5.
+Discovered C5 routes resolve the Espressif port again when connecting, so a
+USB reconnect can change its tty name. An explicit `--port` stays fixed.
 An explicit AIO `--serial` or `--device` keeps automatic startup on that AIO
 while it is disconnected; an explicit `--port` or C5-only launch setting can
 still start C5 with the configured AIO registered for a later switch.

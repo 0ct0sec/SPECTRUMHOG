@@ -1637,8 +1637,13 @@ class Engine(threading.Thread):
     def _wait(self, seconds: float) -> bool:
         """Sleep, still applying queued commands. Returns False if quitting."""
         end = time.monotonic() + seconds
+        radio, connected = self.radio, self.state.connected
         while time.monotonic() < end and not self.stop_flag:
             self._drain_cmds(min(0.2, max(0.0, end - time.monotonic())))
+            # A successful handoff has already opened its destination. The
+            # failed source's retry delay must not hold up that acquisition.
+            if self.state.connected and (not connected or self.radio is not radio):
+                break
         return not self.stop_flag
 
     def _restore_receiver(self, gain, bandwidth: int):
@@ -1869,7 +1874,10 @@ class Engine(threading.Thread):
                     self._wait(0.1)
                     continue
                 try:
-                    self._connect()
+                    # Commands handled during a recovery wait can connect a
+                    # receiver themselves. Serve it without closing it again.
+                    if not s.connected or self.radio is None:
+                        self._connect()
                 except HogCancelled:
                     if self.stop_flag:
                         break

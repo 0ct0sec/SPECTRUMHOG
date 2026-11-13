@@ -44,12 +44,16 @@ def prepare_frame(snapshot, now, min_coverage=0.5):
         return None, status
     age = now - snapshot.updated_at
     sync_age = now - snapshot.last_sync_at
-    if not math.isfinite(age) or not math.isfinite(sync_age):
+    if (not math.isfinite(age) or not math.isfinite(sync_age)
+            or not math.isfinite(snapshot.sync_expires_at)):
         status["reason"] = "invalid video timestamps"
         return None, status
     status.update(age_s=max(0.0, age), sync_age_s=max(0.0, sync_age))
     if not 0 <= age < STALE_SECONDS or not 0 <= sync_age < STALE_SECONDS:
         status["reason"] = "video expired"
+        return None, status
+    if now >= snapshot.sync_expires_at:
+        status["reason"] = "video sync expired"
         return None, status
     image = getattr(snapshot, "native_image", None)
     rows = getattr(snapshot, "native_rows", None)

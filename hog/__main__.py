@@ -458,6 +458,19 @@ def main(argv=None):
         if a.ppm is not None:
             receiver_options["ppm"] = a.ppm
         aio_factory = lambda: AIOV2Radio(**receiver_options)  # noqa: E731
+
+    def c5_factory():
+        # Discovery chooses a route, not a permanent tty name. USB recovery
+        # can re-enumerate the board before a retry or its first selection.
+        # Keep an explicit path and the legacy explicit-C5 fallback intact.
+        if a.port or not detected_c5:
+            return C5Radio(a.port)
+        from .proto import find_port
+        port = find_port(espressif_only=True)
+        if port is None:
+            raise HogError("no ESP32-C5 found with an Espressif USB identity")
+        return C5Radio(port)
+
     if a.demo:
         from .demo import DemoRadio
         factory = DemoRadio
@@ -470,7 +483,7 @@ def main(argv=None):
         from .mediatek import MediaTekRadio
         factory = lambda: MediaTekRadio(interface=a.wifi_interface)  # noqa: E731
     else:
-        factory = lambda: C5Radio(detected_c5)  # noqa: E731
+        factory = c5_factory
     app = App(factory, demo=a.demo, size=a.size, headless=headless)
     app.aircraft_log = None
     if a.aircraft_log is not None:
@@ -494,7 +507,7 @@ def main(argv=None):
         if selected != "aiov2" and have_aio:
             routes.append(ReceiverRoute(AIOV2_PROFILE, aio_factory, validated=True))
         if selected != "c5" and detected_c5:
-            routes.append(ReceiverRoute(C5_PROFILE, lambda: C5Radio(detected_c5), validated=True))
+            routes.append(ReceiverRoute(C5_PROFILE, c5_factory, validated=True))
         if len(routes) > 1 or selected == "mediatek":
             app.engine.configure_receivers(routes)
     if selected in ("ac1200", "mediatek"):

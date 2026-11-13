@@ -19,6 +19,7 @@ class AirbandOverlay(widgets.Overlay):
         self.close_key = None
         self.targets = []
         self._size = None
+        self._painted_screen = None
         self.reset()
 
     def reset(self):
@@ -107,7 +108,8 @@ class AirbandOverlay(widgets.Overlay):
     def click(self, col, row, size):
         # A resize can arrive before the next paint. Old coordinates no longer
         # describe a visible control, so wait for the new frame.
-        if size != self._size:
+        if (size != self._size or self._painted_screen is None
+                or self._painted_cells is not self._painted_screen.cells):
             return None
         return next((key for x, y, width, key in self.targets
                      if row == y and x <= col < x + width), None)
@@ -146,3 +148,4 @@ class AirbandOverlay(widgets.Overlay):
         if self.close_key is not None:
             self.targets.append((fx, y + h - 3, min(len(footer), x + w - 3 - fx), self.close_key))
         self._size = (scr.w, scr.h)
+        self._painted_screen = scr

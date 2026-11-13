@@ -5,7 +5,7 @@
 ║ ║ WORKFLOWS        │ Spectrum  (* active)                              3/4 ║·║
 ║ ║> Spectrum     4  │   FM panorama                                       1 ║·║
 ║ ║  Audio        3  │   Next panorama preset                              2 ║·║
-║ ║  Aircraft     1  │ * Live spectrum                                     3 ║▔║
+║ ║  Aircraft     1  │>* Live spectrum                                     3 ║▔║
 ║ ║  Receiver     8  │   Signals                                           s ║▆║
 ║ ║  Display     11  │                                                       ║─║
 ║M║  Session      5  │                                                       ║ ║
@@ -16,8 +16,8 @@
 ║ ║                  │                                                       ║ ║
 ║ ║ Inspect the spectrum at the cursor frequency.                            ║ ║
 ║ ║                                                                          ║ ║
-║ ║ Left/Right or Tab: group                                                 ║ ║
-║ ╚═ Up/Dn select  Enter run  Esc ═══════════════════════════════════════════╝ ║
+║ ║ Left/Right or Tab: group  PgUp/PgDn page  Home/End first/last            ║ ║
+║ ╚═ Up/Dn select  Enter run  Esc close ═════════════════════════════════════╝ ║
 ║                                                                              ║
 ╚══════════════════════════════════════════════════════════════════════════════╝
  Fixture receiver │ fixture-v1           25 fps │ 2.4 MS/s 1024-pt x4 │ bw wide

@@ -71,7 +71,10 @@ a terminal, use `--demo --frames 12 --size 124x27 --dump /tmp/hog-frame.txt`.
 
 Click a signal, Wi-Fi network or channel row to select it, then press Enter
 to tune. On the AC1200, Enter on a network starts a scan of its channel. List
-headings stay visible while scrolling; long panels show position and PgUp/PgDn
+panels and the feature menu mark the selected row with `>`; the menu's `*`
+still marks an active mode or setting. Feature menus show PgUp/PgDn navigation
+at every supported width, plus Home/End when space permits.
+List headings stay visible while scrolling; long panels show position and PgUp/PgDn
 hints. Menu, airband and workspace table clicks wait for a redraw after a
 resize; menus and tables also discard old targets when a panel covers them.
 Invalid frequency entries stay open for correction. Left/Right and

@@ -5,7 +5,7 @@
 ║ ║ WORKFLOWS        │ Spectrum  (* active)                              3/4 ║·║
 ║ ║> Spectrum     4  │   2.4 GHz panorama                                  1 ║·║
 ║ ║  Wi-Fi        4  │   5 GHz panorama                                    2 ║·║
-║ ║  Decoders     2  │ * Live spectrum                                     3 ║▔║
+║ ║  Decoders     2  │>* Live spectrum                                     3 ║▔║
 ║ ║  Receiver    10  │   Signals                                           s ║▆║
 ║ ║  Display     11  │                                                       ║─║
 ║M║  Session      5  │                                                       ║ ║
@@ -16,8 +16,8 @@
 ║ ║                  │                                                       ║ ║
 ║ ║ Inspect the spectrum at the cursor frequency.                            ║ ║
 ║ ║                                                                          ║ ║
-║ ║ Left/Right or Tab: group                                                 ║ ║
-║ ╚═ Up/Dn select  Enter run  Esc ═══════════════════════════════════════════╝ ║
+║ ║ Left/Right or Tab: group  PgUp/PgDn page  Home/End first/last            ║ ║
+║ ╚═ Up/Dn select  Enter run  Esc close ═════════════════════════════════════╝ ║
 ║                                                                              ║
 ╚══════════════════════════════════════════════════════════════════════════════╝
  Fixture receiver │ fixture-v1  25 fps │ 80 MS/s 1024-pt x4 │ bw wide │ 12 kB/s

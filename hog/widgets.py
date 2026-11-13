@@ -499,6 +499,7 @@ class Overlay:
             text, segs = texts[idx], inner[idx]
             if self.selectable and idx == self.selected:
                 scr.fill(x + 1, line_y, w - 2, 1, " ", theme.SELECT_FG, theme.SELECT_BG)
+                scr.put(x + 1, line_y, ">", theme.SELECT_FG, theme.SELECT_BG, True)
                 scr.put(x + 2, line_y, text, theme.SELECT_FG, theme.SELECT_BG, True, maxw=w - 4)
             else:
                 cx = x + 2

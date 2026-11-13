@@ -70,6 +70,21 @@ class FeatureNavigationTests(unittest.TestCase):
                 self.assertEqual(app.overlay.action.key, key)
                 self.assertTrue(app.engine.cmds.empty())
 
+    def test_menu_selection_marker_is_distinct_from_active_mode(self):
+        for size in ((40, 12), (80, 24), (124, 27)):
+            with self.subTest(size=size):
+                app = self.app(size=size, mode="LIVE")
+                app.handle_key("/")
+                app.draw()
+                self.assertIn(">* Live spectrum", app.scr.dump_text())
+                app.handle_key("UP")
+                app.draw()
+                text = app.scr.dump_text()
+                self.assertIn(">  5 GHz panorama", text)
+                self.assertIn(" * Live spectrum", text)
+                self.assertNotIn(">* Live spectrum", text)
+                self.assertTrue(app.engine.cmds.empty())
+
     def test_first_workflow_visit_selects_active_mode_without_overriding_user_selection(self):
         app = self.app(AIOV2_PROFILE, mode="AM")
         app._feature_group = "Spectrum"
@@ -148,9 +163,39 @@ class FeatureNavigationTests(unittest.TestCase):
                                 for line in textwrap.wrap(action.detail, min(size[0] - 8, 92)):
                                     self.assertIn(line, text)
                                 self.assertIn("Enter run", text)
-                                self.assertIn("Esc", text)
-                                self.assertIn("Left/Right or Tab: group", text)
+                                self.assertIn("Esc close", text)
+                                self.assertIn("←→/Tab group" if size[0] < 60 else "Left/Right or Tab: group", text)
+                                self.assertIn("PgUp/PgDn page", text)
                                 self.assertIn("%d/%d" % (index + 1, len(app.overlay.actions)), text)
+                self.assertTrue(app.engine.cmds.empty())
+
+    def test_menu_navigation_hints_fit_after_resize_and_match_page_actions(self):
+        app = self.app(mode="LIVE")
+        app.handle_key("/")
+        self.select(app, "Receiver", "f")
+        menu = app.overlay
+        for size in ((40, 12), (80, 24), (124, 27), (40, 12)):
+            with self.subTest(size=size):
+                app.scr.resize(size)
+                app.handle_key("HOME")
+                app.draw()
+                text = app.scr.dump_text()
+                self.assertIn(menu.group_hint, text)
+                self.assertIn(menu.footer, text)
+                self.assertIn("PgUp/PgDn page", text)
+                self.assertIn("Esc close", text)
+                if size[0] == 124:
+                    self.assertIn("Home/End first/last", text)
+                page = menu.page_rows(app.scr)
+                app.handle_key("PGDN")
+                self.assertEqual(menu.selected, min(page, len(menu.actions) - 1))
+                app.handle_key("END")
+                self.assertEqual(menu.selected, len(menu.actions) - 1)
+                app.draw()
+                x, y, _, index = next(target for target in menu._targets if target[3] == menu.selected)
+                self.assertEqual(app.scr.cells[y][x][0], ">")
+                app.handle_key("PGUP")
+                self.assertEqual(menu.selected, max(0, index - page))
                 self.assertTrue(app.engine.cmds.empty())
 
     def test_enter_runs_existing_mode_action_once(self):

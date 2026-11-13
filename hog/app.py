@@ -32,6 +32,7 @@ from .screen import Screen
 VERSION = "0.2.0"
 WF_ROW_S = 0.2          # waterfall advance; rows between pushes are max-held
 RECEIVER_KEY_LIMIT = 64
+CONTROL_SEQUENCE_LIMIT = 48
 PASTE_LIMIT = 256
 PASTE_END = b"\x1b[201~"
 
@@ -135,6 +136,7 @@ class App(WorkspaceViews):
         self.tune_entry: Optional[str] = None
         self.tune_error = ""
         self._keybuf = b""
+        self._discard_sequence = None
         self._paste_data = None
         self._paste_tail = b""
         self._paste_overflow = False
@@ -245,6 +247,7 @@ class App(WorkspaceViews):
                 return None
             chunk = os.read(self.fd, 1024 if self._paste_data is not None else 64)
             if not chunk:
+                self._discard_sequence = None
                 self._paste_data = None
                 self._paste_tail = b""
                 self._paste_overflow = False
@@ -255,6 +258,8 @@ class App(WorkspaceViews):
     def _pop_key(self, wait: float) -> Optional[str]:
         if self._paste_data is not None:
             return self._pop_paste()
+        if self._discard_sequence is not None:
+            return self._pop_discarded_sequence()
         buf = self._keybuf
         if not buf:
             return None
@@ -308,6 +313,26 @@ class App(WorkspaceViews):
         self._paste_overflow = False
         return ("paste", payload)
 
+    def _pop_discarded_sequence(self):
+        """Drain an oversized packet through its terminator, retaining no body."""
+        mouse = self._discard_sequence == "mouse"
+        buf = self._keybuf
+        for i, byte in enumerate(buf):
+            final = byte in b"Mm" if mouse else 0x40 <= byte <= 0x7e
+            if final:
+                self._keybuf = buf[i + 1:]
+                self._discard_sequence = None
+                return self._pop_key(0)
+            parameter = byte in b"0123456789;" if mouse else 0x20 <= byte <= 0x3f
+            if not parameter:
+                # Interrupts and a new Escape still recover from a malformed
+                # report; its discarded parameter tail never becomes keys.
+                self._keybuf = buf[i:]
+                self._discard_sequence = None
+                return self._pop_key(0)
+        self._keybuf = b""
+        return None
+
     def _pop_control_sequence(self, wait: float):
         """Consume CSI/SS3 keys atomically, including unsupported keys.
 
@@ -322,6 +347,8 @@ class App(WorkspaceViews):
                 continue
             if 0x40 <= buf[i] <= 0x7e:
                 self._keybuf = buf[i + 1:]
+                if i + 1 > CONTROL_SEQUENCE_LIMIT:
+                    return self._pop_key(0)
                 if buf[:i + 1] == b"\x1b[200~":
                     self._paste_data = bytearray()
                     self._paste_tail = b""
@@ -338,7 +365,8 @@ class App(WorkspaceViews):
                 # after a truncated terminal report, especially Ctrl-C.
                 self._keybuf = buf[i:]
                 return self._pop_key(0)
-        if len(buf) > 48:
+        if len(buf) > CONTROL_SEQUENCE_LIMIT:
+            self._discard_sequence = "control"
             self._keybuf = b""
             return None
         fd = getattr(self, "fd", None)
@@ -351,8 +379,8 @@ class App(WorkspaceViews):
                     return self._pop_key(0)
                 self._keybuf = b""
                 return "CTRL-C"
-            if not b"\x1b[200~".startswith(buf):
-                self._keybuf = b""
+            # A recognized frame remains atomic across slow terminal reads.
+            # Only a standalone Escape uses the short disambiguation timeout.
         return None
 
     def _pop_mouse(self, wait: float):
@@ -362,6 +390,8 @@ class App(WorkspaceViews):
             if buf[i] in (ord("M"), ord("m")):
                 body = buf[3:i]
                 self._keybuf = buf[i + 1:]
+                if i + 1 > CONTROL_SEQUENCE_LIMIT:
+                    return self._pop_key(0)
                 try:
                     btn, x, y = (int(p) for p in body.split(b";"))
                 except ValueError:
@@ -372,7 +402,8 @@ class App(WorkspaceViews):
                 # still belongs to the user, especially Ctrl-C.
                 self._keybuf = buf[i:]
                 return self._pop_key(0)
-        if len(buf) > 48:
+        if len(buf) > CONTROL_SEQUENCE_LIMIT:
+            self._discard_sequence = "mouse"
             self._keybuf = b""
             return None
         fd = getattr(self, "fd", None)
@@ -385,9 +416,8 @@ class App(WorkspaceViews):
                     return self._pop_key(0)
                 self._keybuf = b""
                 return "CTRL-C"
-            # Match the keyboard escape timeout. Keep partial packets during
-            # a nonblocking drain, but do not let a lost suffix trap input.
-            self._keybuf = b""
+            # Keep the framed packet for its delayed suffix. A new Escape or
+            # interrupt still recovers immediately if the suffix never arrives.
         return None
 
     def _mhz_at(self, col: int, row: int):

@@ -1,0 +1,191 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""C5 export gates measured rows and never retains a lost source picture."""
+from dataclasses import replace
+import http.client
+import importlib.util
+import io
+import json
+import time
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+from hog.video import VideoSnapshot, STALE_SECONDS
+from hog.video_bridge import VideoBridge, prepare_frame
+
+
+def snapshot(now=10, coverage=1.0, value=200):
+    pixels = np.full((576, 256), value, dtype=np.uint8)
+    rows = np.arange(576) < round(576 * coverage)
+    return VideoSnapshot(locked=True, standard="PAL", native_image=pixels,
+                         native_rows=rows, native_coverage=float(rows.mean()),
+                         native_row_times=np.full(576, now, dtype=float),
+                         coverage=1.0, updated_at=now, last_sync_at=now,
+                         lines=576, fields=2)
+
+
+class FrameSelectionTests(unittest.TestCase):
+    def test_native_mask_controls_coverage_and_missing_rows_stay_black(self):
+        snap = snapshot(coverage=0.5)
+        pixels, status = prepare_frame(snap, 10.1)
+        self.assertTrue(status["available"])
+        self.assertEqual(status["coverage"], 0.5)
+        self.assertEqual(pixels.shape, (576, 256))
+        self.assertTrue(np.all(pixels[:288] == 200))
+        self.assertTrue(np.all(pixels[288:] == 0))
+        self.assertTrue(np.all(snap.native_image == 200), "export must not mutate receiver state")
+        self.assertIn("different field pairs", status["assembly"])
+
+    def test_interpolated_preview_does_not_satisfy_native_coverage(self):
+        snap = replace(snapshot(coverage=0.1), image=np.full((288, 256), 200, dtype=np.uint8))
+        pixels, status = prepare_frame(snap, 10.1)
+        self.assertIsNone(pixels)
+        self.assertFalse(status["available"])
+        self.assertIn("insufficient", status["reason"])
+
+    def test_absent_unlock_expired_sync_and_invalid_raster_never_export(self):
+        good = snapshot()
+        cases = [None, replace(good, locked=False),
+                 replace(good, updated_at=10 - STALE_SECONDS),
+                 replace(good, last_sync_at=10 - STALE_SECONDS),
+                 replace(good, updated_at=11),
+                 replace(good, updated_at=float("nan")),
+                 replace(good, native_rows=None),
+                 replace(good, native_row_times=None),
+                 replace(good, native_rows=np.zeros(288, dtype=bool)),
+                 replace(good, native_image=np.zeros((288, 256), dtype=np.uint8))]
+        for snap in cases:
+            with self.subTest(snapshot=snap):
+                pixels, status = prepare_frame(snap, 10.001)
+                self.assertIsNone(pixels)
+                self.assertFalse(status["available"])
+                json.dumps(status, allow_nan=False)
+
+    def test_valid_ntsc_keeps_native_dimensions(self):
+        snap = replace(snapshot(), standard="NTSC", native_image=np.full((480, 256), 80, dtype=np.uint8),
+                       native_rows=np.ones(480, dtype=bool), native_row_times=np.full(480, 10.0))
+        pixels, status = prepare_frame(snap, 10.1)
+        self.assertEqual(pixels.shape, (480, 256))
+        self.assertEqual(status["native_height"], 480)
+
+    def test_rows_expire_individually_even_when_recent_blocks_keep_snapshot_fresh(self):
+        snap = snapshot()
+        snap.native_row_times[288:] = 9.5
+        pixels, status = prepare_frame(snap, 10.2)
+        self.assertEqual(status["coverage"], 0.5)
+        self.assertTrue(np.all(pixels[288:] == 0))
+        snap.native_row_times[0] = 9.5
+        pixels, status = prepare_frame(snap, 10.2)
+        self.assertIsNone(pixels)
+        self.assertFalse(status["available"])
+
+    def test_options_are_bounded(self):
+        for kwargs in ({"port": -1}, {"port": True}, {"port": 65536}, {"min_coverage": 0},
+                       {"min_coverage": float("nan")}, {"min_coverage": 1.1},
+                       {"fps": 0}, {"fps": 31}, {"fps": float("inf")}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                VideoBridge(lambda: None, **kwargs)
+
+    def test_missing_optional_encoder_fails_before_binding_a_socket(self):
+        bridge = VideoBridge(lambda: None)
+        with patch.dict("sys.modules", {"PIL": None}):
+            with self.assertRaisesRegex(OSError, "Pillow"):
+                bridge.start()
+        self.assertIsNone(bridge._server)
+
+
+@unittest.skipUnless(importlib.util.find_spec("PIL"), "optional Pillow JPEG encoder is not installed")
+class BridgeTests(unittest.TestCase):
+    def bridge(self, supplier):
+        bridge = VideoBridge(supplier, port=0, fps=5).start()
+        self.addCleanup(bridge.close)
+        return bridge
+
+    def test_http_stream_is_loopback_mjpeg_usable_by_an_image_decoder(self):
+        from PIL import Image
+
+        bridge = self.bridge(lambda: snapshot(time.monotonic()))
+        self.assertEqual(bridge._server.server_address[0], "127.0.0.1")
+        connection = http.client.HTTPConnection("127.0.0.1", bridge.port, timeout=2)
+        self.addCleanup(connection.close)
+        connection.request("GET", "/video.mjpg")
+        response = connection.getresponse()
+        self.assertEqual(response.status, 200)
+        self.assertIn("multipart/x-mixed-replace", response.getheader("Content-Type"))
+        self.assertEqual(response.readline(), b"--hogframe\r\n")
+        headers = {}
+        while True:
+            line = response.readline()
+            if line == b"\r\n":
+                break
+            name, value = line.decode("ascii").strip().split(": ", 1)
+            headers[name] = value
+        image = np.asarray(Image.open(io.BytesIO(response.read(int(headers["Content-Length"])))))
+        self.assertEqual(image.shape, (576, 768))
+        self.assertGreater(image.mean(), 190)
+        self.assertEqual(headers["X-Hog-Signal"], "video")
+
+    def test_stale_picture_becomes_blank_and_status_explains_expiry(self):
+        from PIL import Image
+
+        current = snapshot(time.monotonic())
+        bridge = self.bridge(lambda: current)
+        with patch("hog.video_bridge.time.monotonic", return_value=current.updated_at + STALE_SECONDS + 0.01):
+            bridge._publish()
+        self.assertFalse(bridge._status["available"])
+        self.assertEqual(bridge._status["reason"], "video expired")
+        image = np.asarray(Image.open(io.BytesIO(bridge._jpeg)))
+        self.assertEqual(image.max(), 0)
+        connection = http.client.HTTPConnection("127.0.0.1", bridge.port, timeout=2)
+        self.addCleanup(connection.close)
+        connection.request("GET", "/status.json")
+        response = connection.getresponse()
+        self.assertEqual(response.status, 200)
+        metadata = json.loads(response.read())
+        self.assertFalse(metadata["available"])
+        self.assertEqual(metadata["native_width"], 0)
+
+    def test_one_held_raster_is_not_republished_as_fresh_observations(self):
+        current = snapshot(time.monotonic())
+        bridge = self.bridge(lambda: current)
+        sequence = bridge._sequence
+        bridge._publish()
+        self.assertEqual(bridge._sequence, sequence)
+        current = replace(current, lines=current.lines + 1)
+        bridge._publish()
+        self.assertEqual(bridge._sequence, sequence + 1)
+
+    def test_source_failure_and_leaving_video_clear_previous_pixels(self):
+        from PIL import Image
+
+        bridge = self.bridge(lambda: snapshot(time.monotonic()))
+        bridge.supplier = lambda: None
+        bridge._publish()
+        self.assertFalse(bridge._status["available"])
+        self.assertEqual(np.asarray(Image.open(io.BytesIO(bridge._jpeg))).max(), 0)
+        def failure():
+            raise RuntimeError("private device details")
+        bridge.supplier = failure
+        bridge._publish()
+        self.assertIn("RuntimeError", bridge._status["reason"])
+        self.assertNotIn("private", bridge._status["reason"])
+
+    def test_close_stops_workers_and_refuses_reuse(self):
+        bridge = self.bridge(lambda: None)
+        bridge.close()
+        self.assertFalse(bridge._producer.is_alive())
+        self.assertFalse(bridge._serving.is_alive())
+        with self.assertRaises(RuntimeError):
+            bridge.start()
+
+    def test_unknown_endpoint_is_not_a_file_server(self):
+        bridge = self.bridge(lambda: None)
+        connection = http.client.HTTPConnection("127.0.0.1", bridge.port, timeout=2)
+        self.addCleanup(connection.close)
+        connection.request("GET", "/etc/passwd")
+        self.assertEqual(connection.getresponse().status, 404)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -306,9 +306,10 @@ def _panorama(app, key):
             return
         if key == "1":
             first = profiles[0]
-            app.engine.post("band", first.band_keys[0] if first.band_keys else first.default_band)
+            done = app.engine.post("band", first.band_keys[0] if first.band_keys else first.default_band)
         else:
-            app.engine.post("band_next")
+            done = app.engine.post("band_next")
+        app._wait_for_receiver(done)
         return
     if key == "1":
         command = ("band", (app.state.profile.default_band,))
@@ -317,6 +318,13 @@ def _panorama(app, key):
     else:
         command = ("band", ("5",))
     app._post_mode_commands("PANO", (command, ("mode", ("PANO",))))
+
+
+def _receiver_next(app, key):
+    if not app._aircraft_audio.cancel(wait=True):
+        app.say("Aircraft sound output still closing; retry the receiver change")
+        return
+    app._post_receiver_next()
 
 
 def _survey(app, key):
@@ -826,9 +834,14 @@ MAIN_ACTIONS = (
               footer=(hint("t", "cont", 36, lambda c: main(c) and c.mode == "LIVE" and not c.aio),)),
     ActionDef("radio", ("i",), "Receiver", 9, "Radio diagnostics",
               lambda c: "Read interface, driver and scan diagnostics." if c.profile.key == "ac1200" else
-              "Read AIO and AC1200 status; querying AIO briefly stops streams." if c.wifi_enabled else
+              "Read receiver and AC1200 status; receiver queries briefly stop streams." if c.wifi_enabled else
               "Read receiver status; opening this briefly stops streams.", panel("radio"),
               footer=(hint("i", "radio", 6, lambda c: main(c) and c.profile.key == "ac1200"),)),
+    ActionDef("receiver.next", ("F3",), "Receiver", 10, "Next receiver",
+              "Switch receiver and restore its mode, frequency and gain; the current stream stops first.",
+              _receiver_next, eligible=lambda c: main(c) and c.routed,
+              visible=lambda c: main(c) and c.routed,
+              footer=(hint("F3", "receiver", 7, lambda c: main(c) and c.routed),)),
     ActionDef("tune.step", ("LEFT", "RIGHT"), "Receiver", 10, "Tune frequency",
               lambda c: "Ignored during ADS-B reception; the receiver stays at 1090 MHz." if c.mode == "ADSB" else
               "Step the cursor or centre by " + ("100 kHz." if c.mode == "FM" else "6.25 kHz."

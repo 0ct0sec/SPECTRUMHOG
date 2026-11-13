@@ -4,7 +4,9 @@
 
 The receiver sends individual lines, not complete video frames. A field-height
 preview merges the two interlaced fields and fills missing rows from the nearest
-fresh row. Coverage always describes received rows, never interpolated ones.
+fresh row. The native image keeps both fields separately and leaves unreceived
+rows black, with a freshness mask. Neither image is a complete captured frame.
+Coverage always describes received rows, never interpolated ones.
 """
 from __future__ import annotations
 
@@ -17,6 +19,9 @@ import numpy as np
 
 STALE_SECONDS = 0.6
 MIN_SYNC_ROWS = 8
+# Firmware's maximum luminance width; a USB budget limits delivered rows, so
+# this trades temporal coverage for horizontal detail.
+MAX_WIDTH = 256
 
 # Composite codes: blanking/black = 64, white = 213. The receiver can emit
 # thousands of lines per second; map each byte without per-line float arrays.
@@ -75,6 +80,15 @@ class VideoSnapshot:
     updated_at: float = 0.0
     last_sync_at: float = 0.0
     sync_rows: int = 0
+    # Full active raster, with field 1 in even rows and field 2 in odd rows.
+    # Only native_rows are received and fresh. Missing rows are zero, and
+    # fresh rows may come from different field pairs within STALE_SECONDS.
+    native_image: Optional[np.ndarray] = None
+    native_rows: Optional[np.ndarray] = None
+    native_coverage: float = 0.0
+    # Host monotonic receipt time per native row (-inf when unreceived).
+    # Consumers holding a snapshot can expire its rows against their clock.
+    native_row_times: Optional[np.ndarray] = None
 
 
 class VideoDecoder:
@@ -92,6 +106,8 @@ class VideoDecoder:
         self._image = np.empty((0, 0), dtype=np.uint8)
         self._row_times = np.empty(0)
         self._sync_times = np.empty(0)
+        self._native_image = np.empty((0, 0), dtype=np.uint8)
+        self._native_times = np.empty(0)
         self._seq = None
         self._t16 = None
         self._field = None
@@ -104,6 +120,7 @@ class VideoDecoder:
         self._rate_lines = self._rate_fields = 0
         self._rendered_at = -np.inf
         self._rendered_image = None
+        self._rendered_native = self._rendered_native_rows = self._rendered_native_times = None
 
     def _clear_picture(self, standard: str, px: int):
         self._standard, self._px = standard, px
@@ -111,10 +128,13 @@ class VideoDecoder:
         self._image = np.zeros((height, px), dtype=np.uint8)
         self._row_times = np.full(height, -np.inf)
         self._sync_times = np.full(height, -np.inf)
+        self._native_image = np.zeros((2 * height, px), dtype=np.uint8)
+        self._native_times = np.full(2 * height, -np.inf)
         self._t16 = self._field = None
         self._last_sync_at = 0.0
         self._rendered_at = -np.inf
         self._rendered_image = None
+        self._rendered_native = self._rendered_native_rows = self._rendered_native_times = None
 
     @staticmethod
     def _row(line, standard: str) -> Optional[int]:
@@ -134,7 +154,7 @@ class VideoDecoder:
         if self._started_at is None:
             self._started_at = now
         standard = "NTSC" if block.status & 4 else "PAL"
-        if not 16 <= block.px <= 256:
+        if not 16 <= block.px <= MAX_WIDTH:
             raise ValueError("VFM width must be 16 to 256 pixels")
         if self._seq is not None:
             delta = (block.seq - self._seq) & 0xffffffff
@@ -180,6 +200,9 @@ class VideoDecoder:
                     field_count += 1
                 self._image[row] = _LUMA_TO_GRAY[np.frombuffer(line.pixels, dtype=np.uint8)]
                 self._row_times[row] = now
+                native_row = 2 * row + bool(line.flags & 2)
+                self._native_image[native_row] = self._image[row]
+                self._native_times[native_row] = now
                 line_count += 1
                 if line.flags & 1:
                     self._sync_times[row] = now
@@ -204,12 +227,18 @@ class VideoDecoder:
         sync_rows = int(sync.sum())
         locked = bool(self._status & 3 == 3 and sync_rows >= MIN_SYNC_ROWS)
         coverage = float(fresh.mean()) if fresh.size and locked else 0.0
+        native_fresh = (now - self._native_times) < STALE_SECONDS
+        native_coverage = 0.0
         image = None
+        native_image = native_rows = native_row_times = None
         if locked and fresh.any():
             # A stream can deliver thousands of small blocks per second.
-            # Build at most 30 detached preview images per second; metadata
-            # and the no-signal decision still update with every block.
-            if self._rendered_image is None or now - self._rendered_at >= 1 / 30:
+            # Normally build at most 30 detached images per second; expired
+            # native rows invalidate the cache immediately. Metadata and the
+            # no-signal decision still update with every block.
+            expired_native = (self._rendered_native_rows is not None
+                              and np.any(self._rendered_native_rows & ~native_fresh))
+            if self._rendered_image is None or expired_native or now - self._rendered_at >= 1 / 30:
                 known = np.flatnonzero(fresh)
                 rows = np.arange(len(fresh))
                 right = np.minimum(np.searchsorted(known, rows), len(known) - 1)
@@ -217,10 +246,21 @@ class VideoDecoder:
                 nearest = np.where(abs(rows - known[left]) <= abs(rows - known[right]), known[left], known[right])
                 self._rendered_image = self._image[nearest]
                 self._rendered_image.flags.writeable = False
+                self._rendered_native = self._native_image.copy()
+                self._rendered_native[~native_fresh] = 0
+                self._rendered_native.flags.writeable = False
+                self._rendered_native_rows = native_fresh
+                self._rendered_native_rows.flags.writeable = False
+                self._rendered_native_times = self._native_times.copy()
+                self._rendered_native_times.flags.writeable = False
                 self._rendered_at = now
             image = self._rendered_image
+            native_image, native_rows = self._rendered_native, self._rendered_native_rows
+            native_row_times = self._rendered_native_times
+            native_coverage = float(native_rows.mean())
         else:
             self._rendered_image = None
+            self._rendered_native = self._rendered_native_rows = self._rendered_native_times = None
         duration = min(1.0, max(0.1, now - self._started_at)) if self._started_at is not None else 1.0
         return VideoSnapshot(
             image=image, locked=locked, standard=self._standard if self._status & 3 == 3 else "", coverage=coverage,
@@ -231,4 +271,6 @@ class VideoDecoder:
             seq_drops=self._seq_drops, input_gaps=self._input_gaps,
             tip_khz=self._tip_khz, blank_khz=self._blank_khz,
             updated_at=self._updated_at, last_sync_at=self._last_sync_at,
+            native_image=native_image, native_rows=native_rows, native_coverage=native_coverage,
+            native_row_times=native_row_times,
         )

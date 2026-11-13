@@ -31,6 +31,13 @@ def device_index(text):
     return value
 
 
+def tcp_port(text):
+    value = positive_int(text)
+    if value > 65535:
+        raise argparse.ArgumentTypeError("use a TCP port from 1 to 65535")
+    return value
+
+
 def device_serial(text):
     if not text:
         raise argparse.ArgumentTypeError("use a non-empty USB serial number")
@@ -147,16 +154,21 @@ def survey_dwell(text):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    ap = argparse.ArgumentParser(prog="hog", description="SPECTRUMHOG: AIO v2 spectrum and AC1200 Wi-Fi survey for uConsole")
+    ap = argparse.ArgumentParser(prog="hog", description="SPECTRUMHOG: AIO v2, C5 and AC1200 receiver workspace for uConsole")
     ap.add_argument("--keys", choices=("c5", "aiov2", "aiov2-wifi", "ac1200", "mediatek"),
                     help="print the receiver's keyboard reference as Markdown, then exit")
     ap.add_argument("--radio", choices=["auto", "c5", "aiov2", "ac1200", "mediatek"], default="auto",
-                    help="primary receiver (auto: AIO v2 with idle AC1200 companion, then AC1200 alone; "
-                         "mediatek: experimental snapshot-only driver, routed beside a detected AIO v2)")
-    ap.add_argument("--port", type=path_argument, help="serial port of the C5 (default: auto-detect)")
+                    help="initial receiver (auto: AIO v2, then C5, then AC1200; detected AIO/C5 join the session; "
+                         "mediatek: explicitly enable the experimental AC1200 snapshot driver)")
+    ap.add_argument("--port", type=path_argument,
+                    help="C5 serial port; selects C5 with --radio auto, or adds it beside aiov2/mediatek")
+    ap.add_argument("--vtx-width", type=int, choices=(96, 192, 256), default=256,
+                    help="C5 video samples per line; 256 preserves most detail, 96 sends more rows (default: %(default)s)")
+    ap.add_argument("--video-port", type=tcp_port, metavar="PORT",
+                    help="serve fresh C5 video for Fusion Console at http://127.0.0.1:PORT/video.mjpg (requires Pillow)")
     ap.add_argument("--wifi-interface", type=path_argument, metavar="IFACE",
-                    help="AC1200 interface; companion on AIO v2, standalone on ac1200; required exact adapter for experimental mediatek snapshots")
-    ap.add_argument("--no-wifi", action="store_true", help="disable the AC1200 companion on AIO v2")
+                    help="AC1200 interface; companion on AIO v2/C5, standalone on ac1200; required exact adapter for experimental mediatek snapshots")
+    ap.add_argument("--no-wifi", action="store_true", help="disable the AC1200 survey companion")
     ap.add_argument("--bluetooth", type=path_argument, metavar="hciN|off",
                     help="Bluetooth controller for the AC1200 device list (default: the card's own; "
                          "off disables the passive scan)")
@@ -221,6 +233,7 @@ def main(argv=None):
     if a.list_devices or a.list_wifi:
         listing = "--list-wifi" if a.list_wifi else "--list-devices"
         conflicts = (("--radio", a.radio not in ("auto", "ac1200" if a.list_wifi else "aiov2")),
+                     ("--video-port", a.video_port is not None), ("--vtx-width", a.vtx_width != 256),
                      ("--list-devices", a.list_devices and a.list_wifi),
                      ("--wifi-interface", a.wifi_interface is not None), ("--port", a.port is not None),
                      ("--no-wifi", a.no_wifi),
@@ -280,19 +293,19 @@ def main(argv=None):
     if not headless and not (sys.stdin.isatty() and sys.stdout.isatty()):
         ap.error("interactive mode needs a terminal; use --frames N for a headless run")
 
-    if a.radio in ("aiov2", "ac1200", "mediatek") and a.port:
+    if a.radio == "ac1200" and a.port:
         ap.error("--port selects a C5 serial receiver; it cannot be used with --radio %s" % a.radio)
     if a.demo and a.radio in ("aiov2", "ac1200", "mediatek"):
         ap.error("--demo simulates the C5; it cannot be used with --radio %s" % a.radio)
-    if a.wifi_interface and (a.radio == "c5" or a.port or a.demo):
-        ap.error("--wifi-interface selects AC1200; it conflicts with C5 selection or --demo")
+    if a.wifi_interface and a.demo:
+        ap.error("--wifi-interface selects AC1200; it conflicts with --demo")
     if a.no_wifi and (a.wifi_interface or a.radio == "ac1200" or a.mode == "WIFI"):
         ap.error("--no-wifi conflicts with AC1200 selection or --wifi-interface")
     if a.bluetooth is not None:
         import re
         if not re.fullmatch(r"off|hci\d{1,3}", a.bluetooth):
             ap.error("--bluetooth takes a controller name such as hci1, or off")
-        if a.radio in ("c5", "aiov2") or a.demo or a.port:
+        if a.radio in ("c5", "aiov2") or a.demo or (a.port and a.radio == "auto"):
             ap.error("--bluetooth belongs to the AC1200 views; use --radio ac1200 or mediatek")
     if a.radio == "mediatek":
         if not a.wifi_interface:
@@ -303,7 +316,13 @@ def main(argv=None):
             ap.error("--survey-band 6 needs --radio ac1200: the snapshot driver tunes 2.4 and 5 GHz only")
     selected = a.radio
     detected_wifi = None
-    if a.demo or a.port:
+    detected_c5 = a.port
+    have_aio = None
+    if (not a.demo and a.radio != "ac1200" and not (a.radio == "auto" and a.mode == "WIFI")
+            and not detected_c5):
+        from .proto import find_port
+        detected_c5 = find_port(espressif_only=True)
+    if a.demo or (a.port and selected == "auto"):
         selected = "c5"
     elif selected == "auto" and a.mode == "WIFI":
         selected = "ac1200"
@@ -317,12 +336,24 @@ def main(argv=None):
             have_aio = False
         if not a.no_wifi:
             detected_wifi = find_interface()
-        if not have_aio and not a.no_wifi and (detected_wifi or a.wifi_interface or a.survey):
+        if not have_aio and detected_c5:
+            selected = "c5"
+        elif not have_aio and not a.no_wifi and (detected_wifi or a.wifi_interface or a.survey):
             selected = "ac1200"
-    if selected == "aiov2" and not a.no_wifi and a.radio == "aiov2":
+    if selected == "aiov2" and a.radio == "auto" and detected_c5 and not a.demo:
+        # An explicit GHz frequency/band or BLE mode can choose the C5 at
+        # startup just as frequency entry does in the running workspace.
+        def supports_start(candidate):
+            return ((a.mode is None or a.mode in candidate.modes)
+                    and (a.band is None or a.band in candidate.bands)
+                    and (a.frequency is None or candidate.supports_frequency(a.frequency)))
+        if not supports_start(AIOV2_PROFILE) and supports_start(C5_PROFILE):
+            selected = "c5"
+    if selected in ("aiov2", "c5") and not a.demo and not a.no_wifi and detected_wifi is None:
         from .ac1200 import find_interface
         detected_wifi = find_interface()
-    companion = selected == "aiov2" and not a.no_wifi and bool(detected_wifi or a.wifi_interface or a.survey)
+    companion = (selected in ("aiov2", "c5") and not a.demo and not a.no_wifi
+                 and bool(detected_wifi or a.wifi_interface or (a.survey and selected == "aiov2")))
     if selected == "aiov2" and a.no_wifi and a.survey:
         ap.error("--survey needs the AC1200 companion; remove --no-wifi")
     if selected == "mediatek":
@@ -402,7 +433,7 @@ def main(argv=None):
     from .app import App
     from .engine import configure_start
     aio_factory = None
-    if selected in ("aiov2", "mediatek"):
+    if not a.demo and selected in ("aiov2", "mediatek", "c5"):
         from .aiov2 import AIOV2Radio
         receiver_options = {"device": a.device if a.device is not None else 0}
         if a.serial is not None:
@@ -422,7 +453,7 @@ def main(argv=None):
         from .mediatek import MediaTekRadio
         factory = lambda: MediaTekRadio(interface=a.wifi_interface)  # noqa: E731
     else:
-        factory = lambda: C5Radio(a.port)  # noqa: E731
+        factory = lambda: C5Radio(detected_c5)  # noqa: E731
     app = App(factory, demo=a.demo, size=a.size, headless=headless)
     app.aircraft_log = None
     if a.aircraft_log is not None:
@@ -435,21 +466,26 @@ def main(argv=None):
         app.listen_channels = listening_channels
         app.listen_channels_path = listening_channels.path if a.airband_channels is not None else None
     app.state.profile = profile
-    if selected == "mediatek":
-        # The explicit snapshot session is the operator's admission of the
-        # experimental route. A detected or named AIO v2 joins the same
-        # catalogue, so frequency entry and band keys reach either receiver;
-        # automatic launches never register the MediaTek route.
+    app.state.vtx_width = a.vtx_width
+    app.video_port = a.video_port
+    if not a.demo and selected in ("aiov2", "c5", "mediatek"):
+        # Discovery only enumerates USB identities. Receivers are opened on
+        # demand by the engine; experimental snapshots remain opt-in.
         from .radios import ReceiverRoute
-        routes = [ReceiverRoute(profile, factory, validated=True, resource="ac1200")]
-        from .aiov2 import device_count
-        try:
-            have_aio = a.device is not None or a.serial is not None or device_count() > 0
-        except (HogError, OSError):
-            have_aio = False
-        if have_aio:
+        routes = [ReceiverRoute(profile, factory, validated=True,
+                                resource="ac1200" if selected == "mediatek" else "")]
+        if selected != "aiov2" and have_aio is None:
+            from .aiov2 import device_count
+            try:
+                have_aio = a.device is not None or a.serial is not None or device_count() > 0
+            except (HogError, OSError):
+                have_aio = False
+        if selected != "aiov2" and have_aio:
             routes.append(ReceiverRoute(AIOV2_PROFILE, aio_factory, validated=True))
-        app.engine.configure_receivers(routes)
+        if selected != "c5" and detected_c5:
+            routes.append(ReceiverRoute(C5_PROFILE, lambda: C5Radio(detected_c5), validated=True))
+        if len(routes) > 1 or selected == "mediatek":
+            app.engine.configure_receivers(routes)
     if selected in ("ac1200", "mediatek"):
         # Passive observers beside the tuned receiver. Frames are read only
         # where the interface is a monitor, which is the snapshot session.

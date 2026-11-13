@@ -9,11 +9,12 @@ import numpy as np
 
 from hog import actions
 from hog.__main__ import main
-from hog.app import App, channel_markers
+from hog.app import App, RECEIVER_KEY_LIMIT, channel_markers
 from hog.engine import State, configure_start
 from hog.measure import WIFI_5
 from hog.mediatek import MEDIATEK_PROFILE
-from hog.radios import AIOV2_PROFILE
+from hog.proto import DeviceInfo, HogError
+from hog.radios import AIOV2_PROFILE, C5_PROFILE, ReceiverRoute
 
 
 class RoutedUITests(unittest.TestCase):
@@ -51,14 +52,14 @@ class RoutedUITests(unittest.TestCase):
 
     def test_global_band_keys_do_not_force_snapshot_only_route_to_panorama(self):
         for profile in (AIOV2_PROFILE, MEDIATEK_PROFILE):
-            with self.subTest(profile=profile.key):
-                app = self.app(profile)
-                app.handle_key("2")
-                app.handle_key("1")
-                self.assertEqual(list(app.engine.cmds.queue), [("band_next", ()), ("band", ("fm",))])
-                groups = actions.feature_groups(app.state)
-                labels = [action.label for _, entries in groups for action in entries]
-                self.assertIn("Next receiver band", labels)
+            for key, command in (("2", ("band_next", ())), ("1", ("band", ("fm",)))):
+                with self.subTest(profile=profile.key, key=key):
+                    app = self.app(profile)
+                    app.handle_key(key)
+                    self.assertEqual(list(app.engine.cmds.queue), [command])
+                    groups = actions.feature_groups(app.state)
+                    labels = [action.label for _, entries in groups for action in entries]
+                    self.assertIn("Next receiver band", labels)
 
     def test_snapshot_receiver_has_no_hidden_c5_controls_and_records_one_snapshot(self):
         app = self.app(MEDIATEK_PROFILE, routed=False)
@@ -175,6 +176,212 @@ class RoutedUITests(unittest.TestCase):
         app._handle_mouse(0, 8, 4, True)
         app._flush_pointer_tune()
         self.assertEqual(list(app.engine.cmds.queue), [("centre", (5190.0,))])
+
+
+class ReceiverInputTests(unittest.TestCase):
+    def app(self, mode="LIVE"):
+        app = App(lambda: None, headless=True, size=(80, 24))
+        self.addCleanup(app.scr.out.close)
+        app.state.profile = AIOV2_PROFILE
+        configure_start(app.state, "fm", mode)
+        radios = {}
+        for profile in (AIOV2_PROFILE, C5_PROFILE):
+            radio = Mock(profile=profile, bytes_in=0, port_name="fixture")
+            radio.open.return_value = DeviceInfo(family=profile.key)
+            radio.temperature.return_value = None
+            radios[profile.key] = radio
+        app.engine.configure_receivers(tuple(
+            ReceiverRoute(radio.profile, lambda radio=radio: radio, validated=True)
+            for radio in radios.values()))
+        app.engine._connect()
+        return app, radios
+
+    def test_f3_switch_then_video_key_waits_for_c5_profile(self):
+        app, _ = self.app()
+        for key in ("F3", "6", "s"):
+            app.handle_key(key)
+        self.assertEqual(list(app.engine.cmds.queue), [("receiver_next", ())])
+        self.assertIsNone(app.panel)
+        app.engine._drain_cmds()
+        app.draw()  # Buffered keys also run without another physical keypress.
+        self.assertEqual(app.state.profile, C5_PROFILE)
+        self.assertEqual(app.panel.kind, "vtx")
+        self.assertEqual(list(app.engine.cmds.queue), [("vtx_open", ()), ("vtx_scan", ())])
+        app.engine._drain_cmds()
+        self.assertEqual(app.state.mode, "VTX")
+        self.assertTrue(app.state.vtx_scanning)
+
+    def test_aircraft_switch_then_frequency_entry_does_not_filter_aircraft(self):
+        app, _ = self.app("ADSB")
+        for key in ("F3", "f", "5", "8", "0", "0", "ENTER"):
+            app.handle_key(key)
+        self.assertEqual(app._aircraft_filter, "all")
+        self.assertIsNone(app.tune_entry)
+        app.engine._drain_cmds()
+        app.draw()
+        self.assertEqual(list(app.engine.cmds.queue), [("tune", (5800.0,))])
+        app.engine._drain_cmds()
+        self.assertEqual((app.state.profile, app.state.centre_mhz), (C5_PROFILE, 5800.0))
+        self.assertEqual(app._aircraft_filter, "all")
+
+    def test_typed_frequency_handoff_then_video_key_uses_c5(self):
+        app, _ = self.app()
+        for key in ("f", "5", "8", "8", "0", "ENTER", "6"):
+            app.handle_key(key)
+        self.assertEqual(list(app.engine.cmds.queue), [("tune", (5880.0,))])
+        self.assertIsNone(app.panel)
+        app.engine._drain_cmds()
+        app.draw()
+        self.assertEqual((app.state.profile, app.state.centre_mhz), (C5_PROFILE, 5880.0))
+        self.assertEqual(app.panel.kind, "vtx")
+        self.assertEqual(list(app.engine.cmds.queue), [("vtx_open", ())])
+
+    def test_same_receiver_frequency_keeps_immediate_input(self):
+        app, _ = self.app()
+        for key in ("f", "9", "9", "ENTER", "6"):
+            app.handle_key(key)
+        self.assertIsNone(app._receiver_request)
+        self.assertEqual(list(app.engine.cmds.queue), [("tune", (99.0,)), ("mode", ("AM",))])
+
+    def test_band_handoff_then_video_key_uses_destination_profile(self):
+        app, _ = self.app()
+        app.state.band = "ism"  # Last AIO preset; next band belongs to C5.
+        app.handle_key("2")
+        app.handle_key("6")
+        self.assertEqual(list(app.engine.cmds.queue), [("band_next", ())])
+        self.assertIsNone(app.panel)
+        app.engine._drain_cmds()
+        app.draw()
+        self.assertEqual((app.state.profile, app.state.mode, app.state.band), (C5_PROFILE, "PANO", "2.4"))
+        self.assertEqual(app.panel.kind, "vtx")
+        self.assertEqual(list(app.engine.cmds.queue), [("vtx_open", ())])
+
+    def test_stream_receipt_waits_for_final_cleanup_before_replaying_keys(self):
+        app, _ = self.app()
+        app.engine._streaming = True
+        app.handle_key("F3")
+        app.handle_key("6")
+        receipt = app._receiver_request
+        app.engine._drain_cmds()
+        self.assertFalse(receipt.is_set())
+        app.draw()
+        self.assertIsNone(app.panel)
+        self.assertEqual(app.state.profile, AIOV2_PROFILE)
+        app.engine._streaming = False
+        app.engine._apply_deferred()
+        self.assertTrue(receipt.is_set())
+        app.draw()
+        self.assertEqual(app.panel.kind, "vtx")
+
+    def test_repeated_switches_preserve_buffered_key_order(self):
+        app, _ = self.app()
+        for key in ("F3", "F3", "f", "9", "9", "ENTER"):
+            app.handle_key(key)
+        app.engine._drain_cmds()
+        app.draw()
+        self.assertEqual(app.state.profile, C5_PROFILE)
+        self.assertIsNone(app.tune_entry)
+        self.assertEqual(list(app.engine.cmds.queue), [("receiver_next", ())])
+        app.engine._drain_cmds()
+        app.draw()
+        self.assertEqual(app.state.profile, AIOV2_PROFILE)
+        self.assertEqual(list(app.engine.cmds.queue), [("tune", (99.0,))])
+
+    def test_failed_handoff_uses_profile_actually_retained(self):
+        app, radios = self.app()
+        radios["aiov2"].close.side_effect = HogError("stop unconfirmed")
+        app.handle_key("F3")
+        app.handle_key("6")
+        app.engine._drain_cmds()
+        app.draw()
+        self.assertEqual(app.state.profile, AIOV2_PROFILE)
+        self.assertIsNone(app.panel)
+        self.assertEqual(list(app.engine.cmds.queue), [("mode", ("AM",))])
+        self.assertIn("stop unconfirmed", app.state.error)
+
+    def test_failed_deferred_destination_open_releases_buffered_input(self):
+        app, radios = self.app()
+        radios["c5"].open.side_effect = HogError("C5 unplugged")
+        app.engine._streaming = True
+        app.handle_key("F3")
+        app.handle_key("f")
+        receipt = app._receiver_request
+        app.engine._drain_cmds()
+        self.assertFalse(receipt.is_set())
+        app.engine._streaming = False
+        app.engine._apply_deferred()
+        app.draw()
+        self.assertTrue(receipt.is_set())
+        self.assertIsNone(app._receiver_request)
+        self.assertFalse(app._receiver_keys)
+        self.assertEqual(app.tune_entry, "")
+        self.assertIn("C5 unplugged", app.state.error)
+
+    def test_source_recovery_failure_releases_deferred_receipt_and_allows_retry(self):
+        app, _ = self.app()
+        app.handle_key("F3")
+        app.handle_key("6")
+        receipt = app._receiver_request
+
+        def source_failed():
+            app.engine._streaming = True
+            app.engine._drain_cmds()
+            app.engine._streaming = False
+            app.state.connected = False
+            app.state.error = "resync failed: receiver unplugged"
+            return True  # Acquisition gave up and would normally reconnect.
+
+        with patch.object(app.engine, "_serve", side_effect=source_failed), \
+                patch.object(app.engine, "_wait", return_value=False):
+            app.engine.run()
+        self.assertTrue(receipt.is_set())
+        self.assertIsNone(app.engine._pending_route)
+        app.draw()
+        self.assertIsNone(app._receiver_request)
+        self.assertFalse(app._receiver_keys)
+        self.assertEqual(list(app.engine.cmds.queue), [("mode", ("AM",))])
+        self.assertIn("resync failed", app.state.error)
+        app.handle_key("F3")
+        app.engine._drain_cmds()
+        app.draw()
+        self.assertEqual(app.state.profile, C5_PROFILE)
+        self.assertTrue(app.state.connected)
+        self.assertIsNone(app._receiver_request)
+
+    def test_handoff_keeps_quit_and_resize_responsive_and_bounds_input(self):
+        for key in ("q", "F10", "CTRL-C"):
+            with self.subTest(key=key):
+                app, _ = self.app()
+                app.handle_key("F3")
+                for _ in range(RECEIVER_KEY_LIMIT + 10):
+                    app.handle_key("RIGHT")
+                self.assertEqual(len(app._receiver_keys), RECEIVER_KEY_LIMIT)
+                app.resized = True
+                with patch("hog.screen.os.get_terminal_size", return_value=(60, 18)):
+                    app.handle_key("h")
+                self.assertEqual((app.scr.w, app.scr.h), (60, 18))
+                self.assertFalse(app.resized)
+                app.handle_key(key)
+                self.assertTrue(app.quit)
+                self.assertFalse(app._receiver_keys)
+
+    def test_mouse_does_not_use_previous_receivers_plot_during_handoff(self):
+        app, _ = self.app()
+        app._plot = (1, 2, 11, 5, 88, 108)
+        app.handle_key("F3")
+        app._handle_mouse(0, 8, 4, True)
+        app._flush_pointer_tune()
+        self.assertEqual(list(app.engine.cmds.queue), [("receiver_next", ())])
+
+    def test_f2_keeps_feature_menu_and_f3_is_only_available_with_routes(self):
+        app, _ = self.app()
+        app.handle_key("F2")
+        self.assertEqual(app.panel.kind, "features")
+        app.handle_key("ESC")
+        app.state.receiver_profiles = ()
+        app.handle_key("F3")
+        self.assertIsNone(app._receiver_request)
+        self.assertTrue(app.engine.cmds.empty())
 
 
 class SnapshotLaunchTests(unittest.TestCase):

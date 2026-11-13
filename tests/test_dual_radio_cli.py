@@ -10,11 +10,17 @@ from hog.engine import State
 
 
 class DualRadioLaunchTests(unittest.TestCase):
+    def setUp(self):
+        self.port_patch = patch("hog.proto.find_port", return_value=None)
+        self.port_patch.start()
+        self.addCleanup(self.port_patch.stop)
+
     def launch(self, arguments=(), *, rtl=1, wifi="wlan1"):
         app = Mock(state=State())
         with patch("hog.app.App", return_value=app) as make_app, \
                 patch("hog.aiov2.device_count", return_value=rtl) as count, \
                 patch("hog.ac1200.find_interface", return_value=wifi) as find_wifi, \
+                patch("hog.proto.C5Radio"), \
                 patch("hog.aiov2.AIOV2Radio") as aio, \
                 patch("hog.ac1200.AC1200Radio") as ac:
             self.assertEqual(main(["--frames", "1", *arguments]), 0)
@@ -99,8 +105,8 @@ class DualRadioLaunchTests(unittest.TestCase):
                 aio.assert_not_called()
                 ac.assert_called_once()
 
-    def test_demo_and_c5_do_not_discover_companion(self):
-        for args in (["--demo"], ["--radio", "c5"]):
+    def test_demo_does_not_discover_companion(self):
+        for args in (["--demo"],):
             with self.subTest(args=args):
                 app = Mock(state=State())
                 with patch("hog.app.App", return_value=app), patch("hog.ac1200.find_interface") as find_wifi:
@@ -109,12 +115,18 @@ class DualRadioLaunchTests(unittest.TestCase):
                 app.engine.configure_wifi.assert_not_called()
                 find_wifi.assert_not_called()
 
+    def test_c5_attaches_independent_wifi_companion(self):
+        app, aio, ac, *_ = self.launch(["--radio", "c5", "--wifi-interface", "wlan1"])
+        self.assertEqual(app.state.profile.key, "c5")
+        self.assertEqual(app.engine.configure_wifi.call_args.kwargs, {"auto_scan": False})
+        ac.assert_called_once_with(interface="wlan1")
+        aio.assert_not_called()
+
     def test_conflicts_fail_before_app_or_hardware_open(self):
         cases = (["--radio", "aiov2", "--survey", "--no-wifi"],
                  ["--wifi-interface", "wlan1", "--no-wifi"],
                  ["--radio", "ac1200", "--no-wifi"],
                  ["--mode", "WIFI", "--no-wifi"],
-                 ["--radio", "c5", "--wifi-interface", "wlan1"],
                  ["--demo", "--wifi-interface", "wlan1"],
                  ["--radio", "aiov2", "--mode", "WIFI"],
                  ["--radio", "aiov2", "--no-wifi", "--survey-band", "6"],

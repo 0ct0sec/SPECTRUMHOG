@@ -3,6 +3,7 @@
 """SPECTRUMHOG terminal application: DOS overlays, neon colours, one engine thread."""
 from __future__ import annotations
 
+from collections import deque
 from contextlib import ExitStack
 from dataclasses import replace
 import math
@@ -30,6 +31,7 @@ from .screen import Screen
 
 VERSION = "0.2.0"
 WF_ROW_S = 0.2          # waterfall advance; rows between pushes are max-held
+RECEIVER_KEY_LIMIT = 64
 
 KEYMAP = {
     "\x1b[A": "UP", "\x1b[B": "DOWN", "\x1b[C": "RIGHT", "\x1b[D": "LEFT", "\x1b[H": "HOME", "\x1b[F": "END",
@@ -134,6 +136,9 @@ class App(WorkspaceViews):
         self._plot = None          # (x, y, w, h, f0, f1) of the spectrum hit target
         self._pointer_mhz = None   # last click or drag this frame; posted once
         self._mode_request = None  # intended input context until this command finishes
+        self._receiver_request = None  # receiver/profile input waits for the actual handoff
+        self._receiver_keys = deque()
+        self._draining_receiver_keys = False
         self.signals: list = []
         self.channels: list = []
         self._wifi_selected = None   # (BSSID, MHz) of the highlighted survey row
@@ -176,6 +181,7 @@ class App(WorkspaceViews):
         self.listen_channels_path = None
         self._airband_channels_error = ""
         self.gps_endpoint = ("127.0.0.1", 2947)
+        self.video_port = None
         self._gps_client = None
         self._running = False
         self._capture_settings = (int(round(self.state.centre_mhz)), self.state.rate)
@@ -353,7 +359,7 @@ class App(WorkspaceViews):
     def _handle_mouse(self, btn: int, x: int, y: int, down: bool):
         # SIGWINCH marks a pending resize; screen dimensions and pointer
         # targets still describe the old frame until draw() rebuilds them.
-        if self.resized or self.scr.w < 40 or self.scr.h < 12:
+        if self.resized or self.scr.w < 40 or self.scr.h < 12 or self._receiver_request is not None:
             return
         if self.panel is not None and self.tune_entry is None and down:
             self.panel.handle_mouse(btn, x - 1, y - 1, down)
@@ -430,6 +436,29 @@ class App(WorkspaceViews):
             self._mode_request = None
         return self.state.mode
 
+    def _post_receiver_next(self):
+        self._wait_for_receiver(self.engine.post("receiver_next"))
+
+    def _wait_for_receiver(self, done):
+        # A receiver can restore a different mode, and a failed handoff can
+        # keep the source profile. Resolve buffered keys after its receipt.
+        self._receiver_request = done
+        self._pointer_mhz = self._plot = None
+
+    def _drain_receiver_keys(self):
+        if self._receiver_request is not None:
+            if not self._receiver_request.is_set():
+                return
+            self._receiver_request = self._mode_request = None
+        if self._draining_receiver_keys:
+            return
+        self._draining_receiver_keys = True
+        try:
+            while self._receiver_keys and self._receiver_request is None and not self.quit:
+                self.handle_key(self._receiver_keys.popleft())
+        finally:
+            self._draining_receiver_keys = False
+
     def _post_mode(self, mode, key=None):
         command = ("control", (key,)) if key else ("mode", (mode,))
         self._post_mode_commands(mode, (command,))
@@ -472,7 +501,8 @@ class App(WorkspaceViews):
             "Last scan: %s" % (scope or "none"),
         ]
         if s.wifi_enabled:
-            lines += ["AC1200: " + self._wifi_status_text(), "AIO reception continues during scans."]
+            receiver = "AIO" if s.profile.key == "aiov2" else s.profile.key.upper()
+            lines += ["AC1200: " + self._wifi_status_text(), receiver + " reception continues during scans."]
             if sampled:
                 lines.append("Saved observations: %ds old" % max(0, int(time.time() - sampled)))
             if wifi_error:
@@ -488,7 +518,7 @@ class App(WorkspaceViews):
         return wrap_lines(lines, max(20, min(self.scr.w - 4, 66) - 4))
 
     def _wifi_status_text(self):
-        """Compact companion state; errors never overwrite AIO receiver status."""
+        """Compact companion state; errors never overwrite the tuned receiver's status."""
         with self.lock:
             s = self.state
             connected, running, error = s.wifi_connected, s.survey_running, s.wifi_error
@@ -1132,6 +1162,7 @@ class App(WorkspaceViews):
         one, or stay in the video overlay; otherwise open the live view.
         Tuning precision follows the destination receiver's validated route."""
         profile = self.state.profile
+        source_key = profile.key
         if not math.isfinite(mhz):
             self.say("need a finite frequency in MHz")
             return False
@@ -1154,7 +1185,9 @@ class App(WorkspaceViews):
             self.say("%s is outside the receiver" % widgets.fmt_mhz(mhz, profile.frequency_digits))
             return False
         # Resolve the mode and band after earlier input queued this frame.
-        self.engine.post("tune", mhz)
+        done = self.engine.post("tune", mhz)
+        if destination.key != source_key:
+            self._wait_for_receiver(done)
         self.say("tune %s" % widgets.fmt_mhz(mhz, profile.frequency_digits))
         return True
 
@@ -1218,6 +1251,21 @@ class App(WorkspaceViews):
         e = self.engine
         if key in ("CTRL-C", "F10"):
             self.quit = True
+            self._receiver_keys.clear()
+            return
+        self._apply_resize()
+        if self._receiver_request is not None and key == "q":
+            self.quit = True
+            self._receiver_keys.clear()
+            return
+        self._drain_receiver_keys()
+        if self.quit:
+            return
+        if self._receiver_request is not None:
+            if len(self._receiver_keys) < RECEIVER_KEY_LIMIT:
+                self._receiver_keys.append(key)
+            else:
+                self.say("Receiver change pending; input queue full")
             return
         if (key == "M" and self._input_mode() == "ADSB"
                 and (self.overlay is None or self.overlay_kind == "aircraft")):
@@ -1227,7 +1275,6 @@ class App(WorkspaceViews):
             e.post("fm_mute")
             self.say("Aircraft cue mute toggled")
             return
-        self._apply_resize()
         if self.scr.w < 40 or self.scr.h < 12:
             if key in ("q", "F10"):
                 self.quit = True
@@ -1273,7 +1320,8 @@ class App(WorkspaceViews):
         with self.lock:
             s = self.state
             snapshot = s.aircraft_snapshot
-            available = (self._running and s.mode == "ADSB" and self._input_mode() == "ADSB"
+            available = (self._running and self._receiver_request is None
+                         and s.mode == "ADSB" and self._input_mode() == "ADSB"
                          and not (self.overlay is not None and self.overlay_kind == "airband") and s.connected
                          and not s.paused and not s.aircraft_listen and not s.aircraft_error
                          and aircraft_view.source_is_fresh(snapshot, now))
@@ -1682,6 +1730,7 @@ class App(WorkspaceViews):
 
     def draw(self):
         self._apply_resize()
+        self._drain_receiver_keys()
         self._update_aircraft_audio()
         scr, s = self.scr, self.state
         scr.clear()
@@ -1986,7 +2035,8 @@ class App(WorkspaceViews):
             rightbar = ("passive Bluetooth LE | controller RSSI (dBm)" if mode == "BLE"
                         else "passive Wi-Fi | driver RSSI (dBm)")
         elif wifi_enabled:
-            left = "%s | Wi-Fi %s" % ("AIO v2" if connected else "AIO offline", self._wifi_status_text())
+            receiver_name = "AIO v2" if profile.key == "aiov2" else profile.key.upper()
+            left = "%s | Wi-Fi %s" % (receiver_name if connected else receiver_name + " offline", self._wifi_status_text())
             if not connected and err:
                 rightbar = clean_text(err, 200)
         if len(receiver_profiles) > 1 or profile.key == "mediatek":
@@ -2457,6 +2507,20 @@ class App(WorkspaceViews):
                 cleanup.callback(self.aircraft_log.close)
             if self._owned_output is not None:
                 cleanup.callback(self._owned_output.close)
+            if self.video_port is not None:
+                from .video_bridge import VideoBridge
+
+                def video_snapshot():
+                    with self.lock:
+                        s = self.state
+                        if s.profile.key == "c5" and s.mode == "VTX" and s.connected and not s.paused:
+                            return s.vtx_snapshot
+                        return None
+
+                bridge = VideoBridge(video_snapshot, port=self.video_port)
+                bridge.start()
+                cleanup.callback(bridge.close)
+                self.engine.log("Video feed: " + bridge.url)
             if "ADSB" in self.state.profile.modes:
                 # A later mode switch or first GPS fix can open the map while
                 # streaming. Finish its GIL-holding JSON decode beforehand.

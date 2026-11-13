@@ -136,14 +136,66 @@ class RadioSelectionTests(unittest.TestCase):
         app.run.assert_called_once()
         return app, radio, aio, c5, find_port, devices
 
-    def test_auto_prefers_aio_even_when_legacy_c5_is_attached(self):
+    def test_auto_prefers_aio_and_registers_attached_c5(self):
         app, radio, aio, c5, find_port, devices = self.launch([], port="/dev/ttyACM0")
         self.assertEqual(app.state.profile.key, "aiov2")
         self.assertEqual((app.state.band, app.state.mode), ("fm", "PANO"))
         self.assertIs(radio, aio.return_value)
-        find_port.assert_not_called()
+        find_port.assert_called_once_with(espressif_only=True)
+        routes = app.engine.configure_receivers.call_args.args[0]
+        self.assertEqual([route.profile.key for route in routes], ["aiov2", "c5"])
         devices.assert_called_once_with()
         c5.assert_not_called()
+
+    def test_auto_uses_c5_without_aio_and_routes_ghz_startup_intent(self):
+        for args, count in (([], 0), (["--frequency", "5880"], 1),
+                            (["--mode", "BLE"], 1), (["--band", "5"], 1)):
+            with self.subTest(args=args, count=count):
+                app, radio, aio, c5, *_ = self.launch(args, port="/dev/ttyACM0", count=count)
+                self.assertEqual(app.state.profile.key, "c5")
+                c5.assert_called_once_with("/dev/ttyACM0")
+                aio.assert_not_called()
+                if count:
+                    self.assertEqual([route.profile.key for route in
+                                      app.engine.configure_receivers.call_args.args[0]], ["c5", "aiov2"])
+                else:
+                    app.engine.configure_receivers.assert_not_called()
+
+    def test_explicit_aio_with_port_adds_c5_without_opening_it(self):
+        app, _, aio, c5, find_port, *_ = self.launch(
+            ["--radio", "aiov2", "--port", "/dev/ttyACM9"])
+        self.assertEqual(app.state.profile.key, "aiov2")
+        find_port.assert_not_called()
+        c5.assert_not_called()
+        routes = app.engine.configure_receivers.call_args.args[0]
+        self.assertEqual([route.profile.key for route in routes], ["aiov2", "c5"])
+        routes[1].factory()
+        c5.assert_called_once_with("/dev/ttyACM9")
+
+    def test_video_options_reach_application_and_reject_invalid_values(self):
+        for width in (96, 192, 256):
+            app, *_ = self.launch(["--radio", "c5", "--video-port", "8767", "--vtx-width", str(width)])
+            self.assertEqual((app.video_port, app.state.vtx_width), (8767, width))
+        for args in (("--video-port", "0"), ("--video-port", "65536"),
+                     ("--video-port", "127.0.0.1:8767"), ("--vtx-width", "512")):
+            with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()), mock.patch("hog.app.App") as app:
+                with self.assertRaises(SystemExit):
+                    main(["--demo", "--frames", "1", *args])
+                app.assert_not_called()
+
+    def test_explicit_snapshot_session_registers_all_three_receivers(self):
+        with mock.patch("hog.mediatek.MediaTekRadio") as mediatek:
+            app, _, aio, c5, find_port, *_ = self.launch(
+                ["--radio", "mediatek", "--wifi-interface", "wlan9", "--port", "/dev/ttyACM9",
+                 "--mode", "WIFI", "--bluetooth", "off"])
+        routes = app.engine.configure_receivers.call_args.args[0]
+        self.assertEqual([route.profile.key for route in routes], ["mediatek", "aiov2", "c5"])
+        self.assertEqual(routes[0].resource, "ac1200")
+        mediatek.assert_called_once_with(interface="wlan9")
+        aio.assert_not_called()
+        c5.assert_not_called()
+        find_port.assert_not_called()
+        app.engine.configure_wifi.assert_not_called()
 
     def test_auto_selects_installed_aio_with_fm_panorama(self):
         app, radio, aio, c5, find_port, devices = self.launch([])
@@ -162,19 +214,21 @@ class RadioSelectionTests(unittest.TestCase):
                 self.assertEqual(app.state.profile.key, "aiov2")
                 self.assertIs(radio, aio.return_value)
                 c5.assert_not_called()
-                find_port.assert_not_called()
+                find_port.assert_called_once_with(espressif_only=True)
 
-    def test_explicit_serial_port_selects_c5_without_rtl_probe(self):
+    def test_explicit_serial_port_selects_c5_and_registers_detected_aio(self):
         app, radio, aio, c5, find_port, devices = self.launch(["--port", "/dev/ttyACM9"])
         c5.assert_called_once_with("/dev/ttyACM9")
         find_port.assert_not_called()
-        devices.assert_not_called()
+        devices.assert_called_once_with()
+        self.assertEqual([route.profile.key for route in app.engine.configure_receivers.call_args.args[0]],
+                         ["c5", "aiov2"])
 
     def test_explicit_aio_preserves_device_and_fractional_frequency(self):
         app, radio, aio, c5, find_port, devices = self.launch(
             ["--radio", "aiov2", "--device", "2", "--frequency", "145.525"])
         aio.assert_called_once_with(device=2)
-        find_port.assert_not_called()
+        find_port.assert_called_once_with(espressif_only=True)
         devices.assert_not_called()
         self.assertEqual((app.state.mode, app.state.centre_mhz), ("LIVE", 145.525))
 
@@ -242,7 +296,7 @@ class RadioSelectionTests(unittest.TestCase):
 
     def test_incompatible_options_fail_before_the_app_starts(self):
         cases = [
-            (["--radio", "aiov2", "--port", "fake"], "--port"),
+            (["--radio", "ac1200", "--port", "fake"], "--port"),
             (["--radio", "aiov2", "--demo"], "--demo"),
             (["--radio", "c5", "--device", "0"], "--device"),
             (["--demo", "--device", "0"], "--device"),

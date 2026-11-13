@@ -10,7 +10,8 @@ import numpy as np
 
 from hog.engine import Engine, State
 from hog.proto import DeviceInfo, HogCancelled, HogError, Spectrum
-from hog.radios import AIOV2_PROFILE, ReceiverRegistry, ReceiverRoute
+from hog.radios import AIOV2_PROFILE, C5_PROFILE, ReceiverRegistry, ReceiverRoute
+from hog.mediatek import PROFILE as MEDIATEK_PROFILE
 from hog.wifi_worker import WiFiWorker
 
 
@@ -397,6 +398,181 @@ class RoutingTests(unittest.TestCase):
             close_release.set()
             worker.post("quit")
             worker.join(2)
+
+
+class ExplicitReceiverTests(unittest.TestCase):
+    def make_engine(self, initial=AIOV2_PROFILE):
+        events = []
+        radios = {profile.key: Radio(profile, events)
+                  for profile in (AIOV2_PROFILE, C5_PROFILE, MEDIATEK_PROFILE)}
+        state = State(profile=initial, mode="LIVE", band=initial.default_band,
+                      centre_mhz=98 if initial is AIOV2_PROFILE else 2437)
+        engine = Engine(lambda: radios[initial.key], state, threading.Lock())
+        engine.configure_receivers(tuple(
+            ReceiverRoute(radio.profile, lambda radio=radio: radio, validated=True,
+                          resource="ac1200" if radio.profile is MEDIATEK_PROFILE else "")
+            for radio in radios.values()))
+        engine._connect()
+        return engine, radios, events
+
+    def test_selection_restores_each_receiver_frequency_mode_and_controls(self):
+        engine, _, events = self.make_engine()
+        engine._apply("centre", (121.5,))
+        engine._apply("mode", ("AM",))
+        engine._apply("gain", (25,))
+        engine._apply("receiver", ("c5",))
+        engine._apply("centre", (5800,))
+        engine._apply("gain", (72,))
+        engine._apply("bandwidth", (24,))
+        engine._apply("continuous", (True,))
+        engine._apply("receiver", ("mediatek",))
+        engine._apply("centre", (5180,))
+        engine._apply("receiver", ("aiov2",))
+        self.assertEqual((engine.state.mode, engine.state.centre_mhz, engine.state.gain), ("AM", 121.5, 25))
+        engine._apply("receiver", ("c5",))
+        self.assertEqual((engine.state.centre_mhz, engine.state.gain, engine.state.bandwidth,
+                          engine.state.continuous), (5800, 72, 24, True))
+        engine._apply("receiver", ("mediatek",))
+        self.assertEqual((engine.state.centre_mhz, engine.state.gain, engine.state.continuous), (5180, None, False))
+        self.assertLess(events.index(("aiov2", "close")), events.index(("c5", "open")))
+        self.assertLess(events.index(("c5", "close")), events.index(("mediatek", "open")))
+
+    def test_repeated_cycle_commands_resolve_in_queue_order(self):
+        engine, _, events = self.make_engine()
+        done = [engine.post("receiver_next") for _ in range(3)]
+        engine._drain_cmds()
+        self.assertTrue(all(request.is_set() for request in done))
+        self.assertEqual(engine.state.profile, AIOV2_PROFILE)
+        self.assertEqual([key for key, event, *rest in events if event == "open"],
+                         ["aiov2", "c5", "mediatek", "aiov2"])
+
+    def test_paused_receiver_does_not_freeze_another_and_keeps_its_pause_on_return(self):
+        engine, _, _ = self.make_engine()
+        engine._apply("paused", (True,))
+        engine._apply("peak_hold", (False,))
+        engine._apply("receiver", ("c5",))
+        self.assertFalse(engine.state.paused)
+        self.assertTrue(engine.state.peak_hold)
+        engine._live_once()
+        self.assertIsNotNone(engine.state.live)
+        engine._apply("receiver", ("aiov2",))
+        self.assertTrue(engine.state.paused)
+        self.assertFalse(engine.state.peak_hold)
+
+    def test_unknown_and_current_receiver_leave_acquisition_untouched(self):
+        for key in ("missing", "aiov2"):
+            with self.subTest(key=key):
+                engine, radios, events = self.make_engine()
+                engine.state.live = frame = np.ones(8)
+                generation = engine.state.acquisition_generation
+                done = engine.post("receiver", key)
+                engine._drain_cmds()
+                self.assertTrue(done.is_set())
+                self.assertIs(engine.radio, radios["aiov2"])
+                self.assertIs(engine.state.live, frame)
+                self.assertEqual(engine.state.acquisition_generation, generation)
+                self.assertNotIn(("aiov2", "close"), events)
+                if key == "missing":
+                    self.assertIn("receiver is not available", engine.state.error)
+
+    def test_selection_invalidates_old_snapshot_at_request_time(self):
+        engine, radios, _ = self.make_engine()
+        original = radios["aiov2"].spec
+        def delayed(*args):
+            result = original(*args)
+            engine.post("receiver", "c5")
+            return result
+        radios["aiov2"].spec = delayed
+        engine._live_once()
+        self.assertIsNone(engine.state.live)
+        engine._drain_cmds()
+        self.assertEqual(engine.state.profile, C5_PROFILE)
+
+    def test_stream_defers_selection_and_later_cycles_see_destination(self):
+        engine, _, events = self.make_engine()
+        engine._streaming = True
+        engine.post("receiver", "c5")
+        engine.post("receiver_next")
+        engine._drain_cmds()
+        self.assertNotIn(("aiov2", "close"), events)
+        engine._streaming = False
+        engine._apply_deferred()
+        self.assertEqual(engine.state.profile, MEDIATEK_PROFILE)
+        self.assertIsNone(engine._pending_route)
+
+    def test_deferred_receipt_is_not_replaced_while_source_is_recovering(self):
+        engine, _, _ = self.make_engine()
+        engine._streaming = True
+        first = engine.post("receiver", "c5")
+        engine._drain_cmds()
+        second = engine.post("receiver", "aiov2")
+        engine._drain_cmds()
+        self.assertFalse(first.is_set())
+        self.assertFalse(second.is_set())
+        engine._streaming = False
+        engine._apply_deferred()
+        self.assertTrue(first.is_set())
+        self.assertTrue(second.is_set())
+        self.assertEqual(engine.state.profile, AIOV2_PROFILE)
+
+    def test_failed_selection_can_retry_the_same_receiver(self):
+        engine, radios, _ = self.make_engine()
+        original = radios["c5"].open
+        radios["c5"].open = Mock(side_effect=HogError("C5 unplugged"))
+        engine._apply("receiver", ("c5",))
+        self.assertFalse(engine.state.connected)
+        self.assertTrue(engine._route_blocked)
+        self.assertIn("C5 unplugged", engine.state.error)
+        self.assertEqual(engine.state.device, "")
+        radios["c5"].open = original
+        engine._apply("receiver", ("c5",))
+        self.assertTrue(engine.state.connected)
+        self.assertFalse(engine._route_blocked)
+
+    def test_busy_shared_adapter_never_opens_but_an_independent_c5_can_recover(self):
+        engine, _, events = self.make_engine()
+        engine.wifi_worker = Mock()
+        engine.wifi_worker.suspend.return_value = False
+        engine._apply("receiver", ("mediatek",))
+        self.assertNotIn(("mediatek", "open"), events)
+        self.assertIn("survey has not confirmed", engine.state.error)
+        engine._apply("receiver", ("c5",))
+        self.assertTrue(engine.state.connected)
+        self.assertEqual(engine.state.profile, C5_PROFILE)
+        engine.wifi_worker.resume.assert_called()
+
+    def test_video_return_and_ble_controls_belong_to_the_receiver(self):
+        engine, _, _ = self.make_engine(C5_PROFILE)
+        engine.state.ble_channel, engine.state.ble_hop = 39, False
+        engine._apply("vtx_open", (5800,))
+        engine.state.vtx_dwell_s = 4.0
+        engine.state.vtx_scanning = True
+        engine.state.vtx_hits = ((5800, "fixture", "PAL", -50, time.time()),)
+        engine.state.lora = {"chirps": 4}
+        engine._apply("receiver", ("mediatek",))
+        self.assertIsNone(engine._vtx_return)
+        self.assertFalse(engine.state.vtx_scanning)
+        self.assertEqual(engine.state.vtx_hits, ())
+        self.assertEqual(engine.state.lora, {})
+        self.assertEqual((engine.state.ble_channel, engine.state.ble_hop), (37, True))
+        engine._apply("vtx_open", (5780,))
+        engine._apply("receiver", ("c5",))
+        self.assertEqual((engine.state.mode, engine.state.centre_mhz), ("VTX", 5800))
+        self.assertEqual((engine.state.ble_channel, engine.state.ble_hop), (39, False))
+        self.assertEqual(engine.state.vtx_dwell_s, 4.0)
+        engine._apply("vtx_close", ())
+        self.assertEqual((engine.state.mode, engine.state.centre_mhz), ("LIVE", 2437))
+
+    def test_c5_can_keep_independent_wifi_companion_during_receiver_switch(self):
+        engine, _, events = self.make_engine(C5_PROFILE)
+        wifi = SurveyRadio(events)
+        factory = Mock(return_value=wifi)
+        engine.configure_wifi(factory, auto_scan=False)
+        self.assertTrue(engine.state.wifi_enabled)
+        engine._apply("receiver", ("aiov2",))
+        self.assertEqual(engine.state.profile, AIOV2_PROFILE)
+        self.assertTrue(engine.state.wifi_enabled)
+        factory.assert_not_called()
 
 
 if __name__ == "__main__":

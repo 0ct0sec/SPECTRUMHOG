@@ -1976,13 +1976,17 @@ class Engine(threading.Thread):
                     self._wait(0.5)
             except HogError as e:
                 self._stop_streams()
-                self.log("error: %s" % e)
                 with self.lock:
+                    # A round that keeps failing the same way (a receiver
+                    # that is gone) is logged once, not five times a second.
+                    repeated = s.error == str(e)
                     s.error = str(e)
                     if aircraft_acquisition:
                         self._aircraft_acquisition_error = s.error
                     if spectrum_acquisition:
                         self._spectrum_acquisition_error = s.error
+                if not repeated:
+                    self.log("error: %s" % e)
                 self._wait(0.2)
             except OSError as e:
                 self._stop_streams()

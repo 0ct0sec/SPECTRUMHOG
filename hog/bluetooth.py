@@ -34,6 +34,7 @@ from .proto import clean_text
 SYS_BLUETOOTH = Path("/sys/class/bluetooth")
 HELPER = Path(__file__).with_name("hci_helper.py")
 EXPIRE_S = 120.0        # an advertiser unheard for this long leaves the table
+QUIET_S = 20.0          # a running scan with no report for this long is shown as quiet
 MAX_DEVICES = 1024
 MAX_CHAIN_BYTES = 1650     # the longest advertising data a chain can carry
 RECORD = struct.Struct("<BH")
@@ -361,6 +362,21 @@ def expire(devices: dict, now: float, limit: int = MAX_DEVICES) -> None:
             del devices[key]
 
 
+def quiet_seconds(status: dict, now: Optional[float] = None) -> int:
+    """Whole seconds a running scan has delivered nothing, or 0 while that is under `QUIET_S`.
+
+    Nothing is sent to find out why: the scan can have stopped inside the
+    controller (seen on the AC1200 31 s into a scan), and a controller in
+    that state answers a command with silence, which makes Linux reset the
+    card. A place with no advertisers looks the same from here.
+    """
+    heard = status.get("heard")
+    if not status.get("running") or status.get("error") or not isinstance(heard, (int, float)):
+        return 0
+    quiet = (time.time() if now is None else now) - heard
+    return int(quiet) if quiet >= QUIET_S else 0
+
+
 def detail_lines(entry: dict, now: Optional[float] = None) -> list:
     """Rows for the device panel: what was received, decoded, in plain words."""
     now = time.time() if now is None else now
@@ -453,7 +469,8 @@ class BluetoothWorker(threading.Thread):
                 phys = info.get("phys")
                 self._status(running=True, error="", scan=clean_text(str(info.get("scan", "")), 20),
                              address=clean_text(str(info.get("address", "")), 20),
-                             phys="1M+Coded" if phys == 5 else "1M")
+                             phys="1M+Coded" if phys == 5 else "1M",
+                             heard=time.time())     # quiet is counted from the scan's start
         elif kind == 3:
             self._status(error=clean_text(payload.decode("utf-8", "replace"), 200), running=False)
         elif kind == 2 and len(payload) > 8:
@@ -467,6 +484,7 @@ class BluetoothWorker(threading.Thread):
                     observe(devices, report, now)
                 self.state.ble_packets += len(reports)
                 self.state.bt_status["reports"] = self.state.bt_status.get("reports", 0) + len(reports)
+                self.state.bt_status["heard"] = now
 
     def run(self):
         try:

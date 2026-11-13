@@ -283,6 +283,16 @@ class WorkspaceViewTests(unittest.TestCase):
                 self.assertIn("LISTENING - passive extended scan on hci1 (AC1200 Bluetooth), 1M+Coded PHY", text)
                 self.assertRegex(text, r"f0:11:22:33:44:55 static  -58 +9 +1s  Apple +Find My")
                 self.assertRegex(text, r"aa:bb:cc:00:00:01 pub +-71 +120 +20s  Acme +RID DRONE-0001 mul +Kestrel 5")
+                # A scan that has delivered nothing for a while says so
+                # instead of LISTENING (seen live: 19 s of silence under it).
+                app.state.bt_status = {**app.state.bt_status, "heard": now - 5}
+                self.assertIn("LISTENING - passive extended scan on hci1", self.text(app))
+                app.state.bt_status = {**app.state.bt_status, "heard": now - 42}
+                text = self.text(app)
+                self.assertNotIn("LISTENING", text)
+                self.assertRegex(text, r"QUIET 4[23] s - no reports from the scan on hci1; if devices are near it has "
+                                       r"stopped: restart to scan")
+                app.state.bt_status = {**app.state.bt_status, "heard": now - 1}
                 app.handle_key("DOWN")
                 app.handle_key("ENTER")
                 text = self.text(app)

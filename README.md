@@ -230,7 +230,13 @@ sudo tools/mediatek_session.py run --interface wlan1 --build /path/to/mtk79-buil
 ```
 
 Without a command the session tool runs `hog --radio mediatek` on the
-adapter and rolls everything back when hog exits. The driver patch in this
+adapter and rolls everything back when hog exits. `--build` is a built
+tree or the copy `tools/mediatek_snapshot.py keep --source <tree>` puts in
+`~/.local/share/spectrumhog/mediatek-build/<kernel release>/`; keep one,
+because a tree staged on a temporary filesystem is gone after a reboot.
+The start takes about six seconds, or about twenty when the card's
+Bluetooth half is reset on the way (below); it gives up, and rolls back,
+after forty seconds of waiting for that half. The driver patch in this
 repository provides snapshot ABI 2; an older build (ABI 1) still gives the
 5 GHz views and says which views need the rebuild. The keys follow the C5
 layout:
@@ -288,6 +294,15 @@ whole USB device, Wi-Fi included. The relay waits for the controller to
 return and asks again (about six seconds on the stock driver). A snapshot
 session cannot afford that reset, which is why its scan starts at once and
 keeps the controller busy; with `--bluetooth off` nothing is sent to it.
+The controller has also gone silent right after the session bound it, so
+the session tool waits until it answers before it sets the receiver up:
+those resets then cost seconds at the start instead of the session. And
+once, the reports stopped half a minute into a scan. The relay sends the
+controller nothing after its scan is up, since a command to a silent
+controller is what triggers the reset; after 20 s without a report the
+view reads `QUIET <n> s` instead of `LISTENING`. If devices are near, the
+scan has stopped, and ending the session and starting it again is the way
+to get it back. A place with no advertisers reads the same.
 
 **Video.** `6` opens scanning: five tunings hold all 39 presets, and every
 preset whose band rises above the noise is demodulated and searched for

@@ -481,6 +481,23 @@ class TransportLifecycleTests(unittest.TestCase):
             transport.configure(5510)
         self.assertIsNone(transport.frequency_khz)
 
+    def test_a_vanished_adapter_is_named_instead_of_an_unconfirmed_stop(self):
+        # What every ioctl on the open handle returned after Linux reset the
+        # card under a running session (2026-11-13).
+        gone = OSError(19, "No such device")
+        transport = self.transport()
+        with patch("hog.mediatek.fcntl.ioctl", side_effect=gone), \
+             self.assertRaisesRegex(HogError, "receiver is gone: Linux reset or unplugged the adapter"):
+            transport.snapshot()
+        with patch("hog.mediatek.fcntl.ioctl", side_effect=gone), \
+             self.assertRaisesRegex(HogError, "start the session again"):
+            transport.configure(5500)
+        with patch("hog.mediatek.fcntl.ioctl", side_effect=gone), patch("hog.mediatek.os.close") as closed, \
+             self.assertRaisesRegex(HogError, "receiver is gone"):
+            transport.close()
+        closed.assert_called_once_with(10)
+        self.assertIsNone(transport.fd)
+
     def test_close_releases_fd_but_surfaces_failed_stop(self):
         transport = self.transport()
         with patch("hog.mediatek.fcntl.ioctl", side_effect=OSError("failed")), \

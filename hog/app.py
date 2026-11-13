@@ -21,6 +21,7 @@ import numpy as np
 
 from . import actions, aircraft, aircraft_alerts, aircraft_audio, aircraft_history, aircraft_map, aircraft_map_data, aircraft_stats, aircraft_view, audiorec, carriers, gps, helptext, listen_channels, measure, navigation, power, panels, spectrum_view, theme, ui_controls, video, widgets
 from .ac1200 import frequency_channel
+from .bluetooth import quiet_seconds as bluetooth_quiet_seconds
 from .workspace_views import BW_COLOR as _BW_COLOR, WorkspaceViews, age_text
 from .engine import (AUDIO_MODES, BLE_ADV, Engine, State, VOICE_MAX_MHZ, VOICE_MIN_MHZ, VOICE_MODES,
                      WIFI24, continuous_params, rx_tunable)
@@ -526,11 +527,13 @@ class App(WorkspaceViews):
                 "%d read via %s, %.0f/s" % (monitor.get("frames", 0), monitor.get("source") or "capture tool",
                                             monitor.get("rate", 0.0)) if monitor.get("running") else "reader starting"))
         if bt_status:
+            quiet = bluetooth_quiet_seconds(bt_status)
             observers.append("Bluetooth: %s" % (
                 clean_text(bt_status["error"], 120) if bt_status.get("error") else
-                "passive %s scan on %s, %d reports" % (bt_status.get("scan") or "LE", bt_status.get("controller", "hci"),
-                                                     bt_status.get("reports", 0)) if bt_status.get("running")
-                else "reader not running"))
+                "passive %s scan on %s, %d reports%s" % (
+                    bt_status.get("scan") or "LE", bt_status.get("controller", "hci"), bt_status.get("reports", 0),
+                    ", none for %d s" % quiet if quiet else "")
+                if bt_status.get("running") else "reader not running"))
         elif profile.key in ("mediatek", "ac1200"):
             observers.append("Bluetooth: starts when its view (4) opens")
         chirps = self._lora_text(lora_summary)

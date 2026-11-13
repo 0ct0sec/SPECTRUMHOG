@@ -58,7 +58,9 @@ def parse_message(message: bytes, into: dict) -> None:
         if direction <= 360:
             into["track_deg"] = direction
         speed = message[3]
-        if speed != 255:
+        # 'Unknown' is 255 m/s, which encodes as 255 with the multiplier set;
+        # 255 without it is 63.75 m/s.
+        if speed != 255 or not flags & 1:
             into["speed_ms"] = speed * 0.75 + 255 * 0.25 if flags & 1 else speed * 0.25
         vertical = struct.unpack_from("<b", message, 4)[0]
         if vertical != 126:     # 63 m/s is the 'unknown' encoding

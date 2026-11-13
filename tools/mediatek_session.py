@@ -19,9 +19,16 @@ because another session is recorded, does not stop that session. Without a
 command it runs the
 hog AC1200 workspace. The card's own Bluetooth function (btusb on the same
 USB device) is unbound around every driver reload, because its recovery
-resets the whole device, and bound again once the snapshot driver is up, so
-the workspace can list Bluetooth devices (``--no-bluetooth`` leaves it
-unbound for the session).
+resets the whole device. ``run`` binds it again once the snapshot driver is
+up, so the workspace can list Bluetooth devices (``--no-bluetooth`` leaves it
+unbound), and waits until the controller answers before it sets the receiver
+up: the resets a silent controller causes then happen first.
+``start`` leaves it unbound unless ``--bluetooth`` is given: nothing
+scans after it returns, and the first command to a controller that has idled
+for about two minutes resets the card under the session.
+
+``--build`` is a built tree or the copy ``mediatek_snapshot.py keep`` made of
+one; modules built for another kernel release are refused before any change.
 
 The state directory must survive a reboot: a session interrupted by one leaves
 the patched firmware on disk until ``stop`` restores the saved file. A
@@ -33,7 +40,9 @@ import argparse
 import json
 import os
 from pathlib import Path
+import platform
 import pwd
+import re
 import signal
 import subprocess
 import sys
@@ -41,26 +50,26 @@ import time
 
 try:
     from . import mediatek_mode
-    from .mediatek_snapshot import (FIRMWARE_NAME, PATCHED_SHA256, adapter_identity,
-                                    installed_firmware_paths, sha256)
+    from .mediatek_snapshot import (FIRMWARE_NAME, MODULE_FILES, PATCHED_SHA256, adapter_identity,
+                                    installed_firmware_paths, module_release, sha256)
 except ImportError:  # Direct script execution.
+    sys.path.insert(1, str(Path(__file__).resolve().parents[1]))    # hog, for its HCI relay
     import mediatek_mode
-    from mediatek_snapshot import (FIRMWARE_NAME, PATCHED_SHA256, adapter_identity,
-                                   installed_firmware_paths, sha256)
+    from mediatek_snapshot import (FIRMWARE_NAME, MODULE_FILES, PATCHED_SHA256, adapter_identity,
+                                   installed_firmware_paths, module_release, sha256)
+from hog import hci_helper
 
 DEFAULT_STATE = Path("/var/lib/spectrumhog/mediatek-session")
-# Build outputs in load order, and module names in unload order.
-MODULE_FILES = ("mt76.ko", "mt76-usb.ko", "mt76-connac-lib.ko", "mt792x-lib.ko", "mt792x-usb.ko",
-                "mt7921/mt7921-common.ko", "mt7921/mt7921u.ko")
+# Module names in unload order; MODULE_FILES is the load order.
 UNLOAD = ("mt7921u", "mt7921_common", "mt792x_usb", "mt792x_lib", "mt76_connac_lib", "mt76_usb", "mt76")
 SNAPSHOT_PARAMETER = Path("/sys/module/mt7921_common/parameters/iq_snapshot_only")
 SYS = Path("/sys")
 PROC = Path("/proc")
 INTERFACE_WAIT_S = 20.0
 BTUSB = Path("/sys/bus/usb/drivers/btusb")
-# After btusb binds again its setup can reset the whole USB device once; the
-# Wi-Fi interface is only judged after that has had time to happen.
-BLUETOOTH_SETTLE_S = 3.0
+# From the bind to a controller that answers: 0.6 s when its setup just works,
+# 13.7 s when the kernel reset the card twice on the way (wait_for_bluetooth).
+BLUETOOTH_WAIT_S = 40.0
 
 
 class SessionError(Exception):
@@ -144,6 +153,69 @@ def bluetooth_bind(name, bind):
     (BTUSB / ("bind" if bind else "unbind")).write_text(name)
 
 
+def bluetooth_controller(usb_path, sys_root=None):
+    """Index of the HCI controller on one USB device, or None while it is away."""
+    try:
+        entries = sorted(((sys_root or SYS) / "class/bluetooth").iterdir())
+    except OSError:
+        return None
+    for entry in entries:
+        if not re.fullmatch(r"hci\d+", entry.name):
+            continue
+        try:
+            device = str((entry / "device").resolve(strict=True))
+        except OSError:
+            continue
+        if device.startswith(usb_path.rstrip("/") + "/"):
+            return int(entry.name[3:])
+    return None
+
+
+def bluetooth_answers(index):
+    """One read-only HCI command; False while the controller is away, being set up or silent."""
+    try:
+        controller = hci_helper.Controller(index)
+    except OSError:
+        return False
+    try:
+        controller.command(hci_helper.OGF_INFO, hci_helper.OCF_READ_BD_ADDR)
+        return True
+    except OSError:     # ENETDOWN until its setup has finished; TimeoutError when silent
+        return False
+    finally:
+        controller.sock.close()
+
+
+def wait_for_bluetooth(usb_path, *, deadline_s=None, sleep=time.sleep):
+    """Wait until the card's Bluetooth controller answers; its index, or None.
+
+    Measured on the board on 2026-11-13, in two of four sessions: the
+    controller stopped answering right after btusb bound it, and the kernel
+    reset the whole USB device. Once that was during btusb's own setup
+    (``Opcode 0x0c03 failed: -110``, reset 4.6 s after the bind), when a fixed
+    3 s wait had already called the session active and its receiver was then
+    re-probed. Once it was 0.5 s after a setup that had succeeded: a command
+    (this wait's, by its timing) went unanswered, the card was reset, the
+    next setup failed and it was reset again; the controller was up 13.7 s
+    after the bind. In the other two sessions the setup took 0.12 s and
+    nothing was reset. What predicts the silence is not known; the time since
+    the controller's previous setup does not.
+
+    A controller that answers a command has finished its setup, with or
+    without those resets, and whatever the Wi-Fi function is by then stays.
+    The command is sent here on purpose: hog's relay would send the same one
+    a second later, with the receiver already open.
+    """
+    deadline = time.monotonic() + (BLUETOOTH_WAIT_S if deadline_s is None else deadline_s)
+    while True:
+        index = bluetooth_controller(usb_path)
+        if index is not None and bluetooth_answers(index):
+            return index
+        if time.monotonic() >= deadline:
+            return None
+        sleep(0.5)
+
+
 def iq_holders(proc_root=None):
     """PIDs with an MT7921 IQ node open; the driver cannot unload under them."""
     holders = []
@@ -205,11 +277,13 @@ def _owner(name):
 def start(interface, build, state_dir, owner=None, log=lambda message: None, *, bluetooth=True):
     """Load the snapshot driver for `interface`; roll back on any failure.
 
-    With ``bluetooth`` the card's Bluetooth function returns to btusb once
-    the adapter is a monitor. Measured on 2026-11-10: binding it then set the
-    controller up in 0.12 s without a device reset, and a passive scan ran
-    beside 39 snapshots. If the adapter changes identity anyway, start fails
-    and rolls back; ``--no-bluetooth`` avoids the bind.
+    With ``bluetooth`` the card's Bluetooth function returns to btusb after
+    the driver reload and before the receiver is set up. Usually the
+    controller is set up in 0.12 s without a device reset (2026-11-10, a
+    passive scan then ran beside 39 snapshots); sometimes it stops answering
+    and the kernel resets the card, twice in one bring-up on 2026-11-13. So
+    monitor mode and the IQ node's owner are applied to the adapter that
+    exists once the controller answers. ``--no-bluetooth`` avoids the bind.
     """
     if not is_root():
         raise SessionError("start needs root (modules, firmware and interface mode)")
@@ -222,6 +296,12 @@ def start(interface, build, state_dir, owner=None, log=lambda message: None, *, 
         raise SessionError("build directory is incomplete: missing %s" % ", ".join(missing))
     if sha256(patched.read_bytes()) != PATCHED_SHA256:
         raise SessionError("patched firmware in the build directory does not have the pinned hash")
+    # A kept build outlives a reboot into another kernel. Its modules would
+    # only be refused after the distribution driver had been unloaded.
+    built_for = sorted({module_release(path) or "unknown" for path in modules} - {platform.release()})
+    if built_for:
+        raise SessionError("the build is for kernel %s and this is %s; build the driver for this kernel"
+                           % (", ".join(built_for), platform.release()))
     previous = _load(state_dir)
     if previous is not None and previous.get("phase") != "restored":
         raise SessionError("a session is recorded as %s in %s; run stop first" % (previous.get("phase"), state_dir))
@@ -280,22 +360,30 @@ def start(interface, build, state_dir, owner=None, log=lambda message: None, *, 
         if not snapshot_driver_loaded():
             raise SessionError("the loaded driver does not report snapshot-only mode")
         state["session_adapter"] = live
-        _save(state_dir, state)
-        mediatek_mode.monitor(live["interface"], state_dir / "mode.json")
-        if owner is not None:
-            os.chown(live["iq_node"], owner["uid"], owner["gid"])
         state["bluetooth_in_session"] = False
+        _save(state_dir, state)
         if bluetooth and state["bluetooth_interfaces"]:
+            # Before the receiver is set up: a controller that stops
+            # answering here makes the kernel reset the whole card, which
+            # gives the Wi-Fi function a new PHY and IQ node.
             log("returning the adapter's Bluetooth to btusb for the session")
             first = state["bluetooth_interfaces"][0]
             if first not in bluetooth_interfaces(identity["usb_path"]):
                 bluetooth_bind(first, True)
-            time.sleep(BLUETOOTH_SETTLE_S)
-            settled = wait_for_interface(identity["usb_path"], need_node=True)
-            if (settled != live or mediatek_mode.interface_type(settled["interface"]) != "monitor"
-                    or not snapshot_driver_loaded()):
-                raise SessionError("binding the card's Bluetooth re-probed the adapter; retry with --no-bluetooth")
+            if wait_for_bluetooth(identity["usb_path"]) is None:
+                raise SessionError("the card's Bluetooth controller did not come up; retry with --no-bluetooth")
+            live = wait_for_interface(identity["usb_path"], need_node=True)
+            if not snapshot_driver_loaded():
+                raise SessionError("the driver no longer reports snapshot-only mode after the Bluetooth setup")
+            state["session_adapter"] = live
             state["bluetooth_in_session"] = True
+            _save(state_dir, state)
+        mediatek_mode.monitor(live["interface"], state_dir / "mode.json")
+        if owner is not None:
+            os.chown(live["iq_node"], owner["uid"], owner["gid"])
+        settled = wait_for_interface(identity["usb_path"], need_node=True)
+        if settled != live or mediatek_mode.interface_type(settled["interface"]) != "monitor":
+            raise SessionError("the adapter was re-probed during the bring-up; start again")
         state["phase"] = "active"
         _save(state_dir, state)
         log("snapshot session active on %s (%s)" % (live["interface"], live["iq_node"]))
@@ -387,7 +475,10 @@ def stop(state_dir, log=lambda message: None):
                 raise SessionError("%s did not return to btusb" % ", ".join(missing))
 
         step("Bluetooth", rebind)
-        time.sleep(BLUETOOTH_SETTLE_S)
+        # The same setup, and the same possible reset, as at the start; the
+        # interface is judged once the controller answers.
+        if wait_for_bluetooth(usb_path) is None:
+            log("the card's Bluetooth controller is bound again but not answering yet")
         restored = step("interface after Bluetooth", lambda: wait_for_interface(usb_path))
     if restored is not None:
         name = restored["interface"]
@@ -521,12 +612,21 @@ def main(argv=None):
     for name in ("start", "run"):
         sub = commands.add_parser(name)
         sub.add_argument("--interface", required=True, help="exact MT7921 interface, for example wlan1")
-        sub.add_argument("--build", type=Path, required=True, help="prepared and built Mtk79ICAP directory")
+        sub.add_argument("--build", type=Path, required=True,
+                         help="built Mtk79ICAP directory, or the copy mediatek_snapshot.py keep made of one")
         sub.add_argument("--state", type=Path, default=DEFAULT_STATE, help="persistent state directory")
         sub.add_argument("--owner", default=default_owner,
                          help="user given the IQ node (and who runs the command); default: the sudo caller")
         sub.add_argument("--no-bluetooth", action="store_true",
-                         help="leave the card's Bluetooth function unbound for the session")
+                         help="leave the card's Bluetooth function unbound for the session"
+                              + (" (what start does unless --bluetooth is given)" if name == "start" else ""))
+        if name == "start":
+            # Nothing scans after start returns, and a controller left idle
+            # for about two minutes answers its next command with a reset of
+            # the whole card, which takes the session's receiver with it.
+            sub.add_argument("--bluetooth", action="store_true",
+                             help="return the card's Bluetooth to btusb; start hog at once, because the "
+                                  "first command to a controller idle for two minutes resets the card")
         if name == "run":
             sub.add_argument("argv", nargs=argparse.REMAINDER,
                              help="-- command to run during the session (default: the hog AC1200 workspace)")
@@ -546,7 +646,7 @@ def main(argv=None):
             return 0
         if args.command == "start":
             state = start(args.interface, args.build, args.state, args.owner, log,
-                          bluetooth=not args.no_bluetooth)
+                          bluetooth=args.bluetooth and not args.no_bluetooth)
             print(json.dumps({"interface": state["session_adapter"]["interface"],
                               "iq_node": state["session_adapter"]["iq_node"], "state": str(args.state)}, indent=2))
             return 0

@@ -226,7 +226,7 @@ class State:
     live_measurement: Optional[measure.SpectrumMeasurement] = None
     frames_per_s: float = 0.0
     cspec_gap: int = 0
-    # BLE
+    # C5 BLE packet catcher: its signal levels are dBFS, not host HCI dBm.
     ble_devices: dict = field(default_factory=dict)
     ble_packets: int = 0
     ble_channel: int = 37
@@ -257,7 +257,10 @@ class State:
     wifi_clients: dict = field(default_factory=dict)
     wifi_monitor: dict = field(default_factory=dict)
     wifi_channel_mhz: int = 0           # control channel the hop is on now
-    # Passive Bluetooth reader (host controller); devices share ble_devices.
+    # Independent host Bluetooth observer; never merge its dBm reports with
+    # C5 packet-catcher measurements, even for the same advertiser address.
+    bt_devices: dict = field(default_factory=dict)
+    bt_packets: int = 0
     bt_status: dict = field(default_factory=dict)
     # device diagnostics, queried between streams
     radio_caps: frozenset = field(default_factory=frozenset)

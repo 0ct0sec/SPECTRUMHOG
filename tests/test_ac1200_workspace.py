@@ -214,7 +214,7 @@ class BluetoothTests(unittest.TestCase):
         self.assertAlmostEqual(entry["rssi"], 0.7 * -60 + 0.3 * -40)
 
     def test_unsignalable_relay_still_records_that_it_stopped(self):
-        state = type("State", (), {"ble_devices": {}})()
+        state = type("State", (), {"bt_devices": {}})()
         process = Mock()
         process.stdout.fileno.return_value = 0
         process.wait.side_effect = subprocess.TimeoutExpired("relay", 3)
@@ -453,12 +453,12 @@ class BluetoothTests(unittest.TestCase):
         worker = bluetooth.BluetoothWorker(state, lock, "hci9", "test", command=[sys.executable, "-c", script])
         worker.start()
         deadline = time.monotonic() + 10
-        while time.monotonic() < deadline and not state.ble_devices:
+        while time.monotonic() < deadline and not state.bt_devices:
             time.sleep(0.02)
-        self.assertEqual(list(state.ble_devices), [("aa:bb:cc:00:00:01", False)])
+        self.assertEqual(list(state.bt_devices), [("aa:bb:cc:00:00:01", False)])
         self.assertEqual((state.bt_status["scan"], state.bt_status["phys"], state.bt_status["running"]),
                          ("extended", "1M+Coded", True))
-        self.assertEqual(state.ble_packets, 1)
+        self.assertEqual(state.bt_packets, 1)
         worker.stop()
         worker.join(timeout=5)
         self.assertFalse(worker.is_alive())

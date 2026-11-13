@@ -67,6 +67,49 @@ class ListeningChannelLaunchTests(unittest.TestCase):
                 app.assert_not_called()
                 radio.assert_not_called()
 
+    def test_registered_aio_loads_user_channels_when_another_receiver_starts(self):
+        path = self.write_list(default_path(), "User")
+        for args in (("--radio", "c5"),
+                     ("--radio", "mediatek", "--wifi-interface", "wlan9")):
+            with self.subTest(args=args):
+                app = mock.Mock(state=State())
+                with mock.patch("hog.app.App", return_value=app), \
+                        mock.patch("hog.proto.find_port", return_value="/dev/ttyACM0"), \
+                        mock.patch("hog.aiov2.device_count", return_value=1), \
+                        mock.patch("hog.ac1200.find_interface", return_value=None):
+                    self.assertEqual(main(["--frames", "1", *args]), 0)
+                self.assertEqual(app.listen_channels.name, "User")
+                self.assertEqual(app.listen_channels.path, path)
+                self.assertIsNone(app.listen_channels_path)
+                self.assertIn("aiov2", [route.profile.key for route in
+                                       app.engine.configure_receivers.call_args.args[0]])
+
+    def test_invalid_user_channels_block_registered_aio_before_app_creation(self):
+        path = self.write_list(default_path())
+        path.write_text("invalid", encoding="utf-8")
+        with mock.patch("hog.app.App", return_value=mock.Mock(state=State())) as app, \
+                mock.patch("hog.proto.find_port", return_value="/dev/ttyACM0"), \
+                mock.patch("hog.aiov2.device_count", return_value=1), \
+                mock.patch("hog.ac1200.find_interface", return_value=None), \
+                contextlib.redirect_stderr(io.StringIO()) as error:
+            with self.assertRaises(SystemExit) as raised:
+                main(["--frames", "1", "--radio", "c5"])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn(str(path), error.getvalue())
+        app.assert_not_called()
+
+    def test_c5_without_an_aio_ignores_user_aircraft_configuration(self):
+        path = self.write_list(default_path())
+        path.write_text("invalid", encoding="utf-8")
+        app = mock.Mock(state=State())
+        with mock.patch("hog.app.App", return_value=app), \
+                mock.patch("hog.proto.find_port", return_value="/dev/ttyACM0"), \
+                mock.patch("hog.aiov2.device_count", return_value=0), \
+                mock.patch("hog.ac1200.find_interface", return_value=None):
+            self.assertEqual(main(["--frames", "1", "--radio", "c5"]), 0)
+        app.run.assert_called_once()
+        app.engine.configure_receivers.assert_not_called()
+
     def test_invalid_user_config_blocks_aio_but_does_not_affect_c5(self):
         path = self.write_list(default_path())
         path.write_text("invalid", encoding="utf-8")

@@ -416,7 +416,7 @@ def detail_lines(entry: dict, now: Optional[float] = None) -> list:
 
 
 class BluetoothWorker(threading.Thread):
-    """Reads the relay's records and maintains ``state.ble_devices``.
+    """Reads the relay's records and maintains ``state.bt_devices``.
 
     The worker never touches the Wi-Fi receiver. A relay that exits or cannot
     start leaves an explicit status and is retried only on request.
@@ -479,10 +479,10 @@ class BluetoothWorker(threading.Thread):
                 return
             now = time.time()
             with self.lock:
-                devices = self.state.ble_devices
+                devices = self.state.bt_devices
                 for report in reports:
                     observe(devices, report, now)
-                self.state.ble_packets += len(reports)
+                self.state.bt_packets += len(reports)
                 self.state.bt_status["reports"] = self.state.bt_status.get("reports", 0) + len(reports)
                 self.state.bt_status["heard"] = now
 
@@ -516,7 +516,7 @@ class BluetoothWorker(threading.Thread):
                 if time.monotonic() >= next_expiry:
                     next_expiry = time.monotonic() + 5.0
                     with self.lock:
-                        expire(self.state.ble_devices, time.time())
+                        expire(self.state.bt_devices, time.time())
         except (OSError, ValueError) as exc:
             self._status(error="Bluetooth relay failed: %s" % clean_text(str(exc), 160))
         finally:

@@ -11,7 +11,8 @@ from unittest.mock import patch
 
 import numpy as np
 
-from hog.video import VideoSnapshot, STALE_SECONDS
+from hog.proto import VfmBlock, VfmLine
+from hog.video import VideoDecoder, VideoSnapshot, STALE_SECONDS
 from hog.video_bridge import VideoBridge, prepare_frame
 
 
@@ -154,7 +155,7 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(bridge._sequence, sequence)
         current = replace(current, lines=current.lines + 1)
         bridge._publish()
-        self.assertEqual(bridge._sequence, sequence + 1)
+        self.assertEqual(bridge._sequence, sequence)
 
     def test_source_failure_and_leaving_video_clear_previous_pixels(self):
         from PIL import Image
@@ -185,6 +186,99 @@ class BridgeTests(unittest.TestCase):
         self.addCleanup(connection.close)
         connection.request("GET", "/etc/passwd")
         self.assertEqual(connection.getresponse().status, 404)
+
+
+@unittest.skipUnless(importlib.util.find_spec("PIL"), "optional Pillow JPEG encoder is not installed")
+class RasterPublicationTests(unittest.TestCase):
+    """Exercise decoder/export timing without a concurrent producer thread."""
+
+    def setUp(self):
+        from PIL import Image
+
+        self.bridge = VideoBridge(lambda: None)
+        self.bridge._image_module = Image
+
+    @staticmethod
+    def block(seq=0, value=64):
+        lines = tuple(VfmLine(23 + i, 9, seq * 2,
+                              100000 + seq * 500000 + i * 1024, bytes([value]) * 16)
+                      for i in range(288))
+        return VfmBlock(seq, 1000, 16, 0, -1000, 0, 3, lines)
+
+    def publish(self, snap, now):
+        from PIL import Image
+
+        self.bridge.supplier = lambda: snap
+        with patch("hog.video_bridge.time.monotonic", return_value=now):
+            self.bridge._publish()
+        return np.asarray(Image.open(io.BytesIO(self.bridge._jpeg)))
+
+    def test_cached_pixels_wait_for_render_before_becoming_a_new_observation(self):
+        decoder = VideoDecoder()
+        first = decoder.update(self.block(), 10)
+        self.assertEqual(self.publish(first, 10).max(), 0)
+        sequence = self.bridge._sequence
+
+        cached = decoder.update(self.block(1, value=213), 10.001)
+        self.assertGreater(cached.lines, first.lines)
+        self.assertIs(cached.native_image, first.native_image)
+        self.assertEqual(self.publish(cached, 10.001).max(), 0)
+        self.assertEqual(self.bridge._sequence, sequence)
+
+        rendered = decoder.snapshot(10.04)
+        self.assertEqual(rendered.lines, cached.lines)
+        self.assertGreater(self.publish(rendered, 10.04)[::2].mean(), 245)
+        self.assertEqual(self.bridge._sequence, sequence + 1)
+
+    def test_retune_with_same_counters_and_coverage_publishes_new_pixels(self):
+        first = VideoDecoder().update(self.block(), 10)
+        second = VideoDecoder().update(self.block(value=213), 10.1)
+        self.assertEqual((first.lines, first.fields, first.native_coverage),
+                         (second.lines, second.fields, second.native_coverage))
+        self.assertEqual(self.publish(first, 10).max(), 0)
+        sequence = self.bridge._sequence
+        self.assertGreater(self.publish(second, 10.1)[::2].mean(), 245)
+        self.assertEqual(self.bridge._sequence, sequence + 1)
+
+    def test_empty_blocks_and_new_snapshot_objects_do_not_repeat_held_pixels(self):
+        decoder = VideoDecoder()
+        first = decoder.update(self.block(value=213), 10)
+        self.publish(first, 10)
+        sequence = self.bridge._sequence
+        empty = decoder.update(replace(self.block(1), lines=()), 10.2)
+        self.assertIsNot(empty.native_image, first.native_image)
+        self.assertGreater(empty.updated_at, first.updated_at)
+        self.assertGreater(self.publish(empty, 10.2)[::2].mean(), 245)
+        self.assertEqual(self.bridge._sequence, sequence)
+
+    def test_new_measurement_of_same_pixels_is_a_new_observation(self):
+        decoder = VideoDecoder()
+        first = decoder.update(self.block(value=213), 10)
+        second = decoder.update(self.block(1, value=213), 10.2)
+        np.testing.assert_array_equal(first.native_image, second.native_image)
+        self.publish(first, 10)
+        sequence = self.bridge._sequence
+        self.assertGreater(self.publish(second, 10.2)[::2].mean(), 245)
+        self.assertEqual(self.bridge._sequence, sequence + 1)
+
+    def test_expiring_rows_publish_black_rows_while_coverage_stays_usable(self):
+        current = snapshot(now=10)
+        current.native_row_times[288:] = 9.5
+        self.assertGreater(self.publish(current, 10).mean(), 190)
+        sequence = self.bridge._sequence
+        image = self.publish(current, 10.2)
+        self.assertGreater(image[:288].mean(), 190)
+        self.assertEqual(image[288:].max(), 0)
+        self.assertTrue(self.bridge._status["available"])
+        self.assertEqual(self.bridge._sequence, sequence + 1)
+
+    def test_equal_coverage_of_different_black_rows_is_a_new_observation(self):
+        first = snapshot(now=10, coverage=0.5, value=0)
+        second = replace(first, native_rows=~first.native_rows)
+        self.assertEqual(self.publish(first, 10).max(), 0)
+        sequence = self.bridge._sequence
+        self.assertEqual(self.publish(second, 10).max(), 0)
+        self.assertEqual(self.bridge._sequence, sequence + 1)
 
 
 if __name__ == "__main__":

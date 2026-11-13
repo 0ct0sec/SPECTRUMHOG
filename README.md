@@ -197,6 +197,12 @@ detected AIO/C5 receivers; `--port` names a C5 explicitly. One tuned route
 acquires at a time: switching from AC1200 LoRa observation to C5 video
 pauses those LoRa observations and clears their old evidence.
 
+The host Bluetooth observer can keep receiving while C5 is selected. Its
+device list, dBm levels and packet count stay separate from the C5 BLE
+catcher's dBFS observations. Switching back selects the corresponding list.
+An AIO registered beside C5 also loads saved listening channels and prepares
+aircraft map data at startup, ready for a later receiver switch.
+
 The snapshot route detects **LoRa-like chirps and possible ELRS hopping**.
 Stock AC1200 Wi-Fi scans cannot detect ELRS, and this adapter has no
 implemented ELRS transmit path. ExpressLRS uses dedicated Semtech radio

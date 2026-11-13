@@ -137,6 +137,11 @@ With the legacy C5 receiver:
 * **Analog VTX**: PAL/NTSC sync detection, a grayscale video overlay, and
   decoder telemetry. Tune inside the overlay, scan common 5.8 GHz A/B/E/F/R
   channels with adjustable dwell, or find the next signal after a detection.
+  The telemetry shows the line delivery rate while a preset is still reaching
+  sync, and a scan keeps the strongest RF carrier it measured so a live
+  channel is not lost when its dwell ends without a lock. That carrier is a
+  measured level, not a video detection: a digital link or any other occupant
+  of the channel shows there too.
 * **I/Q capture** to file for offline analysis.
 * **Delta marker** in every spectrum view: `d` references the cursor
   frequency, and the readout then shows the cursor's offset and level

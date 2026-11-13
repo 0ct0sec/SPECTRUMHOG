@@ -274,6 +274,38 @@ class VtxEngineTests(unittest.TestCase):
         e.radio.vfm_stop.assert_called_once()
         e.radio.set_freq.assert_called_once_with(video.CHANNELS[0][0] - 2)
 
+    def _set_carrier_db(self, e, level_db):
+        db = np.full(512, -5000, dtype="<i2")
+        db[260:280] = int(round(level_db * 100))
+        e.radio.spec.return_value = Spectrum(5878, 512, 80_000_000, db.tobytes())
+
+    def _probe_and_advance(self, e):
+        def quiet(timeout, on_idle):
+            with patch("hog.engine.time.monotonic", return_value=e.state.vtx_started_at + 0.9):
+                self.assertTrue(on_idle())
+            return iter(())
+
+        e.radio.vfm_iter.side_effect = quiet
+        e._vtx_round()
+
+    def test_scan_keeps_the_strongest_carrier_and_a_new_scan_clears_it(self):
+        e = self.engine(mode="VTX")
+        e._apply("vtx_scan", ())
+        self.assertEqual(e.state.vtx_scan_best, ())
+        self._set_carrier_db(e, -35.0)                       # first preset: weak
+        self._probe_and_advance(e)
+        self.assertEqual(e.state.vtx_scan_best, (float(video.CHANNELS[0][0]), -35.0, 15.0))
+        self._set_carrier_db(e, -22.0)                       # second preset: stronger
+        self._probe_and_advance(e)
+        self.assertEqual(e.state.vtx_scan_best, (float(video.CHANNELS[1][0]), -22.0, 28.0))
+        self._set_carrier_db(e, -40.0)                       # third preset: weaker, ignored
+        self._probe_and_advance(e)
+        self.assertEqual(e.state.vtx_scan_best[:2], (float(video.CHANNELS[1][0]), -22.0))
+        # Stopping and restarting the scan forgets the previous strongest.
+        e._apply("vtx_scan", ())
+        e._apply("vtx_scan", ())
+        self.assertEqual(e.state.vtx_scan_best, ())
+
     def test_confirmed_sync_stops_scanning_and_keeps_the_same_stream(self):
         e = self.engine(mode="VTX")
         e._apply("vtx_scan", ())

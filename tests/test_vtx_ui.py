@@ -142,6 +142,42 @@ class VtxUiTests(unittest.TestCase):
             app.draw()
         self.assertIn("sync rows 0/8", app.scr.dump_text())
 
+    def test_strongest_scan_carrier_is_reported_while_scanning(self):
+        app = self.video_app()
+        app.state.vtx_snapshot = VideoSnapshot(updated_at=100)      # probing, no lock
+        app.state.vtx_scanning = True
+        app.state.vtx_scan_position, app.state.vtx_scan_total = 6, 39
+        app.state.vtx_scan_best = (5800.0, -25.0, 28.0)
+        with patch("hog.widgets.time.monotonic", return_value=100.2):
+            app.draw()
+        text = app.scr.dump_text()
+        self.assertIn("Strongest carrier: F4 5800 MHz -25 dB", text)
+        # It is scan evidence only: once scanning stops the readout is gone.
+        app.state.vtx_scanning = False
+        with patch("hog.widgets.time.monotonic", return_value=100.2):
+            app.draw()
+        self.assertNotIn("Strongest carrier", app.scr.dump_text())
+
+    def test_line_activity_is_visible_while_a_probe_is_still_syncing(self):
+        app = self.video_app()
+        # Blocks are arriving and lines flow, but the picture has not reached
+        # the eight sync rows that lock it: a scan still shows the activity.
+        app.state.vtx_snapshot = VideoSnapshot(
+            sync_rows=5, standard="PAL", lines_per_s=3600, frames_per_s=12,
+            seq_drops=2, input_gaps=4, updated_at=100)
+        with patch("hog.widgets.time.monotonic", return_value=100.2):
+            app.draw()
+        text = app.scr.dump_text()
+        self.assertIn("Lines/s: 3600", text)
+        self.assertIn("Rows received: 0%", text)         # no locked picture yet
+        self.assertIn("Preview field pairs/s: 0.0", text)
+        self.assertIn("Stream gaps: 2", text)
+        self.assertIn("NO VIDEO", text)
+        # Once the stream goes stale, the line rate returns to zero.
+        with patch("hog.widgets.time.monotonic", return_value=100.8):
+            app.draw()
+        self.assertIn("Lines/s: 0", app.scr.dump_text())
+
     def test_footer_keeps_the_essential_keys_at_every_overlay_width(self):
         hints = (("s scan/stop", 0), ("n next", 1), ("d dwell", 3), ("Esc close", 0))
         self.assertEqual(fit_hints(hints, 80), "s scan/stop  n next  d dwell  Esc close")

@@ -635,7 +635,10 @@ class VideoOverlay(Overlay):
         telemetry = [
             "DECODER TELEMETRY",
             "Rows received: %.0f%%" % (100 * snap.coverage if live else 0),
-            "Lines/s: %.0f" % (snap.lines_per_s if live else 0),
+            # Line delivery is real whenever blocks arrive, so it is shown
+            # during a probe before the picture reaches full sync; coverage
+            # and the preview stay blank until there is a locked picture.
+            "Lines/s: %.0f" % (snap.lines_per_s if receiving else 0),
             "Preview field pairs/s: %.1f" % (snap.frames_per_s if live else 0),
             "Stream gaps: %d" % (snap.seq_drops if snap else 0),
             "Input lost samples: %d" % (snap.input_gaps if snap else 0),
@@ -644,6 +647,8 @@ class VideoOverlay(Overlay):
             "Gain %s / BW wide / 20 MS/s" % ("--" if gain is None else gain),
             "LO %s / dump source" % fmt_mhz(v.get("lo", mhz)),
         ]
+        if v.get("scanning") and v.get("scan_best"):
+            telemetry += ["", v["scan_best"]]
         if v.get("telemetry"):
             telemetry = [rf if text == "{rf}" else age if text == "{age}" else text for text in v["telemetry"]]
         if w >= 80:

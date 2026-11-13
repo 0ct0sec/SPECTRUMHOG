@@ -40,7 +40,7 @@ KEYMAP = {
     "\x1bOP": "F1", "\x1bOQ": "F2", "\x1bOR": "F3", "\x1bOS": "F4", "\x1b[11~": "F1", "\x1b[12~": "F2",
     "\x1b[13~": "F3", "\x1b[14~": "F4", "\x1b[15~": "F5", "\x1b[17~": "F6", "\x1b[18~": "F7", "\x1b[19~": "F8",
     "\x1b[20~": "F9", "\x1b[21~": "F10", "\x1b": "ESC", "\r": "ENTER", "\n": "ENTER", "\t": "TAB", "\x7f": "BACKSPACE",
-    "\x03": "CTRL-C", "\x08": "BACKSPACE", " ": "SPACE",
+    "\x03": "CTRL-C", "\x08": "BACKSPACE", "\x15": "CTRL-U", " ": "SPACE",
     # The Linux console sends F1 to F5 with a second bracket.
     "\x1b[[A": "F1", "\x1b[[B": "F2", "\x1b[[C": "F3", "\x1b[[D": "F4", "\x1b[[E": "F5",
 }
@@ -128,6 +128,7 @@ class App(WorkspaceViews):
         self._last_frame = time.monotonic()
         self.toast = ""
         self.toast_until = 0.0
+        self._notice_bounds = None
         self.tune_entry: Optional[str] = None
         self.tune_error = ""
         self._keybuf = b""
@@ -361,6 +362,11 @@ class App(WorkspaceViews):
         # targets still describe the old frame until draw() rebuilds them.
         if self.resized or self.scr.w < 40 or self.scr.h < 12 or self._receiver_request is not None:
             return
+        if self._notice_bounds is not None:
+            cells, left, top, width, height = self._notice_bounds
+            if (cells is self.scr.cells and left <= x - 1 < left + width
+                    and top <= y - 1 < top + height):
+                return
         if self.panel is not None and self.tune_entry is None and down:
             self.panel.handle_mouse(btn, x - 1, y - 1, down)
             return
@@ -478,7 +484,7 @@ class App(WorkspaceViews):
     # ------------------------------------------------------------ actions
     def say(self, text: str, seconds: float = 2.0):
         self.toast = text
-        self.toast_until = time.monotonic() + seconds
+        self.toast_until = time.monotonic() + max(seconds, min(6.0, len(text) / 25))
 
     def _survey_lines(self):
         with self.lock:
@@ -1304,6 +1310,9 @@ class App(WorkspaceViews):
             elif key == "BACKSPACE":
                 self.tune_entry = self.tune_entry[:-1]
                 self._clear_tune_error()
+            elif key == "CTRL-U":
+                self.tune_entry = ""
+                self._clear_tune_error()
             elif len(key) == 1 and key in "0123456789." and len(self.tune_entry) < max(
                     8, 5 + max(profile.frequency_digits for profile in (s.receiver_profiles or (s.profile,)))):
                 if key != "." or "." not in self.tune_entry:
@@ -1728,12 +1737,46 @@ class App(WorkspaceViews):
                 [cursor, ("  " + compact, colour), clock],
                 [cursor, clock]]
 
+    def _draw_notice(self):
+        """Keep feedback visible without painting over a panel's controls."""
+        if self.tune_entry is not None or not self.toast or time.monotonic() >= self.toast_until:
+            return
+        if self.overlay_kind in ("airband", "vtx"):
+            return  # These dashboards have their own notice area.
+        scr = self.scr
+        if self.panel is not None:
+            # Ordinary panels leave the bottom key bar empty. Aircraft details
+            # use that bar, but leave the status row above it outside the panel.
+            row = scr.h - (2 if self.overlay_kind == "aircraft" else 1)
+            text = " ".join(self.toast.split())
+            if len(text) > scr.w - 2:
+                text = text[:scr.w - 5].rstrip() + "..."
+            widgets.draw_status_bar(scr, row, text, bg=theme.YELLOW, fg=theme.BLACK)
+            return
+        width = scr.w - 6
+        wrapped = textwrap.wrap(self.toast, width)
+        lines = wrapped[:3]
+        if not lines:
+            return
+        if len(wrapped) > len(lines):
+            lines[-1] = lines[-1][:width - 3].rstrip() + "..."
+        for row, line in enumerate(lines, 2):
+            text = " " + line + " "
+            # Clear whole rows for wrapped feedback, so old plot/status text
+            # cannot appear to be part of the message between its lines.
+            if len(lines) > 1:
+                text = text.ljust(scr.w - 4)
+            scr.put(max(2, scr.w - 2 - len(text)), row, text,
+                    theme.BLACK, theme.YELLOW, True, maxw=scr.w - 4)
+        self._notice_bounds = (scr.cells, max(2, scr.w - 2 - len(text)), 2, len(text), len(lines))
+
     def draw(self):
         self._apply_resize()
         self._drain_receiver_keys()
         self._update_aircraft_audio()
         scr, s = self.scr, self.state
         scr.clear()
+        self._notice_bounds = None
         self._plot = None
         self._aircraft_targets = []
         self._aircraft_table = None
@@ -2088,14 +2131,11 @@ class App(WorkspaceViews):
                 if line:
                     scr.put(2, row, (" " + line + " ").ljust(scr.w - 4),
                             theme.BLACK, theme.YELLOW, maxw=scr.w - 4)
-        elif self.toast and time.monotonic() < self.toast_until:
-            # A long message is cut inside the frame, not drawn over its border.
-            t = " %s " % self.toast
-            scr.put(max(2, scr.w - 2 - len(t)), 2, t, theme.BLACK, theme.YELLOW, True, maxw=scr.w - 4)
         if self.panel is not None:
             self._refresh_overlay()
             if self.panel is not None:
                 self.panel.draw()
+        self._draw_notice()
         scr.flush()
 
     # ------------------------------------------------------------ survey view

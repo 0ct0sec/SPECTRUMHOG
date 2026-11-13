@@ -144,6 +144,44 @@ class PanelUsabilityTests(unittest.TestCase):
                     self.assertIn("PgUp/PgDn", dump)
                     self.assertIn("Esc close", dump)
 
+    def test_log_shows_follow_state_and_how_to_resume_without_hiding_navigation(self):
+        for size in ((40, 12), (80, 24), (124, 27)):
+            with self.subTest(size=size):
+                app = App(lambda: None, headless=True, size=size)
+                self.addCleanup(app.scr.out.close)
+                app.state.log.extend("Event %02d" % i for i in range(40))
+                app.open_overlay("log")
+                app.draw()
+                self.assertIn("Following latest", app.scr.dump_text())
+                self.assertIn("Event 39", app.scr.dump_text())
+
+                app.handle_key("UP")
+                app.draw()
+                scroll = app.overlay.scroll
+                app.state.log.append("Newest event")
+                app.draw()
+                dump = app.scr.dump_text()
+                self.assertIn("Scroll paused · End to follow", dump)
+                self.assertIn("PgUp/PgDn", dump)
+                self.assertIn("Esc close", dump)
+                self.assertEqual(app.overlay.scroll, scroll)
+                self.assertNotIn("Newest event", dump)
+
+                app.handle_key("END")
+                app.draw()
+                dump = app.scr.dump_text()
+                self.assertIn("Following latest", dump)
+                self.assertIn("Newest event", dump)
+                self.assertNotIn("Scroll paused", dump)
+
+    def test_empty_log_still_shows_follow_state(self):
+        app = App(lambda: None, headless=True, size=(40, 12))
+        self.addCleanup(app.scr.out.close)
+        app.open_overlay("log")
+        app.draw()
+        self.assertIn("Following latest", app.scr.dump_text())
+        self.assertIn("(empty)", app.scr.dump_text())
+
 
 if __name__ == "__main__":
     unittest.main()

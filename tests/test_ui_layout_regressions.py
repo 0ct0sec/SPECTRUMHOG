@@ -119,6 +119,10 @@ class UiLayoutRegressions(unittest.TestCase):
         app.draw()
         self.assertIn("event 00", app.scr.dump_text())
         self.assertNotIn("reconnecting now.", app.scr.dump_text())
+        self.assertNotIn(message, " ".join(app.overlay.lines))
+        app.handle_key("END")
+        app.handle_key("HOME")
+        app.draw()
         for index, line in enumerate(app.overlay.lines):
             app.overlay.scroll = index
             app.draw()

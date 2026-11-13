@@ -114,12 +114,12 @@ class Screen:
     def enter(self):
         # 1000/1002/1006: clicks, drags, and the wheel, as SGR coordinates.
         self.out.write(ESC + "[?1049h" + ESC + "[?25l" + ESC + "[?1000h" + ESC + "[?1002h" + ESC + "[?1006h"
-                       + ESC + "[H" + ESC + "[2J")
+                       + ESC + "[?2004h" + ESC + "[H" + ESC + "[2J")
         self.out.flush()
         self._shown = []
 
     def leave(self):
-        self.out.write(ESC + "[0m" + ESC + "[?1000l" + ESC + "[?1002l" + ESC + "[?1006l" + ESC + "[?25h" + ESC + "[?1049l")
+        self.out.write(ESC + "[0m" + ESC + "[?1000l" + ESC + "[?1002l" + ESC + "[?1006l" + ESC + "[?2004l" + ESC + "[?25h" + ESC + "[?1049l")
         self.out.flush()
         self._shown = []
 

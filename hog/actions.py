@@ -1016,7 +1016,7 @@ STREAM_ACTIONS = (
 
 ENTRY_ACTIONS = (
     ActionDef("frequency.input", tuple("0123456789."), "Receiver", 0, "Frequency digits",
-              "Insert MHz digits and one decimal point at the cursor.",
+              "Insert MHz digits and one decimal point at the cursor. Terminals supporting bracketed paste insert one MHz value without submitting it.",
               eligible=owners("frequency"), visible=never),
     ActionDef("frequency.erase", ("BACKSPACE",), "Receiver", 1, "Erase digit",
               "Remove the character before the cursor.",
@@ -1066,7 +1066,8 @@ def _panel_actions():
                   if c.owner == "help" else "Return to the underlying view.", lambda app, key: app.panel.close("user"),
                   eligible=owners(*closable), visible=never),
         ActionDef("panel.scroll", PANEL_SCROLL_KEYS, "Navigation", 2, "Select / scroll",
-                  "Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row.",
+                  lambda c: "Up/Down and Page Up/Down browse a frozen event log; Home goes to its start. End loads the latest events and resumes following."
+                  if c.owner == "log" else "Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row.",
                   lambda app, key: app.panel.navigate(key), eligible=owners(*ordinary), visible=never,
               panel_footer=(
                   panel_hint("Up/Down", "scroll", 0, when=owners("signal_info", "aircraft_stats", "details")),

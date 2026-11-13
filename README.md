@@ -321,11 +321,19 @@ frequency from 5040 to 5960 MHz.
 **ELRS-like links.** Every 2.4 GHz capture is tested for LoRa chirps at the
 ELRS bandwidth (812.5 kHz, spreading factors 5 to 9): a narrow signal that
 turns into steady tones when the expected frequency ramp is removed. The
-title shows `LoRa SF6 chirps x3` for chirps, and `ELRS? LoRa SF6 hopping 12
-ch` once chirps were seen on four or more of the 80 ELRS channels within 30
-seconds. The chirp and its spreading factor are measured; that the link is
-ELRS is an inference, and ELRS's FLRC modes are not LoRa and are not
-detected. On 868 MHz the AIO v2's `LoRa/ELRS?` label still applies.
+title shows `LoRa SF6 chirps x3` for chirps, and `ELRS? LoRa SF6 hopping
+12/80 ch (250 Hz mode fits)` once chirps were seen on four or more of the 80
+ELRS 2.4 GHz channels within 30 seconds. The count is how much of the hop
+plan was observed, so it doubles as control-link evidence: a link that keeps
+running eventually visits all 80 channels, while a few channels is a fixed
+link, a short capture, or a reduced hop set such as a bind session, and the
+three are not told apart here. The spreading factor fixes the ExpressLRS
+packet rate when it maps to one (SF5 500 Hz, SF6 250 Hz, SF7 150 Hz, SF8 50
+Hz); the chirp and its spreading factor are measured, while that the link is
+ELRS, binding, or controlling anything is inference. Nothing is demodulated,
+no bind phrase or control channel is recovered, and ELRS's FLRC modes are
+not LoRa and are not detected. On 868 MHz the AIO v2's `LoRa/ELRS?` label
+still applies.
 
 **Remote ID.** ASTM F3411 broadcasts are decoded where they appear: in
 Bluetooth advertisements (rows marked `RID`) and in Wi-Fi beacons. The

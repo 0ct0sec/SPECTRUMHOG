@@ -72,7 +72,9 @@ Click a signal, Wi-Fi network or channel row to select it, then press Enter
 to tune. On the AC1200, Enter on a network starts a scan of its channel. List
 headings stay visible while scrolling; long panels show position and PgUp/PgDn
 hints. Invalid frequency entries stay open for correction with
-Backspace; Esc cancels.
+Backspace; Ctrl-U clears the entry and Esc cancels. The event log (`l`) shows
+whether it is following new events or paused for scrolling; End resumes
+following.
 
 Jump to [AC1200 Wi-Fi survey](#ac1200-wi-fi-survey),
 [AIO receiver selection](#aio-v2-rtl-sdr),
@@ -1583,6 +1585,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | vtx | `ESC` / `q` / `ENTER` | Close video | Stop video and restore the previous view and cursor. |
 | Frequency entry | `0` / `1` / `2` / `3` / `4` / `5` / `6` / `7` / `8` / `9` / `.` | Frequency digits | Append MHz digits and one decimal point to the pending frequency. |
 | Frequency entry | `BACKSPACE` | Erase digit | Remove the final character from the pending frequency. |
+| Frequency entry | `CTRL-U` | Clear frequency | Clear the pending frequency and validation message; keep entry open. |
 | Frequency entry | `ENTER` | Tune frequency | Validate and tune the entered MHz value in the owning workflow. |
 | Frequency entry | `ESC` | Cancel frequency | Discard the frequency entry and return to its owning workflow. |
 <!-- END GENERATED KEYS c5 -->
@@ -1718,6 +1721,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | airband | `[` / `]` / `{` / `}` / `\` | Replay buffered voice | [ / ] move -/+10 seconds; { oldest; } and \ return to live audio. |
 | Frequency entry | `0` / `1` / `2` / `3` / `4` / `5` / `6` / `7` / `8` / `9` / `.` | Frequency digits | Append MHz digits and one decimal point to the pending frequency. |
 | Frequency entry | `BACKSPACE` | Erase digit | Remove the final character from the pending frequency. |
+| Frequency entry | `CTRL-U` | Clear frequency | Clear the pending frequency and validation message; keep entry open. |
 | Frequency entry | `ENTER` | Tune frequency | Validate and tune the entered MHz value in the owning workflow. |
 | Frequency entry | `ESC` | Cancel frequency | Discard the frequency entry and return to its owning workflow. |
 <!-- END GENERATED KEYS aiov2 -->

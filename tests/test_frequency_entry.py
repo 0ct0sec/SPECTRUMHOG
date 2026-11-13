@@ -112,6 +112,53 @@ class FrequencyEntryTests(unittest.TestCase):
         self.assertFalse(app.tune_error)
         self.assertNotIn("airband audio tunes", app.toast)
 
+    def test_ctrl_u_clears_rejected_entry_and_preserves_its_owner(self):
+        for owner, invalid, valid, command in (
+            (None, "9999", "98.5", "tune"),
+            ("vtx", "433", "5885", "tune"),
+            ("airband", "28.9", "121.5", "aircraft_comms"),
+        ):
+            with self.subTest(owner=owner):
+                app = self.app(owner)
+                panel = app.panel
+                app.tune_entry = invalid
+                app.handle_key("ENTER")
+                self.assertTrue(app.tune_error)
+                # Exercise the terminal byte as well as the shared editor.
+                app._keybuf = b"\x15"
+                app.handle_key(app._pop_key(0))
+                self.assertEqual(app.tune_entry, "")
+                self.assertFalse(app.tune_error)
+                self.assertFalse(app.toast)
+                self.assertIs(app.panel, panel)
+                self.assertTrue(app.engine.cmds.empty())
+                for key in valid:
+                    app.handle_key(key)
+                app.handle_key("ENTER")
+                self.assertIsNone(app.tune_entry)
+                self.assertEqual(list(app.engine.cmds.queue), [(command, (float(valid),))])
+
+    def test_ctrl_u_is_safe_on_empty_entry_and_ignored_outside_entry(self):
+        for owner in (None, "vtx", "airband"):
+            with self.subTest(owner=owner):
+                app = self.app(owner)
+                panel = app.panel
+                app.handle_key("CTRL-U")
+                self.assertEqual(app.tune_entry, "")
+                app.handle_key("ESC")
+                app.handle_key("CTRL-U")
+                self.assertIsNone(app.tune_entry)
+                self.assertIs(app.panel, panel)
+                self.assertTrue(app.engine.cmds.empty())
+
+    def test_frequency_keybar_advertises_clear_at_every_size(self):
+        for owner in (None, "vtx", "airband"):
+            for size in ((40, 12), (80, 24), (124, 27)):
+                with self.subTest(owner=owner, size=size):
+                    app = self.app(owner, size=size)
+                    app.draw()
+                    self.assertIn("Ctrl-U clear", app.scr.dump_text())
+
     def test_wrapped_validation_covers_underlying_connection_message(self):
         app = self.app()
         app.tune_entry = "99999999"

@@ -481,6 +481,11 @@ class Overlay:
         elif self.follow_end and not self.user_scrolled:
             self.scroll = max_scroll
         self.scroll = max(0, min(self.scroll, max_scroll))
+        if self.follow_end and not pinned:
+            follow_hint = "Scroll paused · End to follow" if self.user_scrolled else "Following latest"
+            scr.put(x + 2, y + 1, follow_hint,
+                    theme.WARN if self.user_scrolled else theme.LIME,
+                    theme.OVERLAY_BG, maxw=w - 4)
         visible = [(y + 1, 0)] if pinned else []
         visible += [(y + 2 + i, self.scroll + pinned + i)
                     for i in range(min(rows, total - self.scroll))]

@@ -417,6 +417,32 @@ class GroupTests(unittest.TestCase):
         self.assertEqual(self.snapshot(station, sync).rt, "    LONG")
         self.assertEqual(station.rt_length, 64)
 
+    def test_radiotext_end_moves_when_the_stored_text_does(self):
+        def feed(station, text, ab=0):
+            body = (text + "\r").ljust((len(text) + 1 + 3) // 4 * 4)
+            for segment in range(len(body) // 4):
+                chunk = body[4 * segment:4 * segment + 4]
+                station.group(0x3211, (2 << 12) | (ab << 4) | segment,
+                              (ord(chunk[0]) << 8) | ord(chunk[1]),
+                              (ord(chunk[2]) << 8) | ord(chunk[3]))
+
+        station = rds._Station()
+        feed(station, "SHORT")
+        self.assertEqual(station.snapshot(synced=True, pilot_level=0.05, blocks=0, errors=0, corrected=0).rt, "SHORT")
+        longer = "A MUCH LONGER SECOND RADIOTEXT MESSAGE"
+        feed(station, longer)
+        info = station.snapshot(synced=True, pilot_level=0.05, blocks=0, errors=0, corrected=0)
+        self.assertEqual(info.rt, longer)
+        self.assertTrue(info.rt_complete)
+
+        damaged = rds._Station()
+        damaged.group(0x3211, 2 << 12, 0x4E0D, 0x2050)   # 'N', a stray CR, then two more codes
+        playing = "NOW PLAYING: SOME ARTIST - SOME SONG TITLE"
+        feed(damaged, playing)
+        info = damaged.snapshot(synced=True, pilot_level=0.05, blocks=0, errors=0, corrected=0)
+        self.assertEqual(info.rt, playing)
+        self.assertTrue(info.rt_complete)
+
 
 class DemodulationTests(unittest.TestCase):
     def test_decodes_a_station_from_the_multiplex_with_programme_and_noise(self):

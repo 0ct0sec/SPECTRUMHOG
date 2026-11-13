@@ -7,9 +7,11 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
+import subprocess
+
 from hog.ac1200 import (AC1200Radio, WiFiDevice, _CommandError, find_interface,
                        frequency_channel, list_devices, parse_channels, parse_scan,
-                       validate_survey)
+                       parse_scan_details, validate_survey)
 from hog.proto import HogCancelled, HogError, HogTimeout
 
 
@@ -198,6 +200,32 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(len(parse_scan(output)), 1)
         self.assertEqual(parse_scan(output)[0][2], -54.5)
 
+    def test_decimal_megahertz_from_newer_iw_still_selects_channels(self):
+        decimal = PHY.replace("2412 MHz", "2412.0 MHz").replace("2437 MHz", "2437.0 MHz")
+        decimal = decimal.replace("5180 MHz", "5180.0 MHz").replace("5260 MHz", "5260.0 MHz")
+        decimal = decimal.replace("5955 MHz", "5955.0 MHz").replace("5975 MHz", "5975.0 MHz")
+        self.assertEqual(parse_channels(decimal), parse_channels(PHY))
+        output = bss().replace("\tfreq: 2412\n", "\tfreq: 2412.0\n")
+        self.assertEqual(parse_scan(output)[0][1], 2412)
+
+    def test_a_nested_ssid_does_not_replace_the_network_name(self):
+        output = bss(ssid="CafeGuest") + "\tOWE Transition Mode:\n\t\tBSSID: 12:22:33:44:55:66\n\t\tSSID: owe-hidden-7f3a\n"
+        self.assertEqual(parse_scan(output)[0][4], "CafeGuest")
+        details = parse_scan_details(output)
+        self.assertEqual(details[("11:22:33:44:55:66", 2412)]["ssid"], "CafeGuest")
+
+    def test_ht_mcs_32_is_not_a_fourth_spatial_stream(self):
+        output = bss() + "\tHT capabilities:\n\t\tHT RX MCS rate indexes supported: 0-7, 32\n"
+        info = parse_scan_details(output)[("11:22:33:44:55:66", 2412)]
+        self.assertEqual(info["streams"], 1)
+        wider = bss() + "\tHT capabilities:\n\t\tHT RX MCS rate indexes supported: 0-15, 32\n"
+        self.assertEqual(parse_scan_details(wider)[("11:22:33:44:55:66", 2412)]["streams"], 2)
+
+    def test_unknown_mobility_domain_element_counts_as_roaming(self):
+        output = (bss() + "\tRM enabled capabilities:\n\tExtended capabilities: BSS Transition\n"
+                  "\tUnknown IE (54): 01 02 03\n")
+        self.assertEqual(parse_scan_details(output)[("11:22:33:44:55:66", 2412)]["roaming"], "krv")
+
 
 class SurveyTests(unittest.TestCase):
     def radio(self):
@@ -272,6 +300,21 @@ class ProcessTests(unittest.TestCase):
         with self.assertRaises(HogTimeout):
             radio._run(["-c", "import time; time.sleep(5)"], timeout=0.05)
         self.assertLess(time.monotonic() - started, 1.5)
+
+    def test_an_unsignalable_child_keeps_the_timeout(self):
+        radio = AC1200Radio()
+        radio._iw = "/usr/sbin/iw"
+        proc = Mock()
+        proc.communicate.side_effect = subprocess.TimeoutExpired("iw", 0.1)
+        proc.terminate.side_effect = PermissionError(1, "Operation not permitted")
+        proc.kill.side_effect = PermissionError(1, "Operation not permitted")
+        proc.stdout, proc.stderr = Mock(), Mock()
+        with patch("hog.ac1200.subprocess.Popen", return_value=proc), \
+                patch("hog.ac1200.time.monotonic", side_effect=[0.0, 0.0, 1.0]):
+            with self.assertRaises(HogTimeout):
+                radio._run(["dev"], timeout=0.01)
+        proc.stdout.close.assert_called_once()
+        proc.stderr.close.assert_called_once()
 
     def test_cancellation_terminates_process_promptly(self):
         radio = AC1200Radio()

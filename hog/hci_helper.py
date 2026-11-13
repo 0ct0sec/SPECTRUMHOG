@@ -253,7 +253,12 @@ def main(argv):
             if 0 in readable and not os.read(0, 4096):
                 break
             if controller.sock in readable:
-                packet = controller.sock.recv(2048)
+                try:
+                    packet = controller.sock.recv(2048)
+                except BrokenPipeError as exc:
+                    # The controller going away is also EPIPE. A closed stdout,
+                    # handled below, is the BrokenPipeError that means hog left.
+                    return fail(exc)
                 if len(packet) >= 3 and packet[0] == 4 and packet[1] == EVT_LE_META:
                     record(2, struct.pack("<d", time.monotonic()) + packet)
     except (OSError, TimeoutError) as exc:

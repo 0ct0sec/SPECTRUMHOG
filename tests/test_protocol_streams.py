@@ -3,6 +3,7 @@
 """Stream boundaries and quiet BLE receivers must remain controllable."""
 import binascii
 import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -52,6 +53,30 @@ class ProtocolStreamTests(unittest.TestCase):
                 self.assertTrue(radio.tickle)
                 self.assertEqual(stop(), "END " + kind + " done")
                 radio.write_line.assert_called_once_with("STOP")
+
+    def test_stop_after_a_self_ended_stream_discards_the_command_rejection(self):
+        radio = self.radio("CSPEC")
+        end = "END CSPEC 1 1 0 0 stalled"
+        radio.read_line = Mock(side_effect=[end, "ERR command", "OK"])
+        self.assertEqual(radio.cspec_stop(), end)
+        radio.write_line.assert_called_once_with("STOP")
+        self.assertEqual(radio.read_line(), "OK")
+
+    def test_reset_returns_once_the_banner_goes_quiet(self):
+        radio = C5Radio(port="fake")
+        radio._ser = Mock(in_waiting=0)
+        seen = {"n": 0}
+
+        def read(_count):
+            seen["n"] += 1
+            return b"boot banner\n" if seen["n"] == 1 else b""
+
+        radio._ser.read.side_effect = read
+        started = time.monotonic()
+        radio.reset()
+        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertLess(seen["n"], 8)
+        self.assertEqual(radio._buf, bytearray())
 
     def test_natural_end_is_not_stopped_again(self):
         for kind in ("GFSK", "CSPEC"):
@@ -200,6 +225,24 @@ class ProtocolStreamTests(unittest.TestCase):
         block = next(radio.cspec_iter())
         self.assertEqual((block.lines, block.nfft, block.mode, len(block.data)), (2, 256, 2, 1024))
         radio._payload.assert_called_once_with(1024, "12345678")
+
+    def test_an_rssi_that_cannot_be_a_level_is_a_protocol_error(self):
+        radio = self.radio("GFSK")
+        radio.read_line = Mock(return_value="GPK 0 0 0 0 %s 0 0 0 00000000" % ("9" * 40))
+        with self.assertRaises(HogProtocolError):
+            next(radio.gfsk_iter(timeout=0.05))
+
+    def test_an_ordinary_end_does_not_read_past_the_completion(self):
+        radio = self.radio("CSPEC")
+        radio.read_line = Mock(return_value="END CSPEC 1 1 0 0 stop")
+        self.assertEqual(radio.cspec_stop(), "END CSPEC 1 1 0 0 stop")
+        radio.read_line.assert_called_once()
+
+    def test_a_non_error_after_a_stalled_end_stays_in_the_buffer(self):
+        radio = self.radio("CSPEC")
+        radio.read_line = Mock(side_effect=["END CSPEC 1 1 0 0 capture_error", "TEMP 41.5"])
+        radio.cspec_stop()
+        self.assertEqual(bytes(radio._buf), b"TEMP 41.5\n")
 
     def test_stop_consumes_queued_payload_before_end(self):
         radio = self.radio("GFSK")

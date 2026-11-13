@@ -261,7 +261,11 @@ class C5Radio:
         deadline = time.monotonic() + 3.0
         quiet = 0
         while time.monotonic() < deadline:
-            if self._fill(time.monotonic() + 0.2):
+            # _fill stays true until its own deadline, even when the read was
+            # empty, so it cannot say that the boot banner has gone quiet.
+            before = self.bytes_in
+            self._fill(time.monotonic() + 0.2)
+            if self.bytes_in != before:
                 quiet = 0
             else:
                 quiet += 1
@@ -634,6 +638,11 @@ class C5Radio:
                     if len(p) < 2 or p[1] != end_token:
                         raise HogProtocolError("unexpected %s completion: %s" % (end_token, line))
                     self._finish_stream(end_token, line)
+                    if p[-1] in ("stalled", "capture_error"):
+                        # The firmware had already left the stream, so this
+                        # STOP landed in the command loop and its ERR is still
+                        # queued in front of the next reply.
+                        self._discard_late_stop_reply()
                     return line
                 # Once a frame header has declared a binary payload, a
                 # timeout leaves us inside that payload. Its remaining bytes
@@ -650,6 +659,16 @@ class C5Radio:
             self._stream_kind = None
             self.tickle = True
             self._quiet_since = None
+
+    def _discard_late_stop_reply(self):
+        try:
+            extra = self.read_line(timeout=0.2)
+        except HogTimeout:
+            return
+        if extra.startswith("ERR"):
+            self.log("< " + extra)
+            return
+        self._buf[:0] = extra.encode("utf-8", "replace") + b"\n"
 
     def cspec_start(self, rate: int, nfft: int, navg: int, mode: int = 1, stride: int = 1) -> dict:
         header = self._start_stream("CSPEC %d %d %d %d %d" % (rate, nfft, navg, mode, stride),
@@ -717,12 +736,17 @@ class C5Radio:
             if len(p) != 10:
                 raise ValueError
             seq, t_us, n, flags, rssi10, cfo, dev, errs = (int(x) for x in p[1:9])
-            if min(seq, t_us, n, flags, errs) < 0:
+            if min(seq, t_us, n, flags, errs) < 0 or n > 255:
                 raise ValueError
-        except ValueError:
+            # rssi10 is an int16 and the offsets are int32. A longer integer
+            # cannot be a level, and dividing it overflows the float conversion.
+            if not -32768 <= rssi10 <= 32767 or any(not -0x80000000 <= value <= 0x7FFFFFFF for value in (cfo, dev)):
+                raise ValueError
+            rssi = rssi10 / 10.0
+        except (ValueError, OverflowError):
             raise HogProtocolError("unexpected GFSK frame: " + " ".join(p)) from None
         data = self._payload(n, p[9])
-        return GfskPacket(seq, t_us, flags, rssi10 / 10.0, cfo, dev, errs, data)
+        return GfskPacket(seq, t_us, flags, rssi, cfo, dev, errs, data)
 
     def gfsk_iter(self, timeout: float = 2.0,
                   on_idle: Optional[Callable[[], bool]] = None) -> Iterator[GfskPacket]:

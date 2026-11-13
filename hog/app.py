@@ -1497,10 +1497,10 @@ class App(WorkspaceViews):
             if emergencies:
                 text = "%s %s" % ("EMERGENCY" if len(emergencies) == 1 else "%d EMERGENCY" % len(emergencies),
                                   " ".join(row["hex"] for row in emergencies[:4]))
-                colour = theme.ALERT
+                colour = theme.ALERT if available else theme.DIM
             else:
                 text = "IDENT " + " ".join(row["hex"] for row, _ in alerting[:4])
-                colour = theme.PINK
+                colour = theme.PINK if available else theme.DIM
             self.scr.put(x + 1 + len(summary) + 3, y, text, colour, bold=True, maxw=w - 5 - len(summary))
         if replay:
             status = "REPLAY | %s | %s" % (receiver_label or "No recorded GPS fix", "recorded telemetry" if available else "reception gap")

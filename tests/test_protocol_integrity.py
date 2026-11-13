@@ -280,6 +280,8 @@ class ReplyIntegrityTests(unittest.TestCase):
                  ("_cspec_frame", "SPL 1 2 1 64 9 0 00000000"),
                  ("_gfsk_frame", "GPK 1 2 bad 1 -400 0 250000 0 00000000"),
                  ("_gfsk_frame", "GPK 1 2 -1 1 -400 0 250000 0 00000000"),
+                 ("_gfsk_frame", "GPK 1 2 256 1 -400 0 250000 0 00000000"),
+                 ("_gfsk_frame", "GPK 0 0 0 0 " + "9" * 400 + " 0 0 0 00000000"),
                  ("_gfsk_frame", "GPK 1")]
         for method, header in cases:
             with self.subTest(header=header):

@@ -267,13 +267,23 @@ def main(argv=None):
     parser.add_argument("--home", type=Path, default=Path.home(), help="Target home directory")
     parser.add_argument("--no-reload", action="store_true", help="Install without reloading Waybar")
     args = parser.parse_args(argv)
+    backup = None
     try:
         if not Path("/usr/local/bin/aiov2_ctl").is_file() or not shutil.which("pinctrl"):
             raise ValueError("Install aiov2_ctl and pinctrl before adding the power controls")
         subprocess.run(["/usr/bin/python3", "-c", "import gi; gi.require_version('Gtk', '3.0')"],
                        check=True, timeout=10, capture_output=True)
-        backup = install(args.home, Path(__file__).resolve().parents[1], reload=not args.no_reload)
+        backup = install(args.home, Path(__file__).resolve().parents[1], reload=False)
+        if not args.no_reload:
+            subprocess.run(["systemctl", "--user", "reload", "waybar.service"], check=True, timeout=15)
     except (OSError, ValueError, SyntaxError, subprocess.SubprocessError) as error:
+        failed_reload = (isinstance(error, subprocess.CalledProcessError)
+                         and list(error.cmd)[:3] == ["systemctl", "--user", "reload"])
+        if failed_reload:
+            print("Installed AIO v2 power controls.")
+            if backup:
+                print(f"Previous files: {backup}")
+            parser.exit(1, f"Waybar did not reload: {error}\n")
         parser.exit(1, f"AIO taskbar installation: {error}\n")
     print("Installed AIO v2 power controls.")
     if backup:

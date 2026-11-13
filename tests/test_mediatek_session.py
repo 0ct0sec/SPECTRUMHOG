@@ -160,6 +160,37 @@ class SessionTests(unittest.TestCase):
             self.assertFalse(fx.state.exists())
             self.assertEqual(fx.firmware.read_bytes(), ORIGINAL)
 
+    def test_an_already_patched_firmware_file_is_not_saved_as_original(self):
+        with tempfile.TemporaryDirectory() as tmp, Fixture(tmp).patched_system() as fx:
+            fx.firmware.write_bytes(b"patched")
+            with self.assertRaisesRegex(session.SessionError, "already the patched"):
+                session.start("wlan9", fx.build, fx.state)
+            self.assertFalse(fx.state.exists())
+            self.assertEqual(fx.firmware.read_bytes(), b"patched")
+
+    def test_a_busy_driver_at_start_does_not_stick_as_rollback_incomplete(self):
+        fail = lambda command: command[:2] == ["modprobe", "-r"]  # noqa: E731
+        with tempfile.TemporaryDirectory() as tmp, Fixture(tmp, fail=fail).patched_system() as fx:
+            with self.assertRaisesRegex(session.SessionError, "rolled back"):
+                session.start("wlan9", fx.build, fx.state, bluetooth=False)
+            self.assertEqual(fx.phase(), "restored")
+            self.assertEqual(fx.firmware.read_bytes(), ORIGINAL)
+            self.assertEqual([command for command in fx.commands if command[:2] == ["modprobe", "-r"]],
+                             [["modprobe", "-r", *session.UNLOAD]])
+            fx.fail = None
+            session.start("wlan9", fx.build, fx.state, bluetooth=False)
+            self.assertEqual(fx.phase(), "active")
+
+    def test_a_refused_run_leaves_the_recorded_session_alone(self):
+        with tempfile.TemporaryDirectory() as tmp, Fixture(tmp).patched_system() as fx:
+            session.start("wlan9", fx.build, fx.state, bluetooth=False)
+            fx.commands.clear()
+            with self.assertRaisesRegex(session.SessionError, "run stop first"):
+                session.run_command("wlan9", fx.build, fx.state, ["true"], bluetooth=False)
+            self.assertEqual(fx.phase(), "active")
+            self.assertEqual(fx.firmware.read_bytes(), b"patched")
+            self.assertEqual(fx.commands, [])
+
     def test_failed_module_load_rolls_back_to_the_original_system(self):
         fail = lambda command: command[0] == "insmod" and command[1].endswith("mt792x-lib.ko")  # noqa: E731
         with tempfile.TemporaryDirectory() as tmp, Fixture(tmp, fail=fail).patched_system() as fx:

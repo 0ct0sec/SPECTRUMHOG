@@ -30,7 +30,7 @@ SURVEY_CHANNELS = {
 }
 _INTERFACE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,14}\Z")
 _BSS = re.compile(r"^BSS ([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5})(?:\(|\s|$)")
-_FREQUENCY = re.compile(r"^\s*\* (\d+) MHz \[(\d+)\](.*)$")
+_FREQUENCY = re.compile(r"^\s*\* (\d+)(?:\.\d+)? MHz \[(\d+)\](.*)$")
 
 
 @dataclass(frozen=True)
@@ -186,14 +186,17 @@ def parse_scan(output: str, *, frequencies=None, max_age_ms: float | None = None
             continue
         text = line.strip()
         lower = text.casefold()
+        # Nested lines belong to a subsection (OWE transition, for one) and
+        # must not replace the network's own frequency, level or name.
+        top = line.startswith("\t") and not line.startswith("\t\t")
         try:
-            if text.startswith("freq:"):
-                current["mhz"] = int(text.split()[1])
-            elif text.startswith("signal:") and text.endswith(" dBm"):
+            if top and text.startswith("freq:"):
+                current["mhz"] = int(float(text.split()[1]))
+            elif top and text.startswith("signal:") and text.endswith(" dBm"):
                 current["signal"] = float(text.split()[1])
-            elif text.startswith("SSID:"):
+            elif top and text.startswith("SSID:"):
                 current["ssid"] = _ssid(text[5:].lstrip())
-            elif re.fullmatch(r"last seen: \d+ ms ago", text):
+            elif top and re.fullmatch(r"last seen: \d+ ms ago", text):
                 current["age"] = int(text.split()[2])
             elif line.startswith("\t") and not line.startswith("\t\t") and text.endswith(":"):
                 section = lower
@@ -322,7 +325,9 @@ def parse_scan_details(output: str) -> dict:
                     info["standards"].append("be")
                 elif section == "rm enabled capabilities":
                     info["roaming"].append("k")
-                elif section == "mobility domain":
+                elif section in ("mobility domain", "unknown ie (54)"):
+                    # iw has no printer for the mobility-domain element, so a
+                    # survey pass of -u shows it as an unknown information element.
                     info["roaming"].append("r")
                 elif section == "extended capabilities" and "bss transition" in lower:
                     info["roaming"].append("v")
@@ -344,8 +349,11 @@ def parse_scan_details(output: str) -> dict:
                 elif "channel utilisation:" in lower:
                     info["utilisation"] = round(int(text.rsplit(":", 1)[1].split("/")[0]) * 100 / 255)
             elif section == "ht capabilities" and "rx mcs rate indexes supported:" in lower:
-                highest = max(int(value) for value in re.findall(r"\d+", text.split(":", 1)[1]))
-                info["streams"] = max(info["streams"], min(4, highest // 8 + 1))
+                # MCS 0-31 are the four spatial streams. 32 is the single-stream
+                # 40 MHz duplicate, and higher indexes are not this field.
+                usable = [int(value) for value in re.findall(r"\d+", text.split(":", 1)[1]) if int(value) <= 31]
+                if usable:
+                    info["streams"] = max(info["streams"], min(4, max(usable) // 8 + 1))
             elif section == "vht capabilities" and re.match(r"\d streams: mcs", lower):
                 info["streams"] = max(info["streams"], int(lower[0]))
             elif section == "extended capabilities" and "bss transition" in lower:
@@ -427,12 +435,23 @@ class AC1200Radio:
         except BaseException:
             # Terminating sudo also forwards the signal to its command. Do not
             # issue scan abort: another process may now own the kernel scan.
-            proc.terminate()
+            # An unprivileged process cannot signal that sudo child; closing
+            # the pipes is then the only way to drop it. The timeout or
+            # cancellation that got us here stays the error.
             try:
-                proc.communicate(timeout=0.5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.communicate(timeout=0.5)
+                proc.terminate()
+                try:
+                    proc.communicate(timeout=0.5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.communicate(timeout=0.5)
+            except (OSError, subprocess.TimeoutExpired):
+                for stream in (proc.stdout, proc.stderr):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except OSError:
+                            pass
             raise
         if proc.returncode:
             self._check_device()

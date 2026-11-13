@@ -7,13 +7,14 @@ of a real device.
 import json
 import math
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -156,6 +157,17 @@ class BluetoothTests(unittest.TestCase):
         bluetooth.expire(devices, 102.0 + bluetooth.EXPIRE_S + 1)
         self.assertEqual(devices, {})
 
+    def test_a_report_without_rssi_does_not_seed_the_average(self):
+        devices = {}
+        missing, = bluetooth.parse_reports(legacy_report(data=ad(0x09, b"X"), rssi=127))
+        entry = bluetooth.observe(devices, missing, 10.0)
+        self.assertEqual(entry["rssi_samples"], 0)
+        heard, = bluetooth.parse_reports(legacy_report(data=ad(0x09, b"X"), rssi=-60))
+        entry = bluetooth.observe(devices, heard, 11.0)
+        self.assertEqual(entry["rssi"], -60.0)
+        entry = bluetooth.observe(devices, heard, 12.0)
+        self.assertAlmostEqual(entry["rssi"], -60.0)
+
     def test_a_chained_advertisement_is_decoded_once_it_is_whole(self):
         devices = {}
         name = ad(0x09, b"Long range beacon")
@@ -178,6 +190,64 @@ class BluetoothTests(unittest.TestCase):
         self.assertNotIn("fragments", entry)
         whole, = bluetooth.parse_reports(extended_report(address, ad(0x09, b"Next"), event=0x00))
         self.assertEqual(bluetooth.observe(devices, whole, 3.0)["name"], "Next")
+
+    def test_a_missing_first_rssi_does_not_seed_the_average(self):
+        devices = {}
+        silent, = bluetooth.parse_reports(legacy_report(rssi=127))
+        self.assertIsNone(silent["rssi"])
+        entry = bluetooth.observe(devices, silent, 1.0)
+        self.assertEqual(entry["rssi"], -127.0)
+        heard, = bluetooth.parse_reports(legacy_report(rssi=-60))
+        entry = bluetooth.observe(devices, heard, 2.0)
+        self.assertEqual(entry["rssi"], -60.0)
+        entry = bluetooth.observe(devices, bluetooth.parse_reports(legacy_report(rssi=-40))[0], 3.0)
+        self.assertAlmostEqual(entry["rssi"], 0.7 * -60 + 0.3 * -40)
+
+    def test_unsignalable_relay_still_records_that_it_stopped(self):
+        state = type("State", (), {"ble_devices": {}})()
+        process = Mock()
+        process.stdout.fileno.return_value = 0
+        process.wait.side_effect = subprocess.TimeoutExpired("relay", 3)
+        process.terminate.side_effect = PermissionError(1, "Operation not permitted")
+        process.kill.side_effect = PermissionError(1, "Operation not permitted")
+        process.returncode = None
+        worker = bluetooth.BluetoothWorker(state, threading.Lock(), "hci1", command=["relay"],
+                                           popen=lambda *_args, **_kwargs: process)
+        worker._stop_requested.set()
+        state.bt_status["running"] = True
+        with patch("hog.bluetooth.oui.preload"):
+            worker.run()
+        self.assertFalse(state.bt_status["running"])
+        self.assertFalse(worker.is_alive())
+
+    def test_controller_disconnect_is_reported_and_a_closed_stdout_is_quiet(self):
+        sock = Mock()
+        sock.recv.side_effect = BrokenPipeError(32, "Broken pipe")
+        controller = Mock(sock=sock, pending=[])
+        controller.command.return_value = (0, bytes(8))
+        written = []
+
+        def write(_fd, data):
+            written.append(bytes(data))
+            return len(data)
+
+        with patch.object(hci_helper, "contact", return_value=(controller, 0, bytes(6))), \
+                patch.object(hci_helper, "acquire", return_value=("extended", 5, False)), \
+                patch.object(hci_helper, "release") as release, \
+                patch("hog.hci_helper.select.select", return_value=([sock], [], [])), \
+                patch("hog.hci_helper.os.write", write), \
+                patch("hog.hci_helper.signal.signal"):
+            code = hci_helper.main(["hci_helper.py", "hci1"])
+        self.assertEqual(code, 1)
+        self.assertTrue(any(chunk and chunk[0] == 3 for chunk in written))
+        release.assert_called_once()
+
+        with patch.object(hci_helper, "contact", return_value=(controller, 0, bytes(6))), \
+                patch.object(hci_helper, "acquire", return_value=("extended", 5, False)), \
+                patch.object(hci_helper, "release"), \
+                patch("hog.hci_helper.os.write", side_effect=BrokenPipeError(32, "Broken pipe")), \
+                patch("hog.hci_helper.signal.signal"):
+            self.assertEqual(hci_helper.main(["hci_helper.py", "hci1"]), 0)
 
     def test_relay_takes_over_a_running_scan_and_hands_one_back(self):
         class Fake(hci_helper.Controller):
@@ -375,6 +445,20 @@ class Dot11Tests(unittest.TestCase):
                          "3 stations, 20% airtime", "Uptime 3d 00:00", "none seen yet"):
             self.assertIn(expected, text)
 
+    def test_discontiguous_width_is_not_labelled_as_twenty_megahertz(self):
+        rates = element(1, b"\x8c")
+        self.assertEqual(dot11.parse_elements(rates)["width"], 20)
+        self.assertEqual(dot11.parse_elements(rates + element(192, bytes([1, 42, 155])))["width"], 0)
+        self.assertEqual(dot11.parse_elements(rates + element(192, bytes([3, 42, 155])))["width"], 0)
+        self.assertEqual(dot11.parse_elements(rates + element(192, bytes([1, 42, 50])))["width"], 160)
+
+    def test_a_declared_suite_count_cannot_outrun_the_element(self):
+        body = b"\x01\x00" + b"\x00\x0f\xac\x04" + struct.pack("<H", 0xFFFF) + b"\x00\x0f\xac\x04"
+        started = time.monotonic()
+        info = dot11.parse_elements(element(48, body) * 80)
+        self.assertLess(time.monotonic() - started, 0.25)
+        self.assertIn("CCMP", info["ciphers"])
+
     def test_security_labels_follow_only_what_is_advertised(self):
         def label(elements, privacy):
             return dot11.parse_elements(elements, privacy=privacy)["security"]
@@ -402,6 +486,26 @@ class Dot11Tests(unittest.TestCase):
         self.assertEqual(hidden["ssid"], "")
         # A truncated element ends parsing without inventing fields.
         self.assertEqual(dot11.parse_elements(element(0, b"ok") + b"\x30\x40\x01")["ssid"], "ok")
+
+    def test_discontiguous_operation_is_not_reported_as_20_mhz(self):
+        rates = element(0, b"wide") + element(1, b"\x8c\x12\x98\x24")
+        ht = element(61, bytes([36, 0x05]) + bytes(20))
+
+        def width(vht):
+            return dot11.parse_elements(rates + ht + element(192, vht), near_mhz=5180)["width"]
+
+        self.assertEqual(width(bytes([1, 42, 0])), 80)
+        self.assertEqual(width(bytes([1, 42, 50])), 160)
+        self.assertEqual(width(bytes([1, 42, 155])), 0)
+        self.assertEqual(width(bytes([3, 42, 155])), 0)
+        self.assertEqual(dot11.parse_elements(rates, near_mhz=2412)["width"], 20)
+
+    def test_a_huge_declared_suite_count_does_not_walk_the_element(self):
+        body = b"\x01\x00" + b"\x00\x0f\xac\x04" + b"\xff\xff" + b"\x00\x0f\xac\x02"
+        started = time.monotonic()
+        for _ in range(20):
+            dot11.parse_elements(element(0, b"net") + element(48, body))
+        self.assertLess(time.monotonic() - started, 0.1)
 
     def test_stations_come_from_their_frames_or_their_networks_frames(self):
         obs = dot11.Observatory()
@@ -668,6 +772,12 @@ class ChirpTests(unittest.TestCase):
         self.assertTrue(summary["hopping"])
         self.assertEqual(summary["sf"], 6)
         self.assertIn("ELRS? LoRa SF6 hopping 7 ch (250 Hz mode fits)", lora.describe(summary))
+        self.assertIn("50 Hz mode fits", lora.describe({"chirps": 4, "sf": 8, "hopping": True, "channels": 6}))
+        self.assertNotIn("mode fits", lora.describe({"chirps": 4, "sf": 9, "hopping": True, "channels": 6}))
+        sf8 = lora.describe({"chirps": 4, "sf": 8, "hopping": True, "channels": 6})
+        self.assertIn("50 Hz", sf8)
+        self.assertNotIn("100 Hz", sf8)
+        self.assertNotIn("Hz", lora.describe({"chirps": 4, "sf": 9, "hopping": True, "channels": 6}))
         self.assertEqual(lora.describe(tracker.summary(100.0)), "")
         self.assertIsNone(lora.Chirp(2437.9, 6, True, 0.9, 20.0, 0.8).elrs_channel)   # between plan channels
         self.assertIsNone(lora.Chirp(5800.0, 6, True, 0.9, 20.0, 0.8).elrs_channel)

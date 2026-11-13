@@ -43,6 +43,11 @@ DUAL_RADIO_NOTES = (
     "The network list refreshes when a completed scan is painted. Enter scans the selected network's channel on AC1200.",
     "Wi-Fi failures leave AIO reception running and preserve the last completed scan with its age.",
 )
+C5_WIFI_NOTES = (
+    "C5 and AC1200 run independently. Wi-Fi scans do not retune or pause C5 spectrum, BLE or video reception.",
+    "The companion stays idle at startup unless --survey requests a scan. U scans with AC1200; W opens its network list; S changes scan scope.",
+    "Enter on a network scans its channel on AC1200. Wi-Fi errors preserve C5 reception and the last completed scan with its age.",
+)
 ROUTED_RADIO_NOTES = (
     "The selected receiver acquires spectra; inactive receivers stay idle.",
     "An explicit Wi-Fi scan releases AC1200 snapshot ownership first, then restores the requested receiver after the scan finishes.",
@@ -220,9 +225,10 @@ def context_lines(context):
         notes = AIO_NOTES if context.aio else C5_NOTES
         lines += [note for note in notes if not (context.wifi_enabled and note.startswith("Use --radio ac1200"))]
     if context.wifi_enabled:
-        lines += list(ROUTED_RADIO_NOTES if context.routed else DUAL_RADIO_NOTES)
+        lines += list(ROUTED_RADIO_NOTES if context.routed else
+                      C5_WIFI_NOTES if context.profile.key == "c5" else DUAL_RADIO_NOTES)
     if context.routed:
-        lines += ["Frequency entry and next-band selection choose the validated receiver automatically; the previous receiver stops first."]
+        lines += ["F3 switches receiver and restores its saved mode, frequency and gain. Frequency entry and next-band selection also choose a supported receiver; the previous receiver stops first."]
     return lines
 
 

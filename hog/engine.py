@@ -268,6 +268,7 @@ class State:
     # Analog VTX: sync evidence and a sparse grayscale line preview. RF level
     # is sampled before the stream; VFL has no live RSSI measurement.
     vtx_snapshot: Optional[video.VideoSnapshot] = None
+    vtx_width: int = video.MAX_WIDTH
     vtx_status: str = ""
     vtx_scanning: bool = False
     vtx_dwell_s: float = VTX_DWELLS[0]
@@ -377,7 +378,9 @@ class Engine(threading.Thread):
         self.radio = None
         self.receivers = None
         self._receiver_settings = {}
+        self._receiver_workflows = {}
         self._pending_route = None
+        self._pending_route_done = None
         self._route_blocked = False
         self._ownership_uncertain = ""
         self._survey_active = False
@@ -469,6 +472,17 @@ class Engine(threading.Thread):
         if self.receivers is None:
             return None
         s = self.state
+        if cmd == "receiver":
+            if len(args) != 1 or not isinstance(args[0], str):
+                raise ValueError("select one available receiver by name")
+            try:
+                return self.receivers.get(args[0])
+            except StopIteration:
+                raise ValueError("receiver is not available: %s" % args[0]) from None
+        if cmd == "receiver_next":
+            routes = self.receivers.routes
+            index = next(index for index, route in enumerate(routes) if route.profile.key == s.profile.key)
+            return routes[(index + 1) % len(routes)]
         if cmd in ("tune", "centre"):
             frequency = float(args[0])
             if cmd == "tune" and s.mode == "VTX" and s.profile.video_window and s.profile.supports_video(frequency):
@@ -484,9 +498,11 @@ class Engine(threading.Thread):
 
     def _save_receiver_settings(self):
         s = self.state
-        names = ("mode", "band", "centre_mhz", "gain", "bandwidth", "rate", "nfft", "navg", "continuous")
+        names = ("mode", "band", "centre_mhz", "gain", "bandwidth", "rate", "nfft", "navg", "continuous",
+                 "ble_channel", "ble_hop", "vtx_dwell_s", "paused", "peak_hold")
         self._receiver_settings[s.profile.key] = {name: getattr(s, name) for name in names}
         self._receiver_settings[s.profile.key]["band_mhz"] = dict(s.band_mhz)
+        self._receiver_workflows[s.profile.key] = (self._prev_mode, self._vtx_return)
 
     def _clear_receiver_history(self):
         """No DSP result, pending command or RF estimate crosses a handoff."""
@@ -500,6 +516,7 @@ class Engine(threading.Thread):
         self._rf_frequency = rfauto.FrequencyEstimate()
         self._rf_gain = self._rf_gain_pending = self._rf_gain_applied = None
         self._rf_denoiser = None
+        self._lora = lora.Tracker()
         self._needs_sync = self._rx_dirty = False
         self._spectrum_acquisition_error = ""
         self._airband_buffer.clear()
@@ -517,6 +534,12 @@ class Engine(threading.Thread):
             s.radio_caps = frozenset()
             s.radio_status = {}
             s.gain_values = ()
+            s.device = s.fw = ""
+            s.temperature = s.freq_correction_ppm = None
+            s.lora = {}
+            s.vtx_hits = ()
+            self._reset_video_scan()
+            self._clear_video()
 
     def _handoff(self, route, cmd, args):
         """Only the acquisition owner may close/open handles or publish profiles."""
@@ -548,10 +571,14 @@ class Engine(threading.Thread):
                                 band=profile.default_band, centre_mhz=band_default_mhz(profile.default_band, profile.bands),
                                 gain=None, bandwidth=profile.bandwidths[0] if profile.bandwidths else 0,
                                 rate=next(iter(profile.rates)), nfft=1024, navg=4, continuous=False,
+                                ble_channel=37, ble_hop=True, vtx_dwell_s=VTX_DWELLS[0],
+                                paused=False, peak_hold=True,
                                 band_mhz={})
                 defaults.update(self._receiver_settings.get(profile.key, {}))
                 for name, value in defaults.items():
                     setattr(s, name, value)
+                self._prev_mode, self._vtx_return = self._receiver_workflows.get(
+                    profile.key, ("PANO" if "PANO" in profile.modes else s.mode, None))
                 if cmd in ("tune", "centre"):
                     s.centre_mhz = tuned_mhz(args[0], profile)
                     s.mode = "LIVE" if cmd == "tune" else requested_mode
@@ -646,8 +673,8 @@ class Engine(threading.Thread):
         """Attach the independent Wi-Fi receiver before starting the engine."""
         if self.ident is not None or self.wifi_worker is not None:
             raise RuntimeError("configure the Wi-Fi receiver once, before starting hog")
-        if self.state.profile.key != "aiov2":
-            raise ValueError("a companion Wi-Fi receiver requires the AIO v2 profile")
+        if self.state.profile.key not in ("aiov2", "c5"):
+            raise ValueError("a companion Wi-Fi receiver requires an AIO v2 or C5 profile")
         from .wifi_worker import WiFiWorker
         self.wifi_worker = WiFiWorker(radio_factory, self.state, self.lock, auto_scan=auto_scan)
         with self.lock:
@@ -735,7 +762,7 @@ class Engine(threading.Thread):
             if self.wifi_worker is not None:
                 self.wifi_worker.post("quit")
         request = _Command(cmd, args)
-        if self.receivers is not None and cmd in ("tune", "centre", "band", "mode"):
+        if self.receivers is not None and cmd in ("tune", "centre", "band", "mode", "receiver", "receiver_next"):
             # Reject gaps before invalidating a perfectly good acquisition.
             # Generation advances at request time so a slow old snapshot
             # cannot publish while its handoff waits in this queue.
@@ -744,7 +771,9 @@ class Engine(threading.Thread):
                     route = self._route_intent(cmd, args)
                 except (ValueError, TypeError, IndexError):
                     route = None
-                if route is not None:
+                if route is not None and (cmd not in ("receiver", "receiver_next") or
+                                          route.profile.key != self.state.profile.key or
+                                          self._route_blocked or not self.state.connected):
                     self.state.acquisition_generation += 1
                     if route.profile.key != self.state.profile.key and not self._streaming:
                         self._acquisition_cancel.set()
@@ -753,6 +782,13 @@ class Engine(threading.Thread):
 
     def _drain_cmds(self, block: float = 0.0) -> bool:
         """Apply queued UI commands; returns True if the mode changed."""
+        if self._pending_route is not None:
+            # A stream's failed STOP may enter recovery before the deferred
+            # handoff runs. Keep later requests behind its ownership barrier
+            # and do not replace the original completion receipt.
+            if block > 0:
+                time.sleep(min(block, 0.05))
+            return True
         changed = False
         try:
             while not self.stop_flag:
@@ -767,7 +803,10 @@ class Engine(threading.Thread):
                     # Rejections also finish the request: the UI must then
                     # route input using the mode the engine actually kept.
                     if isinstance(request, _Command):
-                        request.done.set()
+                        if self._pending_route is not None:
+                            self._pending_route_done = request.done
+                        else:
+                            request.done.set()
                 if self._pending_route is not None:
                     # Resolve later intent against the destination profile,
                     # after the running stream's finally block has stopped.
@@ -846,15 +885,21 @@ class Engine(threading.Thread):
                 return self._routed_survey(wifi_command, args)
             self.wifi_worker.post(wifi_command, *args)
             return False  # The primary acquisition has no work to interrupt.
-        if self.receivers is not None and cmd in ("tune", "centre", "band", "mode"):
+        if self.receivers is not None and cmd in ("tune", "centre", "band", "mode", "receiver", "receiver_next"):
             try:
                 route = self._route_intent(cmd, args)
             except (ValueError, TypeError, IndexError) as exc:
                 with self.lock:
                     self.state.error = str(exc)
                 return False
-            if route.profile.key != self.state.profile.key or self._route_blocked:
+            if (route.profile.key != self.state.profile.key or self._route_blocked or
+                    (cmd in ("receiver", "receiver_next") and not self.state.connected)):
                 return self._handoff(route, cmd, args)
+        if cmd in ("receiver", "receiver_next"):
+            if self.receivers is None:
+                with self.lock:
+                    self.state.error = "no receiver routes configured"
+            return False
         if self.state.profile.key == "ac1200":
             if cmd not in ("mode", "survey_control", "wifi_select", "radio_status", "quit", "bluetooth_retry"):
                 with self.lock:
@@ -1618,7 +1663,12 @@ class Engine(threading.Thread):
         if self._pending_route is not None:
             route, cmd, args = self._pending_route
             self._pending_route = None
-            self._handoff(route, cmd, args)
+            done, self._pending_route_done = self._pending_route_done, None
+            try:
+                self._handoff(route, cmd, args)
+            finally:
+                if done is not None:
+                    done.set()
             self._drain_cmds()
             return
         if self._rf_gain_applied is not None and self.state.mode not in STREAM_MODES:
@@ -1644,6 +1694,22 @@ class Engine(threading.Thread):
         if self._status_pending:
             self._status_pending = False
             self._refresh_radio_status()
+
+    def _reject_pending_route(self):
+        """Release waiting UI input if source recovery ended before handoff."""
+        if self._pending_route is None:
+            return
+        route, _, _ = self._pending_route
+        self._pending_route = None
+        done, self._pending_route_done = self._pending_route_done, None
+        if not self.stop_flag:
+            self._route_blocked = True
+            with self.lock:
+                self.state.receiver_status = "handoff failed: %s" % route.profile.key
+                self.state.error = "%s: %s" % (self.state.receiver_status,
+                                               self.state.error or "source receiver disconnected")
+        if done is not None:
+            done.set()
 
     def _set_led(self, on: bool):
         try:
@@ -1808,13 +1874,16 @@ class Engine(threading.Thread):
                     if not self._wait(self.retry_s):
                         break
                     continue
-                if not self._serve():
+                serving = self._serve()
+                self._reject_pending_route()
+                if not serving:
                     break
                 if not self._wait(0.5):
                     break
         except HogCancelled:
             pass
         finally:
+            self._reject_pending_route()
             if self.wifi_worker is not None:
                 self.wifi_worker.post("quit")
             self._airband_replay.close()
@@ -3069,7 +3138,7 @@ class Engine(threading.Thread):
                 return
             decoder = video.VideoDecoder()
             self._streaming = streaming = True
-            r.vfm_start(rate=2, px=96)
+            r.vfm_start(rate=2, px=s.vtx_width)
             started = time.monotonic()
             with self.lock:
                 s.vtx_started_at = started

@@ -1,17 +1,19 @@
 # SPECTRUMHOG
 
 A spectrum analyser and Wi-Fi survey terminal for the ClockworkPi uConsole.
-The current hardware is the HackerGadgets AIO v2 RTL-SDR plus the onboard
-HackerGadgets AC1200 Wi-Fi card, which replaces the Seeed XIAO ESP32-C5.
+The receiver workspace combines the HackerGadgets AIO v2 RTL-SDR, Seeed
+XIAO ESP32-C5 and onboard HackerGadgets AC1200 Wi-Fi card.
 The AIO supplies live spectra, panoramas, waterfalls, audio and raw I/Q.
+The C5 supplies 2.4/5 GHz spectra, BLE and sparse analog video reception.
 The AC1200 supplies passive Wi-Fi surveys through its Linux driver, with
 network frequency, received signal level and advertised channel width.
-Both belong to the same UI. The AC1200 companion stays idle until a scan is
+All belong to the same UI. The AC1200 companion stays idle until a scan is
 requested; explicit surveys and network panels leave AIO spectrum, audio and
 aircraft reception running.
 
 ```
  AIO v2 RTL-SDR -------- librtlsdr / raw I/Q ------> hog spectrum / audio / ADS-B
+ XIAO ESP32-C5 --------- USB serial --------------> hog GHz spectrum / BLE / video
  AC1200 (MT7921AUN) ---- Linux mt7921u / iw -------> hog Wi-Fi network survey
 ```
 
@@ -20,8 +22,8 @@ experimental [USB2 snapshot backend](docs/mediatek-snapshots.md) requires the
 pinned snapshot-only driver and firmware; automatic raw-spectrum routing stays
 disabled until hardware validation. Its survey view does not claim a
 2.4/5/6 GHz FFT, non-Wi-Fi signal coverage, BLE decoding or analog VTX video.
-The C5 backend and firmware remain
-available for older setups through explicit `--radio c5` or `--port` selection.
+Detected AIO and C5 receivers join the session automatically. Press `F3` in
+the main view to switch receivers, retaining each receiver's settings.
 
 ## Quick start
 
@@ -35,13 +37,15 @@ sudo apt install python3-numpy python3-serial
 Use `/usr/bin/python3` below so a shell's active virtual environment does not
 hide those packages. Try the display without a receiver, or select the
 hardware explicitly. Automatic selection uses the AIO v2 spectrum receiver
-with a detected AC1200 companion. Without an AIO it uses AC1200 alone; with
-neither present, it waits for the AIO. It no longer searches for a C5:
+with a detected C5 route and AC1200 companion. Without an AIO it uses C5,
+then AC1200; with none present, it waits for the AIO. Discovery enumerates
+USB devices; each tuned receiver opens only when selected:
 
 ```sh
 /usr/bin/python3 -m hog --demo
 /usr/bin/python3 -m hog                 # AIO spectrum; detected AC1200 stays idle
 /usr/bin/python3 -m hog --radio aiov2    # same pair; keep retrying if AIO is off
+/usr/bin/python3 -m hog --radio aiov2 --port /dev/ttyACM0  # explicit AIO + C5
 /usr/bin/python3 -m hog --radio ac1200   # standalone Wi-Fi survey view
 /usr/bin/python3 -m hog --list-wifi      # identify the onboard Wi-Fi interface
 ```
@@ -56,7 +60,8 @@ neither present, it waits for the AIO. It no longer searches for a C5:
 | Aircraft GPS position | A working [gpsd service and receiver fix](#aircraft-map-and-rewind); manual coordinates also work |
 | Aircraft sighting log | None; `--aircraft-log FILE` writes [JSON lines](#sighting-log) |
 | RDS, CTCSS and audio recording | None; see [FM audio](#fm-broadcast-audio), [analog voice](#analog-amnfm-voice) and [audio recording](#audio-recording) |
-| Legacy C5 reception | [Build and flash the C5 firmware](firmware/README.md) |
+| C5 reception | [Build and flash the C5 firmware](firmware/README.md) |
+| C5 video feed for Fusion Console | `sudo apt install python3-pil`; [capture profile and launch guide](docs/fusion-video.md) |
 
 Press `h` for controls, `q` to quit the main view, or F10 / Ctrl-C to quit
 from any panel. The wheel scrolls panels and selects rows in lists; in the
@@ -112,7 +117,7 @@ aircraft and airband modes described below:
   reduction and CTCSS tone detection.
 * **Audio recording** of any listening mode to WAV files.
 
-With the legacy C5 receiver:
+With the C5 receiver:
 
 * **Panorama** of 2400 to 2520 MHz and 5150 to 5910 MHz from on-device
   snapshot FFTs (`SWEEP`), stitched on the uConsole, with peak hold and a
@@ -147,7 +152,7 @@ With the legacy C5 receiver:
   frequency, and the readout then shows the cursor's offset and level
   difference from it.
 
-## Legacy C5 receiver limits
+## C5 receiver limits
 
 The ESP32-C5 receiver locks from about 2130 to 2730 MHz and 4790 to 5990 MHz.
 Nothing below 2.1 GHz is receivable (no ADS-B, GNSS, 433/868 MHz). Raw I/Q
@@ -167,7 +172,39 @@ needs no C5 firmware and leaves the interface in managed mode. The
 [AC1200 workspace](#ac1200-workspace) below needs the experimental snapshot
 driver for one session.
 
-### AIO v2 and AC1200 in one UI
+### Switching AIO, C5 and AC1200
+
+`F3` cycles the registered receivers from the main view; the feature menu
+also lists **Next receiver**. Each receiver remembers its mode, cursor,
+gain, bandwidth, spectrum settings and pause state. The current stream
+stops before the next receiver opens. Frequency entry (`f`) and band
+selection can also choose a receiver with matching coverage. With AIO and
+C5 connected, `f` → `5880` → Enter selects C5; `6` then opens video.
+`Esc` closes video before another main-view receiver switch.
+
+`--radio` selects the initial receiver. `--port` alone starts on C5;
+`--radio aiov2 --port /dev/ttyACM0` starts on AIO and registers that C5
+even if it is temporarily disconnected. Automatic detection uses the
+Espressif USB identity, never an arbitrary serial port. If no AIO is
+present, C5 takes precedence over the standalone Wi-Fi view. An automatic
+launch with a C5-only frequency, band or mode starts on the detected C5.
+`--demo` stays isolated from real receivers.
+
+The AC1200 survey companion can run beside AIO or C5. Its experimental
+I/Q route is enabled only by an explicit `--radio mediatek` session with
+the required driver and exact interface. That session also registers
+detected AIO/C5 receivers; `--port` names a C5 explicitly. One tuned route
+acquires at a time: switching from AC1200 LoRa observation to C5 video
+pauses those LoRa observations and clears their old evidence.
+
+The snapshot route detects **LoRa-like chirps and possible ELRS hopping**.
+Stock AC1200 Wi-Fi scans cannot detect ELRS, and this adapter has no
+implemented ELRS transmit path. ExpressLRS uses dedicated Semtech radio
+hardware ([ExpressLRS FAQ](https://www.expresslrs.org/faq/)); a Wi-Fi
+transmit function is not an ELRS transmitter. No binding or control packets
+are sent by this workspace.
+
+### Independent Wi-Fi companion
 
 With both receivers connected, plain `hog` or `--radio aiov2` uses the AIO
 for spectrum, audio or ADS-B and adds the AC1200 as an independent Wi-Fi
@@ -417,9 +454,9 @@ The AIO v2 uses the installed `librtlsdr` driver; it needs no SPECTRUMHOG
 firmware. At startup, `hog` chooses an available AIO v2 RTL-SDR and attaches
 a detected AC1200 Wi-Fi companion. Use `--radio aiov2` to select the internal spectrum receiver
 explicitly, including when it is temporarily powered off. Use `--radio ac1200`
-for the Wi-Fi survey view. The legacy C5 requires `--radio c5` or `--port`.
-The primary receiver stays fixed for that run. Its reconnects and those of
-the AC1200 companion are independent.
+for the Wi-Fi survey view. A detected C5 joins the session, or can be named
+with `--port`. `F3` switches the active receiver. Reconnects and those of
+the AC1200 survey companion are independent.
 
 ```
 /usr/bin/python3 -m hog                          # auto-select; AIO starts with FM panorama
@@ -1344,13 +1381,13 @@ HOG_DESKTOP_TESTS=1 /usr/bin/python3 -m unittest discover -s tests -p test_aio_p
 | Path | Contents |
 | --- | --- |
 | `firmware/` | ESP-IDF project for the ESP32-C5, derived from [ESPsoup firmware](https://github.com/pit711/espsoup-firmware) and [ESP-SDR](https://github.com/ESPARGOS/esp-sdr) (GPL-3.0), reduced to the C5 target, plus SPECTRUMHOG additions in `firmware/main/hog/`. |
-| `hog/` | The uConsole terminal UI, AC1200 Linux Wi-Fi and AIO v2 RTL-SDR backends, plus the legacy C5 serial client (Python 3, pyserial, numpy). |
+| `hog/` | The uConsole terminal UI, AC1200 Linux Wi-Fi and AIO v2 RTL-SDR backends, plus the C5 serial client (Python 3, pyserial, numpy). |
 | `tools/` | Bench scripts, capture helpers and the optional AIO v2 desktop power controls. |
 | `docs/` | Research notes (`research.md`), hardware notes, protocol notes. |
 
 ## Building the firmware
 
-Only the legacy C5 needs this firmware; the AC1200 uses its Linux driver.
+Only the C5 needs this firmware; the AC1200 uses its Linux driver.
 The firmware is pinned to ESP-IDF master commit
 `25fe69f946311abdaf9ad56591f25fedbc20ac98` (the same commit ESP-SDR and
 ESPsoup pin for the C5). See `firmware/README.md`.
@@ -1388,7 +1425,7 @@ enabled setting; toggle labels describe the action that Enter will perform.
 | Group | Features |
 | --- | --- |
 | Spectrum | Panoramas, live spectrum and signal candidates |
-| Wi-Fi | AC1200: run/configure a passive survey and inspect networks. Legacy C5: also compare FFT-derived channel occupancy |
+| Wi-Fi | AC1200: run/configure a passive survey and inspect networks. C5: also compare FFT-derived channel occupancy |
 | Decoders (C5) | BLE advertisements and channel hopping; analog VTX video |
 | Audio (AIO) | FM/AM/NFM listening, volume, mute, station seek and voice squelch |
 | Aircraft (AIO) | ADS-B, airband listening, telemetry, sorting/filtering, map and history |
@@ -1423,7 +1460,7 @@ appear only for snapshots; its sample rate remains adjustable. The continuous
 acquisition hint appears only on the C5.
 Use the feature menu for actions that do not fit the bottom bar.
 
-The legacy C5 and AIO keyboard references follow. Generate the combined
+The C5 and AIO keyboard references follow. Generate the combined
 receiver reference with `python3 -m hog --keys aiov2-wifi`. The standalone
 references are `python3 -m hog --keys ac1200`, `python3 -m hog --keys aiov2`
 and `python3 -m hog --keys c5`. These commands open no hardware or terminal.
@@ -1714,7 +1751,7 @@ take effect. Enter saves the settings last shown for that request; later
 controls do not change it. Multiple confirmed captures remain queued, and
 the receiver returns to the selected frequency after each completed capture.
 
-For the legacy C5, survey settings apply to key `5` and to `--survey` at
+For the C5, survey settings apply to key `5` and to `--survey` at
 startup. Open `S` to cycle the band with `b`, the dwell with `d`, and the
 channel with Left/Right;
 Enter starts the scan. Channel `0` means all channels. A single channel needs
@@ -1802,7 +1839,7 @@ or press `q` or Ctrl-C to quit. Other keys are ignored while the panel is hidden
 | `No module named numpy` or `serial` | Install the base dependencies above and use `/usr/bin/python3` from the repository root. |
 | No RTL-SDR in `--list-devices` | Check USB and the AIO SDR power state. The app does not turn on the rail; see [receiver dependencies](#receiver-limits-and-dependencies). |
 | Receiver reports busy | Close the other SDR client or decoder service using that receiver, then let hog reconnect. USB enumeration alone does not claim the device. |
-| Wrong receiver view | Restart with `--radio aiov2` for spectrum or `--radio ac1200` for Wi-Fi. Automatic selection happens once at startup; reconnect does not switch receiver types. |
+| Wrong receiver view | Press `F3` in the main view to switch registered receivers. Discovery runs at startup; reconnect does not change the selected receiver. Use `--radio ac1200` for standalone stock Wi-Fi. |
 | No AC1200 in `--list-wifi` | Check its USB connection/power, `lsusb` for `0e8d:7961`, and the `mt7921u` driver. Interface names can change; do not assume `wlan1`. |
 | AC1200 scan fails or reports busy | Read the error in `i` or the log. Check scan privileges and retry after another Wi-Fi scan completes; hog does not disconnect NetworkManager or change interface mode. |
 | No 6 GHz results | Inspect the enabled frequencies in `iw phy PHY info`; use the PHY from `--list-wifi`. A supported band does not guarantee channels are enabled or that an AP was received. |
@@ -1814,7 +1851,7 @@ or press `q` or Ctrl-C to quit. Other keys are ignored while the panel is hidden
 
 ## Analog VTX video
 
-This section describes the legacy C5's decoder, which streams lines and
+This section describes the C5's decoder, which streams lines and
 assembles a preview. The AC1200 workspace's `6` measures line sync from
 short captures instead and shows sampled lines without a picture; see
 [AC1200 workspace](#ac1200-workspace).
@@ -1847,9 +1884,19 @@ selected gain and bandwidth after video stops. Firmware must advertise
 capture source (`VFMSRC 0`) when source selection is available. It does not
 enable the PARLIO path, which drives board GPIOs.
 
-The preview uses 96 luminance samples per line, displayed as terminal half
-blocks. PAL/NTSC fields are merged into a field-height image; missing rows
-are filled from nearby received rows. The telemetry reports actual fresh
+Video requests the firmware's maximum **256 luminance samples per line**
+by default. `--vtx-width 192` or `--vtx-width 96` trades horizontal detail
+for more rows through the USB budget. The existing 20 MS/s input, decimation
+and 800 kB/s output budget are retained. Even ideally, 256 samples plus each
+line's header allow fewer than 3031 lines/s, below full-frame PAL/NTSC rate;
+capture gaps reduce that further. These settings need physical VTX validation.
+
+The terminal preview uses half blocks. PAL/NTSC fields are merged into a
+field-height image; missing rows are filled from nearby received rows for
+display. A separate native raster retains both field parities at 256×576
+(PAL) or 256×480 (NTSC) at the default width, with missing rows black and
+per-row freshness retained. This is sparse reception, not a complete frame.
+The telemetry reports actual fresh
 row coverage, fresh measured sync rows (at least eight distinct rows are
 needed for detection), line rate, observed field pairs per second, serial
 sequence gaps, input samples lost, and sync-tip/back-porch frequency offsets.
@@ -1867,6 +1914,12 @@ transmitter was powered and no video sync was detected. Picture quality and
 scan sensitivity still need validation with a physical analog VTX.
 For a synthetic moving picture, run `python3 -m hog --demo`, tune `5880` with
 `f`, and press `6`. The overlay labels this as demo video.
+
+`--video-port 8767` exposes fresh measured C5 rows at
+`http://127.0.0.1:8767/video.mjpg` for Fusion Console's existing video input.
+It requires Pillow, preserves missing rows, and sends black when sync or
+fresh-row coverage is insufficient. See the [Fusion Console setup and
+validation limits](docs/fusion-video.md).
 
 ## Hardware validation history
 

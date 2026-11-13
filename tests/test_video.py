@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from hog.video import CHANNELS, STALE_SECONDS, VideoDecoder, channel_label, next_channel, scan_order
+from hog.video import CHANNELS, MAX_WIDTH, STALE_SECONDS, VideoDecoder, channel_label, next_channel, scan_order
 
 
 def line(number, value=139, flags=9, field=0, t16=None, px=16):
@@ -82,6 +82,78 @@ class VideoTests(unittest.TestCase):
                 self.assertEqual(snap.image.shape, (height, 16))
                 self.assertTrue(np.all(snap.image[:8] == 255))
                 self.assertEqual((snap.fields, snap.frames), (2, 1))
+
+    def test_native_raster_keeps_both_field_parities_at_maximum_width(self):
+        for status, first, second, height, ntsc in ((3, 23, 336, 576, 0), (7, 22, 285, 480, 32)):
+            with self.subTest(standard=status):
+                decoder = VideoDecoder()
+                decoder.update(block(lines=[line(n, 64, flags=9 | ntsc, px=MAX_WIDTH)
+                                            for n in range(first, first + 8)],
+                                     status=status, px=MAX_WIDTH), 1)
+                snap = decoder.update(block(1, [line(n, 213, flags=11 | ntsc, field=1, px=MAX_WIDTH)
+                                                 for n in range(second, second + 8)],
+                                            status=status, px=MAX_WIDTH), 1.04)
+                self.assertEqual(snap.native_image.shape, (height, MAX_WIDTH))
+                np.testing.assert_array_equal(snap.native_image[:16:2], 0)
+                np.testing.assert_array_equal(snap.native_image[1:16:2], 255)
+                self.assertTrue(snap.native_rows[:16].all())
+                self.assertFalse(snap.native_rows[16:].any())
+                self.assertFalse(snap.native_image[16:].any(), "missing rows must not be interpolated")
+                self.assertAlmostEqual(snap.native_coverage, 16 / height)
+                self.assertFalse(snap.native_image.flags.writeable)
+                self.assertFalse(snap.native_rows.flags.writeable)
+                self.assertFalse(snap.native_row_times.flags.writeable)
+                np.testing.assert_array_equal(snap.native_row_times[:16:2], 1)
+                np.testing.assert_array_equal(snap.native_row_times[1:16:2], 1.04)
+                self.assertTrue(np.isneginf(snap.native_row_times[16:]).all())
+
+    def test_native_rows_expire_independently_of_other_field(self):
+        decoder = VideoDecoder()
+        first = decoder.update(block(lines=[line(n, 213) for n in range(23, 31)]), 1)
+        decoder.update(block(1, [line(n, 139, flags=11, field=1) for n in range(336, 344)]), 1.5)
+        decoder.snapshot(1.59)  # Prime a cache immediately before field 1 expires.
+        snap = decoder.snapshot(1.601)
+        self.assertTrue(snap.locked, "field 2 still has eight fresh measured rows")
+        self.assertFalse(snap.native_rows[::2].any())
+        self.assertEqual(snap.native_rows[1::2].sum(), 8)
+        self.assertFalse(snap.native_image[::2].any())
+        self.assertEqual(snap.native_coverage, 8 / 576)
+        self.assertTrue(first.native_rows[:16:2].all(), "earlier snapshots remain detached")
+        self.assertTrue((first.native_image[:16:2] == 255).all())
+        self.assertTrue((first.native_row_times[:16:2] == 1).all())
+        stale = decoder.snapshot(2.2)
+        self.assertIsNone(stale.native_image)
+        self.assertIsNone(stale.native_rows)
+        self.assertIsNone(stale.native_row_times)
+        self.assertEqual(stale.native_coverage, 0)
+
+    def test_native_picture_and_mask_share_preview_render_limit(self):
+        decoder = VideoDecoder()
+        first = decoder.update(block(), 1)
+        rows = [line(n, 213, flags=11, field=1) for n in range(336, 344)]
+        cached = decoder.update(block(1, rows), 1.001)
+        self.assertIs(cached.native_image, first.native_image)
+        self.assertIs(cached.native_rows, first.native_rows)
+        self.assertIs(cached.native_row_times, first.native_row_times)
+        self.assertEqual(cached.native_coverage, cached.native_rows.mean())
+        current = decoder.snapshot(1.04)
+        self.assertIsNot(current.native_image, first.native_image)
+        self.assertEqual(current.native_rows.sum(), 24)
+        self.assertEqual(current.native_coverage, 24 / 576)
+        self.assertFalse(first.native_rows[1::2].any())
+
+    def test_native_format_change_and_restart_discard_old_fields(self):
+        for initial_seq, changed in ((0, block(1, [line(22, flags=41)], status=7)),
+                                     (0, block(1, [line(23, px=256)], px=256)),
+                                     (5, block(0, [line(23)]))):
+            with self.subTest(block=changed):
+                decoder = VideoDecoder()
+                decoder.update(block(initial_seq), 1)
+                snap = decoder.update(changed, 1.04)
+                self.assertFalse(snap.locked)
+                self.assertIsNone(snap.native_image)
+                self.assertIsNone(snap.native_rows)
+                self.assertEqual(snap.native_coverage, 0)
 
     def test_invalid_and_blanking_lines_do_not_create_picture_or_lock(self):
         rows = [line(n, flags=9 | 4) for n in range(23, 39)]

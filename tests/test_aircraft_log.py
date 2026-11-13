@@ -124,6 +124,45 @@ class SightingLogTests(unittest.TestCase):
         self.assertEqual(log.written, 0)
         self.assertEqual(self.records(), [])
 
+    def test_a_clock_step_neither_splits_strands_nor_shortens_a_sighting(self):
+        log = SightingLog(self.path).open()
+        log.observe([row("ABC123", 1.0)], wall=1000, now=50, session=1)
+        log.observe([], wall=1005, now=55, available=False)
+        # The clock jumps an hour ahead during a listening gap: still one sighting.
+        log.observe([], wall=4610, now=60, session=2)
+        self.assertEqual((log.written, log.pending), (0, 1))
+        log.observe([row("ABC123", 1.0)], wall=4612, now=62, session=2)
+        # It then steps back: an unheard aircraft still closes after its expiry.
+        log.observe([row("ABC123"), row("DEF456")], wall=1070, now=70, session=2)
+        log.observe([], wall=1075, now=75, available=False)
+        log.observe([row("ABC123")], wall=1080, now=80, session=3)
+        self.assertEqual((log.written, log.pending), (0, 2))
+        log.observe([row("ABC123")], wall=1135, now=135, session=3)
+        self.assertEqual((log.written, log.pending), (1, 1))
+        log.close()
+        closed, open_at_exit = self.records()
+        self.assertEqual((closed["hex"], closed["duration_s"]), ("DEF456", 0.0))
+        # Durations follow elapsed time; dates follow the clock as last read.
+        self.assertEqual(open_at_exit["duration_s"], 86.0)
+        self.assertEqual((open_at_exit["first_seen"], open_at_exit["last_seen"]),
+                         ("1970-01-01T00:17:29Z", "1970-01-01T00:18:55Z"))
+
+    def test_a_line_torn_by_an_earlier_failure_does_not_swallow_the_next_record(self):
+        with open(self.path, "w", encoding="utf-8") as stream:
+            stream.write('{"hex":"AAAAAA"}\n{"hex":"BBB')
+        log = SightingLog(self.path).open()
+        log.observe([row("CCCCCC")], wall=1000)
+        log.close()
+        with open(self.path, encoding="utf-8") as stream:
+            lines = stream.read().splitlines()
+        self.assertEqual(lines[1], '{"hex":"BBB')
+        self.assertEqual([json.loads(lines[index])["hex"] for index in (0, 2)], ["AAAAAA", "CCCCCC"])
+        # An intact file gains nothing.
+        log = SightingLog(self.path).open()
+        log.close()
+        with open(self.path, encoding="utf-8") as stream:
+            self.assertEqual(stream.read().splitlines(), lines)
+
     def test_unopenable_paths_fail_early(self):
         with self.assertRaises(HogError):
             SightingLog(self.directory.name).open()

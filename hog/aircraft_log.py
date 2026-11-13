@@ -4,7 +4,9 @@
 A sighting opens with an aircraft's first live report and closes when it
 leaves the live list (or when hog exits). Reception gaps neither close nor
 extend sightings. Values are the extremes of what the decoder reported;
-nothing is interpolated, and times are the system clock in UTC.
+nothing is interpolated, and times are the system clock in UTC. Sightings are
+timed on the monotonic clock and dated when written, so a clock step during
+the session moves the dates but not the durations or the re-hear deadline.
 """
 from __future__ import annotations
 
@@ -24,6 +26,20 @@ def _timestamp(wall):
     return datetime.fromtimestamp(max(0.0, wall), timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
+def _torn(path):
+    """Whether an earlier write failure left the last record without its newline."""
+    try:
+        if not os.path.isfile(path):
+            return False
+        with open(path, "rb") as existing:
+            if not existing.seek(0, os.SEEK_END):
+                return False
+            existing.seek(-1, os.SEEK_END)
+            return existing.read(1) != b"\n"
+    except OSError:
+        return False
+
+
 def _extreme(current, value, better):
     if not aircraft_view.number(value):
         return current
@@ -40,6 +56,7 @@ class SightingLog:
         self._file = None
         self._open = {}
         self._session = None
+        self._offset = 0.0  # system clock minus monotonic clock at the last observation
         self.written = 0
         self.error = ""
 
@@ -47,7 +64,14 @@ class SightingLog:
         if self._file is None:
             try:
                 self._file = open(self.path, "a", encoding="utf-8")
+                if _torn(self.path):
+                    # Keep this session's first record off the broken line.
+                    self._file.write("\n")
+                    self._file.flush()
             except OSError as exc:
+                if self._file is not None:
+                    self._file.close()
+                    self._file = None
                 raise HogError("Cannot open aircraft log %s: %s" % (self.path, clean_text(str(exc), 200))) from exc
         return self
 
@@ -65,11 +89,13 @@ class SightingLog:
         for record in self._open.values():
             record.setdefault("quiet_until", record["last_seen"] + AIRCRAFT_TTL)
 
-    def observe(self, rows, *, wall=None, available=True, session=None):
+    def observe(self, rows, *, wall=None, now=None, available=True, session=None):
         """Update open sightings from live rows; close those no longer listed.
 
         Unavailable telemetry and a changed decoder session suspend the open
-        sightings instead of closing them.
+        sightings instead of closing them. ``now`` is the monotonic clock the
+        row ages were measured on and ``wall`` the system clock; one supplied
+        clock serves as both.
         """
         if not self.active:
             return
@@ -79,7 +105,12 @@ class SightingLog:
         if session != self._session:
             self._suspend()
             self._session = session
-        wall = time.time() if wall is None else wall
+        if wall is None:
+            wall = time.time()
+            now = time.monotonic() if now is None else now
+        elif now is None:
+            now = wall
+        self._offset = wall - now
         present = set()
         for row in rows:
             address = row.get("hex")
@@ -87,7 +118,7 @@ class SightingLog:
                 continue
             present.add(address)
             age = row.get("_age") if aircraft_view.number(row.get("_age")) else 0.0
-            seen = wall - max(0.0, age)
+            seen = now - max(0.0, age)
             record = self._open.get(address)
             if record is None:
                 record = self._open[address] = {
@@ -122,7 +153,7 @@ class SightingLog:
             record["min_range_nm"] = _extreme(record["min_range_nm"], row.get("_range_nm"), lambda a, b: a < b)
             record["max_range_nm"] = _extreme(record["max_range_nm"], row.get("_range_nm"), lambda a, b: a > b)
         for address, record in list(self._open.items()):
-            if address not in present and record.get("quiet_until", wall) <= wall:
+            if address not in present and record.get("quiet_until", now) <= now:
                 self._write(self._open.pop(address))
 
     def _write(self, record):
@@ -132,8 +163,8 @@ class SightingLog:
             "hex": record["hex"],
             "flight": record["flights"][-1] if record["flights"] else None,
             "flights": record["flights"],
-            "first_seen": _timestamp(record["first_seen"]),
-            "last_seen": _timestamp(record["last_seen"]),
+            "first_seen": _timestamp(record["first_seen"] + self._offset),
+            "last_seen": _timestamp(record["last_seen"] + self._offset),
             "duration_s": round(max(0.0, record["last_seen"] - record["first_seen"]), 1),
             "messages": record["messages"],
             "max_alt_baro_ft": record["max_alt_baro_ft"],

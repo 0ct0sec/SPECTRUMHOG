@@ -1445,7 +1445,7 @@ class App(WorkspaceViews):
         self._aircraft_stats.observe(rows, now=now, available=available, snapshot=snapshot, rate=rate,
                                      alerts=[(now, address, reason) for address, _, reason in events])
         if self.aircraft_log is not None:
-            self.aircraft_log.observe(rows, available=available, session=session)
+            self.aircraft_log.observe(rows, now=now, available=available, session=session)
 
     def _draw_aircraft(self, x, y, w, h, snapshot, status, paused, connected, error, decoder_error,
                        receiver=None, listening=False, comms_mhz=None, scanning=False):

@@ -85,7 +85,7 @@ class SnapshotTests(unittest.TestCase):
         self.assertIn("lat", result.aircraft[1])  # Retained snapshot was not mutated.
 
     def test_bad_documents_report_decoder_errors(self):
-        for value in ({}, [], document(now=float("nan")), document(messages=-1),
+        for value in ({}, [], document(now=float("nan")), document(messages=-1), document(messages=10 ** 400),
                       {"now": 1, "aircraft": None}):
             with self.assertRaises(HogError):
                 aircraft.normalize_snapshot(value)

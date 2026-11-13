@@ -149,7 +149,9 @@ class History:
         # Do not start a history with the decoder's uninitialised document.
         if not self._frames and not available:
             return False
-        changed_source = key != self._last_key
+        # A document that cannot be copied is not a new source: an unsampled
+        # one left behind by a pause must not add a frame every second.
+        changed_source = key != self._last_key and (available or snapshot is None)
         changed_context = context != self._last_context
         if not changed_source and not changed_context:
             return False

@@ -81,6 +81,25 @@ class AircraftHistoryTests(unittest.TestCase):
         self.assertTrue(h.frame(100.6).available)
         self.assertEqual(h.frame(100.6).receiver, (51, 21))
 
+    def test_reception_gap_records_once_whichever_document_arrived_last(self):
+        for unsampled in (False, True):
+            with self.subTest(unsampled=unsampled):
+                h = History()
+                source = snapshot(100)
+                h.observe(source, now=100, receiver=(50, 20))
+                if unsampled:
+                    # Decoder documents arrive twice as often as samples are kept.
+                    source = snapshot(100.5)
+                    self.assertFalse(h.observe(source, now=100.5, receiver=(50, 20)))
+                self.assertTrue(h.observe(source, now=100.6, available=False, receiver=(50, 20)))
+                frames, version = len(h._frames), h._version
+                for step in range(1, 40):
+                    self.assertFalse(h.observe(source, now=100.6 + step, available=False, receiver=(50, 20)))
+                self.assertEqual((len(h._frames), h._version), (frames, version))
+                # Reception resumes with the document that was waiting.
+                self.assertTrue(h.observe(snapshot(141), now=141, receiver=(50, 20)))
+                self.assertTrue(h.frame(141).available)
+
     def test_same_document_new_receiver_fix_does_not_change_aircraft(self):
         h = History()
         source = snapshot(100)

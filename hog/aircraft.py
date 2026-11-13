@@ -121,7 +121,8 @@ def normalize_snapshot(data, *, wall_time=None, monotonic=None):
     if not isinstance(data.get("aircraft"), list):
         raise HogError("Aircraft decoder returned an invalid aircraft list")
     messages = data.get("messages", 0)
-    if type(messages) is not int or messages < 0:
+    if type(messages) is not int or not 0 <= messages < 2 ** 63:
+        # A larger count cannot be divided into a rate.
         raise HogError("Aircraft decoder returned an invalid message count")
     source_time = float(data["now"])
     delay = max(0.0, wall_time - source_time)

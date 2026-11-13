@@ -28,6 +28,7 @@ is no continuous recording.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import errno
 import fcntl
 import math
 import os
@@ -497,6 +498,11 @@ class LinuxSnapshotTransport:
             try:
                 fcntl.ioctl(self.fd, IOC_STOP)
             except OSError as exc:
+                if exc.errno == errno.ENODEV:
+                    # The open handle outlived its adapter. Seen when the
+                    # card's Bluetooth half made Linux reset the USB device.
+                    raise HogError("MediaTek receiver is gone: Linux reset or unplugged the adapter; "
+                                   "quit and start the session again") from exc
                 raise HogError("MediaTek device stop unconfirmed: %s" % exc) from exc
 
     def close(self):

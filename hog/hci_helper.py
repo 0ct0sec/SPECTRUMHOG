@@ -27,6 +27,13 @@ A MediaTek controller that has sat idle for hours can leave its first command
 unanswered. Linux then resets the device (the driver's command-timeout
 recovery) and the controller returns a few seconds later, so the relay waits
 for it and asks once more before reporting a failure.
+
+Once its scan is up the relay sends the controller nothing until it leaves.
+Reports can stop while the scan is nominally running (seen on 2026-11-13,
+31 s into a scan), and the controller that had stopped did not answer the
+next command either: asking for the scan again made Linux reset the card,
+which inside a snapshot session takes the receiver away. hog shows how long
+the scan has been quiet instead.
 """
 import json
 import os
@@ -57,6 +64,10 @@ HOST_INTERVAL, HOST_WINDOW = 0x0060, 0x0030
 UNKNOWN_COMMAND = 0x01
 DISALLOWED = 0x0C   # scan parameters are refused while a scan is enabled
 RECOVERY_S = 15.0   # a reset controller was back, set up and powered within 4 s here
+
+
+class Leaving(Exception):
+    """hog closed the relay's input, or a signal arrived, before the scan was up."""
 
 
 def opcode(ogf, ocf):
@@ -163,11 +174,12 @@ class Controller:
                 pass
 
 
-def contact(index, *, opener=None, sleep=time.sleep, clock=time.monotonic):
+def contact(index, *, opener=None, sleep=time.sleep, clock=time.monotonic, leaving=lambda: False):
     """Open the controller and read its address: (controller, status, address).
 
     An unanswered first command is retried once the controller is back from
-    the reset Linux gives it; a second silence is reported.
+    the reset Linux gives it; a second silence is reported. ``leaving`` is
+    asked during that wait and ends it with `Leaving`.
     """
     opener = opener or Controller
     controller = opener(index)
@@ -178,6 +190,8 @@ def contact(index, *, opener=None, sleep=time.sleep, clock=time.monotonic):
     deadline = clock() + RECOVERY_S
     while True:
         sleep(0.5)
+        if leaving():
+            raise Leaving()
         try:
             controller = opener(index)          # ENODEV while it is away
         except OSError:
@@ -231,8 +245,17 @@ def main(argv):
     stop = []
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(number, lambda *_: stop.append(True))
+
+    def leaving():
+        if stop:
+            return True
+        readable, _, _ = select.select([0], [], [], 0)
+        return bool(readable) and not os.read(0, 4096)
+
     try:
-        controller, status, address = contact(int(argv[1][3:]))
+        controller, status, address = contact(int(argv[1][3:]), leaving=leaving)
+    except Leaving:
+        return 0
     except (OSError, TimeoutError) as exc:
         return fail("cannot open %s: %s" % (argv[1], exc))
     started = borrowed = False

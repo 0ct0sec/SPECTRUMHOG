@@ -4,6 +4,7 @@
 Every address, name and identifier here is made up; no vector is a recording
 of a real device.
 """
+import contextlib
 import json
 import math
 import struct
@@ -14,6 +15,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -62,12 +64,20 @@ class RemoteIdTests(unittest.TestCase):
 
     def test_unknown_encodings_and_malformed_input_claim_nothing(self):
         unknown = bytearray(location(lat=0, lon=0))
+        unknown[1] |= 1                                   # 255 m/s, the 'unknown' speed, needs the multiplier
         unknown[3], unknown[4] = 255, 126                 # speed and climb unknown
         unknown[13:19] = b"\0" * 6                        # altitudes unknown
         info = {}
         remoteid.parse_message(bytes(unknown), info)
         for key in ("position", "speed_ms", "climb_ms", "height_m", "altitude_m"):
             self.assertNotIn(key, info)
+        # The same byte without the multiplier is the top of the fine scale.
+        for flags, encoded, expected in ((0, 255, 63.75), (1, 0, 63.75), (1, 254, 254.25), (0, 0, 0.0)):
+            fast = bytearray(location())
+            fast[1], fast[3] = fast[1] & ~1 | flags, encoded
+            info = {}
+            remoteid.parse_message(bytes(fast), info)
+            self.assertAlmostEqual(info["speed_ms"], expected)
         for data in (b"", b"\x0d\x01", bytes([0x0E, 1]) + basic_id(), bytes([0x0D, 1, 0xF2, 24, 1]) + basic_id()):
             self.assertEqual(remoteid.from_bluetooth(data), {})
         self.assertEqual(remoteid.from_wifi_element(b"\x0d"), {})
@@ -334,6 +344,85 @@ class BluetoothTests(unittest.TestCase):
         make, made = opener([TimeoutError("timed out")] + [OSError(19, "No such device")] * 40)
         with self.assertRaises(OSError):                               # it never came back
             hci_helper.contact(1, opener=make, sleep=waits.append, clock=lambda: next(clock))
+        # hog quit during the wait: the relay leaves instead of scanning for nobody.
+        make, made = opener([TimeoutError("timed out")] + [OSError(19, "No such device")] * 40)
+        asked, waits = iter([False, False, True]), []
+        with self.assertRaises(hci_helper.Leaving):
+            hci_helper.contact(1, opener=make, sleep=waits.append, clock=lambda: next(clock),
+                               leaving=lambda: next(asked))
+        self.assertEqual((len(waits), [fake.sock.closed for fake in made]), (3, [True]))
+
+    def relay(self, contact=None, **replaced):
+        """Run the relay's main() on fakes; returns (exit code, record kinds written)."""
+        written = []
+
+        def write(_fd, data):
+            written.append(bytes(data))
+            return len(data)
+        fakes = {"select": SimpleNamespace(select=lambda *_: ([], [], [])),
+                 "os": SimpleNamespace(read=lambda _fd, _size: b"", write=write), **replaced}
+        with contextlib.ExitStack() as stack:
+            for name, fake in fakes.items():
+                stack.enter_context(patch.object(hci_helper, name, fake))
+            stack.enter_context(patch.object(hci_helper, "contact", contact))
+            stack.enter_context(patch.object(hci_helper.signal, "signal"))
+            code = hci_helper.main(["hci_helper.py", "hci1"])
+        return code, [chunk[0] for chunk in written]
+
+    def test_relay_leaves_quietly_when_hog_closed_its_input_during_the_wait(self):
+        asked = []
+
+        def contact(index, leaving):
+            asked.append(leaving())
+            raise hci_helper.Leaving()
+        # Nothing to read: hog is still there. End of input: it has left.
+        self.assertEqual(self.relay(contact), (0, []))
+        closed = SimpleNamespace(select=lambda *_: ([0], [], []))
+        self.assertEqual(self.relay(contact, select=closed), (0, []))
+        self.assertEqual(asked, [False, True])
+
+    def test_relay_sends_a_quiet_controller_nothing_until_it_leaves(self):
+        # Seen on the board: reports stopped 31 s into a scan, and the command
+        # that asked for the scan again went unanswered, so Linux reset the
+        # card. A scan that has gone quiet is therefore left alone.
+        ticks = [0]                                                    # one second per look at the sockets
+        sock = Mock()
+        controller = Mock(sock=sock, pending=[])
+        controller.command.return_value = (0, bytes(8))
+
+        def select(_read, _write, _error, _timeout):
+            ticks[0] += 1
+            return ([0], [], []) if ticks[0] > 300 else ([], [], [])   # five silent minutes, then hog leaves
+        with patch.object(hci_helper, "acquire", return_value=("extended", 5, False)), \
+                patch.object(hci_helper, "release") as release:
+            code, kinds = self.relay(Mock(return_value=(controller, 0, bytes(6))),
+                                     select=SimpleNamespace(select=select))
+        self.assertEqual((code, kinds), (0, [1]))
+        # The version read before the scan, and nothing after it.
+        self.assertEqual([call.args[:2] for call in controller.command.call_args_list],
+                         [(hci_helper.OGF_INFO, hci_helper.OCF_READ_LOCAL_VERSION)])
+        controller.start.assert_not_called()
+        release.assert_called_once_with(controller, False)
+
+    def test_a_running_scan_without_reports_is_counted_as_quiet(self):
+        status = {"running": True, "error": "", "heard": 1000.0}
+        self.assertEqual(bluetooth.quiet_seconds(status, 1000.0 + bluetooth.QUIET_S - 0.1), 0)
+        self.assertEqual(bluetooth.quiet_seconds(status, 1031.6), 31)
+        for other in ({"running": False}, {"error": "the Bluetooth relay stopped"}, {"heard": None}):
+            self.assertEqual(bluetooth.quiet_seconds({**status, **other}, 2000.0), 0)
+        self.assertEqual(bluetooth.quiet_seconds({}, 2000.0), 0)
+        # The worker stamps the scan's start and every batch of reports.
+        state, lock = State(), threading.Lock()
+        worker = bluetooth.BluetoothWorker(state, lock, "hci9", command=["relay"])
+        self.assertNotIn("heard", state.bt_status)
+        info = json.dumps({"controller": "hci9", "scan": "extended", "phys": 5})
+        with patch("hog.bluetooth.time.time", return_value=500.0):
+            worker._record(1, info.encode())
+        self.assertEqual(state.bt_status["heard"], 500.0)
+        with patch("hog.bluetooth.time.time", return_value=507.0):
+            worker._record(2, struct.pack("<d", 1.0) + legacy_report())
+        self.assertEqual((state.bt_status["heard"], state.bt_status["reports"]), (507.0, 1))
+        self.assertEqual(bluetooth.quiet_seconds(state.bt_status, 540.0), 33)
 
     def test_controller_choice_prefers_the_cards_own_and_never_takes_another(self):
         with tempfile.TemporaryDirectory() as root:
@@ -926,6 +1015,27 @@ class WorkspaceEngineTests(unittest.TestCase):
         self.assertEqual((state.survey_band, state.survey_channel), (0, 0))
         self.assertFalse(engine._apply("wifi_select", (5955,)))        # 6 GHz is not tunable here
         self.assertIn("2.4 or 5 GHz", state.error)
+
+    def test_a_round_that_keeps_failing_the_same_way_is_logged_once(self):
+        # A receiver that Linux reset fails every round, five rounds a second.
+        engine, state, radio = self.engine("VTX")
+        self.assertTrue(engine._apply("vtx_open", ()))
+        failures = iter(["receiver is gone"] * 3 + ["another fault"] + ["receiver is gone"] * 2)
+
+        def set_freq(mhz):
+            raise HogError(next(failures))
+        radio.set_freq = set_freq
+        rounds = []
+
+        def wait(seconds):
+            rounds.append(seconds)
+            engine.stop_flag = len(rounds) == 6
+            return not engine.stop_flag
+        engine._wait = wait
+        self.assertFalse(engine._serve())
+        self.assertEqual([line.split(" ", 1)[1] for line in state.log if " error: " in line],
+                         ["error: receiver is gone", "error: another fault", "error: receiver is gone"])
+        self.assertEqual((len(rounds), state.error), (6, "receiver is gone"))
 
     def test_video_scan_finds_the_preset_and_watching_confirms_it(self):
         engine, state, radio = self.engine("VTX")

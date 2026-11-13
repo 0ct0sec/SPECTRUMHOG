@@ -462,8 +462,15 @@ class WorkspaceViews:
             summary += " | Remote ID: %d" % drones
         scr.put(x + 1, y, summary, theme.CYAN, maxw=w - 2)
         error = status.get("error", "")
+        quiet = bluetooth.quiet_seconds(status)
         if error:
             text, colour = "Bluetooth: " + clean_text(error, 200), theme.WARN
+        elif quiet:
+            # Reports can stop inside the controller while the scan is
+            # nominally on; nothing is sent to it to find out.
+            text = "QUIET %d s - no reports from the scan on %s; if devices are near it has stopped: restart to scan" % (
+                quiet, status.get("controller", "hci"))
+            colour = theme.WARN
         elif status.get("running"):
             text = "LISTENING - passive %s scan on %s%s%s" % (
                 status.get("scan") or "LE", status.get("controller", "hci"),

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare and inspect the pinned MT7921 snapshot driver; never install it."""
+"""Prepare, build and keep the pinned MT7921 snapshot driver; never install it."""
 from __future__ import annotations
 
 import argparse
@@ -20,6 +20,9 @@ PATCHED_SHA256 = "df3c6bcc256458953e64a38858c833a4a794e042c175dcce920850f407aab1
 FIRMWARE_NAME = "WIFI_RAM_CODE_MT7961_1.bin"
 PATCH = Path(__file__).resolve().parents[1] / "patches/mtk79icap/0001-snapshot-only.patch"
 MODULES = ("mt76", "mt76_usb", "mt76_connac_lib", "mt792x_lib", "mt792x_usb", "mt7921_common", "mt7921u")
+# Build outputs below a build's driver directory, in load order.
+MODULE_FILES = ("mt76.ko", "mt76-usb.ko", "mt76-connac-lib.ko", "mt792x-lib.ko", "mt792x-usb.ko",
+                "mt7921/mt7921-common.ko", "mt7921/mt7921u.ko")
 BUILD_CONFIG = (
     "MT76_USB", "MT76_CONNAC_LIB", "MT792x_LIB", "MT792x_USB", "MT7921_COMMON", "MT7921U",
 )
@@ -184,6 +187,67 @@ def build(args) -> dict:
             "installed": False}
 
 
+def module_release(path: Path) -> str | None:
+    """The kernel release a built module was made for, from its vermagic."""
+    data = Path(path).read_bytes()
+    start = data.find(b"vermagic=")
+    if start < 0:
+        return None
+    words = data[start + len(b"vermagic="):].split(b"\0", 1)[0].split()
+    return words[0].decode("ascii", "replace") if words else None
+
+
+def kept_build_directory(release: str | None = None) -> Path:
+    """Where `keep` puts the build for one kernel release, in the user's data directory."""
+    configured = os.environ.get("XDG_DATA_HOME", "")
+    base = Path(configured) if os.path.isabs(configured) else Path.home() / ".local/share"
+    return base / "spectrumhog/mediatek-build" / (release or platform.release())
+
+
+def keep(args) -> dict:
+    """Copy what a session loads out of a built tree: seven modules and the patched firmware.
+
+    Builds are staged under /dev/shm, which a reboot empties. The copy is
+    about 1.5 MB and is a valid ``--build`` for the session tool.
+    """
+    source = args.source.resolve(strict=True)
+    source_check(source, patched=True)
+    modules = [source / "driver" / name for name in MODULE_FILES]
+    firmware = source / FIRMWARE_NAME
+    missing = [str(path) for path in (*modules, firmware) if not path.is_file()]
+    if missing:
+        raise ValueError("build is incomplete: missing %s" % ", ".join(missing))
+    if sha256(firmware.read_bytes()) != PATCHED_SHA256:
+        raise ValueError("patched firmware SHA-256 mismatch")
+    releases = sorted({module_release(path) or "unknown" for path in modules})
+    if len(releases) != 1 or releases == ["unknown"]:
+        raise ValueError("modules do not name one kernel release: %s" % ", ".join(releases))
+    output = args.output or kept_build_directory(releases[0])
+    if output.exists() and not args.replace:
+        raise ValueError("%s already exists; pass --replace to put this build in its place" % output)
+    staging = output.with_name(output.name + ".incoming")
+    if staging.exists():
+        shutil.rmtree(staging)
+    files = []
+    for path in (*modules, firmware):
+        relative = path.relative_to(source)
+        target = staging / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, target)
+        digest = sha256(path.read_bytes())
+        if sha256(target.read_bytes()) != digest:
+            raise ValueError(f"copy verification failed: {path}")
+        files.append({"path": str(relative), "sha256": digest})
+    report = {"revision": REVISION, "patch_sha256": sha256(PATCH.read_bytes()), "kernel": releases[0],
+              "files": files, "kept_from": str(source)}
+    (staging / "manifest.json").write_text(json.dumps(report, indent=2) + "\n")
+    # The complete copy appears under its final name in one step.
+    if output.exists():
+        shutil.rmtree(output)
+    staging.rename(output)
+    return {**report, "output": str(output), "installed": False}
+
+
 def backup(args) -> dict:
     identity = adapter_identity(args.interface)
     if args.output.exists():
@@ -217,14 +281,18 @@ def backup(args) -> dict:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("preflight", "prepare", "build", "backup"):
+    for name in ("preflight", "prepare", "build", "keep", "backup"):
         sub = commands.add_parser(name)
         if name in ("preflight", "backup"):
             sub.add_argument("--interface", required=True, help="exact MT7921 interface; never auto-selects")
-        if name in ("prepare", "build"):
+        if name in ("prepare", "build", "keep"):
             sub.add_argument("--source", type=Path, required=True)
         if name in ("prepare", "backup"):
             sub.add_argument("--output", type=Path, required=True)
+        if name == "keep":
+            sub.add_argument("--output", type=Path,
+                             help="default: the user's data directory, one build per kernel release")
+            sub.add_argument("--replace", action="store_true", help="replace a build already kept there")
         if name in ("preflight", "prepare"):
             sub.add_argument("--firmware-input", type=Path)
         if name in ("preflight", "build"):

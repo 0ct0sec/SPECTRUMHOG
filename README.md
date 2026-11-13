@@ -64,17 +64,18 @@ USB devices; each tuned receiver opens only when selected:
 | C5 video feed for Fusion Console | `sudo apt install python3-pil`; [capture profile and launch guide](docs/fusion-video.md) |
 
 Press `h` for controls, `q` to quit the main view, or F10 / Ctrl-C to quit
-from any panel. The wheel scrolls panels and selects rows in lists; in the
+from any panel. Ctrl-L redraws the screen while preserving the current view
+and input. The wheel scrolls panels and selects rows in lists; in the
 airband listening panel it tunes the channel. For scripts or a shell without
 a terminal, use `--demo --frames 12 --size 124x27 --dump /tmp/hog-frame.txt`.
 
 Click a signal, Wi-Fi network or channel row to select it, then press Enter
 to tune. On the AC1200, Enter on a network starts a scan of its channel. List
 headings stay visible while scrolling; long panels show position and PgUp/PgDn
-hints. Invalid frequency entries stay open for correction with
-Backspace; Ctrl-U clears the entry and Esc cancels. The event log (`l`) shows
-whether it is following new events or paused for scrolling; End resumes
-following.
+hints. Invalid frequency entries stay open for correction. Left/Right and
+Home/End move the cursor; Backspace/Delete erase beside it. Ctrl-U clears the
+entry and Esc cancels. The event log (`l`) shows whether it is following new
+events or paused for scrolling; End resumes following.
 
 Jump to [AC1200 Wi-Fi survey](#ac1200-wi-fi-survey),
 [AIO receiver selection](#aio-v2-rtl-sdr),
@@ -1441,8 +1442,9 @@ The spectrum receivers restore their gain and bandwidth after reconnect.
 A command the C5 firmware rejects is shown and does not reconnect.
 
 From the main view, `/` or F2 opens the feature menu. Left/Right or Tab changes
-the group; Up/Down selects an action and Enter runs it. The highlighted action
-shows its direct shortcut and a short explanation. Esc closes the menu without
+the group; Shift-Tab returns to the previous group. Up/Down selects an action
+and Enter runs it. The highlighted action shows its direct shortcut and a
+short explanation. Esc closes the menu without
 changing reception. The menu first opens on the active workflow, then remembers
 the last group and retains each group's selected action while browsing.
 Wide terminals show a clickable category rail with action counts; compact
@@ -1551,6 +1553,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, BLE, WIFI, features, signals, signal_info, log, radio, capture, survey, aps, channels, vtx | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
 | PANO, LIVE, BLE, WIFI | `q` | Quit | Close the application and release the receiver. |
 | All contexts | `F10` / `CTRL-C` | Quit from any context | Close the application, including from panels and frequency entry. |
+| All contexts | `CTRL-L` | Redraw screen | Repaint the terminal from any view; keep reception, selection and pending input. |
 | PANO, LIVE, BLE, WIFI | `/` / `F2` | Feature menu | Browse grouped controls for the active receiver. |
 | PANO, LIVE, BLE, WIFI | `TAB` | Next mode | Cycle panorama, live spectrum and BLE when supported. |
 | PANO, LIVE, BLE, WIFI | `7` | Aircraft unavailable | Aircraft reception needs AIO v2 RTL-SDR. |
@@ -1559,7 +1562,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | BLE | `t` | Stop channel hopping | Toggle hopping across advertising channels 37-39. |
 | WIFI | `SPACE` | Pause reception | Pause/resume the returning view; the survey still finishes. |
 | features | `ESC` / `q` / `/` / `F2` | Close feature menu | Return to the view without running the selected action. |
-| features | `LEFT` / `RIGHT` / `TAB` | Change workflow | Left chooses the previous workflow; Right and Tab choose the next. |
+| features | `LEFT` / `RIGHT` / `TAB` / `SHIFT-TAB` | Change workflow | Left and Shift-Tab choose the previous workflow; Right and Tab choose the next. |
 | features | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select action | Up/Down select a row; Page Up/Down move a page; Home/End choose the first/last action. |
 | features | `ENTER` | Run selected action | Run the selected action, or press its displayed key in the current workflow. |
 | signals, signal_info, log, radio, capture, survey, aps, channels | `ESC` / `q` | Close panel | Return to the underlying view. |
@@ -1583,8 +1586,10 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | vtx | `UP` / `DOWN` | Video frequency | Step video frequency up/down by 1 MHz. |
 | vtx | `d` | Video dwell | Cycle video scan dwell time. |
 | vtx | `ESC` / `q` / `ENTER` | Close video | Stop video and restore the previous view and cursor. |
-| Frequency entry | `0` / `1` / `2` / `3` / `4` / `5` / `6` / `7` / `8` / `9` / `.` | Frequency digits | Append MHz digits and one decimal point to the pending frequency. |
-| Frequency entry | `BACKSPACE` | Erase digit | Remove the final character from the pending frequency. |
+| Frequency entry | `0` / `1` / `2` / `3` / `4` / `5` / `6` / `7` / `8` / `9` / `.` | Frequency digits | Insert MHz digits and one decimal point at the cursor. |
+| Frequency entry | `BACKSPACE` | Erase digit | Remove the character before the cursor. |
+| Frequency entry | `DELETE` | Delete digit | Remove the character after the cursor. |
+| Frequency entry | `LEFT` / `RIGHT` / `HOME` / `END` | Move cursor | Left/Right move the cursor; Home/End go to the start/end of the frequency. |
 | Frequency entry | `CTRL-U` | Clear frequency | Clear the pending frequency and validation message; keep entry open. |
 | Frequency entry | `ENTER` | Tune frequency | Validate and tune the entered MHz value in the owning workflow. |
 | Frequency entry | `ESC` | Cancel frequency | Discard the frequency entry and return to its owning workflow. |
@@ -1649,6 +1654,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, FM, NFM, AM, ADSB, features, signals, signal_info, log, radio, capture, rds, aircraft, aircraft_stats | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
 | PANO, LIVE, FM, NFM, AM, ADSB | `q` | Quit | Close the application and release the receiver. |
 | All contexts | `F10` / `CTRL-C` | Quit from any context | Close the application, including from panels and frequency entry. |
+| All contexts | `CTRL-L` | Redraw screen | Repaint the terminal from any view; keep reception, selection and pending input. |
 | PANO, LIVE, FM, NFM, AM, ADSB | `/` / `F2` | Feature menu | Browse grouped controls for the active receiver. |
 | PANO, LIVE, FM, NFM, AM, ADSB | `TAB` | Next mode | Cycle panorama, live spectrum and BLE when supported. |
 | FM, NFM, AM, airband | `C` | Record audio | Write the audio to captures/*.wav; voice modes skip closed squelch. |
@@ -1684,7 +1690,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | ADSB | `t` | Use continuous acquisition | Ignored during ADS-B reception. |
 | ADSB | `LEFT` / `RIGHT` | Tune frequency | Ignored during ADS-B reception; the receiver stays at 1090 MHz. |
 | features | `ESC` / `q` / `/` / `F2` | Close feature menu | Return to the view without running the selected action. |
-| features | `LEFT` / `RIGHT` / `TAB` | Change workflow | Left chooses the previous workflow; Right and Tab choose the next. |
+| features | `LEFT` / `RIGHT` / `TAB` / `SHIFT-TAB` | Change workflow | Left and Shift-Tab choose the previous workflow; Right and Tab choose the next. |
 | features | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select action | Up/Down select a row; Page Up/Down move a page; Home/End choose the first/last action. |
 | features | `ENTER` | Run selected action | Run the selected action, or press its displayed key in the current workflow. |
 | signals, signal_info, log, radio, capture, rds, aircraft, aircraft_stats | `ESC` / `q` | Close panel | Return to the underlying view. |
@@ -1719,8 +1725,10 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | airband | `1` / `2` / `3` / `4` / `5` / `6` / `7` / `8` | Recall channel | Tune the numbered channel on the displayed page. |
 | airband | `B` | Five-minute voice buffer | Toggle the five-minute airband audio buffer in RAM. |
 | airband | `[` / `]` / `{` / `}` / `\` | Replay buffered voice | [ / ] move -/+10 seconds; { oldest; } and \ return to live audio. |
-| Frequency entry | `0` / `1` / `2` / `3` / `4` / `5` / `6` / `7` / `8` / `9` / `.` | Frequency digits | Append MHz digits and one decimal point to the pending frequency. |
-| Frequency entry | `BACKSPACE` | Erase digit | Remove the final character from the pending frequency. |
+| Frequency entry | `0` / `1` / `2` / `3` / `4` / `5` / `6` / `7` / `8` / `9` / `.` | Frequency digits | Insert MHz digits and one decimal point at the cursor. |
+| Frequency entry | `BACKSPACE` | Erase digit | Remove the character before the cursor. |
+| Frequency entry | `DELETE` | Delete digit | Remove the character after the cursor. |
+| Frequency entry | `LEFT` / `RIGHT` / `HOME` / `END` | Move cursor | Left/Right move the cursor; Home/End go to the start/end of the frequency. |
 | Frequency entry | `CTRL-U` | Clear frequency | Clear the pending frequency and validation message; keep entry open. |
 | Frequency entry | `ENTER` | Tune frequency | Validate and tune the entered MHz value in the owning workflow. |
 | Frequency entry | `ESC` | Cancel frequency | Discard the frequency entry and return to its owning workflow. |

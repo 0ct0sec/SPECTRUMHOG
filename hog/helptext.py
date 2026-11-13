@@ -164,7 +164,8 @@ def columns(lines, width):
 
 
 def key_names(keys):
-    names = {'CTRL-C': 'Ctrl-C', 'ENTER': 'Enter', 'ESC': 'Esc', 'TAB': 'Tab',
+    names = {'CTRL-C': 'Ctrl-C', 'CTRL-L': 'Ctrl-L', 'CTRL-U': 'Ctrl-U',
+             'ENTER': 'Enter', 'ESC': 'Esc', 'TAB': 'Tab', 'SHIFT-TAB': 'Shift-Tab', 'DELETE': 'Delete',
              'SPACE': 'Space', 'BACKSPACE': 'Backspace', 'LEFT': 'Left', 'RIGHT': 'Right',
              'UP': 'Up', 'DOWN': 'Down', 'PGUP': 'PgUp', 'PGDN': 'PgDn', 'HOME': 'Home', 'END': 'End'}
     if keys == tuple('12345678'):
@@ -199,12 +200,12 @@ def context_lines(context):
     if contextual:
         lines += [((context.mode if context.owner == 'main' else context.owner.replace('_', ' ')).upper()
                    + ' CONTROLS', theme.OVERLAY_TITLE)]
-    lines += control_lines(context, exclude=('quit.global',) if contextual else ())
+    lines += control_lines(context, exclude=('quit.global', 'display.redraw') if contextual else ())
     if context.owner == 'features':
-        # The menu's own section already lists help; the global quit follows
+        # The menu's own section already lists help; global controls follow
         # once under help navigation, as for every other contextual panel.
         lines += [('UNDERLYING WORKFLOW', theme.OVERLAY_TITLE)]
-        lines += control_lines(replace(context, owner='main'), exclude=('quit.global', 'help'))
+        lines += control_lines(replace(context, owner='main'), exclude=('quit.global', 'display.redraw', 'help'))
     if contextual:
         lines += [('HELP NAVIGATION', theme.OVERLAY_TITLE)]
         lines += control_lines(replace(context, owner='help'))

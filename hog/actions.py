@@ -39,6 +39,7 @@ class Snapshot:
     saved: bool = False
     wifi_enabled: bool = False
     receiver_profiles: tuple = ()
+    has_selection: bool = True
 
     @property
     def routed(self):
@@ -106,13 +107,19 @@ def scan_on_enter(profile, wifi_enabled=False):
 
 def snapshot(app, *, owner="main"):
     """Copy presentation fields once; callers execute handlers after releasing the lock."""
+    panel = app.panel
+    while panel is not None and panel.kind != owner:
+        panel = panel.parent
+    has_selection = (panel.selected_item is not None
+                     if panel is not None and owner in ("signals", "aps", "channels") else True)
     with app.lock:
         mode = app._input_mode()
         return Snapshot.from_state(
             app.state, mode=mode, owner=owner, width=app.scr.w,
             spectrum_style=app.spectrum_style, labels=app.show_labels,
             map_mode=app._aircraft_map_mode, altitude_colours=app._aircraft_altitude_colours,
-            coverage=app._aircraft_coverage, saved=app._airband_saved)
+            coverage=app._aircraft_coverage, saved=app._airband_saved,
+            has_selection=has_selection)
 
 
 def value(resolver, context):
@@ -904,6 +911,9 @@ MAIN_ACTIONS = (
               "Close the application, including from panels and frequency entry.", _quit,
               eligible=lambda c: True, visible=never,
               panel_footer=(panel_hint("F10", "Quit", 0, when=lambda c: c.owner != "main", surface="header"),)),
+    ActionDef("display.redraw", ("CTRL-L",), "Display", 11, "Redraw screen",
+              "Repaint the terminal from any view; keep reception, selection and pending input.",
+              lambda app, key: app.scr.invalidate(), eligible=lambda c: True, visible=never),
     ActionDef("menu", ("/", "F2"), "Navigation", 0, "Feature menu",
               "Browse grouped controls for the active receiver.", panel("features"), visible=never),
     ActionDef("mode.next", ("TAB",), "Navigation", 1, "Next mode",
@@ -1006,12 +1016,19 @@ STREAM_ACTIONS = (
 
 ENTRY_ACTIONS = (
     ActionDef("frequency.input", tuple("0123456789."), "Receiver", 0, "Frequency digits",
-              "Append MHz digits and one decimal point to the pending frequency.",
+              "Insert MHz digits and one decimal point at the cursor.",
               eligible=owners("frequency"), visible=never),
     ActionDef("frequency.erase", ("BACKSPACE",), "Receiver", 1, "Erase digit",
-              "Remove the final character from the pending frequency.",
+              "Remove the character before the cursor.",
               eligible=owners("frequency"), visible=never,
-              panel_footer=(panel_hint("Backspace", "delete", 3, when=owners("frequency"), surface="keybar"),)),
+              panel_footer=(panel_hint("Backspace/Del", "erase", 4, when=owners("frequency"), surface="keybar"),)),
+    ActionDef("frequency.delete", ("DELETE",), "Receiver", 1, "Delete digit",
+              "Remove the character after the cursor.",
+              eligible=owners("frequency"), visible=never),
+    ActionDef("frequency.cursor", ("LEFT", "RIGHT", "HOME", "END"), "Receiver", 1, "Move cursor",
+              "Left/Right move the cursor; Home/End go to the start/end of the frequency.",
+              eligible=owners("frequency"), visible=never,
+              panel_footer=(panel_hint("Left/Right", "cursor", 3, when=owners("frequency"), surface="keybar"),)),
     ActionDef("frequency.clear", ("CTRL-U",), "Receiver", 2, "Clear frequency",
               "Clear the pending frequency and validation message; keep entry open.",
               eligible=owners("frequency"), visible=never,
@@ -1058,8 +1075,8 @@ def _panel_actions():
         ActionDef("menu.close", ("ESC", "q", "/", "F2"), "Navigation", 0, "Close feature menu",
                   "Return to the view without running the selected action.", eligible=owners("features"), visible=never,
               panel_footer=(panel_hint("Esc", "", 99, when=owners("features")), panel_hint("Esc", "Back", 0, when=owners("features"), surface="header_navigation"),)),
-        ActionDef("menu.group", ("LEFT", "RIGHT", "TAB"), "Navigation", 1, "Change workflow",
-                  "Left chooses the previous workflow; Right and Tab choose the next.",
+        ActionDef("menu.group", ("LEFT", "RIGHT", "TAB", "SHIFT-TAB"), "Navigation", 1, "Change workflow",
+                  "Left and Shift-Tab choose the previous workflow; Right and Tab choose the next.",
                   eligible=owners("features"), visible=never,
               panel_footer=(panel_hint("Left/Right or Tab:", "group", 0, when=owners("features"), surface="navigation"),)),
         ActionDef("menu.select", PANEL_SCROLL_KEYS, "Navigation", 2, "Select action",
@@ -1071,21 +1088,24 @@ def _panel_actions():
                   eligible=owners("features"), visible=never,
               panel_footer=(panel_hint("Enter", "run", 1, when=owners("features")),)),
         ActionDef("list.tune", ("ENTER",), "Receiver", 0,
-                  lambda c: "Scan selected channel" if c.scan_on_enter and c.owner == "aps" else "Tune selected row",
-                  lambda c: "Run a passive scan on the selected network's frequency and close the panel."
+                  lambda c: "Close empty panel" if not c.has_selection else
+                  "Scan selected channel" if c.scan_on_enter and c.owner == "aps" else "Tune selected row",
+                  lambda c: "Return to the underlying view; this list has no selected row." if not c.has_selection else
+                  "Run a passive scan on the selected network's frequency and close the panel."
                   if c.scan_on_enter and c.owner == "aps" else "Tune the frozen selected signal, network or channel and close the panel.",
                   lambda app, key: app.panel.tune(), eligible=owners("signals", "aps", "channels"), visible=never,
-              panel_footer=(panel_hint("Enter", "tune", 1, 1, owners("signals")),
-                            panel_hint("Enter", lambda c: "scan channel" if c.scan_on_enter and c.owner == "aps" else "tune",
+              panel_footer=(panel_hint("Enter", lambda c: "tune" if c.has_selection else "close", 1, 1, owners("signals")),
+                            panel_hint("Enter", lambda c: "close" if not c.has_selection else
+                                       "scan channel" if c.scan_on_enter and c.owner == "aps" else "tune",
                                        0, when=owners("aps", "channels")),)),
         ActionDef("signal.info", ("i",), "Spectrum", 0, "Carrier type evidence",
                   "Inspect the selected signal's measured evidence; return to the same list.",
-                  lambda app, key: app.panel.details(), eligible=owners("signals"), visible=never,
-              panel_footer=(panel_hint("i", "info", 0, when=owners("signals")),)),
+                  lambda app, key: app.panel.details(), eligible=lambda c: c.owner == "signals" and c.has_selection, visible=never,
+              panel_footer=(panel_hint("i", "info", 0, when=lambda c: c.owner == "signals" and c.has_selection),)),
         ActionDef("signal.video", ("6",), "Decoders", 1, "Video at selected signal",
                   "Open video at the selected signal's frequency; requires C5.",
-                  lambda app, key: app.panel.video(), eligible=owners("signals"), visible=never,
-              panel_footer=(panel_hint("6", "video", 3, 2, lambda c: c.owner == "signals" and c.profile.key == "c5"),)),
+                  lambda app, key: app.panel.video(), eligible=lambda c: c.owner == "signals" and c.has_selection, visible=never,
+              panel_footer=(panel_hint("6", "video", 3, 2, lambda c: c.owner == "signals" and c.has_selection and c.profile.key == "c5"),)),
         ActionDef("signal.return", ("ENTER",), "Navigation", 1, "Return to signals",
                   "Restore the original signal list, selection and scroll position.",
                   lambda app, key: app.panel.close("user"), eligible=owners("signal_info"), visible=never),

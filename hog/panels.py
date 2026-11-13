@@ -124,8 +124,8 @@ class FeaturePanel(Panel):
             return
         if key in ("ESC", "q", "/", "F2"):
             self.close("user")
-        elif key in ("LEFT", "RIGHT", "TAB"):
-            menu.change_group(-1 if key == "LEFT" else 1)
+        elif key in ("LEFT", "RIGHT", "TAB", "SHIFT-TAB"):
+            menu.change_group(-1 if key in ("LEFT", "SHIFT-TAB") else 1)
         elif key in SCROLL_KEYS:
             page = menu.page_rows(app.scr)
             menu.move({"UP": -1, "DOWN": 1, "PGUP": -page, "PGDN": page,

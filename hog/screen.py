@@ -130,6 +130,10 @@ class Screen:
         self.images = []
         self._image_masks = {}
 
+    def invalidate(self):
+        """Repaint every cell and image on the next flush, preserving UI state."""
+        self.prev = []
+
     # ------------------------------------------------------------ drawing
     def put(self, x: int, y: int, text: str, fg=theme.TEXT, bg=None, bold=False, maxw: Optional[int] = None):
         """Write text at (x, y), clipped to the screen. bg=None keeps the cell background."""

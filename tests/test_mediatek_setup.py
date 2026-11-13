@@ -67,6 +67,18 @@ class SetupTests(unittest.TestCase):
                 paths.append(path)
             self.assertEqual(setup.installed_firmware_paths(root, release="test-kernel", custom=str(root / "custom")), paths)
 
+    def test_a_plain_firmware_file_beats_an_earlier_compressed_one(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            compressed = root / "updates/mediatek" / (setup.FIRMWARE_NAME + ".zst")
+            plain = root / "mediatek" / setup.FIRMWARE_NAME
+            xz = root / "updates/mediatek" / (setup.FIRMWARE_NAME + ".xz")
+            for path in (compressed, plain, xz):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"firmware")
+            self.assertEqual(setup.installed_firmware_paths(root, release="test-kernel", custom=""),
+                             [plain, xz, compressed])
+
     def test_source_pin_and_patch_must_both_match(self):
         with patch.object(setup, "run", side_effect=["wrong"]):
             with self.assertRaisesRegex(ValueError, "pinned"):

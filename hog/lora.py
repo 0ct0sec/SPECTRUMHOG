@@ -2,7 +2,7 @@
 """LoRa chirp evidence in 2.4 GHz snapshots, and what it says about ELRS.
 
 ExpressLRS on 2.4 GHz sends LoRa packets of 812.5 kHz bandwidth (SX1280) at
-spreading factors 5 to 9 and hops between 80 channels 1 MHz apart, from
+spreading factors 5 to 8 and hops between 80 channels 1 MHz apart, from
 2400.4 MHz. A snapshot of 102 or 410 microseconds catches part of a packet:
 a narrow signal whose frequency ramps at the rate the bandwidth and spreading
 factor fix. Removing that ramp ("dechirping") turns a real LoRa symbol into a
@@ -24,8 +24,9 @@ BANDWIDTH_HZ = 812_500.0
 SPREADING_FACTORS = (5, 6, 7, 8, 9)
 ELRS_FIRST_MHZ = 2400.4
 ELRS_CHANNELS = 80
-# ELRS 2.4 GHz LoRa air rates by spreading factor (ExpressLRS rate table).
-ELRS_RATES = {5: "500 Hz", 6: "250 Hz", 7: "150 Hz", 8: "100 Hz", 9: "50 Hz"}
+# ExpressLRS SX1280 LoRa rates. SF5 is also the 333 Hz full mode and SF7 the
+# 100 Hz full mode; the label is the ordinary rate. SF9 is not an ELRS mode.
+ELRS_RATES = {5: "500 Hz", 6: "250 Hz", 7: "150 Hz", 8: "50 Hz"}
 DECIMATION = 32
 PAD = 4
 TONE_BINS = 32              # padded bins that may hold a segment's dechirped tones

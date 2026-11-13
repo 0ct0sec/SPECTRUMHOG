@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Install desktop integration in temporary homes without touching a session."""
 
+import contextlib
+import io
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -197,6 +200,31 @@ class InstallationTests(unittest.TestCase):
         module = json.loads(self.config.read_text())[installer.MODULE]
         launcher = self.home / ".local/bin/aiov2-power"
         self.assertEqual(module["on-click"], f"'{launcher}' --menu")
+
+    def test_a_failed_waybar_reload_reports_the_installed_files(self):
+        def run(command, **_kwargs):
+            if command[:3] == ["systemctl", "--user", "reload"]:
+                raise subprocess.CalledProcessError(1, command)
+            return subprocess.CompletedProcess(command, 0)
+
+        real_is_file = Path.is_file
+
+        def is_file(path):
+            return True if path == Path("/usr/local/bin/aiov2_ctl") else real_is_file(path)
+
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(installer.subprocess, "run", side_effect=run), \
+                patch.object(installer.shutil, "which", return_value="/usr/bin/pinctrl"), \
+                patch.object(Path, "is_file", is_file), \
+                contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            with self.assertRaises(SystemExit) as raised:
+                installer.main(["--home", str(self.home)])
+        self.assertEqual(raised.exception.code, 1)
+        self.assertIn("Installed AIO v2 power controls.", stdout.getvalue())
+        self.assertIn("Previous files:", stdout.getvalue())
+        self.assertIn("Waybar did not reload", stderr.getvalue())
+        self.assertNotIn("AIO taskbar installation", stderr.getvalue())
+        self.assertIn("aiov2", self.config.read_text())
 
 
 if __name__ == "__main__":

@@ -50,7 +50,7 @@ def firmware_bytes(path: Path) -> bytes:
 
 def installed_firmware_paths(root: Path = Path("/lib/firmware"), *,
                              release: str | None = None, custom: str | None = None) -> list[Path]:
-    """Inspect firmware loader precedence, including updates and custom paths."""
+    """Paths the kernel tries: the plain name in every directory, then .xz, then .zst."""
     release = release or platform.release()
     if custom is None:
         parameter = Path("/sys/module/firmware_class/parameters/path")
@@ -58,8 +58,9 @@ def installed_firmware_paths(root: Path = Path("/lib/firmware"), *,
     directories = ([Path(custom)] if custom else []) + [
         root / "updates" / release, root / "updates", root / release, root,
     ]
-    return [path for directory in directories for suffix in ("", ".zst", ".xz")
-            if (path := directory / "mediatek" / (FIRMWARE_NAME + suffix)).is_file()]
+    names = (FIRMWARE_NAME, FIRMWARE_NAME + ".xz", FIRMWARE_NAME + ".zst")
+    return [path for name in names for directory in directories
+            if (path := directory / "mediatek" / name).is_file()]
 
 
 def adapter_identity(interface: str, sys_root: Path = Path("/sys")) -> dict:

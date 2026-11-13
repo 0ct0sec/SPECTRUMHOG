@@ -111,8 +111,8 @@ def _suites(data: bytes, offset: int):
         return [], len(data)
     count = struct.unpack_from("<H", data, offset)[0]
     offset += 2
-    suites = [data[offset + 4 * index:offset + 4 * index + 4] for index in range(count)
-              if offset + 4 * index + 4 <= len(data)]
+    present = min(count, max(0, (len(data) - offset) // 4))
+    suites = [data[offset + 4 * index:offset + 4 * index + 4] for index in range(present)]
     return suites, offset + 4 * count
 
 
@@ -156,6 +156,7 @@ def parse_elements(data: bytes, *, privacy: bool = False, near_mhz: int = 0) -> 
     ht_width = vht_code = 0
     vht_seg = (0, 0)
     he_width = eht_width = 0
+    operation = False
     offset = 0
     while offset + 2 <= len(data):
         kind, length = data[offset], data[offset + 1]
@@ -186,6 +187,7 @@ def parse_elements(data: bytes, *, privacy: bool = False, near_mhz: int = 0) -> 
         elif kind == 54:
             out["roaming"].append("r")
         elif kind == 61 and len(value) >= 2:
+            operation = True
             out["channel"] = out["channel"] or value[0]
             ht_width = 40 if value[1] & 3 in (1, 3) and value[1] & 4 else 20
         elif kind == 70:
@@ -196,6 +198,7 @@ def parse_elements(data: bytes, *, privacy: bool = False, near_mhz: int = 0) -> 
             out["standards"].append("ac")
             out["streams"] = max(out["streams"], _streams(struct.unpack_from("<H", value, 4)[0]))
         elif kind == 192 and len(value) >= 3:
+            operation = True
             vht_code, vht_seg = value[0], (value[1], value[2])
         elif kind == 255 and value:
             ext, body = value[0], value[1:]
@@ -206,11 +209,13 @@ def parse_elements(data: bytes, *, privacy: bool = False, near_mhz: int = 0) -> 
                 parameters = body[0] | body[1] << 8 | body[2] << 16
                 at = 6 + (3 if parameters & 0x4000 else 0) + (1 if parameters & 0x8000 else 0)
                 if parameters & 0x20000 and at + 5 <= len(body):
+                    operation = True
                     out["channel"] = out["channel"] or body[at]
                     he_width = {0: 20, 1: 40, 2: 80, 3: 160}.get(body[at + 1] & 3, 0)
             elif ext == 108:
                 out["standards"].append("be")
             elif ext == 106 and len(body) >= 6 and body[0] & 1:
+                operation = True
                 eht_width = {0: 20, 1: 40, 2: 80, 3: 160, 4: 320}.get(body[5] & 7, 0)
         elif kind == 221 and len(value) >= 4:
             prefix, vendor_type, body = value[:3], value[3], value[4:]
@@ -231,7 +236,10 @@ def parse_elements(data: bytes, *, privacy: bool = False, near_mhz: int = 0) -> 
             width = 160 if vht_code == 2 else 0
         else:
             width = ht_width
-    out["width"] = width or (20 if out["rates"] else 0)
+    # A width of 0 from an operation element is discontiguous (80+80). The
+    # 20 MHz default is only for a legacy network that advertised rates and
+    # no operation element.
+    out["width"] = width if width or operation else (20 if out["rates"] else 0)
     if not out["standards"] and out["rates"]:
         legacy = set(out["rates"])
         out["standards"].append("a" if near_mhz >= 3000 else "b" if legacy <= {1.0, 2.0, 5.5, 11.0} else "g")

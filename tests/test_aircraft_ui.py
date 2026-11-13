@@ -120,6 +120,29 @@ class AircraftUITests(unittest.TestCase):
         self.press("ESC", "ESC")
         self.assertEqual(self.app.state.mode, "LIVE")
 
+    def test_paused_or_stale_emergency_note_is_not_an_alert_colour(self):
+        from hog import theme
+        self.aircraft([{"hex": "ABC123", "flight": "SAMPLE1", "seen": 0.5, "alt_baro": 33000,
+                        "squawk": "7700", "lat": 50.6, "lon": 20.9, "seen_pos": 1}])
+        snapshot = self.app.state.aircraft_snapshot
+        self.app.state.aircraft_snapshot = replace(snapshot, updated_at=100.0, source_time=100.0)
+
+        def note_colour():
+            self.app.draw()
+            for y, line in enumerate(self.app.scr.dump_text().splitlines()):
+                x = line.find("EMERGENCY ABC123")
+                if x >= 0:
+                    return self.app.scr.cells[y][x][1]
+            self.fail("emergency note was not drawn")
+
+        with patch("hog.app.time.monotonic", return_value=100.5):
+            self.assertEqual(note_colour(), theme.ALERT)
+            self.app.state.paused = True
+            self.assertEqual(note_colour(), theme.DIM)
+        self.app.state.paused = False
+        with patch("hog.app.time.monotonic", return_value=120.0):
+            self.assertEqual(note_colour(), theme.DIM)
+
     def test_ages_expire_position_and_aircraft_even_while_paused(self):
         self.aircraft()
         snapshot = self.app.state.aircraft_snapshot

@@ -304,9 +304,12 @@ class _Station:
                 position = start + index
                 if code is None or position >= len(self.rt):
                     continue
-                if code == 0x0D:
-                    self.rt_length = min(self.rt_length, position)
                 self.rt[position] = code
+            # 0x0D ends the text that is stored now. A later group can
+            # overwrite that marker, so the end is not allowed to stick
+            # at the shortest position ever seen.
+            limit = 64 if self.rt_version != 1 else 32
+            self.rt_length = next((index for index, stored in enumerate(self.rt[:limit]) if stored == 0x0D), limit)
         elif gtype == 4 and version == 0 and c is not None and d is not None:
             self.ct = clock_time(b, c, d) or self.ct
         elif gtype == 10 and version == 0:

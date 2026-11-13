@@ -14,7 +14,9 @@ with the patched firmware at the effective loader path, and leaves the adapter
 as the PHY's only interface in monitor mode. Nothing is written under
 /lib/modules. ``stop`` restores the saved firmware bytes, the distribution
 modules, managed mode and NetworkManager's state, verifying each. ``run`` does
-both around one command and always rolls back; without a command it runs the
+both around one command and rolls that session back. A start it refuses,
+because another session is recorded, does not stop that session. Without a
+command it runs the
 hog AC1200 workspace. The card's own Bluetooth function (btusb on the same
 USB device) is unbound around every driver reload, because its recovery
 resets the whole device, and bound again once the snapshot driver is up, so
@@ -239,6 +241,8 @@ def start(interface, build, state_dir, owner=None, log=lambda message: None, *, 
     if firmware_path.name != FIRMWARE_NAME:
         raise SessionError("the effective firmware %s is compressed; this tool only replaces a plain file" % firmware_path)
     original = firmware_path.read_bytes()
+    if sha256(original) == PATCHED_SHA256:
+        raise SessionError("the installed firmware is already the patched image; refusing to save it as the original")
     state_dir.mkdir(parents=True, exist_ok=True)
     saved = state_dir / "firmware-original.bin"
     with saved.open("wb") as stream:
@@ -352,7 +356,11 @@ def stop(state_dir, log=lambda message: None):
                 bluetooth_bind(name, False)
 
     step("Bluetooth release", release_bluetooth)
-    step("unload", lambda: run(["modprobe", "-r", *UNLOAD]))
+    # prepared means the distribution driver was never unloaded. Removing it
+    # now fails when those modules are busy, and the session then stays
+    # rollback-incomplete even though nothing was replaced.
+    if state.get("phase") != "prepared":
+        step("unload", lambda: run(["modprobe", "-r", *UNLOAD]))
     firmware_path = Path(state["firmware_path"])
 
     def restore_firmware():
@@ -449,8 +457,10 @@ def run_command(interface, build, state_dir, command, owner=None, log=lambda mes
 
     previous = {number: signal.signal(number, interrupted) for number in (signal.SIGTERM, signal.SIGHUP)}
     code = 1
+    started = False
     try:
         state = start(interface, build, state_dir, owner, log, bluetooth=bluetooth)
+        started = True
         if not command:
             command = workspace_command(state["session_adapter"]["interface"])
 
@@ -467,21 +477,40 @@ def run_command(interface, build, state_dir, command, owner=None, log=lambda mes
             code = process.wait()
         except KeyboardInterrupt:
             # The terminal's interrupt already reached the command; give it a
-            # bounded moment to close its IQ handle before the rollback.
-            for action in (process.terminate, process.kill):
+            # bounded moment to close its IQ handle before the rollback. A
+            # second signal during the wait must not skip that rollback.
+            while True:
                 try:
-                    code = process.wait(timeout=10)
+                    for action in (process.terminate, process.kill):
+                        try:
+                            code = process.wait(timeout=10)
+                            break
+                        except subprocess.TimeoutExpired:
+                            try:
+                                action()
+                            except OSError:
+                                pass
+                    else:
+                        code = process.wait()
                     break
-                except subprocess.TimeoutExpired:
-                    action()
-            else:
-                code = process.wait()
+                except KeyboardInterrupt:
+                    continue
     finally:
-        for number, handler in previous.items():
-            signal.signal(number, handler)
-        recorded = _load(Path(state_dir))
-        if recorded is not None and recorded.get("phase") != "restored":
-            stop(state_dir, log)
+        def ignore(signum, frame):
+            return None
+
+        for number in previous:
+            signal.signal(number, ignore)
+        try:
+            # A start that refused before creating this session must not roll
+            # back a session some other invocation recorded.
+            if started:
+                recorded = _load(Path(state_dir))
+                if recorded is not None and recorded.get("phase") != "restored":
+                    stop(state_dir, log)
+        finally:
+            for number, handler in previous.items():
+                signal.signal(number, handler)
     return code
 
 

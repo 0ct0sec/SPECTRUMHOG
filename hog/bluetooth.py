@@ -301,7 +301,8 @@ def observe(devices: dict, report: dict, now: float) -> dict:
         entry = devices[key] = {
             "addr": report["addr"], "random": report["random"], "address_kind": kind,
             "name": "", "name_complete": False, "vendor": "", "kind": "", "type": report["type"],
-            "count": 0, "rssi": float(report["rssi"]) if report["rssi"] is not None else -127.0,
+            "count": 0, "rssi_samples": 0,
+            "rssi": float(report["rssi"]) if report["rssi"] is not None else -127.0,
             "first": now, "last": now, "chan": None, "crc_ok": 0, "phy": report["phy"],
             "connectable": report["connectable"], "services": [], "tx_power": None, "flags": None,
             "appearance": None, "company": None, "data": b"", "scan_data": b"", "remote_id": {},
@@ -312,7 +313,10 @@ def observe(devices: dict, report: dict, now: float) -> dict:
     entry["crc_ok"] += 1          # the controller only reports CRC-valid packets
     entry["last"] = now
     if report["rssi"] is not None:
-        entry["rssi"] = 0.7 * entry["rssi"] + 0.3 * report["rssi"] if entry["count"] > 1 else float(report["rssi"])
+        sample = float(report["rssi"])
+        # A report with no RSSI must not seed the average at the -127 placeholder.
+        entry["rssi"] = sample if not entry.get("rssi_samples") else 0.7 * entry["rssi"] + 0.3 * sample
+        entry["rssi_samples"] = entry.get("rssi_samples", 0) + 1
     if not report["scan_response"]:
         entry["type"] = report["type"]
         entry["connectable"] = report["connectable"]
@@ -504,11 +508,18 @@ class BluetoothWorker(threading.Thread):
             try:
                 process.wait(timeout=3.0)
             except subprocess.TimeoutExpired:
-                process.terminate()
+                # Signalling a sudo-owned relay can fail with EPERM. The
+                # status below still has to record that the worker stopped.
                 try:
+                    process.terminate()
                     process.wait(timeout=1.0)
                 except subprocess.TimeoutExpired:
-                    process.kill()
+                    try:
+                        process.kill()
+                    except OSError:
+                        pass
+                except OSError:
+                    pass
             detail = ""
             if process.returncode and (not requested or not self.state.bt_status.get("scan")):
                 try:

@@ -1455,7 +1455,8 @@ A command the C5 firmware rejects is shown and does not reconnect.
 From the main view, `/` or F2 opens the feature menu. Left/Right or Tab changes
 the group; Shift-Tab returns to the previous group. Up/Down selects an action
 and Enter runs it. The highlighted action shows its direct shortcut and a
-short explanation. Esc closes the menu without
+short explanation. Shortcuts and their aliases work within the displayed group;
+menu navigation takes priority. Esc closes the menu without
 changing reception. The menu first opens on the active workflow, then remembers
 the last group and retains each group's selected action while browsing.
 Wide terminals show a clickable category rail with action counts; compact
@@ -1575,7 +1576,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | features | `ESC` / `q` / `/` / `F2` | Close feature menu | Return to the view without running the selected action. |
 | features | `LEFT` / `RIGHT` / `TAB` / `SHIFT-TAB` | Change workflow | Left and Shift-Tab choose the previous workflow; Right and Tab choose the next. |
 | features | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select action | Up/Down select a row; Page Up/Down move a page; Home/End choose the first/last action. |
-| features | `ENTER` | Run selected action | Run the selected action, or press its displayed key in the current workflow. |
+| features | `ENTER` | Run selected action | Run the selected action, or use its shortcut or alias in the current workflow. |
 | signals, signal_info, log, radio, capture, survey, aps, channels | `ESC` / `q` | Close panel | Return to the underlying view. |
 | signals, signal_info, radio, capture, help, survey, aps, channels | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row. |
 | signals, aps, channels | `ENTER` | Tune selected row | Tune the frozen selected signal, network or channel and close the panel. |
@@ -1704,7 +1705,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | features | `ESC` / `q` / `/` / `F2` | Close feature menu | Return to the view without running the selected action. |
 | features | `LEFT` / `RIGHT` / `TAB` / `SHIFT-TAB` | Change workflow | Left and Shift-Tab choose the previous workflow; Right and Tab choose the next. |
 | features | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select action | Up/Down select a row; Page Up/Down move a page; Home/End choose the first/last action. |
-| features | `ENTER` | Run selected action | Run the selected action, or press its displayed key in the current workflow. |
+| features | `ENTER` | Run selected action | Run the selected action, or use its shortcut or alias in the current workflow. |
 | signals, signal_info, log, radio, capture, rds, aircraft, aircraft_stats | `ESC` / `q` | Close panel | Return to the underlying view. |
 | signals, signal_info, radio, capture, help, rds, aircraft, aircraft_stats | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row. |
 | signals | `ENTER` | Tune selected row | Tune the frozen selected signal, network or channel and close the panel. |

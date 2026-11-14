@@ -5,7 +5,12 @@ import unittest
 from unittest.mock import patch
 
 from hog import actions
-from hog.radios import AIOV2_PROFILE, C5_PROFILE
+from hog.mediatek import PROFILE as MEDIATEK_PROFILE
+from hog.radios import AC1200_PROFILE, AIOV2_PROFILE, C5_PROFILE
+
+
+PROFILES = (C5_PROFILE, AIOV2_PROFILE, AC1200_PROFILE, MEDIATEK_PROFILE)
+OWNERS = ("main", "features", *actions.ORDINARY_PANELS, "airband", "vtx", "frequency")
 
 
 class ActionRegistryTests(unittest.TestCase):
@@ -59,15 +64,32 @@ class ActionRegistryTests(unittest.TestCase):
     def test_no_colliding_bindings_across_receivers_modes_and_owners(self):
         identities = [action.identity for action in actions.all_actions()]
         self.assertEqual(len(identities), len(set(identities)))
-        for profile in (C5_PROFILE, AIOV2_PROFILE):
+        for profile in PROFILES:
             for mode in profile.modes:
-                for owner in ("main", "features", *actions.ORDINARY_PANELS, "airband", "vtx", "frequency"):
+                for owner in OWNERS:
                     for continuous in (False, True):
                         context = actions.Snapshot(profile, mode, owner, continuous=continuous)
                         bindings = [key for action in actions.eligible_actions(context) for key in action.keys]
                         self.assertEqual(len(bindings), len(set(bindings)), (profile.key, mode, owner))
                         for key in bindings:
                             self.assertIsNotNone(actions.resolve(context, key))
+
+    def test_global_controls_survive_receiver_and_owner_filters(self):
+        for profile in PROFILES:
+            for mode in profile.modes:
+                for owner in OWNERS:
+                    with self.subTest(profile=profile.key, mode=mode, owner=owner):
+                        context = actions.Snapshot(profile, mode, owner)
+                        for key, identity in (("CTRL-L", "display.redraw"),
+                                              ("F10", "quit.global"), ("CTRL-C", "quit.global")):
+                            action = actions.resolve(context, key)
+                            self.assertIsNotNone(action, key)
+                            self.assertEqual(action.identity, identity)
+
+    def test_every_documented_action_has_an_executable_handler(self):
+        for action in actions.all_actions():
+            with self.subTest(action=action.identity):
+                self.assertTrue(callable(action.handler))
 
 
 class ActionDispatchTests(unittest.TestCase):

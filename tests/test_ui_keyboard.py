@@ -3,9 +3,11 @@
 import io
 import threading
 import unittest
+from unittest.mock import patch
 
 from hog.app import App
-from hog.radios import AIOV2_PROFILE
+from hog.mediatek import PROFILE as MEDIATEK_PROFILE
+from hog.radios import AC1200_PROFILE, AIOV2_PROFILE, C5_PROFILE
 from hog.screen import Screen
 
 
@@ -86,6 +88,48 @@ class SharedKeyboardTests(unittest.TestCase):
         scr.invalidate()
         scr.flush()
         self.assertEqual(out.getvalue(), original)
+
+    def test_global_controls_run_before_resize_receiver_wait_and_state_lock(self):
+        for profile, mode in ((C5_PROFILE, "LIVE"), (AIOV2_PROFILE, "FM"),
+                              (AC1200_PROFILE, "WIFI"), (MEDIATEK_PROFILE, "WIFI")):
+            for key in ("CTRL-L", "F10", "CTRL-C"):
+                for owner in (None, "help"):
+                    with self.subTest(profile=profile.key, key=key, owner=owner):
+                        app = self.app()
+                        app.state.profile = profile
+                        app.state.band, app.state.mode = profile.default_band, mode
+                        if owner:
+                            app.open_overlay(owner)
+                        panel = app.panel
+                        app.tune_entry = "121.5"
+                        app.tune_cursor = 2
+                        app.tune_error = "pending validation"
+                        app.scr.resize((30, 8))
+                        app.scr.put(0, 0, "cached frame")
+                        app.scr.flush()
+                        self.assertTrue(app.scr.prev)
+                        request = threading.Event()
+                        app._receiver_request = request
+                        app._receiver_keys.extend(("f", "9"))
+                        commands = list(app.engine.cmds.queue)
+                        with patch.object(app, "_apply_resize", side_effect=AssertionError("resize ran")), \
+                                patch.object(app, "_drain_receiver_keys", side_effect=AssertionError("queue drained")), \
+                                patch.object(app, "lock") as state_lock:
+                            state_lock.__enter__.side_effect = AssertionError("state lock acquired")
+                            app.handle_key(key)
+                        self.assertIs(app.panel, panel)
+                        self.assertEqual((app.tune_entry, app.tune_cursor, app.tune_error),
+                                         ("121.5", 2, "pending validation"))
+                        self.assertEqual((app.scr.w, app.scr.h), (30, 8))
+                        self.assertIs(app._receiver_request, request)
+                        self.assertEqual(list(app.engine.cmds.queue), commands)
+                        if key == "CTRL-L":
+                            self.assertEqual(app.scr.prev, [])
+                            self.assertEqual(list(app._receiver_keys), ["f", "9"])
+                            self.assertFalse(app.quit)
+                        else:
+                            self.assertTrue(app.quit)
+                            self.assertFalse(app._receiver_keys)
 
 
 if __name__ == "__main__":

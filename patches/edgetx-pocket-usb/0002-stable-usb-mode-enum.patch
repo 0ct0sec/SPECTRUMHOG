@@ -1,0 +1,34 @@
+Subject: [PATCH] Keep USB mode enum identical across bootloader and driver objects
+
+Base: RCSIM-Git/edgetx-crsf-vcp-fullduplex
+      4fc6a0c5c9460d0e41449eefb19dcc1ecfab1365
+License: GPL-2.0-only (see COPYING and the original EdgeTX file headers)
+
+Bootloader source removes USB_SERIAL, while shared USB driver objects retain
+it. Keep the enum definition invariant to satisfy C++ ODR under LTO, and move
+only the per-object menu limit into a C-compatible macro. Numeric mode IDs
+and each build context's USB_MAX_MODE value remain unchanged.
+
+diff --git a/radio/src/hal/usb_driver.h b/radio/src/hal/usb_driver.h
+index 2d31822..c225822 100644
+--- a/radio/src/hal/usb_driver.h
++++ b/radio/src/hal/usb_driver.h
+@@ -34,12 +34,15 @@ enum usbMode {
+   USB_MASS_STORAGE_MODE,
+   USB_SERIAL_MODE,
+   USB_DFU_MODE,
++};
++
++// Keep the mode type identical across firmware and bootloader objects.
++// This menu limit depends on the features enabled in the current object.
+ #if defined(USB_SERIAL)
+-  USB_MAX_MODE=USB_SERIAL_MODE,
++#define USB_MAX_MODE USB_SERIAL_MODE
+ #else
+-  USB_MAX_MODE=USB_MASS_STORAGE_MODE,
++#define USB_MAX_MODE USB_MASS_STORAGE_MODE
+ #endif
+-};
+ 
+ // Control line state bits
+ #define CTRL_LINE_STATE_DTR (1 << 0)

@@ -108,6 +108,16 @@ class WireTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             crsf.unpack_channels(b"\0" * 21)
 
+    def test_channel_destination_is_explicit_without_changing_module_default(self):
+        module = crsf.channels_frame()
+        for address in (crsf.ADDRESS_RADIO, 0xC8):
+            trainer = crsf.channels_frame(address=address)
+            self.assertEqual(trainer, bytes((address,)) + module[1:])
+        self.assertEqual(module[0], crsf.ADDRESS_MODULE)
+        for invalid in (-1, 256, True, 234.0):
+            with self.subTest(address=invalid), self.assertRaises(ValueError):
+                crsf.channels_frame(address=invalid)
+
 
 class TelemetryTests(unittest.TestCase):
     def test_battery_units_capacity_and_signed_current(self):

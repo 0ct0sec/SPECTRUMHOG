@@ -37,8 +37,9 @@ def _serial_port(port, baudrate):
     import serial
 
     # Do not toggle boot/reset pins on a transmitter when opening its bridge.
-    stream = serial.Serial(port=None, baudrate=baudrate, timeout=0,
-                           write_timeout=0.1, exclusive=True)
+    stream = serial.Serial(port=None, baudrate=baudrate, bytesize=8, parity="N", stopbits=1,
+                           timeout=0, write_timeout=0.1, exclusive=True,
+                           xonxoff=False, rtscts=False, dsrdtr=False)
     stream.dtr = False
     stream.rts = False
     stream.port = port
@@ -53,11 +54,22 @@ def _serial_port(port, baudrate):
 class ElrsLink:
     """One explicitly opened port; failures never reconnect or bind by themselves."""
 
+    transport = "module-bridge"
+    supports_bind = True
+    baudrates = (400000, 420000)
+    _port_label = "ELRS bridge"
+    _configured_detail = "Press c to open the configured CRSF bridge."
+    _unconfigured_detail = "Set --elrs-port to a CRSF bridge; C5 spectrum USB is not that bridge."
+    _connecting_detail = "Opening CRSF bridge; throttle and AUX1 requested low."
+    _closing_detail = "CRSF bridge is still closing; reconnect is blocked."
+    _stopped_detail = "CRSF output stopped; no flight or landing command was sent."
+    _thread_name = "hog-elrs"
+
     def __init__(self, port=None, baudrate=400000, *, serial_factory=None, clock=None):
         if port is not None and (not isinstance(port, str) or not port or "\0" in port):
-            raise ValueError("ELRS bridge needs a non-empty serial path")
-        if type(baudrate) is not int or baudrate not in (400000, 420000):
-            raise ValueError("ELRS bridge baud must be 400000 or 420000")
+            raise ValueError(self._port_label + " needs a non-empty serial path")
+        if type(baudrate) is not int or baudrate not in self.baudrates:
+            raise ValueError(self._port_label + " baud must be " + " or ".join(map(str, self.baudrates)))
         self.port = port or ""
         self.baudrate = baudrate
         self._factory = serial_factory or _serial_port
@@ -65,8 +77,9 @@ class ElrsLink:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = None
+        self._closing = False
         self._status = "disconnected" if self.port else "unconfigured"
-        self._detail = ("Press c to open the configured CRSF bridge." if self.port else
+        self._detail = (self._configured_detail if self.port else
                         "No ELRS serial port selected.")
         self._reset_session()
 
@@ -83,31 +96,35 @@ class ElrsLink:
     def connect(self):
         with self._lock:
             if not self.port:
-                self._detail = "Set --elrs-port to a CRSF bridge; C5 spectrum USB is not that bridge."
+                self._detail = self._unconfigured_detail
                 return
-            if self._thread is not None and self._thread.is_alive():
+            if self._closing or (self._thread is not None and self._thread.is_alive()):
                 return
             self._reset_session()
             self._stop.clear()
             self._status = "connecting"
-            self._detail = "Opening CRSF bridge; throttle and AUX1 requested low."
-            self._thread = threading.Thread(target=self._run, name="hog-elrs", daemon=True)
+            self._detail = self._connecting_detail
+            self._thread = threading.Thread(target=self._run, name=self._thread_name, daemon=True)
             self._thread.start()
 
     def close(self):
-        self._stop.set()
         with self._lock:
+            if self._closing:
+                return
+            self._closing = True
+            self._stop.set()
             thread = self._thread
             self._bind_pending = False
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=0.5)
         with self._lock:
+            self._closing = False
             if thread is not None and thread.is_alive():
                 self._status = "error"
-                self._detail = "CRSF bridge is still closing; reconnect is blocked."
+                self._detail = self._closing_detail
             else:
                 self._status = "disconnected" if self.port else "unconfigured"
-                self._detail = ("CRSF output stopped; no flight or landing command was sent." if self.port else
+                self._detail = (self._stopped_detail if self.port else
                                 "No ELRS serial port selected.")
 
     def bind(self):
@@ -135,6 +152,8 @@ class ElrsLink:
             def fresh(stamp):
                 return live and stamp is not None and 0 <= now - stamp < STALE_SECONDS
             return {
+                "transport": self.transport,
+                "capabilities": {"bind": self.supports_bind, "telemetry": True},
                 "status": self._status, "detail": self._detail,
                 "port": self.port, "baudrate": self.baudrate,
                 "frames_rx": self._frames_rx, "frames_tx": self._frames_tx,
@@ -179,6 +198,8 @@ class ElrsLink:
             # not make the newly opened link appear fresh.
             stream.reset_input_buffer()
             with self._lock:
+                if self._stop.is_set():
+                    return
                 self._status = "connected"
                 self._detail = "Bridge open; awaiting CRSF replies. Output: throttle/AUX low."
             channels = crsf.channels_frame()

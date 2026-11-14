@@ -1,0 +1,79 @@
+Subject: [PATCH] Reject short USB channel frames and release trainer before serial teardown
+
+Base: RCSIM-Git/edgetx-crsf-vcp-fullduplex
+      4fc6a0c5c9460d0e41449eefb19dcc1ecfab1365
+License: GPL-2.0-only (see COPYING and the original EdgeTX file headers)
+
+The length guard and RX callback ordering follow the fixes reviewed in
+EdgeTX PR 7630, head cab4337890baa8f6da7c7729d434c1c80e5bc06a.
+For this older RCSIM tree, release its telemetry mirror alongside trainer RX
+before driver teardown. Other serial modes retain their existing lifecycle.
+
+diff --git a/radio/src/crsf_trainer.cpp b/radio/src/crsf_trainer.cpp
+index c34b181..1bcdf84 100644
+--- a/radio/src/crsf_trainer.cpp
++++ b/radio/src/crsf_trainer.cpp
+@@ -41,6 +41,9 @@
+ //
+ #define CRSF_MIN_FRAME_LEN 3
+ 
++// type + 16 packed 11-bit channels (22 bytes) + CRC
++#define CRSF_CHANNELS_FRAME_LEN 24
++
+ static uint8_t _crsf_buf[TELEMETRY_RX_PACKET_SIZE];
+ static uint8_t _crsf_len = 0;
+ 
+@@ -108,7 +111,8 @@ void crsfTrainerReceiveData(uint8_t* data, uint32_t len)
+ 
+     if (_crsf_len < pkt_len) continue;  // incomplete, wait for more bytes
+ 
+-    if (_checkCRC(_crsf_buf) && _crsf_buf[2] == CHANNELS_ID) {
++    if (_checkCRC(_crsf_buf) && _crsf_buf[2] == CHANNELS_ID &&
++        _crsf_buf[1] >= CRSF_CHANNELS_FRAME_LEN) {
+       // Fills trainerInput[] and resets the trainer validity timer
+       crossfireProcessChannelsFrame(_crsf_buf);
+     }
+@@ -139,10 +143,10 @@ void crsfTrainerStop()
+   auto drv = _crsf_drv;
+   auto ctx = _crsf_ctx;
+ 
++  // Release the RX stream before clearing its assembler state.
++  if (drv && drv->setReceiveCb) drv->setReceiveCb(ctx, nullptr);
++
+   _crsf_drv = nullptr;
+   _crsf_ctx = nullptr;
+   _crsf_len = 0;
+-
+-  // Release the RX stream, so the next user of the port gets it
+-  if (drv && drv->setReceiveCb) drv->setReceiveCb(ctx, nullptr);
+ }
+diff --git a/radio/src/serial.cpp b/radio/src/serial.cpp
+index f093634..a1b129d 100644
+--- a/radio/src/serial.cpp
++++ b/radio/src/serial.cpp
+@@ -457,6 +457,12 @@ void serialInit(uint8_t port_nr, int mode)
+   if (!port) return;
+ 
+   if (state->port) {
++#if defined(CROSSFIRE) && !defined(BOOT)
++    // Both trainer RX and the RCSIM telemetry mirror own this USB context.
++    // Release them before the driver deinitialises it.
++    if (state->mode == UART_MODE_CRSF_TRAINER)
++      serialSetCallBacks(state->mode, nullptr, nullptr);
++#endif
+     auto drv = state->port->uart;
+     if (drv && drv->deinit && state->usart_ctx) {
+       drv->deinit(state->usart_ctx);
+@@ -563,6 +569,12 @@ void serialStop(uint8_t port_nr)
+   if (!state) return;
+ 
+   if (state->port) {
++#if defined(CROSSFIRE) && !defined(BOOT)
++    // Both trainer RX and the RCSIM telemetry mirror own this USB context.
++    // Release them before the driver deinitialises it.
++    if (state->mode == UART_MODE_CRSF_TRAINER)
++      serialSetCallBacks(state->mode, nullptr, nullptr);
++#endif
+     auto port = state->port;
+     auto drv = port->uart;
+     if (drv && drv->deinit) {

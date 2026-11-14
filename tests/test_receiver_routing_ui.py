@@ -405,6 +405,7 @@ class SnapshotLaunchTests(unittest.TestCase):
                 app = Mock(state=State())
                 with patch("hog.app.App", return_value=app), patch("hog.mediatek.MediaTekRadio") as radio, \
                         patch("hog.aiov2.device_count", return_value=detected), \
+                        patch("hog.proto.find_port", return_value=None), \
                         patch("hog.aiov2.AIOV2Radio") as aio:
                     self.assertEqual(main(["--frames", "1", "--radio", "mediatek", "--wifi-interface", "wlan9",
                                            *extra]), 0)

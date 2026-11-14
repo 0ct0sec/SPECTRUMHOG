@@ -577,10 +577,15 @@ static unsigned DM_ATTR vf_lines(vf_t *s, unsigned nb, uint32_t t0_16, uint8_t *
     for (;;) {
         int64_t pl = s->pred - s->blk0;
         if (pl + defer >= nb16) break;                   /* edge search needs the next block / window */
+        /* Horizontal sync alone cannot validate field position forever.
+         * Allow four missed field intervals for sparse capture/gaps, then
+         * withhold line numbers until another vertical pulse is measured. */
+        if (s->vlocked && s->since_vs > 2 * nlines) { s->vlocked = 0; s->vs_bad = 0; }
         if (pl < -act0) {                                  /* line fell into the gap */
             s->pred += T; s->line_ctr++; s->lines++; s->prev_seen = 0;
             if (s->vlocked) s->lineno = s->lineno % nlines + 1;
-            s->since_vs++; continue;
+            if (s->since_vs <= 2 * nlines) s->since_vs++;
+            continue;
         }
         int32_t re8 = 0, rlen = 0, pb = (int32_t)(pl >> 16);   /* first run >= 1.6 us (or open) starting inside +-W */
         int found = vf_run_in(s->bins, nb, s->pol, t4, pb - 3, pb + 4, 8, &re8, &rlen);
@@ -650,7 +655,7 @@ static unsigned DM_ATTR vf_lines(vf_t *s, unsigned nb, uint32_t t0_16, uint8_t *
         if (s->vc && s->src) vc_line(s, e, flags, t0_16);         /* colour (PARLIO windows only, see vf_block_p8) */
         s->pred = s->blk0 + e + T; s->line_ctr++;
         if (s->vlocked) s->lineno = s->lineno % nlines + 1;
-        s->since_vs++;
+        if (s->since_vs <= 2 * nlines) s->since_vs++;
         if (s->miss_run > 48) { s->locked = 0; s->vlocked = 0; s->relocks++; break; }
     }
     uint32_t c2 = DM_CYC();

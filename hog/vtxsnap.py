@@ -61,10 +61,23 @@ class LineEvidence:
 
 def channelise(iq: np.ndarray, sample_rate_hz: float, offset_hz: float) -> tuple:
     """Shift one carrier to zero and reduce the rate; returns (samples, rate)."""
+    rate = sample_rate_hz / DECIMATION
+    if len(iq) < DECIMATION:
+        return np.empty(0, dtype=np.complex128), rate
     n = np.arange(len(iq))
     shifted = (iq - iq.mean()) * np.exp(-2j * np.pi * offset_hz / sample_rate_hz * n)
-    usable = len(shifted) - len(shifted) % DECIMATION
-    return shifted[:usable].reshape(-1, DECIMATION).mean(axis=1), sample_rate_hz / DECIMATION
+    # A four-sample average barely attenuates neighbouring video carriers:
+    # after decimation their FM sync can alias onto the selected preset.
+    # Retain the video band and roll off before the new Nyquist frequency
+    # (7 to 9 MHz at 80 MS/s), then take one sample in four. The smooth
+    # transition limits ringing at each finite capture's boundaries.
+    frequencies = np.abs(np.fft.fftfreq(len(shifted), 1.0 / sample_rate_hz))
+    nyquist = rate / 2.0
+    transition = np.clip((0.9 * nyquist - frequencies) / (0.2 * nyquist), 0.0, 1.0)
+    response = 0.5 - 0.5 * np.cos(np.pi * transition)
+    filtered = np.fft.ifft(np.fft.fft(shifted) * response)
+    usable = len(filtered) - len(filtered) % DECIMATION
+    return filtered[:usable:DECIMATION], rate
 
 
 def discriminate(samples: np.ndarray, rate_hz: float) -> np.ndarray:

@@ -1129,6 +1129,20 @@ class WorkspaceEngineTests(unittest.TestCase):
         self.assertTrue(engine._apply("vtx_close", ()))
         self.assertEqual(state.mode, "WIFI")
 
+    def test_video_steps_follow_the_video_window_and_preserve_fractional_offset(self):
+        for mhz, delta, expected in ((5040.0, -1, 5040.0), (5040.0, 1, 5041.0),
+                                     (5960.0, 1, 5960.0), (5960.0, -1, 5959.0),
+                                     (5658.125, 1, 5659.125), (5658.125, -1, 5657.125)):
+            with self.subTest(mhz=mhz, delta=delta):
+                engine, state, radio = self.engine("VTX")
+                self.assertTrue(engine._apply("tune", (mhz,)))
+                state.vtx_snapshot = video.VideoSnapshot(locked=True)
+                self.assertTrue(engine._apply("vtx_step", (delta,)))
+                self.assertEqual((state.mode, state.centre_mhz, state.vtx_frequency),
+                                 ("VTX", expected, expected))
+                self.assertIsNone(state.vtx_snapshot)
+                self.assertFalse(state.vtx_scanning)
+
     def test_a_band_key_leaves_the_tables_and_the_video_view_for_the_panorama(self):
         for mode, band in (("WIFI", "5"), ("BLE", "5"), ("VTX", "5"), ("WIFI", "2.4")):
             with self.subTest(mode=mode, band=band):

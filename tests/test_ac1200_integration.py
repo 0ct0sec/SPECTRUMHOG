@@ -18,6 +18,7 @@ class WiFiLaunchTests(unittest.TestCase):
         app = Mock(state=State())
         with patch("hog.app.App", return_value=app) as make, \
                 patch("hog.aiov2.device_count", return_value=rtl), \
+                patch("hog.proto.find_port", return_value=None), \
                 patch("hog.ac1200.find_interface", return_value=interface), \
                 patch("hog.ac1200.AC1200Radio") as radio:
             self.assertEqual(main(["--frames", "1", *arguments]), 0)

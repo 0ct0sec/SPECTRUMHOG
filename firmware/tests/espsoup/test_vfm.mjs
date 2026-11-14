@@ -65,11 +65,11 @@ function activeRow(st, L) {
   if (L >= st.f2[0] && L <= st.f2[1]) return { row: L - st.f2[0], rows: st.f2[1] - st.f2[0] + 1 };
   return null;
 }
-function composite(stName, t) {
+function composite(stName, t, vertical = true) {
   const st = STD[stName], frame = st.lines * st.T;
   t = ((t % frame) + frame) % frame;
   const idx = Math.floor(t / st.T), L = idx + 1, tl = t - idx * st.T, half = st.T / 2;
-  const hv = halves(stName, L), h = tl < half ? 0 : 1, th = tl - h * half, c = hv[h];
+  const hv = vertical ? halves(stName, L) : 'S-', h = tl < half ? 0 : 1, th = tl - h * half, c = hv[h];
   if (c === 'B') return th < half - 4.7e-6 ? -0.3 : 0;
   if (c === 'E') return th < 2.35e-6 ? -0.3 : 0;
   if (c === '-' && hv[0] !== 'S') return 0;
@@ -80,8 +80,9 @@ function composite(stName, t) {
 }
 
 // ---- generator: FM video -> device dump words ----
-function genVideoWords({ std = 'PAL', fs = 20e6, seconds = 0.1, off = 1e6, dev = 3e6, snrDb = 25, seed = 1, polarity = 1, amp = 0.35, T0 = 0.0123, ppm = 0 }) {
+function genVideoWords({ std = 'PAL', fs = 20e6, seconds = 0.1, off = 1e6, dev = 3e6, snrDb = 25, seed = 1, polarity = 1, amp = 0.35, T0 = 0.0123, ppm = 0, verticalGap = null }) {
   const st = STD[std], r = rng(seed), N = Math.round(seconds * fs), kc = 1 + ppm * 1e-6;   // kc: transmitter clock vs receiver
+  const sample = t => composite(std, (T0 + t) * kc, !verticalGap || t < verticalGap[0] || t >= verticalGap[1]);
   const sig = 0.05e-6 * fs, H = Math.ceil(4 * sig), taps = [];
   let tsum = 0; for (let k = -H; k <= H; k++) { const w = Math.exp(-0.5 * (k / sig) ** 2); taps.push(w); tsum += w; }
   let vref = 0; const nref = 6400;
@@ -89,11 +90,11 @@ function genVideoWords({ std = 'PAL', fs = 20e6, seconds = 0.1, off = 1e6, dev =
   vref /= nref;
   const k = 2 * dev, words = new Uint32Array(N), iq = new Float32Array(2 * N);
   const ring = new Float64Array(taps.length);
-  for (let j = 0; j < taps.length - 1; j++) ring[j] = composite(std, (T0 + (j - H) / fs) * kc);
+  for (let j = 0; j < taps.length - 1; j++) ring[j] = sample((j - H) / fs);
   let ph = r() * 2 * Math.PI;
   const nsd = amp * 10 ** (-snrDb / 20) / Math.SQRT2;
   for (let n = 0; n < N; n++) {
-    ring[(n + taps.length - 1) % taps.length] = composite(std, (T0 + (n + H) / fs) * kc);
+    ring[(n + taps.length - 1) % taps.length] = sample((n + H) / fs);
     let v = 0; for (let j = 0; j < taps.length; j++) v += taps[j] * ring[(n + j) % taps.length];
     v /= tsum;
     ph += 2 * Math.PI * (off + polarity * k * (v - vref)) / fs;
@@ -290,6 +291,22 @@ for (const [nm, fsr, D, dev] of [['pal20_clean_d2', 20e6, 2, 3e6], ['pal20_clean
   check('PARLIO PAL 12 dB SNR (40 MHz noise band): MAE < 12, line numbers exact', w.mae < 12 && w.lnOff === 0 && w.lnBad === 0, `MAE ${w.mae.toFixed(2)} off ${w.lnOff} bad ${w.lnBad}`);
   const ov = scenario('p8_pal_overrun', { std: 'PAL', fs: 40e6, seconds: 0.2, off: 1e6, dev: 3e6, snrDb: 25, seed: 35 }, { words: 8192, gapUs: 204.8, px: 128, sel: 1, p8: { lsb: 5 } });
   check('PARLIO with ring overruns (one 8192-byte block lost each time): line numbers still exact', ov.lnOff === 0 && ov.lnBad === 0 && ov.mae < 8, `MAE ${ov.mae.toFixed(2)} off ${ov.lnOff} bad ${ov.lnBad} ${ov.lps.toFixed(0)}/s`);
+}
+// Horizontal sync can survive after vertical sync disappears. Old line numbering
+// must expire, including at the UI's actual 256-pixel / 800 kB/s settings, and
+// recover once vertical pulses return. A short missed field remains tolerable.
+for (const std of ['PAL', 'NTSC']) {
+  const r = scenario(`${std.toLowerCase()}_vertical_loss`,
+    { std, seconds: 0.34, seed: 48, verticalGap: [0.08, 0.24] },
+    { px: 256, rate: 800000 });
+  const at = (start, end) => r.lines.filter(l => l.t16 / 16e6 >= start && l.t16 / 16e6 < end);
+  const before = at(0.04, 0.08), shortGap = at(0.08, 0.10), expired = at(0.18, 0.24), recovered = at(0.29, 0.34);
+  check(`${std}: initial vertical lock`, before.filter(l => l.flags & 8).length >= 8);
+  check(`${std}: one missing field retains vertical lock`, shortGap.filter(l => l.flags & 8).length >= 8);
+  check(`${std}: continuing horizontal sync cannot retain expired line numbers`,
+    expired.filter(l => l.flags & 1).length >= 8 && expired.every(l => !(l.flags & 8) && l.line === 0),
+    `${expired.length} rows, ${expired.filter(l => l.flags & 8).length} numbered`);
+  check(`${std}: vertical lock recovers after pulses return`, recovered.filter(l => l.flags & 8).length >= 8);
 }
 console.log(failures ? `${failures} FAILED` : 'all VFM tests passed');
 process.exit(failures ? 1 : 0);

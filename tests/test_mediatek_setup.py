@@ -112,6 +112,21 @@ class SetupTests(unittest.TestCase):
         (build / "driver/mt76.o").write_bytes(b"an object file no session loads")
         return build
 
+    def test_build_uses_native_aql_helper_only_when_target_kernel_exports_it(self):
+        for symbols, native in (("0x1234\tieee80211_txq_aql_pending\tnet/mac80211/mac80211\tEXPORT_SYMBOL\n", True),
+                                ("0x1234\tieee80211_txq_airtime_check\tnet/mac80211/mac80211\tEXPORT_SYMBOL\n", False),
+                                ("0x1234\tieee80211_txq_aql_pending_other\tother\tEXPORT_SYMBOL\n", False)):
+            with self.subTest(native=native, symbols=symbols), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(setup, "source_check"), patch.object(setup, "compiler_check"), \
+                    patch.object(setup.subprocess, "run") as execute:
+                root = Path(tmp)
+                (root / "Module.symvers").write_text(symbols)
+                setup.build(SimpleNamespace(source=root, kernel_build=root, cc="gcc", jobs=2, modpost=None))
+                command = execute.call_args.args[0]
+                flags = next(arg for arg in command if arg.startswith("KCFLAGS="))
+                self.assertEqual("-DMT76_HAVE_IEEE80211_TXQ_AQL_PENDING" in flags, native)
+                self.assertIn("compat-mt7921.h", flags)
+
     def test_keep_copies_only_what_a_session_loads(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(setup, "source_check") as checked, \
                 patch.object(setup, "PATCHED_SHA256", setup.sha256(b"patched firmware")):

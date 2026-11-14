@@ -30,6 +30,13 @@ class EspsoupC5Dsp(unittest.TestCase):
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn('PASS', run.stdout)
 
+    def test_discriminator_preserves_wrapped_phase_steps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = subprocess.run([self.build(tmp, 'discriminator_host_test.c', 'discriminator')],
+                                 capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn('PASS', run.stdout)
+
     @unittest.skipUnless(shutil.which('node'), 'node unavailable')
     def test_vfm_and_gfsk_demodulators(self):
         with tempfile.TemporaryDirectory() as tmp:

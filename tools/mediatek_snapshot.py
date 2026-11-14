@@ -174,9 +174,16 @@ def build(args) -> dict:
     source = args.source.resolve(strict=True)
     source_check(source, patched=True)
     compiler = compiler_check(args.cc, args.kernel_build)
+    cflags = f"-include linux/version.h -include {source / 'driver/compat-mt7921.h'}"
+    # The pinned shim predates this helper. Use the target kernel's exports,
+    # not its version: vendor kernels can backport mac80211 APIs.
+    symbols = (args.kernel_build / "Module.symvers").read_text()
+    if any(len(fields := line.split()) >= 2 and fields[1] == "ieee80211_txq_aql_pending"
+           for line in symbols.splitlines()):
+        cflags += " -DMT76_HAVE_IEEE80211_TXQ_AQL_PENDING"
     command = ["make", f"-j{args.jobs}", "-C", str(args.kernel_build),
                f"M={source / 'driver'}", f"CC={args.cc}", "modules",
-               f"KCFLAGS=-include linux/version.h -include {source / 'driver/compat-mt7921.h'}"]
+               f"KCFLAGS={cflags}"]
     if args.modpost:
         command.append(f"MODPOST={args.modpost.resolve(strict=True)}")
     command.extend(f"CONFIG_{name}=m" for name in BUILD_CONFIG)

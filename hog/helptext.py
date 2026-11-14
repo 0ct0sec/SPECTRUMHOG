@@ -210,7 +210,15 @@ def context_lines(context):
         lines += [('HELP NAVIGATION', theme.OVERLAY_TITLE)]
         lines += control_lines(replace(context, owner='help'))
     lines += [('NOTES', theme.OVERLAY_TITLE)]
-    if context.wifi_enabled and context.owner in ('survey', 'aps'):
+    if context.owner == 'elrs':
+        lines += ["The stock Air65 II needs a separate 2.4 GHz ELRS transmitter and a compatible bidirectional CRSF USB bridge. The C5 spectrum firmware cannot send ELRS.",
+                  "Set --elrs-port PATH, then connect explicitly with c. A module's USB socket may support flashing only; ordinary UART wiring is not automatically a half-duplex CRSF bridge.",
+                  "Remove props and verify AETR channel order with AUX1 ARM-high before connecting. Output stays at neutral sticks, minimum throttle and AUX1 low; there is no arming or flight control.",
+                  "Put the receiver in bind mode before pressing b. A transmitted bind request is not proof of pairing or drone identity.",
+                  "Missing telemetry remains not received. Each received field carries its own age; STALE means the value is retained without fresh evidence.",
+                  "The stock Air65 II has no supported automatic takeoff or landing here. ELRS telemetry alone provides no measured height or position control.",
+                  "Esc closes this panel and keeps the link running. d disconnects; exiting the application also closes the link."]
+    elif context.wifi_enabled and context.owner in ('survey', 'aps'):
         lines += [note.replace("One scan runs at startup.", "Use --survey to scan at startup.").replace("Press 5", "Press U")
                   for note in AC1200_NOTES]
     elif context.owner == 'airband':
@@ -241,17 +249,17 @@ def reference_contexts(profile, *, wifi_enabled=False):
             continue  # The video controller owns its input.
         yield mode, Snapshot(profile=profile, mode=mode, band=profile.default_band, wifi_enabled=wifi_enabled)
     if profile.key == 'ac1200':
-        for owner in ('features', 'log', 'radio', 'survey', 'aps', 'details', 'help'):
+        for owner in ('features', 'log', 'radio', 'survey', 'aps', 'details', 'elrs', 'help'):
             yield owner, Snapshot(profile=profile, mode='WIFI', owner=owner, band=profile.default_band)
         return
     if profile.key == 'mediatek':
         for owner in ('features', 'signals', 'signal_info', 'log', 'radio', 'capture', 'survey', 'aps',
-                      'details', 'help', 'frequency'):
+                      'details', 'elrs', 'help', 'frequency'):
             yield owner, Snapshot(profile=profile, mode='LIVE', owner=owner, band=profile.default_band)
         yield 'vtx', Snapshot(profile=profile, mode='VTX', owner='vtx', band=profile.default_band)
         return
     ordinary = [('features', 'PANO'), ('signals', 'LIVE'), ('signal_info', 'LIVE'),
-                ('log', 'LIVE'), ('radio', 'LIVE'), ('capture', 'LIVE'), ('help', 'LIVE')]
+                ('log', 'LIVE'), ('radio', 'LIVE'), ('capture', 'LIVE'), ('elrs', 'LIVE'), ('help', 'LIVE')]
     ordinary += ([('rds', 'FM'), ('aircraft', 'ADSB'), ('aircraft_stats', 'ADSB'), ('airband', 'ADSB')]
                  if profile.key == 'aiov2' else [('survey', 'WIFI'), ('aps', 'WIFI'), ('channels', 'LIVE'), ('vtx', 'VTX')])
     if wifi_enabled:

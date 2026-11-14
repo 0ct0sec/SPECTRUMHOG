@@ -175,6 +175,23 @@ about 90 to 96 % of the signal. It is receive only. Gain is an uncalibrated
 PHY table index, so levels are relative, not dBm. The stock XIAO antenna is a
 2.4 GHz part; use a dual-band antenna on the U.FL connector for 5 GHz work.
 
+## ELRS drone setup and telemetry
+
+Press `F8` for the Air65 II Champion bench-link panel, or launch it with
+`/usr/bin/python3 -m hog --demo --elrs` to inspect setup without hardware.
+With an external 2.4 GHz ELRS transmitter and compatible bidirectional CRSF
+bridge, `--elrs-port PATH` configures binding and telemetry. The panel opens
+the bridge only when you press `c`; `b` requests transmitter binding and `d`
+disconnects. Output stays at minimum throttle with all auxiliary channels
+low. Remove props and verify AETR/AUX1-high arming before connecting.
+
+The C5 and AC1200 chips can transmit their supported Wi-Fi/Bluetooth signals,
+but their current project interfaces cannot transmit ELRS. The stock drone
+also lacks the sensing needed for reliable automatic takeoff and landing;
+this feature does not arm or fly it. See the [ELRS setup guide](docs/elrs.md)
+for the hardware distinction, bridge requirements, telemetry limits and
+remaining hardware validation. `--demo` rejects a real ELRS bridge port.
+
 ## AC1200 Wi-Fi survey
 
 The [HackerGadgets AC1200](https://hackergadgets.com/products/ac1200-usb-c-wifi-card)
@@ -1562,8 +1579,9 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, BLE, vtx | `SPACE` | Pause reception | Pause or resume receiver acquisition. |
 | PANO, LIVE, BLE, WIFI | `c` | Capture I/Q | Review then save one I/Q snapshot (SigMF); briefly stops streams. |
 | PANO, LIVE, BLE, WIFI | `l` | Event log | Inspect recent receiver events and errors. |
-| PANO, LIVE, BLE, WIFI, features, signals, signal_info, log, radio, capture, survey, aps, channels, vtx | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
+| PANO, LIVE, BLE, WIFI, features, signals, signal_info, log, radio, capture, elrs, survey, aps, channels, vtx | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
 | PANO, LIVE, BLE, WIFI | `q` | Quit | Close the application and release the receiver. |
+| PANO, LIVE, BLE, WIFI | `F8` | ELRS drone setup | Open Air65 II bench binding and telemetry; needs a separate ELRS TX and CRSF bridge. |
 | All contexts | `F10` / `CTRL-C` | Quit from any context | Close the application, including from panels and frequency entry. |
 | All contexts | `CTRL-L` | Redraw screen | Repaint the terminal from any view; keep reception, selection and pending input. |
 | PANO, LIVE, BLE, WIFI | `/` / `F2` | Feature menu | Browse grouped controls for the active receiver. |
@@ -1577,8 +1595,8 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | features | `LEFT` / `RIGHT` / `TAB` / `SHIFT-TAB` | Change workflow | Left and Shift-Tab choose the previous workflow; Right and Tab choose the next. |
 | features | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select action | Up/Down select a row; Page Up/Down move a page; Home/End choose the first/last action. |
 | features | `ENTER` | Run selected action | Run the selected action, or use its shortcut or alias in the current workflow. |
-| signals, signal_info, log, radio, capture, survey, aps, channels | `ESC` / `q` | Close panel | Return to the underlying view. |
-| signals, signal_info, radio, capture, help, survey, aps, channels | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row. |
+| signals, signal_info, log, radio, capture, elrs, survey, aps, channels | `ESC` / `q` | Close panel | Return to the underlying view. |
+| signals, signal_info, radio, capture, elrs, help, survey, aps, channels | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row. |
 | signals, aps, channels | `ENTER` | Tune selected row | Tune the frozen selected signal, network or channel and close the panel. |
 | signals | `i` | Carrier type evidence | Inspect the selected signal's measured evidence; return to the same list. |
 | signals | `6` | Video at selected signal | Open video at the selected signal's frequency; requires C5. |
@@ -1589,6 +1607,9 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | radio | `l` | Toggle LED | Toggle the receiver's indicator LED. |
 | radio | `S` | Survey settings | Open the saved survey settings. |
 | capture | `ENTER` | Capture I/Q | Save one I/Q snapshot at the displayed settings (SigMF). |
+| elrs | `c` | Connect ELRS bridge | Props off; verify AETR and AUX1 ARM-high. Open the configured bridge and send disarmed bench channels. |
+| elrs | `d` | Disconnect ELRS bridge | Stop outgoing channels and close the ELRS serial port. |
+| elrs | `b` | Request ELRS binding | Put the receiver in bind mode, then request binding from the responding TX; this does not confirm pairing. |
 | help | `ESC` / `q` | Close panel | Restore the retained parent panel, or return to the main view. Help keys do not nest help. |
 | help | `ENTER` | Close panel | Restore the retained parent panel, or return to the main view. |
 | survey | `b` / `d` / `LEFT` / `RIGHT` | Survey settings | b cycles bands; Left/Right choose a channel; d cycles dwell time. |
@@ -1664,8 +1685,9 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, FM, NFM, AM, ADSB, airband | `SPACE` | Pause reception | Pause or resume receiver acquisition. |
 | PANO, LIVE, FM, NFM, AM, ADSB | `c` | Capture I/Q | Review then save one I/Q snapshot (SigMF); briefly stops streams. |
 | PANO, LIVE, FM, NFM, AM, ADSB | `l` | Event log | Inspect recent receiver events and errors. |
-| PANO, LIVE, FM, NFM, AM, ADSB, features, signals, signal_info, log, radio, capture, rds, aircraft, aircraft_stats | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
+| PANO, LIVE, FM, NFM, AM, ADSB, features, signals, signal_info, log, radio, capture, elrs, rds, aircraft, aircraft_stats | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
 | PANO, LIVE, FM, NFM, AM, ADSB | `q` | Quit | Close the application and release the receiver. |
+| PANO, LIVE, FM, NFM, AM, ADSB | `F8` | ELRS drone setup | Open Air65 II bench binding and telemetry; needs a separate ELRS TX and CRSF bridge. |
 | All contexts | `F10` / `CTRL-C` | Quit from any context | Close the application, including from panels and frequency entry. |
 | All contexts | `CTRL-L` | Redraw screen | Repaint the terminal from any view; keep reception, selection and pending input. |
 | PANO, LIVE, FM, NFM, AM, ADSB | `/` / `F2` | Feature menu | Browse grouped controls for the active receiver. |
@@ -1706,8 +1728,8 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | features | `LEFT` / `RIGHT` / `TAB` / `SHIFT-TAB` | Change workflow | Left and Shift-Tab choose the previous workflow; Right and Tab choose the next. |
 | features | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select action | Up/Down select a row; Page Up/Down move a page; Home/End choose the first/last action. |
 | features | `ENTER` | Run selected action | Run the selected action, or use its shortcut or alias in the current workflow. |
-| signals, signal_info, log, radio, capture, rds, aircraft, aircraft_stats | `ESC` / `q` | Close panel | Return to the underlying view. |
-| signals, signal_info, radio, capture, help, rds, aircraft, aircraft_stats | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row. |
+| signals, signal_info, log, radio, capture, elrs, rds, aircraft, aircraft_stats | `ESC` / `q` | Close panel | Return to the underlying view. |
+| signals, signal_info, radio, capture, elrs, help, rds, aircraft, aircraft_stats | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row. |
 | signals | `ENTER` | Tune selected row | Tune the frozen selected signal, network or channel and close the panel. |
 | signals | `i` | Carrier type evidence | Inspect the selected signal's measured evidence; return to the same list. |
 | signal_info | `ENTER` | Return to signals | Restore the original signal list, selection and scroll position. |
@@ -1715,6 +1737,9 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | log | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down and Page Up/Down browse a frozen event log; Home goes to its start. End loads the latest events and resumes following. |
 | radio | `r` | Refresh diagnostics | Request receiver status again; briefly stops streams. |
 | capture | `ENTER` | Capture I/Q | Save one I/Q snapshot at the displayed settings (SigMF). |
+| elrs | `c` | Connect ELRS bridge | Props off; verify AETR and AUX1 ARM-high. Open the configured bridge and send disarmed bench channels. |
+| elrs | `d` | Disconnect ELRS bridge | Stop outgoing channels and close the ELRS serial port. |
+| elrs | `b` | Request ELRS binding | Put the receiver in bind mode, then request binding from the responding TX; this does not confirm pairing. |
 | help | `ESC` / `q` | Close panel | Restore the retained parent panel, or return to the main view. Help keys do not nest help. |
 | help | `ENTER` | Close panel | Restore the retained parent panel, or return to the main view. |
 | aircraft | `[` / `]` / `{` / `}` / `\` | Replay aircraft history | [ / ] move -/+10 seconds; { / } move -/+60 seconds; \ returns to live aircraft reports. |

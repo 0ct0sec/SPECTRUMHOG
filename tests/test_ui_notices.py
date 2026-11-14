@@ -44,7 +44,7 @@ class NoticeTests(unittest.TestCase):
                     self.assertEqual(app.overlay_kind, kind)
                     app.draw()
                     before = app.scr.dump_text().split("\n")
-                    app.say("Receiver action complete")
+                    app.say("Receiver action complete", log=False)
                     app.draw()
                     after = app.scr.dump_text().split("\n")
                     changed = [i for i, (a, b) in enumerate(zip(before, after)) if a != b]
@@ -53,6 +53,64 @@ class NoticeTests(unittest.TestCase):
                     with patch("time.monotonic", return_value=app.toast_until + 1):
                         app.draw()
                     self.assertNotIn("Receiver action complete", app.scr.dump_text())
+
+    def test_expired_and_replaced_notices_remain_complete_in_event_log(self):
+        for size in ((40, 12), (80, 24), (124, 27)):
+            with self.subTest(size=size):
+                app = self.app(size)
+                configure_start(app.state, "fm", "LIVE")
+                message = "Receiver disconnected while waiting for a complete spectrum. " * 4
+                with patch("time.strftime", return_value="12:34:56"):
+                    app.say(message)
+                    app.draw()
+                    app.draw()
+                    app.say("Another action completed")
+                self.assertEqual(list(app.state.log), [
+                    "12:34:56 UI: " + message, "12:34:56 UI: Another action completed"])
+                with patch("time.monotonic", return_value=app.toast_until + 1):
+                    app.handle_key("l")
+                    app.draw()
+                    self.assertEqual(app.overlay_kind, "log")
+                    # Wrapping keeps the complete message, including the tail
+                    # that a compact transient notice cannot display.
+                    self.assertEqual(" ".join(app.overlay.lines).split(),
+                                     " ".join(app.state.log).split())
+                    self.assertTrue(all(len(line) <= app.overlay.width - 4 for line in app.overlay.lines))
+
+    def test_new_notice_preserves_paused_log_until_follow_resumes(self):
+        app = self.app()
+        app.state.log.extend("Receiver event %03d" % i for i in range(200))
+        app.open_overlay("log")
+        app.draw()
+        app.handle_key("HOME")
+        app.draw()
+        frozen = list(app.overlay.lines)
+        app.say("Settings changed")
+        app.draw()
+        self.assertEqual(app.overlay.lines, frozen)
+        self.assertEqual(len(app.state.log), 200)
+        with patch("time.monotonic", return_value=app.toast_until + 1):
+            app.handle_key("END")
+            app.draw()
+        self.assertIn("UI: Settings changed", app.scr.dump_text())
+        self.assertIn("Following latest", app.scr.dump_text())
+
+    def test_receiver_error_is_retained_without_echoing_its_latest_log_entry(self):
+        message = "Receiver command timed out"
+        for previous in (None, message, "error: " + message, "Aircraft decoder: " + message,
+                         "FM audio: " + message, "Audio recording: " + message):
+            with self.subTest(previous=previous):
+                app = self.app()
+                configure_start(app.state, "fm", "LIVE")
+                app.state.connected = True
+                app.state.error = message
+                if previous:
+                    app.engine.log(previous)
+                app.draw()
+                app.draw()
+                self.assertEqual(len(app.state.log), 1)
+                self.assertTrue(app.state.log[-1].endswith(message))
+                self.assertEqual(app.toast, message)
 
     def test_long_main_feedback_wraps_and_keeps_frame_and_controls_intact(self):
         app = self.app()

@@ -313,6 +313,7 @@ class WorkspaceViews:
             row = top + offset
             if selected:
                 scr.fill(x + 1, row, w - 2, 1, " ", fg, bg)
+                scr.put(x, row, ">", fg, bg, True)
             cx = x + 1
             for text, colour in parts:
                 if cx >= x + 1 + text_width:
@@ -440,6 +441,7 @@ class WorkspaceViews:
             row = top + offset
             if selected:
                 scr.fill(x + 1, row, w - 2, 1, " ", fg, bg)
+                scr.put(x, row, ">", fg, bg, True)
             scr.put(x + 1, row, line, fg, bg, selected, maxw=w - 2)
         parts = []
         if rows and len(rows) > visible:
@@ -535,6 +537,7 @@ class WorkspaceViews:
             row = top + offset
             if selected:
                 scr.fill(x + 1, row, w - 2, 1, " ", fg, bg)
+                scr.put(x, row, ">", fg, bg, True)
             scr.put(x + 1, row, line, fg, bg, selected, maxw=text_width)
             if bars:
                 scr.put(x + w - 10, row, level_bar(rssi), fg if selected else

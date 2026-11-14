@@ -168,6 +168,10 @@ class HelpPanel(Panel):
     def __init__(self, app, **options):
         super().__init__(app, **options)
         self.signature = None
+        self._source = []
+        self._row_origins = []
+        self._reading_anchor = None
+        self._reading_column = 0
 
     def valid(self):
         return self.parent is None or (not self.parent.closed and self.parent.valid())
@@ -180,13 +184,43 @@ class HelpPanel(Panel):
         context = actions.snapshot(app, owner=self.parent.kind if self.parent is not None else "main")
         signature = (context, app.scr.w)
         if signature != self.signature:
+            source = helptext.context_lines(context)
+            reflow = self.signature is not None and self.signature[1] != app.scr.w
+            if source != self._source:
+                self._reading_anchor = None
+                self._reading_column = 0
+            elif reflow and self._row_origins and self._reading_anchor is None:
+                origins = self._row_origins[min(self.view.scroll, len(self._row_origins) - 1)]
+                self._reading_anchor = origins[min(self._reading_column, len(origins) - 1)]
             title = self.parent.kind.replace("_", " ").upper() if self.parent is not None else (
                 "AIRCRAFT" if context.mode == "ADSB" else "SPECTRUMHOG")
             self.view.title = title + " HELP"
             self.view.width = app.scr.w - 6
-            self.view.lines = helptext.columns(helptext.context_lines(context), app.scr.w)
+            self.view.lines, self._row_origins = helptext.column_layout(source, app.scr.w)
+            if reflow and self._reading_anchor is not None:
+                line, offset = self._reading_anchor
+                candidates = [(origin[1], row, column)
+                              for row, origins in enumerate(self._row_origins)
+                              for column, origin in enumerate(origins)
+                              if origin[0] == line and origin[1] <= offset]
+                if candidates:
+                    _, row, self._reading_column = max(candidates)
+                    self.view.scroll = min(row, max(0, len(self.view.lines) - self.view.page_rows(app.scr)))
+            self._source = source
             self.signature = signature
         self.refresh_footer()
+
+    def navigate(self, key):
+        super().navigate(key)
+        # A resize can move the anchor into the right column or clamp it near
+        # the bottom. Keep it through further resizes until the reader moves.
+        self._reading_anchor = None
+        if key == "HOME":
+            self._reading_column = 0
+        elif key == "END" and self._row_origins:
+            self._reading_anchor, self._reading_column = max(
+                (origin, column) for origins in self._row_origins
+                for column, origin in enumerate(origins))
 
     def handle_key(self, key):
         if not self.valid():

@@ -565,9 +565,12 @@ class App(WorkspaceViews):
         self._mode_request = (mode, done)
 
     # ------------------------------------------------------------ actions
-    def say(self, text: str, seconds: float = 2.0):
+    def say(self, text: str, seconds: float = 2.0, *, log: bool = True):
+        """Show brief feedback and retain its full text in the session log."""
         self.toast = text
         self.toast_until = time.monotonic() + max(seconds, min(6.0, len(text) / 25))
+        if log:
+            self.engine.log("UI: " + text)
 
     def _survey_lines(self):
         with self.lock:
@@ -1596,7 +1599,7 @@ class App(WorkspaceViews):
             notices.append("%s %s%s" % (kind.upper(), address, detail))
         if notices:
             # One toast per frame; emergencies come first.
-            self.say(" | ".join(notices), 6.0)
+            self.say(" | ".join(notices), 6.0, log=False)  # Each alert is already logged above.
         self._aircraft_stats.observe(rows, now=now, available=available, snapshot=snapshot, rate=rate,
                                      alerts=[(now, address, reason) for address, _, reason in events])
         if self.aircraft_log is not None:
@@ -1747,6 +1750,7 @@ class App(WorkspaceViews):
                     fg = aircraft_view.altitude_colour(row) or fg
             if selected:
                 self.scr.fill(x + 1, y + 3 + i, w - 2, 1, " ", fg, bg)
+                self.scr.put(x, y + 3 + i, ">", fg, bg, True)
             self.scr.put(x + 1, y + 3 + i,
                          aircraft_view.table_row(row, w - 2, receiver=receiver is not None), fg, bg, maxw=w - 2)
         footer = "s:%s f:%s" % (self._aircraft_sort, self._aircraft_filter)
@@ -1941,7 +1945,7 @@ class App(WorkspaceViews):
         if survey_time and survey_time != getattr(self, "_seen_survey", 0.0):
             self._seen_survey = survey_time
             if profile.key not in ("ac1200", "mediatek") and not wifi_enabled and not wifi_monitor:
-                self.say("survey: %d networks" % len(aps))
+                self.say("survey: %d networks" % len(aps), log=False)
         self._validate_panel()
         if list_view:
             spec = None
@@ -1973,12 +1977,16 @@ class App(WorkspaceViews):
         if connected and err and err != getattr(self, "_seen_err", ""):
             self._seen_err = err
             if not list_view:
-                self.say(err, 3.5)
+                # The engine often logs an error before publishing it to the
+                # view. Retain unlogged errors without echoing that entry.
+                with self.lock:
+                    last_event = s.log[-1][9:] if s.log else ""
+                self.say(err, 3.5, log=err not in (last_event, last_event.partition(": ")[2]))
         elif not err:
             self._seen_err = ""
         if last_capture and last_capture != getattr(self, "_seen_capture", ""):
             self._seen_capture = last_capture
-            self.say("saved %s" % os.path.basename(last_capture), 3.0)
+            self.say("saved %s" % os.path.basename(last_capture), 3.0, log=False)
         mode_items, active_key = ui_controls.mode_keys(profile.key, mode, wifi_enabled=wifi_enabled,
                                                      receiver_profiles=receiver_profiles)
         header_context = actions.Snapshot(profile, mode=mode, wifi_enabled=wifi_enabled,

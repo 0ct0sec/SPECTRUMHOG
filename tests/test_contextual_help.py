@@ -230,6 +230,86 @@ class ContextualHelpTests(unittest.TestCase):
                     self.assertEqual(content.split(), helptext.plain(source).split(), (receiver.key, name, width))
                     self.assertTrue(all(len(line) <= width - 10 for line in helptext.plain(lines).splitlines()))
 
+    def test_help_keeps_the_reading_position_across_column_and_width_changes(self):
+        source = [' '.join('word%02d%02d' % (line, word) for word in range(12))
+                  for line in range(60)]
+        with patch('hog.helptext.context_lines', return_value=source):
+            app = self.app(size=(40, 12))
+            app.handle_key('h')
+            for _ in range(len(app.overlay.lines) * 3 // 4):
+                app.handle_key('DOWN')
+            app.draw()
+            before = app.overlay.lines[app.overlay.scroll]
+            for size in ((80, 24), (124, 27), (40, 12)):
+                with self.subTest(size=size):
+                    app.scr.resize(size)
+                    app.draw()
+                    self.assertIn(before.split()[0], app.scr.dump_text())
+            self.assertEqual(app.overlay.lines[app.overlay.scroll], before)
+
+    def test_scrolling_after_reflow_keeps_the_same_reading_column(self):
+        source = [' '.join('word%02d%02d' % (line, word) for word in range(12))
+                  for line in range(60)]
+        with patch('hog.helptext.context_lines', return_value=source):
+            app = self.app(size=(40, 12))
+            app.handle_key('h')
+            for _ in range(len(app.overlay.lines) * 3 // 4):
+                app.handle_key('DOWN')
+            app.scr.resize((124, 27))
+            app.draw()
+            app.handle_key('DOWN')
+            app.draw()
+            # The original paragraph moved into the right column. A subsequent
+            # scroll starts a new anchor there, rather than in the left column.
+            word = app.overlay.lines[app.overlay.scroll][2][0].split()[0]
+            app.scr.resize((40, 12))
+            app.draw()
+            self.assertIn(word, app.scr.dump_text())
+
+    def test_help_home_and_end_survive_reflow_and_clamp_to_available_rows(self):
+        app = self.app(size=(40, 12))
+        app.handle_key('h')
+        app.handle_key('END')
+        for size in ((124, 27), (80, 24), (40, 12)):
+            app.scr.resize(size)
+            app.draw()
+            self.assertEqual(app.overlay.scroll,
+                             len(app.overlay.lines) - app.overlay.page_rows(app.scr))
+        app.handle_key('HOME')
+        app.scr.resize((124, 27))
+        app.draw()
+        self.assertEqual(app.overlay.scroll, 0)
+
+    def test_help_content_change_discards_a_previous_resize_anchor(self):
+        source = ['Paragraph %d with enough text to wrap onto another row.' % i for i in range(60)]
+        with patch('hog.helptext.context_lines', return_value=source) as content:
+            app = self.app(size=(40, 12))
+            app.handle_key('h')
+            app.handle_key('END')
+            app.scr.resize((124, 27))
+            app.draw()
+            content.return_value = ['Updated help for the current controls.']
+            app.state.paused = True
+            app.draw()
+            app.scr.resize((40, 12))
+            app.draw()
+            self.assertEqual(app.overlay.scroll, 0)
+            self.assertIn('Updated help', app.scr.dump_text())
+
+    def test_help_end_uses_the_final_source_line_in_uneven_columns(self):
+        for count in (5, 6, 39, 40):
+            with self.subTest(count=count), patch('hog.helptext.context_lines',
+                                                  return_value=['Line %02d' % i for i in range(count)]):
+                app = self.app(size=(124, 12))
+                app.handle_key('h')
+                app.handle_key('END')
+                app.draw()
+                app.scr.resize((40, 12))
+                app.draw()
+                self.assertEqual(app.overlay.scroll,
+                                 max(0, len(app.overlay.lines) - app.overlay.page_rows(app.scr)))
+                self.assertIn('Line %02d' % (count - 1), app.scr.dump_text())
+
 
 if __name__ == '__main__':
     unittest.main()

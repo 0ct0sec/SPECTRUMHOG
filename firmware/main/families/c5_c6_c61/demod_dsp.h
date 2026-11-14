@@ -115,8 +115,24 @@ DM_INLINE void vf_disc_t(const uint32_t *restrict w, unsigned nb, const uint8_t 
     const unsigned s2 = s1 + 4, nd = B / D;
     unsigned p = tab[VF_IX(w[0])];
     for (unsigned b = 0; b < nb; b++, w += B) {
-        int32_t acc = 0;
-        for (unsigned j = 0; j < nd; j++) { unsigned c = tab[VF_IX(w[j * D])]; acc += (int32_t)((c - p + 128u) & 255u); p = c; }
+        /* nd is 1, 2 or 4 in every wrapper below. Spell out the fixed
+         * steps: the size-optimised RISC-V build otherwise retains an inner
+         * loop on the full-rate path, already over its 12-cycle/sample
+         * budget at 20 MS/s. Each lag-D difference must wrap separately. */
+        const unsigned c0 = tab[VF_IX(w[0])];
+        int32_t acc = (int32_t)((c0 - p + 128u) & 255u);
+        p = c0;
+        if (nd >= 2) {
+            const unsigned c1 = tab[VF_IX(w[D])];
+            acc += (int32_t)((c1 - p + 128u) & 255u);
+            p = c1;
+        }
+        if (nd == 4) {
+            const unsigned c2 = tab[VF_IX(w[2 * D])], c3 = tab[VF_IX(w[3 * D])];
+            acc += (int32_t)((c2 - p + 128u) & 255u);
+            acc += (int32_t)((c3 - c2 + 128u) & 255u);
+            p = c3;
+        }
         v[b] = (int16_t)((acc - 128 * (int32_t)nd) * (1 << shl));
     }
 }

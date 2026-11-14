@@ -3154,6 +3154,23 @@ class Engine(threading.Thread):
             self._streaming = True
             if self._drain_cmds() or self.stop_flag or s.paused:
                 return
+            # Fixed gain 60 can clip a nearby VTX before the discriminator
+            # sees it. In automatic mode, check the actual input and back off
+            # before starting; keep explicit operator gain settings intact.
+            # Measure scan power first at the common starting gain so channel
+            # ranking does not compare different receiver gain settings.
+            while s.gain is None and gain > s.gain_range[0]:
+                cap = r.capture(2048, 2)
+                if self._drain_cmds() or self.stop_flag or s.paused:
+                    return
+                levels = rfauto.levels(cap.iq)
+                if (levels.peak_dbfs <= rfauto.OVERLOAD_DBFS
+                        and levels.clip_fraction <= rfauto.CLIP_FRACTION):
+                    break
+                gain = _clamp_gain(gain - max(10, s.gain_range[2]), s.gain_range)
+                r.gain_manual(gain)
+                with self.lock:
+                    s.vtx_gain = gain
             decoder = video.VideoDecoder()
             self._streaming = streaming = True
             # The carrier sits +2 MHz from the LO. Default D=2 wraps phase

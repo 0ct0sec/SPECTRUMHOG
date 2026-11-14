@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from hog.engine import Engine, State
-from hog.proto import HogError, HogTimeout, Spectrum, VfmBlock, VfmLine
+from hog.proto import Capture, HogError, HogTimeout, Spectrum, VfmBlock, VfmLine
 from hog import video
 
 
@@ -21,6 +21,7 @@ class VtxEngineTests(unittest.TestCase):
         db = np.full(512, -5000, dtype="<i2")
         db[260:280] = -2000
         radio.spec.return_value = Spectrum(5878, 512, 80_000_000, db.tobytes())
+        radio.capture.return_value = Capture(2048, 20_000_000, 5878, bytes(4096))
         radio.vfm_iter.return_value = iter(())
         engine.radio = radio
         return engine
@@ -43,6 +44,8 @@ class VtxEngineTests(unittest.TestCase):
         e.radio.set_freq.assert_called_once_with(5878)
         e.radio.vfm_source.assert_called_once_with(0)
         e.radio.gain_manual.assert_called_once_with(60)
+        e.radio.capture.assert_called_once_with(2048, 2)
+        self.assertEqual(e.state.vtx_gain, 60)
         e.radio.vfm_start.assert_called_once_with(rate=2, px=256, D=1)
         e.radio.vfm_stop.assert_called_once()
         e.radio.gain_hardware.assert_called_once()
@@ -54,6 +57,72 @@ class VtxEngineTests(unittest.TestCase):
         self.assertGreater(e.state.vtx_measured_at, 0)
         self.assertFalse(e._rx_dirty)
         self.assertFalse(e._streaming)
+
+    def test_automatic_video_gain_backs_off_clipping_before_streaming(self):
+        e = self.engine(mode="VTX")
+        clipped = Capture(2048, 20_000_000, 5878, bytes((127, 128)) * 2048)
+        quiet = e.radio.capture.return_value
+        e.radio.capture.side_effect = [clipped, clipped, quiet]
+        e._vtx_round()
+        self.assertEqual([c.args for c in e.radio.gain_manual.call_args_list],
+                         [(60,), (50,), (40,)])
+        self.assertEqual(e.state.vtx_gain, 40)
+        self.assertEqual(e.radio.capture.call_count, 3)
+        self.assertEqual(e.state.vtx_level_db, -20)
+        e.radio.gain_hardware.assert_called_once()
+        e.radio.vfm_start.assert_called_once()
+
+    def test_automatic_video_gain_respects_floor_and_step(self):
+        e = self.engine(mode="VTX", gain_range=(7, 31, 3))
+        e.radio.capture.return_value = Capture(2048, 20_000_000, 5878, bytes((127, 128)) * 2048)
+        e._vtx_round()
+        self.assertEqual([c.args for c in e.radio.gain_manual.call_args_list],
+                         [(31,), (19,), (7,)])
+        self.assertEqual(e.state.vtx_gain, 7)
+        self.assertEqual(e.radio.capture.call_count, 2)
+        e.radio.vfm_start.assert_called_once()
+
+    def test_automatic_video_gain_leaves_headroom_before_hard_clipping(self):
+        e = self.engine(mode="VTX")
+        e.radio.capture.side_effect = [
+            Capture(2048, 20_000_000, 5878, bytes((110, 146)) * 2048),
+            Capture(2048, 20_000_000, 5878, bytes((80, 176)) * 2048),
+        ]
+        e._vtx_round()
+        self.assertEqual([c.args for c in e.radio.gain_manual.call_args_list], [(60,), (50,)])
+        self.assertEqual(e.state.vtx_gain, 50)
+
+    def test_manual_video_gain_skips_automatic_measurements(self):
+        e = self.engine(mode="VTX", gain=35)
+        e._vtx_round()
+        e.radio.capture.assert_not_called()
+        self.assertEqual(e.state.vtx_gain, 35)
+        self.assertEqual([c.args for c in e.radio.gain_manual.call_args_list], [(35,), (35,)])
+
+    def test_close_during_video_gain_measurement_prevents_stream_start(self):
+        e = self.engine(mode="VTX")
+        quiet = e.radio.capture.return_value
+        def capture(*args):
+            e.post("vtx_close")
+            return quiet
+        e.radio.capture.side_effect = capture
+        e._vtx_round()
+        e.radio.vfm_start.assert_not_called()
+        e.radio.vfm_stop.assert_not_called()
+        e.radio.gain_hardware.assert_called_once()
+        self.assertFalse(e._rx_dirty)
+
+    def test_video_gain_capture_failure_defers_restoration_until_resync(self):
+        e = self.engine(mode="VTX", bandwidth=16)
+        e.radio.capture.side_effect = HogTimeout("missing capture payload")
+        with self.assertRaises(HogTimeout):
+            e._vtx_round()
+        e.radio.vfm_start.assert_not_called()
+        e.radio.vfm_stop.assert_not_called()
+        self.assertTrue(e._rx_dirty)
+        e._apply_deferred()
+        e.radio.gain_hardware.assert_called_once()
+        self.assertFalse(e._rx_dirty)
 
     def test_selected_width_reaches_firmware_and_native_picture_without_resampling(self):
         for width in (96, 192, 256):

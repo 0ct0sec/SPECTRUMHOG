@@ -1930,19 +1930,24 @@ evidence. `g`/`G` adjusts gain, Space pauses, and Esc closes the overlay and
 returns to the previous mode and cursor.
 
 The receiver tunes its LO 2 MHz below the selected carrier to avoid the DC
-notch. Video uses 20 MS/s, wide bandwidth, and fixed gain (index 60, limited
-to the device's range, when the normal view uses AGC). The app restores the
-selected gain and bandwidth after video stops. Firmware must advertise
+notch. Video uses 20 MS/s with a phase measurement on every sample (`D=1`),
+wide bandwidth, and fixed gain (index 60, limited to the device's range, when
+the normal view uses AGC). The app restores the selected gain and bandwidth
+after video stops. Firmware must advertise
 `DEMODFM`; the bundled firmware already includes it. The app selects the dump
 capture source (`VFMSRC 0`) when source selection is available. It does not
 enable the PARLIO path, which drives board GPIOs.
 
 Video requests the firmware's maximum **256 luminance samples per line**
 by default. `--vtx-width 192` or `--vtx-width 96` trades horizontal detail
-for more rows through the USB budget. The existing 20 MS/s input, decimation
-and 800 kB/s output budget are retained. Even ideally, 256 samples plus each
-line's header allow fewer than 3031 lines/s, below full-frame PAL/NTSC rate;
-capture gaps reduce that further. These settings need physical VTX validation.
+for more rows through the USB budget. The 20 MS/s input and 800 kB/s output
+budget are retained. `D=1` keeps the discriminator's full +/-10 MHz range;
+the firmware's automatic `D=2` setting wraps beyond +/-5 MHz and can corrupt
+wide video modulation with the 2 MHz tuning offset. The extra phase work may
+increase capture gaps; measure row coverage on the bench. Even ideally, 256
+samples plus each line's header allow fewer than 3031 lines/s, below full-frame
+PAL/NTSC rate; capture gaps reduce that further. These settings need physical
+VTX validation.
 
 The terminal preview uses half blocks. PAL/NTSC fields are merged into a
 field-height image; missing rows are filled from nearby received rows for

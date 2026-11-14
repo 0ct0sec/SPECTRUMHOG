@@ -3156,7 +3156,10 @@ class Engine(threading.Thread):
                 return
             decoder = video.VideoDecoder()
             self._streaming = streaming = True
-            r.vfm_start(rate=2, px=s.vtx_width)
+            # The carrier sits +2 MHz from the LO. Default D=2 wraps phase
+            # above +/-5 MHz, so wide modulation can turn bright pixels into
+            # sync-level samples. D=1 keeps the full +/-10 MHz input range.
+            r.vfm_start(rate=2, px=s.vtx_width, D=1)
             started = time.monotonic()
             with self.lock:
                 s.vtx_started_at = started

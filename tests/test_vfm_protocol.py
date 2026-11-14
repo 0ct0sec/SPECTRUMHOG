@@ -31,18 +31,22 @@ class VfmProtocolTests(unittest.TestCase):
         radio.read_exact = Mock(return_value=payload)
 
     def test_start_requests_only_luminance_and_suppresses_nudges(self):
-        radio = C5Radio(port="fake")
-        radio.write_line = Mock()
+        # Preserve the generic default and verify the terminal's full-rate
+        # discriminator request survives command encoding and header checks.
+        for decimation, px in ((0, 96), (1, 256)):
+            with self.subTest(D=decimation, px=px):
+                radio = C5Radio(port="fake")
+                radio.write_line = Mock()
 
-        def reply(timeout=None):
-            self.assertFalse(radio.tickle)
-            return "OK VFM 20000000 2 96 0 0 1 800000 8192"
+                def reply(timeout=None):
+                    self.assertFalse(radio.tickle)
+                    return f"OK VFM 20000000 {decimation or 2} {px} 0 0 1 800000 8192"
 
-        radio.read_line = reply
-        header = radio.vfm_start()
-        radio.write_line.assert_called_once_with("VFM 2 0 96 0 0 1 800")
-        self.assertEqual(header["px"], 96)
-        self.assertEqual(radio._stream_kind, "VFM")
+                radio.read_line = reply
+                header = radio.vfm_start(D=decimation, px=px)
+                radio.write_line.assert_called_once_with(f"VFM 2 {decimation} {px} 0 0 1 800")
+                self.assertEqual((header["D"], header["px"]), (decimation or 2, px))
+                self.assertEqual(radio._stream_kind, "VFM")
 
     def test_decodes_header_luminance_and_wrapping_counters(self):
         radio = self.radio()

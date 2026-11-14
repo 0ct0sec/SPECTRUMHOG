@@ -206,6 +206,35 @@ class HelpPanel(Panel):
             self.parent.close("invalid" if reason == "user" else reason)
 
 
+class ElrsPanel(Panel):
+    kind = "elrs"
+    title = "AIR65 II / ELRS BENCH"
+
+    def valid(self):
+        return True
+
+    def refresh(self):
+        from . import elrs_view
+        self.view.width = min(self.app.scr.w - 4, 100)
+        self.view.lines = elrs_view.lines(self.app.elrs_link.snapshot(), self.view.width - 4)
+        self.refresh_footer()
+
+    def connect(self):
+        self.app.elrs_link.connect()
+        self.refresh()
+
+    def disconnect(self):
+        self.app.elrs_link.close()
+        self.refresh()
+
+    def bind(self):
+        if self.app.elrs_link.bind():
+            self.app.say("Bind requested; pairing is not confirmed")
+        else:
+            self.app.say("Bind not queued; check link status or wait before retrying")
+        self.refresh()
+
+
 class LogPanel(Panel):
     kind = "log"
     title = "LOG"
@@ -658,7 +687,7 @@ class AirbandPanel(Panel):
 PANEL_TYPES = {cls.kind: cls for cls in (
     FeaturePanel, HelpPanel, LogPanel, RadioPanel, SurveyPanel, CapturePanel,
     RDSPanel, NetworksPanel, SignalsPanel, ChannelsPanel, AircraftPanel,
-    AircraftStatsPanel, VideoPanel, AirbandPanel,
+    AircraftStatsPanel, VideoPanel, AirbandPanel, ElrsPanel,
 )}
 
 

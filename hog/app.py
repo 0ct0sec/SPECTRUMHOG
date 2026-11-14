@@ -107,6 +107,8 @@ class App(WorkspaceViews):
             self.scr.resize(size)
         self.headless = headless
         self.demo = demo
+        from .elrs import ElrsLink
+        self.elrs_link = ElrsLink()
         self._battery = power.BatteryMonitor()
         self.panel: Optional[panels.Panel] = None
         self._feature_group = None
@@ -2636,6 +2638,7 @@ class App(WorkspaceViews):
     def run(self, frames: Optional[int] = None, dump: Optional[str] = None, fps: float = 12.0, survey: bool = False):
         with ExitStack() as cleanup:
             self._running = True
+            cleanup.callback(self.elrs_link.close)
             cleanup.callback(self._close_gps)
             cleanup.callback(self._aircraft_audio.close)
             if self.aircraft_log is not None:

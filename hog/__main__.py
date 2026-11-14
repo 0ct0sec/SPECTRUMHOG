@@ -3,6 +3,7 @@
 import argparse
 import ipaddress
 import math
+import os
 import sys
 import threading
 
@@ -162,6 +163,12 @@ def main(argv=None):
                          "mediatek: explicitly enable the experimental AC1200 snapshot driver)")
     ap.add_argument("--port", type=path_argument,
                     help="C5 serial port; selects C5 with --radio auto, or adds it beside aiov2/mediatek")
+    ap.add_argument("--elrs", action="store_true",
+                    help="open Air65 II ELRS setup and bench telemetry (F8); does not connect or transmit")
+    ap.add_argument("--elrs-port", type=path_argument, metavar="PATH",
+                    help="separate ELRS TX CRSF bridge serial port; connect explicitly in the F8 panel")
+    ap.add_argument("--elrs-baud", type=int, choices=(400000, 420000), default=None,
+                    help="CRSF bridge baud rate (default: 400000); requires --elrs-port")
     ap.add_argument("--vtx-width", type=int, choices=(96, 192, 256), default=256,
                     help="C5 video samples per line; 256 preserves most detail, 96 sends more rows (default: %(default)s)")
     ap.add_argument("--video-port", type=tcp_port, metavar="PORT",
@@ -230,10 +237,18 @@ def main(argv=None):
         return 0
     from .proto import C5Radio, HogError, clean_text, validate_survey
     from .radios import AC1200_PROFILE, AIOV2_PROFILE, C5_PROFILE
+    if a.elrs_baud is not None and a.elrs_port is None:
+        ap.error("--elrs-baud requires --elrs-port")
+    if a.demo and a.elrs_port:
+        ap.error("--elrs-port selects real hardware; it cannot be used with --demo (use --demo --elrs for setup)")
+    if a.elrs_port and a.port and os.path.realpath(a.elrs_port) == os.path.realpath(a.port):
+        ap.error("--elrs-port must be separate from the C5 --port")
     if a.list_devices or a.list_wifi:
         listing = "--list-wifi" if a.list_wifi else "--list-devices"
         conflicts = (("--radio", a.radio not in ("auto", "ac1200" if a.list_wifi else "aiov2")),
                      ("--video-port", a.video_port is not None), ("--vtx-width", a.vtx_width != 256),
+                     ("--elrs", a.elrs), ("--elrs-port", a.elrs_port is not None),
+                     ("--elrs-baud", a.elrs_baud is not None),
                      ("--list-devices", a.list_devices and a.list_wifi),
                      ("--wifi-interface", a.wifi_interface is not None), ("--port", a.port is not None),
                      ("--no-wifi", a.no_wifi),
@@ -322,6 +337,8 @@ def main(argv=None):
             and not detected_c5):
         from .proto import find_port
         detected_c5 = find_port(espressif_only=True)
+    if a.elrs_port and detected_c5 and os.path.realpath(a.elrs_port) == os.path.realpath(detected_c5):
+        ap.error("--elrs-port resolves to the detected C5 receiver; use a separate CRSF bridge")
     if a.demo or (a.port and selected == "auto"):
         selected = "c5"
     elif selected == "auto" and a.mode == "WIFI":
@@ -464,12 +481,19 @@ def main(argv=None):
         # can re-enumerate the board before a retry or its first selection.
         # Keep an explicit path and the legacy explicit-C5 fallback intact.
         if a.port or not detected_c5:
-            return C5Radio(a.port)
-        from .proto import find_port
-        port = find_port(espressif_only=True)
-        if port is None:
-            raise HogError("no ESP32-C5 found with an Espressif USB identity")
-        return C5Radio(port)
+            candidate = C5Radio(a.port)
+        else:
+            from .proto import find_port
+            port = find_port(espressif_only=True)
+            if port is None:
+                raise HogError("no ESP32-C5 found with an Espressif USB identity")
+            candidate = C5Radio(port)
+        # C5Radio construction only resolves a path; open() does the I/O.
+        # Recheck legacy ttyACM fallback and USB rediscovery on every retry,
+        # before the spectrum engine can open the configured ELRS bridge.
+        if a.elrs_port and os.path.realpath(candidate.port_name) == os.path.realpath(a.elrs_port):
+            raise HogError("C5 discovery selected the ELRS bridge; specify a separate C5 --port")
+        return candidate
 
     if a.demo:
         from .demo import DemoRadio
@@ -485,6 +509,9 @@ def main(argv=None):
     else:
         factory = c5_factory
     app = App(factory, demo=a.demo, size=a.size, headless=headless)
+    if a.elrs_port:
+        from .elrs import ElrsLink
+        app.elrs_link = ElrsLink(a.elrs_port, baudrate=a.elrs_baud or 400000)
     app.aircraft_log = None
     if a.aircraft_log is not None:
         from .aircraft_log import SightingLog
@@ -557,6 +584,8 @@ def main(argv=None):
     app.state.survey_dwell_ms = a.survey_dwell
     app.state.survey_band = survey_band
     app.state.survey_channel = a.survey_channel
+    if a.elrs:
+        app.open_overlay("elrs")
     try:
         app.run(frames=a.frames, dump=a.dump, fps=a.fps, survey=a.survey)
     except OSError as exc:

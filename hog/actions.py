@@ -270,7 +270,7 @@ def owners(*names):
 
 
 ORDINARY_PANELS = ("help", "log", "radio", "survey", "capture", "rds", "aps", "signals",
-                  "channels", "signal_info", "aircraft", "aircraft_stats", "details")
+                  "channels", "signal_info", "aircraft", "aircraft_stats", "details", "elrs")
 
 
 def contextual_help(context):
@@ -968,6 +968,8 @@ MAIN_ACTIONS = (
               panel_footer=(panel_hint("h", "Help", 0, when=contextual_help, surface="header"),)),
     ActionDef("quit", ("q",), "Session", 4, "Quit", "Close the application and release the receiver.", _quit,
               panel_footer=(panel_hint("q", "Quit", 1, when=main, surface="header"),)),
+    ActionDef("elrs", ("F8",), "Session", 6, "ELRS drone setup",
+              "Open Air65 II bench binding and telemetry; needs a separate ELRS TX and CRSF bridge.", panel("elrs")),
     *GLOBAL_ACTIONS,
     ActionDef("menu", ("/", "F2"), "Navigation", 0, "Feature menu",
               "Browse grouped controls for the active receiver.", panel("features"), visible=never),
@@ -1112,6 +1114,7 @@ def _panel_actions():
                   eligible=owners(*ordinary), visible=never,
               panel_footer=(
                   panel_hint("Esc", "close", 99, when=owners("help", "log", "radio", "rds", "aircraft", "aircraft_stats", "survey", "aps", "channels", "details")),
+                  panel_hint("Esc", lambda c: "close" if c.width >= 60 else "", 99, when=owners("elrs")),
                   panel_hint("Esc", "cancel", 99, when=owners("capture")),
                   panel_hint("Esc", "", 2, when=owners("signals")),
                   panel_hint("Esc", "signals", 99, when=owners("signal_info")),
@@ -1128,6 +1131,18 @@ def _panel_actions():
                   panel_hint("Up/Down", "scroll", 0, when=owners("signal_info", "aircraft_stats", "details")),
                   panel_hint("Up/Down", "scroll", 1, 1, owners("aircraft")),
               )),
+        ActionDef("elrs.connect", ("c",), "Session", 0, "Connect ELRS bridge",
+                  "Props off; verify AETR and AUX1 ARM-high. Open the configured bridge and send disarmed bench channels.",
+                  lambda app, key: app.panel.connect(), eligible=owners("elrs"), visible=never,
+                  panel_footer=(panel_hint("c", "connect", 1, when=owners("elrs")),)),
+        ActionDef("elrs.disconnect", ("d",), "Session", 1, "Disconnect ELRS bridge",
+                  "Stop outgoing channels and close the ELRS serial port.",
+                  lambda app, key: app.panel.disconnect(), eligible=owners("elrs"), visible=never,
+                  panel_footer=(panel_hint("d", lambda c: "disconnect" if c.width >= 60 else "stop", 2, when=owners("elrs")),)),
+        ActionDef("elrs.bind", ("b",), "Session", 2, "Request ELRS binding",
+                  "Put the receiver in bind mode, then request binding from the responding TX; this does not confirm pairing.",
+                  lambda app, key: app.panel.bind(), eligible=owners("elrs"), visible=never,
+                  panel_footer=(panel_hint("b", "bind", 3, when=owners("elrs")),)),
         ActionDef("menu.close", ("ESC", "q", "/", "F2"), "Navigation", 0, "Close feature menu",
                   "Return to the view without running the selected action.",
                   lambda app, key: app.panel.close("user"), eligible=owners("features"), visible=never,
@@ -1273,6 +1288,7 @@ LIST_VIEW_ACTIONS = frozenset((
     "survey.run", "survey.settings", "survey.networks", "survey.control", "survey.start",
     "wifi.select", "wifi.details", "wifi.hold", "wifi.view", "mode.ble", "ble.select", "ble.details",
     "ble.retry", "radio", "radio.refresh", "radio.survey", "log", "help", "quit", "quit.global", "menu",
+    "elrs", "elrs.connect", "elrs.disconnect", "elrs.bind",
     "panel.close", "panel.dismiss", "panel.scroll", "menu.close", "menu.group",
     "menu.select", "menu.activate", "list.tune",
 ))

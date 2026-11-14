@@ -110,12 +110,13 @@ def safe_channels() -> tuple[int, ...]:
     return (CHANNEL_MID, CHANNEL_MID, CHANNEL_MIN, CHANNEL_MID) + (CHANNEL_MIN,) * 12
 
 
-def channels_frame(channels=None) -> bytes:
+def channels_frame(channels=None, *, address=ADDRESS_MODULE) -> bytes:
+    """Pack sixteen channels; callers choose a trainer destination explicitly."""
     channels = tuple(safe_channels() if channels is None else channels)
     if len(channels) != 16 or any(type(value) is not int or not 0 <= value <= 2047 for value in channels):
         raise ValueError("CRSF needs 16 integer channel values from 0 to 2047")
     packed = sum(value << (11 * index) for index, value in enumerate(channels))
-    return encode_frame(TYPE_CHANNELS, packed.to_bytes(22, "little"))
+    return encode_frame(TYPE_CHANNELS, packed.to_bytes(22, "little"), address=address)
 
 
 def unpack_channels(payload: bytes) -> tuple[int, ...]:

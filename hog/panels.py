@@ -262,6 +262,13 @@ class ElrsPanel(Panel):
         self.refresh()
 
     def bind(self):
+        snapshot = self.app.elrs_link.snapshot()
+        supported = snapshot.get("capabilities", {}).get(
+            "bind", snapshot.get("transport", "module-bridge") == "module-bridge")
+        if not supported:
+            self.app.say("USB trainer binding is unavailable; bind on the handset")
+            self.refresh()
+            return
         if self.app.elrs_link.bind():
             self.app.say("Bind requested; pairing is not confirmed")
         else:

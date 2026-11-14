@@ -165,10 +165,12 @@ def main(argv=None):
                     help="C5 serial port; selects C5 with --radio auto, or adds it beside aiov2/mediatek")
     ap.add_argument("--elrs", action="store_true",
                     help="open Air65 II ELRS setup and bench telemetry (F8); does not connect or transmit")
+    ap.add_argument("--elrs-transport", choices=("module-bridge", "pocket-usb"),
+                    help="ELRS connection (default: module-bridge); pocket-usb needs custom EdgeTX USB trainer firmware")
     ap.add_argument("--elrs-port", type=path_argument, metavar="PATH",
-                    help="separate ELRS TX CRSF bridge serial port; connect explicitly in the F8 panel")
-    ap.add_argument("--elrs-baud", type=int, choices=(400000, 420000), default=None,
-                    help="CRSF bridge baud rate (default: 400000); requires --elrs-port")
+                    help="separate CRSF bridge or Pocket USB serial port; connect explicitly in the F8 panel")
+    ap.add_argument("--elrs-baud", type=int, choices=(115200, 400000, 420000), default=None,
+                    help="serial line coding: module-bridge 400000 (default) or 420000; pocket-usb 115200; requires --elrs-port")
     ap.add_argument("--vtx-width", type=int, choices=(96, 192, 256), default=256,
                     help="C5 video samples per line; 256 preserves most detail, 96 sends more rows (default: %(default)s)")
     ap.add_argument("--video-port", type=tcp_port, metavar="PORT",
@@ -239,6 +241,11 @@ def main(argv=None):
     from .radios import AC1200_PROFILE, AIOV2_PROFILE, C5_PROFILE
     if a.elrs_baud is not None and a.elrs_port is None:
         ap.error("--elrs-baud requires --elrs-port")
+    elrs_transport = a.elrs_transport or "module-bridge"
+    elrs_bauds = (115200,) if elrs_transport == "pocket-usb" else (400000, 420000)
+    if a.elrs_baud is not None and a.elrs_baud not in elrs_bauds:
+        ap.error("--elrs-baud for %s must be %s" % (
+            elrs_transport, " or ".join(str(value) for value in elrs_bauds)))
     if a.demo and a.elrs_port:
         ap.error("--elrs-port selects real hardware; it cannot be used with --demo (use --demo --elrs for setup)")
     if a.elrs_port and a.port and os.path.realpath(a.elrs_port) == os.path.realpath(a.port):
@@ -248,6 +255,7 @@ def main(argv=None):
         conflicts = (("--radio", a.radio not in ("auto", "ac1200" if a.list_wifi else "aiov2")),
                      ("--video-port", a.video_port is not None), ("--vtx-width", a.vtx_width != 256),
                      ("--elrs", a.elrs), ("--elrs-port", a.elrs_port is not None),
+                     ("--elrs-transport", a.elrs_transport is not None),
                      ("--elrs-baud", a.elrs_baud is not None),
                      ("--list-devices", a.list_devices and a.list_wifi),
                      ("--wifi-interface", a.wifi_interface is not None), ("--port", a.port is not None),
@@ -509,9 +517,13 @@ def main(argv=None):
     else:
         factory = c5_factory
     app = App(factory, demo=a.demo, size=a.size, headless=headless)
-    if a.elrs_port:
-        from .elrs import ElrsLink
-        app.elrs_link = ElrsLink(a.elrs_port, baudrate=a.elrs_baud or 400000)
+    if a.elrs_port or a.elrs_transport is not None:
+        if elrs_transport == "pocket-usb":
+            from .pocket_usb import PocketUsbLink
+            app.elrs_link = PocketUsbLink(a.elrs_port, baudrate=a.elrs_baud or 115200)
+        else:
+            from .elrs import ElrsLink
+            app.elrs_link = ElrsLink(a.elrs_port, baudrate=a.elrs_baud or 400000)
     app.aircraft_log = None
     if a.aircraft_log is not None:
         from .aircraft_log import SightingLog

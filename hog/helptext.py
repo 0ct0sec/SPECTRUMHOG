@@ -228,11 +228,19 @@ def context_lines(context):
         lines += control_lines(replace(context, owner='help'))
     lines += [('NOTES', theme.OVERLAY_TITLE)]
     if context.owner == 'elrs':
-        lines += ["The stock Air65 II needs a separate 2.4 GHz ELRS transmitter and a compatible bidirectional CRSF USB bridge. The C5 spectrum firmware cannot send ELRS.",
-                  "Set --elrs-port PATH, then connect explicitly with c. A module's USB socket may support flashing only; ordinary UART wiring is not automatically a half-duplex CRSF bridge.",
-                  "Remove props and verify AETR channel order with AUX1 ARM-high before connecting. Output stays at neutral sticks, minimum throttle and AUX1 low; there is no arming or flight control.",
-                  "Put the receiver in bind mode before pressing b. A transmitted bind request is not proof of pairing or drone identity.",
-                  "Missing telemetry remains not received. Each received field carries its own age; STALE means the value is retained without fresh evidence.",
+        if context.elrs_transport == 'pocket-usb':
+            lines += ["Pocket USB uses one data cable to the top USB-C data port and reviewed CRSF USB trainer firmware. USB joystick mode sends controls in the opposite direction.",
+                      "Set --elrs-transport pocket-usb --elrs-port PATH, then connect explicitly with c. Bind and configure ELRS on the handset; this transport sends no module ping or bind command.",
+                      "Remove props. Verify channel order, inversions, endpoints and trainer replacement/mixing. Output requests neutral sticks, minimum throttle and low auxiliary channels; handset mixes decide which channels it controls.",
+                      "Keep ARM on a verified physical switch. Low AUX requests cannot disarm a handset-owned ARM channel. Use a physical hold-to-enable trainer switch and measure pilot takeover while frames are still arriving.",
+                      "TX counts host writes only. A USB telemetry mirror is optional; missing telemetry is not a serial failure. Incoming data does not acknowledge trainer acceptance, aircraft identity or motor state.",
+                      "Measure fallback throttle and ARM on stopped frames, host failure and USB loss. d stops trainer frames; it does not land. Errors require explicit reconnect."]
+        else:
+            lines += ["The module bridge needs a separate 2.4 GHz ELRS transmitter and a compatible bidirectional CRSF USB bridge. The C5 spectrum firmware cannot send ELRS.",
+                      "Set --elrs-port PATH, then connect explicitly with c. A module's USB socket may support flashing only; ordinary UART wiring is not automatically a half-duplex CRSF bridge.",
+                      "Remove props and verify AETR channel order with AUX1 ARM-high before connecting. Output stays at neutral sticks, minimum throttle and AUX1 low; there is no arming or flight control.",
+                      "Put the receiver in bind mode before pressing b. A transmitted bind request is not proof of pairing or drone identity."]
+        lines += ["Missing telemetry remains not received. Each received field carries its own age; STALE means the value is retained without fresh evidence.",
                   "The stock Air65 II has no supported automatic takeoff or landing here. ELRS telemetry alone provides no measured height or position control.",
                   "Esc closes this panel and keeps the link running. d disconnects; exiting the application also closes the link."]
     elif context.wifi_enabled and context.owner in ('survey', 'aps'):
@@ -265,6 +273,9 @@ def reference_contexts(profile, *, wifi_enabled=False):
         if mode == 'VTX':
             continue  # The video controller owns its input.
         yield mode, Snapshot(profile=profile, mode=mode, band=profile.default_band, wifi_enabled=wifi_enabled)
+    yield 'elrs (Pocket USB)', Snapshot(
+        profile=profile, mode='WIFI' if profile.key == 'ac1200' else 'LIVE', owner='elrs',
+        band=profile.default_band, wifi_enabled=wifi_enabled, elrs_transport='pocket-usb', elrs_bind=False)
     if profile.key == 'ac1200':
         for owner in ('features', 'log', 'radio', 'survey', 'aps', 'details', 'elrs', 'help'):
             yield owner, Snapshot(profile=profile, mode='WIFI', owner=owner, band=profile.default_band)

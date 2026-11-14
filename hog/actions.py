@@ -40,6 +40,8 @@ class Snapshot:
     wifi_enabled: bool = False
     receiver_profiles: tuple = ()
     has_selection: bool = True
+    elrs_transport: str = "module-bridge"
+    elrs_bind: bool = True
 
     @property
     def routed(self):
@@ -112,6 +114,8 @@ def snapshot(app, *, owner="main"):
         panel = panel.parent
     has_selection = (panel.selected_item is not None
                      if panel is not None and owner in ("signals", "aps", "channels") else True)
+    link = app.elrs_link.snapshot() if owner == "elrs" else {}
+    transport = link.get("transport", "module-bridge")
     with app.lock:
         mode = app._input_mode()
         return Snapshot.from_state(
@@ -119,7 +123,8 @@ def snapshot(app, *, owner="main"):
             spectrum_style=app.spectrum_style, labels=app.show_labels,
             map_mode=app._aircraft_map_mode, altitude_colours=app._aircraft_altitude_colours,
             coverage=app._aircraft_coverage, saved=app._airband_saved,
-            has_selection=has_selection)
+            has_selection=has_selection, elrs_transport=transport,
+            elrs_bind=link.get("capabilities", {}).get("bind", transport == "module-bridge"))
 
 
 def value(resolver, context):
@@ -969,7 +974,7 @@ MAIN_ACTIONS = (
     ActionDef("quit", ("q",), "Session", 4, "Quit", "Close the application and release the receiver.", _quit,
               panel_footer=(panel_hint("q", "Quit", 1, when=main, surface="header"),)),
     ActionDef("elrs", ("F8",), "Session", 6, "ELRS drone setup",
-              "Open Air65 II bench binding and telemetry; needs a separate ELRS TX and CRSF bridge.", panel("elrs")),
+              "Open Air65 II bench setup and telemetry for a CRSF module bridge or Pocket USB trainer.", panel("elrs")),
     *GLOBAL_ACTIONS,
     ActionDef("menu", ("/", "F2"), "Navigation", 0, "Feature menu",
               "Browse grouped controls for the active receiver.", panel("features"), visible=never),
@@ -1131,12 +1136,15 @@ def _panel_actions():
                   panel_hint("Up/Down", "scroll", 0, when=owners("signal_info", "aircraft_stats", "details")),
                   panel_hint("Up/Down", "scroll", 1, 1, owners("aircraft")),
               )),
-        ActionDef("elrs.connect", ("c",), "Session", 0, "Connect ELRS bridge",
-                  "Props off; verify AETR and AUX1 ARM-high. Open the configured bridge and send disarmed bench channels.",
+        ActionDef("elrs.connect", ("c",), "Session", 0,
+                  lambda c: "Connect Pocket USB trainer" if c.elrs_transport == "pocket-usb" else "Connect ELRS bridge",
+                  lambda c: "Props off; verify trainer mapping and physical ARM ownership. Open Pocket USB and request fixed minimum-throttle bench channels."
+                  if c.elrs_transport == "pocket-usb" else
+                  "Props off; verify AETR and AUX1 ARM-high. Open the configured bridge and send fixed minimum-throttle bench channels.",
                   lambda app, key: app.panel.connect(), eligible=owners("elrs"), visible=never,
                   panel_footer=(panel_hint("c", "connect", 1, when=owners("elrs")),)),
-        ActionDef("elrs.disconnect", ("d",), "Session", 1, "Disconnect ELRS bridge",
-                  "Stop outgoing channels and close the ELRS serial port.",
+        ActionDef("elrs.disconnect", ("d",), "Session", 1, "Disconnect ELRS transport",
+                  "Stop outgoing channels and close the serial port; this sends no landing command.",
                   lambda app, key: app.panel.disconnect(), eligible=owners("elrs"), visible=never,
                   panel_footer=(panel_hint("d", lambda c: "disconnect" if c.width >= 60 else "stop", 2, when=owners("elrs")),)),
         ActionDef("elrs.bind", ("b",), "Session", 2, "Request ELRS binding",
@@ -1255,6 +1263,8 @@ def available(action, context):
         return True
     identity = action.identity
     profile = context.profile
+    if identity == "elrs.bind" and not context.elrs_bind:
+        return False
     if identity.startswith("panorama.") and "PANO" not in profile.modes and not context.routed:
         return False
     if identity in ("mode.vtx", "signal.video") and "VTX" not in profile.modes:

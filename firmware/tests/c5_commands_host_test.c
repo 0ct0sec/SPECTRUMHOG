@@ -38,6 +38,9 @@ static unsigned control_polls, dump_starts, dump_halts, analog_applies, analog_r
 static bool hardware_armed;
 static unsigned gain_calls, forced_gain, workmode_calls;
 static bool forced_manual;
+static bool block_serial;
+static unsigned prefill_ring, timer_step = 1, dump_words;
+static void (*generate_dump)(unsigned n);
 
 static bool send_bytes(const void *p, size_t n) {
     assert(output_len + n < sizeof(output));
@@ -62,7 +65,7 @@ static void tracked_free(void *p) {
 }
 static size_t heap_caps_get_largest_free_block(unsigned caps) { (void)caps; return sizeof(dump); }
 static uint32_t esp_cpu_get_cycle_count(void) { static uint32_t t; return ++t; }
-static int64_t esp_timer_get_time(void) { return ++timer_us; }
+static int64_t esp_timer_get_time(void) { timer_us += timer_step; return timer_us; }
 static uint32_t esp_rom_crc32_le(uint32_t c, const uint8_t *p, size_t n) { (void)p; (void)n; return c; }
 static bool frequency_valid(unsigned f) { return rx_frequency_valid(f); }
 static void prepare_rx(void) { assert(frequency_valid(frequency_mhz)); tune_calls++; }
@@ -82,9 +85,11 @@ static size_t opt_wire(unsigned n, unsigned format) { return (n * format + 7) / 
 static bool burst_serial_stop_requested(void) { return stop_sweep; }
 static void burst_serial_drain_stop(void) {}
 static void burst_serial_ring_kick(void) {}
-static int burst_serial_try_send(const void *p, unsigned n) { (void)p; return (int)n; }
+static int burst_serial_try_send(const void *p, unsigned n) { (void)p; return block_serial ? 0 : (int)n; }
 static bool burst_serial_ring_start(uint8_t *p, unsigned n, volatile unsigned *head, volatile unsigned *tail) {
-    (void)p; (void)n; (void)head; (void)tail; return false;
+    assert(prefill_ring <= n);
+    memset(p, 0, prefill_ring); *head = prefill_ring; *tail = 0;
+    return false;
 }
 static void burst_serial_ring_stop(void) {}
 static int burst_serial_poll_run_line(char *line, size_t n) {
@@ -103,9 +108,10 @@ static void rx_analog_restore(const unsigned *p) { assert(p[0] == 12 && p[1] == 
 static void dump_arm(unsigned div, unsigned n, bool upper, uint32_t *owner) {
     assert(div <= 5 && n <= HALF_WORDS && !upper && !hardware_armed);
     *owner = 0xfaceu;
+    dump_words = n;
     hardware_armed = true;
 }
-static void dump_go(void) { assert(hardware_armed); dump_starts++; }
+static void dump_go(void) { assert(hardware_armed); dump_starts++; if (generate_dump) generate_dump(dump_words); }
 static void dump_halt(uint32_t owner) { assert(hardware_armed && owner == 0xfaceu); hardware_armed = false; dump_halts++; }
 
 #define free tracked_free
@@ -156,6 +162,7 @@ static void reset(void) {
     gain_calls = forced_gain = workmode_calls = 0;
     forced_manual = false;
     dc_forced = false;
+    block_serial = false; prefill_ring = 0; timer_step = 1; generate_dump = NULL;
 }
 
 static void test_invalid_dimensions(void) {
@@ -825,6 +832,7 @@ static void test_cspec_optional_argument_rejections(void) {
 
 #include "c5_demod_parse_test.h"
 #include "c5_demod_time_test.h"
+#include "c5_vfm_backpressure_test.h"
 
 int main(void) {
     test_invalid_dimensions();
@@ -853,6 +861,9 @@ int main(void) {
     test_cspec_optional_argument_rejections();
     test_demod_parsing();
     test_demod_timestamp_bounds();
+    test_vfm_backpressure_keeps_sync();
+    test_vfm_backpressure_stall();
+    test_vfm_output_header_reservation();
     puts("PASS C5 command bounds, sweep steps and CIC wrap");
     return 0;
 }

@@ -136,31 +136,48 @@ AIRBAND_NOTES = (
 
 def wrap(lines, width):
     """Wrap text and headings without clipping any explanatory paragraph."""
-    result = []
-    for line in lines:
+    return _wrap(lines, width)[0]
+
+
+def _wrap(lines, width):
+    result, origins = [], []
+    for index, line in enumerate(lines):
         value, colour = line if isinstance(line, tuple) else (line, None)
+        offset = 0
         for part in textwrap.wrap(value, max(1, width), break_on_hyphens=False) or [""]:
             result.append((part, colour) if colour is not None else part)
-    return result
+            origins.append((index, offset))
+            # Whitespace disappears at wrap boundaries; count only the source
+            # characters that survive wrapping, including split long words.
+            offset += len(''.join(part.split()))
+    return result, origins
 
 
 def columns(lines, width):
     """Balance a wide help body into two independently readable columns."""
+    return column_layout(lines, width)[0]
+
+
+def column_layout(lines, width):
+    """Return rendered rows and each column's (source line, text offset)."""
     body = max(1, width - 10)
     if width < 110:
-        return wrap(lines, body)
+        rows, origins = _wrap(lines, body)
+        return rows, [(origin,) for origin in origins]
     gap = 3
     column = (body - gap) // 2
-    wrapped = wrap(lines, column)
+    wrapped, origins = _wrap(lines, column)
     split = (len(wrapped) + 1) // 2
     left, right = wrapped[:split], wrapped[split:]
-    rows = []
+    rows, row_origins = [], []
     for index, first in enumerate(left):
         second = right[index] if index < len(right) else ""
         a, ac = first if isinstance(first, tuple) else (first, theme.OVERLAY_FG)
         b, bc = second if isinstance(second, tuple) else (second, theme.OVERLAY_FG)
         rows.append([(a.ljust(column), ac), (" " * gap, theme.OVERLAY_FG), (b, bc)])
-    return rows
+        row_origins.append((origins[index],) +
+                           ((origins[split + index],) if index < len(right) else ()))
+    return rows, row_origins
 
 
 def key_names(keys):

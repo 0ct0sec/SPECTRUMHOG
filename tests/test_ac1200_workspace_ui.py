@@ -324,6 +324,45 @@ class WorkspaceViewTests(unittest.TestCase):
                 self.assertIn("aa:bb:cc:00:00:01", text)
                 self.assertTrue(all(len(line) <= size[0] for line in text.splitlines()))
 
+    def test_table_selection_markers_follow_navigation_without_hiding_data(self):
+        for size in ((40, 12), (80, 24), (124, 27)):
+            for view in ("networks", "stations", "bluetooth"):
+                with self.subTest(size=size, view=view):
+                    app = self.app(size=size, mode="BLE" if view == "bluetooth" else "WIFI")
+                    if view == "networks":
+                        app.state.aps = [("02:aa:bb:cc:00:%02x" % i, 5500, -52.0, 80, "Net-%02d" % i)
+                                         for i in range(20)]
+                    elif view == "stations":
+                        app.handle_key("TAB")
+                        app.state.wifi_clients = {mac: station(mac)
+                                                  for i in range(20) for mac in ("0c:11:22:33:00:%02x" % i,)}
+                    else:
+                        app.state.bt_devices = {(mac, False): {"addr": mac, "random": False,
+                                                 "name": "Beacon", "rssi": -70.0, "last": time.time()}
+                                                for i in range(20) for mac in ("aa:bb:cc:00:00:%02x" % i,)}
+                    for key in ("END", "HOME", "DOWN"):
+                        app.handle_key(key)
+                        app.draw()
+                        table = app._ble_table if view == "bluetooth" else app._wifi_table
+                        selected = (app._ble_selected if view == "bluetooth" else
+                                    app._station_selected if view == "stations" else app._wifi_selected)
+                        left, top, width, identities = table
+                        marked = [row for row in range(top, top + len(identities))
+                                  if app.scr.cells[row][left - 1][0] == ">"]
+                        self.assertEqual(marked, [top + identities.index(selected)])
+                        content = "".join(cell[0] for cell in app.scr.cells[marked[0]][left:left + width])
+                        if view == "networks":
+                            self.assertIn("5500", content)
+                            self.assertIn("Net-%02d" % int(selected[0][-2:], 16), content)
+                        else:
+                            self.assertTrue(content.startswith(selected[0] if view == "bluetooth" else selected))
+                    self.assertTrue(app.engine.cmds.empty())
+                    app.state.aps = []
+                    app.state.wifi_clients = {}
+                    app.state.bt_devices = {}
+                    app.draw()
+                    self.assertFalse(any(row[1][0] == ">" for row in app.scr.cells))
+
     def test_list_views_own_their_keys_and_the_mode_keys_still_leave(self):
         app = self.app()
         for key in ("s", "f", "c", "o", "LEFT", "RIGHT", "n", "v", "g"):

@@ -120,6 +120,25 @@ class AircraftUITests(unittest.TestCase):
         self.press("ESC", "ESC")
         self.assertEqual(self.app.state.mode, "LIVE")
 
+    def test_table_selection_marker_follows_scrolling_and_clears_with_empty_results(self):
+        self.aircraft([{"hex": "%06X" % n, "seen": 0, "flight": "AC%02d" % n}
+                       for n in range(20)])
+        for size in ((40, 12), (80, 24), (124, 27)):
+            with self.subTest(size=size):
+                self.app.scr.resize(size)
+                for key in ("END", "HOME", "DOWN"):
+                    self.press(key)
+                    self.app.draw()
+                    left, top, width, addresses = self.app._aircraft_table
+                    marked = [row for row in range(top, top + len(addresses))
+                              if self.app.scr.cells[row][left - 1][0] == ">"]
+                    self.assertEqual(marked, [top + addresses.index(self.app._aircraft_selected)])
+                    content = "".join(cell[0] for cell in self.app.scr.cells[marked[0]][left:left + width])
+                    self.assertTrue(content.startswith(self.app._aircraft_selected))
+        self.app.state.aircraft_snapshot = replace(self.app.state.aircraft_snapshot, aircraft=())
+        self.app.draw()
+        self.assertFalse(any(row[1][0] == ">" for row in self.app.scr.cells))
+
     def test_paused_or_stale_emergency_note_is_not_an_alert_colour(self):
         from hog import theme
         self.aircraft([{"hex": "ABC123", "flight": "SAMPLE1", "seen": 0.5, "alt_baro": 33000,

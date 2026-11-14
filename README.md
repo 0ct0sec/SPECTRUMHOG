@@ -71,11 +71,12 @@ a terminal, use `--demo --frames 12 --size 124x27 --dump /tmp/hog-frame.txt`.
 
 Click a signal, Wi-Fi network or channel row to select it, then press Enter
 to tune. On the AC1200, Enter on a network starts a scan of its channel. List
-panels and the feature menu mark the selected row with `>`; the menu's `*`
-still marks an active mode or setting. Feature menus show PgUp/PgDn navigation
-at every supported width, plus Home/End when space permits.
+panels, workspace tables and the feature menu mark the selected row with `>`;
+the menu's `*` still marks an active mode or setting. Feature menus show
+PgUp/PgDn navigation at every supported width, plus Home/End when space permits.
 List headings stay visible while scrolling; long panels show position and PgUp/PgDn
-hints. Menu, airband and workspace table clicks wait for a redraw after a
+hints. Help keeps your reading position when the terminal width changes.
+Menu, airband and workspace table clicks wait for a redraw after a
 resize; menus and tables also discard old targets when a panel covers them.
 Invalid frequency entries stay open for correction. Left/Right and
 Home/End move the cursor; Backspace/Delete erase beside it. Ctrl-U clears the
@@ -84,7 +85,9 @@ MHz value inserts it at the cursor; surrounding whitespace is ignored and
 Enter still tunes. Pastes containing multiple values or other text leave the
 entry unchanged. Pasted text outside frequency entry is ignored.
 
-The event log (`l`) follows the latest events and keeps up to 200 entries.
+The event log (`l` from the main view) follows the latest events and keeps up
+to 200 entries. It retains the full text of brief interface notices, marked
+`UI:`, so messages remain readable after they disappear or another replaces them.
 Scrolling freezes the displayed history so new events cannot move the text
 under the cursor. End loads the latest events and resumes following.
 

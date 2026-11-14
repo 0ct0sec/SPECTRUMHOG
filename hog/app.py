@@ -1372,14 +1372,7 @@ class App(WorkspaceViews):
         self._airband_recall = {}
 
     def handle_key(self, key: str):
-        s = self.state
-        e = self.engine
-        if key in ("CTRL-C", "F10"):
-            self.quit = True
-            self._receiver_keys.clear()
-            return
-        if key == "CTRL-L":
-            self.scr.invalidate()
+        if actions.dispatch_global(self, key):
             return
         self._apply_resize()
         if self._receiver_request is not None and key == "q":
@@ -1400,7 +1393,7 @@ class App(WorkspaceViews):
             # Reset a failed player even when two buffered toggles reach us
             # before the engine applies either one. Retry also cancels cues.
             self._aircraft_audio.retry()
-            e.post("fm_mute")
+            self.engine.post("fm_mute")
             self.say("Aircraft cue mute toggled")
             return
         if self.scr.w < 40 or self.scr.h < 12:
@@ -1412,46 +1405,7 @@ class App(WorkspaceViews):
             self._paste_frequency(key[1])
             return
         if self.tune_entry is not None and (self.overlay is None or self.overlay_kind in ("vtx", "airband")):
-            cursor = self.tune_cursor
-            if key == "ESC":
-                self.tune_entry = None
-                self._clear_tune_error()
-            elif key == "ENTER":
-                text = self.tune_entry.strip()
-                try:
-                    mhz = float(text)
-                except ValueError:
-                    self.say("need a frequency in MHz")
-                    accepted = False
-                else:
-                    if self.overlay is not None and self.overlay_kind == "airband":
-                        accepted = self._tune_airband(mhz)
-                    else:
-                        accepted = self._tune_mhz(mhz)
-                if accepted:
-                    self.tune_entry = None
-                    self._clear_tune_error()
-                else:
-                    self.tune_error = self.toast
-            elif key in ("LEFT", "RIGHT", "HOME", "END"):
-                self.tune_cursor = {"LEFT": max(0, cursor - 1), "RIGHT": min(len(self.tune_entry), cursor + 1),
-                                    "HOME": 0, "END": len(self.tune_entry)}[key]
-            elif key == "BACKSPACE" and cursor > 0:
-                self.tune_entry = self.tune_entry[:cursor - 1] + self.tune_entry[cursor:]
-                self.tune_cursor = cursor - 1
-                self._clear_tune_error()
-            elif key == "DELETE" and cursor < len(self.tune_entry):
-                self.tune_entry = self.tune_entry[:cursor] + self.tune_entry[cursor + 1:]
-                self.tune_cursor = cursor
-                self._clear_tune_error()
-            elif key == "CTRL-U":
-                self.tune_entry = ""
-                self._clear_tune_error()
-            elif len(key) == 1 and key in "0123456789." and len(self.tune_entry) < self._frequency_entry_limit():
-                if key != "." or "." not in self.tune_entry:
-                    self.tune_entry = self.tune_entry[:cursor] + key + self.tune_entry[cursor:]
-                    self.tune_cursor = cursor + 1
-                    self._clear_tune_error()
+            actions.dispatch(self, key, owner="frequency")
             return
         if self.panel is not None:
             self.panel.handle_key(key)

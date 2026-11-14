@@ -4,7 +4,7 @@ import textwrap
 import unittest
 from unittest.mock import patch
 
-from hog import navigation
+from hog import actions, navigation
 
 from hog.app import App
 from hog.radios import AIOV2_PROFILE, C5_PROFILE
@@ -205,6 +205,54 @@ class FeatureNavigationTests(unittest.TestCase):
         app.handle_key("ENTER")
         self.assertIsNone(app.overlay)
         self.assertEqual(app.engine.cmds.get_nowait(), ("mode", ("BLE",)))
+        self.assertTrue(app.engine.cmds.empty())
+
+    def test_catalogue_dispatch_runs_menu_navigation_and_activation(self):
+        app = self.app()
+        app.handle_key("/")
+        menu = app.overlay
+        initial = menu.group
+        self.assertTrue(actions.dispatch(app, "RIGHT", owner="features"))
+        self.assertEqual(menu.group, (initial + 1) % len(menu.groups))
+        self.assertTrue(actions.dispatch(app, "SHIFT-TAB", owner="features"))
+        self.assertEqual(menu.group, initial)
+        self.assertTrue(actions.dispatch(app, "END", owner="features"))
+        self.assertEqual(menu.selected, len(menu.actions) - 1)
+        self.select(app, "Decoders", "4")
+        self.assertTrue(actions.dispatch(app, "ENTER", owner="features"))
+        self.assertIsNone(app.panel)
+        self.assertEqual(app.engine.cmds.get_nowait(), ("mode", ("BLE",)))
+        app.handle_key("/")
+        self.assertTrue(actions.dispatch(app, "F2", owner="features"))
+        self.assertIsNone(app.panel)
+        self.assertTrue(app.engine.cmds.empty())
+
+    def test_menu_shortcut_alias_uses_only_the_current_rendered_workflow(self):
+        app = self.app(AIOV2_PROFILE, mode="FM")
+        app.handle_key("/")
+        self.select(app, "Receiver", "f")
+        menu = app.overlay
+        app.handle_key("=")
+        self.assertIs(app.overlay, menu)
+        self.assertTrue(app.engine.cmds.empty())
+        self.select(app, "Audio", "+")
+        app.handle_key("=")
+        self.assertIsNone(app.panel)
+        self.assertEqual(app.engine.cmds.get_nowait(), ("fm_volume", (0.1,)))
+        self.assertTrue(app.engine.cmds.empty())
+
+    def test_shortcut_alias_revalidates_painted_meaning_after_mode_change(self):
+        app = self.app(AIOV2_PROFILE, mode="FM")
+        app.handle_key("/")
+        self.select(app, "Audio", "+")
+        app.draw()
+        app.state.mode = "ADSB"
+        app._aircraft_map_mode = True
+        original_range = app._aircraft_range
+        app.handle_key("=")
+        self.assertEqual(app._aircraft_range, original_range)
+        self.assertEqual(app.overlay_kind, "features")
+        self.assertNotIn("+", [action.key for action in dict(app.overlay.groups)["Audio"]])
         self.assertTrue(app.engine.cmds.empty())
 
     def test_capture_still_requires_its_review_panel(self):

@@ -294,6 +294,55 @@ def tune_entry(app, key):
     app.tune_error = ""
 
 
+def _frequency_insert(app, key):
+    if len(app.tune_entry) >= app._frequency_entry_limit() or (key == "." and "." in app.tune_entry):
+        return
+    cursor = app.tune_cursor
+    app.tune_entry = app.tune_entry[:cursor] + key + app.tune_entry[cursor:]
+    app.tune_cursor = cursor + 1
+    app._clear_tune_error()
+
+
+def _frequency_erase(app, key):
+    cursor = app.tune_cursor
+    start = cursor - 1 if key == "BACKSPACE" else cursor
+    if not 0 <= start < len(app.tune_entry):
+        return
+    app.tune_entry = app.tune_entry[:start] + app.tune_entry[start + 1:]
+    app.tune_cursor = start
+    app._clear_tune_error()
+
+
+def _frequency_cursor(app, key):
+    cursor = app.tune_cursor
+    app.tune_cursor = {"LEFT": max(0, cursor - 1), "RIGHT": min(len(app.tune_entry), cursor + 1),
+                       "HOME": 0, "END": len(app.tune_entry)}[key]
+
+
+def _frequency_clear(app, key):
+    app.tune_entry = ""
+    app._clear_tune_error()
+
+
+def _frequency_cancel(app, key):
+    app.tune_entry = None
+    app._clear_tune_error()
+
+
+def _frequency_accept(app, key):
+    try:
+        mhz = float(app.tune_entry.strip())
+    except ValueError:
+        app.say("need a frequency in MHz")
+        accepted = False
+    else:
+        accepted = app._tune_airband(mhz) if app.overlay_kind == "airband" else app._tune_mhz(mhz)
+    if accepted:
+        _frequency_cancel(app, key)
+    else:
+        app.tune_error = app.toast
+
+
 def _mode(mode):
     return lambda app, key: app._post_mode(mode)
 
@@ -365,6 +414,7 @@ def _cycle_mode(app, key):
 
 def _quit(app, key):
     app.quit = True
+    app._receiver_keys.clear()
 
 
 def _labels(app, key):
@@ -546,6 +596,17 @@ def _tuning_label(c):
 
 # Group order and intra-group order are presentation metadata, never precedence.
 GROUP_ORDER = ("Spectrum", "Audio", "Aircraft", "Wi-Fi", "Decoders", "Receiver", "Display", "Session", "Navigation")
+GLOBAL_ACTIONS = (
+    ActionDef("quit.global", ("F10", "CTRL-C"), "Session", 5, "Quit from any context",
+              "Close the application, including from panels and frequency entry.", _quit,
+              eligible=lambda c: True, visible=never,
+              panel_footer=(panel_hint("F10", "Quit", 0, when=lambda c: c.owner != "main", surface="header"),)),
+    ActionDef("display.redraw", ("CTRL-L",), "Display", 11, "Redraw screen",
+              "Repaint the terminal from any view; keep reception, selection and pending input.",
+              lambda app, key: app.scr.invalidate(), eligible=lambda c: True, visible=never),
+)
+
+
 MAIN_ACTIONS = (
     ActionDef("panorama.default", ("1",), "Spectrum", 0,
               lambda c: "First receiver band" if c.routed else "FM panorama" if c.aio else
@@ -907,13 +968,7 @@ MAIN_ACTIONS = (
               panel_footer=(panel_hint("h", "Help", 0, when=contextual_help, surface="header"),)),
     ActionDef("quit", ("q",), "Session", 4, "Quit", "Close the application and release the receiver.", _quit,
               panel_footer=(panel_hint("q", "Quit", 1, when=main, surface="header"),)),
-    ActionDef("quit.global", ("F10", "CTRL-C"), "Session", 5, "Quit from any context",
-              "Close the application, including from panels and frequency entry.", _quit,
-              eligible=lambda c: True, visible=never,
-              panel_footer=(panel_hint("F10", "Quit", 0, when=lambda c: c.owner != "main", surface="header"),)),
-    ActionDef("display.redraw", ("CTRL-L",), "Display", 11, "Redraw screen",
-              "Repaint the terminal from any view; keep reception, selection and pending input.",
-              lambda app, key: app.scr.invalidate(), eligible=lambda c: True, visible=never),
+    *GLOBAL_ACTIONS,
     ActionDef("menu", ("/", "F2"), "Navigation", 0, "Feature menu",
               "Browse grouped controls for the active receiver.", panel("features"), visible=never),
     ActionDef("mode.next", ("TAB",), "Navigation", 1, "Next mode",
@@ -1017,29 +1072,29 @@ STREAM_ACTIONS = (
 ENTRY_ACTIONS = (
     ActionDef("frequency.input", tuple("0123456789."), "Receiver", 0, "Frequency digits",
               "Insert MHz digits and one decimal point at the cursor. Terminals supporting bracketed paste insert one MHz value without submitting it.",
-              eligible=owners("frequency"), visible=never),
+              _frequency_insert, eligible=owners("frequency"), visible=never),
     ActionDef("frequency.erase", ("BACKSPACE",), "Receiver", 1, "Erase digit",
               "Remove the character before the cursor.",
-              eligible=owners("frequency"), visible=never,
+              _frequency_erase, eligible=owners("frequency"), visible=never,
               panel_footer=(panel_hint("Backspace/Del", "erase", 4, when=owners("frequency"), surface="keybar"),)),
     ActionDef("frequency.delete", ("DELETE",), "Receiver", 1, "Delete digit",
               "Remove the character after the cursor.",
-              eligible=owners("frequency"), visible=never),
+              _frequency_erase, eligible=owners("frequency"), visible=never),
     ActionDef("frequency.cursor", ("LEFT", "RIGHT", "HOME", "END"), "Receiver", 1, "Move cursor",
               "Left/Right move the cursor; Home/End go to the start/end of the frequency.",
-              eligible=owners("frequency"), visible=never,
+              _frequency_cursor, eligible=owners("frequency"), visible=never,
               panel_footer=(panel_hint("Left/Right", "cursor", 3, when=owners("frequency"), surface="keybar"),)),
     ActionDef("frequency.clear", ("CTRL-U",), "Receiver", 2, "Clear frequency",
               "Clear the pending frequency and validation message; keep entry open.",
-              eligible=owners("frequency"), visible=never,
+              _frequency_clear, eligible=owners("frequency"), visible=never,
               panel_footer=(panel_hint("Ctrl-U", "clear", 2, when=owners("frequency"), surface="keybar"),)),
     ActionDef("frequency.accept", ("ENTER",), "Receiver", 3, "Tune frequency",
               "Validate and tune the entered MHz value in the owning workflow.",
-              eligible=owners("frequency"), visible=never,
+              _frequency_accept, eligible=owners("frequency"), visible=never,
               panel_footer=(panel_hint("Enter", "tune", 0, when=owners("frequency"), surface="keybar"),)),
     ActionDef("frequency.cancel", ("ESC",), "Receiver", 4, "Cancel frequency",
               "Discard the frequency entry and return to its owning workflow.",
-              eligible=owners("frequency"), visible=never,
+              _frequency_cancel, eligible=owners("frequency"), visible=never,
               panel_footer=(panel_hint("Esc", "cancel", 1, when=owners("frequency"), surface="keybar"), panel_hint("Esc", "Cancel", 0, when=owners("frequency"), surface="header_navigation"),)),
 )
 
@@ -1074,25 +1129,26 @@ def _panel_actions():
                   panel_hint("Up/Down", "scroll", 1, 1, owners("aircraft")),
               )),
         ActionDef("menu.close", ("ESC", "q", "/", "F2"), "Navigation", 0, "Close feature menu",
-                  "Return to the view without running the selected action.", eligible=owners("features"), visible=never,
+                  "Return to the view without running the selected action.",
+                  lambda app, key: app.panel.close("user"), eligible=owners("features"), visible=never,
               panel_footer=(panel_hint("Esc", "close", 99, when=owners("features")), panel_hint("Esc", "Back", 0, when=owners("features"), surface="header_navigation"),)),
         ActionDef("menu.group", ("LEFT", "RIGHT", "TAB", "SHIFT-TAB"), "Navigation", 1, "Change workflow",
                   "Left and Shift-Tab choose the previous workflow; Right and Tab choose the next.",
-                  eligible=owners("features"), visible=never,
+                  lambda app, key: app.panel.change_group(key), eligible=owners("features"), visible=never,
               panel_footer=(
                   panel_hint("Left/Right or Tab:", "group", 0, when=lambda c: c.owner == "features" and c.width >= 60, surface="navigation"),
                   panel_hint("←→/Tab", "group", 0, when=lambda c: c.owner == "features" and c.width < 60, surface="navigation"),)),
         ActionDef("menu.select", PANEL_SCROLL_KEYS, "Navigation", 2, "Select action",
                   "Up/Down select a row; Page Up/Down move a page; Home/End choose the first/last action.",
-                  eligible=owners("features"), visible=never,
+                  lambda app, key: app.panel.navigate(key), eligible=owners("features"), visible=never,
               panel_footer=(
                   panel_hint("Up/Dn", "select", 0, when=lambda c: c.owner == "features" and c.width >= 60),
                   panel_hint("↑↓", "select", 0, when=lambda c: c.owner == "features" and c.width < 60),
                   panel_hint("PgUp/PgDn", "page", 1, 1, owners("features"), surface="navigation"),
                   panel_hint("Home/End", "first/last", 2, 2, owners("features"), surface="navigation"),)),
         ActionDef("menu.activate", ("ENTER",), "Navigation", 3, "Run selected action",
-                  "Run the selected action, or press its displayed key in the current workflow.",
-                  eligible=owners("features"), visible=never,
+                  "Run the selected action, or use its shortcut or alias in the current workflow.",
+                  lambda app, key: app.panel.activate(key), eligible=owners("features"), visible=never,
               panel_footer=(panel_hint("Enter", "run", 1, when=owners("features")),)),
         ActionDef("list.tune", ("ENTER",), "Receiver", 0,
                   lambda c: "Close empty panel" if not c.has_selection else
@@ -1180,6 +1236,8 @@ def all_actions():
 
 def available(action, context):
     """Every advertised or hidden control must belong to this receiver."""
+    if action in GLOBAL_ACTIONS:
+        return True
     identity = action.identity
     profile = context.profile
     if identity.startswith("panorama.") and "PANO" not in profile.modes and not context.routed:
@@ -1239,6 +1297,15 @@ def resolve_rendered(context, rendered):
             and definition.present(context) == rendered):
         return definition
     return None
+
+
+def dispatch_global(app, key):
+    """Run terminal controls before resize or receiver waits, without taking the state lock."""
+    for action in GLOBAL_ACTIONS:
+        if key in action.keys:
+            action.handler(app, key)
+            return True
+    return False
 
 
 def dispatch(app, key, *, owner="main"):

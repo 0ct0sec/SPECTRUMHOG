@@ -2,7 +2,8 @@
 """Modal command and navigation oracle recorded from audited revision 8dc8214.
 
 Only fixed data and clocks are used. Contextual help keys and the changing help
-page length are intentionally outside this historical behavior fixture.
+page length are intentionally outside this historical behavior fixture. Menu
+volume/zoom aliases are compared with the recorded primary shortcut.
 """
 from contextlib import ExitStack
 from copy import deepcopy
@@ -155,6 +156,11 @@ class ModalBehaviorFixtureTests(unittest.TestCase):
                 for key in group['keys']:
                     with self.subTest(**scenario, key=key):
                         expected = deepcopy(group['effect'])
+                        if scenario['kind'] == 'features' and key == '=':
+                            # Menus now accept the same volume/zoom alias as the
+                            # main view. Retain the historical '+' command oracle.
+                            expected = deepcopy(next(item['effect'] for item in case['groups']
+                                                     if '+' in item['keys']))
                         if expected['panel'] in ('signals', 'aps', 'channels') and expected['view']:
                             expected['view']['scroll'] = None
                         self.assertEqual(observe(App, scenario, key), expected)

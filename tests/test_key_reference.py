@@ -76,6 +76,13 @@ raise SystemExit(main(['--keys', 'aiov2']))
         self.assertNotIn('| FM broadcast audio |', c5)
         self.assertIn('29.05', aio)
 
+    def test_every_receiver_reference_advertises_global_redraw_and_quit(self):
+        for receiver in ('c5', 'aiov2', 'aiov2-wifi', 'ac1200', 'mediatek'):
+            with self.subTest(receiver=receiver):
+                reference = markdown(receiver)
+                self.assertIn('| All contexts | `CTRL-L` | Redraw screen |', reference)
+                self.assertIn('| All contexts | `F10` / `CTRL-C` | Quit from any context |', reference)
+
 
 if __name__ == '__main__':
     unittest.main()

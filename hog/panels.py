@@ -11,9 +11,6 @@ import textwrap
 from . import actions, airband_view, helptext, navigation, ui_controls, widgets
 
 
-from .actions import PANEL_SCROLL_KEYS as SCROLL_KEYS
-
-
 class Panel:
     kind = ""
     title = ""
@@ -62,11 +59,13 @@ class Panel:
         self.view.footer = widgets.fit_hints(actions.panel_hints(context), width - self.footer_margin)
 
     def handle_key(self, key):
-        from . import actions
-        actions.dispatch(self.app, key, owner=self.kind)
+        return actions.dispatch(self.app, key, owner=self.kind)
 
     def navigate(self, key):
         self.refresh()
+        self._navigate_view(key)
+
+    def _navigate_view(self, key):
         view = self.view
         page = view.page_rows(self.app.scr)
         step = {"UP": -1, "DOWN": 1, "PGUP": -page, "PGDN": page,
@@ -121,34 +120,36 @@ class FeaturePanel(Panel):
         self.view.group_hint = widgets.fit_hints(actions.panel_hints(context, "navigation"), body)
 
     def handle_key(self, key):
+        if not super().handle_key(key):
+            self.activate(key)
+
+    def change_group(self, key):
+        self.view.change_group(-1 if key in ("LEFT", "SHIFT-TAB") else 1)
+
+    def navigate(self, key):
+        # Keep the painted actions until redraw or activation revalidates them.
+        self._navigate_view(key)
+
+    def activate(self, key):
         app, menu = self.app, self.view
-        contextual = actions.resolve(actions.snapshot(app, owner=self.kind), key)
-        if contextual is not None and contextual.identity == "help":
-            contextual.handler(app, key)
-            return
-        if key in ("ESC", "q", "/", "F2"):
-            self.close("user")
-        elif key in ("LEFT", "RIGHT", "TAB", "SHIFT-TAB"):
-            menu.change_group(-1 if key in ("LEFT", "SHIFT-TAB") else 1)
-        elif key in SCROLL_KEYS:
-            page = menu.page_rows(app.scr)
-            menu.move({"UP": -1, "DOWN": 1, "PGUP": -page, "PGDN": page,
-                       "HOME": -10 ** 9, "END": 10 ** 9}[key])
+        if key == "ENTER":
+            action = menu.action
         else:
-            action = menu.action if key == "ENTER" else next(
-                (action for action in menu.actions if action.key == key), None)
-            if action is None:
-                return
-            context = actions.snapshot(app)
-            definition = actions.resolve_rendered(context, action)
-            # Compare the rendered semantic state as well as identity: a queued
-            # mode change must not turn frequency entry into a filter toggle.
-            if (app._feature_context != (context.profile.key, context.mode) or definition is None):
-                self.refresh()
-                return
-            if definition.identity != "help":
-                self.close("action")
-            definition.handler(app, action.key)
+            definitions = {definition.identity: definition for definition in actions.all_actions()}
+            action = next((action for action in menu.actions
+                           if key in definitions[action.identity].keys), None)
+        if action is None:
+            return
+        context = actions.snapshot(app)
+        definition = actions.resolve_rendered(context, action)
+        # Compare the rendered semantic state as well as identity: a queued
+        # mode change must not turn frequency entry into a filter toggle.
+        if (app._feature_context != (context.profile.key, context.mode) or definition is None):
+            self.refresh()
+            return
+        if definition.identity != "help":
+            self.close("action")
+        definition.handler(app, action.key if key == "ENTER" else key)
 
     def handle_mouse(self, btn, col, row, down):
         if down and btn & ~0b11100 == 0:
@@ -594,10 +595,6 @@ class VideoPanel(Panel):
         if reason in ("user", "replace"):
             self.app.engine.post("vtx_close")
 
-    def handle_key(self, key):
-        from . import actions
-        actions.dispatch(self.app, key, owner=self.kind)
-
     def handle_mouse(self, btn, col, row, down):
         pass
 
@@ -643,10 +640,6 @@ class AirbandPanel(Panel):
 
     def refresh_footer(self):
         pass
-
-    def handle_key(self, key):
-        from . import actions
-        actions.dispatch(self.app, key, owner=self.kind)
 
     def handle_mouse(self, btn, col, row, down):
         app = self.app

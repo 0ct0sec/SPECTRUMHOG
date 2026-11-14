@@ -601,7 +601,11 @@ class VideoOverlay(Overlay):
         sync_name = v.get("sync_name", "H+V sync")
         receiving = connected and not paused and snap is not None and now - snap.updated_at < stale
         sync_rows = snap.sync_rows if receiving else 0
-        fresh = snap is not None and snap.locked and now - snap.last_sync_at < stale
+        # C5 lock expires when its eighth freshest measured sync row ages
+        # out, even if a lone newer sync arrived before the stream went quiet.
+        # Snapshot receivers use the age window without a per-row deadline.
+        fresh = (snap is not None and snap.locked and now - snap.last_sync_at < stale
+                 and (not snap.sync_expires_at or now < snap.sync_expires_at))
         live = connected and not paused and fresh
         picture = snap.image if live else None
         status = v.get("status") or "waiting for video sync"

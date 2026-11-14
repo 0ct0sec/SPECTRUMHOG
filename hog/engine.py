@@ -1321,7 +1321,8 @@ class Engine(threading.Thread):
                     # Carriers are watched off-grid: the tuner takes the nearest
                     # 5 MHz centre and the analysis follows the exact offset.
                     with self.lock:
-                        s.centre_mhz = float(max(5645, min(5945, round(s.centre_mhz) + delta)))
+                        low, high = s.profile.video_window
+                        s.centre_mhz = tuned_mhz(max(low, min(high, s.centre_mhz + delta)), s.profile)
                         self._reset_video_scan()
                         self._clear_video()
                     return True

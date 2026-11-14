@@ -9,6 +9,8 @@ import numpy as np
 
 from hog.app import App
 from hog.demo import DemoRadio
+from hog.mediatek import PROFILE as MEDIA_TEK_PROFILE
+from hog.proto import VfmBlock, VfmLine
 from hog.video import VideoDecoder, VideoSnapshot
 from hog.widgets import fit_hints
 
@@ -233,6 +235,44 @@ class VtxUiTests(unittest.TestCase):
                 self.assertNotIn("VIDEO DETECTED", text)
                 self.assertIn({"stale": "NO RECENT VIDEO SYNC", "disconnected": "DISCONNECTED",
                                "paused": "PAUSED"}[mode], text)
+
+    def test_held_picture_expires_when_distinct_sync_rows_expire(self):
+        app = self.video_app()
+        decoder = VideoDecoder()
+        for seq, now, count in ((0, 100.0, 8), (1, 100.5, 1)):
+            lines = tuple(VfmLine(23 + row, 9, seq * 2,
+                                  int(now * 16_000_000) + row * 1024, bytes([139]) * 16)
+                          for row in range(count))
+            app.state.vtx_snapshot = decoder.update(
+                VfmBlock(seq, int(now * 1_000_000), 16, 0, -1000, 0, 3, lines), now)
+        held = app.state.vtx_snapshot
+        self.assertTrue(held.locked)
+        self.assertAlmostEqual(held.sync_expires_at, 100.6)
+        with patch("hog.widgets.time.monotonic", return_value=100.59):
+            app.draw()
+        self.assertIn("VIDEO DETECTED", app.scr.dump_text())
+        for now in (100.6, 100.7):
+            with self.subTest(now=now), patch("hog.widgets.time.monotonic", return_value=now):
+                app.draw()
+                text = app.scr.dump_text()
+                self.assertNotIn("VIDEO DETECTED", text)
+                self.assertIn("NO RECENT VIDEO SYNC", text)
+                self.assertIn("NO VIDEO", text)
+                self.assertFalse(any(cell[0] == "▀" for row in app.scr.cells for cell in row))
+
+    def test_snapshot_receiver_keeps_its_own_line_sync_freshness_window(self):
+        app = self.video_app()
+        app.state.profile = MEDIA_TEK_PROFILE
+        app.open_overlay("vtx")
+        self.assertEqual(app.state.vtx_snapshot.sync_expires_at, 0)
+        with patch("hog.widgets.time.monotonic", return_value=101.0):
+            app.draw()
+        self.assertIn("PAL line sync", app.scr.dump_text())
+        self.assertTrue(any(cell[0] == "▀" for row in app.scr.cells for cell in row))
+        with patch("hog.widgets.time.monotonic", return_value=101.5):
+            app.draw()
+        self.assertIn("NO RECENT VIDEO SYNC", app.scr.dump_text())
+        self.assertFalse(any(cell[0] == "▀" for row in app.scr.cells for cell in row))
 
     def test_small_display_preserves_preview_and_clips_all_content(self):
         app = self.video_app((40, 12))

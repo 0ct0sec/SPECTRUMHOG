@@ -1956,8 +1956,10 @@ returns to the previous mode and cursor.
 
 The receiver tunes its LO 2 MHz below the selected carrier to avoid the DC
 notch. Video uses 20 MS/s with a phase measurement on every sample (`D=1`),
-wide bandwidth, and fixed gain (index 60, limited to the device's range, when
-the normal view uses AGC). The app restores the selected gain and bandwidth
+wide bandwidth, and fixed gain. When the normal view uses AGC, video starts
+at index 60 (limited to the device's range), measures a short I/Q capture,
+and reduces gain if the input clips or lacks headroom. Explicit manual gain
+is preserved. The app restores the selected gain and bandwidth
 after video stops. Firmware must advertise
 `DEMODFM`; the bundled firmware already includes it. The app selects the dump
 capture source (`VFMSRC 0`) when source selection is available. It does not
@@ -1969,10 +1971,12 @@ for more rows through the USB budget. The 20 MS/s input and 800 kB/s output
 budget are retained. `D=1` keeps the discriminator's full +/-10 MHz range;
 the firmware's automatic `D=2` setting wraps beyond +/-5 MHz and can corrupt
 wide video modulation with the 2 MHz tuning offset. The extra phase work may
-increase capture gaps; measure row coverage on the bench. Even ideally, 256
+increase capture gaps; measure row coverage on the bench. When the serial
+queue fills, the firmware keeps capturing and tracking sync, slicing only
+rows that fit in the queue. Omitted rows count toward `drop_rate`; they are
+not reconstructed measurements. Even ideally, 256
 samples plus each line's header allow fewer than 3031 lines/s, below full-frame
-PAL/NTSC rate; capture gaps reduce that further. These settings need physical
-VTX validation.
+PAL/NTSC rate; capture gaps reduce that further.
 
 The terminal preview uses half blocks. PAL/NTSC fields are merged into a
 field-height image; missing rows are filled from nearby received rows for
@@ -1991,10 +1995,13 @@ fresh sync evidence.
 RF level and estimated SNR come from a spectrum taken **before** the video
 stream. Their age is shown beside them; these are relative dB, not calibrated
 dBm or continuously sampled RSSI. Spectrum acquisition pauses during video.
-PAL/NTSC assembly has offline signal-vector tests. Stream handling, controls,
-and a complete 39-channel scan were also checked on the connected C5; no
-transmitter was powered and no video sync was detected. Picture quality and
-scan sensitivity still need validation with a physical analog VTX.
+PAL/NTSC assembly has offline signal-vector tests. A live NTSC VTX at
+5658 MHz produced a recognizable picture with readable OSD after the serial
+queue repair. The normal automatic-gain path at 256 pixels held sync in
+94 of 97 observations over ten seconds, with 67% median native-row coverage.
+Brief dropouts remain; this does not establish full-frame video, PAL reception
+on hardware, or sensitivity across transmitters. See the
+live bench results.
 For a synthetic moving picture, run `python3 -m hog --demo`, tune `5880` with
 `f`, and press `6`. The overlay labels this as demo video.
 

@@ -37,6 +37,13 @@ static int32_t vf_khz(const vf_t *s, int32_t z16) {   /* z level (Q4) -> host-or
 static unsigned vf_state(const vf_t *s) { return (s->locked ? 1u : 0) | (s->vlocked ? 2u : 0) | (s->std == 2 ? 4u : 0) | (s->pol > 0 ? 8u : 0); }
 /* VFM: continuous FM-video line stream.  Frames "VFL seq t_us nlines px gap crc tip_khz blank_khz st"
  * + nlines x (8-byte record header + px luminance bytes), see docs/espsoup-c5.md. */
+#define VFM_HEADER_BYTES 160u
+static unsigned vfm_output_limit(unsigned px, unsigned max_lines) {
+    const unsigned used = ring_used();
+    if (used >= st_ring_size || st_ring_size - used <= VFM_HEADER_BYTES) return 0;
+    unsigned fit = (st_ring_size - used - VFM_HEADER_BYTES) / (VF_REC + px);
+    return fit < max_lines ? fit : max_lines;
+}
 static bool vfm_run(unsigned div, vf_t *s) {
     s->fin = hw_rates[div];
     if (!vf_init(s)) { reply("ERR vfm_args\n"); return false; }
@@ -62,7 +69,7 @@ static bool vfm_run(unsigned div, vf_t *s) {
     memcpy(tab, vf_atan_tab, 4096);
     vf_bins_lp = (uintptr_t)bins >= 0x50000000u || (uintptr_t)tab >= 0x50000000u;   /* LP SRAM (slow) */
     s->tab = tab; s->bins = bins; s->runs = runs; s->maxruns = 384;
-    char h[160];
+    char h[VFM_HEADER_BYTES];
     dc_auto_calibrate();
     snprintf(h, sizeof(h), "OK VFM %u %u %u %u %u %u %u %u\n", s->fin, s->D, s->px, s->std_force, s->pol_force, s->sel, s->rate_Bps, words);
     reply(h);
@@ -71,24 +78,27 @@ static bool vfm_run(unsigned div, vf_t *s) {
     uint32_t seq = 0, overruns = 0, pend_gap = 0, idle = 0; bool stop = !started; const char *why = "stop";
     int64_t last_progress = esp_timer_get_time(); unsigned last_tail = 0;
     while (!stop) {
-        while (!stop && ring_used() > st_ring_size / 2) {
-            ring_pump();
-            if (cont_poll(&c)) stop = true;
-            if (st_tail != last_tail) { last_tail = st_tail; last_progress = esp_timer_get_time(); }
-            if (esp_timer_get_time() - last_progress > 2000000) { why = "stalled"; stop = true; }
-        }
-        if (stop) break;
+        /* USB backpressure must not stop the sync tracker. Waiting for the
+         * ring here creates multi-millisecond RF gaps and loses the line PLL.
+         * Slice only rows that fit, including their header; vf_block still
+         * tracks every captured sync when the output limit is zero. Omitted
+         * rows are counted by vf_lines as l_drop_rate, without pixel work. */
+        ring_pump();
         if (!cont_next(&c)) { why = "capture_error"; break; }
         uint32_t c1 = esp_cpu_get_cycle_count();
-        unsigned nl = vf_block(s, cbuf, words, c.blk_gap, c.blk_t0, out, maxl);
+        unsigned nl = vf_block(s, cbuf, words, c.blk_gap, c.blk_t0, out, vfm_output_limit(s->px, maxl));
         pend_gap += c.blk_gap;
-        if (nl || ++idle >= 50) {           /* idle frames (nlines 0) keep the host informed while unlocked */
+        if (idle < 50) idle++;
+        /* Idle status also waits for room. Preserve pending gap accounting
+         * while full; only the output waits, never RF capture or STOP. */
+        if ((nl || idle >= 50) && ring_used() <= st_ring_size - sizeof(h)) {
             unsigned bytes = nl * (VF_REC + s->px);
             uint32_t crc = esp_rom_crc32_le(0, out, bytes);
             int hl = snprintf(h, sizeof(h), "VFL %" PRIu32 " %" PRId64 " %u %u %" PRIu32 " %08" PRIx32 " %" PRId32 " %" PRId32 " %u\n", seq, c.blk_t0, nl, s->px,
                               pend_gap, crc, vf_khz(s, s->tip16), vf_khz(s, s->blank16), vf_state(s));
             if (!ring_frame(h, hl, out, bytes)) overruns++;
-            seq++; pend_gap = 0; idle = 0;
+            else pend_gap = 0;
+            seq++; idle = 0;
         }
         c.work_cyc += esp_cpu_get_cycle_count() - c1;
         if (cont_poll(&c)) stop = true;

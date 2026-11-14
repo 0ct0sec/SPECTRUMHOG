@@ -68,6 +68,7 @@ typedef struct {
     int32_t tip16, blank16, T16;                    /* z levels (Q4), line period (Q16 bins) */
     int64_t blk0, pred, last_meas, line_ctr, last_meas_line;
     unsigned lineno, since_vs, miss_run, vs_bad, vs_off, acq_wait; int prev_seen, prev_broad;
+    unsigned h_only; int acq_pol;                    /* horizontal-only age; polarity preferred after a failed vertical acquisition */
     uint8_t fieldcnt; int have_blk; unsigned prev_n;
     int32_t bucket;
     /* PARLIO source (vf_block_p8): 1 = bytes from parlio_cap.h; carried phase point, absolute byte count of the
@@ -97,6 +98,7 @@ static int vf_init(vf_t *s) {
     s->shl = s->B == 4 ? 0 : 1;
     if (s->px < 16 || s->px > 256) return 0;
     s->locked = s->vlocked = 0; s->have_blk = 0; s->bucket = 4096; s->fieldcnt = 0; s->lineno = 0;
+    s->h_only = 0; s->acq_pol = 0;
     return 1;
 }
 
@@ -256,7 +258,10 @@ static int64_t vf_acquire(vf_t *s, unsigned nb) {
         }
         if (good < (int)need) continue;
         int32_t ext = q50 - q3;
-        if (ext > bext) {
+        /* A narrow bright picture bar can look like sync in the opposite polarity.
+         * If that candidate never produced vertical sync, prefer the other viable
+         * polarity on the next acquisition instead of selecting the same bar forever. */
+        if (!bgood || pol == s->acq_pol || (bpol != s->acq_pol && ext > bext)) {
             bext = ext; bgood = good; bpol = pol; bfirst = first; btip = q3; bblank = q12;
             bstd = sp_n && sp_sum < (int64_t)sp_n * 81637 ? 2 : 1;   /* mean spacing < 318.9 bins -> NTSC */
         }
@@ -265,7 +270,7 @@ static int64_t vf_acquire(vf_t *s, unsigned nb) {
     s->pol = bpol; s->std = s->std_force ? (int)s->std_force : bstd;
     s->T16 = VF_T16[s->std]; s->tip16 = btip * 16; s->blank16 = bblank * 16;
     s->locked = 1; s->vlocked = 0; s->miss_run = 0; s->since_vs = 1000; s->last_meas = INT64_MIN; s->acq++;
-    s->prev_seen = 0; s->prev_broad = 0; s->vs_bad = 0;
+    s->prev_seen = 0; s->prev_broad = 0; s->vs_bad = 0; s->h_only = 0;
     return bfirst;
 }
 
@@ -581,6 +586,13 @@ static unsigned DM_ATTR vf_lines(vf_t *s, unsigned nb, uint32_t t0_16, uint8_t *
          * Allow four missed field intervals for sparse capture/gaps, then
          * withhold line numbers until another vertical pulse is measured. */
         if (s->vlocked && s->since_vs > 2 * nlines) { s->vlocked = 0; s->vs_bad = 0; }
+        /* Periodic picture detail may sustain the wrong horizontal polarity without
+         * ever finding a field. Give sparse dump capture four field intervals before
+         * trying the other viable polarity. Explicit polarity remains authoritative. */
+        if (s->vlocked) s->h_only = 0;
+        else if (!s->pol_force && ++s->h_only > 2 * nlines) {
+            s->acq_pol = -s->pol; s->locked = 0; s->relocks++; break;
+        }
         if (pl < -act0) {                                  /* line fell into the gap */
             s->pred += T; s->line_ctr++; s->lines++; s->prev_seen = 0;
             if (s->vlocked) s->lineno = s->lineno % nlines + 1;
@@ -625,7 +637,7 @@ static unsigned DM_ATTR vf_lines(vf_t *s, unsigned nb, uint32_t t0_16, uint8_t *
                 unsigned off = (ln + nlines - s->lineno) % nlines;
                 if (s->vs_bad && off == s->vs_off) s->vs_bad = 0; else { s->vs_bad = 1; s->vs_off = off; ln = 0; }
             } else if (ln) s->vs_bad = 0;
-            if (ln) { s->lineno = ln; s->vlocked = 1; s->since_vs = 0; s->vsyncs++; s->fieldcnt++; flags |= VF_F_VSYNC; }
+            if (ln) { s->lineno = ln; s->vlocked = 1; s->since_vs = 0; s->acq_pol = 0; s->vsyncs++; s->fieldcnt++; flags |= VF_F_VSYNC; }
         }
         s->prev_seen = h0 >= 0 && h1 >= 0; s->prev_broad = h0 > 0 || h1 > 0;
         if (s->vlocked) {

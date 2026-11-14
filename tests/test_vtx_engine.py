@@ -43,7 +43,7 @@ class VtxEngineTests(unittest.TestCase):
         e.radio.set_freq.assert_called_once_with(5878)
         e.radio.vfm_source.assert_called_once_with(0)
         e.radio.gain_manual.assert_called_once_with(60)
-        e.radio.vfm_start.assert_called_once_with(rate=2, px=256)
+        e.radio.vfm_start.assert_called_once_with(rate=2, px=256, D=1)
         e.radio.vfm_stop.assert_called_once()
         e.radio.gain_hardware.assert_called_once()
         self.assertEqual([c.args for c in e.radio.bandwidth.call_args_list], [(0,), (16,)])
@@ -63,7 +63,7 @@ class VtxEngineTests(unittest.TestCase):
                 lines = tuple(VfmLine(23 + i, 9, 2, 160000 + i * 1024, pixels) for i in range(24))
                 e.radio.vfm_iter.return_value = iter((VfmBlock(0, 12000, width, 0, -1000, 0, 3, lines),))
                 e._vtx_round()
-                e.radio.vfm_start.assert_called_once_with(rate=2, px=width)
+                e.radio.vfm_start.assert_called_once_with(rate=2, px=width, D=1)
                 snapshot = e.state.vtx_snapshot
                 self.assertTrue(snapshot.locked)
                 self.assertEqual(snapshot.native_image.shape, (576, width))
@@ -77,13 +77,13 @@ class VtxEngineTests(unittest.TestCase):
         e._apply("vtx_open", (5880,))
         e._apply("vtx_scan", ())
         e._vtx_round()
-        e.radio.vfm_start.assert_called_with(rate=2, px=192)
+        e.radio.vfm_start.assert_called_with(rate=2, px=192, D=1)
         e._apply("vtx_close", ())
         e._apply("vtx_open", (5860,))
         e._vtx_round()
         self.assertEqual(e.state.vtx_width, 192)
         self.assertEqual(e.radio.vfm_start.call_count, 2)
-        e.radio.vfm_start.assert_called_with(rate=2, px=192)
+        e.radio.vfm_start.assert_called_with(rate=2, px=192, D=1)
 
     def test_stop_failure_leaves_receiver_restoration_for_resync(self):
         e = self.engine(mode="VTX", gain=42, bandwidth=16)

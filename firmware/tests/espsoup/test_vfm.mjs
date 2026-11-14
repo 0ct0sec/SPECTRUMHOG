@@ -54,7 +54,10 @@ function halves(std, L) {
   return 'S-';
 }
 const BARS = [1.0, 0.886, 0.701, 0.587, 0.413, 0.299, 0.114, 0.0].map(v => v * 0.7);
-function picture(rows, row, u) {
+function picture(rows, row, u, pattern = 'bars') {
+  // A 4.7 us bright stripe on black repeats at exactly the horizontal-sync rate.
+  // The opposite polarity's larger excursion can win the initial sync heuristic.
+  if (pattern === 'narrow_white') return u > 0.4 && u < 0.49 ? 0.7 : 0;
   let v = row < rows * 2 / 3 ? BARS[Math.min(7, Math.floor(u * 8))] : 0.7 * u;
   const ud = (row % rows) / rows;
   if (Math.abs(u - ud) < 0.012) v = v > 0.35 ? 0.0 : 0.7;
@@ -65,7 +68,7 @@ function activeRow(st, L) {
   if (L >= st.f2[0] && L <= st.f2[1]) return { row: L - st.f2[0], rows: st.f2[1] - st.f2[0] + 1 };
   return null;
 }
-function composite(stName, t, vertical = true) {
+function composite(stName, t, vertical = true, pattern = 'bars') {
   const st = STD[stName], frame = st.lines * st.T;
   t = ((t % frame) + frame) % frame;
   const idx = Math.floor(t / st.T), L = idx + 1, tl = t - idx * st.T, half = st.T / 2;
@@ -76,17 +79,17 @@ function composite(stName, t, vertical = true) {
   if (tl < 4.7e-6) return -0.3;
   const ar = activeRow(st, L);
   if (!ar || tl < st.act0 || tl >= st.act0 + st.actL) return 0;
-  return picture(ar.rows, ar.row, (tl - st.act0) / st.actL);
+  return picture(ar.rows, ar.row, (tl - st.act0) / st.actL, pattern);
 }
 
 // ---- generator: FM video -> device dump words ----
-function genVideoWords({ std = 'PAL', fs = 20e6, seconds = 0.1, off = 1e6, dev = 3e6, snrDb = 25, seed = 1, polarity = 1, amp = 0.35, T0 = 0.0123, ppm = 0, verticalGap = null }) {
+function genVideoWords({ std = 'PAL', fs = 20e6, seconds = 0.1, off = 1e6, dev = 3e6, snrDb = 25, seed = 1, polarity = 1, amp = 0.35, T0 = 0.0123, ppm = 0, verticalGap = null, pattern = 'bars' }) {
   const st = STD[std], r = rng(seed), N = Math.round(seconds * fs), kc = 1 + ppm * 1e-6;   // kc: transmitter clock vs receiver
-  const sample = t => composite(std, (T0 + t) * kc, !verticalGap || t < verticalGap[0] || t >= verticalGap[1]);
+  const sample = t => composite(std, (T0 + t) * kc, !verticalGap || t < verticalGap[0] || t >= verticalGap[1], pattern);
   const sig = 0.05e-6 * fs, H = Math.ceil(4 * sig), taps = [];
   let tsum = 0; for (let k = -H; k <= H; k++) { const w = Math.exp(-0.5 * (k / sig) ** 2); taps.push(w); tsum += w; }
   let vref = 0; const nref = 6400;
-  for (let i = 0; i < nref; i++) vref += composite(std, (st.f1[0] + 9) * st.T + i / nref * st.T);
+  for (let i = 0; i < nref; i++) vref += composite(std, (st.f1[0] + 9) * st.T + i / nref * st.T, true, pattern);
   vref /= nref;
   const k = 2 * dev, words = new Uint32Array(N), iq = new Float32Array(2 * N);
   const ring = new Float64Array(taps.length);
@@ -104,7 +107,7 @@ function genVideoWords({ std = 'PAL', fs = 20e6, seconds = 0.1, off = 1e6, dev =
     words[n] = ((qi & 1023) | ((qq & 1023) << 10) | (((n * 2654435761) >>> 0) & 0xfff00000)) >>> 0;  // junk status bits
   }
   const fTip = off + polarity * k * (-0.3 - vref), fBlank = off + polarity * k * (0 - vref);
-  return { words, iq, fs, N, st, T0, fTip, fBlank, std, kc };
+  return { words, iq, fs, N, st, T0, fTip, fBlank, std, kc, pattern };
 }
 
 // ---- harness + parse ----
@@ -139,7 +142,7 @@ function truthLine(g, tAbs, px, full) {   // tAbs = absolute model time of the s
   const idx = Math.round(tt / st.T) % st.lines, out = new Float64Array(px);
   const a0 = full ? 0 : st.act0, L = full ? st.T : st.actL;
   for (let p = 0; p < px; p++) {
-    let s = 0; for (let q = 0; q < 8; q++) s += composite(g.std, idx * st.T + a0 + (p + (q + 0.5) / 8) * L / px);
+    let s = 0; for (let q = 0; q < 8; q++) s += composite(g.std, idx * st.T + a0 + (p + (q + 0.5) / 8) * L / px, true, g.pattern);
     out[p] = 64 + 64 * (s / 8) / 0.3;
   }
   return { line: idx + 1, px: out };
@@ -177,7 +180,7 @@ function scenario(name, gopt, { words = 8192, gapUs = 89, D = 0, px = 128, stdF 
   const lines = parseLines(fs.readFileSync(of), px), full = !!(sel & 2);
   const st = Object.fromEntries(stat.split(' ').slice(1).reduce((a, x, i, arr) => (i % 2 ? a : [...a, [x, arr[i + 1]]]), []));
   // compare
-  let eT = 0, eR = 0, eRT = 0, n = 0, nA = 0, worst = 0, edgeErr = 0, edgeMax = 0, lnBad = 0, lnN = 0, lnOff = null;
+  let eT = 0, eTL = 0, eR = 0, eRT = 0, n = 0, nA = 0, nAL = 0, worst = 0, edgeErr = 0, edgeMax = 0, lnBad = 0, lnN = 0, lnOff = null;
   const B = fin / 5e6;
   for (const l of lines) {
     const start = l.blk * (words + gap), t0us = Math.floor(start * 1e6 / fin);   // block t0 is whole us (like esp_timer)
@@ -191,7 +194,10 @@ function scenario(name, gopt, { words = 8192, gapUs = 89, D = 0, px = 128, stdF 
     for (let p = 2; p < px - 2; p++) {
       const v = l.px[p];
       eR += Math.abs(v - Math.max(0, Math.min(255, rf[p]))); eRT += Math.abs(Math.max(0, Math.min(255, rf[p])) - tr.px[p]);
-      if (active) { const e = Math.abs(v - tr.px[p]); eT += e; nA++; worst = Math.max(worst, e); }
+      if (active) {
+        const e = Math.abs(v - tr.px[p]); eT += e; nA++; worst = Math.max(worst, e);
+        if (l.flags & 8) { eTL += e; nAL++; }
+      }
       n++;
     }
     if (l.flags & 8) {                                 // line number valid: model line index -> standard number
@@ -213,7 +219,7 @@ function scenario(name, gopt, { words = 8192, gapUs = 89, D = 0, px = 128, stdF 
     }
     writeGray(path.join(OUT, `${name}.png`), px, rows, fr);
   }
-  return { st, lines, mae: eT / Math.max(1, nA), maeRef: eR / Math.max(1, n), edgeErr: edgeErr / Math.max(1, lines.length), lnOff, lnBad, lps, dur, g };
+  return { st, lines, mae: eT / Math.max(1, nA), maeLocked: nAL ? eTL / nAL : Infinity, maeRef: eR / Math.max(1, n), edgeErr: edgeErr / Math.max(1, lines.length), lnOff, lnBad, lps, dur, g };
 }
 
 console.log('VFM host tests (firmware DSP compiled for the host)');
@@ -307,6 +313,41 @@ for (const std of ['PAL', 'NTSC']) {
     expired.filter(l => l.flags & 1).length >= 8 && expired.every(l => !(l.flags & 8) && l.line === 0),
     `${expired.length} rows, ${expired.filter(l => l.flags & 8).length} numbered`);
   check(`${std}: vertical lock recovers after pulses return`, recovered.filter(l => l.flags & 8).length >= 8);
+}
+
+// The C5 preview tunes 2 MHz below the carrier. At this offset a wider FM signal
+// exceeds the old lag-2 discriminator's +/-5 MHz range even though it fits the
+// 20 MS/s input. Exercise the preview's lag-1 / 256 px / 800 kB/s configuration.
+for (const std of ['PAL', 'NTSC']) {
+  const r = scenario(`${std.toLowerCase()}_preview_wide`,
+    { std, seconds: 0.16, off: 2e6, dev: 4e6, snrDb: 40, seed: 52 },
+    { D: 1, px: 256, rate: 800000 });
+  check(`${std}: offset preview retains wide-FM luminance and line numbering`,
+    r.mae < 3 && r.lnOff === 0 && r.lnBad === 0 && r.lines.filter(l => l.flags & 8).length >= 100,
+    `MAE ${r.mae.toFixed(2)}, off ${r.lnOff}, bad ${r.lnBad}`);
+}
+
+// Dark scenes can initially lock to a bright stripe in the wrong polarity.
+// Horizontal sync alone must not trap acquisition forever or validate a picture.
+for (const std of ['PAL', 'NTSC']) {
+  for (const polarity of [1, -1]) {
+    const r = scenario(`${std.toLowerCase()}_stripe_${polarity}`,
+      { std, polarity, seconds: 0.18, off: 2e6, snrDb: 30, seed: 53, pattern: 'narrow_white' },
+      { D: 1, px: 256, rate: 800000 });
+    const early = r.lines.filter(l => l.t16 < 0.05 * 16e6);
+    const recovered = r.lines.filter(l => l.t16 >= 0.13 * 16e6 && (l.flags & 8));
+    check(`${std} polarity ${polarity}: stripe alone cannot validate line numbers`,
+      early.length >= 8 && early.every(l => !(l.flags & 8) && l.line === 0));
+    check(`${std} polarity ${polarity}: retry finds real sync and readable rows`,
+      +r.st.acq >= 2 && +r.st.pol === -polarity && recovered.length >= 16 && r.maeLocked < 3 && r.lnOff === 0 && r.lnBad === 0,
+      `acq ${r.st.acq}, pol ${r.st.pol}, numbered ${recovered.length}, locked MAE ${r.maeLocked.toFixed(2)}`);
+  }
+  const forced = scenario(`${std.toLowerCase()}_stripe_forced`,
+    { std, seconds: 0.18, off: 2e6, snrDb: 30, seed: 53, pattern: 'narrow_white' },
+    { D: 1, px: 256, rate: 800000, polF: 1 });
+  check(`${std}: forced polarity is retained without inventing vertical lock`,
+    +forced.st.pol === 1 && +forced.st.acq === 1 && +forced.st.relocks === 0 &&
+      forced.lines.length >= 8 && forced.lines.every(l => !(l.flags & 8) && l.line === 0));
 }
 console.log(failures ? `${failures} FAILED` : 'all VFM tests passed');
 process.exit(failures ? 1 : 0);

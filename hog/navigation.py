@@ -112,6 +112,7 @@ class FeatureMenu(widgets.Overlay):
         body = w - 4
         rail = 19 if w >= 72 else 0
         ax, aw = x + 2 + rail, body - rail
+        scr.clear_gutter(x, y, h)
         scr.box(x, y, w, h, theme.OVERLAY_BORDER, theme.OVERLAY_BG, theme.DOUBLE,
                 "FEATURES", theme.OVERLAY_TITLE, shadow=True)
         self._group_targets = []

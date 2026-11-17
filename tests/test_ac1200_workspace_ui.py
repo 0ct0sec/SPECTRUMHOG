@@ -324,7 +324,8 @@ class WorkspaceViewTests(unittest.TestCase):
                 text = self.text(app)
                 for expected in ("BLUETOOTH DEVICE", "aa:bb:cc:00:00:01  public", "Kestrel 5",
                                  "ADV_IND on 1M, connectable", "general discoverable, LE only",
-                                 "-4 dBm (as advertised)", "180d Heart Rate", "RID UAS ID DRONE-0001"):
+                                 "-4 dBm (as advertised)", "180d Heart Rate", "RID UAS ID   DRONE-0001",
+                                 "RID Aircraft multirotor"):          # one value column for every label
                     self.assertIn(expected, text)
                 app.handle_key("ESC")
                 app.handle_key("r")

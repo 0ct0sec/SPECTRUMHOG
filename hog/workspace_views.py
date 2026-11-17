@@ -38,7 +38,9 @@ def fit_text(text: str, width: int) -> str:
     if width <= 3:
         return text[:width]
     cut = text[:width - 3]
-    if " " in cut:
+    # Only a cut inside a word gives that word up; one that ends on a word
+    # boundary keeps it ("64 channels...", not "64...").
+    if " " in cut and cut[-1].isalnum() and text[width - 3].isalnum():
         trimmed = cut.rsplit(" ", 1)[0]
         if len(trimmed) >= max(8, width // 3):
             cut = trimmed
@@ -100,6 +102,52 @@ def join_fit(parts, width: int, sep: str = " | ") -> str:
     return sep.join(shown)
 
 
+def fit_clauses(text: str, width: int, sep: str = " | ") -> str:
+    """Whole clauses while they fit. A long one that does not keeps its beginning.
+
+    A short clause cut in half ("telemetry 0.") says less than its absence;
+    a long diagnostic uses every column that is left.
+    """
+    if len(text) <= width:
+        return text
+    shown = ""
+    for part in text.split(sep):
+        trial = shown + sep + part if shown else part
+        if len(trial) <= width:
+            shown = trial
+            continue
+        room = width - (len(shown) + len(sep) if shown else 0)
+        if not shown or (len(part) > 30 and room >= 12):
+            return (shown + sep if shown else "") + part[:max(0, room)]
+        break
+    return shown
+
+
+def fit_variants(variants, width: int, sep: str = " | ") -> str:
+    """The first wording whose clauses all fit, else the leading clauses of the last.
+
+    A footer names its position and controls. Wide terminals spell them
+    out; a narrow one takes the shorter wording, and then gives up whole
+    trailing clauses instead of ending in half a word.
+    """
+    variants = [[part for part in parts if part] for parts in variants]
+    for parts in variants:
+        if len(sep.join(parts)) <= width:
+            return sep.join(parts)
+    return join_fit(variants[-1], width, sep) if variants else ""
+
+
+def plural(count, noun: str) -> str:
+    return "%d %s%s" % (count, noun, "" if count == 1 else "s")
+
+
+def label_rows(rows, minimum: int = 9) -> list:
+    """Detail rows with every value in one column, whatever the longest label is."""
+    rows = list(rows)
+    width = max([minimum] + [len(label) for label, _ in rows])
+    return ["%-*s %s" % (width, label, value) for label, value in rows]
+
+
 def frame_text(entry: dict) -> str:
     """PHY generation, width, MCS and rate of the last frame that carried them."""
     text = dot11.radio_text(entry)
@@ -157,7 +205,7 @@ def station_summary(station: dict, names: dict, now: float):
     heard = frame_text(station)
     if heard:
         tail.append(heard)
-    tail.append("%d frames, %d sent" % (station.get("frames", 0), station.get("sent", 0)))
+    tail.append("%s, %d sent" % (plural(station.get("frames", 0), "frame"), station.get("sent", 0)))
     if now and station.get("last"):
         tail.append("last %s ago" % age_text(now - station["last"]))
     client = station.get("client") or {}
@@ -284,8 +332,7 @@ class WorkspaceViews:
                     stations = list(self.state.wifi_clients.values())
                 if entry is None:
                     return ["%s / %s is no longer listed." % identity]
-                return ["%-10s %s" % (label, value) if label else "           " + value
-                        for label, value in dot11.handshake_lines(entry, aps, stations, time.time())]
+                return label_rows(dot11.handshake_lines(entry, aps, stations, time.time()), 10)
             self.open_details("HANDSHAKE", lines)
             return
         if self._wifi_view == "stations":
@@ -302,8 +349,7 @@ class WorkspaceViews:
                                    if item.get("station") == address), None)
                 if station is None:
                     return ["%s is no longer listed (not seen for five minutes)." % address]
-                return ["%-9s %s" % (label, value) for label, value in dot11.station_lines(
-                    station, aps, time.time(), caught)]
+                return label_rows(dot11.station_lines(station, aps, time.time(), caught))
             self.open_details("STATION", lines)
             return
         rows = self._wifi_rows()
@@ -322,10 +368,9 @@ class WorkspaceViews:
             if ap is None:
                 return ["%s on %d MHz is no longer listed." % identity]
             if not details:
-                return ["%-9s %s" % row for row in dot11.network_lines(ap, {}, (), time.time())] + [
+                return label_rows(dot11.network_lines(ap, {}, (), time.time())) + [
                     "", "No further details were decoded for this network."]
-            return ["%-9s %s" % (label, value) if label else "          " + value
-                    for label, value in dot11.network_lines(ap, details, stations, time.time(), caught)]
+            return label_rows(dot11.network_lines(ap, details, stations, time.time(), caught))
         self.open_details("NETWORK", lines)
 
     def _bluetooth_rows(self, devices=None):
@@ -354,7 +399,7 @@ class WorkspaceViews:
                 entry = dict(entry) if entry is not None else None
             if entry is None:
                 return ["%s is no longer listed (not heard for two minutes)." % key[0]]
-            return ["%-10s %s" % row for row in bluetooth.detail_lines(entry, time.time())]
+            return label_rows(bluetooth.detail_lines(entry, time.time()), 10)
         self.open_details("BLUETOOTH DEVICE", lines)
 
     def open_details(self, title, lines):
@@ -444,7 +489,7 @@ class WorkspaceViews:
         elif medium:
             header = "%-17s %5s %4s %4s %4s  %-8s %4s  %s" % ("BSSID", "MHz", "ch", "dBm", "BW", "SECURITY", "STA", "SSID")
         elif counted:
-            header = "%5s %4s %4s %4s  %-8s %s" % ("MHz", "ch", "dBm", "BW", "SECURITY", "SSID")
+            header = "%5s %4s %4s %4s  %-8s  %s" % ("MHz", "ch", "dBm", "BW", "SECURITY", "SSID")
         else:
             header = "%4s %4s %3s  %s" % ("MHz", "dBm", "BW", "SSID")
         scr.put(x + 1, y + 2, header, theme.LABEL, None, True, maxw=w - 2)
@@ -527,22 +572,26 @@ class WorkspaceViews:
             self._draw_network_summary(x, bottom, w, aps, details, clients, handshakes)
         if layout is not None:
             self._draw_wifi_strip(x, bottom + summary_rows, w, layout)
-        parts = []
-        if aps and len(aps) > visible:
-            parts.append("%d/%d" % (index + 1, len(aps)))
-        if self._wifi_selected is not None:
-            band, channel = frequency_channel(int(self._wifi_selected[1]))
-            parts.append("Enter details")
-            if capturing:
-                parts.append(hold_hint(held, channel, w >= 60))
-                parts.append("Tab " + _tab_target(self._wifi_view))
-            else:
-                parts.append("t scans ch %s (%d MHz)" % (channel or "--", self._wifi_selected[1])
-                             if w >= 60 else "t scan ch %s" % (channel or "--"))
-        elif not capturing:
-            parts.append("5 scans with the saved settings")
-        parts.append("S scope" if capturing else "W list  S settings" if w >= 60 else "W list")
-        scr.put(x + 1, y + h - 1, " | ".join(parts), theme.DIM, maxw=w - 2)
+        position = "%d/%d" % (index + 1, len(aps)) if aps and len(aps) > visible else ""
+
+        def footer(wide):
+            parts = [position]
+            if self._wifi_selected is not None:
+                band, channel = frequency_channel(int(self._wifi_selected[1]))
+                parts.append("Enter details")
+                if capturing:
+                    parts.append(hold_hint(held, channel, wide))
+                    parts.append("Tab " + _tab_target(self._wifi_view))
+                else:
+                    parts.append("t scans ch %s (%d MHz)" % (channel or "--", self._wifi_selected[1])
+                                 if wide else "t scan ch %s" % (channel or "--"))
+            elif not capturing:
+                parts.append("5 scans with the saved settings")
+            parts.append("S scope" if capturing else "W list  S settings" if wide else "W list")
+            return parts
+
+        scr.put(x + 1, y + h - 1, fit_variants(([footer(True)] if w >= 60 else []) + [footer(False)], w - 2),
+                theme.DIM, maxw=w - 2)
 
     def _draw_network_summary(self, x, y, w, aps, details, clients, handshakes=None):
         """Two rows about the highlighted network, so the table needs no detour."""
@@ -615,8 +664,8 @@ class WorkspaceViews:
             self._wifi_scroll = 0
         wide, medium = w >= 100, w >= 70
         if wide:
-            header = "%-17s %4s %5s %6s %4s  %-14s %-22s %s" % (
-                "STATION", "dBm", "MHz", "FRAMES", "AGE", "VENDOR", "NETWORK", "ASKED FOR")
+            header = "%-17s %4s %5s %6s %4s  %-14s %-20s %-7s %s" % (
+                "STATION", "dBm", "MHz", "FRAMES", "AGE", "VENDOR", "NETWORK", "EAPOL", "ASKED FOR")
         elif medium:
             header = "%-17s %4s %5s %4s  %-18s %s" % ("STATION", "dBm", "MHz", "AGE", "NETWORK", "VENDOR")
         else:
@@ -653,13 +702,13 @@ class WorkspaceViews:
             network = names.get(station.get("bssid"), station.get("bssid") or "--")
             age = age_text(now - station["last"])
             if wide:
-                asked = clean_text(", ".join(station.get("probes", ())), 40)
-                state = (caught.get(station["mac"]) or {}).get("state")
-                if state:
-                    asked = (asked + "  " + state).strip()
-                line = "%-17s %s %5s %6d %4s  %-14s %-22s %s" % (
+                # The furthest exchange heard has its own column: under
+                # "ASKED FOR" a state would read as a network name.
+                state = (caught.get(station["mac"]) or {}).get("state") or ""
+                line = "%-17s %s %5s %6d %4s  %-14s %-20s %-7s %s" % (
                     station["mac"], dbm, station.get("mhz") or "--", station["frames"], age,
-                    clean_text(vendor, 14), clean_text(network, 22), asked)
+                    clean_text(vendor, 14), clean_text(network, 20), clean_text(state, 7),
+                    clean_text(", ".join(station.get("probes", ())), 40))
             elif medium:
                 line = "%-17s %s %5s %4s  %-18s %s" % (station["mac"], dbm, station.get("mhz") or "--", age,
                                                       clean_text(network, 18), clean_text(vendor, 20))
@@ -682,18 +731,20 @@ class WorkspaceViews:
             width = max(1, w - 2)
             scr.put(x + 1, bottom, clean_text(join_fit(head, width, " · "), 240), theme.VALUE, maxw=width)
             scr.put(x + 1, bottom + 1, clean_text(join_fit(tail, width, " · "), 240), theme.TEXT, maxw=width)
-        parts = []
-        if rows and len(rows) > visible:
-            parts.append("%d/%d" % (index + 1, len(rows)))
+        position = "%d/%d" % (index + 1, len(rows)) if rows and len(rows) > visible else ""
         heard = sum(1 for row in rows if row.get("heard"))
-        parts.append("%d heard, %d only addressed" % (heard, len(rows) - heard) if w >= 60 else "%d heard" % heard)
         channel = ""
         if not held and self._station_selected:
             chosen = next((row for row in rows if row["mac"] == self._station_selected), None)
             if chosen and chosen.get("mhz"):
                 channel = frequency_channel(int(chosen["mhz"]))[1]
-        parts += ["Enter details", hold_hint(held, channel, w >= 60), "Tab " + _tab_target("stations")]
-        scr.put(x + 1, y + h - 1, " | ".join(parts), theme.DIM, maxw=w - 2)
+
+        def footer(wide):
+            return [position, "%d heard, %d only addressed" % (heard, len(rows) - heard) if wide else "%d heard" % heard,
+                    "Enter details", hold_hint(held, channel, wide), "Tab " + _tab_target("stations")]
+
+        scr.put(x + 1, y + h - 1, fit_variants(([footer(True)] if w >= 60 else []) + [footer(False)], w - 2),
+                theme.DIM, maxw=w - 2)
 
     def _draw_handshakes(self, x, y, w, h, aps, clients, handshakes, held=False):
         """EAPOL exchanges. Enter shows the nonce, MIC, key data and PMKID."""
@@ -788,18 +839,20 @@ class WorkspaceViews:
             width = max(1, w - 2)
             scr.put(x + 1, bottom, clean_text(join_fit(head, width, " · "), 240), theme.VALUE, maxw=width)
             scr.put(x + 1, bottom + 1, clean_text(join_fit(tail, width, " · "), 240), theme.TEXT, maxw=width)
-        parts = []
-        if rows and len(rows) > visible:
-            parts.append("%d/%d" % (index + 1, len(rows)))
+        position = "%d/%d" % (index + 1, len(rows)) if rows and len(rows) > visible else ""
         complete = sum(1 for row in rows if row.get("state") == "4-way")
-        parts.append("%d 4-way, %d total" % (complete, len(rows)) if w >= 60 else "%d EAPOL" % len(rows))
         channel = ""
         if not held and self._handshake_selected in keys:
             chosen = rows[index]
             if chosen.get("mhz"):
                 channel = frequency_channel(int(chosen["mhz"]))[1]
-        parts += ["Enter details", hold_hint(held, channel, w >= 60), "Tab networks"]
-        scr.put(x + 1, y + h - 1, " | ".join(parts), theme.DIM, maxw=w - 2)
+
+        def footer(wide):
+            return [position, "%d 4-way, %d total" % (complete, len(rows)) if wide else "%d EAPOL" % len(rows),
+                    "Enter details", hold_hint(held, channel, wide), "Tab networks"]
+
+        scr.put(x + 1, y + h - 1, fit_variants(([footer(True)] if w >= 60 else []) + [footer(False)], w - 2),
+                theme.DIM, maxw=w - 2)
 
     # ------------------------------------------------------------ Bluetooth
     def _draw_bluetooth(self, x, y, w, h, devices, status, packets):
@@ -826,14 +879,17 @@ class WorkspaceViews:
                 quiet, status.get("controller", "hci"))
             colour = theme.WARN
         elif status.get("running"):
-            text = "LISTENING - passive %s scan on %s%s%s" % (
-                status.get("scan") or "LE", status.get("controller", "hci"),
-                " (%s)" % status["description"] if status.get("description") else "",
-                ", %s PHY" % status["phys"] if status.get("phys") else "")
+            listening = "LISTENING - passive %s scan on %s" % (
+                status.get("scan") or "LE", status.get("controller", "hci"))
+            described = " (%s)" % status["description"] if status.get("description") else ""
+            phys = ", %s PHY" % status["phys"] if status.get("phys") else ""
+            # The controller's name is the first to go, then its PHYs.
+            text = next((candidate for candidate in (listening + described + phys, listening + phys, listening)
+                         if len(candidate) <= w - 2), listening)
             colour = theme.YELLOW
         else:
             text, colour = "Starting the passive Bluetooth scan...", theme.YELLOW
-        scr.put(x + 1, y + 1, text, colour, maxw=w - 2)
+        scr.put(x + 1, y + 1, fit_text(text, max(1, w - 2)), colour, maxw=w - 2)
         wide, medium = w >= 100, w >= 66
         if wide:
             header = "%-17s %-6s %4s %5s %4s  %-12s %-18s %s" % (
@@ -892,12 +948,10 @@ class WorkspaceViews:
             if bars:
                 scr.put(x + w - 10, row, level_bar(rssi), fg if selected else
                         theme.LIME if age < 3 else theme.DIM, bg)
-        parts = []
-        if rows and len(rows) > visible:
-            parts.append("%d/%d" % (index + 1, len(rows)))
-        parts.append("Enter details")
-        parts.append("advertisers only; private addresses change" if w >= 80 else "advertisers only")
-        scr.put(x + 1, y + h - 1, " | ".join(parts), theme.DIM, maxw=w - 2)
+        position = "%d/%d" % (index + 1, len(rows)) if rows and len(rows) > visible else ""
+        scr.put(x + 1, y + h - 1, fit_variants(
+            ([[position, "Enter details", "advertisers only; private addresses change"]] if w >= 80 else [])
+            + [[position, "Enter details", "advertisers only"]], w - 2), theme.DIM, maxw=w - 2)
 
     # ------------------------------------------------------------- spectrum
     @staticmethod

@@ -795,7 +795,8 @@ MAIN_ACTIONS = (
               "Choose band, channel and dwell; Enter starts a scan.", panel("survey"),
               eligible=_ordinary,
               visible=lambda c: main(c) and (not c.aio or (c.wifi_enabled and c.mode != "ADSB")),
-              footer=(hint("S", lambda c: "settings" if c.native_wifi else "scan", lambda c: 5 if c.mode == "WIFI" else 6,
+              footer=(hint("S", lambda c: "scope" if c.profile.monitor_hop else "settings" if c.native_wifi else "scan",
+                           lambda c: 5 if c.mode == "WIFI" else 6,
                            lambda c: (_spectrum(c) and not c.aio and not c.audio) or
                            (main(c) and c.native_wifi and c.mode != "ADSB")),)),
     ActionDef("wifi.select", ("UP", "DOWN", "PGUP", "PGDN", "HOME", "END"), "Wi-Fi", 3, "Select network",

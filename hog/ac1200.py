@@ -651,6 +651,10 @@ class AC1200MonitorRadio(AC1200Radio):
     never transmits, associates or scans.
     """
 
+    # Closing gives the interface back to managed mode, so a frame reader on
+    # it has to stop first. The snapshot session's interface stays a monitor.
+    restores_interface = True
+
     def __init__(self, interface: str | None = None, *, runner=None):
         super().__init__(interface)
         self._runner = runner
@@ -764,7 +768,7 @@ class AC1200MonitorRadio(AC1200Radio):
                                % (exc, self.interface, restore_error, *(self.interface,) * 3)) from None
             raise
         self.info = DeviceInfo(family="AC1200 MT7921", mode="WIFI",
-                               caps={"HOG", "MONITOR", "WIFI_SCAN"},
+                               caps={"HOG", "MONITOR", "HOGSTAT", "WIFI_SCAN"},
                                fwopt="Linux mt7921u monitor", limits={})
         self._opened = True
         return self.info
@@ -779,6 +783,14 @@ class AC1200MonitorRadio(AC1200Radio):
             self._restoring = False
 
     def _restore_steps(self):
+        if _device(SYS_NET / self.interface) is None:
+            # Unplugged, or reset by its Bluetooth half and not back yet. The
+            # kernel dropped the monitor interface with the device and a card
+            # that returns starts managed, so nothing is left to give back.
+            # Reporting a failed restore here would read as an unconfirmed
+            # stop and keep every other receiver closed for the session.
+            self._taken = False
+            return
         errors = []
         steps = [["ip", "link", "set", "dev", self.interface, "down"],
                  ["iw", "dev", self.interface, "set", "type", "managed"]]

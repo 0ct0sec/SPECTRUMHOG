@@ -36,15 +36,34 @@ AC1200_NOTES = (
     "No raw I/Q or FFT is available through this driver. Stations need --monitor or the snapshot session (tools/mediatek_session.py); spectrum and video need the snapshot session.",
     "A quiet scan means no advertisements observed in that scan's scope, not an empty RF band.",
 )
-AC1200_MONITOR_NOTES = (
-    "AC1200 in monitor mode (--monitor) listens continuously: it hops the 2.4, 5 and 6 GHz control channels (80 MHz blocks where they exist) and lists networks and, with Tab, stations from received frames.",
+_MONITOR_READING = (
     "Levels are the receiver's level for each sender's own frames, in dBm. Enter shows the two antenna chains and the last frame's PHY; a station's -- means only its network addressed it.",
     "t holds the selected row's channel so its stations fill in; t again resumes hopping. S chooses band, channel and dwell per tuning.",
-    "This session took the interface into monitor mode; managed mode and NetworkManager state are restored on exit. The interface had to be unassociated first. Nothing is transmitted, associated or connected.",
+)
+_MONITOR_LIMITS = (
     "No raw I/Q or FFT is available in this mode. Spectrum and video need the snapshot session (tools/mediatek_session.py), whose driver stops below 6 GHz.",
     "Not hearing a network or station proves nothing: the hop may have been on another channel, or the frame was not demodulated.",
     "4 lists Bluetooth LE advertisers heard by the card's own controller: a passive scan through a sudo -n relay that never pairs or connects. Private addresses change, so one device can appear as several rows.",
 )
+AC1200_MONITOR_NOTES = (
+    "AC1200 in monitor mode (--monitor) listens continuously: it hops the 2.4, 5 and 6 GHz control channels (80 MHz blocks where they exist) and lists networks and, with Tab, stations from received frames.",
+    *_MONITOR_READING,
+    "This session took the interface into monitor mode; managed mode and NetworkManager state are restored on exit. The interface had to be unassociated first. Nothing is transmitted, associated or connected.",
+    *_MONITOR_LIMITS,
+)
+# The same receiver reached with F3 from an AIO v2 or C5 session: monitor mode
+# lasts as long as the selection, not the session.
+AC1200_ROUTE_NOTES = (
+    "AC1200 selected as a receiver listens in monitor mode: it hops the 2.4, 5 and 6 GHz control channels (80 MHz blocks where they exist) and lists networks and, with Tab, stations from received frames.",
+    *_MONITOR_READING,
+    "Selecting this receiver took the interface into monitor mode; F3 or exit restores managed mode and NetworkManager state. The interface had to be unassociated first. Nothing is transmitted, associated or connected.",
+    *_MONITOR_LIMITS,
+    "2 selects the next band and the receiver that owns it. A 2.4, 5 or 6 GHz band that lands here narrows the hop to it; S widens the scope again.",
+    "The other receivers stay closed while this one listens, and the tables keep what they heard for the next visit; entries still expire by age.",
+)
+AC1200_ROUTE_COMPANION_NOTE = (
+    "F3 also reaches the AC1200 itself: it leaves scan duty for monitor mode and lists networks and stations live on 2.4, 5 and 6 GHz. "
+    "A scan still in flight has to finish first; switching away restores managed mode.")
 DUAL_RADIO_NOTES = (
     "AIO v2 and AC1200 run independently. Wi-Fi scans do not retune or pause AIO spectrum, audio or aircraft reception.",
     "The companion stays idle at startup unless --survey requests a scan. Cached networks remain readable.",
@@ -260,7 +279,7 @@ def context_lines(context):
     elif context.mode == 'ADSB' or context.owner in ('aircraft', 'aircraft_stats'):
         lines += list(AIRCRAFT_NOTES)
     elif context.profile.key == 'ac1200' and context.profile.monitor_hop:
-        lines += list(AC1200_MONITOR_NOTES)
+        lines += list(AC1200_ROUTE_NOTES if context.routed else AC1200_MONITOR_NOTES)
     elif context.profile.key == 'ac1200':
         lines += list(AC1200_NOTES)
     elif context.profile.key == 'mediatek':
@@ -270,15 +289,31 @@ def context_lines(context):
         notes = AIO_NOTES if context.aio else C5_NOTES
         lines += [note for note in notes if not (context.wifi_enabled and note.startswith("Use --radio ac1200"))]
     if context.wifi_enabled:
-        lines += list(ROUTED_RADIO_NOTES if context.routed else
+        # Lending the card to a scan and taking it back is the snapshot
+        # route's arrangement. Beside the stock card the companion scans on
+        # its own, whichever other receivers are registered.
+        routes = [profile.key for profile in context.receiver_profiles]
+        lines += list(ROUTED_RADIO_NOTES if "mediatek" in routes else
                       C5_WIFI_NOTES if context.profile.key == "c5" else DUAL_RADIO_NOTES)
+        if "ac1200" in routes:
+            lines.append(AC1200_ROUTE_COMPANION_NOTE)
     if context.routed:
         lines += ["F3 switches receiver and restores its saved mode, frequency and gain. Frequency entry and next-band selection also choose a supported receiver; the previous receiver stops first."]
     return lines
 
 
-def reference_contexts(profile, *, wifi_enabled=False):
-    """Stable receiver-specific contexts, independent of an application instance."""
+def reference_contexts(profile, *, wifi_enabled=False, receiver_profiles=()):
+    """Stable receiver-specific contexts, independent of an application instance.
+
+    ``receiver_profiles`` names the session's receivers when there are several,
+    which is what makes F3 and the receiver-wide band keys apply.
+    """
+    from dataclasses import replace
+    for name, context in _reference_contexts(profile, wifi_enabled):
+        yield name, replace(context, receiver_profiles=tuple(receiver_profiles))
+
+
+def _reference_contexts(profile, wifi_enabled):
     from .actions import Snapshot
     for mode in profile.modes:
         if mode == 'VTX':

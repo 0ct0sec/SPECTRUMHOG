@@ -6,25 +6,28 @@ XIAO ESP32-C5 and onboard HackerGadgets AC1200 Wi-Fi card.
 The AIO supplies live spectra, panoramas, waterfalls, audio and raw I/Q.
 The C5 supplies 2.4/5 GHz spectra, BLE and sparse analog video reception.
 The AC1200 supplies passive Wi-Fi surveys through its Linux driver, with
-network frequency, received signal level and advertised channel width.
-All belong to the same UI. The AC1200 companion stays idle until a scan is
-requested; explicit surveys and network panels leave AIO spectrum, audio and
-aircraft reception running.
+network frequency, received signal level and advertised channel width, and
+its live monitor views (networks and stations on 2.4, 5 and 6 GHz) when
+selected as a receiver. All belong to the same UI. Beside AIO or C5 the
+card also stays as a survey companion, idle until a scan is requested;
+those scans leave AIO spectrum, audio and aircraft reception running.
 
 ```
  AIO v2 RTL-SDR -------- librtlsdr / raw I/Q ------> hog spectrum / audio / ADS-B
  XIAO ESP32-C5 --------- USB serial --------------> hog GHz spectrum / BLE / video
- AC1200 (MT7921AUN) ---- Linux mt7921u / iw -------> hog Wi-Fi network survey
- AC1200 --monitor ------- stock monitor mode ------> hog live networks + stations
+ AC1200 companion ------ Linux mt7921u / iw -------> hog Wi-Fi survey beside AIO/C5
+ AC1200 receiver ------- stock monitor mode ------> hog live networks + stations
 ```
 
 With its stock driver, the AC1200 supplies Wi-Fi observations only. An
 experimental [USB2 snapshot backend](docs/mediatek-snapshots.md) requires the
 pinned snapshot-only driver and firmware; automatic raw-spectrum routing stays
-disabled until hardware validation. Its survey view does not claim a
-2.4/5/6 GHz FFT, non-Wi-Fi signal coverage, BLE decoding or analog VTX video.
-Detected AIO and C5 receivers join the session automatically. Press `F3` in
-the main view to switch receivers, retaining each receiver's settings.
+disabled until hardware validation. Its survey and monitor views do not claim
+a 2.4/5/6 GHz FFT, non-Wi-Fi signal coverage or analog VTX video. Detected
+AIO, C5 and AC1200 receivers join the session automatically. Press `F3` in
+the main view to switch receivers, retaining each receiver's settings;
+selecting the AC1200 takes it into monitor mode and restores managed mode
+when you leave.
 
 ## Quick start
 
@@ -44,11 +47,11 @@ USB devices; each tuned receiver opens only when selected:
 
 ```sh
 /usr/bin/python3 -m hog --demo
-/usr/bin/python3 -m hog                 # AIO spectrum; detected AC1200 stays idle
-/usr/bin/python3 -m hog --radio aiov2    # same pair; keep retrying if AIO is off
-/usr/bin/python3 -m hog --radio aiov2 --port /dev/ttyACM0  # explicit AIO + C5
+/usr/bin/python3 -m hog                 # AIO spectrum; AC1200 scans on U and is live on F3
+/usr/bin/python3 -m hog --radio aiov2    # same session; keep retrying if AIO is off
+/usr/bin/python3 -m hog --radio aiov2 --port /dev/ttyACM0  # explicit AIO + C5 + AC1200
 /usr/bin/python3 -m hog --radio ac1200   # standalone Wi-Fi survey view
-/usr/bin/python3 -m hog --radio ac1200 --monitor  # live monitor: networks + stations, continuously
+/usr/bin/python3 -m hog --radio ac1200 --monitor  # standalone live monitor for the whole run
 /usr/bin/python3 -m hog --list-wifi      # identify the onboard Wi-Fi interface
 ```
 
@@ -227,7 +230,12 @@ gain, bandwidth, spectrum settings and pause state. The current stream
 stops before the next receiver opens. Frequency entry (`f`) and band
 selection can also choose a receiver with matching coverage. With AIO and
 C5 connected, `f` → `5880` → Enter selects C5; `6` then opens video.
-`Esc` closes video before another main-view receiver switch.
+`Esc` closes video before another main-view receiver switch. With the
+AC1200 attached, `F3` also reaches its live Wi-Fi and Bluetooth tables:
+monitor mode lasts only while that receiver is selected, and managed mode
+returns when you leave. Band key `2` walks the session's bands in turn; a
+2.4, 5 or 6 GHz landing on the AC1200 narrows its hop, and the next step
+can return to AIO or C5.
 
 `--radio` selects the initial receiver. `--port` alone starts on C5;
 `--radio aiov2 --port /dev/ttyACM0` starts on AIO and registers that C5
@@ -242,12 +250,14 @@ while it is disconnected; an explicit `--port` or C5-only launch setting can
 still start C5 with the configured AIO registered for a later switch.
 `--demo` stays isolated from real receivers.
 
-The AC1200 survey companion can run beside AIO or C5. Its experimental
-I/Q route is enabled only by an explicit `--radio mediatek` session with
-the required driver and exact interface. That session also registers
-detected AIO/C5 receivers; `--port` names a C5 explicitly. One tuned route
-acquires at a time: switching from AC1200 LoRa observation to C5 video
-pauses those LoRa observations and clears their old evidence.
+The AC1200 survey companion can run beside AIO or C5, and the same card is
+also a switchable receiver behind `F3` (see
+[Independent Wi-Fi companion](#independent-wi-fi-companion)). Its
+experimental I/Q route is enabled only by an explicit `--radio mediatek`
+session with the required driver and exact interface. That session also
+registers detected AIO/C5 receivers; `--port` names a C5 explicitly. One
+tuned route acquires at a time: switching from AC1200 LoRa observation to
+C5 video pauses those LoRa observations and clears their old evidence.
 
 The host Bluetooth observer can keep receiving while C5 is selected. Its
 device list, dBm levels and packet count stay separate from the C5 BLE
@@ -281,29 +291,40 @@ are sent by this workspace.
 ### Independent Wi-Fi companion
 
 With both receivers connected, plain `hog` or `--radio aiov2` uses the AIO
-for spectrum, audio or ADS-B and adds the AC1200 as an independent Wi-Fi
-receiver. The companion stays idle until requested. Press `U` to
-scan again or `W` to inspect the network list; `S` in that list opens scan
-settings. Main-view `S` also opens scan settings in spectrum and audio modes.
-ADS-B keeps `S` for aircraft statistics, so use `W` then `S` there.
-The AIO's existing `5` shortcut still selects NFM.
-The AIO keeps its mode, frequency and stream while scans and Wi-Fi panels
-run. Enter on a network scans its Wi-Fi channel; it does not retune the AIO.
+for spectrum, audio or ADS-B and adds the AC1200 twice: as an independent
+survey companion, and as a switchable receiver behind `F3`. The companion
+stays idle until requested. Press `U` to scan again or `W` to inspect the
+network list; `S` in that list opens scan settings. Main-view `S` also
+opens scan settings in spectrum and audio modes. ADS-B keeps `S` for
+aircraft statistics, so use `W` then `S` there. The AIO's existing `5`
+shortcut still selects NFM. The AIO keeps its mode, frequency and stream
+while scans and Wi-Fi panels run. Enter on a network scans its Wi-Fi
+channel; it does not retune the AIO.
+
+`F3` selects the AC1200 itself: the companion releases the interface, the
+card enters monitor mode, and the same tables fill live with networks and
+stations across 2.4, 5 and 6 GHz (`t` holds a channel, `Tab` shows
+stations). Leaving that receiver, or quitting, restores managed mode and
+NetworkManager state. A scan still in flight has to finish before the
+switch; the status bar says so. Spectrum and video remain the snapshot
+session's job. `--monitor` is only for a standalone AC1200 run that stays
+in monitor mode for the whole session.
 
 ```sh
 /usr/bin/python3 -m hog
 /usr/bin/python3 -m hog --radio aiov2 --wifi-interface wlan1
 /usr/bin/python3 -m hog --radio aiov2 --mode FM --frequency 98.0 --survey
 /usr/bin/python3 -m hog --radio aiov2 --mode ADSB --survey-band 6
-/usr/bin/python3 -m hog --radio aiov2 --no-wifi  # AIO alone
+/usr/bin/python3 -m hog --radio aiov2 --no-wifi  # AIO alone; no AC1200 route
 ```
 
-Discovery runs at startup. `--wifi-interface` selects an exact companion,
-and `--survey` requests a startup scan and enables it even when temporarily absent; its worker retries
-without restarting the AIO. Wi-Fi errors and reconnects belong to the Wi-Fi
-status and leave the primary receiver running. Use `--no-wifi` to disable
-the companion. `--band` still selects the AIO panorama; `--survey-band` and
-`--survey-channel` control the AC1200 independently.
+Discovery runs at startup. `--wifi-interface` selects an exact companion
+and receiver, and `--survey` requests a startup scan and enables the
+companion even when temporarily absent; its worker retries without
+restarting the AIO. Wi-Fi errors and reconnects belong to the Wi-Fi status
+and leave the primary receiver running. Use `--no-wifi` to leave the card
+out of the session entirely. `--band` still selects the AIO panorama;
+`--survey-band` and `--survey-channel` control the companion independently.
 
 The experimental snapshot path is selected explicitly, after following
 the [build, backup and validation procedure](docs/mediatek-snapshots.md):
@@ -501,18 +522,20 @@ advertisements, not channel power. The list shows access points received
 during the last successful scan, with its age; a failed scan keeps those
 observations and reports the error. It is not a continuous RF trace.
 
-For the continuous version, add `--monitor`: `--radio ac1200 --monitor`
-takes the card into monitor mode for the session and keeps listening. It
-hops the enabled 2.4, 5 and 6 GHz channels (80 MHz blocks where they
-exist, about 15 ms per retune), and the same table fills live with
-networks and - with Tab - the stations heard with them; `t` holds the
-selected channel instead of scanning it, and Enter shows each sender's
-two antenna-chain levels and last PHY. The interface must be
-unassociated; hog refuses an associated one, takes NetworkManager off
-the card, and restores managed mode and NetworkManager state on exit.
-Nothing is transmitted. This is the stock driver's frame capture, so
-stations no longer need the snapshot session; spectrum and video still
-do. Design and live measurements: AC1200 live monitor.
+For the continuous version in a default AIO/C5 session, press `F3` until the
+AC1200 is selected: the companion releases the interface, the card enters
+monitor mode, and the same tables fill live. Leaving that receiver restores
+managed mode. A standalone session that stays in monitor mode for the whole
+run still uses `--radio ac1200 --monitor`. Either path hops the enabled
+2.4, 5 and 6 GHz channels (80 MHz blocks where they exist, about 15 ms per
+retune); `t` holds the selected channel, `Tab` shows stations, and Enter
+shows each sender's two antenna-chain levels and last PHY. The interface
+must be unassociated; hog refuses an associated one, takes NetworkManager
+off the card, and restores managed mode and NetworkManager state when the
+monitor ends. Nothing is transmitted. This is the stock driver's frame
+capture, so stations no longer need the snapshot session; spectrum and
+video still do. Design and live measurements:
+AC1200 live monitor.
 
 The band selector includes 2.4, 5 and 6 GHz. Channel numbers need a band:
 `--survey-band 6 --survey-channel 1` means 5955 MHz, while 2.4 GHz channel 1

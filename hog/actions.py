@@ -917,7 +917,9 @@ MAIN_ACTIONS = (
               "Switch receiver and restore its mode, frequency and gain; the current stream stops first.",
               _receiver_next, eligible=lambda c: main(c) and c.routed,
               visible=lambda c: main(c) and c.routed,
-              footer=(hint("F3", "receiver", 7, lambda c: main(c) and c.routed),)),
+              # A table has no frequency entry to leave by, so its hint comes
+              # before the ones an 80-column footer has to drop.
+              footer=(hint("F3", "receiver", lambda c: 3.5 if c.list_view else 7, lambda c: main(c) and c.routed),)),
     ActionDef("tune.step", ("LEFT", "RIGHT"), "Receiver", 10, "Tune frequency",
               lambda c: "Ignored during ADS-B reception; the receiver stays at 1090 MHz." if c.mode == "ADSB" else
               "Step the cursor or centre by " + ("100 kHz." if c.mode == "FM" else "6.25 kHz."
@@ -1294,9 +1296,12 @@ def available(action, context):
         ) or (identity == "mode.next" and context.mode == "BLE")    # Tab is the Wi-Fi table's own key
     if context.profile.key != "ac1200":
         return True
-    return action.identity in LIST_VIEW_ACTIONS
+    # Beside other receivers the tables keep the way out: F3 and the band
+    # keys, which then choose a band and whichever receiver owns it.
+    return action.identity in LIST_VIEW_ACTIONS or (context.routed and identity in ROUTED_LIST_ACTIONS)
 
 
+ROUTED_LIST_ACTIONS = frozenset(("receiver.next", "panorama.default", "panorama.next"))
 LIST_VIEW_ACTIONS = frozenset((
     "survey.run", "survey.settings", "survey.networks", "survey.control", "survey.start",
     "wifi.select", "wifi.details", "wifi.hold", "wifi.view", "mode.ble", "ble.select", "ble.details",

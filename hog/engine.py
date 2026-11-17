@@ -450,6 +450,7 @@ class Engine(threading.Thread):
         self._bluetooth_factory = None
         self.monitor_worker = None
         self.bluetooth_worker = None
+        self._observatory = None    # networks and stations kept across a receiver switch
         self._wifi_hop_index = 0
         self._wifi_hop_key = None
         self._wifi_scope_before_hold = None
@@ -577,6 +578,13 @@ class Engine(threading.Thread):
             with self.lock:
                 profile = route.profile
                 s.profile = profile
+                # The survey companion serves beside another receiver. With
+                # the AC1200 itself selected, its own views are the Wi-Fi.
+                s.wifi_enabled = self.wifi_worker is not None and profile.key != "ac1200"
+                if profile.monitor_hop and self._monitor_factory is not None and not s.wifi_monitor:
+                    # The reader starts with the first hop. Until then this is
+                    # already a live table, not a scan that has yet to run.
+                    s.wifi_monitor = {"running": False, "source": "", "frames": 0, "rate": 0.0, "error": ""}
                 defaults = dict(mode="LIVE" if "LIVE" in profile.modes else profile.modes[0],
                                 band=profile.default_band, centre_mhz=band_default_mhz(profile.default_band, profile.bands),
                                 gain=None, bandwidth=profile.bandwidths[0] if profile.bandwidths else 0,
@@ -595,7 +603,9 @@ class Engine(threading.Thread):
                 elif cmd == "band":
                     s.band = args[0]
                     s.centre_mhz = s.band_mhz.get(s.band, band_default_mhz(s.band, profile.bands))
-                    s.mode = "PANO" if "PANO" in profile.modes else "LIVE"
+                    s.mode = next((mode for mode in ("PANO", "LIVE") if mode in profile.modes), profile.modes[0])
+                    if profile.key == "ac1200":
+                        self._watch_wifi_band(s.band)
                 s.navg = min(s.navg, max(snapshot_averages(s.nfft, profile)))
                 plan = profile.bands[s.band]
                 s.pano_f0, s.pano_f1 = float(plan["f0"]), float(plan["f1"])
@@ -617,6 +627,8 @@ class Engine(threading.Thread):
         if self._ownership_uncertain:
             raise HogError("receiver stop unconfirmed; recover the device and restart: " + self._ownership_uncertain)
         if self.radio is not None:
+            if getattr(self.radio, "restores_interface", False):
+                self._release_monitor()
             try:
                 self.radio.close()
             except (HogError, OSError) as exc:
@@ -624,12 +636,31 @@ class Engine(threading.Thread):
                 raise
             self.radio = None
 
+    def _release_monitor(self):
+        """Stop the frame reader before its interface returns to managed mode.
+
+        The stock card is a monitor only while its receiver is open. What the
+        reader heard is kept, so the tables resume where they stopped when the
+        receiver is selected again; entries still age out by their own clocks.
+        """
+        worker, self.monitor_worker = self.monitor_worker, None
+        if worker is not None:
+            worker.stop()
+            if worker.ident is not None:
+                worker.join(timeout=3.0)
+            # A reader that outlived its stop may still be feeding its tables.
+            self._observatory = None if worker.is_alive() else getattr(worker, "observatory", None)
+        with self.lock:
+            self.state.survey_running = False
+            self.state.wifi_channel_mhz = 0
+
     def _prepare_route_resource(self, route):
         if self.wifi_worker is None:
             return
         if route.resource == "ac1200":
             if not self.wifi_worker.suspend(timeout=2.0):
-                raise HogError("AC1200 survey has not confirmed completion; I/Q remains stopped")
+                raise HogError("AC1200 survey has not confirmed completion; %s" % (
+                    "switch again when the scan ends" if route.profile.key == "ac1200" else "I/Q remains stopped"))
         else:
             self.wifi_worker.resume()
 
@@ -709,14 +740,20 @@ class Engine(threading.Thread):
         self._bluetooth_at_start = bool(bluetooth_at_start and bluetooth is not None)
 
     def _start_observers(self):
-        self._ensure_monitor()
+        # A session that starts on another receiver has no monitor interface
+        # yet; the hop round starts the reader once that receiver is open.
+        if self.state.profile.monitor_hop:
+            self._ensure_monitor()
         if self._bluetooth_at_start:
             self._ensure_bluetooth()
 
     def _ensure_monitor(self):
         if self.monitor_worker is None and self._monitor_factory is not None and not self.stop_flag:
-            self.monitor_worker = self._monitor_factory(self.state, self.lock)
-            self.monitor_worker.start()
+            worker = self._monitor_factory(self.state, self.lock)
+            if self._observatory is not None and hasattr(worker, "observatory"):
+                worker.observatory = self._observatory
+            self.monitor_worker = worker
+            worker.start()
 
     def _ensure_bluetooth(self):
         """Start the passive Bluetooth reader the first time its view opens."""
@@ -751,7 +788,9 @@ class Engine(threading.Thread):
                 worker.join(timeout=3.0)
 
     def _wifi_command(self, cmd):
-        if self.wifi_worker is None:
+        # With the AC1200 itself selected the companion is suspended and the
+        # receiver's own hop, hold and scope controls answer instead.
+        if self.wifi_worker is None or self.state.profile.key == "ac1200":
             return None
         return {"wifi_scan": "scan", "wifi_select": "select", "wifi_status": "status",
                 "survey_control": "control"}.get(cmd)
@@ -911,7 +950,13 @@ class Engine(threading.Thread):
                     self.state.error = "no receiver routes configured"
             return False
         if self.state.profile.key == "ac1200":
-            if cmd not in ("mode", "survey_control", "wifi_select", "radio_status", "quit", "bluetooth_retry"):
+            # In a session with other receivers the band keys also reach this
+            # one: a band it owns is the Wi-Fi band it watches, and the next
+            # band may belong to another receiver (resolved below).
+            if cmd == "band" and self.receivers is not None:
+                return self._apply_wifi_band(args)
+            if (cmd not in ("mode", "survey_control", "wifi_select", "radio_status", "quit", "bluetooth_retry")
+                    and not (cmd == "band_next" and self.receivers is not None)):
                 with self.lock:
                     self.state.error = "AC1200 provides Wi-Fi scans; this control needs an I/Q receiver"
                 return False
@@ -3245,6 +3290,30 @@ class Engine(threading.Thread):
         """Bluetooth comes from the host controller; the tuner stays where it is."""
         self._ensure_bluetooth()
         self._drain_cmds(0.2)
+
+    def _watch_wifi_band(self, name):
+        """Make one AC1200 band the Wi-Fi scope. The caller holds the lock."""
+        s = self.state
+        s.band = name
+        s.survey_band = {"2.4": 2, "5": 5, "6": 6}.get(name, 0)
+        s.survey_channel = 0
+        self._wifi_scope_before_hold = None
+        if not s.profile.monitor_hop:
+            s.survey_requested = True       # the scan-only card looks by scanning
+
+    def _apply_wifi_band(self, args):
+        """A band key on the selected AC1200: watch that band in the network table."""
+        s = self.state
+        name = args[0] if args else None
+        if name not in s.profile.bands:
+            with self.lock:
+                s.error = "unsupported band for %s: %s" % (s.profile.key, name)
+            return False
+        if s.mode != "WIFI":
+            self._apply("mode", ("WIFI",))
+        with self.lock:
+            self._watch_wifi_band(name)
+        return True
 
     def _apply_wifi_hold(self, args):
         """Hold the hop on one channel (0: resume hopping the chosen band).

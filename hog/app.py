@@ -607,6 +607,9 @@ class App(WorkspaceViews):
                       "a single channel is a hold."]
             if s.profile.key == "mediatek":
                 lines.append("6 GHz is outside this driver's plan.")
+            elif len(s.receiver_profiles) > 1:
+                lines.append("The interface is in monitor mode while this receiver is selected; "
+                             "F3 or exit restores managed mode.")
             else:
                 lines.append("This session holds the interface in monitor mode; "
                              "managed mode is restored on exit.")
@@ -698,6 +701,9 @@ class App(WorkspaceViews):
                      *observers,
                      "Stations come from received frames; spectrum and video need the snapshot session." if monitor else
                      "Spectrum and video need the snapshot session; stations need it or --monitor.",
+                     *(("Other receivers: %s (F3 switches; managed mode is restored first)" % ", ".join(
+                         p.key for p in receiver_profiles if p.key != profile.key),)
+                       if monitor and len(receiver_profiles) > 1 else ()),
                      "Status sampled: %s" % (time.strftime("%H:%M:%S", time.localtime(updated)) if updated else "pending")]
             if error:
                 lines += [clean_text(error, 200)]
@@ -2205,6 +2211,11 @@ class App(WorkspaceViews):
                                  " | idle " + inactive if inactive else "")
             if status_text.startswith(("switching", "handoff failed")):
                 left = status_text
+            elif wifi_enabled:
+                # The survey companion still reports beside the tuned receiver;
+                # a narrow bar names it before the receivers F3 would reach.
+                left = "%s | Wi-Fi %s" % (left if scr.w >= 60 else left.split(" | idle ")[0],
+                                          self._wifi_status_text())
             if profile.key == "mediatek":
                 rightbar = "%g MS/s snapshots; gaps | %s" % (
                     profile.rates[rate] / 1_000_000, profile.level_reference)

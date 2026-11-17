@@ -1498,7 +1498,7 @@ HOG_DESKTOP_TESTS=1 /usr/bin/python3 -m unittest discover -s tests -p test_aio_p
 | --- | --- |
 | `firmware/` | ESP-IDF project for the ESP32-C5, derived from [ESPsoup firmware](https://github.com/pit711/espsoup-firmware) and [ESP-SDR](https://github.com/ESPARGOS/esp-sdr) (GPL-3.0), reduced to the C5 target, plus SPECTRUMHOG additions in `firmware/main/hog/`. |
 | `hog/` | The uConsole terminal UI, AC1200 Linux Wi-Fi and AIO v2 RTL-SDR backends, plus the C5 serial client (Python 3, pyserial, numpy). |
-| `tools/` | Bench scripts, capture helpers and the optional AIO v2 desktop power controls. |
+| `tools/` | Bench scripts, capture helpers, the offline UI audit (`ui_audit.py`) and the optional AIO v2 desktop power controls. |
 | `docs/` | Research notes (`research.md`), hardware notes, protocol notes. |
 
 ## Building the firmware
@@ -1919,6 +1919,21 @@ Run the host suites from the repository root; neither opens a receiver:
 ```
 /usr/bin/python3 -m unittest discover -s tests
 /usr/bin/python3 -m unittest discover -s firmware/tests
+```
+
+`tools/ui_audit.py` draws every view and panel of each receiver from fixture
+state at eight terminal sizes, about 2,900 frames in a minute, and opens no
+receiver either. It reports, per call site, text that a width limit or the
+screen edge cut and text drawn over other text, and saves each frame as plain
+text. Names and SSIDs that end at the border are expected; fields joined by
+` | ` are not, and the summary counts those separately.
+
+```
+/usr/bin/python3 tools/ui_audit.py                         # frames and report.txt in a new temp dir
+/usr/bin/python3 tools/ui_audit.py --sizes 60x27 --only 'acm/*'
+/usr/bin/python3 tools/ui_audit.py --sweep                 # main views at 160 sizes, for crashes
+/usr/bin/python3 tools/ui_audit.py --contrast              # also list text below 4.5:1
+/usr/bin/python3 tools/ui_audit.py --show acm/WIFI/stations ENTER   # one frame in this terminal
 ```
 
 After installing firmware 0.2.0, exercise diagnostics, LED restoration,

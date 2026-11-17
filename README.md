@@ -70,7 +70,7 @@ USB devices; each tuned receiver opens only when selected:
 
 Press `h` for controls, `q` to quit the main view, or F10 / Ctrl-C to quit
 from any panel. Ctrl-L redraws the screen while preserving the current view
-and input. The wheel scrolls panels and selects rows in lists; in the
+and input. F9 switches the [colour theme](#colour-themes). The wheel scrolls panels and selects rows in lists; in the
 airband listening panel it tunes the channel. For scripts or a shell without
 a terminal, use `--demo --frames 12 --size 124x27 --dump /tmp/hog-frame.txt`.
 
@@ -1128,7 +1128,7 @@ instead counts silence from VAD decisions on the demodulated audio.
 ### Aircraft map and rewind
 
 With a fresh GPS fix, aircraft mode opens a north-up **aircraft map** in
-the same neon terminal palette. A local `gpsd` service supplies the receiver
+the terminal's colour theme. A local `gpsd` service supplies the receiver
 location; hog connects to `127.0.0.1:2947` by default. Configure gpsd for the
 board's GPS device and confirm a 2D or 3D fix with `cgps -s` before using the
 map. Debian supplies these programs in `gpsd` and `gpsd-clients`. Hog does
@@ -1550,6 +1550,22 @@ stops answering, hog reports the failure and retries the selected type.
 The spectrum receivers restore their gain and bandwidth after reconnect.
 A command the C5 firmware rejects is shown and does not reconnect.
 
+### Colour themes
+
+| Theme | Look |
+| --- | --- |
+| Neon (`neon`, the default) | Saturated cyan, magenta, lime and yellow on near-black |
+| DOS cyan (`dos-cyan`) | The EGA cyan of DOS menus on a dark teal screen: black-on-cyan status bar and selection, cyan frames and spectrum, and dimmed accents that are easier on the eyes in a long session |
+
+F9 switches to the next theme from any view, panel or frequency entry, and
+repaints at once; reception is not interrupted. The Display group of the
+feature menu lists the same action. A terminal session saves the choice in
+`~/.config/spectrumhog/theme` (under `$XDG_CONFIG_HOME` when that is set to
+an absolute path) and the next session starts with it. `--theme NAME` selects
+a theme for one run and leaves the saved choice alone. Both themes keep the
+meaning of every colour: warnings stay orange, alerts red, the cursor and
+selected aircraft yellow, and the altitude bands keep their hues.
+
 From the main view, `/` or F2 opens the feature menu. Left/Right or Tab changes
 the group; Shift-Tab returns to the previous group. Up/Down selects an action
 and Enter runs it. The highlighted action shows its direct shortcut and a
@@ -1571,7 +1587,7 @@ enabled setting; toggle labels describe the action that Enter will perform.
 | Audio (AIO) | FM/AM/NFM listening, volume, mute, station seek and voice squelch |
 | Aircraft (AIO) | ADS-B, airband listening, telemetry, sorting/filtering, map and history |
 | Receiver | Frequency, gain, acquisition settings for the current mode, and radio diagnostics |
-| Display | Spectrum style, peak hold, labels and dB range |
+| Display | Spectrum style, peak hold, labels, dB range and colour theme |
 | Session | Pause/resume, I/Q capture, event log, keyboard help and quit |
 
 Only controls that apply to the current radio and view appear in each group;
@@ -1665,6 +1681,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, BLE, WIFI | `F8` | ELRS drone setup | Open Air65 II bench setup and telemetry for a CRSF module bridge or Pocket USB trainer. |
 | All contexts | `F10` / `CTRL-C` | Quit from any context | Close the application, including from panels and frequency entry. |
 | All contexts | `CTRL-L` | Redraw screen | Repaint the terminal from any view; keep reception, selection and pending input. |
+| All contexts | `F9` | Next colour theme | Switch to the next colour theme (Neon, DOS cyan); the choice is kept for later sessions. |
 | PANO, LIVE, BLE, WIFI | `/` / `F2` | Feature menu | Browse grouped controls for the active receiver. |
 | PANO, LIVE, BLE, WIFI | `TAB` | Next mode | Cycle panorama, live spectrum and BLE when supported. |
 | PANO, LIVE, BLE, WIFI | `7` | Aircraft unavailable | Aircraft reception needs AIO v2 RTL-SDR. |
@@ -1772,6 +1789,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, FM, NFM, AM, ADSB | `F8` | ELRS drone setup | Open Air65 II bench setup and telemetry for a CRSF module bridge or Pocket USB trainer. |
 | All contexts | `F10` / `CTRL-C` | Quit from any context | Close the application, including from panels and frequency entry. |
 | All contexts | `CTRL-L` | Redraw screen | Repaint the terminal from any view; keep reception, selection and pending input. |
+| All contexts | `F9` | Next colour theme | Switch to the next colour theme (Neon, DOS cyan); the choice is kept for later sessions. |
 | PANO, LIVE, FM, NFM, AM, ADSB | `/` / `F2` | Feature menu | Browse grouped controls for the active receiver. |
 | PANO, LIVE, FM, NFM, AM, ADSB | `TAB` | Next mode | Cycle panorama, live spectrum and BLE when supported. |
 | FM, NFM, AM, airband | `C` | Record audio | Write the audio to captures/*.wav; voice modes skip closed squelch. |

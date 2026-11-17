@@ -15,8 +15,13 @@ from . import bluetooth, dot11, lora, remoteid, theme
 from .ac1200 import busy_share, busy_text, frequency_channel, listen_label
 from .proto import clean_text
 
-BW_COLOR = {20: theme.LIME, 40: theme.YELLOW, 80: theme.ORANGE, 160: theme.PINK}
-SECURITY_COLOR = {"Open": theme.WARN, "WEP": theme.WARN, "OWE": theme.YELLOW}
+def bw_colours():
+    """Channel-width colours in the active theme."""
+    return {20: theme.LIME, 40: theme.YELLOW, 80: theme.ORANGE, 160: theme.PINK}
+
+
+def security_colours():
+    return {"Open": theme.WARN, "WEP": theme.WARN, "OWE": theme.YELLOW}
 
 
 def age_text(seconds: float) -> str:
@@ -535,6 +540,7 @@ class WorkspaceViews:
         self._wifi_table = (x + 1, top, w - 2, tuple(self._wifi_identity(ap) for ap in shown))
         bars = w >= 110
         text_width = w - 12 if bars else w - 2
+        bw_colour, security_colour = bw_colours(), security_colours()
         for offset, ap in enumerate(shown):
             bssid, mhz, rssi, width, ssid = ap[0], int(ap[1]), ap[2], ap[3], ap[4]
             info = details.get(self._wifi_identity(ap), {})
@@ -552,16 +558,16 @@ class WorkspaceViews:
                 parts.append(("%-17s " % bssid, fg))
             if counted:
                 parts.append(("%5d %4s %4d " % (mhz, channel or "--", rssi), fg))
-                parts.append(("%4s" % (width or "--"), fg if selected else BW_COLOR.get(width, theme.DIM)))
+                parts.append(("%4s" % (width or "--"), fg if selected else bw_colour.get(width, theme.DIM)))
                 parts.append(("  %-8s " % clean_text(security or "--", 8),
-                              fg if selected else SECURITY_COLOR.get(security, level)))
+                              fg if selected else security_colour.get(security, level)))
                 if wide:
                     parts.append(("%-7s " % dot11.standard_label(info.get("standards") or ()), fg))
                 if medium:
                     parts.append(("%4s " % stations, fg))
             else:
                 parts.append(("%4d %4d " % (mhz, rssi), fg))
-                parts.append(("%3s " % (width or "--"), fg if selected else BW_COLOR.get(width, theme.DIM)))
+                parts.append(("%3s " % (width or "--"), fg if selected else bw_colour.get(width, theme.DIM)))
             name = clean_text(ssid or "(hidden)", 40)
             if info.get("remote_id"):
                 name += "  RID " + clean_text(remoteid.summary(info["remote_id"]), 30)

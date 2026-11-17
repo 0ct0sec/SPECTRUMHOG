@@ -30,11 +30,11 @@ class AirbandOverlay(widgets.Overlay):
         self.scroll = 0
         self.targets = []
 
-    def line(self, text, color=theme.OVERLAY_FG, style=None, key=None):
+    def line(self, text, color=None, style=None, key=None):
         row = len(self.lines)
         columns = self.width - 4
         text = text if len(text) <= columns else text[:columns - 3] + "..."
-        self.lines.append((text, color))
+        self.lines.append((text, theme.OVERLAY_FG if color is None else color))
         if style:
             self._styles[row] = style
         if key:

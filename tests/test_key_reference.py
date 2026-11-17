@@ -82,6 +82,7 @@ raise SystemExit(main(['--keys', 'aiov2']))
                 reference = markdown(receiver)
                 self.assertIn('| All contexts | `CTRL-L` | Redraw screen |', reference)
                 self.assertIn('| All contexts | `F10` / `CTRL-C` | Quit from any context |', reference)
+                self.assertIn('| All contexts | `F9` | Next colour theme |', reference)
 
 
 if __name__ == '__main__':

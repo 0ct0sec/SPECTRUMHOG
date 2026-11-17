@@ -80,7 +80,7 @@ class ActionRegistryTests(unittest.TestCase):
                 for owner in OWNERS:
                     with self.subTest(profile=profile.key, mode=mode, owner=owner):
                         context = actions.Snapshot(profile, mode, owner)
-                        for key, identity in (("CTRL-L", "display.redraw"),
+                        for key, identity in (("CTRL-L", "display.redraw"), ("F9", "display.theme"),
                                               ("F10", "quit.global"), ("CTRL-C", "quit.global")):
                             action = actions.resolve(context, key)
                             self.assertIsNotNone(action, key)

@@ -98,8 +98,12 @@ def listen_label(mhz: int) -> str:
     _band, channel = frequency_channel(int(mhz))
     if channel:
         return "ch %s (%d MHz)" % (channel, mhz)
-    members = [number for delta in (-30, -10, 10, 30)
-               if (number := frequency_channel(int(mhz) + delta)[1])]
+    # A 6 GHz block centre is not a 20 MHz channel. 80 MHz centres sit 30 MHz
+    # from a primary; 40 MHz centres sit 10 MHz from one. Name only that block.
+    delta = (int(mhz) - 5955) % 40
+    offsets = (-30, -10, 10, 30) if delta == 30 else (-10, 10) if delta == 10 else ()
+    members = [number for offset in offsets
+               if (number := frequency_channel(int(mhz) + offset)[1])]
     if len(members) >= 2:
         return "ch %s-%s (%d MHz block)" % (members[0], members[-1], mhz)
     return "%d MHz" % mhz
@@ -618,25 +622,41 @@ def _channel_mhz(band: int, channel: int) -> int:
     return 5935 if channel == 2 else 5950 + 5 * channel
 
 
-def _control_index(centre, mhz):
+def _block_members(centre, width):
+    return tuple(centre + offset for offset in _CONTROL_OFFSETS[width])
+
+
+def _control_index(centre, mhz, width=80):
     try:
-        return _CONTROL_OFFSETS[80].index(mhz - centre)
-    except ValueError:
+        return _CONTROL_OFFSETS[width].index(mhz - centre)
+    except (KeyError, ValueError):
         return None
 
 
-def _primary(centre, members, preferred=None):
+def _primary(centre, members, preferred=None, width=80):
     """Which subchannel `iw` should use as the control frequency.
 
-    The held channel wins. Otherwise the lowest enabled primary in the
-    block, so a disabled low edge does not make the whole tuning fail.
+    The held channel wins. Otherwise the lowest primary in the block, which
+    is enabled whenever the block itself was accepted.
     """
     if preferred is not None:
-        index = _control_index(centre, preferred)
+        index = _control_index(centre, preferred, width)
         if index is not None:
             return index
-    enabled = [(mhz, index) for mhz in members if (index := _control_index(centre, mhz)) is not None]
+    enabled = [(mhz, index) for mhz in members
+               if (index := _control_index(centre, mhz, width)) is not None]
     return min(enabled)[1] if enabled else 0
+
+
+def _usable_block(centre, width, known_mhz):
+    """The primaries of a block, or None if any of them is disabled.
+
+    cfg80211 rejects the whole chandef when one primary is disabled
+    ("(extension) channel is disabled"), so a partial 80 MHz block must not
+    be requested at all.
+    """
+    members = _block_members(centre, width)
+    return members if all(mhz in known_mhz for mhz in members) else None
 
 
 def monitor_hop_plan(band=0, channel=0, channels=()):
@@ -644,10 +664,9 @@ def monitor_hop_plan(band=0, channel=0, channels=()):
 
     Returns [(control MHz, tuned centre MHz, width MHz, subchannel)] in the
     shape the engine's hop round already consumes. 5 and 6 GHz channels are
-    visited as their 80 MHz block (one tuning hears all four primaries);
-    2.4 GHz channels are visited one 20 MHz channel at a time. For a block,
-    the reported control MHz is the block centre and ``subchannel`` selects
-    an enabled primary inside it. A hold reports the requested channel and
+    visited as an 80 MHz block when all four primaries are enabled, otherwise
+    as a 40 MHz pair or a 20 MHz channel. 2.4 GHz channels are 20 MHz.
+    A hop reports the block centre; a hold reports the requested channel and
     selects that primary. ``channels`` is the enabled (band, channel, MHz)
     list from `iw phy`: a band missing from a non-empty list is disabled.
     With no list, the standard channel plan is used.
@@ -662,6 +681,18 @@ def monitor_hop_plan(band=0, channel=0, channels=()):
             return sorted(enabled.get(wanted_band, {}).items())
         return [(number, _channel_mhz(wanted_band, number)) for number in SURVEY_CHANNELS[wanted_band]]
 
+    def widest(target, known_mhz, centres):
+        for centre in centres:
+            members = _usable_block(centre, 80, known_mhz)
+            if members and target in members:
+                return target, centre, 80, _primary(centre, members, target, 80)
+        for centre in centres:
+            for half in (centre - 20, centre + 20):
+                members = _usable_block(half, 40, known_mhz)
+                if members and target in members:
+                    return target, half, 40, _primary(half, members, target, 40)
+        return target, target, 20, 0
+
     plan = []
     if band in (0, 2):
         for number, mhz in primaries(2):
@@ -671,20 +702,25 @@ def monitor_hop_plan(band=0, channel=0, channels=()):
         if band not in (0, wanted_band):
             continue
         known = primaries(wanted_band)
+        known_mhz = {mhz for _, mhz in known}
         if channel:
             target = next((mhz for number, mhz in known if number == channel), None)
             if target is None:
                 continue
-            centre = next((c for c in centres if abs(target - c) < 40), target)
-            width = 80 if centre != target else 20
-            plan.append((target, centre, width, _primary(centre, (target,), target) if width == 80 else 0))
+            plan.append(widest(target, known_mhz, centres))
             continue
         covered = set()
         for centre in centres:
-            members = [mhz for _, mhz in known if abs(mhz - centre) < 40]
+            members = _usable_block(centre, 80, known_mhz)
             if members:
-                plan.append((centre, centre, 80, _primary(centre, members)))
+                plan.append((centre, centre, 80, _primary(centre, members, width=80)))
                 covered.update(members)
+        for centre in centres:
+            for half in (centre - 20, centre + 20):
+                members = _usable_block(half, 40, known_mhz)
+                if members and not covered.intersection(members):
+                    plan.append((half, half, 40, _primary(half, members, width=40)))
+                    covered.update(members)
         for _, mhz in known:
             if mhz not in covered:
                 plan.append((mhz, mhz, 20, 0))
@@ -904,8 +940,13 @@ class AC1200MonitorRadio(AC1200Radio):
         if tuning == self._tuning:
             return
         control = centre + offsets[primary]
-        self._admin(["iw", "dev", self.interface, "set", "freq",
-                     str(int(round(control))), str(width), str(int(round(centre)))])
+        # A centre on a 20 MHz tune is a usage error (`2437 20 2437`). 40 and
+        # 80 MHz need the centre so the control channel is not the low edge.
+        command = ["iw", "dev", self.interface, "set", "freq",
+                   str(int(round(control))), str(width)]
+        if width != 20:
+            command.append(str(int(round(centre))))
+        self._admin(command)
         self._tuning = tuning
         self.mhz = float(centre)
 

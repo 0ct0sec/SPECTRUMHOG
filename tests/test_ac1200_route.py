@@ -305,7 +305,7 @@ class RouteEngineTests(unittest.TestCase):
         self.assertEqual((s.band, s.survey_band, s.survey_channel), ("6", 6, 0))
         self.assertEqual(events.count(("ac1200", "open")), 1)
         engine._wifi_hop_round()
-        self.assertEqual(radios["ac1200"].tuned[-1], (5985, 80))
+        self.assertEqual(radios["ac1200"].tuned[-1], (5965, 40))  # only channels 1 and 5 are enabled
         self.assertIn("6 GHz", s.survey_scope)
         engine._apply("band_next", ())
         self.assertEqual((s.profile.key, s.band, s.mode), ("aiov2", "fm", "PANO"))

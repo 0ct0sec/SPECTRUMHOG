@@ -71,6 +71,7 @@ class Screen:
         self.cell_px = None   # (width, height) of a cell in pixels, when the terminal reports it
         self.sixel = False    # the terminal advertised sixel graphics
         self.images = []      # overlays composed for this frame
+        self.shadow_floor = None  # first row a dialog's drop shadow must not darken
         self._image_masks = {}  # optional callbacks for clipping later text
         self._shown = []      # overlays the terminal currently displays
         self.resize()
@@ -194,8 +195,9 @@ class Screen:
             self.cell(x + w - 1, yy, s["v"], fg, bg, bold)
         right = (" %s " % title_right) if title_right else ""
         # The badge keeps the right edge. A long title moves left and clips
-        # before it, instead of being drawn and then overwritten.
-        limit = (x + w - 1 - len(right) - 1) if right else (x + w - 1)
+        # before it, instead of being drawn and then overwritten. One border
+        # cell stays between them, or they read as a single title.
+        limit = (x + w - 1 - len(right) - 2) if right else (x + w - 1)
         if title:
             t = " %s " % title
             tx = x + max(1, (w - len(t)) // 2)
@@ -211,9 +213,34 @@ class Screen:
             if rx > x:
                 self.put(rx, y, right, title_fg, bg, False, maxw=x + w - 1 - rx)
 
-    def shadow(self, x: int, y: int, w: int, h: int):
-        """DOS drop shadow: keep the glyphs underneath, darken their colours."""
+    def clear_gutter(self, x: int, y: int, h: int, widest: int = 2):
+        """Blank the strip between the left frame edge and a dialog at column `x`.
+
+        A dialog nearly as wide as the screen leaves a column or two of the
+        view underneath beside it. What shows there is clipped: the first
+        letter of an axis label, or a table's selection mark on a row that
+        the dialog's own list does not select. The right-hand strip is the
+        dialog's drop shadow and stays, and so do the frame's own horizontal
+        borders. Each row keeps its own background, so the status and key
+        bars remain whole.
+        """
+        if not 1 < x <= widest + 1:
+            return
         for yy in range(max(0, y), min(self.h, y + h)):
+            row = self.cells[yy]
+            blank = (" ", theme.TEXT, row[0][2], False)
+            for xx in range(1, min(x, self.w)):
+                if row[xx][0] != theme.DOUBLE["h"]:
+                    row[xx] = blank
+
+    def shadow(self, x: int, y: int, w: int, h: int):
+        """DOS drop shadow: keep the glyphs underneath, darken their colours.
+
+        Rows from `shadow_floor` down are bars that stay readable: a dialog
+        as tall as the frame would otherwise dim the status line beneath it.
+        """
+        bottom = self.h if self.shadow_floor is None else min(self.h, self.shadow_floor)
+        for yy in range(max(0, y), min(bottom, y + h)):
             row = self.cells[yy]
             for xx in range(max(0, x), min(self.w, x + w)):
                 ch, _fg, _bg, _b = row[xx]

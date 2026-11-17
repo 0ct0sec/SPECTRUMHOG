@@ -23,7 +23,7 @@ import numpy as np
 from . import actions, aircraft, aircraft_alerts, aircraft_audio, aircraft_history, aircraft_map, aircraft_map_data, aircraft_stats, aircraft_view, audiorec, carriers, gps, helptext, listen_channels, measure, navigation, power, panels, spectrum_view, theme, ui_controls, video, widgets
 from .ac1200 import frequency_channel
 from .bluetooth import quiet_seconds as bluetooth_quiet_seconds
-from .workspace_views import BW_COLOR as _BW_COLOR, WorkspaceViews, age_text
+from .workspace_views import BW_COLOR as _BW_COLOR, WorkspaceViews, age_text, fit_clauses, join_fit
 from .engine import (AUDIO_MODES, BLE_ADV, Engine, State, VOICE_MAX_MHZ, VOICE_MIN_MHZ, VOICE_MODES,
                      WIFI24, continuous_params, rx_tunable)
 from .proto import clean_text
@@ -689,7 +689,7 @@ class App(WorkspaceViews):
                      "Other receivers: %s" % (", ".join(p.key for p in receiver_profiles if p.key != profile.key) or "none")]
             if error:
                 lines.append(clean_text(error, 200))
-            return wrap_lines(lines, max(20, min(self.scr.w - 4, 76) - 4))
+            return wrap_lines(lines, max(20, self._radio_overlay_width(profile) - 4))
         if profile.key == "ac1200":
             monitor = profile.monitor_hop
             lines = [device if connected else "No AC1200 connected", "Driver: %s" % (status.get("driver") or fw or "mt7921u"),
@@ -712,7 +712,7 @@ class App(WorkspaceViews):
                      "Status sampled: %s" % (time.strftime("%H:%M:%S", time.localtime(updated)) if updated else "pending")]
             if error:
                 lines += [clean_text(error, 200)]
-            return wrap_lines(lines, max(20, min(self.scr.w - 4, 76) - 4))
+            return wrap_lines(lines, max(20, self._radio_overlay_width(profile) - 4))
         if profile.key == "aiov2":
             direct = not connected or "HF_DIRECT" in caps
             if gain is None and auto_index is not None:
@@ -748,7 +748,7 @@ class App(WorkspaceViews):
                           "Wi-Fi scans leave AIO tuning and playback running."]
                 if wifi_error:
                     lines.append("Wi-Fi error: " + clean_text(wifi_error, 300))
-            return wrap_lines(lines, max(20, min(self.scr.w - 4, 66) - 4))
+            return wrap_lines(lines, max(20, self._radio_overlay_width(profile) - 4))
         lines = [device if connected else "No radio connected", "Firmware: %s" % (fw or "--"),
                  "Temperature: %s" % ("%.1f C" % temperature if temperature is not None else "--")]
         if status:
@@ -765,7 +765,11 @@ class App(WorkspaceViews):
                   "Status sampled: %s" % (time.strftime("%H:%M:%S", time.localtime(updated)) if updated else "--")]
         if error:
             lines += [clean_text(error, 100)]
-        return wrap_lines(lines, max(20, min(self.scr.w - 4, 66) - 4))
+        return wrap_lines(lines, max(20, self._radio_overlay_width(profile) - 4))
+
+    def _radio_overlay_width(self, profile):
+        """Panel width for the diagnostics of `profile`; its lines wrap to the same body."""
+        return min(self.scr.w - 4, 76 if profile.key in ("ac1200", "mediatek") else 66)
 
     def _rds_lines(self):
         with self.lock:
@@ -881,7 +885,9 @@ class App(WorkspaceViews):
             self.panel.refresh()
 
     def _refresh_radio_overlay(self):
-        self.overlay.width = min(self.scr.w - 4, 66)
+        # The AC1200 diagnostics are sentences; wrapped for a wider body than
+        # the panel had, they lost their last words at its edge.
+        self.overlay.width = self._radio_overlay_width(self.state.profile)
         self.overlay.lines = self._radio_lines()
 
     def _refresh_ap_overlay(self):
@@ -1668,19 +1674,38 @@ class App(WorkspaceViews):
         if w >= 72:
             positioned = sum("lat" in row and "lon" in row for row in all_rows)
             summary += " | %s msg/s | %d positioned" % (rate_text, positioned)
-        self.scr.put(x + 1, y, summary, theme.CYAN, maxw=w - 2)
         # Alerts stay visible beside the count even when the filter hides the row.
         alerting = [(row, state) for row in all_rows for state in (aircraft_view.alert(row),) if state is not None]
-        if alerting and w - 2 - len(summary) > 12:
+        alert = None
+        if alerting:
             emergencies = [row for row, state in alerting if state[0] == "emergency"]
             if emergencies:
-                text = "%s %s" % ("EMERGENCY" if len(emergencies) == 1 else "%d EMERGENCY" % len(emergencies),
-                                  " ".join(row["hex"] for row in emergencies[:4]))
+                label = "EMERGENCY" if len(emergencies) == 1 else "%d EMERGENCY" % len(emergencies)
+                addresses = [row["hex"] for row in emergencies[:4]]
                 colour = theme.ALERT if available else theme.DIM
             else:
-                text = "IDENT " + " ".join(row["hex"] for row, _ in alerting[:4])
+                label, addresses = "IDENT", [row["hex"] for row, _ in alerting[:4]]
                 colour = theme.PINK if available else theme.DIM
-            self.scr.put(x + 1 + len(summary) + 3, y, text, colour, bold=True, maxw=w - 5 - len(summary))
+
+            def named(room):
+                """The label and as many whole addresses as fit; half an address names none."""
+                if len(label) > room:
+                    return None
+                text = label
+                for address in addresses:
+                    if len(text) + 1 + len(address) > room:
+                        break
+                    text += " " + address
+                return text
+
+            # The alert outranks the message figures: a row too narrow to
+            # name an aircraft beside them keeps the count alone.
+            options = [(text, named(w - 5 - len(text))) for text in (summary, "%s aircraft" % count)]
+            summary, alert = next((option for option in options if option[1] not in (None, label)),
+                                  next((option for option in options if option[1] is not None), (summary, None)))
+        self.scr.put(x + 1, y, summary, theme.CYAN, maxw=w - 2)
+        if alert is not None:
+            self.scr.put(x + 1 + len(summary) + 3, y, alert, colour, bold=True, maxw=w - 5 - len(summary))
         if replay:
             status = "REPLAY | %s | %s" % (receiver_label or "No recorded GPS fix", "recorded telemetry" if available else "reception gap")
         elif paused:
@@ -1703,7 +1728,7 @@ class App(WorkspaceViews):
                 if w < 72 and status.startswith("Receiving"):
                     status = "Receiving"
                 status += " | telemetry %.1f s old" % max(0, now - snapshot.updated_at)
-        self.scr.put(x + 1, y + 1, clean_text(status, 240), theme.YELLOW, maxw=w - 2)
+        self.scr.put(x + 1, y + 1, fit_clauses(clean_text(status, 240), w - 2), theme.YELLOW, maxw=w - 2)
         empty_lines = ()
         if not rows:
             if replay:
@@ -1729,7 +1754,7 @@ class App(WorkspaceViews):
             if not replay and receiver is None and not decoder_error:
                 map_status = receiver_label + " | " + status
             self.scr.put(x + 1, y + 1, " " * (w - 2), maxw=w - 2)
-            self.scr.put(x + 1, y + 1, clean_text(map_status, 240), theme.YELLOW, maxw=w - 2)
+            self.scr.put(x + 1, y + 1, fit_clauses(clean_text(map_status, 240), w - 2), theme.YELLOW, maxw=w - 2)
             # The map only displays the selected track's history. Building
             # every aircraft's five-minute trail delays each new source frame.
             trails = (self._aircraft_history.trails(at, addresses=(self._aircraft_selected,))
@@ -1852,6 +1877,33 @@ class App(WorkspaceViews):
                 [cursor, ("  " + compact, colour), clock],
                 [cursor, clock]]
 
+    def _notice_cut(self, row, left, width):
+        """First column to blank beside a one-line notice that starts at `left`.
+
+        The notice covers the right of its row. When the row's text runs on
+        underneath it, what is left of that clause goes too: the "3" of
+        "30 aircraft" read as a count of emergencies, and a "--" lost the
+        unit that explained it. Earlier clauses stay. Plot flags and grid
+        cells are not text and are left alone.
+        """
+        cells = self.scr.cells[row]
+
+        def plain(x):
+            glyph, _, background, _ = cells[x]
+            return background == theme.BG and (glyph.isalnum() or glyph in " .,:;%/+-|()~?!'*")
+
+        if not any(cells[x][0] != " " and plain(x) for x in range(left, min(self.scr.w - 1, left + width))):
+            return left
+        start = left
+        while start > 1 and plain(start - 1):
+            start -= 1
+        text = "".join(cells[x][0] for x in range(start, left))
+        separator = text.rfind(" | ")
+        if separator >= 0:
+            return start + separator
+        # No clause boundary to return to: only a word cut in two goes.
+        return left if text.endswith(" ") else left - len(text.rsplit(" ", 1)[-1])
+
     def _draw_notice(self):
         """Keep feedback visible without painting over a panel's controls."""
         if self.tune_entry is not None or not self.toast or time.monotonic() >= self.toast_until:
@@ -1881,8 +1933,10 @@ class App(WorkspaceViews):
             # cannot appear to be part of the message between its lines.
             if len(lines) > 1:
                 text = text.ljust(scr.w - 4)
-            scr.put(max(2, scr.w - 2 - len(text)), row, text,
-                    theme.BLACK, theme.YELLOW, True, maxw=scr.w - 4)
+            left = max(2, scr.w - 2 - len(text))
+            cut = self._notice_cut(row, left, len(text)) if len(lines) == 1 else left
+            scr.fill(cut, row, left - cut, 1)
+            scr.put(left, row, text, theme.BLACK, theme.YELLOW, True, maxw=scr.w - 4)
         self._notice_bounds = (scr.cells, max(2, scr.w - 2 - len(text)), 2, len(text), len(lines))
 
     def draw(self):
@@ -1891,6 +1945,7 @@ class App(WorkspaceViews):
         self._update_aircraft_audio()
         scr, s = self.scr, self.state
         scr.clear()
+        scr.shadow_floor = scr.h - 2   # the status and key bars are not under any dialog
         self._notice_bounds = None
         self._plot = None
         self._workspace_pointer = None
@@ -2071,25 +2126,27 @@ class App(WorkspaceViews):
             right = "MUTED" if fm_muted else "volume %d%%" % round(fm_volume * 100)
             if recording:
                 right += "  REC " + audiorec.duration_text(record_seconds)
-        if peak_hold and not paused and not list_view and mode not in ("VTX", "ADSB", *AUDIO_MODES):
-            right += "  peak"
+        if peak_hold and not paused and not list_view and mode not in ("VTX", "ADSB", "BLE", *AUDIO_MODES):
+            right += "  peak"   # the packet catcher draws no trace to hold
         if self.signals and mode in ("PANO", "LIVE", "WIFI") and not list_view:
             right += "  %d sig" % len(self.signals)
         if profile.key == "mediatek" and mode in ("PANO", "LIVE"):
             chirps = self._lora_text(lora_summary)
             if chirps:
                 right += "  " + chirps
-        frame_title = "SPECTRUMHOG  " + title
-        if len(frame_title) + len(right) + 7 > scr.w:
-            frame_title = title
-        if len(frame_title) + len(right) + 7 > scr.w:
-            # Frequency is already in the header. Preserve the workflow and
-            # its state before repeating it or the application name.
-            frame_title = {"PANO": "PANORAMA", "WIFI": "WI-FI" if list_view else "WI-FI SURVEY",
-                           "BLE": "BLUETOOTH" if list_view else "BLE", "VTX": "ANALOG VIDEO", "ADSB": "ADS-B",
-                           "FM": "FM AUDIO", "NFM": "NFM VOICE", "AM": "AM VOICE"}.get(mode, mode)
-        if len(frame_title) + len(right) + 7 > scr.w and list_view:
-            right = right.split("  ")[0]
+        # Frequency is already in the header. Preserve the workflow and its
+        # state before repeating it or the application name. A table's badge
+        # gives up its counts first: the summary row repeats them, while the
+        # title alone says whether these are networks, stations or handshakes.
+        compact_title = {"PANO": "PANORAMA", "WIFI": "WI-FI" if list_view else "WI-FI SURVEY",
+                         "BLE": "BLUETOOTH" if list_view else "BLE", "VTX": "ANALOG VIDEO", "ADSB": "ADS-B",
+                         "FM": "FM AUDIO", "NFM": "NFM VOICE", "AM": "AM VOICE"}.get(mode, mode)
+        state_badge = right.split("  ")[0] if list_view else right
+        candidates = [("SPECTRUMHOG  " + title, right), (title, right), (title, state_badge),
+                      (compact_title, right), (compact_title, state_badge)]
+        # Two title pads, two badge pads, the corners and a border cell each side of the badge.
+        frame_title, right = next((pair for pair in candidates if len(pair[0]) + len(pair[1]) + 8 <= scr.w),
+                                  candidates[-1])
         scr.box(0, 1, scr.w, scr.h - 3, theme.BORDER, None, theme.DOUBLE, frame_title, theme.TITLE, title_right=right)
         ix, iy, iw, ih = 1, 2, scr.w - 2, scr.h - 5
         if list_view and mode == "BLE":
@@ -2153,8 +2210,15 @@ class App(WorkspaceViews):
                         elif fm_rds.pilot:
                             status += " | stereo pilot"
                 # Compact audio has no plot; use its spare rows for status so
-                # squelch and seek prefixes do not hide playback errors.
-                status_lines = wrap_lines([status], iw - 2) if ih < 10 else [status]
+                # squelch and seek prefixes do not hide playback errors. Beside
+                # a plot the row count depends on the size and mode alone, so
+                # the plot does not move when the squelch or a tone changes
+                # the wording. Clauses stay whole; trailing ones go first.
+                status_lines = widgets.pack_clauses(status, iw - 2)
+                if ih >= 10:
+                    reserved = 1 if iw - 2 >= (104 if mode in VOICE_MODES else 72) else 2
+                    reserved = max(1, min(reserved, ih - 9))
+                    status_lines = (status_lines + [""] * reserved)[:reserved]
                 if (mode == "FM" and fm_rds is not None and fm_rds.rt and not paused
                         and not fm_seeking and ih >= 12):
                     # Radiotext on its own row; a short panel keeps the spectrum.
@@ -2637,7 +2701,7 @@ class App(WorkspaceViews):
             # glyph shifts the level bar. The bar needs a wide row; on a short
             # one it would land on top of the RSSI.
             vendor = clean_text(d.get("vendor", ""), 10)
-            name = clean_text(d.get("name", ""), 24)
+            name = clean_text(d.get("name", ""), 31)   # a complete local name is at most 29 bytes
             if wide:
                 line = "%-17s %-12s %6.1f %5s %4s  %-10s %s" % (
                     d["addr"], d.get("type", ""), d.get("rssi", 0), count_text(d.get("count", 0), 5),
@@ -2655,8 +2719,8 @@ class App(WorkspaceViews):
             gain_txt = "gain held at 60 while catching"
         else:
             gain_txt = "gain %d" % gain
-        foot = "channel %d (%d MHz, %s)  packets %d  devices %d   %s" % (
-            channel, BLE_ADV[channel], "locked" if not hop else "hopping", packets, len(rows), gain_txt)
+        foot = join_fit(["channel %d (%d MHz, %s)" % (channel, BLE_ADV[channel], "locked" if not hop else "hopping"),
+                         "packets %d" % packets, "devices %d" % len(rows), gain_txt], w - 2, "  ")
         scr.put(x + 1, y + h - 1, foot, theme.DIM, None, maxw=w - 2)
 
     # ------------------------------------------------------------ main loop

@@ -390,8 +390,9 @@ def detail_lines(entry: dict, now: Optional[float] = None) -> list:
                 entry.get("address_kind", ""), "public" if not entry.get("random") else "random")
     rows = [("Address", "%s  %s" % (entry["addr"], kind)),
             ("Name", entry.get("name") or "(none advertised)"),
-            ("Level", "%.0f dBm, %d reports, last %.0f s ago" % (
-                entry.get("rssi", -127), entry.get("count", 0), max(0.0, now - entry.get("last", now))))]
+            ("Level", "%.0f dBm, %d report%s, last %.0f s ago" % (
+                entry.get("rssi", -127), entry.get("count", 0), "" if entry.get("count", 0) == 1 else "s",
+                max(0.0, now - entry.get("last", now))))]
     if entry.get("vendor"):
         rows.append(("Vendor", entry["vendor"]))
     if entry.get("kind"):

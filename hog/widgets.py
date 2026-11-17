@@ -403,6 +403,8 @@ def draw_status_bar(scr: Screen, y: int, left: str, right: str = "", bg=theme.ST
             break
         right_fit = right_fit[:cut]
     room = scr.w - 2 - (len(right_fit) + 1 if right_fit else 0)
+    while len(left) > room and " │ " in left:
+        left = left[:left.rfind(" │ ")]   # a whole field, not half of one
     scr.put(1, y, left, fg, bg, True, maxw=max(0, room))
     if right_fit:
         scr.put(max(1, scr.w - 1 - len(right_fit)), y, right_fit, fg, bg, False, maxw=scr.w - 2)
@@ -478,6 +480,7 @@ class Overlay:
         h = rows + 4
         x = (scr.w - w) // 2
         y = (scr.h - h) // 2
+        scr.clear_gutter(x, y, h)
         scr.box(x, y, w, h, theme.OVERLAY_BORDER, theme.OVERLAY_BG, theme.DOUBLE, self.title, theme.OVERLAY_TITLE, shadow=self.shadow)
         if self.selectable:
             if self.selected - pinned < self.scroll:
@@ -575,6 +578,21 @@ def draw_video_image(scr: Screen, x: int, y: int, w: int, h: int, pixels: np.nda
             scr.cell(x + col, y + row, "▀", (top,) * 3, (bottom,) * 3)
 
 
+def pack_clauses(text: str, width: int, sep: str = " | ") -> list:
+    """Lines of whole clauses. Only a clause longer than a line is word-wrapped."""
+    width = max(1, width)
+    lines, current = [], ""
+    for clause in text.split(sep):
+        trial = current + sep + clause if current else clause
+        if current and len(trial) > width:
+            lines.append(current)
+            current = clause
+        else:
+            current = trial
+    lines.append(current)
+    return [part for line in lines for part in (textwrap.wrap(line, width) or [""])]
+
+
 def fit_hints(hints, width: int, gap: str = "  ") -> str:
     """Join key hints in order, dropping the least important until they fit."""
     hints = list(hints)
@@ -629,6 +647,7 @@ class VideoOverlay(Overlay):
         if live and w < 80:
             status = "DETECTED %s / %s" % (snap.standard, sync_name)
         title = "ANALOG VTX - DEMO / SYNTHETIC" if v.get("demo") else "ANALOG VTX"
+        scr.clear_gutter(x, y, h)
         scr.box(x, y, w, h, theme.OVERLAY_BORDER, theme.OVERLAY_BG, theme.DOUBLE,
                 title, theme.OVERLAY_TITLE, shadow=True)
 
@@ -688,7 +707,10 @@ class VideoOverlay(Overlay):
             line(x + 2, y + h - 2, compact_rf, w - 4)
             footer = fit_hints(v.get("footer_hints", ()), w - 6, "  " if w >= 60 else " ")
         if v.get("tune_entry") is not None:
-            prompt = "Tune %s MHz / Enter OK / Esc cancel" % frequency_entry(v["tune_entry"], v.get("tune_cursor"))
+            entry = "Tune %s MHz" % frequency_entry(v["tune_entry"], v.get("tune_cursor"))
+            # The entry itself always shows; its key reminders use spare room.
+            prompt = next((text for text in (entry + " / Enter OK / Esc cancel", entry + " / Enter / Esc")
+                           if len(text) <= w - 4), entry)
             line(x + 2, y + 3, prompt.ljust(w - 4), w - 4, theme.VALUE)
             if v.get("tune_error"):
                 errors = textwrap.wrap(v["tune_error"], w - 4)[:2]

@@ -394,7 +394,7 @@ capabilities, as in Debian's `wireshark` group) or `sudo -n tcpdump`. The
 table lists each network with security, Wi-Fi generation and the number of
 stations seen with it; the two rows under the table describe the highlighted
 network. `Tab` switches to the stations: address, level, network, frames,
-vendor and the names a station probed for. A station whose level is `--` was
+vendor, the furthest EAPOL exchange heard and the names a station probed for. A station whose level is `--` was
 only addressed by its network and never heard itself. `Enter` opens
 everything decoded about the highlighted row, including a network's
 stations. `t` holds the hop on the highlighted row's channel, which is how

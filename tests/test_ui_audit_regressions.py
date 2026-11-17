@@ -1,0 +1,457 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Regressions from the 2026-11-17 UI audit: text that was cut, misaligned or misleading.
+
+Every frame is rendered offline from fixed state. No receiver, worker or
+terminal is involved.
+"""
+import time
+import unittest
+
+import numpy as np
+
+from hog import ac1200, theme, widgets
+from hog.aircraft import Snapshot
+from hog.app import App
+from hog.engine import configure_start
+from hog.measure import SpectrumMeasurement
+from hog.mediatek import MEDIATEK_PROFILE
+from hog.radios import AC1200_MONITOR_PROFILE, AC1200_PROFILE, AIOV2_PROFILE, C5_PROFILE
+from hog.screen import Screen
+from hog.workspace_views import fit_clauses, fit_text, fit_variants, label_rows
+import tests.test_ac1200_workspace_ui as workspace
+
+LONG = ("02:aa:bb:cc:00:03", 2412, -44.0, 40, "Extremely Long Guest Network Name 5G!")
+
+
+def handshake(index, bssid=workspace.AP1[0]):
+    now = time.time()
+    return {"bssid": bssid, "station": "0c:11:22:33:44:%02x" % index, "state": ("4-way", "M1-M3", "partial")[index % 3],
+            "last": now - index, "first": now - 60, "messages": ("M1", "M2"), "replay": index, "signal": -50.0,
+            "mhz": 5500, "count": 4, "heard_station": True}
+
+
+class AuditCase(unittest.TestCase):
+    def app(self, profile=AC1200_MONITOR_PROFILE, mode="WIFI", size=(80, 24), many=True):
+        app = App(lambda: None, headless=True, size=size)
+        self.addCleanup(app.scr.out.close)
+        s = app.state
+        s.profile = profile
+        configure_start(s, profile.default_band, mode)
+        s.connected, s.device = True, "AC1200 on wlan1 (mt7921u)"
+        if profile.key in ("ac1200", "mediatek"):
+            s.aps = [workspace.AP1, workspace.AP2, LONG] + (
+                [("02:aa:bb:cc:01:%02x" % i, 5180, -60.0 - i, 80, "net-%02d" % i) for i in range(30)] if many else [])
+            s.survey_time = time.time()
+            s.wifi_details = ac1200.parse_scan_details(workspace.SCAN)
+            if profile.monitor_hop:
+                for info in s.wifi_details.values():
+                    info.update(source="monitor", clients=1)
+                s.wifi_clients = {"0c:11:22:33:44:%02x" % i: workspace.station(
+                    "0c:11:22:33:44:%02x" % i, signal=None if i % 4 == 3 else -50.0 - i, frames=1 if i == 0 else 12)
+                    for i in range(24 if many else 3)}
+                s.wifi_handshakes = {(item["bssid"], item["station"]): item
+                                     for item in map(handshake, range(14 if many else 2))}
+                s.wifi_monitor = {"running": True, "source": "dumpcap", "frames": 900, "rate": 42.0, "error": ""}
+                s.wifi_channel_mhz = 5500
+                s.survey_running = True
+                s.survey_scope = "2.4, 5 and 6 GHz, hopping 97 channels; 120 ms per channel"
+            s.bt_devices = {("c0:ff:ee:00:00:%02x" % i, False): {
+                "addr": "c0:ff:ee:00:00:%02x" % i, "random": False, "rssi": -40.0 - i, "last": time.time(),
+                "count": 1 if i == 0 else 40, "name": "Galaxy Buds2 Pro (Left Earbud)"} for i in range(26)}
+            s.bt_status = {"running": True, "scan": "LE", "controller": "hci1", "reports": 9,
+                           "description": "MediaTek MT7921 Bluetooth", "phys": "1M+Coded"}
+        return app
+
+    def rows(self, app):
+        app.draw()
+        return app.scr.dump_text().splitlines()
+
+    def footer(self, app):
+        """The table's own hint row, inside the frame above its bottom border."""
+        return self.rows(app)[app.scr.h - 4].strip("║ ")
+
+
+class TableFooterTests(AuditCase):
+    SIZES = ((40, 12), (48, 14), (60, 18), (64, 20), (80, 24), (100, 30), (128, 32))
+
+    def assert_whole_clauses(self, footer, size, view):
+        clauses = footer.split(" | ")
+        self.assertTrue(all(clauses), (size, view, footer))
+        last = clauses[-1]
+        # Each clause is one of the complete wordings; none is a prefix of one.
+        complete = (last in ("Enter details", "W list", "W list  S settings", "S scope", "advertisers only",
+                             "advertisers only; private addresses change", "t hold", "t resume",
+                             "t resumes hopping", "Tab stations", "Tab handshakes", "Tab networks")
+                    or last.endswith(("heard", "only addressed", "EAPOL", "total", "MHz)"))
+                    or last.startswith(("t holds ch ", "t scan ch ")) or "/" in last)
+        self.assertTrue(complete, (size, view, footer))
+
+    def test_workspace_footers_end_on_a_complete_clause_at_every_width(self):
+        for size in self.SIZES:
+            for view in ("networks", "stations", "handshakes"):
+                with self.subTest(size=size, view=view):
+                    app = self.app(size=size)
+                    app._wifi_view = view
+                    footer = self.footer(app)
+                    self.assertLessEqual(len(footer), size[0] - 4)
+                    self.assert_whole_clauses(footer, size, view)
+                    self.assertIn("Enter details", footer)
+            for profile in (AC1200_PROFILE, AC1200_MONITOR_PROFILE):
+                with self.subTest(size=size, profile=profile.monitor_hop):
+                    self.assert_whole_clauses(self.footer(self.app(profile, size=size)), size, "scan")
+                    self.assert_whole_clauses(self.footer(self.app(profile, "BLE", size=size)), size, "bluetooth")
+
+    def test_a_wide_footer_keeps_every_clause_and_a_narrow_one_drops_from_the_end(self):
+        app = self.app(size=(128, 32))
+        app._wifi_view = "stations"
+        self.assertEqual(self.footer(app),
+                         "1/24 | 18 heard, 6 only addressed | Enter details | t holds ch 100 | Tab handshakes")
+        narrow = self.app(size=(40, 12))
+        narrow._wifi_view = "stations"
+        self.assertEqual(self.footer(narrow), "1/24 | 18 heard | Enter details")
+
+    def test_ble_catcher_footer_drops_whole_fields(self):
+        for size, expected in (((40, 12), "channel 37 (2402 MHz, hopping)"),
+                               ((80, 24), "channel 37 (2402 MHz, hopping)  packets 1234567  devices 0"),
+                               ((124, 27), "channel 37 (2402 MHz, hopping)  packets 1234567  devices 0  "
+                                           "gain held at 60 while catching")):
+            with self.subTest(size=size):
+                app = App(lambda: None, headless=True, size=size)
+                self.addCleanup(app.scr.out.close)
+                configure_start(app.state, "2.4", "BLE")
+                app.state.connected, app.state.ble_packets = True, 1234567
+                self.assertEqual(self.footer(app), expected)
+
+    def test_fit_helpers_never_return_half_a_clause(self):
+        self.assertEqual(fit_variants([["1/9", "a long clause", "another one"], ["1/9", "short", "x"]], 33),
+                         "1/9 | a long clause | another one")
+        self.assertEqual(fit_variants([["1/9", "a long clause", "another one"], ["1/9", "short", "x"]], 20),
+                         "1/9 | short | x")
+        self.assertEqual(fit_variants([["1/9", "short", "extra words"]], 14), "1/9 | short")
+        self.assertEqual(fit_variants([["", "only"]], 10), "only")
+        self.assertEqual(fit_clauses("MANUAL RX | Receiving | telemetry 1.6 s old", 36), "MANUAL RX | Receiving")
+        self.assertEqual(fit_clauses("short | text", 40), "short | text")
+        # A long diagnostic keeps as much as fits instead of vanishing.
+        clipped = fit_clauses("press 7 to retry | " + "verbose diagnostic " * 5, 40)
+        self.assertEqual(clipped, "press 7 to retry | verbose diagnostic ve")
+
+    def test_fit_text_keeps_a_last_word_that_fits_whole(self):
+        text = "Last scan: all bands, 64 channels; 120 ms per channel requested"
+        self.assertEqual(fit_text(text, 36), "Last scan: all bands, 64 channels...")
+        self.assertEqual(fit_text("alpha beta gamma delta", 18), "alpha beta...")   # a cut word still goes
+        self.assertEqual(fit_text("fits", 10), "fits")
+
+
+class TableLayoutTests(AuditCase):
+    def test_network_heading_sits_over_its_column_at_every_layout(self):
+        for width in (40, 48, 56, 60, 64, 72, 80, 100, 128):
+            with self.subTest(width=width):
+                rows = self.rows(self.app(size=(width, 24), many=False))
+                heading = next(row for row in rows if " SSID" in row and "dBm" in row)
+                first = next(row for row in rows if "hangar" in row and "║>" in row)
+                self.assertEqual(heading.index(" SSID") + 1, first.index("hangar"))
+
+    def test_stations_keep_the_exchange_in_its_own_column(self):
+        app = self.app(size=(128, 32), many=False)
+        app._wifi_view = "stations"
+        rows = self.rows(app)
+        heading = next(row for row in rows if "STATION " in row and "dBm" in row)
+        self.assertIn("EAPOL", heading)
+        self.assertLess(heading.index("EAPOL"), heading.index("ASKED FOR"))
+        caught = next(row for row in rows if "0c:11:22:33:44:00" in row)
+        self.assertEqual(caught.index("4-way"), heading.index("EAPOL"))
+        self.assertEqual(caught[heading.index("ASKED FOR"):heading.index("ASKED FOR") + 5].strip(), "")
+        # The narrowest wide layout still has room for the last heading.
+        app = self.app(size=(102, 30), many=False)
+        app._wifi_view = "stations"
+        self.assertIn("ASKED FOR", "\n".join(self.rows(app)))
+
+    def test_single_counts_are_singular(self):
+        app = self.app(size=(124, 30), many=False)
+        app._wifi_view = "stations"
+        text = "\n".join(self.rows(app))
+        self.assertIn("1 frame, 7 sent", text)
+        self.assertNotIn("1 frames", text)
+        app = self.app(mode="BLE", size=(124, 30))
+        app.draw()                                # the first frame selects the strongest advertiser
+        app.handle_key("ENTER")
+        text = "\n".join(self.rows(app))
+        self.assertIn("1 report, last", text)
+        self.assertNotIn("1 reports", text)
+
+    def test_detail_values_share_one_column(self):
+        self.assertEqual(label_rows([("SSID", "a"), ("Handshakes", "b"), ("", "c")]),
+                         ["SSID       a", "Handshakes b", "           c"])
+        self.assertEqual(label_rows([("SSID", "a"), ("", "c")]), ["SSID      a", "          c"])
+        app = self.app(size=(100, 30))
+        app.handle_key("ENTER")
+        rows = [row for row in self.rows(app) if "NETWORK" not in row]
+        ssid = next(row for row in rows if " SSID " in row)
+        caught = next(row for row in rows if "Handshakes" in row)
+        self.assertEqual(ssid.index("hangar"), caught.index("14 EAPOL exchanges"))
+
+    def test_bluetooth_status_gives_up_whole_parts(self):
+        full = "LISTENING - passive LE scan on hci1 (MediaTek MT7921 Bluetooth), 1M+Coded PHY"
+        for width, expected in ((128, full), (80, "LISTENING - passive LE scan on hci1, 1M+Coded PHY"),
+                                (40, "LISTENING - passive LE scan on hci1")):
+            with self.subTest(width=width):
+                self.assertEqual(self.rows(self.app(mode="BLE", size=(width, 24)))[3].strip("║ "), expected)
+
+    def test_ble_catcher_shows_complete_names_and_no_peak_badge(self):
+        app = App(lambda: None, headless=True, size=(80, 24))
+        self.addCleanup(app.scr.out.close)
+        configure_start(app.state, "2.4", "BLE")
+        app.state.connected = True
+        app.state.ble_devices = {1: {"addr": "c0:ff:ee:00:00:01", "rssi": -40.0, "count": 3, "last": time.time(),
+                                     "name": "Galaxy Buds2 Pro (Left Earbud)"}}
+        rows = self.rows(app)
+        self.assertIn("Galaxy Buds2 Pro (Left Earbud)", "\n".join(rows))
+        self.assertIn("BLE ADVERTISING CATCHER", rows[1])
+        self.assertNotIn("peak", rows[1])
+        configure_start(app.state, "2.4", "LIVE")
+        self.assertIn("peak", self.rows(app)[1])
+
+
+class TitleTests(AuditCase):
+    def test_table_title_keeps_its_view_before_the_counts(self):
+        for size in ((40, 12), (60, 18), (64, 20)):
+            for view, name in (("networks", "WI-FI NETWORKS"), ("stations", "WI-FI STATIONS"),
+                               ("handshakes", "WI-FI HANDSHAKES")):
+                with self.subTest(size=size, view=view):
+                    app = self.app(size=size)
+                    app._wifi_view = view
+                    title = self.rows(app)[1]
+                    self.assertIn(" %s " % name, title)
+                    self.assertIn(" HOPPING ", title)
+                    self.assertNotIn("%s  HOPPING" % name, title)
+        wide = self.rows(self.app(size=(124, 27), many=False))[1]
+        self.assertIn("HOPPING  3 networks  3 stations  2 handshakes", wide)
+
+    def test_a_border_cell_separates_title_and_badge(self):
+        for width in range(24, 70):
+            for title, badge in (("ADS-B 1090 MHz", "auto 20.4 dB"), ("WI-FI", "HOPPING  36 networks")):
+                with self.subTest(width=width, title=title):
+                    scr = Screen(out=open("/dev/null", "w"))
+                    self.addCleanup(scr.out.close)
+                    scr.resize((width, 5))
+                    scr.box(0, 0, width, 3, title=title, title_right=badge)
+                    top = "".join(cell[0] for cell in scr.cells[0])
+                    if badge in top and title[:3] in top:
+                        before = top[:top.index(badge) - 1]
+                        self.assertEqual(before[-1], theme.DOUBLE["h"], top)
+
+    def test_listening_title_does_not_run_into_its_badge(self):
+        app = App(lambda: None, headless=True, size=(60, 18))
+        self.addCleanup(app.scr.out.close)
+        app.state.profile = AIOV2_PROFILE
+        configure_start(app.state, "fm", "ADSB")
+        app.state.connected, app.state.gain_values, app.state.rf_gain_index = True, tuple(range(0, 500, 17)), 12
+        app.gps_endpoint = None
+        title = self.rows(app)[1]
+        self.assertRegex(title, r"ADS-B 1090 MHz ═+ auto 20\.4 dB ═╗")
+
+
+class StatusRowTests(AuditCase):
+    def voice(self, size, mode="NFM"):
+        app = App(lambda: None, headless=True, size=size)
+        self.addCleanup(app.scr.out.close)
+        s = app.state
+        s.profile = AIOV2_PROFILE
+        configure_start(s, "2m", mode)
+        s.connected = True
+        span = s.profile.rates[0] / 1e6
+        half_bin = span / (2 * s.nfft)
+        centre = round(s.centre_mhz - 0.25, 6)
+        s.live_f0, s.live_f1 = centre - span / 2 - half_bin, centre + span / 2 - half_bin
+        s.live = np.full(s.nfft, -60.0)
+        s.live_rows = 1
+        s.live_measurement = SpectrumMeasurement(
+            (s.live_f0, s.live_f1, mode.lower(), s.gain, s.bandwidth, s.nfft, s.navg), time.monotonic(), -60.0, ())
+        return app
+
+    def open_squelch(self, app):
+        s = app.state
+        s.fm_status, s.fm_snr_db, s.voice_squelch_open = "Listening", 18.4, True
+        s.rf_afc_hz, s.voice_tone_hz = -420.0, 88.5
+
+    def closed_squelch(self, app):
+        s = app.state
+        s.fm_status, s.fm_snr_db, s.voice_squelch_open = "Squelch closed", None, False
+        s.rf_afc_hz, s.voice_tone_hz = None, None
+
+    def test_voice_status_keeps_whole_fields(self):
+        for size in ((60, 18), (80, 24), (100, 30), (124, 27)):
+            with self.subTest(size=size):
+                app = self.voice(size)
+                self.open_squelch(app)
+                status = []
+                for row in self.rows(app)[2:]:
+                    if "│" in row or "┤" in row:      # the plot's level axis
+                        break
+                    status.append(row.strip("║ "))
+                self.assertEqual(" | ".join(line for line in status if line),
+                                 "SQL 8 dB OPEN | Listening | estimated SNR 18.4 dB | AFC -0.42 kHz | NR on | "
+                                 "CTCSS 88.5 Hz")
+                self.assertEqual(len(status), 1 if size[0] >= 124 else 2)
+
+    def test_plot_does_not_move_when_the_wording_changes(self):
+        for size in ((60, 18), (80, 24), (124, 27)):
+            with self.subTest(size=size):
+                app = self.voice(size)
+                self.open_squelch(app)
+                app.draw()
+                opened = app._plot[:4]
+                self.closed_squelch(app)
+                app.draw()
+                self.assertEqual(app._plot[:4], opened)
+
+    def test_compact_audio_wraps_between_fields(self):
+        app = self.voice((40, 12))
+        self.open_squelch(app)
+        rows = [row.strip("║ ") for row in self.rows(app)[2:6]]
+        self.assertEqual(rows, ["SQL 8 dB OPEN | Listening", "estimated SNR 18.4 dB",
+                                "AFC -0.42 kHz | NR on", "CTCSS 88.5 Hz"])
+
+    def test_pack_clauses(self):
+        self.assertEqual(widgets.pack_clauses("a | bb | ccc", 6), ["a | bb", "ccc"])
+        self.assertEqual(widgets.pack_clauses("one clause that is far too long", 12),
+                         ["one clause", "that is far", "too long"])
+        self.assertEqual(widgets.pack_clauses("", 10), [""])
+
+    def test_status_bar_drops_the_firmware_field_whole(self):
+        app = App(lambda: None, headless=True, size=(40, 12))
+        self.addCleanup(app.scr.out.close)
+        app.state.connected, app.state.device, app.state.fw = True, "ESP32-C5 on /dev/ttyACM0", "hog 0.2.0 xiao-esp32c5"
+        self.assertEqual(self.rows(app)[-2].strip(), "ESP32-C5 on /dev/ttyACM0")
+        app.scr.resize((124, 27))
+        self.assertIn("ESP32-C5 on /dev/ttyACM0 │ hog 0.2.0 xiao-esp32c5", self.rows(app)[-2])
+
+
+class AircraftRowTests(AuditCase):
+    def aircraft(self, size, emergencies=1):
+        app = App(lambda: None, headless=True, size=size)
+        self.addCleanup(app.scr.out.close)
+        s = app.state
+        s.profile = AIOV2_PROFILE
+        configure_start(s, "fm", "ADSB")
+        s.connected, s.aircraft_status = True, "Receiving 1090 MHz - readsb"
+        now = time.monotonic()
+        rows = [{"hex": "ABC10%d" % i, "flight": "SAMPLE%d" % i, "seen": 0.5, "alt_baro": 3000, "messages": 9,
+                 "squawk": "7700" if i < emergencies else "1200"} for i in range(6)]
+        s.aircraft_snapshot = Snapshot(tuple(rows), 12345, now, now, time.time(), now - 60)
+        app.gps_endpoint = None
+        return app
+
+    def test_alert_names_whole_addresses_or_none(self):
+        for width in range(40, 130, 4):
+            for emergencies in (1, 3):
+                with self.subTest(width=width, emergencies=emergencies):
+                    app = self.aircraft((width, 24), emergencies)
+                    app.draw()
+                    app.toast = ""     # the alert notice would cover the row being checked
+                    summary = self.rows(app)[2]
+                    self.assertIn("EMERGENCY", summary)
+                    named = summary.split("EMERGENCY", 1)[1].strip("║ ").split()
+                    # The message figures give way before the alert loses its aircraft.
+                    self.assertTrue(named, summary)
+                    self.assertTrue(all(address in ("ABC100", "ABC101", "ABC102") for address in named), summary)
+                    self.assertLessEqual(len(named), emergencies)
+                    if width >= 100:
+                        self.assertEqual(len(named), emergencies)
+                        self.assertIn("12345 messages", summary)
+
+    def test_map_status_drops_whole_clauses(self):
+        app = self.aircraft((40, 12))
+        app.state.aircraft_receiver = (50.06, 19.94)
+        app.draw()
+        app.toast = ""
+        self.assertEqual(self.rows(app)[3].strip("║ "), "MANUAL RX | Receiving")
+
+    def test_notice_takes_the_clause_it_cuts_with_it(self):
+        app = self.aircraft((48, 14))
+        app.draw()
+        app.say("EMERGENCY ABC100: squawk 7700 (emergency)", log=False)
+        row = self.rows(app)[2]
+        self.assertIn("EMERGENCY ABC100: squawk 7700 (emergency)", row)
+        self.assertEqual(row[1:row.index("EMERGENCY")].strip(), "")      # not "3 EMERGENCY"
+        app = self.aircraft((80, 24))
+        app.draw()
+        app.say("EMERGENCY ABC100: squawk 7700 (emergency)", log=False)
+        row = self.rows(app)[2]
+        # The clause the notice cuts ("-- msg/s") goes with its separator; whole ones stay.
+        self.assertEqual(row[:row.index("EMERGENCY")].rstrip(), "║ 6 aircraft | 12345 messages")
+        # A notice that starts between words leaves the text before it alone.
+        app = self.aircraft((124, 27))
+        app.draw()
+        app.say("labels off", log=False)
+        self.assertIn("6 aircraft | 12345 messages", self.rows(app)[2])
+
+
+class DialogTests(AuditCase):
+    def test_radio_diagnostics_wrap_to_their_panel(self):
+        for profile, sentence in ((AC1200_PROFILE, "stations need it or --monitor."),
+                                  (AC1200_MONITOR_PROFILE, "EAPOL handshakes do too, and keep the nonce"),
+                                  (MEDIATEK_PROFILE, "and 5 GHz (5035-5935)")):
+            for size in ((40, 12), (60, 18), (80, 24), (124, 27)):
+                with self.subTest(profile=profile.key, monitor=profile.monitor_hop, size=size):
+                    app = self.app(profile, "LIVE" if profile.key == "mediatek" else "WIFI", size=size)
+                    app.open_overlay("radio")
+                    app.draw()
+                    body = app.overlay.width - 4
+                    self.assertTrue(all(len(line) <= body for line in app.overlay.lines), app.overlay.lines)
+                    self.assertIn(sentence, " ".join(app.overlay.lines))
+
+    def test_video_tune_prompt_fits_the_compact_dialog(self):
+        for size, expected in (((40, 12), "Tune 58_ MHz / Enter / Esc"),
+                               ((80, 24), "Tune 58_ MHz / Enter OK / Esc cancel")):
+            with self.subTest(size=size):
+                app = App(lambda: None, demo=True, headless=True, size=size)
+                self.addCleanup(app.scr.out.close)
+                app.state.connected = True
+                app.open_overlay("vtx")
+                for key in ("f", "5", "8"):
+                    app.handle_key(key)
+                self.assertIn("║ %s " % expected, "\n".join(self.rows(app)))
+
+    def test_narrow_gutter_shows_no_fragment_of_the_view_underneath(self):
+        app = self.app(AC1200_PROFILE, size=(80, 24))
+        for key in ("DOWN", "DOWN"):
+            app.handle_key(key)          # the table's own mark is on its third row
+        app.open_overlay("aps")
+        rows = self.rows(app)
+        dialog = [row for row in rows if row.startswith("║") and len(row) > 2 and row[2] in "╔║╚"]
+        self.assertGreater(len(dialog), 10)
+        self.assertEqual({row[1] for row in dialog}, {" "})
+        self.assertEqual(sum(">" in row for row in rows), 1)       # only the list's own selection
+        # The frame's borders still run to the dialog.
+        self.assertTrue(rows[app.scr.h - 3].startswith("╚═╚"), rows[app.scr.h - 3])
+
+    def test_drop_shadow_stays_off_the_status_and_key_bars(self):
+        for size in ((40, 12), (60, 27), (80, 24)):
+            with self.subTest(size=size):
+                app = self.app(AC1200_PROFILE, size=size)
+                app.open_overlay("aps")
+                app.draw()
+                status = app.scr.cells[app.scr.h - 2]
+                self.assertEqual({cell[2] for cell in status}, {theme.STATUS_BG})
+                self.assertNotIn(theme.SHADOW, {cell[1] for cell in status})
+                self.assertIn("AC1200 on wlan1 (mt7921u)", "".join(cell[0] for cell in status))
+                # The view inside the frame is still shadowed beside the dialog.
+                inside = [cell for row in app.scr.cells[2:app.scr.h - 3] for cell in row]
+                self.assertIn(theme.SHADOW, {cell[1] for cell in inside})
+
+    def test_wide_gutter_keeps_the_view_underneath(self):
+        app = self.app(AC1200_PROFILE, size=(128, 32))
+        app.open_overlay("aps")
+        rows = self.rows(app)
+        self.assertTrue(any(row.startswith("║>02:aa:bb:cc:00:01") for row in rows))
+
+    def test_key_bar_names_the_listen_scope_like_its_panel(self):
+        bar = self.rows(self.app(size=(124, 27)))[-1]
+        self.assertIn("S scope", bar)
+        self.assertNotIn("S settings", bar)
+        self.assertIn("S settings", self.rows(self.app(AC1200_PROFILE, size=(124, 27)))[-1])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -21,8 +21,9 @@ from typing import Optional
 import numpy as np
 
 from . import actions, aircraft, aircraft_alerts, aircraft_audio, aircraft_history, aircraft_map, aircraft_map_data, aircraft_stats, aircraft_view, audiorec, carriers, gps, helptext, listen_channels, measure, navigation, power, panels, spectrum_view, theme, ui_controls, video, widgets
-from .ac1200 import frequency_channel
+from .ac1200 import busy_summary, frequency_channel
 from .bluetooth import quiet_seconds as bluetooth_quiet_seconds
+from .wifi_monitor import bad_checksum_text
 from .workspace_views import BW_COLOR as _BW_COLOR, WorkspaceViews, age_text, fit_clauses, join_fit
 from .engine import (AUDIO_MODES, BLE_ADV, Engine, State, VOICE_MAX_MHZ, VOICE_MIN_MHZ, VOICE_MODES,
                      WIFI24, continuous_params, rx_tunable)
@@ -603,7 +604,8 @@ class App(WorkspaceViews):
             if wifi_error:
                 lines.append("Wi-Fi error: " + clean_text(wifi_error, 300))
         if native and not hopping:
-            lines += ["Driver and country rules limit scan channels and dwell.",
+            lines += ["Country rules limit the channels. This driver times its scans "
+                      "itself and does not use the requested dwell.",
                       "Scanning leaves the interface in its existing mode."]
         if hopping:
             lines += ["The frame receiver hops these channels and dwells on each;",
@@ -653,12 +655,17 @@ class App(WorkspaceViews):
             receiver_status = s.receiver_status
             receiver_profiles = s.receiver_profiles
             monitor, bt_status, lora_summary = dict(s.wifi_monitor), dict(s.bt_status), dict(s.lora)
+            busy = dict(s.wifi_busy)
         observers = []
         if monitor:
             observers.append("Frames: %s" % (
                 "capture failed: " + clean_text(monitor["error"], 120) if monitor.get("error") else
-                "%d read via %s, %.0f/s" % (monitor.get("frames", 0), monitor.get("source") or "capture tool",
-                                            monitor.get("rate", 0.0)) if monitor.get("running") else "reader starting"))
+                "%d read via %s, %.0f/s%s" % (monitor.get("frames", 0), monitor.get("source") or "capture tool",
+                                              monitor.get("rate", 0.0), bad_checksum_text(monitor))
+                if monitor.get("running") else "reader starting"))
+        busiest = busy_summary(busy, time.time())
+        if busiest:
+            observers.append("Channel busy: " + busiest)
         if bt_status:
             quiet = bluetooth_quiet_seconds(bt_status)
             observers.append("Bluetooth: %s" % (
@@ -699,8 +706,10 @@ class App(WorkspaceViews):
                      "Available scan channels: %s" % status.get("channels", "--"),
                      "Mode: %s" % status.get("scan_type", "passive scan; interface mode is preserved"),
                      *(("Receive chains: %s" % status["antennas"],) if status.get("antennas") else ()),
-                     "Dwell: requested per tuning; the driver sets actual timing" if monitor else
-                     "Dwell: requested per channel; the driver sets actual timing",
+                     *(("Chip temperature: %.0f C (the driver's sensor)" % temperature,)
+                       if temperature is not None else ()),
+                     "Dwell: hog times each tuning itself; a retune takes about 15 ms" if monitor else
+                     "Dwell: the driver times its scans itself and does not use a requested dwell",
                      "Data: decoded Wi-Fi frames and driver RSSI in dBm" if monitor else
                      "Data: decoded Wi-Fi advertisements and driver RSSI in dBm",
                      *observers,
@@ -744,6 +753,8 @@ class App(WorkspaceViews):
                           "Wi-Fi interface: %s" % (wifi_status.get("interface") or wifi_device or "pending"),
                           "Wi-Fi driver: %s   USB: %s" % (wifi_status.get("driver", "pending"), wifi_status.get("usb_id", "--")),
                           "Wi-Fi bands: %s; %s enabled channels" % (wifi_status.get("bands", "pending"), wifi_status.get("channels", "--")),
+                          *(("Wi-Fi chip temperature: %.0f C" % wifi_status["temperature_c"],)
+                            if isinstance(wifi_status.get("temperature_c"), (int, float)) else ()),
                           "U scans, W lists networks, S changes scan settings.",
                           "Wi-Fi scans leave AIO tuning and playback running."]
                 if wifi_error:
@@ -1991,6 +2002,7 @@ class App(WorkspaceViews):
             wifi_details, wifi_clients = dict(s.wifi_details), dict(s.wifi_clients)
             wifi_handshakes = dict(s.wifi_handshakes)
             wifi_monitor, wifi_hop_mhz = dict(s.wifi_monitor), s.wifi_channel_mhz
+            wifi_busy = dict(s.wifi_busy)
             survey_channel = s.survey_channel
             bt_status, lora_summary = dict(s.bt_status), dict(s.lora)
             err, survey_time = s.error, s.survey_time
@@ -2156,7 +2168,7 @@ class App(WorkspaceViews):
             self._wf_pending = self._wf_pending_time = None
             self._draw_wifi(ix, iy, iw, ih, aps, connected, survey_running, survey_time, survey_scope, err,
                             details=wifi_details, clients=wifi_clients, handshakes=wifi_handshakes,
-                            monitor=wifi_monitor,
+                            monitor=wifi_monitor, busy=wifi_busy,
                             hop_mhz=wifi_hop_mhz, held=bool(survey_channel) and profile.monitor_hop)
         elif mode == "BLE":
             self._wf_pending = None

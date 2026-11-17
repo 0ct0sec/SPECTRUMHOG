@@ -238,7 +238,7 @@ class WiFiWorker(threading.Thread):
                 if previous is None or ap[2] > previous[2]:
                     best[identity] = ap
             aps = sorted(best.values(), key=lambda ap: (-ap[2], ap[1], ap[0]))
-            scope = result.get("scope") or "%s, %s; requested %d ms/channel, driver timing" % (
+            scope = result.get("scope") or "%s, %s; %d ms/channel requested, driver-timed dwell" % (
                 {0: "all enabled bands", 2: "2.4 GHz", 5: "5 GHz", 6: "6 GHz"}[band],
                 "channel %d" % channel if channel else "all enabled channels", dwell)
             with self.lock:
@@ -305,7 +305,10 @@ class WiFiWorker(threading.Thread):
                     now = time.monotonic()
                     if now >= self._next_health:
                         self._next_health = now + self.health_period_s
-                        self.radio.temperature()  # Backend checks for disappearance or a changed PHY.
+                        # The backend checks for disappearance or a changed PHY
+                        # without asking the chip anything. A client that has
+                        # no such check is asked for its temperature instead.
+                        (getattr(self.radio, "present", None) or self.radio.temperature)()
                 except HogCancelled:
                     break
                 except OSError as exc:

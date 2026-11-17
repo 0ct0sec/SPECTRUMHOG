@@ -115,15 +115,20 @@ With the AC1200:
   advertised channel width. The view keeps the last successful scan until
   another completes; its timestamp distinguishes saved observations from a
   running scan.
-* **Scan controls** for band, channel and requested dwell, with interface,
-  driver and scan diagnostics. Frequencies identify networks across bands;
-  channel 1 alone does not.
+* **Scan controls** for band and channel, with interface, driver and scan
+  diagnostics. The driver times its own scans and does not use a requested
+  dwell; the dwell setting times the live monitor's hop. Frequencies
+  identify networks across bands; channel 1 alone does not.
 * **Network details**: security (WPA2, WPA3, PMF, WPS), Wi-Fi generation and
   streams, the station count and airtime a network reports about itself,
   country, uptime, vendor. Enter opens them for the highlighted row.
 * **Bluetooth LE devices** (`4`) heard by the card's own controller in a
   passive scan: address type, level, name, vendor and what the advertisement
-  is (iBeacon, Find My, Fast Pair, Swift Pair, Remote ID).
+  is (iBeacon, Find My, Fast Pair, Swift Pair, Remote ID, an Auracast or
+  other LE Audio broadcast with its name and ID, trackers, mesh). An
+  extended advertisement's details add its advertising set, the PHYs it
+  used and the interval of a periodic train it announces; hog does not
+  follow the train.
 * In a **snapshot session** (experimental driver, below) the same card is a
   workspace: 2.4 and 5 GHz panoramas and live spectrum, the stations seen
   with each network, analog video line sync on the 5.8 GHz presets, and
@@ -542,6 +547,22 @@ capture, so stations no longer need the snapshot session; spectrum and
 video still do. Design and live measurements:
 AC1200 live monitor.
 
+The live monitor also reads what the driver measures beside the frames.
+After each dwell it takes the chip's receiver-busy counter and shows the
+share for the selected network's tuning (`channel 1.3 % busy`), in the
+network's details and, for the busiest tunings, in the radio panel (`i`).
+The counter follows real airtime, including transmissions the receiver
+cannot decode, on 5 and 6 GHz; it does not run on 2.4 GHz, where nothing
+is shown. The radio panel also has the chip temperature and how many
+delivered frames failed their checksum. A beacon's reduced neighbor report
+is listed as the 6 GHz (or other) access points it points to, the networks
+a beacon carries for others (multiple BSSID) get rows of their own, and a
+drone sending Remote ID in Wi-Fi NAN frames appears under `Tab` as a
+station marked Remote ID. What the card offers and what hog uses of it is
+recorded in the capability audit, with one
+caution: an unconfirmed report says this chip radiates a short burst when
+it retunes in monitor mode, and holding a channel with `t` avoids retunes.
+
 The band selector includes 2.4, 5 and 6 GHz. Channel numbers need a band:
 `--survey-band 6 --survey-channel 1` means 5955 MHz, while 2.4 GHz channel 1
 means 2412 MHz. Available frequencies come from the driver and current
@@ -549,9 +570,11 @@ regulatory settings. A request for a disabled or unavailable channel fails
 with an explanation; hog does not enable it. Empty results mean no access
 points were observed in that scan's scope.
 
-`--survey-dwell` requests 20-1500 ms per channel (default 120 ms). Linux accepts
-a dwell hint in time units; the driver controls actual timing. Diagnostics
-retain the requested scope instead of claiming measured dwell. A busy scanner
+`--survey-dwell` sets 20-1500 ms per tuning for the live monitor's hop
+(default 120 ms). A scan does not use it: this driver sends its firmware no
+dwell at all. A one-channel scan takes about 0.2 s whatever is asked, and
+the 27 enabled 5 GHz channels took 1.8 s. The scan's scope line reports
+how long the scan took. A busy scanner
 gets a bounded retry, then a visible error. Closing hog cancels its waiting
 process; a scan already handed to the kernel may finish naturally.
 

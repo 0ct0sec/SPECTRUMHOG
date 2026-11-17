@@ -45,15 +45,22 @@ ADDRESS_KINDS = {"public": "pub", "static": "static", "private": "RPA", "nonreso
 SERVICES = {
     0x1800: "GAP", 0x1801: "GATT", 0x180A: "Device Info", 0x180D: "Heart Rate", 0x180F: "Battery",
     0x1812: "HID", 0x1816: "Cycling", 0x181A: "Environment", 0x181C: "User Data", 0x1826: "Fitness",
-    0x183B: "Binary Sensor", 0x184E: "Audio Stream", 0x1853: "Media", 0xFD5A: "SmartTag",
+    0x1827: "Mesh Provisioning", 0x1828: "Mesh Proxy", 0x183B: "Binary Sensor",
+    0x184E: "Audio Stream", 0x184F: "Broadcast Scan", 0x1850: "Audio Capabilities",
+    0x1851: "Broadcast Audio", 0x1852: "Broadcast Audio", 0x1853: "Common Audio", 0x1855: "TMAP Audio",
+    0x1856: "Public Broadcast", 0x1857: "Shelf Label", 0xFD5A: "SmartTag", 0xFCB2: "Tracker",
+    0xFD84: "Tile", 0xFE33: "Chipolo", 0xFE65: "Chipolo", 0xFFF6: "Matter",
     0xFD6F: "Exposure Notification", 0xFDF0: "Google", 0xFE2C: "Fast Pair", 0xFE95: "Xiaomi",
     0xFE9F: "Google", 0xFEAA: "Eddystone", 0xFEED: "Tile", 0xFEEC: "Tile", 0xFE07: "Sonos",
     0xFCF1: "Find My Device", 0xFEF3: "Nearby", 0xFFFA: "Remote ID", 0xFD3D: "SwitchBot",
     0xFCD2: "BTHome", 0xFE03: "Amazon", 0xFE0F: "Philips", 0xFDCD: "Qingping", 0xFE78: "HP",
 }
-APPLE_TYPES = {0x02: "iBeacon", 0x05: "AirDrop", 0x07: "AirPods", 0x09: "AirPlay", 0x0A: "AirPlay",
-               0x0C: "Handoff", 0x0D: "Hotspot", 0x0F: "Nearby", 0x10: "Nearby", 0x12: "Find My",
+APPLE_TYPES = {0x02: "iBeacon", 0x03: "AirPrint", 0x05: "AirDrop", 0x06: "HomeKit", 0x07: "AirPods",
+               0x08: "Hey Siri", 0x09: "AirPlay", 0x0A: "AirPlay", 0x0B: "Magic Switch", 0x0C: "Handoff",
+               0x0D: "Hotspot", 0x0E: "Hotspot", 0x0F: "Nearby", 0x10: "Nearby", 0x12: "Find My",
                0x16: "Nearby"}
+BROADCAST_ANNOUNCEMENT = 0x1852     # service data: the 24-bit Broadcast_ID of an LE Audio broadcast
+PUBLIC_BROADCAST = 0x1856           # service data: feature bits and metadata of a public (Auracast) one
 APPEARANCES = {0: "", 1: "phone", 2: "computer", 3: "watch", 4: "clock", 5: "display", 6: "remote",
                7: "glasses", 8: "tag", 9: "keyring", 10: "media player", 11: "scanner", 12: "thermometer",
                13: "heart-rate", 14: "blood pressure", 15: "HID", 16: "glucose", 17: "running",
@@ -163,6 +170,8 @@ def parse_reports(packet: bytes) -> list:
                         0x1B: "SCAN_RSP", 0x1A: "SCAN_RSP"}.get(event & 0x1F, "ADV")
             else:
                 name = "SCAN_RSP" if event & 8 else "ADV_EXT"
+            sid = body[offset + 11]
+            periodic = struct.unpack_from("<H", body, offset + 14)[0]
             reports.append({
                 "addr": _address(body[offset + 3:offset + 9]) if kind != 0xFF else "anonymous",
                 "random": bool(kind & 1) and kind != 0xFF, "anonymous": kind == 0xFF,
@@ -171,6 +180,15 @@ def parse_reports(packet: bytes) -> list:
                 "scan_response": bool(event & 8), "legacy": legacy,
                 "phy": PHYS.get(secondary or primary, "1M") if not legacy else "1M",
                 "tx_power": None if tx_power == 127 else tx_power,
+                # Where the advertisement started and where its data was
+                # carried, its advertising set, and the interval of a
+                # periodic train the set announces (0: none). An extended
+                # report states all of these; a legacy one has none.
+                "primary_phy": PHYS.get(primary, "") if not legacy else "1M",
+                "secondary_phy": PHYS.get(secondary, "") if not legacy else "",
+                "sid": sid if not legacy and sid <= 0x0F else None,
+                "periodic_ms": periodic * 1.25 if not legacy and 6 <= periodic else None,
+                "directed_to": _address(body[offset + 17:offset + 23]) if event & 4 else "",
                 # Bits 6:5: 1 is a fragment with more to come (a chained
                 # advertisement), 2 a chain the controller cut short. Content
                 # is interpreted only once it is whole.
@@ -189,7 +207,7 @@ def _uuid128(data: bytes) -> str:
 def decode_advertisement(data: bytes) -> dict:
     """Advertising data structures as fields; unknown types are kept by number."""
     out = {"name": "", "name_complete": False, "flags": None, "tx_power": None, "appearance": None,
-           "services": [], "service_data": {}, "manufacturer": {}, "other": []}
+           "services": [], "service_data": {}, "manufacturer": {}, "other": [], "broadcast_name": ""}
     index = 0
     while index + 1 < len(data):
         length = data[index]
@@ -223,6 +241,8 @@ def decode_advertisement(data: bytes) -> dict:
             out["service_data"][_uuid128(value[:16])] = value[16:]
         elif kind == 0xFF and len(value) >= 2:
             out["manufacturer"][struct.unpack_from("<H", value)[0]] = value[2:]
+        elif kind == 0x30 and value:
+            out["broadcast_name"] = clean_text(value.decode("utf-8", "replace"), 40)
         else:
             out["other"].append((kind, value))
     out["services"] = list(dict.fromkeys(out["services"]))
@@ -254,6 +274,11 @@ def classify(decoded: dict) -> tuple:
     """
     vendor = kind = ""
     drone = {}
+    mesh = {0x29: "Mesh Provisioning", 0x2A: "Mesh", 0x2B: "Mesh Beacon"}
+    for number, _ in decoded["other"]:
+        if number in mesh:
+            kind = mesh[number]
+            break
     for company, payload in decoded["manufacturer"].items():
         vendor = COMPANIES.get(company, "") or "mfr %04x" % company
         if company == 0x004C and payload:
@@ -276,7 +301,9 @@ def classify(decoded: dict) -> tuple:
             kind = "Remote ID"
         elif number == 0xFEAA and payload:
             kind = {0x00: "Eddystone UID", 0x10: "Eddystone URL", 0x20: "Eddystone TLM",
-                    0x30: "Eddystone EID"}.get(payload[0] & 0xF0, "Eddystone")
+                    0x30: "Eddystone EID", 0x40: "Find My Device"}.get(payload[0] & 0xF0, "Eddystone")
+        elif number in (BROADCAST_ANNOUNCEMENT, PUBLIC_BROADCAST):
+            kind = "Auracast" if PUBLIC_BROADCAST in _numbers(decoded["service_data"]) else "Broadcast Audio"
         elif number is not None and not kind:
             kind = SERVICES.get(number, "")
         if number is not None and not vendor:
@@ -291,6 +318,44 @@ def classify(decoded: dict) -> tuple:
     if not kind:
         kind = appearance_name(decoded["appearance"])
     return vendor, kind, drone
+
+
+def _numbers(service_data: dict) -> set:
+    found = set()
+    for uuid in service_data:
+        if len(uuid) == 4:
+            try:
+                found.add(int(uuid, 16))
+            except ValueError:
+                pass
+    return found
+
+
+def broadcast_audio(decoded: dict) -> dict:
+    """What an LE Audio broadcast announces about itself, or {} when it is none.
+
+    The Broadcast_ID comes from the Broadcast Audio Announcement; a Public
+    Broadcast Announcement (what Auracast sources send) adds whether the
+    audio is encrypted and which quality it offers. The audio itself rides
+    on a periodic train this scan does not follow.
+    """
+    out = {}
+    for uuid, payload in decoded["service_data"].items():
+        try:
+            number = int(uuid, 16) if len(uuid) == 4 else None
+        except ValueError:
+            number = None
+        if number == BROADCAST_ANNOUNCEMENT and len(payload) >= 3:
+            out["id"] = int.from_bytes(payload[:3], "little")
+        elif number == PUBLIC_BROADCAST and payload:
+            out["public"] = True
+            out["encrypted"] = bool(payload[0] & 0x01)
+            quality = [text for bit, text in ((0x02, "standard"), (0x04, "high")) if payload[0] & bit]
+            if quality:
+                out["quality"] = "/".join(quality)
+    if out and decoded.get("broadcast_name"):
+        out["name"] = decoded["broadcast_name"]
+    return out
 
 
 def observe(devices: dict, report: dict, now: float) -> dict:
@@ -312,7 +377,8 @@ def observe(devices: dict, report: dict, now: float) -> dict:
             "first": now, "last": now, "chan": None, "crc_ok": 0, "phy": report["phy"],
             "connectable": report["connectable"], "services": [], "tx_power": None, "flags": None,
             "appearance": None, "company": None, "data": b"", "scan_data": b"", "remote_id": {},
-            "source": "hci"}
+            "source": "hci", "primary_phy": "", "secondary_phy": "", "sid": None, "periodic_ms": None,
+            "directed_to": "", "broadcast": {}}
         if kind == "public":
             entry["vendor"] = oui.vendor(report["addr"])
     entry["count"] += 1
@@ -327,6 +393,14 @@ def observe(devices: dict, report: dict, now: float) -> dict:
         entry["type"] = report["type"]
         entry["connectable"] = report["connectable"]
         entry["phy"] = report["phy"]
+        entry["primary_phy"] = report.get("primary_phy") or ""
+        entry["secondary_phy"] = report.get("secondary_phy") or ""
+        entry["sid"] = report.get("sid")
+        entry["directed_to"] = report.get("directed_to") or ""
+        # One address can run several sets and only one of them announces
+        # the train, so a set without one does not erase what was heard.
+        if report.get("periodic_ms"):
+            entry["periodic_ms"], entry["periodic_sid"] = report["periodic_ms"], report.get("sid")
     if report.get("tx_power") is not None:
         entry["tx_power"] = report["tx_power"]
     pending = "scan_fragments" if report["scan_response"] else "fragments"
@@ -348,6 +422,9 @@ def observe(devices: dict, report: dict, now: float) -> dict:
         entry["kind"] = kind
     if drone:
         entry["remote_id"] = {**entry["remote_id"], **drone}
+    broadcast = broadcast_audio(decoded)
+    if broadcast:
+        entry["broadcast"] = {**entry.get("broadcast", {}), **broadcast}
     for field in ("flags", "tx_power", "appearance"):
         if decoded[field] is not None:
             entry[field] = decoded[field]
@@ -397,8 +474,30 @@ def detail_lines(entry: dict, now: Optional[float] = None) -> list:
         rows.append(("Vendor", entry["vendor"]))
     if entry.get("kind"):
         rows.append(("Advertises", entry["kind"]))
-    rows.append(("PDU", "%s on %s%s" % (entry.get("type", "?"), entry.get("phy") or "1M",
-                                       ", connectable" if entry.get("connectable") else ", not connectable")))
+    primary, secondary = entry.get("primary_phy") or "", entry.get("secondary_phy") or ""
+    where = ("%s, data on %s" % (primary, secondary) if primary and secondary and primary != secondary
+             else entry.get("phy") or "1M")
+    rows.append(("PDU", "%s on %s%s%s" % (entry.get("type", "?"), where,
+                                         ", connectable" if entry.get("connectable") else ", not connectable",
+                                         ", set %d" % entry["sid"] if entry.get("sid") is not None else "")))
+    if entry.get("directed_to"):
+        rows.append(("Directed to", entry["directed_to"]))
+    if entry.get("periodic_ms"):
+        rows.append(("Periodic", "train every %g ms%s (announced; this scan does not follow it)" % (
+            entry["periodic_ms"],
+            " on set %d" % entry["periodic_sid"] if entry.get("periodic_sid") is not None else "")))
+    broadcast = entry.get("broadcast") or {}
+    if broadcast:
+        parts = ["Auracast" if broadcast.get("public") else "LE Audio broadcast"]
+        if broadcast.get("name"):
+            parts.append("\"%s\"" % broadcast["name"])
+        if broadcast.get("id") is not None:
+            parts.append("ID %06x" % broadcast["id"])
+        if "encrypted" in broadcast:
+            parts.append("encrypted" if broadcast["encrypted"] else "not encrypted")
+        if broadcast.get("quality"):
+            parts.append("%s quality" % broadcast["quality"])
+        rows.append(("Broadcast", ", ".join(parts)))
     if entry.get("flags") is not None:
         flags = entry["flags"]
         names = [text for bit, text in ((1, "limited discoverable"), (2, "general discoverable"),

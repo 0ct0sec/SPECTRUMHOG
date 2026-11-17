@@ -27,7 +27,7 @@ AC1200_NOTES = (
     "AC1200 shows decoded Wi-Fi advertisements from passive scans, with driver RSSI in dBm.",
     "BW is the advertised channel width in MHz when available; -- means unknown. It is not a measured spectrum width.",
     "One scan runs at startup. Press 5 to refresh; results stay visible between scans.",
-    "S chooses band, channel and requested dwell. The driver and country rules limit channels and timing.",
+    "S chooses band and channel. Country rules limit the channels. The driver times its scans itself and does not use the requested dwell; the last scan's line says how long it took.",
     "SECURITY, STD and STA are what each network advertises; STA with * is the station count the network reports about itself.",
     "Enter opens the highlighted network's details; t scans only its channel. W opens the complete network list.",
     "4 lists Bluetooth LE advertisers heard by the card's own controller: a passive scan through a sudo -n relay that never pairs or connects. Private addresses change, so one device can appear as several rows.",
@@ -40,10 +40,13 @@ _MONITOR_READING = (
     "Levels are the receiver's level for each sender's own frames, in dBm. The highlighted row's summary shows the receive-chain levels and the last frame's PHY; Enter has the rest of the beacon and of a station's own association elements. A station's -- means only its network addressed it.",
     "Tab cycles networks, stations and EAPOL handshakes. A handshake row keeps the EAPOL-Key fields heard for that station: messages, replay counter, descriptor, flags, nonces, MICs, key data and PMKIDs. Encrypted key data is stored as received. Nothing is transmitted to cause an exchange.",
     "t holds the selected row's channel so its stations and handshakes fill in; t again resumes hopping. S chooses band, channel and dwell per tuning.",
+    "\"channel N % busy\" is the chip's own receiver-busy counter over the selected network's tuning, about the last five visits. It rises with any transmission there, decoded or not. It does not run on 2.4 GHz, so nothing is shown there. The radio panel (i) lists the busiest tunings, the chip temperature and how many frames failed their checksum.",
+    "A network that another network's beacon carries has no beacon of its own and is listed with that network's channel and level. \"points to 6 GHz\" is what a beacon's neighbor report names, not something heard. A drone sending Remote ID in Wi-Fi NAN frames is a station row marked Remote ID.",
 )
 _MONITOR_LIMITS = (
     "No raw I/Q or FFT is available in this mode. Spectrum and video need the snapshot session (tools/mediatek_session.py), whose driver stops below 6 GHz.",
     "Not hearing a network or station proves nothing: the hop may have been on another channel, or the frame was not demodulated.",
+    "hog sends no frame. One unconfirmed report says this chip radiates a short burst when it retunes in monitor mode; holding a channel with t does not retune.",
     "4 lists Bluetooth LE advertisers heard by the card's own controller: a passive scan through a sudo -n relay that never pairs or connects. The scan starts with the listen. An idle controller stops answering after about two minutes, and Linux then resets the USB device, which drops this interface. Private addresses change, so one device can appear as several rows.",
 )
 AC1200_MONITOR_NOTES = (

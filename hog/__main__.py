@@ -230,7 +230,8 @@ def main(argv=None):
     ap.add_argument("--survey-band", choices=["all", "2.4", "5", "6"], default="all",
                     help="passive survey band (default: %(default)s)")
     ap.add_argument("--survey-dwell", type=survey_dwell, default=120, metavar="MS",
-                    help="passive dwell per channel, 20-1500 ms (AC1200: requested, driver timed; default: %(default)s)")
+                    help="passive dwell per channel, 20-1500 ms (AC1200: sets the monitor hop; its scans are timed by the driver, "
+                         "which does not use it; default: %(default)s)")
     ap.add_argument("--survey-channel", type=int, default=0, metavar="N",
                     help="one Wi-Fi channel; select a survey band (6 GHz: AC1200 only; 0: all)")
     a = ap.parse_args(argv)

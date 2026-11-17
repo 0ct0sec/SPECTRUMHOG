@@ -244,7 +244,8 @@ class SurveyTests(unittest.TestCase):
         self.assertEqual(result["frequencies"], (5955,))
         self.assertEqual(result["channels"], [])
         self.assertEqual(result["aps"][0][1], 5955)
-        self.assertIn("requested 120 ms/channel, driver timing", result["scope"])
+        self.assertRegex(result["scope"], r"6 GHz, channel 1; \d+\.\d s, driver-timed dwell$")
+        self.assertNotIn("120", result["scope"])        # a dwell the driver did not use is not reported
         self.assertEqual(radio.hog_status()["dwell_requested_ms"], 120)
 
     def test_disabled_or_unavailable_scope_never_starts_scan(self):

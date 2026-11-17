@@ -42,6 +42,20 @@ def capture_commands(interface: str) -> list:
     return commands
 
 
+def bad_checksum_text(status: dict) -> str:
+    """", N failed their checksum (P %)" for the radio panel, or "" when none did.
+
+    The share is of every frame the driver delivered. Those frames are
+    counted and otherwise ignored: a failed checksum says a transmission
+    was there, and nothing about what it carried.
+    """
+    bad = status.get("bad_fcs") or 0
+    if not bad:
+        return ""
+    total = bad + (status.get("frames") or 0)
+    return ", %d failed their checksum (%d %%)" % (bad, round(100.0 * bad / total))
+
+
 class PcapStream:
     """Incremental classic-pcap parser; yields packets as bytes arrive."""
 
@@ -117,6 +131,7 @@ class MonitorWorker(threading.Thread):
             s.survey_time = time.time()
             s.wifi_monitor = {**s.wifi_monitor, "running": True, "error": "",
                               "frames": self.observatory.frames, "rate": rate,
+                              "bad_fcs": self.observatory.bad_fcs,
                               "kinds": dict(self.observatory.kinds)}
 
     def _capture(self, label, command):

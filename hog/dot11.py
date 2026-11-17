@@ -10,9 +10,9 @@ Management elements are read in full. Data frames contribute their header
 its SNAP type is EAPOL, the EAPOL header.
 
 An EAPOL-Key record keeps the message name, replay counter, descriptor,
-flags and key-data length. Nonces, MICs, key data and PMKIDs are not
-stored, and nothing is transmitted to provoke an exchange. Encrypted data
-payloads are not read.
+flags, nonce, MIC, key data and any PMKID carried in the clear. Encrypted
+key data is kept as received and is not decrypted. Nothing is transmitted
+to provoke an exchange. Other encrypted data payloads are not read.
 
 The monitor receiver hears one control channel at a time and only frames it
 can demodulate, so absence proves nothing, and a station's level is the
@@ -201,7 +201,7 @@ def _cipher(suite: bytes, oui_prefix: bytes):
 def _rsn(data: bytes, into: dict, oui_prefix: bytes) -> None:
     """RSN element body (also the WPA1 vendor element after its header).
 
-    A PMKID list, when one is present, is skipped and not retained.
+    A PMKID list is retained, up to the bytes actually present.
     """
     if len(data) < 6:
         return
@@ -233,7 +233,13 @@ def _rsn(data: bytes, into: dict, oui_prefix: bytes) -> None:
     offset += 2
     if offset + 2 <= len(data):
         count = struct.unpack_from("<H", data, offset)[0]
-        offset += 2 + 16 * count
+        offset += 2
+        available = max(0, (len(data) - offset) // 16)
+        for index in range(min(count, available, 16)):
+            pmkid = data[offset + 16 * index:offset + 16 * index + 16]
+            if pmkid not in into["pmkids"]:
+                into["pmkids"].append(pmkid)
+        offset += 16 * count
     if capabilities & 0x0080 and offset + 4 <= len(data):
         name = _MGMT_CIPHERS.get(data[offset + 3]) if data[offset:offset + 3] == oui_prefix else ""
         if name:
@@ -275,7 +281,7 @@ def parse_elements(data: bytes, *, privacy: bool = False, near_mhz: int = 0) -> 
            "wps_device": "", "wps_vendor": "", "wps_model": "", "erp": "", "max_idle_tu": None,
            "preauth": False, "ext_key_id": False, "ocv": False, "mgmt_cipher": "",
            "ptksa_replay": None, "gtksa_replay": None, "power_min": None, "power_max": None,
-           "channel_list": "", "multi_bssid": False, "rnr": False, "csa": ""}
+           "channel_list": "", "multi_bssid": False, "rnr": False, "csa": "", "pmkids": []}
     ht_width = vht_code = 0
     vht_seg = (0, 0)
     he_width = eht_width = 0
@@ -616,11 +622,29 @@ def _key_message(info: int) -> str:
     return "key"
 
 
+def _pmkids_in(key_data: bytes):
+    """PMKID KDEs (OUI 00:0f:ac, type 4) in unencrypted key data."""
+    found = []
+    offset = 0
+    while offset + 6 <= len(key_data) and len(found) < 8 and key_data[offset] == 0xDD:
+        length = key_data[offset + 1]
+        if length < 4 or offset + 2 + length > len(key_data):
+            break
+        body = key_data[offset + 2:offset + 2 + length]
+        offset += 2 + length
+        if body[:4] == b"\x00\x0f\xac\x04" and len(body) >= 20:
+            pmkid = body[4:20]
+            if pmkid not in found:
+                found.append(pmkid)
+    return tuple(found)
+
+
 def parse_eapol(body: bytes):
     """EAPOL header fields, or None when the frame is not EAPOL.
 
-    The nonce, MIC and key data are never copied out. ``key_data`` is a
-    length. An EAP identity string is kept; every other EAP payload is not.
+    An EAPOL-Key frame keeps its nonce, MIC, key data and any PMKID in the
+    clear. Encrypted key data is kept verbatim and is not searched for a
+    PMKID. An EAP identity string is kept; every other EAP payload is not.
     """
     if len(body) < 8 or body[:6] != b"\xaa\xaa\x03\x00\x00\x00" or body[6:8] != b"\x88\x8e":
         return None
@@ -651,11 +675,18 @@ def parse_eapol(body: bytes):
                       (0x0400, "error"), (0x0800, "request"), (0x1000, "encrypted")):
         if info & bit:
             flags.append(name)
+    nonce = data[13:45] if len(data) >= 45 else b""
+    mic = data[77:93] if len(data) >= 93 and info & 0x0100 else b""
+    key_data = b""
+    if len(data) >= 95:
+        declared = struct.unpack_from(">H", data, 93)[0]
+        key_data = data[95:95 + declared]
     return {"kind": "key", "name": _key_message(info), "version": version,
             "descriptor": "%s v%d" % (_DESC.get(descriptor, "type %d" % descriptor), info & 7),
             "key_len": struct.unpack_from(">H", data, 3)[0],
             "replay": int.from_bytes(data[5:13], "big"), "flags": tuple(flags),
-            "key_data": struct.unpack_from(">H", data, 93)[0] if len(data) >= 95 else 0}
+            "nonce": nonce, "mic": mic, "key_data": key_data,
+            "pmkids": () if info & 0x1000 else _pmkids_in(key_data)}
 
 
 def _eap(data: bytes, version: int) -> dict:
@@ -668,6 +699,23 @@ def _eap(data: bytes, version: int) -> dict:
         if data[4] == 1 and len(data) > 5:
             identity = clean_text(data[5:].decode("utf-8", "replace"), 32)
     return {"kind": "eap", "version": version, "code": code, "method": method, "identity": identity}
+
+
+def _exchange_material(messages):
+    """ANonce from the AP's M1/M3, SNonce from the station's M2, and PMKIDs."""
+    anonce = snonce = b""
+    pmkids = []
+    for item in messages:
+        nonce = item.get("nonce") or b""
+        if nonce and any(nonce):
+            if item.get("from_ap") and item.get("name") in ("M1", "M3"):
+                anonce = nonce
+            elif not item.get("from_ap") and item.get("name") == "M2":
+                snonce = nonce
+        for pmkid in item.get("pmkids") or ():
+            if pmkid not in pmkids:
+                pmkids.append(pmkid)
+    return anonce, snonce, tuple(pmkids)
 
 
 def _handshake_state(messages):
@@ -917,7 +965,8 @@ class Observatory:
         if parsed["kind"] == "key":
             entry["messages"].append({
                 "name": parsed["name"], "replay": parsed["replay"], "descriptor": parsed["descriptor"],
-                "key_len": parsed["key_len"], "flags": parsed["flags"], "key_data": parsed["key_data"],
+                "key_len": parsed["key_len"], "flags": parsed["flags"], "nonce": parsed["nonce"],
+                "mic": parsed["mic"], "key_data": parsed["key_data"], "pmkids": parsed["pmkids"],
                 "when": now, "from_ap": from_ap})
         elif parsed["kind"] == "eap":
             text = parsed["code"]
@@ -931,7 +980,8 @@ class Observatory:
         else:
             entry["messages"].append({
                 "name": parsed["kind"], "replay": None, "descriptor": "", "key_len": 0,
-                "flags": (), "key_data": 0, "when": now, "from_ap": from_ap})
+                "flags": (), "nonce": b"", "mic": b"", "key_data": b"", "pmkids": (),
+                "when": now, "from_ap": from_ap})
         del entry["messages"][:-MAX_MESSAGES]
 
     def frame(self, radio: dict, header: dict, now: float) -> None:
@@ -1114,7 +1164,7 @@ class Observatory:
         return rows, details, stations
 
     def handshakes(self):
-        """EAPOL exchanges by (BSSID, station). Key material is not included."""
+        """EAPOL exchanges by (BSSID, station), including nonce, MIC, key data and PMKID."""
         out = {}
         for key, entry in self.exchanges.items():
             state, summary = _handshake_state(entry["messages"])
@@ -1123,6 +1173,7 @@ class Observatory:
             elif not state:
                 state = "seen"
             last_key = next((item for item in reversed(entry["messages"]) if item.get("replay") is not None), None)
+            anonce, snonce, pmkids = _exchange_material(entry["messages"])
             out[key] = {
                 "bssid": entry["bssid"], "station": entry["station"], "state": state, "summary": summary,
                 "messages": tuple(item["name"] for item in entry["messages"]),
@@ -1133,9 +1184,13 @@ class Observatory:
                 "descriptor": last_key["descriptor"] if last_key else "",
                 "key_len": last_key["key_len"] if last_key else 0,
                 "flags": tuple(last_key["flags"]) if last_key else (),
-                "key_data": last_key["key_data"] if last_key else 0,
+                "anonce": anonce, "snonce": snonce, "pmkids": pmkids,
                 "eap": tuple(entry["eap"]),
-                "log": tuple({**item, "flags": tuple(item.get("flags") or ())} for item in entry["messages"]),
+                "log": tuple({
+                    **item, "flags": tuple(item.get("flags") or ()),
+                    "nonce": bytes(item.get("nonce") or b""), "mic": bytes(item.get("mic") or b""),
+                    "key_data": bytes(item.get("key_data") or b""),
+                    "pmkids": tuple(bytes(value) for value in item.get("pmkids") or ())} for item in entry["messages"]),
                 "phy": entry.get("phy") or "", "antennas": entry.get("antennas") or ()}
         return out
 
@@ -1207,6 +1262,8 @@ def network_lines(ap, details: dict, stations=(), now: float = 0.0, handshakes=(
         rows.append(("Group", details["group"]))
     if details.get("mgmt_cipher"):
         rows.append(("Mgmt cipher", details["mgmt_cipher"]))
+    for pmkid in details.get("pmkids") or ():
+        rows.append(("PMKID", pmkid.hex()))
     if details.get("ptksa_replay"):
         rows.append(("Replay", "PTKSA %d, GTKSA %d" % (details["ptksa_replay"], details.get("gtksa_replay") or 0)))
     standard = standard_label(details.get("standards") or ())
@@ -1404,8 +1461,12 @@ def handshake_lines(entry: dict, aps=(), stations=(), now: float = 0.0) -> list:
         rows.append(("Descriptor", text))
     if entry.get("flags"):
         rows.append(("Flags", " ".join(entry["flags"])))
-    if entry.get("key_data"):
-        rows.append(("Key data", "%d bytes, contents not kept" % entry["key_data"]))
+    if entry.get("anonce"):
+        rows.append(("ANonce", entry["anonce"].hex()))
+    if entry.get("snonce"):
+        rows.append(("SNonce", entry["snonce"].hex()))
+    for pmkid in entry.get("pmkids") or ():
+        rows.append(("PMKID", pmkid.hex()))
     if entry.get("eap"):
         rows.append(("EAP", "; ".join(entry["eap"])))
     if entry.get("heard_station") and entry.get("signal") is not None:
@@ -1426,6 +1487,12 @@ def handshake_lines(entry: dict, aps=(), stations=(), now: float = 0.0) -> list:
         if message.get("flags"):
             text += " " + " ".join(message["flags"])
         rows.append(("", "%s  %s" % (side, text)))
-    rows.append(("Kept", "message, replay counter, descriptor, flags, key-data length"))
-    rows.append(("Not kept", "nonces, MICs, key data and PMKIDs; nothing is transmitted"))
+        if message.get("nonce") and any(message["nonce"]):
+            rows.append(("Nonce", message["nonce"].hex()))
+        if message.get("mic"):
+            rows.append(("MIC", message["mic"].hex()))
+        if message.get("key_data"):
+            rows.append(("Key data", message["key_data"].hex()))
+    rows.append(("Kept", "nonce, MIC, key data and PMKID; encrypted key data is not decrypted"))
+    rows.append(("Sent", "nothing; a handshake is only what this channel already carried"))
     return rows

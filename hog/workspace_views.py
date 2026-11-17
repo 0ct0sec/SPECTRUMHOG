@@ -696,7 +696,7 @@ class WorkspaceViews:
         scr.put(x + 1, y + h - 1, " | ".join(parts), theme.DIM, maxw=w - 2)
 
     def _draw_handshakes(self, x, y, w, h, aps, clients, handshakes, held=False):
-        """EAPOL exchanges. A row is headers only: no nonces, MICs or key data."""
+        """EAPOL exchanges. Enter shows the nonce, MIC, key data and PMKID."""
         scr = self.scr
         rows = self._handshake_rows(handshakes)
         names = {ap[0]: ap[4] or "(hidden)" for ap in aps}
@@ -778,7 +778,13 @@ class WorkspaceViews:
             tail.append("%d EAPOL" % chosen.get("count", 0))
             if not chosen.get("heard_station"):
                 tail.append("station's EAPOL not heard")
-            tail.append("nonces and key data are not kept")
+            kept = [name for name, present in (
+                ("ANonce", chosen.get("anonce")), ("SNonce", chosen.get("snonce")),
+                ("PMKID", chosen.get("pmkids")),
+                ("MIC", any(item.get("mic") for item in chosen.get("log") or ())),
+                ("key data", any(item.get("key_data") for item in chosen.get("log") or ()))) if present]
+            if kept:
+                tail.append("kept " + ", ".join(kept))
             width = max(1, w - 2)
             scr.put(x + 1, bottom, clean_text(join_fit(head, width, " · "), 240), theme.VALUE, maxw=width)
             scr.put(x + 1, bottom + 1, clean_text(join_fit(tail, width, " · "), 240), theme.TEXT, maxw=width)

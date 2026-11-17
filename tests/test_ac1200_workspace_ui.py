@@ -181,15 +181,21 @@ class WorkspaceViewTests(unittest.TestCase):
             "replay": 6, "count": 4, "first": time.time() - 8, "last": time.time() - 1,
             "mhz": 5500, "signal": -60.0, "from_ap": False, "heard_station": True,
             "descriptor": "CCMP v2", "key_len": 16, "flags": ("pairwise", "mic", "secure"),
-            "key_data": 0, "eap": ("response identity alice",), "log": (), "phy": "", "antennas": ()}}
+            "anonce": b"A" * 32, "snonce": b"S" * 32, "pmkids": (b"P" * 16,),
+            "eap": ("response identity alice",), "phy": "", "antennas": (),
+            "log": ({"name": "M2", "from_ap": False, "replay": 5, "flags": ("pairwise", "mic"),
+                     "nonce": b"S" * 32, "mic": b"M" * 16, "key_data": b"KD", "pmkids": ()},)}}
         text = self.text(app)
         self.assertIn("WI-FI HANDSHAKES", text)
         self.assertIn("4-way", text)
         self.assertIn("M1/M2 at 5, M3/M4 at 6", text)
-        self.assertIn("nonces and key data are not kept", text)
+        self.assertIn("kept ANonce, SNonce, PMKID, MIC, key data", text)
         app.handle_key("ENTER")
-        self.assertIn("Not kept", self.text(app))
-        self.assertIn("nonces, MICs, key data and PMKIDs", self.text(app))
+        text = self.text(app)
+        self.assertIn((b"A" * 32).hex(), text)
+        self.assertIn((b"P" * 16).hex(), text)
+        self.assertIn((b"M" * 16).hex(), text)
+        self.assertIn("4b44", text)
         app.handle_key("ESC")
         app.handle_key("TAB")
         self.assertEqual(app._wifi_view, "networks")

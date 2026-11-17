@@ -86,6 +86,25 @@ def frequency_channel(mhz: int) -> tuple[int, int]:
     return 0, 0
 
 
+def listen_label(mhz: int) -> str:
+    """Name the frequency the hop is on for the network table.
+
+    A 20 MHz control channel keeps its channel number, and a 5 GHz 80 MHz
+    centre is itself a channel number (42, 58, ...). A 6 GHz block centre
+    is not a 20 MHz channel, so name the primaries that block covers.
+    """
+    if not mhz:
+        return "starting"
+    _band, channel = frequency_channel(int(mhz))
+    if channel:
+        return "ch %s (%d MHz)" % (channel, mhz)
+    members = [number for delta in (-30, -10, 10, 30)
+               if (number := frequency_channel(int(mhz) + delta)[1])]
+    if len(members) >= 2:
+        return "ch %s-%s (%d MHz block)" % (members[0], members[-1], mhz)
+    return "%d MHz" % mhz
+
+
 def validate_survey(dwell_ms: int, band: int, channel: int = 0) -> None:
     if type(dwell_ms) is not int or not 20 <= dwell_ms <= 1500:
         raise ValueError("survey dwell must be a whole number from 20 to 1500 ms")
@@ -580,6 +599,15 @@ class AC1200Radio:
 _WIDE_BLOCKS_5 = (5210, 5290, 5530, 5610, 5690, 5775, 5855)
 # 6 GHz blocks are contiguous: centres at 5985 + 80k MHz while they fit.
 _WIDE_BLOCKS_6 = tuple(5985 + 80 * index for index in range(15))
+# Control-frequency offset of each subchannel, index 0 at the low edge.
+# `iw set freq` needs one of these, and it has to be a channel the driver
+# actually has enabled; the low edge is only the default.
+_CONTROL_OFFSETS = {
+    20: (0,),
+    40: (-10, 10),
+    80: (-30, -10, 10, 30),
+    160: (-70, -50, -30, -10, 10, 30, 50, 70),
+}
 
 
 def _channel_mhz(band: int, channel: int) -> int:
@@ -590,24 +618,48 @@ def _channel_mhz(band: int, channel: int) -> int:
     return 5935 if channel == 2 else 5950 + 5 * channel
 
 
+def _control_index(centre, mhz):
+    try:
+        return _CONTROL_OFFSETS[80].index(mhz - centre)
+    except ValueError:
+        return None
+
+
+def _primary(centre, members, preferred=None):
+    """Which subchannel `iw` should use as the control frequency.
+
+    The held channel wins. Otherwise the lowest enabled primary in the
+    block, so a disabled low edge does not make the whole tuning fail.
+    """
+    if preferred is not None:
+        index = _control_index(centre, preferred)
+        if index is not None:
+            return index
+    enabled = [(mhz, index) for mhz in members if (index := _control_index(centre, mhz)) is not None]
+    return min(enabled)[1] if enabled else 0
+
+
 def monitor_hop_plan(band=0, channel=0, channels=()):
     """Tunings that listen on each Wi-Fi control channel, widest first choice.
 
     Returns [(control MHz, tuned centre MHz, width MHz, subchannel)] in the
     shape the engine's hop round already consumes. 5 and 6 GHz channels are
     visited as their 80 MHz block (one tuning hears all four primaries);
-    2.4 GHz channels are visited one 20 MHz channel at a time. ``channels``
-    is the enabled (band, channel, MHz) triple list from `iw phy`; without
-    it the standard channel plan is used. A single requested channel yields
-    the one block that contains it.
+    2.4 GHz channels are visited one 20 MHz channel at a time. For a block,
+    the reported control MHz is the block centre and ``subchannel`` selects
+    an enabled primary inside it. A hold reports the requested channel and
+    selects that primary. ``channels`` is the enabled (band, channel, MHz)
+    list from `iw phy`: a band missing from a non-empty list is disabled.
+    With no list, the standard channel plan is used.
     """
     enabled = {}
     for entry_band, entry_channel, entry_mhz in channels:
         enabled.setdefault(entry_band, {})[entry_channel] = entry_mhz
+    reported = bool(channels)
 
     def primaries(wanted_band):
-        if enabled.get(wanted_band):
-            return sorted(enabled[wanted_band].items())
+        if reported:
+            return sorted(enabled.get(wanted_band, {}).items())
         return [(number, _channel_mhz(wanted_band, number)) for number in SURVEY_CHANNELS[wanted_band]]
 
     plan = []
@@ -624,13 +676,14 @@ def monitor_hop_plan(band=0, channel=0, channels=()):
             if target is None:
                 continue
             centre = next((c for c in centres if abs(target - c) < 40), target)
-            plan.append((target, centre, 80 if centre != target else 20, 0))
+            width = 80 if centre != target else 20
+            plan.append((target, centre, width, _primary(centre, (target,), target) if width == 80 else 0))
             continue
         covered = set()
         for centre in centres:
             members = [mhz for _, mhz in known if abs(mhz - centre) < 40]
             if members:
-                plan.append((centre, centre, 80, 0))
+                plan.append((centre, centre, 80, _primary(centre, members)))
                 covered.update(members)
         for _, mhz in known:
             if mhz not in covered:
@@ -743,8 +796,13 @@ class AC1200MonitorRadio(AC1200Radio):
             raise HogError("cannot read %s link state" % self.interface) from None
         self._original_up = bool(flags & 1)
         if shutil.which("nmcli"):
-            managed = self._admin(["nmcli", "-g", "GENERAL.NM-MANAGED", "device", "show",
-                                   self.interface]).strip()
+            # NetworkManager not running, or this interface unknown to it, is
+            # not a reason to refuse the listen. Leave its state untouched.
+            try:
+                managed = self._admin(["nmcli", "-g", "GENERAL.NM-MANAGED", "device", "show",
+                                       self.interface]).strip()
+            except (HogError, HogTimeout):
+                managed = ""
             self._nm_managed = managed if managed in ("yes", "no") else None
         self._taken = True
         try:
@@ -826,21 +884,26 @@ class AC1200MonitorRadio(AC1200Radio):
     def tune_wifi(self, centre, width=80, primary=0):
         """Point the monitor receiver at a channel block; no scan is taken.
 
-        ``centre`` is the block centre the hop plan chose. The kernel wants
-        a control frequency inside the block: centre -30 MHz at 80 MHz,
-        -10 at 40 MHz, the centre itself at 20 MHz. Retuning takes about
-        15 ms on this driver (measured 2026-11-17), and a held channel is
-        already tuned, so repeats of the same tuning are skipped.
+        ``centre`` is the block centre the hop plan chose. ``primary``
+        selects the control frequency inside it (0 is the low edge: centre
+        -30 MHz at 80 MHz, -10 at 40). A hold passes the requested
+        channel's index, and a hop passes the lowest enabled one, so `iw`
+        is never pointed at a channel the driver has disabled. Retuning
+        takes about 15 ms on this driver (measured 2026-11-17), and a held
+        channel is already tuned, so repeats of the same tuning are skipped.
         """
         if not self._opened:
             raise HogError("AC1200 monitor interface is not open")
         self._check_device()
-        if width not in (20, 40, 80, 160) or not math.isfinite(centre):
+        offsets = _CONTROL_OFFSETS.get(width)
+        if offsets is None or not math.isfinite(centre):
             raise HogError("unsupported monitor tuning width %r" % (width,))
+        if type(primary) is not int or not 0 <= primary < len(offsets):
+            raise HogError("unsupported monitor control subchannel %r" % (primary,))
         tuning = (float(centre), width, primary)
         if tuning == self._tuning:
             return
-        control = {20: centre, 40: centre - 10, 80: centre - 30, 160: centre - 70}[width]
+        control = centre + offsets[primary]
         self._admin(["iw", "dev", self.interface, "set", "freq",
                      str(int(round(control))), str(width), str(int(round(centre)))])
         self._tuning = tuning

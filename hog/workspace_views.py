@@ -12,7 +12,7 @@ from __future__ import annotations
 import time
 
 from . import bluetooth, dot11, lora, remoteid, theme
-from .ac1200 import frequency_channel
+from .ac1200 import frequency_channel, listen_label
 from .proto import clean_text
 
 BW_COLOR = {20: theme.LIME, 40: theme.YELLOW, 80: theme.ORANGE, 160: theme.PINK}
@@ -223,8 +223,7 @@ class WorkspaceViews:
         elif capturing and error:
             status, colour = clean_text(error, 200), theme.WARN
         elif capturing:
-            band, channel = frequency_channel(int(hop_mhz)) if hop_mhz else (0, 0)
-            where = "ch %s (%d MHz)" % (channel or "--", hop_mhz) if hop_mhz else "starting"
+            where = listen_label(int(hop_mhz) if hop_mhz else 0)
             status = ("HOLDING %s - t resumes hopping" % where) if held else "LISTENING on %s - %s" % (where, scope or "hopping")
             if not running:
                 status = "PAUSED on %s - Space resumes" % where

@@ -627,7 +627,7 @@ class Engine(threading.Thread):
         if self._ownership_uncertain:
             raise HogError("receiver stop unconfirmed; recover the device and restart: " + self._ownership_uncertain)
         if self.radio is not None:
-            if getattr(self.radio, "restores_interface", False):
+            if getattr(self.radio, "restores_interface", False) is True:
                 self._release_monitor()
             try:
                 self.radio.close()
@@ -635,6 +635,33 @@ class Engine(threading.Thread):
                 self._ownership_uncertain = str(exc)
                 raise
             self.radio = None
+
+    def _drop_radio(self, *, detach=False):
+        """Close the open receiver. A monitor takeover stops its reader first.
+
+        Routed sessions and the snapshot receiver already close through the
+        ownership barrier. The standalone stock monitor does too: restoring
+        managed mode under a live frame reader is how the interface gets
+        left in monitor mode, and a failed restore has to be visible.
+
+        ``detach`` clears the handle before close, which a reconnect needs
+        so a failed close cannot keep the dead receiver. Shutdown leaves
+        the handle in place; callers still inspect it after the thread ends.
+        """
+        radio = self.radio
+        if radio is None:
+            return
+        # Only an explicit flag opts into the restore barrier.
+        restores = getattr(radio, "restores_interface", False) is True
+        if self.receivers is not None or self.state.profile.key == "mediatek" or restores:
+            self._close_receiver()
+            return
+        if detach:
+            self.radio = None
+        try:
+            radio.close()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _release_monitor(self):
         """Stop the frame reader before its interface returns to managed mode.
@@ -1374,7 +1401,7 @@ class Engine(threading.Thread):
                     self._stop_streams()
                 with self.lock:
                     if s.mode == args[0]:
-                        if s.profile.key == "ac1200" and s.mode == "WIFI":
+                        if s.profile.key == "ac1200" and s.mode == "WIFI" and not s.profile.monitor_hop:
                             s.survey_requested = True
                             return True
                         if s.mode == "ADSB" and s.aircraft_error:
@@ -1787,15 +1814,7 @@ class Engine(threading.Thread):
     def _connect(self):
         """Open a radio, replacing one that has stopped answering."""
         self._stop_streams()
-        old = self.radio
-        if self.receivers is not None or self.state.profile.key == "mediatek":
-            self._close_receiver()
-        elif old is not None:
-            self.radio = None
-            try:
-                old.close()
-            except Exception:  # noqa: BLE001
-                pass
+        self._drop_radio(detach=True)
         if self.receivers is not None:
             self._prepare_route_resource(self.receivers.get(self.state.profile.key))
         self._acquisition_cancel.clear()
@@ -1852,7 +1871,9 @@ class Engine(threading.Thread):
             s.radio_status_time = 0.0
             s.radio_status_error = ""
             if profile.key == "ac1200":
-                s.survey_requested = True
+                # The monitor receiver is already listening. A scan request
+                # here would sit forever: that radio refuses managed scans.
+                s.survey_requested = not profile.monitor_hop
             s.led_on = None
             self._clear_video()
             gain_range = info.limits.get("gain") if isinstance(info.limits, dict) else None
@@ -1939,10 +1960,9 @@ class Engine(threading.Thread):
             self._refresh_airband_buffer()
             self._stop_streams()
             try:
-                if self.radio:
-                    self.radio.close()
-            except Exception:  # noqa: BLE001
-                pass
+                self._drop_radio()
+            except (HogError, OSError) as exc:
+                self.log("receiver close failed: %s" % exc)
             if self.wifi_worker is not None and self.wifi_worker.ident is not None:
                 self.wifi_worker.join(timeout=2.0)
             self._stop_observers()
@@ -3389,11 +3409,16 @@ class Engine(threading.Thread):
         with self.lock:
             s.wifi_channel_mhz = control
             s.survey_running = True
-            s.survey_scope = "%s, %s; %d ms per channel" % (
+            # The stock plan's entries are tunings: one 80 MHz block covers
+            # four control channels. The snapshot plan emits one entry per
+            # control channel, so its count stays a channel count.
+            wide = s.profile.key == "ac1200"
+            s.survey_scope = "%s, %s; %d ms per %s" % (
                 {0: "2.4 and 5 GHz" if s.profile.key == "mediatek" else "2.4, 5 and 6 GHz",
                  2: "2.4 GHz", 5: "5 GHz", 6: "6 GHz"}.get(s.survey_band, "2.4 and 5 GHz"),
-                "holding %d MHz" % control if len(plan) == 1 else "hopping %d channels" % len(plan),
-                s.survey_dwell_ms)
+                "holding %d MHz" % control if len(plan) == 1 else
+                "hopping %d %s" % (len(plan), "tunings" if wide else "channels"),
+                s.survey_dwell_ms, "tuning" if wide else "channel")
             if s.error.startswith(("no channel in this scope", "Wi-Fi channel ")):
                 s.error = ""
             dwell = s.survey_dwell_ms / 1000.0

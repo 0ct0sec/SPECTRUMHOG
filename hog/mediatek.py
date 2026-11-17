@@ -84,7 +84,7 @@ MEDIATEK_PROFILE = RadioProfile(
     level_reference="uncalibrated 14-bit dBFS", raw_capture=True, gain_control=False,
     # Wi-Fi channel rasters: 5000 + 5n MHz, and 2407 + 5n MHz on 2.4 GHz.
     tune_grid_mhz=5.0, tune_grid_offsets=((2400.0, 2500.0, 2.0),), band_keys=("2.4", "5"),
-    video_window=(5040.0, 5960.0),
+    video_window=(5040.0, 5960.0), monitor_hop=True,
 )
 PROFILE = MEDIATEK_PROFILE
 

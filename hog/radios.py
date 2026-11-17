@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Receiver-specific tuning plans shared by the engine and terminal UI."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from typing import Callable
 
@@ -46,6 +46,11 @@ class RadioProfile:
     # inside a capture, so it need not sit on the tuning grid. Empty: video
     # tunes like everything else.
     video_window: tuple = ()
+    # The receiver hops Wi-Fi control channels in monitor mode while a
+    # frame reader fills the network/station tables (the snapshot session,
+    # or the stock driver taken into monitor mode). Its WIFI view is live,
+    # not a scan that is requested and then goes stale.
+    monitor_hop: bool = False
 
     def grid_snap(self, mhz):
         """The nearest tunable grid frequency (the value itself without a grid)."""
@@ -122,6 +127,11 @@ AC1200_PROFILE = RadioProfile(
     capture_description="",
     raw_capture=False, gain_control=False,
 )
+
+# Same card, same views, but taken into monitor mode for the session: the
+# WIFI view listens and hops continuously instead of requesting scans.
+# The key stays "ac1200"; only the acquisition contract changes.
+AC1200_MONITOR_PROFILE = replace(AC1200_PROFILE, monitor_hop=True)
 
 
 @dataclass(frozen=True)

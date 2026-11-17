@@ -177,6 +177,10 @@ def main(argv=None):
                     help="serve fresh C5 video for Fusion Console at http://127.0.0.1:PORT/video.mjpg (requires Pillow)")
     ap.add_argument("--wifi-interface", type=path_argument, metavar="IFACE",
                     help="AC1200 interface; companion on AIO v2/C5, standalone on ac1200; required exact adapter for experimental mediatek snapshots")
+    ap.add_argument("--monitor", action="store_true",
+                    help="standalone AC1200 only: take the card into monitor mode and listen continuously "
+                         "(hops 2.4/5/6 GHz, lists networks and stations; the interface must be unassociated; "
+                         "managed mode is restored on exit)")
     ap.add_argument("--no-wifi", action="store_true", help="disable the AC1200 survey companion")
     ap.add_argument("--bluetooth", type=path_argument, metavar="hciN|off",
                     help="Bluetooth controller for the AC1200 device list (default: the card's own; "
@@ -259,7 +263,7 @@ def main(argv=None):
                      ("--elrs-baud", a.elrs_baud is not None),
                      ("--list-devices", a.list_devices and a.list_wifi),
                      ("--wifi-interface", a.wifi_interface is not None), ("--port", a.port is not None),
-                     ("--no-wifi", a.no_wifi),
+                     ("--no-wifi", a.no_wifi), ("--monitor", a.monitor),
                      ("--demo", a.demo), ("--device", a.device is not None),
                      ("--serial", a.serial is not None), ("--ppm", a.ppm is not None),
                      ("--receiver-lat", a.receiver_lat is not None),
@@ -330,6 +334,17 @@ def main(argv=None):
             ap.error("--bluetooth takes a controller name such as hci1, or off")
         if a.radio in ("c5", "aiov2") or a.demo or (a.port and a.radio == "auto"):
             ap.error("--bluetooth belongs to the AC1200 views; use --radio ac1200 or mediatek")
+    if a.monitor:
+        if a.demo:
+            ap.error("--monitor selects the real AC1200; it cannot be used with --demo")
+        if a.radio in ("aiov2", "c5", "mediatek"):
+            ap.error("--monitor takes the standalone AC1200 into monitor mode; use --radio ac1200 --monitor")
+        if a.port:
+            ap.error("--port selects a C5 serial receiver; it cannot be used with --monitor")
+        if a.survey:
+            ap.error("--monitor listens continuously; --survey requests a one-shot scan instead")
+        if a.no_wifi:
+            ap.error("--monitor is the AC1200 listening mode; it conflicts with --no-wifi")
     if a.radio == "mediatek":
         if not a.wifi_interface:
             ap.error("--radio mediatek requires --wifi-interface to identify the exact adapter")
@@ -349,7 +364,7 @@ def main(argv=None):
         ap.error("--elrs-port resolves to the detected C5 receiver; use a separate CRSF bridge")
     if a.demo or (a.port and selected == "auto"):
         selected = "c5"
-    elif selected == "auto" and a.mode == "WIFI":
+    elif selected == "auto" and (a.mode == "WIFI" or a.monitor):
         selected = "ac1200"
     elif selected == "auto":
         from .aiov2 import device_count
@@ -388,8 +403,16 @@ def main(argv=None):
     if selected == "mediatek":
         from .mediatek import PROFILE
         profile = PROFILE
+    elif selected == "ac1200" and a.monitor:
+        from .radios import AC1200_MONITOR_PROFILE
+        profile = AC1200_MONITOR_PROFILE
     else:
         profile = {"aiov2": AIOV2_PROFILE, "ac1200": AC1200_PROFILE, "c5": C5_PROFILE}[selected]
+    if a.monitor and not a.wifi_interface:
+        from .ac1200 import find_interface as find_monitor_interface
+        a.wifi_interface = find_monitor_interface()
+        if not a.wifi_interface:
+            ap.error("--monitor needs a detected AC1200 interface; check --list-wifi")
     if selected == "ac1200" or companion:
         from .ac1200 import validate_survey
     if selected == "ac1200":
@@ -509,8 +532,12 @@ def main(argv=None):
     elif selected == "aiov2":
         factory = aio_factory
     elif selected == "ac1200":
-        from .ac1200 import AC1200Radio
-        factory = lambda: AC1200Radio(interface=a.wifi_interface)  # noqa: E731
+        if a.monitor:
+            from .ac1200 import AC1200MonitorRadio
+            factory = lambda: AC1200MonitorRadio(interface=a.wifi_interface)  # noqa: E731
+        else:
+            from .ac1200 import AC1200Radio
+            factory = lambda: AC1200Radio(interface=a.wifi_interface)  # noqa: E731
     elif selected == "mediatek":
         from .mediatek import MediaTekRadio
         factory = lambda: MediaTekRadio(interface=a.wifi_interface)  # noqa: E731
@@ -551,10 +578,11 @@ def main(argv=None):
             app.engine.configure_receivers(routes)
     if selected in ("ac1200", "mediatek"):
         # Passive observers beside the tuned receiver. Frames are read only
-        # where the interface is a monitor, which is the snapshot session.
-        # There the Bluetooth reader starts with the session, because an idle
-        # controller's reset would take the receiver with it; on the stock
-        # driver it starts when its view first opens.
+        # where the interface is a monitor: the snapshot session, or the
+        # stock card taken into monitor mode with --monitor. In both, the
+        # Bluetooth reader starts with the session, because an idle
+        # controller's reset would take the receiver with it; on the
+        # scan-only stock driver it starts when its view first opens.
         def bluetooth_reader(state, lock):
             from .ac1200 import SYS_NET, find_interface
             from .bluetooth import BluetoothWorker, find_controller
@@ -571,12 +599,13 @@ def main(argv=None):
             return BluetoothWorker(state, lock, name, description)
 
         monitor_reader = None
-        if selected == "mediatek":
+        if selected == "mediatek" or a.monitor:
             def monitor_reader(state, lock):
                 from .wifi_monitor import MonitorWorker
                 return MonitorWorker(a.wifi_interface, state, lock)
-        app.engine.configure_observers(monitor=monitor_reader, bluetooth=bluetooth_reader,
-                                       bluetooth_at_start=selected == "mediatek" and a.bluetooth != "off")
+        app.engine.configure_observers(
+            monitor=monitor_reader, bluetooth=bluetooth_reader,
+            bluetooth_at_start=(selected == "mediatek" or a.monitor) and a.bluetooth != "off")
     if companion:
         from .ac1200 import AC1200Radio
         app.engine.configure_wifi(lambda: AC1200Radio(interface=a.wifi_interface), auto_scan=bool(a.survey))

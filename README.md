@@ -15,6 +15,7 @@ aircraft reception running.
  AIO v2 RTL-SDR -------- librtlsdr / raw I/Q ------> hog spectrum / audio / ADS-B
  XIAO ESP32-C5 --------- USB serial --------------> hog GHz spectrum / BLE / video
  AC1200 (MT7921AUN) ---- Linux mt7921u / iw -------> hog Wi-Fi network survey
+ AC1200 --monitor ------- stock monitor mode ------> hog live networks + stations
 ```
 
 With its stock driver, the AC1200 supplies Wi-Fi observations only. An
@@ -47,6 +48,7 @@ USB devices; each tuned receiver opens only when selected:
 /usr/bin/python3 -m hog --radio aiov2    # same pair; keep retrying if AIO is off
 /usr/bin/python3 -m hog --radio aiov2 --port /dev/ttyACM0  # explicit AIO + C5
 /usr/bin/python3 -m hog --radio ac1200   # standalone Wi-Fi survey view
+/usr/bin/python3 -m hog --radio ac1200 --monitor  # live monitor: networks + stations, continuously
 /usr/bin/python3 -m hog --list-wifi      # identify the onboard Wi-Fi interface
 ```
 
@@ -499,6 +501,19 @@ advertisements, not channel power. The list shows access points received
 during the last successful scan, with its age; a failed scan keeps those
 observations and reports the error. It is not a continuous RF trace.
 
+For the continuous version, add `--monitor`: `--radio ac1200 --monitor`
+takes the card into monitor mode for the session and keeps listening. It
+hops the enabled 2.4, 5 and 6 GHz channels (80 MHz blocks where they
+exist, about 15 ms per retune), and the same table fills live with
+networks and - with Tab - the stations heard with them; `t` holds the
+selected channel instead of scanning it, and Enter shows each sender's
+two antenna-chain levels and last PHY. The interface must be
+unassociated; hog refuses an associated one, takes NetworkManager off
+the card, and restores managed mode and NetworkManager state on exit.
+Nothing is transmitted. This is the stock driver's frame capture, so
+stations no longer need the snapshot session; spectrum and video still
+do. Design and live measurements: AC1200 live monitor.
+
 The band selector includes 2.4, 5 and 6 GHz. Channel numbers need a band:
 `--survey-band 6 --survey-channel 1` means 5955 MHz, while 2.4 GHz channel 1
 means 2412 MHz. Available frequencies come from the driver and current
@@ -514,9 +529,10 @@ process; a scan already handed to the kernel may finish naturally.
 
 RSSI is the driver's received level for Wi-Fi frames, and width comes from
 access-point advertisements. Neither is a calibrated spectrum measurement.
-The stock driver does not provide raw I/Q, FFTs, occupancy measurements or
-packet capture, so spectrum, stations and video sync need the
-[workspace session](#ac1200-workspace). Use the AIO v2 for its supported
+The scan backend provides no raw I/Q, FFTs or occupancy measurements, so
+spectrum and video sync need the
+[workspace session](#ac1200-workspace); stations come from that session
+or from `--monitor` above. Use the AIO v2 for its supported
 spectrum/audio bands. The migration plan, hardware evidence and checks are in
 the AC1200 integration record.
 
@@ -1499,7 +1515,7 @@ enabled setting; toggle labels describe the action that Enter will perform.
 | Group | Features |
 | --- | --- |
 | Spectrum | Panoramas, live spectrum and signal candidates |
-| Wi-Fi | AC1200: run/configure a passive survey and inspect networks. C5: also compare FFT-derived channel occupancy |
+| Wi-Fi | AC1200: run/configure a passive survey and inspect networks; with `--monitor`, listen continuously and inspect stations. C5: also compare FFT-derived channel occupancy |
 | Decoders (C5) | BLE advertisements and channel hopping; analog VTX video |
 | Audio (AIO) | FM/AM/NFM listening, volume, mute, station seek and voice squelch |
 | Aircraft (AIO) | ADS-B, airband listening, telemetry, sorting/filtering, map and history |
@@ -1936,6 +1952,7 @@ or press `q` or Ctrl-C to quit. Other keys are ignored while the panel is hidden
 | Wrong receiver view | Press `F3` in the main view to switch registered receivers. Discovery runs at startup; reconnect does not change the selected receiver. Use `--radio ac1200` for standalone stock Wi-Fi. |
 | No AC1200 in `--list-wifi` | Check its USB connection/power, `lsusb` for `0e8d:7961`, and the `mt7921u` driver. Interface names can change; do not assume `wlan1`. |
 | AC1200 scan fails or reports busy | Read the error in `i` or the log. Check scan privileges and retry after another Wi-Fi scan completes; hog does not disconnect NetworkManager or change interface mode. |
+| AC1200 `--monitor` refuses to start | The interface must start managed and unassociated, and mode changes need root or `sudo -n`. Read the error in the log; if a killed session left the card in monitor mode, restore it with `sudo iw dev wlan1 set type managed` (use your interface name) and restart. |
 | No 6 GHz results | Inspect the enabled frequencies in `iw phy PHY info`; use the PHY from `--list-wifi`. A supported band does not guarantee channels are enabled or that an AP was received. |
 | `interactive mode needs a terminal` | Run in a terminal, or supply `--frames N` for a bounded headless run. `--dump` by itself does not select headless mode. |
 | Audio error or silence | Check the displayed playback error, `aplay` availability and default ALSA output, then application mute/volume and AM/NFM squelch. A spectrum does not establish decoded audio. |

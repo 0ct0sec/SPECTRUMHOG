@@ -36,6 +36,7 @@ import numpy as np
 
 from . import (airband, aircraft, audio_buffer, audiorec, ble, ctcss, denoise, fm, lora, measure, rds, rfauto, speech,
                video, voice, vtxsnap)
+from .ac1200 import monitor_hop_plan as stock_hop_plan
 from .mediatek import wifi_hop_plan
 from .proto import HogCancelled, HogError, HogProtocolError, HogTimeout, RATE_HZ, SURVEY_CHANNELS, clean_text
 from .radios import C5_PROFILE, RadioProfile, ReceiverRegistry
@@ -915,6 +916,8 @@ class Engine(threading.Thread):
                     self.state.error = "AC1200 provides Wi-Fi scans; this control needs an I/Q receiver"
                 return False
             if cmd == "wifi_select":
+                if self.state.profile.monitor_hop:
+                    return self._apply_wifi_hold(args)
                 from .ac1200 import frequency_channel
                 try:
                     band, channel = frequency_channel(args[0])
@@ -933,25 +936,7 @@ class Engine(threading.Thread):
             self._bluetooth_retry = True
             return False
         if cmd == "wifi_select" and self.state.profile.key == "mediatek":
-            # Hold the hop on one channel (0: resume hopping the chosen band).
-            from .ac1200 import frequency_channel
-            try:
-                band, channel = frequency_channel(int(args[0])) if args and args[0] else (self.state.survey_band, 0)
-                if args and args[0] and (not band or band == 6):
-                    raise ValueError("not a channel this receiver can tune")
-            except (ValueError, TypeError):
-                with self.lock:
-                    self.state.error = "Select a 2.4 or 5 GHz Wi-Fi channel"
-                return False
-            with self.lock:
-                if channel and not self.state.survey_channel:
-                    self._wifi_scope_before_hold = self.state.survey_band
-                elif not channel:
-                    # Releasing a hold returns to the scope that was hopping.
-                    band = self._wifi_scope_before_hold if self._wifi_scope_before_hold is not None else band
-                    self._wifi_scope_before_hold = None
-                self.state.survey_band, self.state.survey_channel = band, channel
-            return True
+            return self._apply_wifi_hold(args)
         if cmd == "control":
             resolved = self._resolve_control(args[0])
             if resolved is None:
@@ -1367,7 +1352,7 @@ class Engine(threading.Thread):
                         self._clear_video()
                     self._prev_mode = s.mode if s.mode != "WIFI" else self._prev_mode
                     s.mode = args[0]
-                    if s.mode == "WIFI" and s.profile.key == "mediatek":
+                    if s.mode == "WIFI" and s.profile.monitor_hop:
                         s.error = ""
                         self._wifi_hop_key = None
                     elif s.mode == "WIFI" and s.profile.key == "ac1200":
@@ -1951,7 +1936,7 @@ class Engine(threading.Thread):
                 # Pause freezes the sweeping modes. A survey is the command the
                 # operator just asked for, so it still runs and then returns
                 # to whatever was on screen.
-                if s.paused and (s.mode != "WIFI" or s.profile.key == "mediatek"):
+                if s.paused and (s.mode != "WIFI" or s.profile.monitor_hop):
                     self._stop_streams()
                     self._drain_cmds(0.1)
                     continue
@@ -1985,7 +1970,7 @@ class Engine(threading.Thread):
                     else:
                         self._aircraft_once()
                     aircraft_acquisition = False
-                elif mode == "WIFI" and s.profile.key == "mediatek":
+                elif mode == "WIFI" and s.profile.monitor_hop:
                     self._wifi_hop_round()
                 elif mode == "WIFI":
                     if s.profile.key == "ac1200":
@@ -3261,6 +3246,33 @@ class Engine(threading.Thread):
         self._ensure_bluetooth()
         self._drain_cmds(0.2)
 
+    def _apply_wifi_hold(self, args):
+        """Hold the hop on one channel (0: resume hopping the chosen band).
+
+        Shared by every monitor-hop receiver; only the snapshot driver is
+        limited to 2.4 and 5 GHz, the stock monitor also holds 6 GHz.
+        """
+        from .ac1200 import frequency_channel
+        six = self.state.profile.key == "ac1200"
+        try:
+            band, channel = frequency_channel(int(args[0])) if args and args[0] else (self.state.survey_band, 0)
+            if args and args[0] and (not band or (band == 6 and not six)):
+                raise ValueError("not a channel this receiver can tune")
+        except (ValueError, TypeError):
+            with self.lock:
+                self.state.error = ("Select a 2.4, 5 or 6 GHz Wi-Fi channel" if six
+                                    else "Select a 2.4 or 5 GHz Wi-Fi channel")
+            return False
+        with self.lock:
+            if channel and not self.state.survey_channel:
+                self._wifi_scope_before_hold = self.state.survey_band
+            elif not channel:
+                # Releasing a hold returns to the scope that was hopping.
+                band = self._wifi_scope_before_hold if self._wifi_scope_before_hold is not None else band
+                self._wifi_scope_before_hold = None
+            self.state.survey_band, self.state.survey_channel = band, channel
+        return True
+
     def _wifi_hop_plan(self):
         """[(control channel MHz, tuned centre MHz, width, control subchannel)]."""
         s = self.state
@@ -3268,6 +3280,11 @@ class Engine(threading.Thread):
         if key != self._wifi_hop_key:
             self._wifi_hop_key = key
             self._wifi_hop_index = 0
+        if s.profile.key == "ac1200":
+            # The stock monitor tunes wide blocks itself and covers 6 GHz;
+            # only channels the driver reports enabled are visited.
+            return stock_hop_plan(s.survey_band, s.survey_channel,
+                                  getattr(self.radio, "channels", ()) or ())
         return wifi_hop_plan(s.survey_band, s.survey_channel)
 
     def _wifi_hop_round(self):
@@ -3277,7 +3294,9 @@ class Engine(threading.Thread):
         plan = self._wifi_hop_plan()
         if not plan:
             with self.lock:
-                s.error = "no channel in this scope is tunable by the snapshot receiver (2.4 and 5 GHz only)"
+                s.error = ("no channel in this scope is tunable by the snapshot receiver (2.4 and 5 GHz only)"
+                           if s.profile.key == "mediatek" else
+                           "no enabled channel in this scope for the monitor receiver")
                 s.survey_running = False
             self._drain_cmds(0.2)
             return
@@ -3302,7 +3321,8 @@ class Engine(threading.Thread):
             s.wifi_channel_mhz = control
             s.survey_running = True
             s.survey_scope = "%s, %s; %d ms per channel" % (
-                {0: "2.4 and 5 GHz", 2: "2.4 GHz", 5: "5 GHz"}.get(s.survey_band, "2.4 and 5 GHz"),
+                {0: "2.4 and 5 GHz" if s.profile.key == "mediatek" else "2.4, 5 and 6 GHz",
+                 2: "2.4 GHz", 5: "5 GHz", 6: "6 GHz"}.get(s.survey_band, "2.4 and 5 GHz"),
                 "holding %d MHz" % control if len(plan) == 1 else "hopping %d channels" % len(plan),
                 s.survey_dwell_ms)
             if s.error.startswith(("no channel in this scope", "Wi-Fi channel ")):

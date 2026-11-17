@@ -392,7 +392,7 @@ def _survey(app, key):
     if app.state.wifi_enabled:
         app.engine.post("wifi_scan")
         app.say("AC1200 scan requested")
-    elif app.state.profile.key == "mediatek":
+    elif app.state.profile.monitor_hop:
         app._post_mode("WIFI")
     else:
         app._post_mode("WIFI")
@@ -771,11 +771,14 @@ MAIN_ACTIONS = (
               footer=(hint("Up/Dn", "select", lambda c: -1 if c.map_mode and c.width < 74 else 0, _aircraft),)),
     ActionDef("aircraft.close", ("ESC",), "Aircraft", 19, "Return to live spectrum",
               "Leave aircraft reception and return to live spectrum.", _mode("LIVE"), eligible=_aircraft, visible=never),
-    ActionDef("survey.run", ("5",), "Wi-Fi", 0, "Run Wi-Fi survey",
-              "Run a passive scan using the saved survey settings.", _survey,
+    ActionDef("survey.run", ("5",), "Wi-Fi", 0,
+              lambda c: "Wi-Fi live monitor" if c.profile.monitor_hop else "Run Wi-Fi survey",
+              lambda c: "Show the networks and stations the monitor receiver is hearing now; it hops until held."
+              if c.profile.monitor_hop else "Run a passive scan using the saved survey settings.", _survey,
               eligible=lambda c: main(c) and "WIFI" in c.profile.modes,
               visible=lambda c: main(c) and not c.aio, active=lambda c: c.mode == "WIFI", launch=True,
-              footer=(hint("5", "scan", 0, lambda c: main(c) and c.profile.key == "ac1200" and c.mode != "BLE"),)),
+              footer=(hint("5", lambda c: "live" if c.profile.monitor_hop else "scan", 0,
+                           lambda c: main(c) and c.profile.key == "ac1200" and c.mode != "BLE"),)),
     ActionDef("wifi.scan", ("U",), "Wi-Fi", 0, "Run AC1200 survey",
               "Scan with AC1200 while AIO spectrum, audio or aircraft reception continues.", _survey,
               eligible=lambda c: main(c) and c.wifi_enabled,
@@ -798,17 +801,17 @@ MAIN_ACTIONS = (
               lambda app, key: app._open_wifi_details(), eligible=_survey_view, visible=never,
               footer=(hint("Enter", "details", 2, _survey_view),)),
     ActionDef("wifi.hold", ("t",), "Wi-Fi", 5,
-              lambda c: "Hold / hop channel" if c.profile.key == "mediatek" else "Scan selected channel",
+              lambda c: "Hold / hop channel" if c.profile.monitor_hop else "Scan selected channel",
               lambda c: "Keep the frame receiver on the highlighted row's channel so its stations fill in; t again resumes hopping."
-              if c.profile.key == "mediatek" else
+              if c.profile.monitor_hop else
               "Request a passive scan of the highlighted network's channel; the list keeps the saved scan until it completes.",
               lambda app, key: app._scan_selected_wifi(), eligible=_survey_view, visible=_survey_view,
-              footer=(hint("t", lambda c: "hold/hop" if c.profile.key == "mediatek" else "scan ch", 3, _survey_view),)),
+              footer=(hint("t", lambda c: "hold/hop" if c.profile.monitor_hop else "scan ch", 3, _survey_view),)),
     ActionDef("wifi.view", ("TAB",), "Wi-Fi", 6, "Networks / stations",
               "Switch the table between access points and the stations seen with them (needs frame capture).",
               lambda app, key: app._wifi_toggle_view(), eligible=_survey_view,
-              visible=lambda c: _survey_view(c) and c.profile.key == "mediatek",
-              footer=(hint("Tab", "stations", 4, lambda c: _survey_view(c) and c.profile.key == "mediatek"),)),
+              visible=lambda c: _survey_view(c) and c.profile.monitor_hop,
+              footer=(hint("Tab", "stations", 4, lambda c: _survey_view(c) and c.profile.monitor_hop),)),
     ActionDef("ble.select", ("UP", "DOWN", "PGUP", "PGDN", "HOME", "END"), "Decoders", 5, "Select device",
               "Move through the listed Bluetooth devices; Page keys move a screen, Home/End choose the ends.",
               lambda app, key: app._bluetooth_select(key), eligible=_bluetooth_view, visible=never,
@@ -1353,8 +1356,8 @@ def feature_groups(state, *, spectrum_style="flat", labels=True, map_mode=False,
             for group in GROUP_ORDER if any(action.group == group for action in visible)]
 
 
-def active_workflow(profile_key, mode):
-    profile = _profile(profile_key)
+def active_workflow(profile_key, mode, profile=None):
+    profile = profile if profile is not None else _profile(profile_key)
     context = Snapshot(profile=profile, mode=mode)
     return next((action.group for action in MAIN_ACTIONS
                  if available(action, context) and action.launch and action.visible(context) and value(action.active, context)), "Spectrum")
@@ -1368,15 +1371,18 @@ def _profile(key):
     return {"ac1200": AC1200_PROFILE, "aiov2": AIOV2_PROFILE, "c5": C5_PROFILE}[key]
 
 
-def mode_keys(profile_key, mode, *, wifi_enabled=False, receiver_profiles=()):
-    context = Snapshot(profile=_profile(profile_key), mode=mode, wifi_enabled=wifi_enabled,
+def mode_keys(profile_key, mode, *, wifi_enabled=False, receiver_profiles=(), profile=None):
+    # ``profile`` overrides the key lookup for profile variants that share a
+    # key (the AC1200's scan and monitor contracts are both "ac1200").
+    profile = profile if profile is not None else _profile(profile_key)
+    context = Snapshot(profile=profile, mode=mode, wifi_enabled=wifi_enabled,
                        receiver_profiles=receiver_profiles)
     groups = []
     for group in GROUP_ORDER:
         keys = [action.key for action in MAIN_ACTIONS if available(action, context) and action.group == group and action.launch and action.visible(context)]
         if keys:
             groups.append(("/".join(keys), group))
-    workflow = active_workflow(profile_key, mode)
+    workflow = active_workflow(profile_key, mode, profile)
     active = next(item for item in groups if item[1] == workflow)
     return [("/", "Menu"), active, *(item for item in groups if item != active)], active[0]
 
@@ -1384,8 +1390,8 @@ def mode_keys(profile_key, mode, *, wifi_enabled=False, receiver_profiles=()):
 def context_keys(profile_key, mode, *, spectrum_style="flat", show_spectrum=True,
                  airband=False, map_mode=False, width=124, paused=False,
                  muted=False, ble_hop=True, continuous=False, recording=False, wifi_enabled=False,
-                 receiver_profiles=()):
-    context = Snapshot(profile=_profile(profile_key), mode=mode,
+                 receiver_profiles=(), profile=None):
+    context = Snapshot(profile=profile if profile is not None else _profile(profile_key), mode=mode,
                        owner="airband" if mode == "ADSB" and airband else "vtx" if mode == "VTX" else "main",
                        spectrum_style=spectrum_style, show_spectrum=show_spectrum, map_mode=map_mode,
                        width=width, paused=paused, muted=muted, ble_hop=ble_hop,

@@ -256,6 +256,7 @@ class State:
     # scan; the monitor reader of a snapshot session fills both from frames.
     wifi_details: dict = field(default_factory=dict)
     wifi_clients: dict = field(default_factory=dict)
+    wifi_handshakes: dict = field(default_factory=dict)
     wifi_monitor: dict = field(default_factory=dict)
     wifi_channel_mhz: int = 0           # control channel the hop is on now
     # Independent host Bluetooth observer; never merge its dBm reports with

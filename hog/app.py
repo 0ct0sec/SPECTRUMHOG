@@ -156,8 +156,9 @@ class App(WorkspaceViews):
         self._wifi_scroll = 0
         self._wifi_page = 5          # rows the last survey table showed
         self._wifi_table = None      # last drawn table bounds and row identities
-        self._wifi_view = "networks" # or "stations", with Tab, while frames are captured
+        self._wifi_view = "networks" # or "stations" or "handshakes"; Tab cycles while frames are captured
         self._station_selected = None
+        self._handshake_selected = None
         self._ble_selected = None    # (address, random) of the highlighted Bluetooth row
         self._ble_scroll = 0
         self._ble_page = 5
@@ -489,6 +490,8 @@ class App(WorkspaceViews):
                 if left <= col < left + width and 0 <= row - top < len(identities):
                     if self._wifi_view == "stations":
                         self._station_selected = identities[row - top]
+                    elif self._wifi_view == "handshakes":
+                        self._handshake_selected = identities[row - top]
                     else:
                         self._wifi_selected = identities[row - top]
             return
@@ -701,7 +704,7 @@ class App(WorkspaceViews):
                      "Data: decoded Wi-Fi frames and driver RSSI in dBm" if monitor else
                      "Data: decoded Wi-Fi advertisements and driver RSSI in dBm",
                      *observers,
-                     "Stations come from received frames; spectrum and video need the snapshot session." if monitor else
+                     "Stations come from received frames. EAPOL handshakes do too, and keep only the message, replay counter, descriptor and flags; nonces, MICs and key data are not kept. Spectrum and video need the snapshot session." if monitor else
                      "Spectrum and video need the snapshot session; stations need it or --monitor.",
                      *(("Other receivers: %s (F3 switches; managed mode is restored first)" % ", ".join(
                          p.key for p in receiver_profiles if p.key != profile.key),)
@@ -1931,6 +1934,7 @@ class App(WorkspaceViews):
             devices = {key: dict(device) for key, device in bluetooth_devices.items()}
             ble_packets = s.bt_packets if host_bluetooth else s.ble_packets
             wifi_details, wifi_clients = dict(s.wifi_details), dict(s.wifi_clients)
+            wifi_handshakes = dict(s.wifi_handshakes)
             wifi_monitor, wifi_hop_mhz = dict(s.wifi_monitor), s.wifi_channel_mhz
             survey_channel = s.survey_channel
             bt_status, lora_summary = dict(s.bt_status), dict(s.lora)
@@ -2036,6 +2040,7 @@ class App(WorkspaceViews):
                  "FM": "FM AUDIO %s" % widgets.fmt_mhz(centre, profile.frequency_digits)}.get(mode, mode)
         if list_view:
             title = ("BLUETOOTH LE" if mode == "BLE" else
+                     "WI-FI HANDSHAKES" if self._wifi_view == "handshakes" and wifi_monitor else
                      "WI-FI STATIONS" if self._wifi_view == "stations" and wifi_monitor else
                      "WI-FI NETWORKS" if wifi_monitor else "WI-FI SURVEY")
         if mode in VOICE_MODES:
@@ -2051,8 +2056,10 @@ class App(WorkspaceViews):
         if list_view and mode == "BLE":
             right = "%d device%s" % (len(devices), "" if len(devices) == 1 else "s")
         elif list_view and wifi_monitor:
-            right = ("PAUSED" if paused else "HOLD" if survey_channel else "HOPPING") + "  %d network%s  %d station%s" % (
-                len(aps), "" if len(aps) == 1 else "s", len(wifi_clients), "" if len(wifi_clients) == 1 else "s")
+            right = ("PAUSED" if paused else "HOLD" if survey_channel else "HOPPING") + (
+                "  %d network%s  %d station%s  %d handshake%s" % (
+                    len(aps), "" if len(aps) == 1 else "s", len(wifi_clients), "" if len(wifi_clients) == 1 else "s",
+                    len(wifi_handshakes), "" if len(wifi_handshakes) == 1 else "s"))
         elif list_view:
             right = "SCANNING" if survey_running else "%d network%s" % (len(aps), "" if len(aps) == 1 else "s")
         if "HF_DIRECT" in radio_caps and mode == "LIVE" and centre < 28.8 and not paused:
@@ -2091,7 +2098,8 @@ class App(WorkspaceViews):
         elif list_view:
             self._wf_pending = self._wf_pending_time = None
             self._draw_wifi(ix, iy, iw, ih, aps, connected, survey_running, survey_time, survey_scope, err,
-                            details=wifi_details, clients=wifi_clients, monitor=wifi_monitor,
+                            details=wifi_details, clients=wifi_clients, handshakes=wifi_handshakes,
+                            monitor=wifi_monitor,
                             hop_mhz=wifi_hop_mhz, held=bool(survey_channel) and profile.monitor_hop)
         elif mode == "BLE":
             self._wf_pending = None

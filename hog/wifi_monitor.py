@@ -20,7 +20,7 @@ import time
 from . import dot11
 from .proto import clean_text
 
-SNAPLEN = 1600          # whole beacons with their elements; data payloads are cut
+SNAPLEN = 1600          # whole beacons, and EAPOL headers; encrypted payloads are not read
 LINKTYPE_RADIOTAP = 127
 PUBLISH_S = 0.5
 RETRY_S = 3.0
@@ -113,6 +113,7 @@ class MonitorWorker(threading.Thread):
             s.aps = rows
             s.wifi_details = details
             s.wifi_clients = stations
+            s.wifi_handshakes = self.observatory.handshakes()
             s.survey_time = time.time()
             s.wifi_monitor = {**s.wifi_monitor, "running": True, "error": "",
                               "frames": self.observatory.frames, "rate": rate,

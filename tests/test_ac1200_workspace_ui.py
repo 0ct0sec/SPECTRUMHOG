@@ -84,6 +84,7 @@ class ScanDetailTests(unittest.TestCase):
         self.assertEqual((first["stations"], first["utilisation"], first["country"], first["dtim"]), (4, 20, "PL", 3))
         self.assertEqual((first["interval_tu"], first["uptime_s"], first["roaming"], first["source"]),
                          (100, 172800.0, "v", "scan"))
+        self.assertEqual((first["ptksa_replay"], first["gtksa_replay"], first["basic_rates"][:2]), (16, 1, [6.0, 12.0]))
         second = details[("02:aa:bb:cc:00:02", 2437)]
         self.assertEqual((second["security"], second["standards"], second["stations"]), ("Open", ["b"], None))
         self.assertEqual(ac1200.parse_scan_details("garbage\n\tfreq: x\n"), {})
@@ -171,6 +172,25 @@ class WorkspaceViewTests(unittest.TestCase):
         self.assertIn("none seen (probing or between networks)", text)
         app.handle_key("ESC")
         self.assertIsNone(app.panel)
+        app.handle_key("TAB")
+        self.assertEqual(app._wifi_view, "handshakes")
+        self.assertIn("No EAPOL frames heard yet.", self.text(app))
+        app.state.wifi_handshakes = {("02:aa:bb:cc:00:01", "0c:11:22:33:44:55"): {
+            "bssid": "02:aa:bb:cc:00:01", "station": "0c:11:22:33:44:55", "state": "4-way",
+            "summary": "M1/M2 at 5, M3/M4 at 6", "messages": ("M1", "M2", "M3", "M4"),
+            "replay": 6, "count": 4, "first": time.time() - 8, "last": time.time() - 1,
+            "mhz": 5500, "signal": -60.0, "from_ap": False, "heard_station": True,
+            "descriptor": "CCMP v2", "key_len": 16, "flags": ("pairwise", "mic", "secure"),
+            "key_data": 0, "eap": ("response identity alice",), "log": (), "phy": "", "antennas": ()}}
+        text = self.text(app)
+        self.assertIn("WI-FI HANDSHAKES", text)
+        self.assertIn("4-way", text)
+        self.assertIn("M1/M2 at 5, M3/M4 at 6", text)
+        self.assertIn("nonces and key data are not kept", text)
+        app.handle_key("ENTER")
+        self.assertIn("Not kept", self.text(app))
+        self.assertIn("nonces, MICs, key data and PMKIDs", self.text(app))
+        app.handle_key("ESC")
         app.handle_key("TAB")
         self.assertEqual(app._wifi_view, "networks")
 
@@ -394,7 +414,7 @@ class WorkspaceViewTests(unittest.TestCase):
         self.assertFalse(wifi.spectrum)
         self.assertTrue(actions.Snapshot(MEDIATEK_PROFILE, mode="PANO").spectrum)
         reference = markdown("mediatek")
-        for expected in ("Hold / hop channel", "Networks / stations", "Bluetooth LE devices", "Device details",
+        for expected in ("Hold / hop channel", "Networks / stations / handshakes", "Bluetooth LE devices", "Device details",
                          "2.4 GHz panorama"):
             self.assertIn(expected, reference)
 

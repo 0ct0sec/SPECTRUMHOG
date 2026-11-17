@@ -101,15 +101,29 @@ def join_fit(parts, width: int, sep: str = " | ") -> str:
 
 
 def frame_text(entry: dict) -> str:
-    """PHY generation, width and rate of the last frame that carried them."""
-    parts = []
-    if entry.get("phy"):
-        parts.append(entry["phy"])
-    if entry.get("width"):
-        parts.append("%d MHz" % entry["width"])
-    if entry.get("rate") is not None:
-        parts.append("%g Mb/s" % entry["rate"])
-    return "last frame " + ", ".join(parts) if parts else ""
+    """PHY generation, width, MCS and rate of the last frame that carried them."""
+    text = dot11.radio_text(entry)
+    return "last frame " + text if text else ""
+
+
+def _tab_target(view: str) -> str:
+    return {"networks": "stations", "stations": "handshakes", "handshakes": "networks"}.get(view, "stations")
+
+
+def _by_station(handshakes):
+    """The furthest exchange heard for each station."""
+    best = {}
+    for item in (handshakes or {}).values():
+        mac = item.get("station")
+        if not mac:
+            continue
+        current = best.get(mac)
+        if current is None or _HANDSHAKE_RANK.get(item.get("state"), 9) < _HANDSHAKE_RANK.get(current.get("state"), 9):
+            best[mac] = item
+    return best
+
+
+_HANDSHAKE_RANK = {"4-way": 0, "M1-M3": 1, "mixed": 2, "group": 3, "partial": 4, "EAP": 5, "seen": 6}
 
 
 def hold_hint(held: bool, channel, wide: bool) -> str:
@@ -146,6 +160,16 @@ def station_summary(station: dict, names: dict, now: float):
     tail.append("%d frames, %d sent" % (station.get("frames", 0), station.get("sent", 0)))
     if now and station.get("last"):
         tail.append("last %s ago" % age_text(now - station["last"]))
+    client = station.get("client") or {}
+    standard = dot11.standard_label(client.get("standards") or ())
+    if standard:
+        tail.append(standard + (" %dx%d" % (client["streams"], client["streams"]) if client.get("streams") else ""))
+    if station.get("pm"):
+        tail.append("power save")
+    if station.get("retries"):
+        tail.append("%d retried" % station["retries"])
+    if station.get("auth"):
+        tail.append(station["auth"])
     if station.get("probes"):
         tail.append("asked for " + ", ".join(station["probes"]))
     return head, tail
@@ -173,6 +197,13 @@ class WorkspaceViews:
         step = {"UP": -1, "DOWN": 1, "PGUP": -page, "PGDN": page, "HOME": -count, "END": count}[key]
         return max(0, min(count - 1, index + step))
 
+    def _handshake_rows(self, handshakes=None):
+        if handshakes is None:
+            with self.lock:
+                handshakes = dict(self.state.wifi_handshakes)
+        return sorted(handshakes.values(), key=lambda item: (
+            _HANDSHAKE_RANK.get(item.get("state"), 9), -(item.get("last") or 0), item.get("station") or ""))
+
     def _wifi_select(self, key):
         if self._wifi_view == "stations":
             rows = self._wifi_station_rows()
@@ -181,6 +212,14 @@ class WorkspaceViews:
             names = [row["mac"] for row in rows]
             index = names.index(self._station_selected) if self._station_selected in names else 0
             self._station_selected = names[self._list_step(key, len(rows), index, max(1, self._wifi_page))]
+            return
+        if self._wifi_view == "handshakes":
+            rows = self._handshake_rows()
+            if not rows:
+                return
+            names = [(row["bssid"], row["station"]) for row in rows]
+            index = names.index(self._handshake_selected) if self._handshake_selected in names else 0
+            self._handshake_selected = names[self._list_step(key, len(rows), index, max(1, self._wifi_page))]
             return
         rows = self._wifi_rows()
         self._select_wifi(rows)
@@ -194,12 +233,16 @@ class WorkspaceViews:
         with self.lock:
             monitored = bool(self.state.wifi_monitor)
         if self._wifi_view == "networks" and not monitored:
-            self.say("Stations need frame capture: start the snapshot session (see docs)", 3.5)
+            self.say("Stations and handshakes need frame capture: start the snapshot session (see docs)", 3.5)
             return
-        self._wifi_view = "stations" if self._wifi_view == "networks" else "networks"
+        self._wifi_view = _tab_target(self._wifi_view)
         self._workspace_pointer = None
 
     def _wifi_selected_mhz(self):
+        if self._wifi_view == "handshakes":
+            with self.lock:
+                entry = self.state.wifi_handshakes.get(self._handshake_selected)
+            return int(entry["mhz"]) if entry and entry.get("mhz") else None
         if self._wifi_view == "stations":
             with self.lock:
                 station = self.state.wifi_clients.get(self._station_selected)
@@ -227,6 +270,24 @@ class WorkspaceViews:
                  else "Passive scan requested at %d MHz" % mhz)
 
     def _open_wifi_details(self):
+        if self._wifi_view == "handshakes":
+            identity = self._handshake_selected
+            if identity is None:
+                self.say("No handshake selected")
+                return
+
+            def lines():
+                with self.lock:
+                    entry = self.state.wifi_handshakes.get(identity)
+                    entry = dict(entry) if entry is not None else None
+                    aps = list(self.state.aps)
+                    stations = list(self.state.wifi_clients.values())
+                if entry is None:
+                    return ["%s / %s is no longer listed." % identity]
+                return ["%-10s %s" % (label, value) if label else "           " + value
+                        for label, value in dot11.handshake_lines(entry, aps, stations, time.time())]
+            self.open_details("HANDSHAKE", lines)
+            return
         if self._wifi_view == "stations":
             address = self._station_selected
             if address is None:
@@ -237,9 +298,12 @@ class WorkspaceViews:
                 with self.lock:
                     station = self.state.wifi_clients.get(address)
                     aps = list(self.state.aps)
+                    caught = next((item for item in self.state.wifi_handshakes.values()
+                                   if item.get("station") == address), None)
                 if station is None:
                     return ["%s is no longer listed (not seen for five minutes)." % address]
-                return ["%-9s %s" % (label, value) for label, value in dot11.station_lines(station, aps, time.time())]
+                return ["%-9s %s" % (label, value) for label, value in dot11.station_lines(
+                    station, aps, time.time(), caught)]
             self.open_details("STATION", lines)
             return
         rows = self._wifi_rows()
@@ -254,13 +318,14 @@ class WorkspaceViews:
                 ap = next((ap for ap in self.state.aps if (ap[0], ap[1]) == identity), None)
                 details = dict(self.state.wifi_details.get(identity, {}))
                 stations = list(self.state.wifi_clients.values())
+                caught = [item for item in self.state.wifi_handshakes.values() if item.get("bssid") == identity[0]]
             if ap is None:
                 return ["%s on %d MHz is no longer listed." % identity]
             if not details:
                 return ["%-9s %s" % row for row in dot11.network_lines(ap, {}, (), time.time())] + [
                     "", "No further details were decoded for this network."]
             return ["%-9s %s" % (label, value) if label else "          " + value
-                    for label, value in dot11.network_lines(ap, details, stations, time.time())]
+                    for label, value in dot11.network_lines(ap, details, stations, time.time(), caught)]
         self.open_details("NETWORK", lines)
 
     def _bluetooth_rows(self, devices=None):
@@ -307,14 +372,15 @@ class WorkspaceViews:
 
     # ---------------------------------------------------------------- Wi-Fi
     def _draw_wifi(self, x, y, w, h, aps, connected, running, sampled, scope, error, *,
-                   details=None, clients=None, monitor=None, hop_mhz=0, held=False):
-        """Networks (or, with Tab, stations) as a selectable table; never a spectrum."""
+                   details=None, clients=None, handshakes=None, monitor=None, hop_mhz=0, held=False):
+        """Networks, or with Tab stations and then EAPOL handshakes. Never a spectrum."""
         scr = self.scr
-        details, clients, monitor = details or {}, clients or {}, monitor or {}
+        details, clients, handshakes = details or {}, clients or {}, handshakes or {}
+        monitor = monitor or {}
         capturing = bool(monitor)
         self._wifi_table = None
         self._select_wifi(aps)
-        if self._wifi_view == "stations" and not capturing:
+        if self._wifi_view in ("stations", "handshakes") and not capturing:
             self._wifi_view = "networks"
         age = max(0, int(time.time() - sampled)) if sampled else None
         counts = {}
@@ -327,6 +393,8 @@ class WorkspaceViews:
             parts = ["%d network%s | %d station%s" % (len(aps), "" if len(aps) == 1 else "s",
                                                       len(clients), "" if len(clients) == 1 else "s"),
                      "%.0f frames/s" % monitor.get("rate", 0.0)]
+            if handshakes:
+                parts.append("%d handshake%s" % (len(handshakes), "" if len(handshakes) == 1 else "s"))
         else:
             if age is None:
                 saved = "no completed scan"
@@ -364,7 +432,10 @@ class WorkspaceViews:
             status, colour = "Waiting for the first passive scan; 5 scans with the saved settings.", theme.YELLOW
         scr.put(x + 1, y + 1, fit_text(clean_text(status, 400), max(1, w - 2)), colour, maxw=w - 2)
         if self._wifi_view == "stations":
-            self._draw_stations(x, y, w, h, aps, clients, held=held)
+            self._draw_stations(x, y, w, h, aps, clients, handshakes, held=held)
+            return
+        if self._wifi_view == "handshakes":
+            self._draw_handshakes(x, y, w, h, aps, clients, handshakes, held=held)
             return
         wide, medium, counted = w >= 96, w >= 75, w >= 52
         if wide:
@@ -453,7 +524,7 @@ class WorkspaceViews:
                 scr.put(x + w - 10, row, level_bar(rssi), fg if selected else
                         theme.LIME if rssi >= -60 else theme.YELLOW if rssi >= -75 else theme.DIM, bg)
         if summary_rows:
-            self._draw_network_summary(x, bottom, w, aps, details, clients)
+            self._draw_network_summary(x, bottom, w, aps, details, clients, handshakes)
         if layout is not None:
             self._draw_wifi_strip(x, bottom + summary_rows, w, layout)
         parts = []
@@ -464,7 +535,7 @@ class WorkspaceViews:
             parts.append("Enter details")
             if capturing:
                 parts.append(hold_hint(held, channel, w >= 60))
-                parts.append("Tab stations")
+                parts.append("Tab " + _tab_target(self._wifi_view))
             else:
                 parts.append("t scans ch %s (%d MHz)" % (channel or "--", self._wifi_selected[1])
                              if w >= 60 else "t scan ch %s" % (channel or "--"))
@@ -473,7 +544,7 @@ class WorkspaceViews:
         parts.append("S scope" if capturing else "W list  S settings" if w >= 60 else "W list")
         scr.put(x + 1, y + h - 1, " | ".join(parts), theme.DIM, maxw=w - 2)
 
-    def _draw_network_summary(self, x, y, w, aps, details, clients):
+    def _draw_network_summary(self, x, y, w, aps, details, clients, handshakes=None):
         """Two rows about the highlighted network, so the table needs no detour."""
         scr = self.scr
         ap = next((ap for ap in aps if self._wifi_identity(ap) == self._wifi_selected), None)
@@ -520,15 +591,23 @@ class WorkspaceViews:
             second.append("Remote ID " + remoteid.summary(info["remote_id"]))
         if info.get("dji"):
             second.append("DJI drone ID element")
+        if info.get("bss_color") is not None:
+            second.append("color %d" % info["bss_color"])
+        if info.get("features"):
+            second.append(", ".join(list(info["features"])[:4]))
+        caught = [item for item in (handshakes or {}).values() if item.get("bssid") == ap[0]]
+        if caught:
+            second.append("%d handshake%s" % (len(caught), "" if len(caught) == 1 else "s"))
         if not info:
             second.append("no details decoded for this network")
         width = max(1, w - 2)
         scr.put(x + 1, y, clean_text(join_fit(first, width, " · "), 240), theme.VALUE, maxw=width)
         scr.put(x + 1, y + 1, clean_text(join_fit(second, width, " · "), 240), theme.TEXT, maxw=width)
 
-    def _draw_stations(self, x, y, w, h, aps, clients, held=False):
+    def _draw_stations(self, x, y, w, h, aps, clients, handshakes=None, held=False):
         scr = self.scr
         rows = self._wifi_station_rows(clients)
+        caught = _by_station(handshakes)
         names = {ap[0]: ap[4] or "(hidden)" for ap in aps}
         addresses = [row["mac"] for row in rows]
         if self._station_selected not in addresses:
@@ -574,9 +653,13 @@ class WorkspaceViews:
             network = names.get(station.get("bssid"), station.get("bssid") or "--")
             age = age_text(now - station["last"])
             if wide:
+                asked = clean_text(", ".join(station.get("probes", ())), 40)
+                state = (caught.get(station["mac"]) or {}).get("state")
+                if state:
+                    asked = (asked + "  " + state).strip()
                 line = "%-17s %s %5s %6d %4s  %-14s %-22s %s" % (
                     station["mac"], dbm, station.get("mhz") or "--", station["frames"], age,
-                    clean_text(vendor, 14), clean_text(network, 22), clean_text(", ".join(station.get("probes", ())), 60))
+                    clean_text(vendor, 14), clean_text(network, 22), asked)
             elif medium:
                 line = "%-17s %s %5s %4s  %-18s %s" % (station["mac"], dbm, station.get("mhz") or "--", age,
                                                       clean_text(network, 18), clean_text(vendor, 20))
@@ -593,6 +676,9 @@ class WorkspaceViews:
         if summary_rows:
             chosen = next((row for row in rows if row["mac"] == self._station_selected), None)
             head, tail = station_summary(chosen, names, now) if chosen is not None else ([], [])
+            if chosen is not None and caught.get(chosen["mac"]):
+                item = caught[chosen["mac"]]
+                tail.append("%s %s" % (item.get("state") or "EAPOL", " ".join(item.get("messages") or ())))
             width = max(1, w - 2)
             scr.put(x + 1, bottom, clean_text(join_fit(head, width, " · "), 240), theme.VALUE, maxw=width)
             scr.put(x + 1, bottom + 1, clean_text(join_fit(tail, width, " · "), 240), theme.TEXT, maxw=width)
@@ -605,6 +691,106 @@ class WorkspaceViews:
         if not held and self._station_selected:
             chosen = next((row for row in rows if row["mac"] == self._station_selected), None)
             if chosen and chosen.get("mhz"):
+                channel = frequency_channel(int(chosen["mhz"]))[1]
+        parts += ["Enter details", hold_hint(held, channel, w >= 60), "Tab " + _tab_target("stations")]
+        scr.put(x + 1, y + h - 1, " | ".join(parts), theme.DIM, maxw=w - 2)
+
+    def _draw_handshakes(self, x, y, w, h, aps, clients, handshakes, held=False):
+        """EAPOL exchanges. A row is headers only: no nonces, MICs or key data."""
+        scr = self.scr
+        rows = self._handshake_rows(handshakes)
+        names = {ap[0]: ap[4] or "(hidden)" for ap in aps}
+        vendors = {station["mac"]: station.get("vendor") or "" for station in clients.values()}
+        keys = [(row["bssid"], row["station"]) for row in rows]
+        if self._handshake_selected not in keys:
+            self._handshake_selected = keys[0] if keys else None
+            self._wifi_scroll = 0
+        wide, medium = w >= 100, w >= 72
+        if wide:
+            header = "%-8s %-17s %-18s %-14s %6s %4s  %s" % (
+                "STATE", "STATION", "NETWORK", "MESSAGES", "REPLAY", "AGE", "dBm")
+        elif medium:
+            header = "%-8s %-17s %-16s %4s  %s" % ("STATE", "STATION", "NETWORK", "AGE", "MESSAGES")
+        else:
+            header = "%-8s %-17s  %s" % ("STATE", "STATION", "NETWORK")
+        scr.put(x + 1, y + 2, header, theme.LABEL, None, True, maxw=w - 2)
+        top = y + 3
+        if h >= 12:
+            scr.hline(x + 1, top, w - 2, "─", theme.GRID)
+            top += 1
+        summary_rows = 2 if h >= 16 and w >= 60 and rows else 0
+        bottom = y + h - 1 - summary_rows
+        visible = max(1, bottom - top)
+        self._wifi_page = visible
+        index = keys.index(self._handshake_selected) if self._handshake_selected in keys else 0
+        self._wifi_scroll = self._scroll_to(self._wifi_scroll, index, len(rows), visible)
+        if not rows:
+            scr.put(x + 1, top, "No EAPOL frames heard yet.", theme.DIM, maxw=w - 2)
+            if visible > 1:
+                scr.put(x + 1, top + 1, "A handshake is visible only while its channel is heard. t holds one channel.",
+                        theme.DIM, maxw=w - 2)
+        now = time.time()
+        shown = rows[self._wifi_scroll:self._wifi_scroll + visible]
+        self._wifi_table = (x + 1, top, w - 2, tuple((row["bssid"], row["station"]) for row in shown))
+        colours = {"4-way": theme.LIME, "M1-M3": theme.YELLOW, "mixed": theme.YELLOW,
+                   "partial": theme.YELLOW, "group": theme.TEXT, "EAP": theme.CYAN}
+        for offset, entry in enumerate(shown):
+            selected = (entry["bssid"], entry["station"]) == self._handshake_selected
+            signal = entry.get("signal")
+            level = colours.get(entry.get("state"), theme.TEXT)
+            fg, bg = (theme.SELECT_FG, theme.SELECT_BG) if selected else (level, None)
+            network = names.get(entry.get("bssid"), entry.get("bssid") or "--")
+            age = age_text(now - entry["last"]) if entry.get("last") else "--"
+            messages = " ".join(entry.get("messages") or ()) or (entry.get("eap") or ("",))[-1]
+            dbm = "%4.0f" % signal if signal is not None else "  --"
+            replay = entry.get("replay")
+            if wide:
+                line = "%-8s %-17s %-18s %-14s %6s %4s  %s" % (
+                    clean_text(entry.get("state") or "--", 8), entry["station"], clean_text(network, 18),
+                    clean_text(messages, 14), replay if replay is not None else "--", age, dbm)
+            elif medium:
+                line = "%-8s %-17s %-16s %4s  %s" % (
+                    clean_text(entry.get("state") or "--", 8), entry["station"], clean_text(network, 16),
+                    age, clean_text(messages, 30))
+            else:
+                line = "%-8s %-17s  %s" % (clean_text(entry.get("state") or "--", 8), entry["station"],
+                                           clean_text(network, 20))
+            row = top + offset
+            if selected:
+                scr.fill(x + 1, row, w - 2, 1, " ", fg, bg)
+                scr.put(x, row, ">", fg, bg, True)
+            scr.put(x + 1, row, line, fg, bg, selected, maxw=w - 2)
+        if summary_rows and self._handshake_selected in keys:
+            chosen = rows[index]
+            vendor = vendors.get(chosen["station"])
+            head = [chosen.get("state") or "seen", names.get(chosen["bssid"], chosen["bssid"])]
+            if vendor:
+                head.append(vendor)
+            if chosen.get("summary"):
+                head.append(chosen["summary"])
+            tail = []
+            if chosen.get("descriptor"):
+                tail.append(chosen["descriptor"])
+            if chosen.get("flags"):
+                tail.append(" ".join(chosen["flags"]))
+            if chosen.get("eap"):
+                tail.append(chosen["eap"][-1])
+            tail.append("%d EAPOL" % chosen.get("count", 0))
+            if not chosen.get("heard_station"):
+                tail.append("station's EAPOL not heard")
+            tail.append("nonces and key data are not kept")
+            width = max(1, w - 2)
+            scr.put(x + 1, bottom, clean_text(join_fit(head, width, " · "), 240), theme.VALUE, maxw=width)
+            scr.put(x + 1, bottom + 1, clean_text(join_fit(tail, width, " · "), 240), theme.TEXT, maxw=width)
+        parts = []
+        if rows and len(rows) > visible:
+            parts.append("%d/%d" % (index + 1, len(rows)))
+        complete = sum(1 for row in rows if row.get("state") == "4-way")
+        parts.append("%d 4-way, %d total" % (complete, len(rows)) if w >= 60 else "%d EAPOL" % len(rows))
+        channel = ""
+        if not held and self._handshake_selected in keys:
+            chosen = rows[index]
+            if chosen.get("mhz"):
                 channel = frequency_channel(int(chosen["mhz"]))[1]
         parts += ["Enter details", hold_hint(held, channel, w >= 60), "Tab networks"]
         scr.put(x + 1, y + h - 1, " | ".join(parts), theme.DIM, maxw=w - 2)

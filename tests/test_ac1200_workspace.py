@@ -510,9 +510,13 @@ def management(subtype, addr1, addr2, addr3, body=b""):
     return struct.pack("<HH", subtype << 4, 0) + addr1 + addr2 + addr3 + b"\0\0" + body
 
 
-def data_frame(addr1, addr2, addr3, *, to_ds=False, from_ds=False, subtype=8):
+def data_frame(addr1, addr2, addr3, *, to_ds=False, from_ds=False, subtype=8, payload=None, protected=False):
     control = 0x08 | subtype << 4 | (0x100 if to_ds else 0) | (0x200 if from_ds else 0)
-    return struct.pack("<HH", control, 0) + addr1 + addr2 + addr3 + b"\0\0" + b"\0\0" + bytes(8)
+    if protected:
+        control |= 0x4000
+    qos = b"\0\0" if subtype & 8 else b""
+    body = bytes(8) if payload is None else payload
+    return struct.pack("<HH", control, 0) + addr1 + addr2 + addr3 + b"\0\0" + qos + body
 
 
 class Dot11Tests(unittest.TestCase):
@@ -706,6 +710,96 @@ class Dot11Tests(unittest.TestCase):
         details = dot11.parse_elements(beacon_body(b"", extra=rid)[12:], privacy=True, near_mhz=2437)
         self.assertEqual(details["remote_id"]["id"], "WIFI-DRONE")
         self.assertTrue(dot11.parse_elements(element(0, b"x") + element(221, b"\x26\x37\x12\x10\x00"))["dji"])
+
+    def test_beacon_features_rates_and_station_association_are_kept(self):
+        wps = (b"\x10\x21\x00\x04" + b"Acme" + b"\x10\x23\x00\x04" + b"Barn" + b"\x10\x11\x00\x03" + b"AP1"
+               + b"\x10\x12\x00\x02\x00\x04")
+        he_mac = bytes([0x06]) + bytes(5)
+        he_phy = bytes(11)
+        he_mcs = struct.pack("<H", 0xFFFA) + bytes(4)
+        elements = (element(1, b"\x8c\x12") + element(35, bytes([17, 0])) + element(42, bytes([0x03]))
+                    + element(244, bytes([0x60])) + element(255, bytes([36, 0x0A]) + bytes(5))
+                    + element(221, b"\x00\x50\xf2\x02\x01\x01\x80")
+                    + element(221, b"\x00\x50\xf2\x04" + wps))
+        info = dot11.parse_elements(beacon_body(extra=elements)[12:], privacy=True, near_mhz=5500)
+        self.assertIn("SAE-H2E", info["features"])
+        self.assertIn("SAE-PK", info["features"])
+        self.assertIn("WMM", info["features"])
+        self.assertIn("U-APSD", info["features"])
+        self.assertEqual(info["bss_color"], 0x0A)
+        self.assertEqual(info["tx_power"], 17)
+        self.assertEqual((info["wps_vendor"], info["wps_model"], info["wps_device"]), ("Acme", "Barn", "AP1"))
+        text = "\n".join("%s %s" % row for row in dot11.network_lines(
+            ("02:aa:bb:cc:00:01", 5500, -40.0, 80, "hangar"), info))
+        self.assertIn("6* 9 12* 18", text)
+        self.assertIn("Acme Barn AP1", text)
+        self.assertIn("BSS color 10", text)
+        self.assertIn("17 dBm", text)
+        obs = dot11.Observatory()
+        obs.packet(radiotap() + management(8, BROADCAST, AP, AP, beacon_body()), 1.0)
+        ht = b"\xef\x09\x17" + b"\xff\xff\x00\x00" + bytes(19)
+        rsn = (b"\x01\x00" + b"\x00\x0f\xac\x04" + b"\x01\x00\x00\x0f\xac\x04"
+               + b"\x01\x00\x00\x0f\xac\x08" + b"\x80\x00")
+        assoc = struct.pack("<HH", 0x0411, 20) + element(0, b"hangar") + element(45, ht) + element(48, rsn)
+        assoc += element(33, bytes([5, 15])) + element(36, bytes([36, 4]))
+        obs.packet(radiotap(5500, -61) + management(0, AP, STA, AP, assoc), 2.0)
+        obs.packet(radiotap(5500, -50) + management(1, STA, AP, AP, struct.pack("<HHH", 0x0011, 0, 5)), 2.5)
+        station = obs.publish()[2]["0c:11:22:33:44:55"]
+        self.assertEqual(station["client"]["security"], "WPA3")
+        self.assertIn("n", station["client"]["standards"])
+        self.assertEqual((station["client"]["power_min"], station["client"]["power_max"]), (5, 15))
+        self.assertEqual(station["listen_tu"], 20)
+        self.assertEqual((station["assoc"], station["aid"]), ("associated", 5))
+        lines = "\n".join(value for _, value in dot11.station_lines(station, obs.publish()[0], 3.0))
+        self.assertIn("WPA3", lines)
+        self.assertIn("5 to 15 dBm", lines)
+        self.assertIn("AID 5", lines)
+
+    def test_eapol_headers_are_listed_and_key_material_is_not_kept(self):
+        nonce, mic, secret = b"N" * 32, b"M" * 16, b"PMKID-SECRET-DATA"
+        frames = [
+            (True, 0x008A, 5), (False, 0x010A, 5), (True, 0x13CA, 6), (False, 0x030A, 6)]
+        obs = dot11.Observatory()
+        obs.packet(radiotap() + management(8, BROADCAST, AP, AP, beacon_body()), 1.0)
+        for index, (from_ap, info, replay) in enumerate(frames):
+            body = _eapol_key(info, replay, nonce, mic, secret if from_ap and info & 0x1000 else b"")
+            if from_ap:
+                frame = data_frame(STA, AP, STA, from_ds=True, subtype=0, payload=body)
+            else:
+                frame = data_frame(AP, STA, STA, to_ds=True, subtype=0, payload=body)
+            obs.packet(radiotap(5500, -58) + frame, 2.0 + index)
+        # An encrypted lookalike is not a handshake, and a group exchange is separate.
+        obs.packet(radiotap() + data_frame(AP, STA, STA, to_ds=True, subtype=0, payload=_eapol_key(0x010A, 9, nonce, mic, secret),
+                                           protected=True), 6.0)
+        eap = bytes([2, 7, 0, 10, 1]) + b"alice"
+        identity = b"\xaa\xaa\x03\x00\x00\x00\x88\x8e" + bytes([1, 0]) + struct.pack(">H", len(eap)) + eap
+        obs.packet(radiotap(5500, -58) + data_frame(AP, STA, STA, to_ds=True, subtype=0, payload=identity), 7.0)
+        found = obs.handshakes()
+        self.assertEqual(list(found), [("02:aa:bb:cc:00:01", "0c:11:22:33:44:55")])
+        entry = found[("02:aa:bb:cc:00:01", "0c:11:22:33:44:55")]
+        self.assertEqual(entry["state"], "4-way")
+        self.assertEqual(entry["summary"], "M1/M2 at 5, M3/M4 at 6")
+        self.assertEqual(entry["messages"], ("M1", "M2", "M3", "M4"))
+        self.assertEqual([item["key_data"] for item in entry["log"]], [0, 0, len(secret), 0])
+        self.assertEqual(entry["eap"], ("response identity alice",))
+        flat = repr(found)
+        for secret_text in (nonce, mic, secret):
+            self.assertNotIn(secret_text.decode(), flat)
+            self.assertNotIn(secret_text.hex(), flat)
+        lines = "\n".join("%s %s" % row for row in dot11.handshake_lines(entry, obs.publish()[0], obs.publish()[2].values(), 8.0))
+        self.assertIn("4-way (M1/M2 at 5, M3/M4 at 6)", lines)
+        self.assertIn("nonces, MICs, key data and PMKIDs", lines)
+        self.assertNotIn(secret.decode(), lines)
+        partial = dot11.Observatory()
+        partial.packet(radiotap() + data_frame(
+            STA, AP, STA, from_ds=True, subtype=0, payload=_eapol_key(0x008A, 1, nonce, mic, b"")), 1.0)
+        self.assertEqual(partial.handshakes()[("02:aa:bb:cc:00:01", "0c:11:22:33:44:55")]["state"], "partial")
+
+
+def _eapol_key(info, replay, nonce, mic, key_data):
+    key = bytes([2]) + struct.pack(">H", info) + struct.pack(">H", 16) + replay.to_bytes(8, "big")
+    key += nonce + bytes(16) + bytes(8) + bytes(8) + mic + struct.pack(">H", len(key_data)) + key_data
+    return b"\xaa\xaa\x03\x00\x00\x00\x88\x8e" + bytes([1, 3]) + struct.pack(">H", len(key)) + key
 
 
 def pcap(packets, linktype=127):

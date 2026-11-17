@@ -464,7 +464,7 @@ class MonitorViewTests(unittest.TestCase):
         self.assertIn("t holds ch 100", text)
         bar = text.splitlines()[-1]
         self.assertIn("t hold", bar)
-        self.assertIn("Tab networks", bar)
+        self.assertIn("Tab handshakes", bar)
         self.assertNotIn("W list", text)
         self.assertNotIn("Tab stations", bar)
 

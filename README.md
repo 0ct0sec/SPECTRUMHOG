@@ -410,8 +410,9 @@ and 6 GHz is outside this driver's tuning plan (the stock-driver survey
 covers it).
 
 **Bluetooth.** A passive LE scan on the card's own controller starts with
-the session (on the stock driver, the first time `4` opens), and the list
-keeps filling while other views are open.
+the session (a scan-only stock driver waits until `4` opens; a stock
+monitor listen starts the scan with the listen), and the list keeps
+filling while other views are open.
 The scan runs in `hog/hci_helper.py`, a standard-library relay started with
 `sudo -n python3 -I`; it sets passive scan parameters (extended scanning on
 1M and Coded PHY where the controller has it), copies report events to hog
@@ -524,8 +525,11 @@ observations and reports the error. It is not a continuous RF trace.
 
 For the continuous version in a default AIO/C5 session, press `F3` until the
 AC1200 is selected: the companion releases the interface, the card enters
-monitor mode, and the same tables fill live. Leaving that receiver restores
-managed mode. A standalone session that stays in monitor mode for the whole
+monitor mode, and the same tables fill live. That open also starts the
+card's passive Bluetooth scan, and the scan keeps running after you leave,
+because an idle controller is reset by Linux after about two minutes and
+the reset drops the USB device. A session that never selects the card
+sends the controller nothing. Leaving the receiver restores managed mode. A standalone session that stays in monitor mode for the whole
 run still uses `--radio ac1200 --monitor`. Either path hops the enabled
 2.4, 5 and 6 GHz channels (80 MHz blocks where they exist, about 15 ms per
 retune); `t` holds the selected channel as the control frequency inside

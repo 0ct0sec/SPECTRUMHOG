@@ -759,7 +759,11 @@ class Engine(threading.Thread):
         when its view first opens. The AC1200's controller stops answering
         after about two idle minutes and Linux then resets the whole USB
         device, which would take a snapshot session's receiver with it; a
-        controller that scans from the start is never idle.
+        controller that scans from the start is never idle. A stock monitor
+        that joins an AIO or C5 session is the same hazard once it is
+        selected, so opening that receiver starts the scan even when this
+        flag is false. The flag stays false there: a launch that never
+        selects the card sends the controller nothing.
         """
         if self.ident is not None:
             raise RuntimeError("configure observers once, before starting hog")
@@ -1913,6 +1917,17 @@ class Engine(threading.Thread):
             s.connected = True
             if self.receivers is not None:
                 s.receiver_status = "active: %s" % s.profile.key
+            watch_controller = s.profile.key == "ac1200" and s.profile.monitor_hop
+        if watch_controller and self._bluetooth_factory is not None:
+            # The MediaTek controller stops answering after about two idle
+            # minutes, and Linux then resets the whole USB device. Waiting
+            # for the Bluetooth view would let that happen during a listen.
+            # A dead relay is replaced here too: an idle controller is the
+            # failure this scan exists to prevent. The scan keeps running
+            # after the receiver is left, so the next visit is not racing
+            # a reset. A session that never selects the card starts nothing.
+            self._bluetooth_retry = True
+            self._ensure_bluetooth()
 
     # ------------------------------------------------------------ main loop
     def run(self):

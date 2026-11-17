@@ -1,0 +1,722 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Draw every view and panel from fixtures and report what the frames lose.
+
+Each receiver profile (C5, AIO v2, AC1200 in scan and monitor mode, MediaTek)
+is drawn offline at several terminal sizes from state that is awkward on
+purpose: long names, large counts, more rows than fit. Every Screen.put is
+watched while a frame is drawn, and the report lists, per call site,
+
+    clip   text that lost characters to a width limit or the screen edge
+    over   text drawn on top of different text in the same frame
+    crash  a scenario that raised, or a frame of the wrong size
+
+Each frame is also saved as plain text so a finding can be read in place.
+
+    tools/ui_audit.py                                # every scenario, eight sizes
+    tools/ui_audit.py --sizes 60x27,124x31 --only 'acm/*'
+    tools/ui_audit.py --sweep                        # main views at 160 sizes
+    tools/ui_audit.py --contrast                     # also text below 4.5:1
+    tools/ui_audit.py --show acm/WIFI/stations ENTER # one frame, this terminal
+    tools/ui_audit.py --show c5/LIVE+vtx --hold 20   # a frame named in a report
+    tools/ui_audit.py --list
+
+A scenario is PROFILE/MODE[/VIEW][+TAG]; --list prints them with their steps.
+A step is a key name (f, ENTER, PGDN), open:PANEL or say:TEXT. The report
+names a frame SCENARIO@WIDTHxHEIGHT.
+
+A clip or an overdraw is evidence, not a verdict. Names and SSIDs in the last
+column of a table end at the border by design, a notice is drawn over the
+view, and two axis labels share a row on a three-row plot. Fields joined by
+" | " are different: they are fitted clause by clause before drawing, so the
+summary counts any that were still cut and that count should be zero.
+See the repeatable checks in docs/operator-manual.md.
+
+No receiver, worker thread or audio player is started. The run changes into
+the output directory first, so nothing can land in the repository's captures.
+The exit status is 1 when a scenario crashed.
+"""
+import argparse
+import collections
+import fnmatch
+import os
+import sys
+import tempfile
+import time
+import traceback
+
+import numpy as np
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from hog import screen, theme  # noqa: E402
+from hog.aircraft import Snapshot as AircraftSnapshot  # noqa: E402
+from hog.app import App  # noqa: E402
+from hog.engine import configure_start  # noqa: E402
+from hog.measure import SpectrumMeasurement  # noqa: E402
+from hog.mediatek import MEDIATEK_PROFILE  # noqa: E402
+from hog.power import BatteryStatus  # noqa: E402
+from hog.radios import AC1200_MONITOR_PROFILE, AC1200_PROFILE, AIOV2_PROFILE, C5_PROFILE  # noqa: E402
+from hog.video import VideoSnapshot  # noqa: E402
+
+SIZES = ((40, 12), (48, 14), (60, 18), (64, 20), (80, 24), (100, 30), (128, 32), (160, 45))
+SWEEP_SIZES = tuple((w, h) for w in range(40, 136, 3) for h in (12, 15, 19, 24, 31))
+CONTRAST_FLOOR = 4.5     # WCAG AA for body text
+SAMPLES = 14             # distinct samples kept per call site in the report
+
+# "c5w" and "aiow" are the C5 and AIO v2 with the AC1200 attached as the
+# second, Wi-Fi radio; "ac" is the AC1200 scanning, "acm" in monitor mode.
+PROFILES = {"c5": C5_PROFILE, "c5w": C5_PROFILE, "aio": AIOV2_PROFILE, "aiow": AIOV2_PROFILE,
+            "ac": AC1200_PROFILE, "acm": AC1200_MONITOR_PROFILE, "mt": MEDIATEK_PROFILE}
+MAIN = ("c5/PANO", "c5/LIVE", "c5/BLE", "c5/WIFI", "c5w/LIVE",
+        "aio/PANO", "aio/LIVE", "aio/FM", "aio/NFM", "aio/AM", "aio/ADSB", "aio/ADSB/rx", "aiow/LIVE", "aiow/ADSB",
+        "ac/WIFI", "ac/BLE", "acm/WIFI", "acm/WIFI/stations", "acm/WIFI/handshakes", "acm/BLE",
+        "mt/PANO", "mt/LIVE", "mt/WIFI", "mt/BLE")
+PANELS = {
+    "c5": ("features", "help", "log", "radio", "survey", "capture", "aps", "signals", "channels", "vtx", "elrs"),
+    "c5w": ("features", "help", "radio", "survey", "aps"),
+    "aio": ("features", "help", "log", "radio", "capture", "signals", "elrs"),
+    "aiow": ("features", "help", "radio", "survey", "aps"),
+    "ac": ("features", "help", "log", "radio", "survey", "aps", "elrs"),
+    "acm": ("features", "help", "log", "radio", "survey", "aps"),
+    "mt": ("features", "help", "log", "radio", "survey", "capture", "aps", "signals", "vtx"),
+}
+PANEL_MODE = {"c5": "LIVE", "c5w": "LIVE", "aio": "LIVE", "aiow": "LIVE", "ac": "WIFI", "acm": "WIFI", "mt": "LIVE"}
+SWEEP_PANELS = (("acm", "aps"), ("acm", "radio"), ("mt", "radio"), ("c5", "features"), ("aio", "help"),
+                ("c5", "vtx"), ("aio", "radio"), ("ac", "survey"))
+SPECTRUM_MODES = ("PANO", "LIVE", "FM", "NFM", "AM")
+WORKSPACES = ("acm/WIFI", "acm/WIFI/stations", "acm/WIFI/handshakes", "acm/BLE", "ac/WIFI", "ac/BLE", "mt/WIFI")
+NOTICE = "A fairly long notice that explains what just happened and why it matters to the operator right now"
+ALERT = "EMERGENCY ABC103: squawk 7700 (emergency)"
+
+Scenario = collections.namedtuple("Scenario", "kind tag steps")
+
+
+def scenario_name(scenario):
+    return scenario.kind + ("+" + scenario.tag if scenario.tag else "")
+
+
+# ---------------------------------------------------------------- recorder
+def _site():
+    """The nearest caller outside Screen and this tool, as "file:line function"."""
+    frame = sys._getframe(1)
+    while frame is not None:
+        if frame.f_globals.get("__name__") not in (__name__, screen.__name__):
+            code = frame.f_code
+            return "%s:%d %s" % (os.path.basename(code.co_filename), frame.f_lineno, code.co_name)
+        frame = frame.f_back
+    return "?"
+
+
+class Recorder:
+    """Watches Screen drawing while installed and collects events per frame.
+
+    `events` maps a frame name to (kind, site, detail) tuples. Only draws
+    inside `frame(name)` are recorded, so setup draws stay out of the report.
+    """
+
+    WATCHED = ("put", "fill", "clear", "cell")
+
+    def __init__(self):
+        self.events = collections.defaultdict(list)
+        self.frames = 0
+        self._name = None
+        self._owner = None       # per cell: (site, text) of the put that drew it, or None
+        self._saved = None
+
+    def __enter__(self):
+        cls, rec = screen.Screen, self
+        self._saved = {name: getattr(cls, name) for name in self.WATCHED}
+        put, fill, clear, cell = (self._saved[name] for name in self.WATCHED)
+
+        def watched_put(scr, x, y, text, fg=theme.TEXT, bg=None, bold=False, maxw=None):
+            if rec._name is not None:
+                rec._note_put(scr, x, y, text, maxw)
+            return put(scr, x, y, text, fg, bg, bold, maxw)
+
+        def watched_fill(scr, x, y, w, h, ch=" ", fg=theme.TEXT, bg=theme.BG, bold=False):
+            own = rec._grid(scr)
+            if own is not None:
+                for yy in range(max(0, y), min(scr.h, y + h)):
+                    own[yy][max(0, x):min(scr.w, x + w)] = [None] * max(0, min(scr.w, x + w) - max(0, x))
+            return fill(scr, x, y, w, h, ch, fg, bg, bold)
+
+        def watched_clear(scr, bg=theme.BG):
+            rec._owner = [[None] * scr.w for _ in range(scr.h)]
+            return clear(scr, bg)
+
+        def watched_cell(scr, x, y, ch, fg=None, bg=None, bold=None):
+            own = rec._grid(scr)
+            if own is not None and 0 <= x < scr.w and 0 <= y < scr.h:
+                own[y][x] = None
+            return cell(scr, x, y, ch, fg, bg, bold)
+
+        cls.put, cls.fill, cls.clear, cls.cell = watched_put, watched_fill, watched_clear, watched_cell
+        return self
+
+    def __exit__(self, *exc):
+        for name, original in self._saved.items():
+            setattr(screen.Screen, name, original)
+        self._saved = self._owner = None
+        return False
+
+    def frame(self, name):
+        return _Frame(self, name)
+
+    def crash(self, name, text):
+        self.events[name].append(("crash", "", text))
+
+    def _grid(self, scr):
+        own = self._owner
+        return own if own is not None and len(own) == scr.h and len(own[0]) == scr.w else None
+
+    def _note_put(self, scr, x, y, text, maxw):
+        if not 0 <= y < scr.h or x >= scr.w:
+            return
+        limited = text if maxw is None else text[:max(0, maxw)]
+        shown = limited[max(0, -x):max(0, scr.w - x)]
+        start = max(0, x)
+        site = _site()
+        if len(shown) < len(text.rstrip()):
+            self.events[self._name].append(("clip", site, (text, shown)))
+        own = self._grid(scr)
+        if own is None:
+            return
+        row, cells = own[y], scr.cells[y]
+        for i, ch in enumerate(shown):
+            before = row[start + i]
+            # Redrawing the same glyph restyles it (a highlighted key); it hides nothing.
+            if ch != " " and before is not None and cells[start + i][0] not in (" ", screen.cell_glyph(ch)):
+                self.events[self._name].append(("over", site, (before[0], before[1], shown, start + i, y)))
+                break
+        for i, ch in enumerate(shown):
+            row[start + i] = None if ch == " " else (site, shown)
+
+
+class _Frame:
+    def __init__(self, recorder, name):
+        self.recorder, self.name = recorder, name
+
+    def __enter__(self):
+        self.recorder._name = self.name
+        self.recorder.frames += 1
+
+    def __exit__(self, *exc):
+        self.recorder._name = None
+        return False
+
+
+# ---------------------------------------------------------------- fixtures
+LONG_SSID = "Extremely Long Guest Network Name 5G!"
+APS = [
+    ("02:aa:bb:cc:00:01", 5500, -52.0, 80, "hangar"),
+    ("02:aa:bb:cc:00:02", 2437, -80.0, 20, "cafe"),
+    ("02:aa:bb:cc:00:03", 2412, -44.0, 40, LONG_SSID),
+    ("02:aa:bb:cc:00:04", 5180, -61.0, 160, "campus-eduroam"),
+    ("02:aa:bb:cc:00:05", 5955, -70.0, 0, ""),
+    ("02:aa:bb:cc:00:06", 2462, -88.0, 20, "printer_direct_HP_LaserJet"),
+] + [("02:aa:bb:cc:01:%02x" % i, (2412, 2437, 2462, 5180, 5260, 5745, 5805, 6135)[i % 8], -50.0 - i * 1.5,
+      (20, 40, 80, 160)[i % 4], "net-%02d" % i) for i in range(30)]
+
+
+def ap_details(monitor):
+    out = {}
+    for i, ap in enumerate(APS):
+        out[(ap[0], ap[1])] = {
+            "security": ("WPA2/3", "Open", "WPA2", "WPA2-EAP", "OWE", "WEP")[i % 6],
+            "standards": (["n", "ac", "ax"], ["b"], ["n"], ["n", "ac"], ["ax", "be"], ["g"])[i % 6],
+            "streams": 1 + i % 4, "stations": i % 7 if i % 3 else None, "utilisation": (i * 13) % 100,
+            "country": "PL", "vendor": ("Ubiquiti Networks Inc.", "TP-Link", "", "Cisco Systems")[i % 4],
+            "source": "monitor" if monitor else "scan", "clients": i % 5, "last": time.time() - i,
+            "uptime_s": 86400.0 * (i + 1) + 7200, "mfp": "capable" if i % 2 else "", "wps": i % 4 == 0,
+            "antennas": (-50.0 - i, -55.0 - i), "bss_color": i % 60, "features": ["roaming k/v", "TWT", "MU-MIMO"],
+            "beacons": 40, "frames": 55}
+    return out
+
+
+def stations():
+    out, now = {}, time.time()
+    for i in range(24):
+        mac = "0c:11:22:33:44:%02x" % i
+        heard = i % 6 != 5
+        out[mac] = {
+            "mac": mac, "bssid": APS[i % 6][0] if i % 5 else "", "signal": -48.0 - 2 * i if heard else None,
+            "first": now - 30, "last": now - 2, "frames": 10 ** (i % 6), "sent": 7 if heard else 0,
+            "probes": ("home-net", "Free Airport WiFi", "eduroam")[:i % 4], "mhz": APS[i % 6][1], "heard": heard,
+            "local": i % 4 == 2, "vendor": ("Apple, Inc.", "Samsung Electronics Co.,Ltd", "", "Espressif Inc.")[i % 4],
+            "retries": i, "pm": bool(i % 2)}
+    return out
+
+
+def handshakes():
+    out, now = {}, time.time()
+    states = ("4-way", "M1-M3", "mixed", "group", "partial", "EAP", "seen")
+    for i in range(14):
+        key = (APS[i % 6][0], "0c:11:22:33:44:%02x" % i)
+        out[key] = {
+            "bssid": key[0], "station": key[1], "state": states[i % len(states)], "last": now - 3 * i,
+            "messages": ("M1", "M2", "M3", "M4")[:1 + i % 4], "replay": i, "signal": -50.0 - i,
+            "mhz": APS[i % 6][1], "count": 4 + i, "first": now - 60 - i, "descriptor": "RSN v2 HMAC-SHA1 AES",
+            "flags": ("pairwise", "ack", "mic", "secure"), "anonce": bytes.fromhex("ab" * 32),
+            "snonce": bytes.fromhex("cd" * 32), "pmkids": [bytes.fromhex("ef" * 16)], "heard_station": bool(i % 2),
+            "summary": "complete exchange heard", "eap": ("EAP Identity", "EAP-TLS") if i % 3 == 0 else (), "log": []}
+    return out
+
+
+def bluetooth_devices():
+    out, now = {}, time.time()
+    for i in range(26):
+        addr = "c0:ff:ee:00:00:%02x" % i
+        out[(addr, bool(i % 2))] = {
+            "addr": addr, "random": bool(i % 2), "rssi": -40.0 - 2.5 * i, "last": now - i * 2, "count": 10 ** (i % 7),
+            "name": ("", "Galaxy Buds2 Pro (Left Earbud)", "Polar H10 A1B2C3D4", "LE-Bose QuietComfort Ultra")[i % 4],
+            "vendor": ("Apple, Inc.", "Samsung Electronics", "", "Garmin International")[i % 4],
+            "kind": ("Apple Nearby", "Fast Pair", "iBeacon", "Heart Rate service", "")[i % 5],
+            "address_kind": ("public", "static", "resolvable", "non-resolvable")[i % 4]}
+    return out
+
+
+def aircraft_rows(count=30):
+    return [{"hex": "%06X" % (0xABC100 + i), "flight": ("SAMPLE%d" % i)[:8], "seen": 0.5 + i,
+             "alt_baro": 1000 + 1500 * i, "alt_geom": 1200 + 1500 * i, "gs": 180.0 + 9 * i,
+             "track": (i * 37) % 360, "baro_rate": (-1 if i % 2 else 1) * 64 * i,
+             "squawk": "7700" if i == 3 else "1200", "lat": 50.0 + 0.05 * i, "lon": 20.0 + 0.07 * i,
+             "seen_pos": 1 + i * 0.2, "messages": 100 + i, "rssi": -20.0 - i, "type": "adsb_icao",
+             "category": "A3", "emergency": "general" if i == 3 else "none"} for i in range(count)]
+
+
+def _spectrum(state, with_aps):
+    s, now = state, time.monotonic()
+    if s.mode in ("PANO", "WIFI"):
+        plan = s.profile.bands[s.band]
+        bins = np.arange(1536)
+        data = (-78 + 6 * np.sin(bins / 17.0) + 45 * np.exp(-((bins - 461) / 30) ** 2)
+                + 38 * np.exp(-((bins - 1106) / 60) ** 2))
+        s.pano, s.pano_peak, s.pano_rows = data, data + 4, 1
+        s.pano_f0, s.pano_f1 = float(plan["f0"]), float(plan["f1"])
+        s.pano_measurement = SpectrumMeasurement((s.pano_f0, s.pano_f1, "pano", s.gain, s.bandwidth), now, -78.0, ())
+        s.wf_acc, s.wf_acquired_at = data.copy(), now
+    else:
+        audio = s.mode in ("FM", "NFM", "AM")
+        span = s.profile.rates[0 if audio else s.rate] / 1e6
+        half_bin = span / (2 * s.nfft) if s.profile.fft_bin_centres else 0.0
+        centre = round(s.centre_mhz - 0.25, 6) if audio else s.centre_mhz
+        s.live_f0, s.live_f1 = centre - span / 2 - half_bin, centre + span / 2 - half_bin
+        bins = np.arange(s.nfft)
+        s.live = -65 + 4 * np.sin(bins / 9.0) + 42 * np.exp(-((bins - s.nfft * 0.6) / 28) ** 2)
+        s.live_peak, s.live_rows = s.live + 3, 1
+        s.live_measurement = SpectrumMeasurement(
+            (s.live_f0, s.live_f1, s.mode.lower() if audio else "snap", s.gain, s.bandwidth, s.nfft, s.navg),
+            now, -65.0, ())
+        s.wf_acc, s.wf_acquired_at = s.live.copy(), now
+    if with_aps:
+        s.aps, s.survey_time = list(APS), time.time() - 12
+
+
+def make(kind, size):
+    """A headless App holding the fixture state for "profile/MODE[/view]"."""
+    prof, mode, *views = kind.split("/")
+    if prof not in PROFILES:
+        raise ValueError("unknown profile %r; one of %s" % (prof, ", ".join(PROFILES)))
+    profile = PROFILES[prof]
+    app = App(lambda: None, headless=True, size=size)
+    s = app.state
+    s.profile = profile
+    configure_start(s, profile.default_band, mode)
+    s.connected, s.device, s.fw = True, "Fixture receiver on /dev/ttyACM0", "fixture-firmware-v1.2.3"
+    s.frames_per_s, s.bytes_per_s, s.temperature, s.sweeps_per_s = 25, 123456, 41.5, 3.2
+    app._battery.snapshot = lambda: BatteryStatus(73, 4.2, "Discharging", True)
+    if prof in ("aiow", "c5w"):
+        s.wifi_connected = s.wifi_enabled = True
+        s.wifi_device = "AC1200 on wlan1"
+        s.wifi_caps = frozenset({"SURVEYCHAN"})
+        s.wifi_status = {"interface": "wlan1", "driver": "mt7921u", "usb_id": "0e8d:7961",
+                         "bands": "2.4/5/6 GHz", "channels": 64}
+        s.aps, s.survey_time, s.wifi_details = list(APS), time.time() - 15, ap_details(False)
+    if prof in ("aio", "aiow"):
+        s.gain_values = tuple(range(0, 500, 17))
+        s.rf_gain_index, s.rf_level_dbfs, s.freq_correction_ppm = 12, -14.2, 0
+    if prof in ("ac", "acm") or (prof == "mt" and mode in ("WIFI", "BLE")):
+        monitor = prof != "ac"
+        s.device = "AC1200 on wlan1 (mt7921u)"
+        s.aps, s.survey_time, s.wifi_details = list(APS), time.time() - 9, ap_details(monitor)
+        s.radio_status = {"interface": "wlan1", "phy": "phy1", "driver": "mt7921u", "usb_id": "0e8d:7961",
+                          "bands": "2.4/5/6 GHz", "channels": "64 of 97", "antennas": 2}
+        if monitor:
+            s.wifi_clients, s.wifi_handshakes = stations(), handshakes()
+            s.wifi_monitor = {"running": True, "source": "dumpcap", "frames": 90000, "rate": 142.0, "error": ""}
+            s.wifi_channel_mhz, s.survey_running = 5500, True
+            s.survey_scope = "2.4, 5 and 6 GHz, hopping 97 channels; 120 ms per channel"
+        else:
+            s.survey_scope = "all bands, 64 channels; 120 ms per channel requested"
+        s.bt_devices, s.bt_packets = bluetooth_devices(), 123456
+        s.bt_status = {"running": True, "scan": "LE", "controller": "hci1", "reports": 123456,
+                       "description": "MediaTek MT7921 Bluetooth", "phys": "1M+Coded"}
+    if mode in SPECTRUM_MODES or (mode == "WIFI" and prof in ("c5", "c5w")):
+        _spectrum(s, with_aps=prof in ("c5", "mt") and mode in ("PANO", "WIFI", "LIVE"))
+    if mode == "FM":
+        s.fm_status, s.fm_snr_db = "Playing 48 kHz mono", 31.2
+    if mode in ("NFM", "AM"):
+        s.fm_status, s.fm_snr_db, s.voice_squelch_open = "Squelch open - playing", 18.4, True
+        s.rf_afc_hz, s.voice_tone_hz = -420.0, 88.5
+    if mode == "BLE" and prof in ("c5", "c5w"):
+        now = time.time()
+        s.ble_devices = {i: {"addr": "c0:ff:ee:00:00:%02x" % i, "type": "ADV_NONCONN_IND", "rssi": -30.0 - 2 * i,
+                             "count": 10 ** (i % 8), "crc_ok": 10 ** (i % 6), "vendor": "Samsung Electronics",
+                             "name": "Galaxy Buds2 Pro (Left Earbud)" if i % 2 else "", "last": now - i}
+                         for i in range(25)}
+        s.ble_packets = 1234567
+    if mode == "ADSB":
+        mono = time.monotonic()
+        s.aircraft_status = "Receiving 1090 MHz - readsb"
+        s.aircraft_snapshot = AircraftSnapshot(tuple(aircraft_rows()), 12345, mono, mono, time.time(), mono - 60)
+        if "rx" in views:
+            s.aircraft_receiver = (50.06, 19.94)
+        app.gps_endpoint = None
+    if mode == "VTX":
+        now = time.monotonic()
+        s.vtx_frequency, s.vtx_lo_mhz, s.vtx_gain = 5880, 5878, 60
+        s.vtx_level_db, s.vtx_snr_db, s.vtx_measured_at = -30, 20, now - 1
+        s.vtx_snapshot = VideoSnapshot(
+            image=np.tile(np.arange(96, dtype=np.uint8), (288, 1)), locked=True, standard="PAL", sync_rows=216,
+            coverage=0.75, lines_per_s=7200, frames_per_s=25, seq_drops=3, input_gaps=15, tip_khz=-900,
+            blank_khz=200, updated_at=now, last_sync_at=now)
+    s.log.extend("12:34:%02d event number %d with a moderately long description of what happened" % (i % 60, i)
+                 for i in range(80))
+    for view in views:
+        if view in ("stations", "handshakes"):
+            app._wifi_view = view
+    return app
+
+
+# --------------------------------------------------------------- scenarios
+def scenarios():
+    """Every main view and panel, with the states that change their layout."""
+    out = []
+
+    def add(kind, tag="", *steps):
+        out.append(Scenario(kind, tag, steps))
+
+    for kind in MAIN:
+        add(kind)
+        add(kind, "toast", "say:" + NOTICE)
+        if kind.count("/") == 1 and kind.split("/")[1] in SPECTRUM_MODES:
+            add(kind, "entry", "f", "1", "2", "3", ".", "4")
+            add(kind, "entryerr", "f", "9", "9", "9", "9", "9", "ENTER")
+            add(kind, "iso", "V")
+    for prof, panels in PANELS.items():
+        kind = "%s/%s" % (prof, PANEL_MODE[prof])
+        for panel in panels:
+            opened = "open:" + panel
+            add(kind, panel, opened)
+            if panel == "features":
+                for moves in range(1, 9):
+                    add(kind, "features%d" % moves, opened, *["RIGHT"] * moves)
+            if panel in ("aps", "signals", "channels", "log", "help"):
+                add(kind, panel + "-pg", opened, "PGDN", "PGDN")
+                add(kind, panel + "-end", opened, "END")
+            if panel == "signals":
+                add(kind, "siginfo", opened, "i")
+            if panel not in ("help", "vtx"):
+                add(kind, panel + "-help", opened, "h")
+                add(kind, panel + "-toast", opened, "say:" + NOTICE[:72])
+    for kind in WORKSPACES:
+        add(kind, "details", "ENTER")
+        add(kind, "nav", "DOWN", "DOWN", "DOWN", "PGDN")
+        add(kind, "end", "END")
+    add("aio/FM", "rds", "R")
+    for kind in ("aio/ADSB", "aio/ADSB/rx"):
+        add(kind, "aircraft", "ENTER")
+        add(kind, "stats", "S")
+        add(kind, "airband", "L")
+        add(kind, "airband-saved", "L", "p")
+        add(kind, "airband-help", "L", "?")
+        add(kind, "airband-entry", "L", "f", "1", "2", "1")
+        add(kind, "toggle", "m")
+        add(kind, "nav", "DOWN", "DOWN", "PGDN")
+    add("c5/LIVE", "vtx-key", "6")
+    add("mt/LIVE", "vtx-key", "6")
+    add("c5/LIVE", "vtx-entry", "6", "f", "5", "8")
+    return out
+
+
+def sweep_scenarios():
+    """Main views with and without a notice, and eight panels: cheap enough for 160 sizes."""
+    out = []
+    for kind in MAIN:
+        out += [Scenario(kind, "", ()), Scenario(kind, "alert", ("say:" + ALERT,)), Scenario(kind, "ok", ("say:ok",))]
+    for prof, panel in SWEEP_PANELS:
+        out.append(Scenario("%s/%s" % (prof, PANEL_MODE[prof]), panel, ("open:" + panel,)))
+    return out
+
+
+def apply_step(app, step):
+    if step.startswith("open:"):
+        app.open_overlay(step[5:])
+    elif step.startswith("say:"):
+        app.say(step[4:], log=False)
+    else:
+        app.handle_key(step)
+
+
+def render(scenario, size, recorder, dump_dir=None, contrast=None):
+    """Draw one scenario; a failure becomes a crash event. Returns the frame name."""
+    name = "%s@%dx%d" % (scenario_name(scenario), size[0], size[1])
+    app = None
+    try:
+        app = make(scenario.kind, size)
+        app.draw()
+        for step in scenario.steps:
+            apply_step(app, step)
+        with recorder.frame(name):
+            app.draw()
+        cells = app.scr.cells
+        if len(cells) != size[1] or any(len(row) != size[0] for row in cells):
+            raise AssertionError("the frame is not %dx%d cells" % size)
+        if dump_dir is not None:
+            with open(os.path.join(dump_dir, name.replace("/", "_") + ".txt"), "w") as f:
+                f.write(app.scr.dump_text() + "\n")
+        if contrast is not None:
+            contrast.scan(name, cells)
+    except Exception:  # noqa: BLE001 - every failure is a finding
+        recorder.crash(name, traceback.format_exc())
+    finally:
+        if app is not None:
+            app.scr.out.close()
+    return name
+
+
+# ---------------------------------------------------------------- contrast
+def _luminance(colour):
+    def channel(value):
+        value /= 255
+        return value / 12.92 if value <= 0.03928 else ((value + 0.055) / 1.055) ** 2.4
+    r, g, b = (channel(value) for value in colour)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def contrast_ratio(a, b):
+    la, lb = _luminance(a), _luminance(b)
+    return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+
+
+class Contrast:
+    """Collects text runs whose foreground and background are closer than the floor."""
+
+    def __init__(self, floor=CONTRAST_FLOOR):
+        self.floor = floor
+        self.pairs = collections.defaultdict(lambda: [0, set()])   # (fg, bg) -> [runs, samples]
+
+    def scan(self, name, cells):
+        for row in cells:
+            x = 0
+            while x < len(row):
+                ch, fg, bg, _bold = row[x]
+                if not ch.isalnum():
+                    x += 1
+                    continue
+                start = x
+                while x < len(row) and row[x][1] == fg and row[x][2] == bg and (
+                        row[x][0].isalnum() or row[x][0] in " .:-/%+"):
+                    x += 1
+                text = "".join(cell[0] for cell in row[start:x]).strip()
+                if len(text) >= 2 and contrast_ratio(fg, bg) < self.floor:
+                    entry = self.pairs[(fg, bg)]
+                    entry[0] += 1
+                    if len(entry[1]) < 6:
+                        entry[1].add((name, text[:40]))
+
+    def lines(self):
+        names = {value: key for key, value in vars(theme).items()
+                 if isinstance(value, tuple) and len(value) == 3 and all(isinstance(part, int) for part in value)}
+        out = []
+        for (fg, bg), (count, samples) in sorted(self.pairs.items(), key=lambda item: contrast_ratio(*item[0])):
+            out.append("%.2f  fg %s %s  bg %s %s  %d runs" % (
+                contrast_ratio(fg, bg), fg, names.get(fg, ""), bg, names.get(bg, ""), count))
+            out.extend("      %-34s %r" % sample for sample in sorted(samples)[:4])
+        return out
+
+
+# ------------------------------------------------------------------ report
+def cut_clauses(recorder):
+    """Clip events on text whose fields are joined by " | ": those are fitted before drawing."""
+    return sorted({(site, text[:70], shown[-24:]) for events in recorder.events.values()
+                   for kind, site, (text, shown) in (event for event in events if event[0] == "clip")
+                   if " | " in text})
+
+
+def _detail(kind, detail):
+    if kind == "clip":
+        return "%r -> %r" % detail
+    if kind == "over":
+        site, old, new, x, y = detail
+        return "%r over %r from %s at %d,%d" % (new, old, site, x, y)
+    return "\n" + detail
+
+
+def report(recorder, contrast=None):
+    """(summary lines for the terminal, full report text)."""
+    counts = collections.Counter()
+    by_site = collections.defaultdict(list)
+    for name, events in recorder.events.items():
+        for kind, site, detail in events:
+            counts[kind] += 1
+            by_site[(kind, site)].append((name, detail))
+    clauses = cut_clauses(recorder)
+    summary = ["%d frames, %d with events: crash %d, clip %d, over %d" % (
+        recorder.frames, len(recorder.events), counts["crash"], counts["clip"], counts["over"]),
+        "clause text cut: %d" % len(clauses)]
+    summary.extend("   %s  %r -> ...%r" % item for item in clauses[:SAMPLES])
+    body = list(summary) + [""]
+    order = {"crash": 0, "clip": 1, "over": 2}
+    for (kind, site), items in sorted(by_site.items(), key=lambda item: (order[item[0][0]], -len(item[1]))):
+        body.append("== %s %s (%d)" % (kind, site, len(items)))
+        if kind != "crash":
+            summary.append("%6d  %s %s" % (len(items), kind, site))
+        seen = set()
+        for name, detail in items:
+            text = _detail(kind, detail)
+            if text[:160] in seen:
+                continue
+            seen.add(text[:160])
+            if len(seen) > SAMPLES:
+                body.append("   ...")
+                break
+            body.append("   %-34s %s" % (name, text if kind == "crash" else text[:330]))
+            if kind == "crash":
+                summary.append("crash  %s: %s" % (name, detail.strip().splitlines()[-1]))
+    if contrast is not None:
+        head = "text below %.1f:1 contrast: %d colour pairs" % (contrast.floor, len(contrast.pairs))
+        summary.append(head)
+        body += ["", "== " + head] + contrast.lines()
+    return summary, "\n".join(body) + "\n"
+
+
+# -------------------------------------------------------------------- show
+def show(kind, steps, hold):
+    """Draw one scenario in this terminal, with its colours, and hold it for a screenshot."""
+    if not sys.stdout.isatty():
+        raise SystemExit("--show needs a terminal on standard output")
+    time.sleep(1.0)                      # a window that has just opened still reports its first size
+    probe = screen.Screen(out=sys.stdout, truecolor=True)
+    size = (probe.w, probe.h)
+    app = make(kind, size)
+    app.scr.out.close()
+    app.scr = screen.Screen(out=sys.stdout, truecolor=True)
+    app.scr.resize(size)
+    app.scr.enter()
+    try:
+        app.draw()
+        for step in steps:
+            apply_step(app, step)
+        app.scr.invalidate()
+        app.draw()
+        time.sleep(hold)
+    finally:
+        app.scr.leave()
+    print("%s at %dx%d" % (kind, size[0], size[1]))
+
+
+# --------------------------------------------------------------------- cli
+def parse_sizes(text):
+    sizes = []
+    for token in text.split(","):
+        try:
+            w, h = (int(part) for part in token.lower().split("x"))
+        except ValueError:
+            raise argparse.ArgumentTypeError("%r is not WIDTHxHEIGHT" % token) from None
+        if w < 20 or h < 6:
+            raise argparse.ArgumentTypeError("%r is smaller than 20x6" % token)
+        sizes.append((w, h))
+    return tuple(sizes)
+
+
+def run(selected, sizes, dump_dir=None, contrast=None, progress=None):
+    """Render scenarios x sizes with the recorder installed; returns the recorder."""
+    with Recorder() as recorder:
+        for index, size in enumerate(sizes):
+            for scenario in selected:
+                render(scenario, size, recorder, dump_dir, contrast)
+            if progress is not None:
+                progress(index + 1, len(sizes), recorder)
+    return recorder
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
+                                     epilog="See the module docstring for the scenario and step syntax.")
+    parser.add_argument("--sizes", type=parse_sizes, metavar="WxH[,WxH...]",
+                        help="terminal sizes to draw (default: eight from 40x12 to 160x45)")
+    parser.add_argument("--only", action="append", metavar="GLOB",
+                        help="keep scenarios whose name matches, e.g. 'acm/*' or '*+radio'; repeatable")
+    parser.add_argument("--sweep", action="store_true",
+                        help="main views, notices and eight panels at 160 sizes; no frame dumps")
+    parser.add_argument("--contrast", action="store_true",
+                        help="also list text whose colour contrast is below %.1f:1" % CONTRAST_FLOOR)
+    parser.add_argument("--out", metavar="DIR", help="directory for frames and report.txt (default: a new temp dir)")
+    parser.add_argument("--list", action="store_true", help="print the scenario names and steps, then exit")
+    parser.add_argument("--show", metavar="SCENARIO",
+                        help="draw PROFILE/MODE[/VIEW], or a name from --list, in this terminal and hold it")
+    parser.add_argument("--hold", type=float, default=5.0, metavar="S", help="seconds --show stays up (default 5)")
+    parser.add_argument("steps", nargs="*", help="with --show: keys, open:PANEL or say:TEXT applied before the frame")
+    args = parser.parse_args(argv)
+    if args.steps and not args.show:
+        parser.error("steps are only used with --show")
+
+    selected = sweep_scenarios() if args.sweep else scenarios()
+    if args.only:
+        selected = [item for item in selected
+                    if any(fnmatch.fnmatchcase(scenario_name(item), glob) for glob in args.only)]
+        if not selected:
+            parser.error("no scenario matches %s" % " ".join(args.only))
+    if args.list:
+        for item in selected:
+            print("%-34s %s" % (scenario_name(item), " ".join(step.split(":")[0] + ":..." if step.startswith("say:")
+                                                             else step for step in item.steps)))
+        return 0
+
+    before = os.getcwd()
+    if args.show:
+        # A frame name from a report works too: "c5/LIVE+vtx" brings that scenario's steps.
+        kind, _, tag = args.show.partition("+")
+        named = [item for item in scenarios() + sweep_scenarios() if scenario_name(item) == args.show]
+        if kind.split("/")[0] not in PROFILES or len(kind.split("/")) < 2 or (tag and not named):
+            parser.error("--show takes PROFILE/MODE[/VIEW] or a name from --list, not %r" % args.show)
+        steps = (list(named[0].steps) if tag else []) + args.steps
+        with tempfile.TemporaryDirectory(prefix="hog-ui-audit-") as scratch:
+            os.chdir(scratch)            # anything a key might save lands here, not in ./captures
+            try:
+                show(kind, steps, args.hold)
+            finally:
+                os.chdir(before)
+        return 0
+
+    out = os.path.abspath(args.out) if args.out else tempfile.mkdtemp(prefix="hog-ui-audit-")
+    dump_dir = None if args.sweep else os.path.join(out, "frames")
+    os.makedirs(dump_dir or out, exist_ok=True)
+    os.chdir(out)                        # as above
+    try:
+        sizes = args.sizes or (SWEEP_SIZES if args.sweep else SIZES)
+        started = time.monotonic()
+
+        def progress(done, total, recorder):
+            if sys.stderr.isatty():
+                sys.stderr.write("\r%d/%d sizes, %d frames " % (done, total, recorder.frames))
+                sys.stderr.flush()
+
+        contrast = Contrast() if args.contrast else None
+        recorder = run(selected, sizes, dump_dir, contrast, progress)
+        if sys.stderr.isatty():
+            sys.stderr.write("\r" + " " * 40 + "\r")
+        summary, text = report(recorder, contrast)
+        with open(os.path.join(out, "report.txt"), "w") as f:
+            f.write(text)
+        print("\n".join(summary))
+        print("%.0f s; report %s%s" % (time.monotonic() - started, os.path.join(out, "report.txt"),
+                                       "; frames %s" % dump_dir if dump_dir else ""))
+        return 1 if any(event[0] == "crash" for events in recorder.events.values() for event in events) else 0
+    finally:
+        os.chdir(before)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

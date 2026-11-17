@@ -621,7 +621,7 @@ GLOBAL_ACTIONS = (
     ActionDef("display.theme", ("F9",), "Display", 12, "Next colour theme",
               "Switch to the next colour theme (%s); the choice is kept for later sessions."
               % ", ".join(theme.label(name) for name in theme.NAMES),
-              _theme, eligible=lambda c: True),
+              _theme, eligible=lambda c: True, visible=never),
 )
 GLOBAL_IDENTITIES = frozenset(action.identity for action in GLOBAL_ACTIONS)
 

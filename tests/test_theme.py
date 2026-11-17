@@ -161,16 +161,15 @@ class SwitchTests(ThemeCase):
                         self.assertEqual(action.identity, "display.theme")
         self.assertIn("display.theme", actions.GLOBAL_IDENTITIES)
 
-    def test_feature_menu_and_help_offer_the_theme_for_every_receiver(self):
+    def test_help_lists_the_theme_key_and_the_feature_menu_stays_as_audited(self):
         from hog import helptext
         for profile in (C5_PROFILE, AIOV2_PROFILE, AC1200_PROFILE, MEDIATEK_PROFILE):
             for mode in profile.modes:
                 with self.subTest(profile=profile.key, mode=mode):
                     context = actions.Snapshot(profile, mode)
-                    display = dict(actions.feature_groups(context))["Display"]
-                    entry = [item for item in display if item.identity == "display.theme"]
-                    self.assertEqual([(item.key, item.label) for item in entry], [("F9", "Next colour theme")])
-                    self.assertIn("Neon, DOS cyan", entry[0].detail)
+                    listed = [item.identity for _, items in actions.feature_groups(context) for item in items]
+                    self.assertNotIn("display.theme", listed)   # a global key, like redraw and quit
+                    self.assertIn("Neon, DOS cyan", actions.resolve(context, "F9").explain(context))
                     lines = [line for line in helptext.control_lines(context) if isinstance(line, str)]
                     self.assertEqual(sum(line.startswith("F9: Next colour theme.") for line in lines), 1)
 
@@ -212,22 +211,6 @@ class SwitchTests(ThemeCase):
                     self.assertEqual(list(app.engine.cmds.queue), commands)
                     self.assertEqual(list(app.state.log), log)
                     self.assertFalse(app.quit)
-
-    def test_feature_menu_runs_the_theme_action(self):
-        app = self.app((100, 30))
-        app.state.profile = C5_PROFILE
-        app.open_overlay("features")
-        menu = app.panel.view
-        for _ in range(len(menu.groups)):
-            if menu.group_name == "Display":
-                break
-            app.handle_key("RIGHT")
-        self.assertEqual(menu.group_name, "Display")
-        app.handle_key("END")
-        self.assertEqual(menu.action.identity, "display.theme")
-        app.draw()
-        app.handle_key("ENTER")
-        self.assertEqual(theme.current, "dos-cyan")
 
     def test_a_switch_leaves_no_colour_of_the_previous_theme_on_any_screen(self):
         # Every view and panel of the offline audit, opened in one theme and

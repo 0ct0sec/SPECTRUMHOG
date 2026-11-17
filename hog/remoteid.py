@@ -15,6 +15,8 @@ MESSAGE_BYTES = 25
 BLUETOOTH_UUID = 0xFFFA
 APPLICATION_CODE = 0x0D
 WIFI_OUI = bytes((0xFA, 0x0B, 0xBC))
+NAN_HEADER = bytes((0x04, 0x09, 0x50, 0x6F, 0x9A, 0x13))    # public action, vendor specific, Wi-Fi Alliance NAN
+NAN_SERVICE_ID = bytes.fromhex("8869199d9209")              # SHA-256("org.opendroneid.remoteid")[:6]
 ID_TYPES = {0: "none", 1: "serial number", 2: "CAA registration", 3: "UTM UUID", 4: "session ID"}
 UA_TYPES = {0: "undeclared", 1: "aeroplane", 2: "multirotor", 3: "gyroplane", 4: "VTOL", 5: "ornithopter",
             6: "glider", 7: "kite", 8: "free balloon", 9: "captive balloon", 10: "airship",
@@ -132,6 +134,43 @@ def from_wifi_element(data: bytes) -> dict:
     elif len(body) >= MESSAGE_BYTES:
         parse_message(body, result)
     return result
+
+
+def from_wifi_nan(body: bytes) -> dict:
+    """Body of a public action frame, category first: a NAN service discovery frame.
+
+    The Remote ID service descriptor carries a counter and a message pack as
+    its service info. The optional fields before it are skipped by the
+    lengths the descriptor's control byte declares. Any other NAN service,
+    and anything truncated, yields nothing.
+    """
+    if body[:6] != NAN_HEADER:
+        return {}
+    offset = 6
+    while offset + 3 <= len(body):
+        kind, length = body[offset], struct.unpack_from("<H", body, offset + 1)[0]
+        value = body[offset + 3:offset + 3 + length]
+        if len(value) < length:
+            break
+        offset += 3 + length
+        if kind != 0x03 or len(value) < 9 or value[:6] != NAN_SERVICE_ID:
+            continue
+        control, at = value[8], 9
+        if control & 0x40:
+            at += 2                                 # binding bitmap
+        for present in (0x04, 0x08):                # matching filter, service response filter
+            if control & present:
+                if at >= len(value):
+                    return {}
+                at += 1 + value[at]
+        if not control & 0x10 or at >= len(value):
+            continue
+        info = value[at + 1:at + 1 + value[at]]
+        if len(info) >= 4 and info[1] >> 4 == 15 and info[2] == MESSAGE_BYTES and 1 <= info[3] <= 9:
+            result = {}
+            parse_pack(info[4:], info[3], result)
+            return result
+    return {}
 
 
 def summary(info: dict) -> str:

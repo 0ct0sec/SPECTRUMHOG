@@ -12,7 +12,7 @@ from __future__ import annotations
 import time
 
 from . import bluetooth, dot11, lora, remoteid, theme
-from .ac1200 import frequency_channel, listen_label
+from .ac1200 import busy_share, busy_text, frequency_channel, listen_label
 from .proto import clean_text
 
 BW_COLOR = {20: theme.LIME, 40: theme.YELLOW, 80: theme.ORANGE, 160: theme.PINK}
@@ -191,11 +191,13 @@ def station_summary(station: dict, names: dict, now: float):
     if vendor:
         head.append(vendor)
     network = names.get(station.get("bssid") or "", "")
+    if station.get("remote_id"):
+        head.append("Remote ID " + clean_text(remoteid.summary(station["remote_id"]), 40))
     if network:
         head.append(network)
     elif station.get("bssid"):
         head.append(station["bssid"])
-    else:
+    elif not station.get("remote_id"):
         head.append("no network")
     head.append("%d dBm" % signal if signal is not None else "addressed only")
     chains = dot11.chain_text(station.get("antennas"))
@@ -365,12 +367,20 @@ class WorkspaceViews:
                 details = dict(self.state.wifi_details.get(identity, {}))
                 stations = list(self.state.wifi_clients.values())
                 caught = [item for item in self.state.wifi_handshakes.values() if item.get("bssid") == identity[0]]
+                measured = busy_share(self.state.wifi_busy, int(identity[1]), time.time())
             if ap is None:
                 return ["%s on %d MHz is no longer listed." % identity]
             if not details:
                 return label_rows(dot11.network_lines(ap, {}, (), time.time())) + [
                     "", "No further details were decoded for this network."]
-            return label_rows(dot11.network_lines(ap, details, stations, time.time(), caught))
+            rows = dot11.network_lines(ap, details, stations, time.time(), caught)
+            if measured is not None:
+                share, centre, width = measured
+                at = next((index for index, row in enumerate(rows) if row[0] == "Load"), len(rows))
+                rows.insert(at, ("Airtime", "%s on the %d-%d MHz tuning (the chip's receiver-busy "
+                                 "counter over about the last five visits)" % (
+                                     busy_text(measured), centre - width // 2, centre + width // 2)))
+            return label_rows(rows)
         self.open_details("NETWORK", lines)
 
     def _bluetooth_rows(self, devices=None):
@@ -417,7 +427,8 @@ class WorkspaceViews:
 
     # ---------------------------------------------------------------- Wi-Fi
     def _draw_wifi(self, x, y, w, h, aps, connected, running, sampled, scope, error, *,
-                   details=None, clients=None, handshakes=None, monitor=None, hop_mhz=0, held=False):
+                   details=None, clients=None, handshakes=None, monitor=None, hop_mhz=0, held=False,
+                   busy=None):
         """Networks, or with Tab stations and then EAPOL handshakes. Never a spectrum."""
         scr = self.scr
         details, clients, handshakes = details or {}, clients or {}, handshakes or {}
@@ -569,7 +580,7 @@ class WorkspaceViews:
                 scr.put(x + w - 10, row, level_bar(rssi), fg if selected else
                         theme.LIME if rssi >= -60 else theme.YELLOW if rssi >= -75 else theme.DIM, bg)
         if summary_rows:
-            self._draw_network_summary(x, bottom, w, aps, details, clients, handshakes)
+            self._draw_network_summary(x, bottom, w, aps, details, clients, handshakes, busy)
         if layout is not None:
             self._draw_wifi_strip(x, bottom + summary_rows, w, layout)
         position = "%d/%d" % (index + 1, len(aps)) if aps and len(aps) > visible else ""
@@ -593,7 +604,7 @@ class WorkspaceViews:
         scr.put(x + 1, y + h - 1, fit_variants(([footer(True)] if w >= 60 else []) + [footer(False)], w - 2),
                 theme.DIM, maxw=w - 2)
 
-    def _draw_network_summary(self, x, y, w, aps, details, clients, handshakes=None):
+    def _draw_network_summary(self, x, y, w, aps, details, clients, handshakes=None, busy=None):
         """Two rows about the highlighted network, so the table needs no detour."""
         scr = self.scr
         ap = next((ap for ap in aps if self._wifi_identity(ap) == self._wifi_selected), None)
@@ -624,6 +635,9 @@ class WorkspaceViews:
             second.append(radio)
         if info.get("last"):
             second.append("heard %s ago" % age_text(time.time() - info["last"]))
+        measured = busy_text(busy_share(busy or {}, int(ap[1]), time.time()))
+        if measured:
+            second.append("channel " + measured)
         if info.get("stations") is not None:
             count = info["stations"]
             second.append("reports %d station%s, %d%% airtime" % (
@@ -640,6 +654,11 @@ class WorkspaceViews:
             second.append("Remote ID " + remoteid.summary(info["remote_id"]))
         if info.get("dji"):
             second.append("DJI drone ID element")
+        hint = dot11.six_ghz_hint(info)
+        if hint:
+            second.append(hint)
+        if info.get("carried_by"):
+            second.append("carried by %s" % info["carried_by"])
         if info.get("bss_color") is not None:
             second.append("color %d" % info["bss_color"])
         if info.get("features"):
@@ -700,6 +719,8 @@ class WorkspaceViews:
             dbm = "%4.0f" % signal if signal is not None else "  --"
             vendor = station.get("vendor") or ("random" if station.get("local") else "--")
             network = names.get(station.get("bssid"), station.get("bssid") or "--")
+            if station.get("remote_id") and not station.get("bssid"):
+                network = "Remote ID"           # a drone's broadcast: it belongs to no network
             age = age_text(now - station["last"])
             if wide:
                 # The furthest exchange heard has its own column: under

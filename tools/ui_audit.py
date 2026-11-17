@@ -230,7 +230,33 @@ def ap_details(monitor):
             "uptime_s": 86400.0 * (i + 1) + 7200, "mfp": "capable" if i % 2 else "", "wps": i % 4 == 0,
             "antennas": (-50.0 - i, -55.0 - i), "bss_color": i % 60, "features": ["roaming k/v", "TWT", "MU-MIMO"],
             "beacons": 40, "frames": 55}
+        if monitor and i % 3 == 0:
+            # What the audit of 2026-11-17 added: neighbours a beacon names,
+            # networks it carries, and a network carried by another.
+            out[(ap[0], ap[1])]["neighbors"] = [
+                {"mhz": 6135 + 80 * (i % 4), "channel": 37 + 16 * (i % 4), "bssid": "02:aa:bb:cc:%02x:16" % i,
+                 "short_ssid": 0x1A2B3C4D, "same_ssid": i % 2 == 0, "colocated": True, "psd": 5.0},
+                {"mhz": 5180, "channel": 36, "bssid": "", "short_ssid": None, "same_ssid": False,
+                 "colocated": False, "psd": None}]
+            out[(ap[0], ap[1])]["rnr"] = True
+        if monitor and i % 4 == 0:       # the first row, which the details scenarios open, has both
+            out[(ap[0], ap[1])]["multi_bssid"] = True
+            out[(ap[0], ap[1])]["mbssid"] = [
+                {"index": 1 + n, "indicator": 4, "ssid": (LONG_SSID, "", "guests")[n], "hidden": n == 1,
+                 "privacy": n != 2, "own_security": n == 0, "security": "WPA3", "akm": ["SAE"],
+                 "ciphers": ["CCMP"], "mfp": "required"} for n in range(3)]
+        if monitor and i % 5 == 4:
+            out[(ap[0], ap[1])]["carried_by"] = "02:aa:bb:cc:%02x:10" % i
     return out
+
+
+def busy_table():
+    """The chip's busy share for every tuning that holds a fixture network, from idle to saturated."""
+    from hog.ac1200 import credit_busy, monitor_hop_plan
+    table, now = {}, time.time()
+    for index, (_control, centre, width, _primary) in enumerate(monitor_hop_plan()):
+        table = credit_busy(table, centre, width, 400, (0, 3, 28, 231, 400)[index % 5], now)
+    return table
 
 
 def stations():
@@ -244,6 +270,10 @@ def stations():
             "probes": ("home-net", "Free Airport WiFi", "eduroam")[:i % 4], "mhz": APS[i % 6][1], "heard": heard,
             "local": i % 4 == 2, "vendor": ("Apple, Inc.", "Samsung Electronics Co.,Ltd", "", "Espressif Inc.")[i % 4],
             "retries": i, "pm": bool(i % 2)}
+    # A drone that sends its Remote ID in NAN frames belongs to no network.
+    out["0c:11:22:33:44:03"].update(bssid="", remote_id={
+        "id": "1596F1234567890ABCDE", "id_type": "serial number", "ua_type": "multirotor", "status": "airborne",
+        "height_m": 42.0, "position": (50.0614, 19.9366), "operator_id": "POL-OP-1234567890"})
     return out
 
 
@@ -272,6 +302,12 @@ def bluetooth_devices():
             "vendor": ("Apple, Inc.", "Samsung Electronics", "", "Garmin International")[i % 4],
             "kind": ("Apple Nearby", "Fast Pair", "iBeacon", "Heart Rate service", "")[i % 5],
             "address_kind": ("public", "static", "resolvable", "non-resolvable")[i % 4]}
+        if i % 4 == 0:      # an extended advertisement that announces an LE Audio broadcast
+            out[(addr, bool(i % 2))].update(
+                type="ADV_EXT", primary_phy="Coded" if i % 8 == 0 else "1M", secondary_phy="2M", sid=i % 16,
+                periodic_ms=1250.0, periodic_sid=i % 16, directed_to="aa:bb:cc:dd:ee:%02x" % i if i % 8 == 0 else "",
+                broadcast={"id": 0x123456 + i, "public": True, "encrypted": bool(i % 8 == 0),
+                           "quality": "standard/high", "name": "Departures Gate B12 English"})
     return out
 
 
@@ -330,7 +366,7 @@ def make(kind, size):
         s.wifi_device = "AC1200 on wlan1"
         s.wifi_caps = frozenset({"SURVEYCHAN"})
         s.wifi_status = {"interface": "wlan1", "driver": "mt7921u", "usb_id": "0e8d:7961",
-                         "bands": "2.4/5/6 GHz", "channels": 64}
+                         "bands": "2.4/5/6 GHz", "channels": 64, "temperature_c": 58.0}
         s.aps, s.survey_time, s.wifi_details = list(APS), time.time() - 15, ap_details(False)
     if prof in ("aio", "aiow"):
         s.gain_values = tuple(range(0, 500, 17))
@@ -343,11 +379,15 @@ def make(kind, size):
                           "bands": "2.4/5/6 GHz", "channels": "64 of 97", "antennas": 2}
         if monitor:
             s.wifi_clients, s.wifi_handshakes = stations(), handshakes()
-            s.wifi_monitor = {"running": True, "source": "dumpcap", "frames": 90000, "rate": 142.0, "error": ""}
+            s.wifi_monitor = {"running": True, "source": "dumpcap", "frames": 90000, "rate": 142.0, "error": "",
+                              "bad_fcs": 41234}
             s.wifi_channel_mhz, s.survey_running = 5500, True
             s.survey_scope = "2.4, 5 and 6 GHz, hopping 97 channels; 120 ms per channel"
+            if prof == "acm":           # the stock monitor reads the chip's counter and sensor
+                s.wifi_busy, s.temperature = busy_table(), 61.0
         else:
-            s.survey_scope = "all bands, 64 channels; 120 ms per channel requested"
+            s.survey_scope = "all enabled bands, 64 enabled channels; 4.2 s, driver-timed dwell"
+            s.temperature = 58.0
         s.bt_devices, s.bt_packets = bluetooth_devices(), 123456
         s.bt_status = {"running": True, "scan": "LE", "controller": "hci1", "reports": 123456,
                        "description": "MediaTek MT7921 Bluetooth", "phys": "1M+Coded"}

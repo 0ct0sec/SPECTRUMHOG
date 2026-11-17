@@ -36,7 +36,7 @@ import numpy as np
 
 from . import (airband, aircraft, audio_buffer, audiorec, ble, ctcss, denoise, fm, lora, measure, rds, rfauto, speech,
                video, voice, vtxsnap)
-from .ac1200 import monitor_hop_plan as stock_hop_plan
+from .ac1200 import credit_busy, monitor_hop_plan as stock_hop_plan
 from .mediatek import wifi_hop_plan
 from .proto import HogCancelled, HogError, HogProtocolError, HogTimeout, RATE_HZ, SURVEY_CHANNELS, clean_text
 from .radios import C5_PROFILE, RadioProfile, ReceiverRegistry
@@ -259,6 +259,9 @@ class State:
     wifi_handshakes: dict = field(default_factory=dict)
     wifi_monitor: dict = field(default_factory=dict)
     wifi_channel_mhz: int = 0           # control channel the hop is on now
+    # Share of each tuning's listening time the chip counted its receiver
+    # busy, by (tuned centre MHz, width); see ac1200.credit_busy.
+    wifi_busy: dict = field(default_factory=dict)
     # Independent host Bluetooth observer; never merge its dBm reports with
     # C5 packet-catcher measurements, even for the same advertiser address.
     bt_devices: dict = field(default_factory=dict)
@@ -454,6 +457,7 @@ class Engine(threading.Thread):
         self._observatory = None    # networks and stations kept across a receiver switch
         self._wifi_hop_index = 0
         self._wifi_hop_key = None
+        self._channel_time_mark = None  # the chip's (active, busy) totals when the last dwell ended
         self._wifi_scope_before_hold = None
         self._vtx_watch = None
         self._vtx_group = 0
@@ -678,9 +682,11 @@ class Engine(threading.Thread):
                 worker.join(timeout=3.0)
             # A reader that outlived its stop may still be feeding its tables.
             self._observatory = None if worker.is_alive() else getattr(worker, "observatory", None)
+        self._channel_time_mark = None
         with self.lock:
             self.state.survey_running = False
             self.state.wifi_channel_mhz = 0
+            self.state.wifi_busy = {}
 
     def _prepare_route_resource(self, route):
         if self.wifi_worker is None:
@@ -3417,6 +3423,7 @@ class Engine(threading.Thread):
         except HogError as exc:
             # A channel the driver refuses (an older build refuses them all)
             # must neither pin the hop to itself nor fill the log.
+            self._channel_time_mark = None
             self._wifi_hop_index += 1
             text = "Wi-Fi channel %d MHz: %s" % (control, exc)
             with self.lock:
@@ -3448,12 +3455,45 @@ class Engine(threading.Thread):
             if remaining <= 0:
                 break
             if self._drain_cmds(min(remaining, 0.1)) or s.mode != "WIFI" or s.paused:
+                self._channel_time_mark = None
                 with self.lock:
                     s.survey_running = False
                 return
             if self._wifi_hop_key != (s.survey_band, s.survey_channel):
+                self._channel_time_mark = None
                 return
+        if not self.stop_flag:
+            self._note_channel_time(centre, width, dwell)
         self._wifi_hop_index += 1
+
+    def _note_channel_time(self, centre, width, dwell):
+        """Credit the chip's busy counter over the dwell that just ended to its tuning.
+
+        The counter runs across retunes, so the change since the previous
+        dwell ended belongs to this tuning: all of it but the retune itself.
+        An interval that is not one dwell (a command was served in between,
+        the card restarted its counters) is dropped, not guessed at.
+        """
+        reader = getattr(self.radio, "channel_time", None)
+        if reader is None:
+            return
+        try:
+            totals = reader()
+        except (HogTimeout, HogProtocolError):
+            raise
+        except HogError:
+            totals = None
+        if not (isinstance(totals, tuple) and len(totals) == 2
+                and all(type(value) is int for value in totals)):
+            totals = None
+        mark, self._channel_time_mark = self._channel_time_mark, totals
+        if totals is None or mark is None:
+            return
+        active, busy = totals[0] - mark[0], totals[1] - mark[1]
+        if not 0 < active <= dwell * 1500.0 + 150.0 or not 0 <= busy <= active:
+            return
+        with self.lock:
+            self.state.wifi_busy = credit_busy(self.state.wifi_busy, centre, width, active, busy, time.time())
 
     def _vtx_snapshot_round(self):
         """Analog video evidence from snapshots: scan the presets, or watch one.

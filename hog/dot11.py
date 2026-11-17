@@ -33,6 +33,8 @@ MAX_APS = 1024
 MAX_PROBES = 8
 MAX_HANDSHAKES = 512
 MAX_MESSAGES = 16
+MAX_NEIGHBORS = 16      # entries kept from one network's reduced neighbor reports
+MAX_PROFILES = 16       # networks one beacon may speak for (multiple BSSID)
 _AUTH = {0: "open", 1: "shared key", 2: "FT", 3: "SAE", 4: "FILS"}
 _REASONS = {1: "unspecified", 2: "previous auth invalid", 3: "leaving", 4: "inactivity",
             5: "AP full", 6: "class 2 frame", 7: "class 3 frame", 8: "leaving",
@@ -262,16 +264,121 @@ def _wps_names(data: bytes, into: dict) -> None:
             found += 1
 
 
+def operating_class_mhz(operating_class: int, channel: int) -> int:
+    """Centre of a channel in a global operating class, or 0 when unknown.
+
+    Only the 2.4, 5 and 6 GHz classes are named: 81-84, 115-130 and 131-137.
+    """
+    if 81 <= operating_class <= 84:
+        return 2484 if channel == 14 else 2407 + 5 * channel if 1 <= channel <= 13 else 0
+    if 115 <= operating_class <= 130:
+        return 5000 + 5 * channel if 1 <= channel <= 196 else 0
+    if 131 <= operating_class <= 137:
+        if operating_class == 136:
+            return 5935 if channel == 2 else 0
+        return 5950 + 5 * channel if 1 <= channel <= 233 else 0
+    return 0
+
+
+def _reduced_neighbors(value: bytes, into: list) -> None:
+    """Reduced Neighbor Report: other access points this one points scanners at.
+
+    This is how a 6 GHz network is found without listening on 6 GHz: its
+    2.4 or 5 GHz sibling names the channel and address. Each neighbour is
+    kept as the element states it. A name is only the 32-bit short SSID,
+    or a flag saying it is the reporting network's own name.
+    """
+    offset = 0
+    while offset + 4 <= len(value) and len(into) < MAX_NEIGHBORS:
+        header, length = value[offset], value[offset + 1]
+        mhz = operating_class_mhz(value[offset + 2], value[offset + 3])
+        channel = value[offset + 3]
+        offset += 4
+        count = (header >> 4) + 1
+        if not length or offset + count * length > len(value):
+            return
+        fields = [value[offset + index * length:offset + (index + 1) * length] for index in range(count)]
+        offset += count * length
+        if header & 3 or not mhz:
+            continue                    # a field type or channel this table does not name
+        for field in fields:
+            entry = {"mhz": mhz, "channel": channel, "bssid": "", "short_ssid": None, "same_ssid": False,
+                     "colocated": False, "psd": None}
+            if length >= 7:
+                entry["bssid"] = mac(field[1:7])
+            if length in (5, 6):
+                entry["short_ssid"] = struct.unpack_from("<I", field, 1)[0]
+            elif length >= 11:
+                entry["short_ssid"] = struct.unpack_from("<I", field, 7)[0]
+            parameters = {2: 1, 6: 5, 8: 7, 9: 7}.get(length, 11 if length >= 12 else None)
+            if parameters is not None:
+                entry["same_ssid"] = bool(field[parameters] & 0x02)
+                entry["colocated"] = bool(field[parameters] & 0x40)
+            limit = 8 if length == 9 else 12 if length >= 13 else None
+            if limit is not None:
+                psd = struct.unpack_from("<b", field, limit)[0]
+                if -127 <= psd <= 126:      # the ends mean "may not transmit" and "no limit"
+                    entry["psd"] = psd / 2.0
+            if entry not in into and len(into) < MAX_NEIGHBORS:
+                into.append(entry)
+
+
+def derived_bssid(transmitter: bytes, indicator: int, index: int) -> bytes:
+    """Address of a nontransmitted BSSID: the low ``indicator`` bits count up from the transmitter's."""
+    value = int.from_bytes(transmitter, "big")
+    mask = (1 << indicator) - 1
+    return ((value & ~mask) | ((value & mask) + index & mask)).to_bytes(6, "big")
+
+
+def _nontransmitted(value: bytes, into: list, near_mhz: int) -> None:
+    """Multiple BSSID element: the networks this beacon also speaks for.
+
+    Those networks send no beacon of their own, so a listener that reads
+    only the frame's address misses them. Each profile gives its index
+    (which fixes its address), its name and whatever security it states
+    for itself. A profile split across elements is read up to the split.
+    """
+    if not value or not 1 <= value[0] <= 8:
+        return
+    indicator, offset = value[0], 1
+    while offset + 2 <= len(value) and len(into) < MAX_PROFILES:
+        kind, length = value[offset], value[offset + 1]
+        body = value[offset + 2:offset + 2 + length]
+        if len(body) < length:
+            return
+        offset += 2 + length
+        if kind != 0 or len(body) < 4 or body[0] != 83 or body[1] < 2:
+            continue                    # not the start of a nontransmitted profile
+        capability = struct.unpack_from("<H", body, 2)[0]
+        index, at = None, 0
+        while at + 2 <= len(body):
+            inner, size = body[at], body[at + 1]
+            if inner == 85 and size >= 1 and at + 3 <= len(body):
+                index = body[at + 2]
+            at += 2 + size
+        if index is None or not 1 <= index < 1 << indicator:
+            continue
+        stated = parse_elements(body, privacy=bool(capability & 0x10), near_mhz=near_mhz, nested=True)
+        if stated["ssid"] is None:
+            continue
+        into.append({"index": index, "indicator": indicator, "ssid": stated["ssid"], "hidden": stated["hidden"],
+                     "privacy": bool(capability & 0x10), "own_security": stated["rsn"] or stated["wpa1"],
+                     "security": stated["security"], "akm": stated["akm"], "ciphers": stated["ciphers"],
+                     "mfp": stated["mfp"]})
+
+
 def _streams(mask: int) -> int:
     """Spatial streams in a VHT/HE MCS map (two bits each, 3 = unsupported)."""
     return sum(1 for index in range(8) if (mask >> (2 * index)) & 3 != 3)
 
 
-def parse_elements(data: bytes, *, privacy: bool = False, near_mhz: int = 0) -> dict:
+def parse_elements(data: bytes, *, privacy: bool = False, near_mhz: int = 0, nested: bool = False) -> dict:
     """Management-frame information elements as network details.
 
     ``security`` is derived only from what the frame advertises. Truncated
-    input yields the elements that were complete.
+    input yields the elements that were complete. ``nested`` is set for the
+    elements inside a nontransmitted BSSID profile, which cannot hold
+    another set.
     """
     out = {"ssid": None, "hidden": False, "channel": 0, "country": "", "stations": None,
            "utilisation": None, "akm": [], "ciphers": [], "mfp": "", "wps": False, "wpa1": False,
@@ -281,7 +388,8 @@ def parse_elements(data: bytes, *, privacy: bool = False, near_mhz: int = 0) -> 
            "wps_device": "", "wps_vendor": "", "wps_model": "", "erp": "", "max_idle_tu": None,
            "preauth": False, "ext_key_id": False, "ocv": False, "mgmt_cipher": "",
            "ptksa_replay": None, "gtksa_replay": None, "power_min": None, "power_max": None,
-           "channel_list": "", "multi_bssid": False, "rnr": False, "csa": "", "pmkids": []}
+           "channel_list": "", "multi_bssid": False, "rnr": False, "csa": "", "pmkids": [],
+           "neighbors": [], "mbssid": []}
     ht_width = vht_code = 0
     vht_seg = (0, 0)
     he_width = eht_width = 0
@@ -369,6 +477,8 @@ def parse_elements(data: bytes, *, privacy: bool = False, near_mhz: int = 0) -> 
             out["roaming"].append("k")
         elif kind == 71:
             out["multi_bssid"] = True
+            if not nested:
+                _nontransmitted(value, out["mbssid"], near_mhz)
         elif kind == 90 and len(value) >= 2:
             out["max_idle_tu"] = struct.unpack_from("<H", value)[0]
         elif kind == 127 and value:
@@ -400,6 +510,7 @@ def parse_elements(data: bytes, *, privacy: bool = False, near_mhz: int = 0) -> 
                 _feature(out, "MU beamformee")
         elif kind == 201:
             out["rnr"] = True
+            _reduced_neighbors(value, out["neighbors"])
         elif kind == 244 and value:
             if value[0] & 0x20:
                 _feature(out, "SAE-H2E")
@@ -785,6 +896,7 @@ class Observatory:
         self.exchanges = {}
         self.frames = 0
         self.dropped = 0
+        self.bad_fcs = 0
         self.kinds = {"beacon": 0, "probe": 0, "data": 0, "control": 0, "other": 0, "eapol": 0}
 
     # ---------------------------------------------------------------- feed
@@ -794,7 +906,8 @@ class Observatory:
             self.dropped += 1
             return
         frame = packet[length:]
-        if radio["flags"] & 0x40:           # bad checksum: never trusted
+        if radio["flags"] & 0x40:           # bad checksum: never trusted, but counted
+            self.bad_fcs += 1
             self.dropped += 1
             return
         if radio["flags"] & 0x10 and len(frame) >= 4:
@@ -822,6 +935,32 @@ class Observatory:
                                      "gi": "", "fec": "", "he": "", "radio_width": 0, "rx_color": None}
         return entry
 
+    def _carried(self, transmitter: bytes, carrier: dict, profile: dict, radio: dict, now: float) -> None:
+        """A network that has no beacon of its own: another network's beacon speaks for it.
+
+        It shares the transmitter's radio, so the level, channel and width
+        are the carrier's. It inherits what the carrier advertises except
+        its name and, when it states one, its own security.
+        """
+        address = derived_bssid(transmitter, profile["indicator"], profile["index"])
+        if address == transmitter:
+            return
+        entry = self._ap(address, radio, now)
+        entry["last"] = now
+        entry["frames"] += 1
+        self._level(entry, radio)
+        entry["mhz"], entry["width"] = carrier["mhz"], carrier["width"]
+        entry["ssid"] = profile["ssid"] or ""
+        inherited = carrier["details"]
+        details = {**inherited, "ssid": profile["ssid"], "hidden": profile["hidden"], "mbssid": [],
+                   "carried_by": carrier["bssid"], "multi_bssid": True, "pmkids": []}
+        if profile["own_security"]:
+            details.update(security=profile["security"], akm=profile["akm"], ciphers=profile["ciphers"],
+                           mfp=profile["mfp"])
+        elif not profile["privacy"]:
+            details.update(security="Open", akm=[], ciphers=[], mfp="", wps=False)
+        entry["details"] = details
+
     def _station(self, address: bytes, now: float):
         key = mac(address)
         entry = self.stations.get(key)
@@ -838,7 +977,7 @@ class Observatory:
                                           "last_kind": "", "listen_tu": None, "reassoc_from": "",
                                           "auth": "", "assoc": "", "aid": None, "left": "",
                                           "mcs": None, "nss": None, "gi": "", "fec": "", "he": "",
-                                          "radio_width": 0, "rx_color": None}
+                                          "radio_width": 0, "rx_color": None, "remote_id": {}}
         return entry
 
     @staticmethod
@@ -1021,6 +1160,8 @@ class Observatory:
                 # this one frame happened to carry.
                 merged["security"] = security_label(merged, bool(capability & 0x10))
                 entry["details"] = merged
+                for profile in details["mbssid"]:
+                    self._carried(addr3, entry, profile, radio, now)
                 if name == "probe-resp":
                     self._addressed(addr1, addr3, radio, now, member=False)
             elif name == "probe-req":
@@ -1073,6 +1214,14 @@ class Observatory:
                     if status == 0:
                         noted["aid"] = aid & 0x3FFF
                         noted["left"] = ""
+            elif name == "action" and (drone := remoteid.from_wifi_nan(header["body"])):
+                # A Remote ID broadcast in a NAN discovery frame. Its receiver
+                # is a group address and its BSSID a NAN cluster, so no network
+                # is involved: the sender is listed with what it claims.
+                self.kinds["other"] += 1
+                station = self._heard(addr2, radio, now, header=header)
+                if station is not None:
+                    station["remote_id"] = {**station["remote_id"], **drone}
             elif name:
                 self.kinds["other"] += 1
                 # Deauth and the rest run in both directions; the BSSID field
@@ -1237,9 +1386,39 @@ def radio_text(entry: dict) -> str:
         parts.append(entry["fec"])
     if entry.get("rate") is not None:
         parts.append("%g Mb/s" % entry["rate"])
-    if entry.get("rx_color") is not None:
-        parts.append("color %d" % entry["rx_color"])
+    # The colour in the frame's radiotap header is not shown. In monitor mode
+    # mt7921 (Linux 7.3) fills it, with the TXOP and LTF fields, from the wrong
+    # receive-vector words: mt7921_mac_fill_rx re-points the vector six words
+    # into group 5 for the antenna levels, and the HE decoder then indexes it
+    # from there. A network's colour comes from its own beacon instead.
     return ", ".join(parts)
+
+
+def neighbor_text(neighbor: dict) -> str:
+    """One reduced-neighbor entry: where the reporting network says another one is."""
+    mhz = neighbor["mhz"]
+    band = "2.4 GHz" if mhz < 3000 else "5 GHz" if mhz < 5945 else "6 GHz"
+    parts = ["%s ch %d (%d MHz)" % (band, neighbor["channel"], mhz)]
+    if neighbor.get("bssid"):
+        parts.append(neighbor["bssid"])
+    if neighbor.get("same_ssid"):
+        parts.append("same name")
+    elif neighbor.get("short_ssid") is not None:
+        parts.append("short SSID %08x" % neighbor["short_ssid"])
+    if neighbor.get("colocated"):
+        parts.append("same device")
+    if neighbor.get("psd") is not None:
+        parts.append("%g dBm/MHz" % neighbor["psd"])
+    return ", ".join(parts)
+
+
+def six_ghz_hint(details: dict) -> str:
+    """"points to 6 GHz ch 37" when the network reports a 6 GHz neighbour, else ""."""
+    channels = sorted({neighbor["channel"] for neighbor in details.get("neighbors") or ()
+                       if neighbor["mhz"] >= 5945})
+    if not channels:
+        return ""
+    return "points to 6 GHz ch %s" % ", ".join("%d" % channel for channel in channels[:3])
 
 
 def network_lines(ap, details: dict, stations=(), now: float = 0.0, handshakes=()) -> list:
@@ -1298,13 +1477,19 @@ def network_lines(ap, details: dict, stations=(), now: float = 0.0, handshakes=(
         rows.append(("Max idle", "%d TU" % details["max_idle_tu"]))
     if details.get("csa"):
         rows.append(("Switch", details["csa"]))
-    neighbors = []
-    if details.get("multi_bssid"):
-        neighbors.append("multiple BSSID")
-    if details.get("rnr"):
-        neighbors.append("reduced neighbor report")
-    if neighbors:
-        rows.append(("Neighbors", ", ".join(neighbors)))
+    if details.get("carried_by"):
+        rows.append(("Carried by", "%s (it sends no beacon of its own)" % details["carried_by"]))
+    for index, profile in enumerate(details.get("mbssid") or ()):
+        rows.append(("Also carries" if not index else "", "%s  %s  %s" % (
+            mac(derived_bssid(bytes.fromhex(bssid.replace(":", "")), profile["indicator"], profile["index"])),
+            "(hidden)" if profile["hidden"] else profile["ssid"],
+            profile["security"] if profile["own_security"] else "Open" if not profile["privacy"] else "")))
+    if details.get("multi_bssid") and not details.get("mbssid") and not details.get("carried_by"):
+        rows.append(("Neighbors", "multiple BSSID set, no profile decoded"))
+    for index, neighbor in enumerate(details.get("neighbors") or ()):
+        rows.append(("Points to" if not index else "", neighbor_text(neighbor)))
+    if details.get("rnr") and not details.get("neighbors"):
+        rows.append(("Neighbors", "reduced neighbor report, no entry decoded"))
     if details.get("stations") is not None:
         rows.append(("Load", "%d stations, %d%% airtime (as the network reports)" % (
             details["stations"], details.get("utilisation") or 0)))
@@ -1364,6 +1549,10 @@ def station_lines(station: dict, aps=(), now: float = 0.0, handshake=None) -> li
         rows.append(("Last frame", heard))
     elif station.get("last_kind"):
         rows.append(("Last frame", station["last_kind"]))
+    if station.get("remote_id"):
+        rows.append(("Remote ID", "broadcast in Wi-Fi NAN frames; what the sender claims"))
+        for label, value in remoteid.lines(station["remote_id"]):
+            rows.append(("RID " + label, value))
     client = station.get("client") or {}
     if client.get("security"):
         text = client["security"]

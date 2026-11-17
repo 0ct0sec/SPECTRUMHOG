@@ -412,7 +412,7 @@ class MonitorViewTests(unittest.TestCase):
         app.draw()
         text = app.scr.dump_text()
         self.assertIn("Receive chains: 2", text)
-        self.assertIn("Dwell: requested per tuning", text)
+        self.assertIn("Dwell: hog times each tuning itself", text)
         self.assertIn("Stations come from received frames", text)
         self.assertIn("Bluetooth: passive scan starts with this listen", text)
 

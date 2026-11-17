@@ -22,6 +22,7 @@ from .proto import DeviceInfo, HogCancelled, HogError, HogTimeout, clean_text
 
 USB_ID = "0e8d:7961"
 DRIVER = "mt7921u"
+TEMPERATURE_PERIOD_S = 10.0
 SYS_NET = Path("/sys/class/net")
 SURVEY_CHANNELS = {
     2: tuple(range(1, 15)),
@@ -29,6 +30,10 @@ SURVEY_CHANNELS = {
     6: (2,) + tuple(range(1, 234, 4)),
 }
 _INTERFACE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,14}\Z")
+_SURVEY_TIME = re.compile(r"^\s*channel (active|busy) time:\s+(\d+) ms\s*$", re.MULTILINE)
+BUSY_KEEP = 0.8         # weight a tuning's earlier visits keep at each new one (about five visits)
+BUSY_MIN_MS = 100.0     # listening time a tuning needs before a share is shown
+BUSY_STALE_S = 90.0     # a tuning the hop has left for this long is no longer described
 _BSS = re.compile(r"^BSS ([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5})(?:\(|\s|$)")
 _FREQUENCY = re.compile(r"^\s*\* (\d+)(?:\.\d+)? MHz \[(\d+)\](.*)$")
 
@@ -54,6 +59,27 @@ def _device(path: Path) -> WiFiDevice | None:
     if driver != DRIVER or usb_id != USB_ID or not re.fullmatch(r"phy\d+", phy):
         return None
     return WiFiDevice(path.name, phy, driver, usb_id)
+
+
+def chip_temperature(interface: Path) -> float | None:
+    """The chip's own sensor in degrees C, or None when the driver has none.
+
+    mt7921 registers a hwmon device under the PHY. Each read is a query to
+    the chip, answered in about a millisecond; a card that is resetting
+    fails the read, which is reported as no value, not as a lost device.
+    """
+    try:
+        sensors = sorted((interface / "phy80211").glob("hwmon*/temp1_input"))
+    except OSError:
+        return None
+    for sensor in sensors:
+        try:
+            value = int(sensor.read_text().strip())
+        except (OSError, ValueError):
+            continue
+        if -40_000 <= value <= 150_000:
+            return value / 1000.0
+    return None
 
 
 def list_devices() -> list[WiFiDevice]:
@@ -134,6 +160,80 @@ def parse_channels(output: str) -> tuple[tuple[int, int, int], ...]:
         if band and channel == expected:
             channels.add((band, channel, mhz))
     return tuple(sorted(channels))
+
+
+def parse_channel_time(output: str):
+    """(active ms, busy ms) summed over an `iw survey dump`, or None when it has no times.
+
+    In monitor mode this driver keeps one running pair whatever channel is
+    tuned, and files it under a survey row that is not the tuned channel
+    (5955 MHz here on 2026-11-17), so the rows are summed, not matched.
+    """
+    active = busy = 0
+    seen = False
+    for name, value in _SURVEY_TIME.findall(output):
+        if name == "active":
+            active += int(value)
+            seen = True
+        else:
+            busy += int(value)
+    return (active, busy) if seen else None
+
+
+def credit_busy(table: dict, centre, width, active_ms, busy_ms, now: float) -> dict:
+    """A copy of the busy table with one dwell credited to its tuning.
+
+    Earlier visits fade by `BUSY_KEEP`, so a share describes about the last
+    five. ``moved`` records that the counter has ever counted there: it
+    stayed at zero on 2.4 GHz beside real traffic (2026-11-17), and a zero
+    that means "not counted" must not be shown as an empty channel.
+    """
+    key = (int(round(centre)), int(width))
+    entry = dict(table.get(key) or {"active_ms": 0.0, "busy_ms": 0.0, "moved": False, "visits": 0})
+    entry["active_ms"] = entry["active_ms"] * BUSY_KEEP + active_ms
+    entry["busy_ms"] = entry["busy_ms"] * BUSY_KEEP + busy_ms
+    entry["moved"] = entry["moved"] or busy_ms > 0
+    entry["visits"] += 1
+    entry["last"] = now
+    return {**{name: value for name, value in table.items() if now - value.get("last", now) <= BUSY_STALE_S},
+            key: entry}
+
+
+def busy_share(table: dict, mhz, now: float):
+    """(share 0..1, tuned centre MHz, width MHz) for the tuning covering ``mhz``, or None.
+
+    None means not measured: no recent visit, too little listening, or a
+    2.4 GHz tuning where the counter has never moved.
+    """
+    best = None
+    for (centre, width), entry in table.items():
+        if abs(mhz - centre) > width / 2 or now - entry.get("last", now) > BUSY_STALE_S:
+            continue
+        if entry.get("active_ms", 0.0) < BUSY_MIN_MS or not (centre >= 5000 or entry.get("moved")):
+            continue
+        if best is None or width < best[2]:
+            best = (min(1.0, entry["busy_ms"] / entry["active_ms"]), centre, width)
+    return best
+
+
+def busy_text(found) -> str:
+    """"7 % busy" for a `busy_share` result, with one decimal below ten percent."""
+    if found is None:
+        return ""
+    percent = 100.0 * found[0]
+    return ("%.0f %% busy" if percent >= 10 else "%.1f %% busy") % percent
+
+
+def busy_summary(table: dict, now: float, limit: int = 4) -> str:
+    """The busiest measured tunings for the radio panel, or "" before any is measured."""
+    shares = sorted((found for (centre, _width) in table
+                     if (found := busy_share(table, centre, now)) is not None),
+                    key=lambda found: (-found[0], found[1]))
+    if not shares:
+        return ""
+    listed = ", ".join("%d MHz %s" % (centre, busy_text((share, centre, width)).replace(" busy", ""))
+                       for share, centre, width in shares[:limit])
+    return "%s (the chip's receiver-busy counter, per tuning; it does not count on 2.4 GHz)" % listed
 
 
 def _ssid(value: str) -> str:
@@ -461,6 +561,7 @@ class AC1200Radio:
         self._monitor = False
         self._dwell = None
         self._last_scan_s = None
+        self._temperature = (None, None)
 
     @property
     def profile(self):
@@ -575,18 +676,48 @@ class AC1200Radio:
         self._check_cancelled()
         self._check_device()
 
-    def temperature(self):
+    def present(self):
+        """Raise if the interface went away or changed PHY. The chip is asked nothing.
+
+        This is the companion's periodic device check. It must stay off the
+        chip: a query during a snapshot session's capture aborts the capture.
+        """
         self._check_device()
-        return None
+
+    def _sensor_readable(self):
+        # A scanning client owns nothing but a managed interface. While the
+        # interface is a monitor it belongs to another receiver (the snapshot
+        # session), whose captures a chip query would interrupt.
+        try:
+            return (SYS_NET / self.interface / "type").read_text().strip() == "1"
+        except OSError:
+            return False
+
+    def temperature(self):
+        """Chip temperature in C from the driver's sensor; None if it has none.
+
+        The chip is asked at most once per `TEMPERATURE_PERIOD_S`, and only
+        while this client may: see `_sensor_readable`.
+        """
+        self._check_device()
+        if not self._opened:
+            return None
+        read_at, value = self._temperature
+        now = time.monotonic()
+        if read_at is None or now - read_at >= TEMPERATURE_PERIOD_S:
+            value = chip_temperature(SYS_NET / self.interface) if self._sensor_readable() else None
+            self._temperature = (now, value)
+        return value
 
     def hog_status(self):
         self._check_device()
         return {"interface": self.interface or "", "phy": self.device.phy if self.device else "",
+                "temperature_c": self.temperature(),
                 "driver": self.device.driver if self.device else "", "usb_id": self.device.usb_id if self.device else "",
                 "scan_type": "passive", "bands": "/".join("2.4" if band == 2 else str(band)
                            for band in sorted({entry[0] for entry in self.channels})) + " GHz",
                 "channels": len(self.channels), "monitor_supported": self._monitor,
-                "dwell_requested_ms": self._dwell, "dwell_control": "driver (requested dwell is a hint)",
+                "dwell_requested_ms": self._dwell, "dwell_control": "driver (it does not use the requested dwell)",
                 "last_scan_s": self._last_scan_s}
 
     def survey(self, dwell_ms=120, band=0, on_line=None, *, channel=0) -> dict:
@@ -635,8 +766,12 @@ class AC1200Radio:
         aps = parse_scan(output, frequencies=frequencies, max_age_ms=elapsed * 1000 + 250)
         self._dwell, self._last_scan_s = dwell_ms, elapsed
         band_text = {0: "all enabled bands", 2: "2.4 GHz", 5: "5 GHz", 6: "6 GHz"}[band]
-        scope = "%s, %s; requested %d ms/channel, driver timing" % (
-            band_text, "channel %d" % channel if channel else "%d enabled channels" % len(frequencies), dwell_ms)
+        # mt7921 sends its firmware a dwell of zero whatever is requested
+        # (mt76_connac_mcu_hw_scan), and a one-channel scan took 0.19-0.21 s
+        # for 30 and for 480 time units on 2026-11-17. The time the scan took
+        # is what can be reported.
+        scope = "%s, %s; %.1f s, driver-timed dwell" % (
+            band_text, "channel %d" % channel if channel else "%d enabled channels" % len(frequencies), elapsed)
         if on_line:
             for ap in aps:
                 on_line("SVA %s %d %.1f %d %s" % ap)
@@ -997,6 +1132,29 @@ class AC1200MonitorRadio(AC1200Radio):
         self._admin(command)
         self._tuning = tuning
         self.mhz = float(centre)
+
+    def _sensor_readable(self):
+        return True     # this receiver put the interface into monitor mode and is its only user
+
+    def channel_time(self):
+        """(active ms, busy ms) the chip has counted since it started, or None.
+
+        Only the change across a dwell means anything, and the caller owns
+        that arithmetic. The busy time is the chip's own receiver-busy
+        counter: on a held 80 MHz block it read 7 % idle and 58 % during a
+        10 MB/s download on that block (2026-11-17). Reading needs no
+        privilege and takes about 22 ms; a failed read is no value.
+        """
+        if not self._opened:
+            raise HogError("AC1200 monitor interface is not open")
+        self._check_device()
+        command = ["dev", self.interface, "survey", "dump"]
+        try:
+            output = (self._runner(["iw", *command]) if self._runner is not None
+                      else self._run(command, timeout=2.0))
+        except (_CommandError, HogTimeout):
+            return None     # the reading is optional: a slow or refused read must not cost the receiver
+        return parse_channel_time(output or "")
 
     def hog_status(self):
         return {"interface": self.interface or "", "phy": self.device.phy if self.device else "",

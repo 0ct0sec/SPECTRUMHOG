@@ -33,7 +33,7 @@ AC1200_NOTES = (
     "4 lists Bluetooth LE advertisers heard by the card's own controller: a passive scan through a sudo -n relay that never pairs or connects. Private addresses change, so one device can appear as several rows.",
     "2.4, 5 and 6 GHz channel numbers overlap; MHz identifies the band unambiguously.",
     "The scan preserves interface mode and network configuration; it does not associate with a network.",
-    "No raw I/Q or FFT is available through this driver. Spectrum, stations and video need the snapshot session (tools/mediatek_session.py).",
+    "No raw I/Q or FFT is available through this driver. Stations need --monitor or the snapshot session (tools/mediatek_session.py); spectrum and video need the snapshot session.",
     "A quiet scan means no advertisements observed in that scan's scope, not an empty RF band.",
 )
 AC1200_MONITOR_NOTES = (

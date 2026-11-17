@@ -686,9 +686,13 @@ class VideoOverlay(Overlay):
             telemetry += ["", v["scan_best"]]
         if v.get("telemetry"):
             telemetry = [rf if text == "{rf}" else age if text == "{age}" else text for text in v["telemetry"]]
-        if w >= 80:
+        # Beside the telemetry the picture takes its width from the height. A
+        # short terminal leaves it too narrow for "NO VIDEO"; the stacked
+        # layout, whose picture spans the panel, serves that size.
+        beside_w = min((w - 6) // 2, int((h - 6) * 8 / 3))
+        if w >= 80 and beside_w >= len("NO VIDEO"):
             line(x + 2, y + 3, acquisition, w - 4)
-            image_w = min((w - 6) // 2, int((h - 6) * 8 / 3))
+            image_w = beside_w
             image_h = h - 6
             image_x, image_y = x + 2, y + 4
             text_x = image_x + image_w + 3

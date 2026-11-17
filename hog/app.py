@@ -577,7 +577,7 @@ class App(WorkspaceViews):
             s = self.state
             band, channel, dwell = s.survey_band, s.survey_channel, s.survey_dwell_ms
             native = actions.scan_on_enter(s.profile, s.wifi_enabled)
-            hopping = s.profile.key == "mediatek"
+            hopping = s.profile.monitor_hop
             supported = hopping or "SURVEYCHAN" in (s.wifi_caps if s.wifi_enabled else s.radio_caps)
             connected = s.wifi_connected if s.wifi_enabled else s.connected
             scope = s.survey_scope
@@ -599,12 +599,17 @@ class App(WorkspaceViews):
                 lines.append("Saved observations: %ds old" % max(0, int(time.time() - sampled)))
             if wifi_error:
                 lines.append("Wi-Fi error: " + clean_text(wifi_error, 300))
-        if native:
+        if native and not hopping:
             lines += ["Driver and country rules limit scan channels and dwell.",
                       "Scanning leaves the interface in its existing mode."]
         if hopping:
             lines += ["The frame receiver hops these channels and dwells on each;",
-                      "a single channel is a hold. 6 GHz is outside this driver's plan."]
+                      "a single channel is a hold."]
+            if s.profile.key == "mediatek":
+                lines.append("6 GHz is outside this driver's plan.")
+            else:
+                lines.append("This session holds the interface in monitor mode; "
+                             "managed mode is restored on exit.")
         if connected and not supported:
             lines.append("Single-channel scan needs SURVEYCHAN firmware.")
         return wrap_lines(lines, max(20, min(self.scr.w - 4, 66) - 4))
@@ -678,15 +683,19 @@ class App(WorkspaceViews):
                 lines.append(clean_text(error, 200))
             return wrap_lines(lines, max(20, min(self.scr.w - 4, 76) - 4))
         if profile.key == "ac1200":
+            monitor = profile.monitor_hop
             lines = [device if connected else "No AC1200 connected", "Driver: %s" % (status.get("driver") or fw or "mt7921u"),
                      "Interface: %s   PHY: %s" % (status.get("interface", "--"), status.get("phy", "--")),
                      "USB identity: %s" % status.get("usb_id", "--"),
                      "Available bands: %s" % status.get("bands", "pending"),
                      "Available scan channels: %s" % status.get("channels", "--"),
-                     "Scan: passive; interface mode is preserved",
+                     "Mode: %s" % status.get("scan_type", "passive scan; interface mode is preserved"),
+                     "Receive chains: %s" % status["antennas"] if status.get("antennas") else
                      "Dwell: requested per channel; the driver sets actual timing",
+                     "Data: decoded Wi-Fi frames and driver RSSI in dBm" if monitor else
                      "Data: decoded Wi-Fi advertisements and driver RSSI in dBm",
                      *observers,
+                     "Stations come from received frames; spectrum and video need the snapshot session." if monitor else
                      "Spectrum, stations and video need the snapshot session.",
                      "Status sampled: %s" % (time.strftime("%H:%M:%S", time.localtime(updated)) if updated else "pending")]
             if error:
@@ -1988,7 +1997,7 @@ class App(WorkspaceViews):
             self._seen_capture = last_capture
             self.say("saved %s" % os.path.basename(last_capture), 3.0, log=False)
         mode_items, active_key = ui_controls.mode_keys(profile.key, mode, wifi_enabled=wifi_enabled,
-                                                     receiver_profiles=receiver_profiles)
+                                                     receiver_profiles=receiver_profiles, profile=profile)
         header_context = actions.Snapshot(profile, mode=mode, wifi_enabled=wifi_enabled,
                                          receiver_profiles=receiver_profiles, owner=(
             "frequency" if self.tune_entry is not None else self.overlay_kind if self.panel is not None else "main"))
@@ -2074,7 +2083,7 @@ class App(WorkspaceViews):
             self._wf_pending = self._wf_pending_time = None
             self._draw_wifi(ix, iy, iw, ih, aps, connected, survey_running, survey_time, survey_scope, err,
                             details=wifi_details, clients=wifi_clients, monitor=wifi_monitor,
-                            hop_mhz=wifi_hop_mhz, held=bool(survey_channel) and profile.key == "mediatek")
+                            hop_mhz=wifi_hop_mhz, held=bool(survey_channel) and profile.monitor_hop)
         elif mode == "BLE":
             self._wf_pending = None
             self._wf_pending_time = None
@@ -2179,7 +2188,8 @@ class App(WorkspaceViews):
         if profile.key == "ac1200":
             left = (device or "AC1200") if connected else (err or "connecting to AC1200...")
             rightbar = ("passive Bluetooth LE | controller RSSI (dBm)" if mode == "BLE"
-                        else "passive Wi-Fi | driver RSSI (dBm)")
+                        else "frames via %s | receiver level (dBm)" % (wifi_monitor.get("source") or "monitor capture")
+                        if profile.monitor_hop and mode == "WIFI" else "passive Wi-Fi | driver RSSI (dBm)")
         elif wifi_enabled:
             receiver_name = "AIO v2" if profile.key == "aiov2" else profile.key.upper()
             left = "%s | Wi-Fi %s" % (receiver_name if connected else receiver_name + " offline", self._wifi_status_text())
@@ -2220,7 +2230,7 @@ class App(WorkspaceViews):
                 airband=self.overlay is not None and self.overlay_kind == "airband",
                 map_mode=self._aircraft_map_mode, width=scr.w, paused=paused,
                 muted=fm_muted, ble_hop=ble_hop, continuous=continuous, recording=recording,
-                wifi_enabled=wifi_enabled, receiver_profiles=receiver_profiles)
+                wifi_enabled=wifi_enabled, receiver_profiles=receiver_profiles, profile=profile)
         widgets.draw_menu_bar(scr, scr.h - 1, keys, theme.MENU_BG, theme.MENU_FG, theme.CYAN)
         if self.tune_entry is not None:
             t = " tune %s MHz " % widgets.frequency_entry(self.tune_entry, self.tune_cursor)

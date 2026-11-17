@@ -56,53 +56,74 @@ def channel_mhz(channel: int, near_mhz: int) -> int:
 def parse_radiotap(packet: bytes):
     """(fields, header length) of a radiotap header, or (None, 0) if malformed.
 
-    Only the first presence word's fields are read: receive time, flags,
-    rate, channel, level and the width hints of the MCS/VHT/HE fields.
+    The first presence word's fields are read: receive time, flags, rate,
+    channel, level and the width hints of the MCS/VHT/HE fields. Drivers
+    with several receive chains (this card has two) repeat the header in
+    further namespaces carrying one antenna's level each; those become
+    ``antennas``, in chain order, while ``signal`` stays the combined
+    level the driver reports first. ``phy`` names the frame's generation
+    (Wi-Fi 4/5/6) when its MCS, VHT or HE field is present; no rate is
+    invented for those frames, whose radiotap carries no legacy rate.
     """
     if len(packet) < 8 or packet[0] != 0:
         return None, 0
     length = struct.unpack_from("<H", packet, 2)[0]
     if length < 8 or length > len(packet):
         return None, 0
-    present = struct.unpack_from("<I", packet, 4)[0]
+    words = [struct.unpack_from("<I", packet, 4)[0]]
     offset = 8
-    word = present
-    while word & 0x80000000:
+    while words[-1] & 0x80000000:
         if offset + 4 > length:
             return None, 0
-        word = struct.unpack_from("<I", packet, offset)[0]
+        words.append(struct.unpack_from("<I", packet, offset)[0])
         offset += 4
-    fields = {"flags": 0, "mhz": 0, "signal": None, "rate": None, "width": 0}
-    for bit, (size, align) in enumerate(_RADIOTAP_FIELDS):
-        if not present & (1 << bit):
-            continue
-        offset = (offset + align - 1) & ~(align - 1)
-        if offset + size > length:
-            break
-        if bit == 0:
-            fields["tsft"] = struct.unpack_from("<Q", packet, offset)[0]
-        elif bit == 1:
-            fields["flags"] = packet[offset]
-        elif bit == 2:
-            fields["rate"] = packet[offset] * 0.5
-        elif bit == 3:
-            fields["mhz"] = struct.unpack_from("<H", packet, offset)[0]
-        elif bit == 5:
-            fields["signal"] = struct.unpack_from("<b", packet, offset)[0]
-        elif bit == 19:
-            known, flags = packet[offset], packet[offset + 1]
-            if known & 1:
-                fields["width"] = 40 if flags & 3 == 1 else 20
-        elif bit == 21:
-            known = struct.unpack_from("<H", packet, offset)[0]
-            if known & 0x40:
-                code = packet[offset + 3] & 0x1F
-                fields["width"] = 20 if code == 0 else 40 if code <= 3 else 80 if code <= 10 else 160
-        elif bit == 23:
-            data1, _, _, _, data5 = struct.unpack_from("<HHHHH", packet, offset)
-            if data1 & 0x4000:
-                fields["width"] = {0: 20, 1: 40, 2: 80, 3: 160}.get(data5 & 0xF, 0)
-        offset += size
+    fields = {"flags": 0, "mhz": 0, "signal": None, "rate": None, "width": 0,
+              "antennas": (), "phy": ""}
+    chains = []
+    for index, word in enumerate(words):
+        chain = {"signal": None, "antenna": None}
+        for bit, (size, align) in enumerate(_RADIOTAP_FIELDS):
+            if not word & (1 << bit):
+                continue
+            offset = (offset + align - 1) & ~(align - 1)
+            if offset + size > length:
+                break
+            if bit == 5:
+                chain["signal"] = struct.unpack_from("<b", packet, offset)[0]
+            elif bit == 11:
+                chain["antenna"] = packet[offset]
+            if index == 0:
+                if bit == 0:
+                    fields["tsft"] = struct.unpack_from("<Q", packet, offset)[0]
+                elif bit == 1:
+                    fields["flags"] = packet[offset]
+                elif bit == 2:
+                    fields["rate"] = packet[offset] * 0.5
+                elif bit == 3:
+                    fields["mhz"] = struct.unpack_from("<H", packet, offset)[0]
+                elif bit == 5:
+                    fields["signal"] = chain["signal"]
+                elif bit == 19:
+                    known, flags = packet[offset], packet[offset + 1]
+                    if known & 1:
+                        fields["width"] = 40 if flags & 3 == 1 else 20
+                elif bit == 21:
+                    known = struct.unpack_from("<H", packet, offset)[0]
+                    if known & 0x40:
+                        code = packet[offset + 3] & 0x1F
+                        fields["width"] = 20 if code == 0 else 40 if code <= 3 else 80 if code <= 10 else 160
+                elif bit == 23:
+                    data1, _, _, _, data5 = struct.unpack_from("<HHHHH", packet, offset)
+                    if data1 & 0x4000:
+                        fields["width"] = {0: 20, 1: 40, 2: 80, 3: 160}.get(data5 & 0xF, 0)
+            offset += size
+        chains.append(chain)
+    fields["antennas"] = tuple(chain["signal"] for index, chain in enumerate(chains)
+                               if chain["signal"] is not None
+                               and (chain["antenna"] is not None or index > 0))
+    present = words[0]
+    fields["phy"] = ("Wi-Fi 6" if present & (1 << 23) else "Wi-Fi 5" if present & (1 << 21)
+                     else "Wi-Fi 4" if present & (1 << 19) else "")
     return fields, length
 
 
@@ -348,7 +369,8 @@ class Observatory:
                 del self.aps[weakest]
             entry = self.aps[key] = {"bssid": key, "mhz": radio["mhz"], "signal": None, "first": now,
                                      "last": now, "beacons": 0, "frames": 0, "ssid": "", "width": 0,
-                                     "details": {}, "vendor": oui.vendor(key)}
+                                     "details": {}, "vendor": oui.vendor(key),
+                                     "antennas": (), "phy": "", "rate": None}
         return entry
 
     def _station(self, address: bytes, now: float):
@@ -360,7 +382,8 @@ class Observatory:
                 del self.stations[oldest]
             entry = self.stations[key] = {"mac": key, "bssid": "", "signal": None, "first": now, "last": now,
                                           "frames": 0, "sent": 0, "probes": [], "mhz": 0, "heard": False,
-                                          "local": oui.is_local(key), "vendor": oui.vendor(key)}
+                                          "local": oui.is_local(key), "vendor": oui.vendor(key),
+                                          "antennas": (), "phy": "", "rate": None, "width": 0}
         return entry
 
     @staticmethod
@@ -368,6 +391,17 @@ class Observatory:
         if radio["signal"] is not None and -120 <= radio["signal"] <= 0:
             previous = entry["signal"]
             entry["signal"] = radio["signal"] if previous is None else 0.7 * previous + 0.3 * radio["signal"]
+        # Per-chain levels and the frame's own PHY description ride along
+        # with the level they were received at; a frame without them (a
+        # legacy beacon) does not erase what a later frame reported.
+        if radio.get("antennas"):
+            entry["antennas"] = tuple(value for value in radio["antennas"] if -120 <= value <= 0)
+        if radio.get("phy"):
+            entry["phy"] = radio["phy"]
+        if radio.get("rate") is not None:
+            entry["rate"] = radio["rate"]
+        if radio.get("width"):
+            entry["width"] = radio["width"]
 
     def _heard(self, address: bytes, radio: dict, now: float, bssid: Optional[bytes] = None):
         """A station that transmitted this frame."""
@@ -516,6 +550,7 @@ class Observatory:
             details[identity] = {**entry["details"], "vendor": entry["vendor"], "last": entry["last"],
                                  "first": entry["first"], "beacons": entry["beacons"],
                                  "frames": entry["frames"], "clients": counts.get(entry["bssid"], 0),
+                                 "antennas": entry.get("antennas", ()), "phy": entry.get("phy", ""),
                                  "source": "monitor"}
         rows.sort(key=lambda row: (-row[2], row[1], row[0]))
         stations = {}
@@ -533,6 +568,9 @@ def network_lines(ap, details: dict, stations=(), now: float = 0.0) -> list:
     bssid, mhz, signal, width, ssid = ap[:5]
     rows = [("SSID", ssid or "(hidden)"), ("BSSID", bssid + ("  " + details["vendor"] if details.get("vendor") else "")),
             ("Channel", "%d MHz, %s MHz wide" % (mhz, width or "--")), ("Level", "%.0f dBm" % signal)]
+    if details.get("antennas"):
+        rows.append(("Antennas", " / ".join("%d dBm" % value for value in details["antennas"])
+                     + " per receive chain"))
     if details.get("security"):
         text = details["security"]
         if details.get("ciphers"):
@@ -591,6 +629,18 @@ def station_lines(station: dict, aps=(), now: float = 0.0) -> list:
             ("Vendor", station.get("vendor") or ("none (local address)" if station.get("local") else "unknown")),
             ("Level", "%.0f dBm" % station["signal"] if station.get("signal") is not None
              else "not heard directly (addressed by its access point)")]
+    if station.get("antennas"):
+        rows.append(("Antennas", " / ".join("%d dBm" % value for value in station["antennas"])
+                     + " per receive chain"))
+    phy = []
+    if station.get("phy"):
+        phy.append(station["phy"])
+    if station.get("width"):
+        phy.append("%d MHz" % station["width"])
+    if station.get("rate") is not None:
+        phy.append("%g Mb/s" % station["rate"])
+    if phy:
+        rows.append(("Last frame", ", ".join(phy)))
     network = next((ap for ap in aps if ap[0] == station.get("bssid")), None)
     if station.get("bssid"):
         rows.append(("Network", "%s  %s" % (station["bssid"], (network[4] or "(hidden)") if network else "")))

@@ -1,0 +1,314 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Stock-driver AC1200 monitor mode: takeover lifecycle, hop plan, live view."""
+import struct
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from hog import dot11
+from hog.ac1200 import (AC1200MonitorRadio, WiFiDevice, _CommandError, monitor_hop_plan)
+from hog.app import App
+from hog.engine import Engine, State, configure_start
+from hog.proto import DeviceInfo, HogError
+from hog.radios import AC1200_MONITOR_PROFILE
+
+PHY = """Wiphy phy3
+\tAvailable Antennas: TX 0x3 RX 0x3
+\tSupported interface modes:
+\t\t * managed
+\t\t * monitor
+\tFrequencies:
+\t\t * 2412 MHz [1] (20.0 dBm)
+\t\t * 2437 MHz [6] (20.0 dBm)
+\t\t * 5180 MHz [36] (23.0 dBm)
+\t\t * 5200 MHz [40] (23.0 dBm)
+\t\t * 5220 MHz [44] (23.0 dBm)
+\t\t * 5240 MHz [48] (23.0 dBm)
+\t\t * 5500 MHz [100] (23.0 dBm)
+\t\t * 5955 MHz [1] (23.0 dBm)
+\t\t * 5975 MHz [5] (23.0 dBm)
+\t\t * 5995 MHz [9] (23.0 dBm)
+\t\t * 6015 MHz [13] (23.0 dBm)
+"""
+
+CHANNELS = ((2, 1, 2412), (2, 6, 2437), (5, 36, 5180), (5, 40, 5200), (5, 44, 5220),
+            (5, 48, 5240), (5, 100, 5500), (6, 1, 5955), (6, 5, 5975), (6, 9, 5995), (6, 13, 6015))
+
+
+class FakeSystem:
+    """Records privileged commands and answers as a managed, idle wlan1."""
+
+    def __init__(self, *, associated=False, fail_at=None):
+        self.commands = []
+        self.mode = "managed"
+        self.associated = associated
+        self.fail_at = fail_at
+
+    def __call__(self, command):
+        self.commands.append(list(command))
+        joined = " ".join(command)
+        if self.fail_at and self.fail_at in joined:
+            raise _CommandError("injected failure: " + self.fail_at)
+        if command[:3] == ["iw", "dev", "wlan1"] and command[3:] == ["info"]:
+            return "Interface wlan1\n\ttype %s\n" % self.mode
+        if command[:3] == ["iw", "dev", "wlan1"] and command[3:] == ["link"]:
+            return "Connected to aa:bb:cc:dd:ee:ff\n" if self.associated else "Not connected.\n"
+        if command[:2] == ["iw", "phy"]:
+            return PHY
+        if command[0] == "nmcli" and "-g" in command:
+            return "yes\n"
+        if "monitor" in command or command[-2:] == ["type", "monitor"]:
+            self.mode = "monitor"
+        if command[-2:] == ["type", "managed"]:
+            self.mode = "managed"
+        return ""
+
+    def mutations(self):
+        return [command for command in self.commands
+                if command[:2] in (["ip", "link"], ["nmcli", "device"]) or "set" in command]
+
+
+class MonitorRadioTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        target = root / "wlan1-usb"
+        target.mkdir()
+        (target / "uevent").write_text("PRODUCT=e8d/7961/100\nDRIVER=mt7921u\n")
+        (root / "drivers").mkdir()
+        (root / "drivers" / "mt7921u").mkdir()
+        (target / "driver").symlink_to(root / "drivers" / "mt7921u")
+        (root / "phy3").mkdir()
+        net = root / "net" / "wlan1"
+        net.mkdir(parents=True)
+        (net / "device").symlink_to(target)
+        (net / "phy80211").symlink_to(root / "phy3")
+        (net / "flags").write_text("0x1003\n")
+        self.sys_net = patch("hog.ac1200.SYS_NET", Path(self.temp.name) / "net")
+        self.sys_net.start()
+        self.addCleanup(self.sys_net.stop)
+        self.devices = patch("hog.ac1200.list_devices",
+                             return_value=[WiFiDevice("wlan1", "phy3", "mt7921u", "0e8d:7961")])
+        self.devices.start()
+        self.addCleanup(self.devices.stop)
+        self.which = patch("hog.ac1200.shutil.which", return_value="/usr/sbin/tool")
+        self.which.start()
+        self.addCleanup(self.which.stop)
+
+    def radio(self, system):
+        return AC1200MonitorRadio("wlan1", runner=system)
+
+    def test_open_takes_over_in_order_and_close_restores_exactly(self):
+        system = FakeSystem()
+        radio = self.radio(system)
+        info = radio.open()
+        self.assertIn("MONITOR", info.caps)
+        self.assertEqual(radio.profile, AC1200_MONITOR_PROFILE)
+        self.assertEqual(radio.hog_status()["antennas"], 2)
+        sequence = [" ".join(command) for command in system.mutations()]
+        self.assertLess(sequence.index("nmcli device set wlan1 managed no"),
+                        sequence.index("ip link set dev wlan1 down"))
+        self.assertTrue(any("set monitor control otherbss fcsfail" in step for step in sequence))
+        radio.tune_wifi(5210, 80, 0)
+        radio.tune_wifi(5210, 80, 0)                    # a held tuning is not retuned
+        tunes = [command for command in system.commands if "freq" in command]
+        self.assertEqual(tunes, [["iw", "dev", "wlan1", "set", "freq", "5180", "80", "5210"]])
+        system.commands.clear()
+        radio.close()
+        sequence = [" ".join(command) for command in system.mutations()]
+        self.assertIn("iw dev wlan1 set type managed", sequence)
+        self.assertEqual(sequence[-1], "nmcli device set wlan1 managed yes")
+        radio.close()                                   # idempotent: nothing left to restore
+        self.assertEqual([" ".join(command) for command in system.mutations()], sequence)
+
+    def test_associated_interface_is_refused_untouched(self):
+        system = FakeSystem(associated=True)
+        with self.assertRaisesRegex(HogError, "associated"):
+            self.radio(system).open()
+        self.assertEqual(system.mutations(), [])
+
+    def test_failed_takeover_restores_before_reporting(self):
+        system = FakeSystem(fail_at="link set dev wlan1 up")
+        radio = self.radio(system)
+        with self.assertRaisesRegex(HogError, "injected failure"):
+            radio.open()
+        sequence = [" ".join(command) for command in system.mutations()]
+        self.assertIn("iw dev wlan1 set type managed", sequence)
+        self.assertEqual(system.mode, "managed")
+        self.assertFalse(radio._taken)
+
+    def test_monitor_radio_never_scans(self):
+        radio = self.radio(FakeSystem())
+        with self.assertRaisesRegex(HogError, "listens continuously"):
+            radio.survey()
+
+
+class HopPlanTests(unittest.TestCase):
+    def test_wide_blocks_cover_all_bands_and_enabled_channels_only(self):
+        plan = monitor_hop_plan(0, 0, CHANNELS)
+        self.assertIn((2412, 2412, 20, 0), plan)
+        self.assertIn((5210, 5210, 80, 0), plan)        # channels 36-48 in one tuning
+        self.assertIn((5985, 5985, 80, 0), plan)        # 6 GHz block, channels 1-13
+        self.assertIn((5530, 5530, 80, 0), plan)        # channel 100's block, heard wide
+
+    def test_single_channel_selects_its_block(self):
+        self.assertEqual(monitor_hop_plan(5, 44, CHANNELS), [(5220, 5210, 80, 0)])
+        self.assertEqual(monitor_hop_plan(6, 9, CHANNELS), [(5995, 5985, 80, 0)])
+        self.assertEqual(monitor_hop_plan(2, 6, CHANNELS), [(2437, 2437, 20, 0)])
+        self.assertEqual(monitor_hop_plan(5, 149, CHANNELS), [])
+
+
+def radiotap_two_chains(mhz=5500, signals=(-80, -81, -84)):
+    """Combined level, then one level+antenna per receive chain (as mt76 emits)."""
+    words = [(1 << 1) | (1 << 3) | (1 << 5) | (1 << 29) | (1 << 31),
+             (1 << 5) | (1 << 11) | (1 << 29) | (1 << 31),
+             (1 << 5) | (1 << 11)]
+    body = struct.pack("<BB", 0, 0) + struct.pack("<HH", mhz, 0x0140) + struct.pack("<b", signals[0])
+    body += struct.pack("<bB", signals[1], 0) + struct.pack("<bB", signals[2], 1)
+    return struct.pack("<BBH", 0, 0, 4 + 12 + len(body)) + b"".join(
+        struct.pack("<I", word) for word in words) + body
+
+
+class RadiotapChainTests(unittest.TestCase):
+    def test_per_chain_levels_are_reported_beside_the_combined_level(self):
+        fields, length = dot11.parse_radiotap(radiotap_two_chains())
+        self.assertEqual((fields["signal"], fields["antennas"]), (-80, (-81, -84)))
+        obs = dot11.Observatory()
+        ap = bytes.fromhex("02aabbcc0001")
+        body = struct.pack("<QHH", 1, 100, 1) + bytes([0, 4]) + b"lab" + bytes([1, 1, 0x8c, 3, 1, 100])
+        frame = struct.pack("<HH", 8 << 4, 0) + b"\xff" * 6 + ap + ap + b"\0\0" + body
+        obs.packet(radiotap_two_chains() + frame, 1.0)
+        rows, details, _ = obs.publish()
+        self.assertEqual(details[rows[0][:2]]["antennas"], (-81, -84))
+        text = "\n".join("%s %s" % row for row in dot11.network_lines(rows[0], details[rows[0][:2]], (), 2.0))
+        self.assertIn("-81 dBm / -84 dBm per receive chain", text)
+
+
+class MonitorRadioDouble:
+    profile = AC1200_MONITOR_PROFILE
+    bytes_in = 0
+    port_name = "wlan1"
+    channels = CHANNELS
+
+    def __init__(self):
+        self.info = DeviceInfo(family="AC1200 MT7921", fwopt="monitor", caps={"HOG", "MONITOR"})
+        self.tune_wifi = Mock()
+        self.survey = Mock(side_effect=AssertionError("monitor receiver must not scan"))
+        self.close = Mock()
+
+    def open(self):
+        return self.info
+
+    def temperature(self):
+        return None
+
+    def hog_status(self):
+        return {"interface": "wlan1", "scan_type": "monitor (continuous hop, passive listen only)"}
+
+
+class MonitorEngineTests(unittest.TestCase):
+    def test_hop_round_tunes_wide_blocks_and_holds_six_ghz(self):
+        radio = MonitorRadioDouble()
+        state = State(profile=AC1200_MONITOR_PROFILE, mode="WIFI")
+        state.survey_dwell_ms = 20
+        engine = Engine(lambda: radio, state, threading.Lock())
+        engine._connect()
+        self.assertTrue(state.connected)
+        engine._wifi_hop_round()
+        radio.tune_wifi.assert_called_once_with(2412, 20, 0)
+        self.assertEqual(state.wifi_channel_mhz, 2412)
+        self.assertIn("hopping", state.survey_scope)
+        self.assertTrue(engine._apply("wifi_select", (5995,)))
+        self.assertEqual((state.survey_band, state.survey_channel), (6, 9))
+        engine._wifi_hop_round()
+        self.assertEqual(radio.tune_wifi.call_args_list[-1].args, (5985, 80, 0))
+        self.assertIn("holding", state.survey_scope)
+        self.assertTrue(engine._apply("wifi_select", (0,)))
+        self.assertEqual((state.survey_band, state.survey_channel), (0, 0))
+        radio.survey.assert_not_called()
+
+    def test_served_engine_listens_without_ever_scanning(self):
+        radio = MonitorRadioDouble()
+        state = State(profile=AC1200_MONITOR_PROFILE, mode="WIFI")
+        state.survey_dwell_ms = 20
+        engine = Engine(lambda: radio, state, threading.Lock())
+        engine.start()
+        try:
+            deadline = time.monotonic() + 3
+            while not radio.tune_wifi.call_count and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertGreater(radio.tune_wifi.call_count, 0)
+            self.assertTrue(state.survey_running)
+        finally:
+            engine.post("quit")
+            engine.join(3)
+        self.assertFalse(engine.is_alive())
+        radio.survey.assert_not_called()
+        radio.close.assert_called_once()
+
+
+class MonitorViewTests(unittest.TestCase):
+    def app(self):
+        app = App(lambda: None, headless=True, size=(124, 27))
+        self.addCleanup(app.scr.out.close)
+        s = app.state
+        s.profile = AC1200_MONITOR_PROFILE
+        configure_start(s, AC1200_MONITOR_PROFILE.default_band, "WIFI")
+        s.connected = True
+        s.aps = [("02:aa:bb:cc:00:01", 5500, -52.0, 80, "hangar")]
+        s.survey_time = time.time()
+        s.wifi_monitor = {"running": True, "source": "dumpcap", "frames": 900, "rate": 42.0, "error": ""}
+        s.wifi_channel_mhz = 5500
+        s.survey_running = True
+        s.survey_scope = "2.4, 5 and 6 GHz, hopping 20 channels; 120 ms per channel"
+        return app
+
+    def test_live_table_stations_tab_and_hold_copy(self):
+        app = self.app()
+        app.draw()
+        text = app.scr.dump_text()
+        self.assertIn("LISTENING on ch 100 (5500 MHz)", text)
+        self.assertIn("hangar", text)
+        app._wifi_view = "networks"
+        app._wifi_toggle_view()
+        self.assertEqual(app._wifi_view, "stations")
+        app.state.survey_channel = 100
+        app._scan_selected_wifi()                       # t while held: resume hopping
+        self.assertEqual(app.state.survey_channel, 100)  # queued, applied by the engine thread
+
+
+class MonitorLaunchTests(unittest.TestCase):
+    def test_monitor_selects_monitor_profile_and_radio(self):
+        app = Mock(state=State())
+        with patch("hog.app.App", return_value=app) as make, \
+                patch("hog.aiov2.device_count", return_value=1), \
+                patch("hog.proto.find_port", return_value=None), \
+                patch("hog.ac1200.find_interface", return_value="wlan1"), \
+                patch("hog.ac1200.AC1200MonitorRadio") as radio:
+            from hog.__main__ import main
+            self.assertEqual(main(["--frames", "1", "--monitor"]), 0)
+            make.call_args.args[0]()                    # the app's radio factory
+        self.assertIs(app.state.profile, AC1200_MONITOR_PROFILE)
+        self.assertEqual(app.state.mode, "WIFI")
+        radio.assert_called_once_with(interface="wlan1")
+
+    def test_monitor_conflicts_fail_before_app_creation(self):
+        import contextlib
+        import io
+        from hog.__main__ import main
+        for args in (["--radio", "aiov2", "--monitor"], ["--radio", "mediatek", "--monitor"],
+                     ["--monitor", "--survey"], ["--monitor", "--demo"], ["--monitor", "--port", "/dev/ttyACM0"]):
+            with self.subTest(args=args), patch("hog.app.App") as make, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as result:
+                    main(["--frames", "1", *args])
+                self.assertEqual(result.exception.code, 2)
+                make.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

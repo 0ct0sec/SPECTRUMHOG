@@ -573,3 +573,272 @@ class AC1200Radio:
         details = {key: value for key, value in parse_scan_details(output).items() if key in listed}
         return {"channels": [], "aps": aps, "elapsed_us": round(elapsed * 1e6), "scope": scope,
                 "frequencies": tuple(frequencies), "dwell_requested_ms": dwell_ms, "details": details}
+
+
+# 80 MHz block centres on 5 GHz (centre MHz, centre channel). Every block
+# holds four 20 MHz control channels at centre -30, -10, +10 and +30 MHz.
+_WIDE_BLOCKS_5 = (5210, 5290, 5530, 5610, 5690, 5775, 5855)
+# 6 GHz blocks are contiguous: centres at 5985 + 80k MHz while they fit.
+_WIDE_BLOCKS_6 = tuple(5985 + 80 * index for index in range(15))
+
+
+def _channel_mhz(band: int, channel: int) -> int:
+    if band == 2:
+        return 2484 if channel == 14 else 2407 + 5 * channel
+    if band == 5:
+        return 5000 + 5 * channel
+    return 5935 if channel == 2 else 5950 + 5 * channel
+
+
+def monitor_hop_plan(band=0, channel=0, channels=()):
+    """Tunings that listen on each Wi-Fi control channel, widest first choice.
+
+    Returns [(control MHz, tuned centre MHz, width MHz, subchannel)] in the
+    shape the engine's hop round already consumes. 5 and 6 GHz channels are
+    visited as their 80 MHz block (one tuning hears all four primaries);
+    2.4 GHz channels are visited one 20 MHz channel at a time. ``channels``
+    is the enabled (band, channel, MHz) triple list from `iw phy`; without
+    it the standard channel plan is used. A single requested channel yields
+    the one block that contains it.
+    """
+    enabled = {}
+    for entry_band, entry_channel, entry_mhz in channels:
+        enabled.setdefault(entry_band, {})[entry_channel] = entry_mhz
+
+    def primaries(wanted_band):
+        if enabled.get(wanted_band):
+            return sorted(enabled[wanted_band].items())
+        return [(number, _channel_mhz(wanted_band, number)) for number in SURVEY_CHANNELS[wanted_band]]
+
+    plan = []
+    if band in (0, 2):
+        for number, mhz in primaries(2):
+            if not channel or number == channel:
+                plan.append((mhz, mhz, 20, 0))
+    for wanted_band, centres in ((5, _WIDE_BLOCKS_5), (6, _WIDE_BLOCKS_6)):
+        if band not in (0, wanted_band):
+            continue
+        known = primaries(wanted_band)
+        if channel:
+            target = next((mhz for number, mhz in known if number == channel), None)
+            if target is None:
+                continue
+            centre = next((c for c in centres if abs(target - c) < 40), target)
+            plan.append((target, centre, 80 if centre != target else 20, 0))
+            continue
+        covered = set()
+        for centre in centres:
+            members = [mhz for _, mhz in known if abs(mhz - centre) < 40]
+            if members:
+                plan.append((centre, centre, 80, 0))
+                covered.update(members)
+        for _, mhz in known:
+            if mhz not in covered:
+                plan.append((mhz, mhz, 20, 0))
+    plan.sort(key=lambda entry: entry[1])
+    return plan
+
+
+class AC1200MonitorRadio(AC1200Radio):
+    """Continuous monitor-mode listening on the stock driver; never a scan.
+
+    Opening takes the interface over: it must start managed and
+    unassociated, NetworkManager is taken off it, and it is switched to
+    monitor mode. Closing restores managed mode, the original link state
+    and NetworkManager's original management state, and verifies the type
+    on the way back. A failure part-way through opening restores what was
+    changed before the error is reported. The receiver only listens; it
+    never transmits, associates or scans.
+    """
+
+    def __init__(self, interface: str | None = None, *, runner=None):
+        super().__init__(interface)
+        self._runner = runner
+        self._restoring = False
+        self._taken = False
+        self._original_up = True
+        self._nm_managed = None
+        self._tuning = None
+        self.antennas = 0
+        self.mhz = 0.0
+
+    @property
+    def profile(self):
+        from .radios import AC1200_MONITOR_PROFILE
+        return AC1200_MONITOR_PROFILE
+
+    # ------------------------------------------------------------- commands
+    def _admin(self, command, *, timeout=10.0):
+        """Run one system command, with `sudo -n` when unprivileged."""
+        if not self._restoring:
+            self._check_cancelled()
+        if self._runner is not None:
+            return self._runner(list(command))
+        tool = shutil.which(command[0])
+        if tool is None:
+            raise HogError("AC1200 monitor mode needs %s; install iproute2/iw" % command[0])
+        argv = [tool, *command[1:]]
+        if os.geteuid() != 0:
+            sudo = shutil.which("sudo")
+            if sudo is None:
+                raise HogError("AC1200 monitor mode needs root or sudo -n to change the interface mode")
+            argv = [sudo, "-n", *argv]
+        try:
+            proc = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",
+                                  errors="replace", timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise HogTimeout("AC1200 monitor command timed out: %s" % " ".join(command)) from None
+        except OSError as exc:
+            raise HogError("cannot run %s: %s" % (command[0], exc)) from None
+        if proc.returncode:
+            detail = clean_text(proc.stderr or proc.stdout or "%s exited %d" % (command[0], proc.returncode), 300)
+            raise _CommandError(detail)
+        return proc.stdout
+
+    def _type(self):
+        info = self._admin(["iw", "dev", self.interface, "info"])
+        match = re.search(r"^\s*type (\S+)", info, re.MULTILINE)
+        return match[1] if match else ""
+
+    # -------------------------------------------------------------- lifecycle
+    def open(self) -> DeviceInfo:
+        if not shutil.which("iw") or not shutil.which("ip"):
+            raise HogError("AC1200 monitor mode needs iw and ip; install iw and iproute2")
+        self._iw = shutil.which("iw")
+        devices = list_devices()
+        if self.interface is None:
+            if not devices:
+                raise HogError("no AC1200 MT7921 USB interface found; check USB power and mt7921u")
+            if len(devices) != 1:
+                raise HogError("multiple AC1200 interfaces found; select one with --wifi-interface")
+            self.device = devices[0]
+            self.interface = self.device.interface
+        else:
+            self.device = next((device for device in devices if device.interface == self.interface), None)
+            if self.device is None:
+                raise HogError("%s is not an AC1200 MT7921 USB interface" % self.interface)
+        self.port_name = self.interface
+        if self._type() != "managed":
+            raise HogError("%s must start in managed mode for a monitor session; interface left unchanged"
+                           % self.interface)
+        link = self._admin(["iw", "dev", self.interface, "link"])
+        if not link.startswith("Not connected."):
+            raise HogError("%s is associated with a network; refusing to take it into monitor mode"
+                           % self.interface)
+        phy = self._admin(["iw", "phy", self.device.phy, "info"])
+        self.channels = parse_channels(phy)
+        if not self.channels:
+            raise HogError("AC1200 has no enabled channels; inspect iw phy and rfkill")
+        if not re.search(r"^\s*\* monitor\s*$", phy, re.MULTILINE):
+            raise HogError("AC1200 driver does not advertise monitor mode")
+        antennas = re.search(r"Available Antennas: TX 0x([0-9a-fA-F]+) RX 0x([0-9a-fA-F]+)", phy)
+        self.antennas = bin(int(antennas[2], 16)).count("1") if antennas else 0
+        try:
+            flags = int((SYS_NET / self.interface / "flags").read_text().strip(), 16)
+        except (OSError, ValueError):
+            raise HogError("cannot read %s link state" % self.interface) from None
+        self._original_up = bool(flags & 1)
+        if shutil.which("nmcli"):
+            managed = self._admin(["nmcli", "-g", "GENERAL.NM-MANAGED", "device", "show",
+                                   self.interface]).strip()
+            self._nm_managed = managed if managed in ("yes", "no") else None
+        self._taken = True
+        try:
+            if self._nm_managed is not None:
+                self._admin(["nmcli", "device", "set", self.interface, "managed", "no"])
+            self._admin(["ip", "link", "set", "dev", self.interface, "down"])
+            try:
+                self._admin(["iw", "dev", self.interface, "set", "monitor", "control", "otherbss", "fcsfail"])
+            except _CommandError:
+                self._admin(["iw", "dev", self.interface, "set", "type", "monitor"])
+            self._admin(["ip", "link", "set", "dev", self.interface, "up"])
+            if self._type() != "monitor":
+                raise HogError("%s did not enter monitor mode" % self.interface)
+        except BaseException as exc:
+            try:
+                self._restore()
+            except HogError as restore_error:
+                raise HogError("%s; and restoring %s failed: %s - fix it with: "
+                               "sudo ip link set dev %s down; sudo iw dev %s set type managed; "
+                               "sudo ip link set dev %s up"
+                               % (exc, self.interface, restore_error, *(self.interface,) * 3)) from None
+            raise
+        self.info = DeviceInfo(family="AC1200 MT7921", mode="WIFI",
+                               caps={"HOG", "MONITOR", "WIFI_SCAN"},
+                               fwopt="Linux mt7921u monitor", limits={})
+        self._opened = True
+        return self.info
+
+    def _restore(self):
+        # Restoring is the one command sequence cancellation must not stop:
+        # quitting is exactly when the interface has to be given back.
+        self._restoring = True
+        try:
+            return self._restore_steps()
+        finally:
+            self._restoring = False
+
+    def _restore_steps(self):
+        errors = []
+        steps = [["ip", "link", "set", "dev", self.interface, "down"],
+                 ["iw", "dev", self.interface, "set", "type", "managed"]]
+        if self._original_up:
+            steps.append(["ip", "link", "set", "dev", self.interface, "up"])
+        if self._nm_managed is not None:
+            steps.append(["nmcli", "device", "set", self.interface, "managed", self._nm_managed])
+        for step in steps:
+            try:
+                self._admin(step)
+            except HogError as exc:
+                errors.append(str(exc))
+        if not errors:
+            try:
+                if self._type() != "managed":
+                    errors.append("%s did not return to managed mode" % self.interface)
+            except HogError as exc:
+                errors.append(str(exc))
+        self._taken = False
+        if errors:
+            raise HogError("; ".join(errors))
+
+    def close(self):
+        self._opened = False
+        self._tuning = None
+        if self._taken:
+            self._restore()
+
+    def survey(self, dwell_ms=120, band=0, on_line=None, *, channel=0):
+        raise HogError("AC1200 monitor receiver listens continuously; it does not run managed "
+                       "scans (restart without --monitor to scan)")
+
+    def tune_wifi(self, centre, width=80, primary=0):
+        """Point the monitor receiver at a channel block; no scan is taken.
+
+        ``centre`` is the block centre the hop plan chose. The kernel wants
+        a control frequency inside the block: centre -30 MHz at 80 MHz,
+        -10 at 40 MHz, the centre itself at 20 MHz. Retuning takes about
+        15 ms on this driver (measured 2026-11-17), and a held channel is
+        already tuned, so repeats of the same tuning are skipped.
+        """
+        if not self._opened:
+            raise HogError("AC1200 monitor interface is not open")
+        self._check_device()
+        if width not in (20, 40, 80, 160) or not math.isfinite(centre):
+            raise HogError("unsupported monitor tuning width %r" % (width,))
+        tuning = (float(centre), width, primary)
+        if tuning == self._tuning:
+            return
+        control = {20: centre, 40: centre - 10, 80: centre - 30, 160: centre - 70}[width]
+        self._admin(["iw", "dev", self.interface, "set", "freq",
+                     str(int(round(control))), str(width), str(int(round(centre)))])
+        self._tuning = tuning
+        self.mhz = float(centre)
+
+    def hog_status(self):
+        return {"interface": self.interface or "", "phy": self.device.phy if self.device else "",
+                "driver": self.device.driver if self.device else "", "usb_id": self.device.usb_id if self.device else "",
+                "scan_type": "monitor (continuous hop, passive listen only)",
+                "bands": "/".join("2.4" if band == 2 else str(band)
+                                  for band in sorted({entry[0] for entry in self.channels})) + " GHz",
+                "channels": len(self.channels), "monitor_supported": True,
+                "antennas": self.antennas, "tuned_mhz": int(self.mhz) if self.mhz else None}

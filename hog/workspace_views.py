@@ -86,20 +86,21 @@ class WorkspaceViews:
         return int(self._wifi_selected[1]) if self._wifi_selected is not None else None
 
     def _scan_selected_wifi(self):
-        """Stock driver: scan the selected channel. Snapshot session: hold the hop there."""
+        """Scan-only driver: scan the selected channel. Monitor hop: hold it there."""
         with self.lock:
-            profile, band, channel = self.state.profile.key, self.state.survey_band, self.state.survey_channel
-        if profile == "mediatek" and channel:
+            hopping = self.state.profile.monitor_hop
+            channel = self.state.survey_channel
+        if hopping and channel:
             self.engine.post("wifi_select", 0)
             self.say("Hopping all channels again")
             return
         mhz = self._wifi_selected_mhz()
         if mhz is None:
-            self.say("No row selected; 5 scans with the saved settings" if profile != "mediatek"
-                     else "Select a network or station first")
+            self.say("Select a network or station first" if hopping
+                     else "No row selected; 5 scans with the saved settings")
             return
         self.engine.post("wifi_select", mhz)
-        self.say("Holding %d MHz; t resumes hopping" % mhz if profile == "mediatek"
+        self.say("Holding %d MHz; t resumes hopping" % mhz if hopping
                  else "Passive scan requested at %d MHz" % mhz)
 
     def _open_wifi_details(self):

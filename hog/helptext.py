@@ -36,6 +36,15 @@ AC1200_NOTES = (
     "No raw I/Q or FFT is available through this driver. Spectrum, stations and video need the snapshot session (tools/mediatek_session.py).",
     "A quiet scan means no advertisements observed in that scan's scope, not an empty RF band.",
 )
+AC1200_MONITOR_NOTES = (
+    "AC1200 in monitor mode (--monitor) listens continuously: it hops the 2.4, 5 and 6 GHz control channels (80 MHz blocks where they exist) and lists networks and, with Tab, stations from received frames.",
+    "Levels are the receiver's level for each sender's own frames, in dBm. Enter shows the two antenna chains and the last frame's PHY; a station's -- means only its network addressed it.",
+    "t holds the selected row's channel so its stations fill in; t again resumes hopping. S chooses band, channel and dwell per tuning.",
+    "This session took the interface into monitor mode; managed mode and NetworkManager state are restored on exit. The interface had to be unassociated first. Nothing is transmitted, associated or connected.",
+    "No raw I/Q or FFT is available in this mode. Spectrum and video need the snapshot session (tools/mediatek_session.py), whose driver stops below 6 GHz.",
+    "Not hearing a network or station proves nothing: the hop may have been on another channel, or the frame was not demodulated.",
+    "4 lists Bluetooth LE advertisers heard by the card's own controller: a passive scan through a sudo -n relay that never pairs or connects. Private addresses change, so one device can appear as several rows.",
+)
 DUAL_RADIO_NOTES = (
     "AIO v2 and AC1200 run independently. Wi-Fi scans do not retune or pause AIO spectrum, audio or aircraft reception.",
     "The companion stays idle at startup unless --survey requests a scan. Cached networks remain readable.",
@@ -250,6 +259,8 @@ def context_lines(context):
         lines += list(AIRBAND_NOTES)
     elif context.mode == 'ADSB' or context.owner in ('aircraft', 'aircraft_stats'):
         lines += list(AIRCRAFT_NOTES)
+    elif context.profile.key == 'ac1200' and context.profile.monitor_hop:
+        lines += list(AC1200_MONITOR_NOTES)
     elif context.profile.key == 'ac1200':
         lines += list(AC1200_NOTES)
     elif context.profile.key == 'mediatek':

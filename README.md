@@ -528,11 +528,12 @@ monitor mode, and the same tables fill live. Leaving that receiver restores
 managed mode. A standalone session that stays in monitor mode for the whole
 run still uses `--radio ac1200 --monitor`. Either path hops the enabled
 2.4, 5 and 6 GHz channels (80 MHz blocks where they exist, about 15 ms per
-retune); `t` holds the selected channel, `Tab` shows stations, and Enter
-shows each sender's two antenna-chain levels and last PHY. The interface
-must be unassociated; hog refuses an associated one, takes NetworkManager
-off the card, and restores managed mode and NetworkManager state when the
-monitor ends. Nothing is transmitted. This is the stock driver's frame
+retune); `t` holds the selected channel as the control frequency inside
+its block, `Tab` shows stations, and Enter shows each sender's two
+antenna-chain levels and last PHY. The interface must be unassociated; hog
+refuses an associated one, takes NetworkManager off the card, and restores
+managed mode and NetworkManager state when the monitor ends. The frame
+reader stops before that restore. Nothing is transmitted. This is the stock driver's frame
 capture, so stations no longer need the snapshot session; spectrum and
 video still do. Design and live measurements:
 AC1200 live monitor.

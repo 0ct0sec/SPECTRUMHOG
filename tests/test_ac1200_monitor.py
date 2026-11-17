@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from hog import dot11
-from hog.ac1200 import (AC1200MonitorRadio, WiFiDevice, _CommandError, monitor_hop_plan)
+from hog.ac1200 import (AC1200MonitorRadio, WiFiDevice, _CommandError, listen_label, monitor_hop_plan)
 from hog.app import App
 from hog.engine import Engine, State, configure_start
 from hog.proto import DeviceInfo, HogError
@@ -115,8 +115,10 @@ class MonitorRadioTests(unittest.TestCase):
         self.assertTrue(any("set monitor control otherbss fcsfail" in step for step in sequence))
         radio.tune_wifi(5210, 80, 0)
         radio.tune_wifi(5210, 80, 0)                    # a held tuning is not retuned
+        radio.tune_wifi(5985, 80, 2)                    # channel 9, not the block's low edge
         tunes = [command for command in system.commands if "freq" in command]
-        self.assertEqual(tunes, [["iw", "dev", "wlan1", "set", "freq", "5180", "80", "5210"]])
+        self.assertEqual(tunes, [["iw", "dev", "wlan1", "set", "freq", "5180", "80", "5210"],
+                                 ["iw", "dev", "wlan1", "set", "freq", "5995", "80", "5985"]])
         system.commands.clear()
         radio.close()
         sequence = [" ".join(command) for command in system.mutations()]
@@ -146,6 +148,16 @@ class MonitorRadioTests(unittest.TestCase):
         with self.assertRaisesRegex(HogError, "listens continuously"):
             radio.survey()
 
+    def test_nmcli_probe_failure_leaves_networkmanager_alone(self):
+        system = FakeSystem(fail_at="GENERAL.NM-MANAGED")
+        radio = self.radio(system)
+        radio.open()
+        self.assertIsNone(radio._nm_managed)
+        self.assertEqual(system.mode, "monitor")
+        radio.close()
+        self.assertEqual(system.mode, "managed")
+        self.assertFalse(any(command[:2] == ["nmcli", "device"] and "set" in command for command in system.commands))
+
 
 class HopPlanTests(unittest.TestCase):
     def test_wide_blocks_cover_all_bands_and_enabled_channels_only(self):
@@ -156,10 +168,30 @@ class HopPlanTests(unittest.TestCase):
         self.assertIn((5530, 5530, 80, 0), plan)        # channel 100's block, heard wide
 
     def test_single_channel_selects_its_block(self):
-        self.assertEqual(monitor_hop_plan(5, 44, CHANNELS), [(5220, 5210, 80, 0)])
-        self.assertEqual(monitor_hop_plan(6, 9, CHANNELS), [(5995, 5985, 80, 0)])
+        # Channel 44 is the third primary of the 5210 block, channel 9 the third of 5985.
+        self.assertEqual(monitor_hop_plan(5, 44, CHANNELS), [(5220, 5210, 80, 2)])
+        self.assertEqual(monitor_hop_plan(6, 9, CHANNELS), [(5995, 5985, 80, 2)])
         self.assertEqual(monitor_hop_plan(2, 6, CHANNELS), [(2437, 2437, 20, 0)])
         self.assertEqual(monitor_hop_plan(5, 149, CHANNELS), [])
+
+    def test_disabled_low_edge_uses_the_next_enabled_primary(self):
+        # Channel 36 is absent, so the 5210 block must not ask iw for 5180.
+        partial = ((5, 40, 5200), (5, 44, 5220), (5, 48, 5240))
+        self.assertEqual(monitor_hop_plan(5, 0, partial), [(5210, 5210, 80, 1)])
+
+    def test_a_reported_plan_does_not_invent_a_missing_band(self):
+        five_only = tuple(entry for entry in CHANNELS if entry[0] == 5)
+        plan = monitor_hop_plan(0, 0, five_only)
+        self.assertTrue(plan)
+        self.assertTrue(all(5000 < entry[1] < 5925 for entry in plan))
+        self.assertEqual(monitor_hop_plan(2, 0, five_only), [])
+        self.assertIn((2412, 2412, 20, 0), monitor_hop_plan())   # no phy list: standard plan
+
+    def test_listen_label_names_a_six_ghz_block_by_its_primaries(self):
+        self.assertEqual(listen_label(0), "starting")
+        self.assertEqual(listen_label(5500), "ch 100 (5500 MHz)")
+        self.assertEqual(listen_label(5210), "ch 42 (5210 MHz)")
+        self.assertEqual(listen_label(5985), "ch 1-13 (5985 MHz block)")
 
 
 def radiotap_two_chains(mhz=5500, signals=(-80, -81, -84)):
@@ -222,10 +254,16 @@ class MonitorEngineTests(unittest.TestCase):
         radio.tune_wifi.assert_called_once_with(2412, 20, 0)
         self.assertEqual(state.wifi_channel_mhz, 2412)
         self.assertIn("hopping", state.survey_scope)
+        self.assertIn("tunings", state.survey_scope)
+        self.assertIn("per tuning", state.survey_scope)
+        self.assertFalse(state.survey_requested)
+        self.assertFalse(engine._apply("mode", ("WIFI",)))   # already listening: not a scan
+        self.assertFalse(state.survey_requested)
         self.assertTrue(engine._apply("wifi_select", (5995,)))
         self.assertEqual((state.survey_band, state.survey_channel), (6, 9))
         engine._wifi_hop_round()
-        self.assertEqual(radio.tune_wifi.call_args_list[-1].args, (5985, 80, 0))
+        self.assertEqual(radio.tune_wifi.call_args_list[-1].args, (5985, 80, 2))
+        self.assertEqual(state.wifi_channel_mhz, 5995)
         self.assertIn("holding", state.survey_scope)
         self.assertTrue(engine._apply("wifi_select", (0,)))
         self.assertEqual((state.survey_band, state.survey_channel), (0, 0))
@@ -249,6 +287,65 @@ class MonitorEngineTests(unittest.TestCase):
         self.assertFalse(engine.is_alive())
         radio.survey.assert_not_called()
         radio.close.assert_called_once()
+
+    def test_quit_stops_the_reader_before_restoring_the_interface(self):
+        events = []
+
+        class Radio:
+            profile = AC1200_MONITOR_PROFILE
+            restores_interface = True
+            bytes_in = 0
+            port_name = "wlan1"
+            channels = CHANNELS
+
+            def open(self):
+                events.append("open")
+                return DeviceInfo(family="AC1200 MT7921", caps={"HOG", "MONITOR"})
+
+            def close(self):
+                events.append("close")
+
+            def temperature(self):
+                return None
+
+            def tune_wifi(self, centre, width=80, primary=0):
+                events.append("tune")
+
+            def hog_status(self):
+                return {}
+
+        class Reader:
+            ident = 1
+            observatory = None
+
+            def start(self):
+                events.append("reader-start")
+
+            def stop(self):
+                events.append("reader-stop")
+
+            def join(self, timeout=None):
+                events.append("reader-join")
+
+            def is_alive(self):
+                return False
+
+        state = State(profile=AC1200_MONITOR_PROFILE, mode="WIFI")
+        state.survey_dwell_ms = 20
+        engine = Engine(lambda: Radio(), state, threading.Lock())
+        engine.configure_observers(monitor=lambda state, lock: Reader())
+        engine.start()
+        try:
+            deadline = time.monotonic() + 3
+            while "open" not in events and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertIn("open", events)
+        finally:
+            engine.post("quit")
+            engine.join(3)
+        self.assertFalse(engine.is_alive())
+        self.assertLess(events.index("reader-stop"), events.index("close"))
+        self.assertLess(events.index("reader-stop"), events.index("reader-join"))
 
 
 class MonitorViewTests(unittest.TestCase):
@@ -293,6 +390,12 @@ class MonitorViewTests(unittest.TestCase):
         self.assertIn("Receive chains: 2", text)
         self.assertIn("Dwell: requested per tuning", text)
         self.assertIn("Stations come from received frames", text)
+
+    def test_six_ghz_hop_names_the_block(self):
+        app = self.app()
+        app.state.wifi_channel_mhz = 5985
+        app.draw()
+        self.assertIn("LISTENING on ch 1-13 (5985 MHz block)", app.scr.dump_text())
 
 
 class MonitorLaunchTests(unittest.TestCase):

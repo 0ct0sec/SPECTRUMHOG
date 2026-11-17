@@ -280,6 +280,20 @@ class MonitorViewTests(unittest.TestCase):
         app._scan_selected_wifi()                       # t while held: resume hopping
         self.assertEqual(app.state.survey_channel, 100)  # queued, applied by the engine thread
 
+    def test_monitor_diagnostics_show_chains_and_dwell(self):
+        app = self.app()
+        app.state.radio_status = {"interface": "wlan1", "phy": "phy3", "driver": "mt7921u",
+                                  "usb_id": "0e8d:7961", "bands": "2.4/5/6 GHz", "channels": 67,
+                                  "scan_type": "monitor (continuous hop, passive listen only)",
+                                  "antennas": 2}
+        app.state.radio_status_time = time.time()
+        app.handle_key("i")
+        app.draw()
+        text = app.scr.dump_text()
+        self.assertIn("Receive chains: 2", text)
+        self.assertIn("Dwell: requested per tuning", text)
+        self.assertIn("Stations come from received frames", text)
+
 
 class MonitorLaunchTests(unittest.TestCase):
     def test_monitor_selects_monitor_profile_and_radio(self):

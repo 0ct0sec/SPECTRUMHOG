@@ -690,13 +690,14 @@ class App(WorkspaceViews):
                      "Available bands: %s" % status.get("bands", "pending"),
                      "Available scan channels: %s" % status.get("channels", "--"),
                      "Mode: %s" % status.get("scan_type", "passive scan; interface mode is preserved"),
-                     "Receive chains: %s" % status["antennas"] if status.get("antennas") else
+                     *(("Receive chains: %s" % status["antennas"],) if status.get("antennas") else ()),
+                     "Dwell: requested per tuning; the driver sets actual timing" if monitor else
                      "Dwell: requested per channel; the driver sets actual timing",
                      "Data: decoded Wi-Fi frames and driver RSSI in dBm" if monitor else
                      "Data: decoded Wi-Fi advertisements and driver RSSI in dBm",
                      *observers,
                      "Stations come from received frames; spectrum and video need the snapshot session." if monitor else
-                     "Spectrum, stations and video need the snapshot session.",
+                     "Spectrum and video need the snapshot session; stations need it or --monitor.",
                      "Status sampled: %s" % (time.strftime("%H:%M:%S", time.localtime(updated)) if updated else "pending")]
             if error:
                 lines += [clean_text(error, 200)]

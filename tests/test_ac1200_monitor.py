@@ -116,9 +116,15 @@ class MonitorRadioTests(unittest.TestCase):
         radio.tune_wifi(5210, 80, 0)
         radio.tune_wifi(5210, 80, 0)                    # a held tuning is not retuned
         radio.tune_wifi(5985, 80, 2)                    # channel 9, not the block's low edge
+        radio.tune_wifi(2437, 20, 0)                    # iw rejects a centre on 20 MHz
+        radio.tune_wifi(5835, 40, 0)
+        radio.tune_wifi(5835, 40, 1)
         tunes = [command for command in system.commands if "freq" in command]
         self.assertEqual(tunes, [["iw", "dev", "wlan1", "set", "freq", "5180", "80", "5210"],
-                                 ["iw", "dev", "wlan1", "set", "freq", "5995", "80", "5985"]])
+                                 ["iw", "dev", "wlan1", "set", "freq", "5995", "80", "5985"],
+                                 ["iw", "dev", "wlan1", "set", "freq", "2437", "20"],
+                                 ["iw", "dev", "wlan1", "set", "freq", "5825", "40", "5835"],
+                                 ["iw", "dev", "wlan1", "set", "freq", "5845", "40", "5835"]])
         system.commands.clear()
         radio.close()
         sequence = [" ".join(command) for command in system.mutations()]
@@ -165,7 +171,7 @@ class HopPlanTests(unittest.TestCase):
         self.assertIn((2412, 2412, 20, 0), plan)
         self.assertIn((5210, 5210, 80, 0), plan)        # channels 36-48 in one tuning
         self.assertIn((5985, 5985, 80, 0), plan)        # 6 GHz block, channels 1-13
-        self.assertIn((5530, 5530, 80, 0), plan)        # channel 100's block, heard wide
+        self.assertIn((5500, 5500, 20, 0), plan)        # channel 100 alone: 80 MHz would include disabled neighbours
 
     def test_single_channel_selects_its_block(self):
         # Channel 44 is the third primary of the 5210 block, channel 9 the third of 5985.
@@ -174,10 +180,26 @@ class HopPlanTests(unittest.TestCase):
         self.assertEqual(monitor_hop_plan(2, 6, CHANNELS), [(2437, 2437, 20, 0)])
         self.assertEqual(monitor_hop_plan(5, 149, CHANNELS), [])
 
-    def test_disabled_low_edge_uses_the_next_enabled_primary(self):
-        # Channel 36 is absent, so the 5210 block must not ask iw for 5180.
-        partial = ((5, 40, 5200), (5, 44, 5220), (5, 48, 5240))
-        self.assertEqual(monitor_hop_plan(5, 0, partial), [(5210, 5210, 80, 1)])
+    def test_a_disabled_edge_is_left_out_of_the_chandef(self):
+        # cfg80211 rejects an 80 MHz chandef that includes a disabled primary,
+        # so the old "tune 80 anyway, just not at the low edge" plan dropped
+        # every remaining channel in the block.
+        low_missing = ((5, 40, 5200), (5, 44, 5220), (5, 48, 5240))
+        self.assertEqual(monitor_hop_plan(5, 0, low_missing),
+                         [(5200, 5200, 20, 0), (5230, 5230, 40, 0)])
+        self.assertEqual(monitor_hop_plan(5, 40, low_missing), [(5200, 5200, 20, 0)])
+        self.assertEqual(monitor_hop_plan(5, 44, low_missing), [(5220, 5230, 40, 0)])
+        self.assertEqual(monitor_hop_plan(5, 48, low_missing), [(5240, 5230, 40, 1)])
+        # This card: channel 177 is disabled, 165/169/173 are not.
+        high_missing = ((5, 165, 5825), (5, 169, 5845), (5, 173, 5865))
+        self.assertEqual(monitor_hop_plan(5, 0, high_missing),
+                         [(5835, 5835, 40, 0), (5865, 5865, 20, 0)])
+        self.assertEqual(monitor_hop_plan(5, 165, high_missing), [(5825, 5835, 40, 0)])
+        self.assertEqual(monitor_hop_plan(5, 169, high_missing), [(5845, 5835, 40, 1)])
+        self.assertEqual(monitor_hop_plan(5, 173, high_missing), [(5865, 5865, 20, 0)])
+        partial_6 = ((6, 1, 5955), (6, 5, 5975), (6, 9, 5995))
+        self.assertEqual(monitor_hop_plan(6, 0, partial_6),
+                         [(5965, 5965, 40, 0), (5995, 5995, 20, 0)])
 
     def test_a_reported_plan_does_not_invent_a_missing_band(self):
         five_only = tuple(entry for entry in CHANNELS if entry[0] == 5)
@@ -192,6 +214,7 @@ class HopPlanTests(unittest.TestCase):
         self.assertEqual(listen_label(5500), "ch 100 (5500 MHz)")
         self.assertEqual(listen_label(5210), "ch 42 (5210 MHz)")
         self.assertEqual(listen_label(5985), "ch 1-13 (5985 MHz block)")
+        self.assertEqual(listen_label(5965), "ch 1-5 (5965 MHz block)")
 
 
 def radiotap_two_chains(mhz=5500, signals=(-80, -81, -84)):
@@ -337,9 +360,10 @@ class MonitorEngineTests(unittest.TestCase):
         engine.start()
         try:
             deadline = time.monotonic() + 3
-            while "open" not in events and time.monotonic() < deadline:
+            while "reader-start" not in events and time.monotonic() < deadline:
                 time.sleep(0.01)
             self.assertIn("open", events)
+            self.assertLess(events.index("open"), events.index("reader-start"))
         finally:
             engine.post("quit")
             engine.join(3)

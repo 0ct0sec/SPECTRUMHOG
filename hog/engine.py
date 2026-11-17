@@ -767,9 +767,13 @@ class Engine(threading.Thread):
         self._bluetooth_at_start = bool(bluetooth_at_start and bluetooth is not None)
 
     def _start_observers(self):
-        # A session that starts on another receiver has no monitor interface
-        # yet; the hop round starts the reader once that receiver is open.
-        if self.state.profile.monitor_hop:
+        # The snapshot card is already a monitor, so its reader can start
+        # now. The stock card is still managed until open(); a reader started
+        # here exits and sits out its retry, and the first seconds of the
+        # hop are silent. The hop round starts that reader once open() has
+        # the interface listening. A session that starts on another receiver
+        # has no monitor interface yet either.
+        if self.state.profile.monitor_hop and self.state.profile.key != "ac1200":
             self._ensure_monitor()
         if self._bluetooth_at_start:
             self._ensure_bluetooth()

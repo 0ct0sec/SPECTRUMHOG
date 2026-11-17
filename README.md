@@ -1558,8 +1558,8 @@ A command the C5 firmware rejects is shown and does not reconnect.
 | DOS cyan (`dos-cyan`) | The EGA cyan of DOS menus on a dark teal screen: black-on-cyan status bar and selection, cyan frames and spectrum, and dimmed accents that are easier on the eyes in a long session |
 
 F9 switches to the next theme from any view, panel or frequency entry, and
-repaints at once; reception is not interrupted. The Display group of the
-feature menu lists the same action. A terminal session saves the choice in
+repaints at once; reception is not interrupted. Like Ctrl-L and F10 it is
+listed in the keyboard help, not in the feature menu. A terminal session saves the choice in
 `~/.config/spectrumhog/theme` (under `$XDG_CONFIG_HOME` when that is set to
 an absolute path) and the next session starts with it. `--theme NAME` selects
 a theme for one run and leaves the saved choice alone. Both themes keep the
@@ -1587,7 +1587,7 @@ enabled setting; toggle labels describe the action that Enter will perform.
 | Audio (AIO) | FM/AM/NFM listening, volume, mute, station seek and voice squelch |
 | Aircraft (AIO) | ADS-B, airband listening, telemetry, sorting/filtering, map and history |
 | Receiver | Frequency, gain, acquisition settings for the current mode, and radio diagnostics |
-| Display | Spectrum style, peak hold, labels, dB range and colour theme |
+| Display | Spectrum style, peak hold, labels and dB range |
 | Session | Pause/resume, I/Q capture, event log, keyboard help and quit |
 
 Only controls that apply to the current radio and view appear in each group;

@@ -664,6 +664,8 @@ class App(WorkspaceViews):
                     bt_status.get("scan") or "LE", bt_status.get("controller", "hci"), bt_status.get("reports", 0),
                     ", none for %d s" % quiet if quiet else "")
                 if bt_status.get("running") else "reader not running"))
+        elif profile.key == "ac1200" and profile.monitor_hop:
+            observers.append("Bluetooth: passive scan starts with this listen")
         elif profile.key in ("mediatek", "ac1200"):
             observers.append("Bluetooth: starts when its view (4) opens")
         chirps = self._lora_text(lora_summary)

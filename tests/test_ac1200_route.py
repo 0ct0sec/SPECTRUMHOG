@@ -404,6 +404,67 @@ class RouteEngineTests(unittest.TestCase):
         self.assertFalse(engine.is_alive())
         self.assertFalse(engine.wifi_worker.is_alive())
 
+    def test_selecting_the_card_starts_bluetooth_before_its_view_opens(self):
+        engine, _, _, _ = session()
+        started = []
+
+        class Relay:
+            controller = "hci1"
+
+            def __init__(self):
+                self.ident = None
+
+            def start(self):
+                self.ident = 1
+                started.append(self)
+
+            def is_alive(self):
+                return self.ident is not None
+
+            def stop(self):
+                self.ident = None
+
+            def join(self, timeout=None):
+                pass
+
+        engine._bluetooth_factory = lambda state, lock: Relay()
+        engine._start_observers()
+        engine._connect()
+        self.assertEqual(started, [])                    # still on the AIO: the controller is left alone
+        engine._apply("receiver_next", ())
+        self.assertEqual(engine.state.mode, "WIFI")
+        self.assertEqual(len(started), 1)
+        engine._apply("receiver_next", ())
+        self.assertEqual(engine.state.profile.key, "aiov2")
+        self.assertTrue(started[0].is_alive())           # leaving keeps the scan, so the controller cannot idle-reset
+        started[0].ident = None
+        engine._apply("receiver_next", ())
+        self.assertEqual(len(started), 2)                # a dead relay is replaced on the next listen
+
+    def test_a_refused_bluetooth_scan_does_not_block_the_listen(self):
+        engine, _, _, _ = session()
+
+        def refuse(state, lock):
+            raise OSError("Bluetooth is switched off for this run (--bluetooth off)")
+
+        engine._bluetooth_factory = refuse
+        engine._connect()
+        engine._apply("receiver_next", ())
+        self.assertEqual((engine.state.profile.key, engine.state.connected, engine.state.mode),
+                         ("ac1200", True, "WIFI"))
+        self.assertIn("switched off", engine.state.bt_status["error"])
+
+    def test_scan_only_connect_leaves_bluetooth_until_its_view(self):
+        class ScanRadio(MonitorRadio):
+            profile = AC1200_PROFILE
+            restores_interface = False
+
+        events, started = [], []
+        engine = Engine(lambda: ScanRadio(events), State(profile=AC1200_PROFILE, mode="WIFI"), threading.Lock())
+        engine._bluetooth_factory = lambda state, lock: started.append("scan")
+        engine._connect()
+        self.assertEqual((started, engine.state.connected), ([], True))
+
 
 class RealRadioTests(unittest.TestCase):
     """The real monitor radio over recorded commands and a temporary sysfs."""

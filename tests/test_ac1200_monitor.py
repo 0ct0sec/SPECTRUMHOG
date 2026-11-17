@@ -414,6 +414,7 @@ class MonitorViewTests(unittest.TestCase):
         self.assertIn("Receive chains: 2", text)
         self.assertIn("Dwell: requested per tuning", text)
         self.assertIn("Stations come from received frames", text)
+        self.assertIn("Bluetooth: passive scan starts with this listen", text)
 
     def test_six_ghz_hop_names_the_block(self):
         app = self.app()

@@ -601,12 +601,13 @@ def main(argv=None):
     if selected in ("ac1200", "mediatek") or wifi_route:
         # Passive observers beside the tuned receiver. Frames are read only
         # where the interface is a monitor: the snapshot session, or the
-        # stock card taken into monitor mode with --monitor. In both, the
-        # Bluetooth reader starts with the session, because an idle
-        # controller's reset would take the receiver with it; on the
-        # scan-only stock driver it starts when its view first opens. So it
-        # does for a card that joined an AIO or C5 session: a launch that
-        # never selects the card sends its controller nothing.
+        # stock card taken into monitor mode. The Bluetooth reader starts
+        # with a snapshot session or a standalone --monitor run, because an
+        # idle controller's reset would take the receiver with it. A card
+        # that joined an AIO or C5 session waits until that receiver opens:
+        # a launch that never selects it sends the controller nothing, and
+        # the open itself starts the scan. The scan-only stock driver still
+        # waits for the Bluetooth view.
         def bluetooth_reader(state, lock):
             from .ac1200 import SYS_NET, find_interface
             from .bluetooth import BluetoothWorker, find_controller

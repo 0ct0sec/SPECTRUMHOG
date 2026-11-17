@@ -43,7 +43,7 @@ _MONITOR_READING = (
 _MONITOR_LIMITS = (
     "No raw I/Q or FFT is available in this mode. Spectrum and video need the snapshot session (tools/mediatek_session.py), whose driver stops below 6 GHz.",
     "Not hearing a network or station proves nothing: the hop may have been on another channel, or the frame was not demodulated.",
-    "4 lists Bluetooth LE advertisers heard by the card's own controller: a passive scan through a sudo -n relay that never pairs or connects. Private addresses change, so one device can appear as several rows.",
+    "4 lists Bluetooth LE advertisers heard by the card's own controller: a passive scan through a sudo -n relay that never pairs or connects. The scan starts with the listen. An idle controller stops answering after about two minutes, and Linux then resets the USB device, which drops this interface. Private addresses change, so one device can appear as several rows.",
 )
 AC1200_MONITOR_NOTES = (
     "AC1200 in monitor mode (--monitor) listens continuously: it hops the 2.4, 5 and 6 GHz control channels (80 MHz blocks where they exist) and lists networks and, with Tab, stations from received frames.",
@@ -60,6 +60,7 @@ AC1200_ROUTE_NOTES = (
     *_MONITOR_LIMITS,
     "2 selects the next band and the receiver that owns it. A 2.4, 5 or 6 GHz band that lands here narrows the hop to it; S widens the scope again.",
     "The other receivers stay closed while this one listens, and the tables keep what they heard for the next visit; entries still expire by age.",
+    "The Bluetooth scan continues after F3 leaves, so the controller does not idle-reset the card before the next visit. A session that never selects the card sends the controller nothing.",
 )
 AC1200_ROUTE_COMPANION_NOTE = (
     "F3 also reaches the AC1200 itself: it leaves scan duty for monitor mode and lists networks and stations live on 2.4, 5 and 6 GHz. "

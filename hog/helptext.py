@@ -37,8 +37,9 @@ AC1200_NOTES = (
     "A quiet scan means no advertisements observed in that scan's scope, not an empty RF band.",
 )
 _MONITOR_READING = (
-    "Levels are the receiver's level for each sender's own frames, in dBm. The highlighted row's summary shows the receive-chain levels and the last frame's PHY; Enter has the rest. A station's -- means only its network addressed it.",
-    "t holds the selected row's channel so its stations fill in; t again resumes hopping. S chooses band, channel and dwell per tuning.",
+    "Levels are the receiver's level for each sender's own frames, in dBm. The highlighted row's summary shows the receive-chain levels and the last frame's PHY; Enter has the rest of the beacon and of a station's own association elements. A station's -- means only its network addressed it.",
+    "Tab cycles networks, stations and EAPOL handshakes. A handshake row is the EAPOL-Key headers heard for that station: which messages, the replay counter, the descriptor and the flags. Nonces, MICs, key data and PMKIDs are not kept, and nothing is transmitted to cause an exchange.",
+    "t holds the selected row's channel so its stations and handshakes fill in; t again resumes hopping. S chooses band, channel and dwell per tuning.",
 )
 _MONITOR_LIMITS = (
     "No raw I/Q or FFT is available in this mode. Spectrum and video need the snapshot session (tools/mediatek_session.py), whose driver stops below 6 GHz.",
@@ -46,7 +47,7 @@ _MONITOR_LIMITS = (
     "4 lists Bluetooth LE advertisers heard by the card's own controller: a passive scan through a sudo -n relay that never pairs or connects. The scan starts with the listen. An idle controller stops answering after about two minutes, and Linux then resets the USB device, which drops this interface. Private addresses change, so one device can appear as several rows.",
 )
 AC1200_MONITOR_NOTES = (
-    "AC1200 in monitor mode (--monitor) listens continuously: it hops the 2.4, 5 and 6 GHz control channels (80 MHz blocks where they exist) and lists networks and, with Tab, stations from received frames.",
+    "AC1200 in monitor mode (--monitor) listens continuously: it hops the 2.4, 5 and 6 GHz control channels (80 MHz blocks where they exist) and lists networks, stations and EAPOL handshakes from received frames.",
     *_MONITOR_READING,
     "This session took the interface into monitor mode; managed mode and NetworkManager state are restored on exit. The interface had to be unassociated first. Nothing is transmitted, associated or connected.",
     *_MONITOR_LIMITS,
@@ -54,7 +55,7 @@ AC1200_MONITOR_NOTES = (
 # The same receiver reached with F3 from an AIO v2 or C5 session: monitor mode
 # lasts as long as the selection, not the session.
 AC1200_ROUTE_NOTES = (
-    "AC1200 selected as a receiver listens in monitor mode: it hops the 2.4, 5 and 6 GHz control channels (80 MHz blocks where they exist) and lists networks and, with Tab, stations from received frames.",
+    "AC1200 selected as a receiver listens in monitor mode: it hops the 2.4, 5 and 6 GHz control channels (80 MHz blocks where they exist) and lists networks, stations and EAPOL handshakes from received frames.",
     *_MONITOR_READING,
     "Selecting this receiver took the interface into monitor mode; F3 or exit restores managed mode and NetworkManager state. The interface had to be unassociated first. Nothing is transmitted, associated or connected.",
     *_MONITOR_LIMITS,
@@ -91,7 +92,7 @@ MEDIATEK_NOTES = (
     "The experimental driver must open idle in snapshot-only mode; stock drivers cannot provide this data.",
     "The 5 GHz panorama stitches fifteen 60 MHz tiles, one snapshot each, from 5035 to 5935 MHz; LIVE shows one 80 MHz snapshot.",
     "2.4 GHz (driver ABI 2) stitches two 40 MHz tiles from 2402 to 2482 MHz; the channel is widened for each capture, which takes about a quarter of a second.",
-    "Wi-Fi (5) hops the control channels and lists networks and, with Tab, stations from monitor frames; t holds one channel. A station's level is that of its own frames; -- means only its network addressed it.",
+    "Wi-Fi (5) hops the control channels and lists networks, stations and EAPOL handshakes from monitor frames; t holds one channel. A station's level is that of its own frames; -- means only its network addressed it. Handshake rows keep message headers only.",
     "Bluetooth (4) lists advertisers heard by the card's own controller in a passive scan; a controller cannot see connections.",
     "Video (6) measures line sync in each 410 microsecond capture and shows the sampled lines in arrival order. A capture has no usable time stamp, so there is no picture.",
     "2.4 GHz captures are tested for LoRa chirps. ELRS? needs chirps on four or more of its channels and remains an inference.",

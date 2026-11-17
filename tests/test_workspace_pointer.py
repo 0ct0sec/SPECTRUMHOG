@@ -99,14 +99,16 @@ class WorkspacePointerTests(unittest.TestCase):
 
     def test_table_switch_cannot_reinterpret_network_identity_as_station(self):
         app = self.app("stations")
-        app.handle_key("TAB")
+        app.handle_key("TAB")  # handshakes
+        app.handle_key("TAB")  # networks
         app.draw()
         point, expected = self.target(app)
         station = app._station_selected
-        app.handle_key("TAB")
+        app.handle_key("TAB")  # stations; the painted table is still the networks
         self.click(app, point)
         self.assertEqual(app._station_selected, station)
-        app.handle_key("TAB")
+        app.handle_key("TAB")  # handshakes
+        app.handle_key("TAB")  # networks again, still the old paint
         self.click(app, point)
         self.assertNotEqual(app._wifi_selected, expected)
         app.draw()

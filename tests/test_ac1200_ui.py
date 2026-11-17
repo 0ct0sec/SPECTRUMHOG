@@ -63,7 +63,7 @@ class AC1200UITests(unittest.TestCase):
         self.assertFalse(context.spectrum)
         text = markdown("ac1200")
         self.assertIn("Scan selected channel", text)
-        self.assertIn("Network or station details", text)
+        self.assertIn("Network, station or handshake details", text)
         self.assertIn("Bluetooth LE devices", text)
         self.assertIn("`5`", text)
         self.assertNotIn("Capture I/Q", text)

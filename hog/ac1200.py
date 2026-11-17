@@ -299,9 +299,12 @@ def parse_scan_details(output: str) -> dict:
             finish()
             bssid = match[1].lower()
             current = {"bssid": bssid, "mhz": None, "privacy": False, "info": {
-                "ssid": None, "rates": [], "akm": [], "ciphers": [], "rsn": False, "wpa1": False, "mfp": "",
-                "wps": False, "standards": [], "streams": 0, "stations": None, "utilisation": None,
-                "country": "", "roaming": [], "dtim": None, "remote_id": {}, "dji": False,
+                "ssid": None, "rates": [], "basic_rates": [], "akm": [], "ciphers": [], "rsn": False,
+                "wpa1": False, "mfp": "", "wps": False, "standards": [], "streams": 0, "stations": None,
+                "utilisation": None, "country": "", "roaming": [], "dtim": None, "remote_id": {}, "dji": False,
+                "features": [], "group": "", "caps": "", "bss_color": None, "tx_power": None,
+                "wps_vendor": "", "wps_model": "", "wps_device": "", "mgmt_cipher": "",
+                "ptksa_replay": None, "gtksa_replay": None,
                 "vendor": oui.vendor(bssid), "source": "scan"}}
             section = ""
             continue
@@ -316,10 +319,19 @@ def parse_scan_details(output: str) -> dict:
                 current["mhz"] = int(float(text.split()[1]))
             elif top and text.startswith("capability:"):
                 current["privacy"] = "privacy" in lower.split()
+                folded = lower.replace(" ", "").replace("-", "")
+                caps = [label for token, label in (
+                    ("shortpreamble", "short preamble"), ("shortslottime", "short slot"),
+                    ("spectrummgmt", "spectrum mgmt"), ("qos", "QoS"), ("apsd", "APSD"),
+                    ("radiomeasure", "radio measurement")) if token in folded]
+                info["caps"] = ", ".join(caps)
             elif top and text.startswith("SSID:"):
                 info["ssid"] = _ssid(text[5:].lstrip())
             elif top and lower.startswith(("supported rates:", "extended supported rates:")):
-                info["rates"] += [float(value.rstrip("*")) for value in text.split(":", 1)[1].split()]
+                for token in text.split(":", 1)[1].split():
+                    info["rates"].append(float(token.rstrip("*")))
+                    if token.endswith("*"):
+                        info["basic_rates"].append(float(token.rstrip("*")))
             elif top and text.startswith("beacon interval:"):
                 info["interval_tu"] = int(text.split()[2])
             elif top and text.startswith("TSF:"):
@@ -360,12 +372,24 @@ def parse_scan_details(output: str) -> dict:
                         akm = _AKM_NAMES[name]
                         if akm not in info["akm"]:
                             info["akm"].append(akm)
-                elif "pairwise ciphers:" in lower or "group cipher:" in lower:
-                    for name in text.split(":", 1)[1].split():
-                        if name in ("CCMP", "TKIP", "GCMP", "GCMP-256", "CCMP-256") and name not in info["ciphers"]:
+                elif "management group cipher:" in lower or "group management cipher:" in lower:
+                    info["mgmt_cipher"] = clean_text(text.split(":", 1)[1].strip(), 24)
+                elif "group cipher:" in lower or "pairwise ciphers:" in lower:
+                    names = [name for name in text.split(":", 1)[1].split()
+                             if name in ("CCMP", "TKIP", "GCMP", "GCMP-256", "CCMP-256")]
+                    if "group cipher:" in lower and names:
+                        info["group"] = names[0]
+                    for name in names:
+                        if name not in info["ciphers"]:
                             info["ciphers"].append(name)
                 elif section == "rsn" and "capabilities:" in lower:
                     info["mfp"] = "required" if "mfp-required" in lower else "capable" if "mfp-capable" in lower else ""
+                    ptk = re.search(r"(\d+)-ptksa-rc", lower)
+                    gtk = re.search(r"(\d+)-gtksa-rc", lower)
+                    if ptk:
+                        info["ptksa_replay"] = int(ptk[1])
+                    if gtk:
+                        info["gtksa_replay"] = int(gtk[1])
             elif section == "bss load":
                 if "station count:" in lower:
                     info["stations"] = int(text.rsplit(":", 1)[1])
@@ -381,6 +405,30 @@ def parse_scan_details(output: str) -> dict:
                 info["streams"] = max(info["streams"], int(lower[0]))
             elif section == "extended capabilities" and "bss transition" in lower:
                 info["roaming"].append("v")
+            if section == "wps" and ":" in text:
+                label = lower.split(":", 1)[0].strip(" *")
+                shown = clean_text(text.split(":", 1)[1].strip(), 32)
+                if label == "manufacturer" and shown:
+                    info["wps_vendor"] = shown
+                elif label == "model" and shown:
+                    info["wps_model"] = shown
+                elif label == "device name" and shown:
+                    info["wps_device"] = shown
+            if "bss color:" in lower:
+                color = re.search(r"bss color:\s*(\d+)", lower)
+                if color:
+                    info["bss_color"] = int(color[1])
+            if "tx power:" in lower and "dbm" in lower:
+                info["tx_power"] = int(float(lower.split("tx power:", 1)[1].split()[0]))
+            if "capabilities" in section:
+                for phrase, feature in (("short gi for 20", "SGI20"), ("short gi for 40", "SGI40"),
+                                        ("short gi (80", "SGI80"), ("short gi (160", "SGI160"),
+                                        ("ldpc", "LDPC"), ("tx stbc", "STBC"), ("rx stbc", "STBC"),
+                                        ("su beamformee", "SU beamformee"), ("su beamformer", "SU beamformer"),
+                                        ("mu beamformee", "MU beamformee"), ("twt responder", "TWT responder"),
+                                        ("twt requester", "TWT requester")):
+                    if phrase in lower and feature not in info["features"]:
+                        info["features"].append(feature)
         except (ValueError, IndexError):
             continue
     finish()

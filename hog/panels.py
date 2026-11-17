@@ -350,6 +350,7 @@ class SurveyPanel(Panel):
         return True
 
     def refresh(self):
+        self.view.title = "WI-FI LISTEN SCOPE" if self.app.state.profile.monitor_hop else "PASSIVE WI-FI SURVEY"
         self.view.width = min(self.app.scr.w - 4, 66)
         self.view.lines = self.app._survey_lines()
         self.refresh_footer()
@@ -484,7 +485,9 @@ class NetworksPanel(ListPanel):
             return self.close("action")
         if item is not None:
             self.app.engine.post("wifi_select", item[1])
-            self.app.say("Passive scan requested at %d MHz" % item[1])
+            hopping = self.app.state.profile.monitor_hop
+            self.app.say("Holding %d MHz; t resumes hopping" % item[1] if hopping
+                         else "Passive scan requested at %d MHz" % item[1])
         self.close("action")
 
 

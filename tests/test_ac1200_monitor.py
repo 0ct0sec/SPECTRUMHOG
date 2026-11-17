@@ -240,7 +240,7 @@ class RadiotapChainTests(unittest.TestCase):
         rows, details, _ = obs.publish()
         self.assertEqual(details[rows[0][:2]]["antennas"], (-81, -84))
         text = "\n".join("%s %s" % row for row in dot11.network_lines(rows[0], details[rows[0][:2]], (), 2.0))
-        self.assertIn("-81 dBm / -84 dBm per receive chain", text)
+        self.assertIn("chains -81/-84 dBm", text)
 
 
 class MonitorRadioDouble:
@@ -373,8 +373,8 @@ class MonitorEngineTests(unittest.TestCase):
 
 
 class MonitorViewTests(unittest.TestCase):
-    def app(self):
-        app = App(lambda: None, headless=True, size=(124, 27))
+    def app(self, size=(124, 27)):
+        app = App(lambda: None, headless=True, size=size)
         self.addCleanup(app.scr.out.close)
         s = app.state
         s.profile = AC1200_MONITOR_PROFILE
@@ -421,6 +421,74 @@ class MonitorViewTests(unittest.TestCase):
         app.state.wifi_channel_mhz = 5985
         app.draw()
         self.assertIn("LISTENING on ch 1-13 (5985 MHz block)", app.scr.dump_text())
+
+    def test_listen_line_keeps_the_channel_and_drops_later_clauses(self):
+        from hog.workspace_views import fit_listen
+        full = "LISTENING on ch 1-13 (5985 MHz block) - 2.4, 5 and 6 GHz, hopping 20 channels; 120 ms per channel"
+        self.assertEqual(fit_listen(full, 200), full)
+        self.assertEqual(fit_listen(full, 60),
+                         "LISTENING on ch 1-13 (5985 MHz block) - 2.4, 5 and 6 GHz")
+        self.assertEqual(fit_listen(full, 40), "LISTENING on ch 1-13 (5985 MHz block)")
+        self.assertEqual(fit_listen(full, 24), "LISTENING on ch 1-13")
+        app = self.app((48, 18))
+        app.state.wifi_channel_mhz = 5985
+        app.draw()
+        text = app.scr.dump_text()
+        self.assertIn("LISTENING on ch 1-13 (5985 MHz block)", text)
+        self.assertNotIn("120 ms", text)
+        self.assertNotIn("- 2.4", text)
+        self.assertTrue(all(len(line) <= 48 for line in text.splitlines()))
+
+    def test_summary_shows_chains_and_the_last_frame_on_a_24_line_terminal(self):
+        app = self.app((80, 24))
+        now = time.time()
+        app.state.wifi_details = {("02:aa:bb:cc:00:01", 5500): {
+            "security": "WPA2", "antennas": (-49, -55), "phy": "Wi-Fi 6", "last": now,
+            "stations": 4, "utilisation": 20, "country": "PL", "uptime_s": 172800,
+            "source": "monitor"}}
+        app.draw()
+        text = app.scr.dump_text()
+        self.assertIn("chains -49/-55 dBm", text)
+        self.assertIn("last frame Wi-Fi 6", text)
+        self.assertIn("heard 0s ago", text)
+        app.state.wifi_clients = {"0c:11:22:33:44:55": {
+            "mac": "0c:11:22:33:44:55", "bssid": "02:aa:bb:cc:00:01", "signal": -60.0,
+            "first": now - 30, "last": now, "frames": 12, "sent": 7, "probes": ("home-net",),
+            "mhz": 5500, "heard": True, "local": False, "vendor": "Acme",
+            "antennas": (-58, -67), "phy": "Wi-Fi 6", "rate": 286.8, "width": 80}}
+        app.handle_key("TAB")
+        app.draw()
+        text = app.scr.dump_text()
+        self.assertIn("chains -58/-67 dBm", text)
+        self.assertIn("last frame Wi-Fi 6, 80 MHz, 286.8 Mb/s", text)
+        self.assertIn("t holds ch 100", text)
+        bar = text.splitlines()[-1]
+        self.assertIn("t hold", bar)
+        self.assertIn("Tab networks", bar)
+        self.assertNotIn("W list", text)
+        self.assertNotIn("Tab stations", bar)
+
+    def test_hold_hint_names_the_next_action(self):
+        app = self.app()
+        app.draw()
+        self.assertIn("t hold", app.scr.dump_text().splitlines()[-1])
+        self.assertNotIn("W list", app.scr.dump_text())
+        app.state.survey_channel = 100
+        app.draw()
+        text = app.scr.dump_text()
+        self.assertIn("t resume", text.splitlines()[-1])
+        self.assertIn("t resumes hopping", text)
+        self.assertIn("HOLDING ch 100 (5500 MHz) - t resumes hopping", text)
+
+    def test_scope_panel_describes_a_listen(self):
+        app = self.app()
+        app.handle_key("S")
+        app.draw()
+        text = app.scr.dump_text()
+        self.assertIn("WI-FI LISTEN SCOPE", text)
+        self.assertIn("Enter listen", text)
+        self.assertNotIn("Enter scan", text)
+        self.assertNotIn("Start survey", text)
 
 
 class MonitorLaunchTests(unittest.TestCase):

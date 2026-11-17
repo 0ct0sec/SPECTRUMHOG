@@ -28,6 +28,129 @@ def level_bar(dbm: float) -> str:
     return "█" * max(0, min(8, int((dbm + 90) / 6)))
 
 
+def fit_text(text: str, width: int) -> str:
+    """Shorten at a word boundary. A clipped token is harder to read than a gap."""
+    text = str(text)
+    if width <= 0:
+        return ""
+    if len(text) <= width:
+        return text
+    if width <= 3:
+        return text[:width]
+    cut = text[:width - 3]
+    if " " in cut:
+        trimmed = cut.rsplit(" ", 1)[0]
+        if len(trimmed) >= max(8, width // 3):
+            cut = trimmed
+    return cut.rstrip() + "..."
+
+
+def _scope_prefixes(scope: str):
+    """Longest-first. Drop the dwell, then the hop, and keep a band list whole.
+
+    The hop scope is ``band, hopping N channels; dwell``. The band can itself
+    contain a comma (``2.4, 5 and 6 GHz``); splitting every comma would leave
+    the status saying ``2.4`` and nothing else.
+    """
+    yield scope
+    body, sep, _dwell = scope.rpartition("; ")
+    if sep:
+        yield body
+        scope = body
+    band, comma, activity = scope.rpartition(", ")
+    if comma and activity.startswith(("hopping ", "holding ")):
+        yield band
+
+
+def fit_listen(text: str, width: int) -> str:
+    """Keep the tuned channel. Drop dwell, then the hop count, before the place."""
+    if width <= 0:
+        return ""
+    if len(text) <= width:
+        return text
+    head, sep, tail = text.partition(" - ")
+    heads = [head]
+    short = head.split(" (", 1)[0]
+    if short != head:
+        heads.append(short)
+    candidates = []
+    for place in heads:
+        if sep:
+            candidates.extend("%s - %s" % (place, scope) for scope in _scope_prefixes(tail))
+        candidates.append(place)
+    for candidate in candidates:
+        if len(candidate) <= width:
+            return candidate
+    return fit_text(candidates[-1] if candidates else text, width)
+
+
+def join_fit(parts, width: int, sep: str = " | ") -> str:
+    """Join clauses that fit, in order. A later clause never cuts an earlier one."""
+    shown = []
+    for part in parts:
+        if not part:
+            continue
+        trial = sep.join(shown + [part])
+        if len(trial) <= width:
+            shown.append(part)
+            continue
+        if not shown:
+            return fit_text(part, width)
+        break
+    return sep.join(shown)
+
+
+def frame_text(entry: dict) -> str:
+    """PHY generation, width and rate of the last frame that carried them."""
+    parts = []
+    if entry.get("phy"):
+        parts.append(entry["phy"])
+    if entry.get("width"):
+        parts.append("%d MHz" % entry["width"])
+    if entry.get("rate") is not None:
+        parts.append("%g Mb/s" % entry["rate"])
+    return "last frame " + ", ".join(parts) if parts else ""
+
+
+def hold_hint(held: bool, channel, wide: bool) -> str:
+    """What t will do. A hold names the selected channel; a resume does not invent one."""
+    if held:
+        return "t resumes hopping" if wide else "t resume"
+    if wide:
+        return "t holds ch %s" % (channel or "--")
+    return "t hold"
+
+
+def station_summary(station: dict, names: dict, now: float):
+    """Identity on the first line, frame evidence on the second. Both are clause lists."""
+    signal = station.get("signal")
+    head = []
+    vendor = station.get("vendor") or ("random" if station.get("local") else "")
+    if vendor:
+        head.append(vendor)
+    network = names.get(station.get("bssid") or "", "")
+    if network:
+        head.append(network)
+    elif station.get("bssid"):
+        head.append(station["bssid"])
+    else:
+        head.append("no network")
+    head.append("%d dBm" % signal if signal is not None else "addressed only")
+    chains = dot11.chain_text(station.get("antennas"))
+    if chains:
+        head.append(chains)
+    tail = []
+    heard = frame_text(station)
+    if heard:
+        tail.append(heard)
+    tail.append("%d frames, %d sent" % (station.get("frames", 0), station.get("sent", 0)))
+    if now and station.get("last"):
+        tail.append("last %s ago" % age_text(now - station["last"]))
+    if station.get("probes"):
+        tail.append("asked for " + ", ".join(station["probes"]))
+    return head, tail
+
+
 class WorkspaceViews:
     """Mixin for App: the list views of the AC1200 receivers."""
 
@@ -201,10 +324,9 @@ class WorkspaceViews:
         bands = "  ".join("%s %d" % ({2: "2.4 GHz", 5: "5 GHz", 6: "6 GHz"}[band], count)
                           for band, count in sorted(counts.items()) if band in (2, 5, 6))
         if capturing:
-            summary = "%d network%s | %d station%s" % (len(aps), "" if len(aps) == 1 else "s",
-                                                       len(clients), "" if len(clients) == 1 else "s")
-            if w >= 60:
-                summary += " | %.0f frames/s" % monitor.get("rate", 0.0)
+            parts = ["%d network%s | %d station%s" % (len(aps), "" if len(aps) == 1 else "s",
+                                                      len(clients), "" if len(clients) == 1 else "s"),
+                     "%.0f frames/s" % monitor.get("rate", 0.0)]
         else:
             if age is None:
                 saved = "no completed scan"
@@ -212,9 +334,10 @@ class WorkspaceViews:
                 saved = "Saved scan %ds ago" % age
             else:
                 saved = "scanned %ds ago" % age
-            summary = "%d network%s | %s" % (len(aps), "" if len(aps) == 1 else "s", saved)
-        if bands and w >= 60:
-            summary += " | " + bands
+            parts = ["%d network%s | %s" % (len(aps), "" if len(aps) == 1 else "s", saved)]
+        if bands:
+            parts.append(bands)
+        summary = join_fit(parts, max(1, w - 2))
         scr.put(x + 1, y, summary, theme.CYAN, maxw=w - 2)
         if not connected:
             status, colour = error or "Connecting to AC1200...", theme.WARN if error else theme.YELLOW
@@ -224,10 +347,13 @@ class WorkspaceViews:
             status, colour = clean_text(error, 200), theme.WARN
         elif capturing:
             where = listen_label(int(hop_mhz) if hop_mhz else 0)
-            status = ("HOLDING %s - t resumes hopping" % where) if held else "LISTENING on %s - %s" % (where, scope or "hopping")
             if not running:
-                status = "PAUSED on %s - Space resumes" % where
-            colour = theme.YELLOW
+                status, colour = "PAUSED on %s - Space resumes" % where, theme.YELLOW
+            elif held:
+                status, colour = "HOLDING %s - t resumes hopping" % where, theme.YELLOW
+            else:
+                status, colour = "LISTENING on %s - %s" % (where, scope or "hopping"), theme.CYAN
+            status = fit_listen(status, max(1, w - 2))
         elif running:
             status, colour = "SCANNING - passive scan in progress; saved observations stay listed", theme.YELLOW
         elif error:
@@ -236,9 +362,9 @@ class WorkspaceViews:
             status, colour = "Last scan: " + (scope or "completed"), theme.YELLOW
         else:
             status, colour = "Waiting for the first passive scan; 5 scans with the saved settings.", theme.YELLOW
-        scr.put(x + 1, y + 1, clean_text(status, 240), colour, maxw=w - 2)
+        scr.put(x + 1, y + 1, fit_text(clean_text(status, 400), max(1, w - 2)), colour, maxw=w - 2)
         if self._wifi_view == "stations":
-            self._draw_stations(x, y, w, h, aps, clients)
+            self._draw_stations(x, y, w, h, aps, clients, held=held)
             return
         wide, medium, counted = w >= 96, w >= 75, w >= 52
         if wide:
@@ -256,7 +382,10 @@ class WorkspaceViews:
             scr.hline(x + 1, top, w - 2, "─", theme.GRID)
             top += 1
         layout = self._wifi_strip_layout(aps, w, self._wifi_selected) if h >= 11 and w >= 48 else None
-        summary_rows = 2 if h >= 20 and w >= 60 and aps else 0
+        # A 24-line terminal has 19 rows here. The live table gives two of them
+        # to the selected network; a finished scan keeps the older, taller
+        # threshold so its last visible row stays where the paging tests put it.
+        summary_rows = 2 if h >= (16 if capturing else 20) and w >= 60 and aps else 0
         bottom = y + h - 1 - (2 if layout is not None else 0) - summary_rows
         visible = max(1, bottom - top)
         self._wifi_page = visible
@@ -334,8 +463,7 @@ class WorkspaceViews:
             band, channel = frequency_channel(int(self._wifi_selected[1]))
             parts.append("Enter details")
             if capturing:
-                parts.append("t %s ch %s" % ("hops again; holding" if held else "holds", channel or "--")
-                             if w >= 60 else "t hold")
+                parts.append(hold_hint(held, channel, w >= 60))
                 parts.append("Tab stations")
             else:
                 parts.append("t scans ch %s (%d MHz)" % (channel or "--", self._wifi_selected[1])
@@ -366,12 +494,24 @@ class WorkspaceViews:
         if standard:
             first.append("%s%s" % (standard, " %dx%d" % (info["streams"], info["streams"]) if info.get("streams") else ""))
         second = []
+        # Chain levels and the last frame are not in the table. They lead so a
+        # short terminal keeps them and drops the beacon's own report instead.
+        chains = dot11.chain_text(info.get("antennas"))
+        if chains:
+            second.append(chains)
+        radio = frame_text(info)
+        if radio:
+            second.append(radio)
+        if info.get("last"):
+            second.append("heard %s ago" % age_text(time.time() - info["last"]))
         if info.get("stations") is not None:
-            second.append("reports %d stations, %d%% airtime" % (info["stations"], info.get("utilisation") or 0))
+            count = info["stations"]
+            second.append("reports %d station%s, %d%% airtime" % (
+                count, "" if count == 1 else "s", info.get("utilisation") or 0))
         if info.get("source") == "monitor":
             members = [station for station in clients.values() if station.get("bssid") == ap[0]]
-            heard = sum(1 for station in members if station.get("heard"))
-            second.append("%d stations seen (%d heard)" % (len(members), heard))
+            heard_n = sum(1 for station in members if station.get("heard"))
+            second.append("%d station%s seen (%d heard)" % (len(members), "" if len(members) == 1 else "s", heard_n))
         if info.get("uptime_s"):
             second.append("up %dd %02dh" % (info["uptime_s"] // 86400, info["uptime_s"] % 86400 // 3600))
         if info.get("country"):
@@ -382,10 +522,11 @@ class WorkspaceViews:
             second.append("DJI drone ID element")
         if not info:
             second.append("no details decoded for this network")
-        scr.put(x + 1, y, clean_text(" · ".join(first), 240), theme.VALUE, maxw=w - 2)
-        scr.put(x + 1, y + 1, clean_text(" · ".join(second), 240), theme.TEXT, maxw=w - 2)
+        width = max(1, w - 2)
+        scr.put(x + 1, y, clean_text(join_fit(first, width, " · "), 240), theme.VALUE, maxw=width)
+        scr.put(x + 1, y + 1, clean_text(join_fit(second, width, " · "), 240), theme.TEXT, maxw=width)
 
-    def _draw_stations(self, x, y, w, h, aps, clients):
+    def _draw_stations(self, x, y, w, h, aps, clients, held=False):
         scr = self.scr
         rows = self._wifi_station_rows(clients)
         names = {ap[0]: ap[4] or "(hidden)" for ap in aps}
@@ -406,7 +547,8 @@ class WorkspaceViews:
         if h >= 12:
             scr.hline(x + 1, top, w - 2, "─", theme.GRID)
             top += 1
-        bottom = y + h - 1
+        summary_rows = 2 if h >= 16 and w >= 60 and rows else 0
+        bottom = y + h - 1 - summary_rows
         visible = max(1, bottom - top)
         self._wifi_page = visible
         index = addresses.index(self._station_selected) if self._station_selected in addresses else 0
@@ -419,6 +561,8 @@ class WorkspaceViews:
         now = time.time()
         shown = rows[self._wifi_scroll:self._wifi_scroll + visible]
         self._wifi_table = (x + 1, top, w - 2, tuple(row["mac"] for row in shown))
+        bars = w >= 110
+        text_width = w - 12 if bars else w - 2
         for offset, station in enumerate(shown):
             selected = station["mac"] == self._station_selected
             signal = station.get("signal")
@@ -442,13 +586,27 @@ class WorkspaceViews:
             if selected:
                 scr.fill(x + 1, row, w - 2, 1, " ", fg, bg)
                 scr.put(x, row, ">", fg, bg, True)
-            scr.put(x + 1, row, line, fg, bg, selected, maxw=w - 2)
+            scr.put(x + 1, row, line, fg, bg, selected, maxw=text_width)
+            if bars and signal is not None:
+                scr.put(x + w - 10, row, level_bar(signal), fg if selected else
+                        theme.LIME if signal >= -60 else theme.YELLOW if signal >= -75 else theme.DIM, bg)
+        if summary_rows:
+            chosen = next((row for row in rows if row["mac"] == self._station_selected), None)
+            head, tail = station_summary(chosen, names, now) if chosen is not None else ([], [])
+            width = max(1, w - 2)
+            scr.put(x + 1, bottom, clean_text(join_fit(head, width, " · "), 240), theme.VALUE, maxw=width)
+            scr.put(x + 1, bottom + 1, clean_text(join_fit(tail, width, " · "), 240), theme.TEXT, maxw=width)
         parts = []
         if rows and len(rows) > visible:
             parts.append("%d/%d" % (index + 1, len(rows)))
         heard = sum(1 for row in rows if row.get("heard"))
         parts.append("%d heard, %d only addressed" % (heard, len(rows) - heard) if w >= 60 else "%d heard" % heard)
-        parts += ["Enter details", "t hold ch", "Tab networks"]
+        channel = ""
+        if not held and self._station_selected:
+            chosen = next((row for row in rows if row["mac"] == self._station_selected), None)
+            if chosen and chosen.get("mhz"):
+                channel = frequency_channel(int(chosen["mhz"]))[1]
+        parts += ["Enter details", hold_hint(held, channel, w >= 60), "Tab networks"]
         scr.put(x + 1, y + h - 1, " | ".join(parts), theme.DIM, maxw=w - 2)
 
     # ------------------------------------------------------------ Bluetooth

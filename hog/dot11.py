@@ -563,14 +563,22 @@ class Observatory:
         return rows, details, stations
 
 
+def chain_text(values) -> str:
+    """One receiver level per antenna chain, in chain order."""
+    levels = tuple(int(value) for value in values or ())
+    if not levels:
+        return ""
+    joined = "/".join("%d" % value for value in levels)
+    return ("chain %s dBm" if len(levels) == 1 else "chains %s dBm") % joined
+
+
 def network_lines(ap, details: dict, stations=(), now: float = 0.0) -> list:
     """Detail rows for one network: what its own frames advertise."""
     bssid, mhz, signal, width, ssid = ap[:5]
     rows = [("SSID", ssid or "(hidden)"), ("BSSID", bssid + ("  " + details["vendor"] if details.get("vendor") else "")),
             ("Channel", "%d MHz, %s MHz wide" % (mhz, width or "--")), ("Level", "%.0f dBm" % signal)]
     if details.get("antennas"):
-        rows.append(("Antennas", " / ".join("%d dBm" % value for value in details["antennas"])
-                     + " per receive chain"))
+        rows.append(("Antennas", chain_text(details["antennas"])))
     if details.get("security"):
         text = details["security"]
         if details.get("ciphers"):
@@ -630,8 +638,7 @@ def station_lines(station: dict, aps=(), now: float = 0.0) -> list:
             ("Level", "%.0f dBm" % station["signal"] if station.get("signal") is not None
              else "not heard directly (addressed by its access point)")]
     if station.get("antennas"):
-        rows.append(("Antennas", " / ".join("%d dBm" % value for value in station["antennas"])
-                     + " per receive chain"))
+        rows.append(("Antennas", chain_text(station["antennas"])))
     phy = []
     if station.get("phy"):
         phy.append(station["phy"])

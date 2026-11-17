@@ -590,7 +590,7 @@ class App(WorkspaceViews):
             "Channel:  %s" % (str(channel) if channel else "all"),
             "Dwell:    %d ms per channel%s" % (dwell, " requested" if native else ""),
             "", "   ".join(text for text, _ in actions.panel_hints(controls, "settings")),
-            "Last scan: %s" % (scope or "none"),
+            "%s: %s" % ("Scope" if hopping else "Last scan", scope or "none"),
         ]
         if s.wifi_enabled:
             receiver = "AIO" if s.profile.key == "aiov2" else s.profile.key.upper()
@@ -2051,8 +2051,8 @@ class App(WorkspaceViews):
         if list_view and mode == "BLE":
             right = "%d device%s" % (len(devices), "" if len(devices) == 1 else "s")
         elif list_view and wifi_monitor:
-            right = ("PAUSED" if paused else "HOLD" if survey_channel else "HOPPING") + "  %d networks  %d stations" % (
-                len(aps), len(wifi_clients))
+            right = ("PAUSED" if paused else "HOLD" if survey_channel else "HOPPING") + "  %d network%s  %d station%s" % (
+                len(aps), "" if len(aps) == 1 else "s", len(wifi_clients), "" if len(wifi_clients) == 1 else "s")
         elif list_view:
             right = "SCANNING" if survey_running else "%d network%s" % (len(aps), "" if len(aps) == 1 else "s")
         if "HF_DIRECT" in radio_caps and mode == "LIVE" and centre < 28.8 and not paused:
@@ -2244,7 +2244,8 @@ class App(WorkspaceViews):
                 airband=self.overlay is not None and self.overlay_kind == "airband",
                 map_mode=self._aircraft_map_mode, width=scr.w, paused=paused,
                 muted=fm_muted, ble_hop=ble_hop, continuous=continuous, recording=recording,
-                wifi_enabled=wifi_enabled, receiver_profiles=receiver_profiles, profile=profile)
+                wifi_enabled=wifi_enabled, receiver_profiles=receiver_profiles, profile=profile,
+                wifi_view=self._wifi_view, survey_channel=survey_channel)
         widgets.draw_menu_bar(scr, scr.h - 1, keys, theme.MENU_BG, theme.MENU_FG, theme.CYAN)
         if self.tune_entry is not None:
             t = " tune %s MHz " % widgets.frequency_entry(self.tune_entry, self.tune_cursor)

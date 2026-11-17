@@ -37,7 +37,7 @@ AC1200_NOTES = (
     "A quiet scan means no advertisements observed in that scan's scope, not an empty RF band.",
 )
 _MONITOR_READING = (
-    "Levels are the receiver's level for each sender's own frames, in dBm. Enter shows the two antenna chains and the last frame's PHY; a station's -- means only its network addressed it.",
+    "Levels are the receiver's level for each sender's own frames, in dBm. The highlighted row's summary shows the receive-chain levels and the last frame's PHY; Enter has the rest. A station's -- means only its network addressed it.",
     "t holds the selected row's channel so its stations fill in; t again resumes hopping. S chooses band, channel and dwell per tuning.",
 )
 _MONITOR_LIMITS = (

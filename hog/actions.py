@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass, fields, replace
 from typing import Callable
 
+from . import theme
+
 
 @dataclass(frozen=True)
 class Snapshot:
@@ -425,6 +427,10 @@ def _quit(app, key):
     app._receiver_keys.clear()
 
 
+def _theme(app, key):
+    app.set_theme(theme.following())
+
+
 def _labels(app, key):
     app.show_labels = not app.show_labels
     app.say("labels %s" % ("on" if app.show_labels else "off"))
@@ -612,7 +618,12 @@ GLOBAL_ACTIONS = (
     ActionDef("display.redraw", ("CTRL-L",), "Display", 11, "Redraw screen",
               "Repaint the terminal from any view; keep reception, selection and pending input.",
               lambda app, key: app.scr.invalidate(), eligible=lambda c: True, visible=never),
+    ActionDef("display.theme", ("F9",), "Display", 12, "Next colour theme",
+              "Switch to the next colour theme (%s); the choice is kept for later sessions."
+              % ", ".join(theme.label(name) for name in theme.NAMES),
+              _theme, eligible=lambda c: True),
 )
+GLOBAL_IDENTITIES = frozenset(action.identity for action in GLOBAL_ACTIONS)
 
 
 MAIN_ACTIONS = (

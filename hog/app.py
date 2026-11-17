@@ -24,7 +24,7 @@ from . import actions, aircraft, aircraft_alerts, aircraft_audio, aircraft_histo
 from .ac1200 import busy_summary, frequency_channel
 from .bluetooth import quiet_seconds as bluetooth_quiet_seconds
 from .wifi_monitor import bad_checksum_text
-from .workspace_views import BW_COLOR as _BW_COLOR, WorkspaceViews, age_text, fit_clauses, join_fit
+from .workspace_views import WorkspaceViews, age_text, bw_colours, fit_clauses, join_fit
 from .engine import (AUDIO_MODES, BLE_ADV, Engine, State, VOICE_MAX_MHZ, VOICE_MIN_MHZ, VOICE_MODES,
                      WIFI24, continuous_params, rx_tunable)
 from .proto import clean_text
@@ -193,6 +193,7 @@ class App(WorkspaceViews):
         self._airband_recall = {}  # Keys refer to the channels on the last drawn page.
         self.listen_channels = listen_channels.bundled_channels()
         self.listen_channels_path = None
+        self.theme_path = None       # where F9 keeps the chosen theme; the CLI sets it for a terminal session
         self._airband_channels_error = ""
         self.gps_endpoint = ("127.0.0.1", 2947)
         self.video_port = None
@@ -569,6 +570,22 @@ class App(WorkspaceViews):
         self._mode_request = (mode, done)
 
     # ------------------------------------------------------------ actions
+    def set_theme(self, name):
+        """Repaint in another colour theme and keep the choice for later sessions.
+
+        A global control: it works inside panels and during a receiver
+        change, so it neither takes the state lock nor posts a command.
+        """
+        theme.apply(name)
+        self.scr.invalidate()
+        note = ""
+        if self.theme_path is not None:
+            try:
+                theme.write_saved(name, self.theme_path)
+            except OSError as exc:
+                note = " (not saved: %s)" % (exc.strerror or exc)
+        self.say("Theme: %s%s" % (theme.label(), note), log=False)
+
     def say(self, text: str, seconds: float = 2.0, *, log: bool = True):
         """Show brief feedback and retain its full text in the session log."""
         self.toast = text
@@ -1560,7 +1577,9 @@ class App(WorkspaceViews):
             snapshot = self.state.aircraft_snapshot
         document = None if snapshot is None else (snapshot.decoder_started_at, snapshot.source_time)
         # Ages change once a second; the figures change with decoder documents.
-        key = (self.overlay.width, int(now), document, self._aircraft_stats.started_at, log_status)
+        # The lines carry colours, so a theme change rebuilds them as well.
+        key = (self.overlay.width, int(now), document, self._aircraft_stats.started_at, log_status,
+               theme.current)
         if key == self._aircraft_stats_key:
             return
         self._aircraft_stats_key = key
@@ -2513,10 +2532,11 @@ class App(WorkspaceViews):
                 # Strongest in this span, not the strongest anywhere. A loud
                 # 2.4 GHz list used to crowd out every 5 GHz name.
                 in_view = [a for a in aps if f0 <= a[1] <= f1]
+                bw_colour = bw_colours()
                 for a in in_view[:max(8, plot_w // 6)]:
                     rssi = "%d" % a[2]
                     name = a[4][:max(0, 12 - len(rssi) - 1)]
-                    markers.append(("%s %s" % (name, rssi) if name else rssi, a[1], _BW_COLOR.get(a[3], theme.LIME)))
+                    markers.append(("%s %s" % (name, rssi) if name else rssi, a[1], bw_colour.get(a[3], theme.LIME)))
             reference = self._reference_mhz
             if isometric:
                 self._plot = spectrum_view.draw_isometric(

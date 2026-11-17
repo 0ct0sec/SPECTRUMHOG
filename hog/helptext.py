@@ -245,17 +245,18 @@ def control_lines(context, *, exclude=()):
 def context_lines(context):
     """Controls for a workflow plus the evidence needed to interpret its display."""
     from dataclasses import replace
+    from . import actions
     contextual = context.owner not in ('airband', 'frequency', 'help')
     lines = []
     if contextual:
         lines += [((context.mode if context.owner == 'main' else context.owner.replace('_', ' ')).upper()
                    + ' CONTROLS', theme.OVERLAY_TITLE)]
-    lines += control_lines(context, exclude=('quit.global', 'display.redraw') if contextual else ())
+    lines += control_lines(context, exclude=actions.GLOBAL_IDENTITIES if contextual else ())
     if context.owner == 'features':
         # The menu's own section already lists help; global controls follow
         # once under help navigation, as for every other contextual panel.
         lines += [('UNDERLYING WORKFLOW', theme.OVERLAY_TITLE)]
-        lines += control_lines(replace(context, owner='main'), exclude=('quit.global', 'display.redraw', 'help'))
+        lines += control_lines(replace(context, owner='main'), exclude=(*actions.GLOBAL_IDENTITIES, 'help'))
     if contextual:
         lines += [('HELP NAVIGATION', theme.OVERLAY_TITLE)]
         lines += control_lines(replace(context, owner='help'))

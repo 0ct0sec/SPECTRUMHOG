@@ -81,7 +81,7 @@ def resample_max(values: np.ndarray, width: int) -> np.ndarray:
 def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarray,
                   lo_db: float, hi_db: float, f0: float, f1: float,
                   peak: Optional[np.ndarray] = None, cursor_mhz: Optional[float] = None,
-                  markers: Iterable = (), label_fg=theme.LABEL, marks: Iterable = (), frequency_digits: int = 0,
+                  markers: Iterable = (), label_fg=None, marks: Iterable = (), frequency_digits: int = 0,
                   priority_markers: Iterable = (), reference_mhz: Optional[float] = None):
     """Bar spectrum inside the rectangle; values are per-column dB (len == w - 6).
 
@@ -96,6 +96,8 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
     plot_h = h - 2
     if plot_w < 8 or plot_h < 3:
         return
+    if label_fg is None:
+        label_fg = theme.LABEL
     if not (math.isfinite(lo_db) and math.isfinite(hi_db) and hi_db > lo_db):
         lo_db, hi_db = -70.0, 0.0
     span = hi_db - lo_db
@@ -330,7 +332,7 @@ class Waterfall:
                 row[x + i] = ("▀", fg, bg, False)
 
 
-def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=theme.MENU_BG, fg=theme.MENU_FG, hot=theme.MENU_HOT,
+def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=None, fg=None, hot=None,
                   right: str = "", right_fg=None, tail_items: Sequence[tuple] = (), gap: int = 2,
                   active_key=None, right_options: Sequence = ()):
     """DOS-style key bar: (hotkey, label) pairs, hotkeys highlighted.
@@ -342,6 +344,9 @@ def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=theme.MENU_BG,
     `right_options` are preferred lists of (text, colour) segments, tried in
     order before falling back to `right`. They preserve the active workflow
     whenever it fits beside the fallback readout."""
+    bg = theme.MENU_BG if bg is None else bg
+    fg = theme.MENU_FG if fg is None else fg
+    hot = theme.MENU_HOT if hot is None else hot
     scr.fill(0, y, scr.w, 1, " ", fg, bg)
 
     def item_width(item):
@@ -391,9 +396,11 @@ def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=theme.MENU_BG,
         x += len(text)
 
 
-def draw_status_bar(scr: Screen, y: int, left: str, right: str = "", bg=theme.STATUS_BG, fg=theme.STATUS_FG):
+def draw_status_bar(scr: Screen, y: int, left: str, right: str = "", bg=None, fg=None):
     """One status line. Fields of `right` are separated by ' │ '; trailing fields
     are dropped until the line fits, and the device name keeps the left side."""
+    bg = theme.STATUS_BG if bg is None else bg
+    fg = theme.STATUS_FG if fg is None else fg
     scr.fill(0, y, scr.w, 1, " ", fg, bg)
     right_fit = right
     while right_fit and len(left) + len(right_fit) + 4 > scr.w:
@@ -732,7 +739,7 @@ class VideoOverlay(Overlay):
         line(x + 2, y + h - 1, " " + footer + " ", w - 4, theme.OVERLAY_TITLE)
 
 
-def draw_logo(scr: Screen, y: int, color=theme.MAGENTA, small: bool = False):
+def draw_logo(scr: Screen, y: int, small: bool = False):
     rows = theme.LOGO_SMALL if small or scr.w < len(theme.LOGO[0]) + 2 else theme.LOGO
     lut = theme.TRACE_LUT
     # Centre the block, not each row: rows of unequal length would otherwise

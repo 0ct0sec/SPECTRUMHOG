@@ -17,6 +17,7 @@ Each frame is also saved as plain text so a finding can be read in place.
     tools/ui_audit.py --sizes 60x27,124x31 --only 'acm/*'
     tools/ui_audit.py --sweep                        # main views at 160 sizes
     tools/ui_audit.py --contrast                     # also text below 4.5:1
+    tools/ui_audit.py --contrast --theme dos-cyan    # the same audit of another colour theme
     tools/ui_audit.py --show acm/WIFI/stations ENTER # one frame, this terminal
     tools/ui_audit.py --show c5/LIVE+vtx --hold 20   # a frame named in a report
     tools/ui_audit.py --list
@@ -128,19 +129,19 @@ class Recorder:
         self._saved = {name: getattr(cls, name) for name in self.WATCHED}
         put, fill, clear, cell = (self._saved[name] for name in self.WATCHED)
 
-        def watched_put(scr, x, y, text, fg=theme.TEXT, bg=None, bold=False, maxw=None):
+        def watched_put(scr, x, y, text, fg=None, bg=None, bold=False, maxw=None):
             if rec._name is not None:
                 rec._note_put(scr, x, y, text, maxw)
             return put(scr, x, y, text, fg, bg, bold, maxw)
 
-        def watched_fill(scr, x, y, w, h, ch=" ", fg=theme.TEXT, bg=theme.BG, bold=False):
+        def watched_fill(scr, x, y, w, h, ch=" ", fg=None, bg=None, bold=False):
             own = rec._grid(scr)
             if own is not None:
                 for yy in range(max(0, y), min(scr.h, y + h)):
                     own[yy][max(0, x):min(scr.w, x + w)] = [None] * max(0, min(scr.w, x + w) - max(0, x))
             return fill(scr, x, y, w, h, ch, fg, bg, bold)
 
-        def watched_clear(scr, bg=theme.BG):
+        def watched_clear(scr, bg=None):
             rec._owner = [[None] * scr.w for _ in range(scr.h)]
             return clear(scr, bg)
 
@@ -566,8 +567,7 @@ class Contrast:
                         entry[1].add((name, text[:40]))
 
     def lines(self):
-        names = {value: key for key, value in vars(theme).items()
-                 if isinstance(value, tuple) and len(value) == 3 and all(isinstance(part, int) for part in value)}
+        names = {getattr(theme, key): key for key in reversed(theme.COLOURS)}   # the first slot names a shared colour
         out = []
         for (fg, bg), (count, samples) in sorted(self.pairs.items(), key=lambda item: contrast_ratio(*item[0])):
             out.append("%.2f  fg %s %s  bg %s %s  %d runs" % (
@@ -697,11 +697,21 @@ def main(argv=None):
     parser.add_argument("--show", metavar="SCENARIO",
                         help="draw PROFILE/MODE[/VIEW], or a name from --list, in this terminal and hold it")
     parser.add_argument("--hold", type=float, default=5.0, metavar="S", help="seconds --show stays up (default 5)")
+    parser.add_argument("--theme", choices=theme.NAMES, default=theme.DEFAULT,
+                        help="colour theme of the frames (default: %(default)s)")
     parser.add_argument("steps", nargs="*", help="with --show: keys, open:PANEL or say:TEXT applied before the frame")
     args = parser.parse_args(argv)
     if args.steps and not args.show:
         parser.error("steps are only used with --show")
+    previous = theme.current
+    theme.apply(args.theme)
+    try:
+        return _audit(parser, args)
+    finally:
+        theme.apply(previous)
 
+
+def _audit(parser, args):
     selected = sweep_scenarios() if args.sweep else scenarios()
     if args.only:
         selected = [item for item in selected

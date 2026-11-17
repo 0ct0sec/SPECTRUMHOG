@@ -124,8 +124,9 @@ class Screen:
         self.out.flush()
         self._shown = []
 
-    def clear(self, bg=theme.BG):
-        blank = (" ", theme.TEXT, bg, False)
+    # A colour left as None is the active theme's, read when the call draws.
+    def clear(self, bg=None):
+        blank = (" ", theme.TEXT, theme.BG if bg is None else bg, False)
         for row in self.cells:
             row[:] = [blank] * self.w
         self.images = []
@@ -136,10 +137,12 @@ class Screen:
         self.prev = []
 
     # ------------------------------------------------------------ drawing
-    def put(self, x: int, y: int, text: str, fg=theme.TEXT, bg=None, bold=False, maxw: Optional[int] = None):
+    def put(self, x: int, y: int, text: str, fg=None, bg=None, bold=False, maxw: Optional[int] = None):
         """Write text at (x, y), clipped to the screen. bg=None keeps the cell background."""
         if y < 0 or y >= self.h or x >= self.w:
             return
+        if fg is None:
+            fg = theme.TEXT
         if maxw is not None:
             text = text[:max(0, maxw)]
         row = self.cells[y]
@@ -158,26 +161,30 @@ class Screen:
             self.cells[y][x] = (cell_glyph(ch), cur[1] if fg is None else fg, cur[2] if bg is None else bg,
                                 cur[3] if bold is None else bold)
 
-    def fill(self, x: int, y: int, w: int, h: int, ch: str = " ", fg=theme.TEXT, bg=theme.BG, bold=False):
-        c = (cell_glyph(ch), fg, bg, bold)
+    def fill(self, x: int, y: int, w: int, h: int, ch: str = " ", fg=None, bg=None, bold=False):
+        c = (cell_glyph(ch), theme.TEXT if fg is None else fg, theme.BG if bg is None else bg, bold)
         for yy in range(max(0, y), min(self.h, y + h)):
             row = self.cells[yy]
             for xx in range(max(0, x), min(self.w, x + w)):
                 row[xx] = c
 
-    def hline(self, x: int, y: int, w: int, ch: str = "─", fg=theme.GRID, bg=None):
+    def hline(self, x: int, y: int, w: int, ch: str = "─", fg=None, bg=None):
+        fg = theme.GRID if fg is None else fg
         for xx in range(x, x + w):
             self.cell(xx, y, ch, fg, bg)
 
-    def vline(self, x: int, y: int, h: int, ch: str = "│", fg=theme.GRID, bg=None):
+    def vline(self, x: int, y: int, h: int, ch: str = "│", fg=None, bg=None):
+        fg = theme.GRID if fg is None else fg
         for yy in range(y, y + h):
             self.cell(x, yy, ch, fg, bg)
 
-    def box(self, x: int, y: int, w: int, h: int, fg=theme.BORDER, bg=None, style=theme.DOUBLE,
-            title: str = "", title_fg=theme.TITLE, title_right: str = "", bold=True, shadow=False):
+    def box(self, x: int, y: int, w: int, h: int, fg=None, bg=None, style=theme.DOUBLE,
+            title: str = "", title_fg=None, title_right: str = "", bold=True, shadow=False):
         """Bordered box; title centred in the top edge like a DOS dialog."""
         if w < 2 or h < 2:
             return
+        fg = theme.BORDER if fg is None else fg
+        title_fg = theme.TITLE if title_fg is None else title_fg
         if shadow:
             self.shadow(x + 2, y + 1, w, h)
         if bg is not None:

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import textwrap
 
-from . import actions, airband_view, helptext, navigation, ui_controls, widgets
+from . import actions, airband_view, helptext, navigation, theme, ui_controls, widgets
 
 
 class Panel:
@@ -182,7 +182,7 @@ class HelpPanel(Panel):
             return
         app = self.app
         context = actions.snapshot(app, owner=self.parent.kind if self.parent is not None else "main")
-        signature = (context, app.scr.w)
+        signature = (context, app.scr.w, theme.current)   # the laid-out lines carry colours
         if signature != self.signature:
             source = helptext.context_lines(context)
             reflow = self.signature is not None and self.signature[1] != app.scr.w

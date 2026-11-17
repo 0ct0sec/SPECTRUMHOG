@@ -23,14 +23,21 @@ _sextant = graphics.sextant
 ARROW_COLS, ARROW_ROWS = 2, 3
 ARROW_GLYPHS = tuple(_sextant(mask) for mask in range(64))
 PIXEL_GLYPHS = frozenset(GLYPHS[1:]) | frozenset(ARROW_GLYPHS[1:])
-_MAP_COLORS = {"border": (72, 62, 88), "river": (28, 80, 112),
-               "lake": (40, 112, 144), "coast": (56, 144, 168)}
-_TRAIL_COLOR = (60, 82, 72)
-_COVERAGE_COLOR = (36, 118, 100)
-# A cell has one foreground. Preserve every pixel, using the most prominent
-# feature's ink where geography, trails and landmarks share a cell.
-_INK_PRIORITY = {ink: rank for rank, ink in enumerate(
-    (_COVERAGE_COLOR, *_MAP_COLORS.values(), _TRAIL_COLOR, theme.DIM, theme.PURPLE), 1)}
+
+
+def _map_colors():
+    """Geography inks of the active theme, by feature kind."""
+    return {"border": theme.MAP_BORDER, "river": theme.MAP_RIVER,
+            "lake": theme.MAP_LAKE, "coast": theme.MAP_COAST}
+
+
+@lru_cache(maxsize=1)
+def _ink_priority():
+    # A cell has one foreground. Preserve every pixel, using the most prominent
+    # feature's ink where geography, trails and landmarks share a cell.
+    return {ink: rank for rank, ink in enumerate(
+        (theme.MAP_COVERAGE, *_map_colors().values(), theme.MAP_TRAIL, theme.DIM, theme.PURPLE), 1)}
+
 
 # Solid triangle arrow in square units (one unit is an arrow pixel width,
 # half a cell), pointing forward with its centroid on the aircraft position:
@@ -194,7 +201,7 @@ def _pixel_cell(top_left, top_right, bottom_left, bottom_right):
     for bit, color in enumerate((top_left, top_right, bottom_left, bottom_right)):
         if color != theme.BG:
             mask |= 1 << bit
-            rank = (_INK_PRIORITY.get(color, 0), sum(color))
+            rank = (_ink_priority().get(color, 0), sum(color))
             if rank > priority:
                 ink, priority = color, rank
     return GLYPHS[mask], ink
@@ -271,7 +278,7 @@ class _LineOverlay:
         self.columns, self.rows, self.cell_px = columns, rows, cell_px
         cw, ch = cell_px
         self.raster = graphics.Raster(columns * cw, rows * ch, graphics.shades(
-            (*_MAP_COLORS.values(), _TRAIL_COLOR, _COVERAGE_COLOR, theme.GRID, theme.DIM, theme.PURPLE)))
+            (*_map_colors().values(), theme.MAP_TRAIL, theme.MAP_COVERAGE, theme.GRID, theme.DIM, theme.PURPLE)))
         self.stroke = max(1.5, cw * .15)
 
     def point(self, x, y):
@@ -324,6 +331,7 @@ def _basemap_origin(receiver, east_scale, north_scale):
 def _geography_raster(geography, receiver, columns, rows, scale, cell_px):
     """Keep detailed static geography out of the per-aircraft-frame work."""
     overlay = _LineOverlay(columns, rows, cell_px)
+    colors = _map_colors()
     cx, cy = (columns * SUBCOLS - 1) / 2, (rows * SUBROWS - 1) / 2
     for feature in sorted(geography.polylines, key=lambda line: line.kind == "coast"):
         previous = None
@@ -332,7 +340,7 @@ def _geography_raster(geography, receiver, columns, rows, scale, cell_px):
             current = None if offset is None else (cx + offset[0] * scale * SUBCOLS,
                                                    cy - offset[1] * scale * SUBROWS / 2)
             if previous is not None and current is not None:
-                overlay.line(*previous, *current, _MAP_COLORS.get(feature.kind, theme.GRID))
+                overlay.line(*previous, *current, colors.get(feature.kind, theme.GRID))
             previous = current
     overlay.raster.levels.flags.writeable = False
     return overlay.raster.levels
@@ -342,6 +350,7 @@ def _geography_raster(geography, receiver, columns, rows, scale, cell_px):
 def _geography_pixels(geography, receiver, columns, rows, scale, reserved):
     """Cache the block basemap, also needed when a native overlay is refused."""
     pixels = Pixels(columns * SUBCOLS, rows * SUBROWS)
+    colors = _map_colors()
     cx, cy = (pixels.w - 1) / 2, (pixels.h - 1) / 2
     east_scale, north_scale = scale * SUBCOLS, scale * SUBROWS / 2
     water_labels = []
@@ -359,12 +368,17 @@ def _geography_pixels(geography, receiver, columns, rows, scale, reserved):
             if current is None or previous is None:
                 previous = current
             elif abs(current[0] - previous[0]) > 1 or abs(current[1] - previous[1]) > 1:
-                pixels.line(*previous, *current, _MAP_COLORS.get(feature.kind, theme.GRID))
+                pixels.line(*previous, *current, colors.get(feature.kind, theme.GRID))
                 previous = current
         if feature.kind in ("river", "lake") and feature.name and label_point is not None:
             water_labels.append((feature.name, label_point))
     # Callers add changing trails and landmarks to independent mutable rows.
     return tuple(tuple(row) for row in pixels.data), tuple(water_labels)
+
+
+# These hold colours, or palette positions, of the theme that drew them.
+for _cache in (_ink_priority, _overlay_payload, _pixel_cell, _geography_raster, _geography_pixels):
+    theme.on_change(_cache.cache_clear)
 
 
 def _trail(pixels, segments, point):
@@ -379,7 +393,7 @@ def _trail(pixels, segments, point):
         for observation in segment:
             current = point(observation.lat, observation.lon)
             if current is not None and previous is not None:
-                pixels.line(*previous, *current, _TRAIL_COLOR)
+                pixels.line(*previous, *current, theme.MAP_TRAIL)
             previous = current
 
 
@@ -434,9 +448,9 @@ def _coverage(canvas, points):
     if len(points) > 1:
         for (sector_a, pa), (sector_b, pb) in zip(points, points[1:] + points[:1]):
             if (sector_b - sector_a) % aircraft_stats.SECTORS == 1:
-                canvas.line(*pa, *pb, _COVERAGE_COLOR)
+                canvas.line(*pa, *pb, theme.MAP_COVERAGE)
     for _, p in points:
-        canvas.dot(*p, _COVERAGE_COLOR)
+        canvas.dot(*p, theme.MAP_COVERAGE)
 
 
 def _telemetry_caption(row):
@@ -706,7 +720,7 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
             named = set()
             for name, p in water_labels:
                 px, py = _cell(p)
-                if name not in named and label(px + 1, py, name[:14], (48, 112, 144)):
+                if name not in named and label(px + 1, py, name[:14], theme.MAP_WATER_LABEL):
                     named.add(name)
                     if len(named) == 3:
                         break

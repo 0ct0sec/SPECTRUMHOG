@@ -79,7 +79,7 @@ class MapGeometryTests(unittest.TestCase):
         segment = [TrailPoint(at, -10, 2) for at in range(100)]
         segment[25] = TrailPoint(25, 5, 2)
         aircraft_map._trail(pixels, (tuple(segment),), lambda lat, lon: (lat, lon))
-        self.assertEqual(pixels.data[2][:6], [aircraft_map._TRAIL_COLOR] * 6)
+        self.assertEqual(pixels.data[2][:6], [theme.MAP_TRAIL] * 6)
         self.assertEqual(pixels.data[2][6:], [theme.BG] * 4)
 
     def test_trail_does_not_bridge_invalid_projected_points_or_segments(self):
@@ -376,14 +376,14 @@ class MapGeometryTests(unittest.TestCase):
                                                 rows=[{"hex": "ABC123", **position}], selected="ABC123",
                                                 trails={"ABC123": trail})
                 self.assertEqual(targets, [])
-                self.assertTrue(any(char in aircraft_map.PIXEL_GLYPHS and ink == aircraft_map._TRAIL_COLOR
+                self.assertTrue(any(char in aircraft_map.PIXEL_GLYPHS and ink == theme.MAP_TRAIL
                                     for row in scr.cells for char, ink, _, _ in row))
                 scr.clear()
                 with patch("hog.aircraft_map._geography", return_value=aircraft_map_data.MapData()):
                     aircraft_map.draw(scr, 0, 0, 80, 24, receiver=(0, 0),
                                       rows=[{"hex": "ABC123", **position}], selected=None,
                                       trails={"ABC123": trail})
-                self.assertFalse(any(ink == aircraft_map._TRAIL_COLOR
+                self.assertFalse(any(ink == theme.MAP_TRAIL
                                      for row in scr.cells for _, ink, _, _ in row))
 
     def test_selected_trail_preserves_landmark_pixels_without_labels(self):
@@ -401,7 +401,7 @@ class MapGeometryTests(unittest.TestCase):
                                       trails={"ABC123": trail}, labels=False)
                 self.assertTrue(any(char in aircraft_map.PIXEL_GLYPHS and ink == expected
                                     for row in scr.cells for char, ink, _, _ in row))
-                self.assertTrue(any(char in aircraft_map.PIXEL_GLYPHS and ink == aircraft_map._TRAIL_COLOR
+                self.assertTrue(any(char in aircraft_map.PIXEL_GLYPHS and ink == theme.MAP_TRAIL
                                     for row in scr.cells for char, ink, _, _ in row))
 
 
@@ -864,7 +864,7 @@ class OverlayArrowTests(unittest.TestCase):
                     # Neither map lines nor arrows leave coarse glyphs behind.
                     self.assertFalse(glyph_cells)
                     self.assertFalse(any(char in aircraft_map.PIXEL_GLYPHS
-                                         and ink == aircraft_map._MAP_COLORS["coast"]
+                                         and ink == theme.MAP_COAST
                                          for row in scr.cells for char, ink, _, _ in row))
                     text = scr.dump_text()
                     self.assertIn("NORTH", text)

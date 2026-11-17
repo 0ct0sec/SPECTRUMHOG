@@ -62,9 +62,10 @@ CATEGORY_MEANINGS = {
 }
 VERSION_MEANINGS = {0: "DO-260", 1: "DO-260A", 2: "DO-260B"}
 # Warm to cool with altitude; yellow stays the selection colour and red the alert.
-ALTITUDE_PALETTE = ((5000, "<5k", theme.ORANGE), (10000, "<10k", theme.LIME),
-                    (20000, "<20k", theme.CYAN), (30000, "<30k", theme.BLUE),
-                    (40000, "<40k", theme.PURPLE), (math.inf, "40k+", theme.MAGENTA))
+# Each band names its theme colour, which is looked up when a frame is drawn.
+ALTITUDE_PALETTE = ((5000, "<5k", "ORANGE"), (10000, "<10k", "LIME"),
+                    (20000, "<20k", "CYAN"), (30000, "<30k", "BLUE"),
+                    (40000, "<40k", "PURPLE"), (math.inf, "40k+", "MAGENTA"))
 TREND_FPM = 128.0  # two 64 ft/min Mode S steps before an arrow claims a climb or descent
 TREND_GLYPHS = {"climb": "\u2191", "descend": "\u2193"}
 
@@ -113,11 +114,11 @@ def altitude_colour(row):
         return theme.GROUND
     if not number(altitude):
         return None
-    return next(colour for limit, _, colour in ALTITUDE_PALETTE if altitude < limit)
+    return getattr(theme, next(colour for limit, _, colour in ALTITUDE_PALETTE if altitude < limit))
 
 
 def altitude_legend():
-    return (("GND", theme.GROUND),) + tuple((label, colour) for _, label, colour in ALTITUDE_PALETTE)
+    return (("GND", theme.GROUND),) + tuple((label, getattr(theme, colour)) for _, label, colour in ALTITUDE_PALETTE)
 
 
 def trend(row):

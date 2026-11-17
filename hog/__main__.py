@@ -7,6 +7,8 @@ import os
 import sys
 import threading
 
+from . import theme
+
 # Modes that can start from the command line; VTX is entered from
 # the running UI only, so a receiver's mode list is filtered by this.
 MODE_CHOICES = ("PANO", "LIVE", "BLE", "FM", "NFM", "AM", "ADSB", "WIFI")
@@ -212,6 +214,8 @@ def main(argv=None):
     ap.add_argument("--dump", type=path_argument, help="write the last frame as text")
     ap.add_argument("--size", type=terminal_size, metavar="WxH", help="terminal size WxH, for a headless run (minimum: 40x12)")
     ap.add_argument("--fps", type=frame_rate, default=12.0, help="UI frames per second (default: %(default)s)")
+    ap.add_argument("--theme", choices=theme.NAMES,
+                    help="colour theme for this run (default: the theme last chosen with F9, else %s)" % theme.DEFAULT)
     ap.add_argument("--mode", choices=list(MODE_CHOICES),
                     help="initial mode; WIFI selects AC1200; AIO v2: FM, NFM/AM, ADSB (needs readsb); default: PANO, LIVE with --frequency, or WIFI on AC1200")
     ap.add_argument("--squelch", type=squelch_db, metavar="DB",
@@ -556,7 +560,12 @@ def main(argv=None):
         factory = lambda: MediaTekRadio(interface=a.wifi_interface)  # noqa: E731
     else:
         factory = c5_factory
+    # A headless run draws no colours: it neither reads nor writes the choice.
+    if a.theme or not headless:
+        theme.apply(a.theme or theme.read_saved() or theme.DEFAULT)
     app = App(factory, demo=a.demo, size=a.size, headless=headless)
+    if not headless:
+        app.theme_path = theme.saved_path()
     if a.elrs_port or a.elrs_transport is not None:
         if elrs_transport == "pocket-usb":
             from .pocket_usb import PocketUsbLink

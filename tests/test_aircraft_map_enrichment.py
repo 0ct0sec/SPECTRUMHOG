@@ -127,7 +127,7 @@ class MapEnrichmentTests(unittest.TestCase):
                 else:
                     self.assertTrue(changed)
                     inks = {outlined.cells[y][x][1] for x, y in changed}
-                    self.assertEqual(inks, {aircraft_map._COVERAGE_COLOR})
+                    self.assertEqual(inks, {theme.MAP_COVERAGE})
                     # Three adjacent sectors draw a connected stroke near the top-right;
                     # the lone southern sector and 355 deg only get a dot each.
                     south = [(x, y) for x, y in changed if y > outlined.h * .6]
@@ -160,11 +160,11 @@ class MapEnrichmentTests(unittest.TestCase):
         self.assertNotEqual(marks[here, "position"], marks[moved, "position"])
 
     def test_ink_priority_keeps_coverage_below_geography(self):
-        self.assertLess(aircraft_map._INK_PRIORITY[aircraft_map._COVERAGE_COLOR],
-                        min(aircraft_map._INK_PRIORITY[colour] for colour in aircraft_map._MAP_COLORS.values()))
-        glyph, ink = aircraft_map._pixel_cell(aircraft_map._COVERAGE_COLOR, aircraft_map._MAP_COLORS["coast"],
+        self.assertLess(aircraft_map._ink_priority()[theme.MAP_COVERAGE],
+                        min(aircraft_map._ink_priority()[colour] for colour in aircraft_map._map_colors().values()))
+        glyph, ink = aircraft_map._pixel_cell(theme.MAP_COVERAGE, theme.MAP_COAST,
                                               theme.BG, theme.BG)
-        self.assertEqual((glyph, ink), ("▀", aircraft_map._MAP_COLORS["coast"]))
+        self.assertEqual((glyph, ink), ("▀", theme.MAP_COAST))
 
 
 if __name__ == "__main__":

@@ -5,8 +5,17 @@ from . import actions, helptext
 
 def markdown(receiver):
     profile = actions._profile('aiov2' if receiver == 'aiov2-wifi' else receiver)
+    contexts = helptext.reference_contexts(profile)
+    if receiver == 'aiov2-wifi':
+        # The default session with both attached: the card scans beside the
+        # AIO as its companion and is a receiver of its own behind F3.
+        from .radios import AC1200_MONITOR_PROFILE
+        routes = (profile, AC1200_MONITOR_PROFILE)
+        contexts = [*helptext.reference_contexts(profile, wifi_enabled=True, receiver_profiles=routes),
+                    *(('AC1200 ' + name, context) for name, context in
+                      helptext.reference_contexts(AC1200_MONITOR_PROFILE, receiver_profiles=routes))]
     rows = {}
-    for name, context in helptext.reference_contexts(profile, wifi_enabled=receiver == 'aiov2-wifi'):
+    for name, context in contexts:
         for action in actions.eligible_actions(context):
             rendered = action.present(context)
             identity = (action.identity, action.keys, rendered.label, action.explain(context))

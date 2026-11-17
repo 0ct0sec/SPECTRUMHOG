@@ -159,7 +159,8 @@ def main(argv=None):
     ap.add_argument("--keys", choices=("c5", "aiov2", "aiov2-wifi", "ac1200", "mediatek"),
                     help="print the receiver's keyboard reference as Markdown, then exit")
     ap.add_argument("--radio", choices=["auto", "c5", "aiov2", "ac1200", "mediatek"], default="auto",
-                    help="initial receiver (auto: AIO v2, then C5, then AC1200; detected AIO/C5 join the session; "
+                    help="initial receiver (auto: AIO v2, then C5, then AC1200; a detected AIO, C5 and AC1200 "
+                         "join the session and F3 switches between them; "
                          "mediatek: explicitly enable the experimental AC1200 snapshot driver)")
     ap.add_argument("--port", type=path_argument,
                     help="C5 serial port; selects C5 with --radio auto, or adds it beside aiov2/mediatek")
@@ -176,12 +177,15 @@ def main(argv=None):
     ap.add_argument("--video-port", type=tcp_port, metavar="PORT",
                     help="serve fresh C5 video for Fusion Console at http://127.0.0.1:PORT/video.mjpg (requires Pillow)")
     ap.add_argument("--wifi-interface", type=path_argument, metavar="IFACE",
-                    help="AC1200 interface; companion on AIO v2/C5, standalone on ac1200; required exact adapter for experimental mediatek snapshots")
+                    help="AC1200 interface; survey companion and switchable receiver on AIO v2/C5, standalone on ac1200; "
+                         "required exact adapter for experimental mediatek snapshots")
     ap.add_argument("--monitor", action="store_true",
                     help="standalone AC1200 only: take the card into monitor mode and listen continuously "
                          "(hops 2.4/5/6 GHz, lists networks and stations; the interface must be unassociated; "
-                         "managed mode is restored on exit)")
-    ap.add_argument("--no-wifi", action="store_true", help="disable the AC1200 survey companion")
+                         "managed mode is restored on exit). An AIO v2/C5 session reaches the same views "
+                         "with F3 and needs no flag")
+    ap.add_argument("--no-wifi", action="store_true",
+                    help="leave the AC1200 out of the session: no survey companion, no switchable receiver")
     ap.add_argument("--bluetooth", type=path_argument, metavar="hciN|off",
                     help="Bluetooth controller for the AC1200 device list (default: the card's own; "
                          "off disables the passive scan)")
@@ -332,8 +336,9 @@ def main(argv=None):
         import re
         if not re.fullmatch(r"off|hci\d{1,3}", a.bluetooth):
             ap.error("--bluetooth takes a controller name such as hci1, or off")
-        if a.radio in ("c5", "aiov2") or a.demo or (a.port and a.radio == "auto"):
-            ap.error("--bluetooth belongs to the AC1200 views; use --radio ac1200 or mediatek")
+        if a.demo or a.no_wifi:
+            ap.error("--bluetooth belongs to the AC1200 views; it cannot be used with %s"
+                     % ("--demo" if a.demo else "--no-wifi"))
     if a.monitor:
         if a.demo:
             ap.error("--monitor selects the real AC1200; it cannot be used with --demo")
@@ -398,6 +403,11 @@ def main(argv=None):
         detected_wifi = find_interface()
     companion = (selected in ("aiov2", "c5") and not a.demo and not a.no_wifi
                  and bool(detected_wifi or a.wifi_interface or (a.survey and selected == "aiov2")))
+    # A connected (or named) card also joins the session as a receiver of its
+    # own, like a detected C5: F3 and the band keys reach its live monitor
+    # views. Monitor mode is entered only while that receiver is selected.
+    wifi_route = (selected in ("aiov2", "c5") and not a.demo and not a.no_wifi
+                  and bool(detected_wifi or a.wifi_interface))
     if selected == "aiov2" and a.no_wifi and a.survey:
         ap.error("--survey needs the AC1200 companion; remove --no-wifi")
     if selected == "mediatek":
@@ -413,6 +423,8 @@ def main(argv=None):
         a.wifi_interface = find_monitor_interface()
         if not a.wifi_interface:
             ap.error("--monitor needs a detected AC1200 interface; check --list-wifi")
+    # The card this session named or found; receivers and readers open it later.
+    wifi_name = a.wifi_interface or detected_wifi
     if selected == "ac1200" or companion:
         from .ac1200 import validate_survey
     if selected == "ac1200":
@@ -574,21 +586,33 @@ def main(argv=None):
             routes.append(ReceiverRoute(AIOV2_PROFILE, aio_factory, validated=True))
         if selected != "c5" and detected_c5:
             routes.append(ReceiverRoute(C5_PROFILE, c5_factory, validated=True))
+        if wifi_route:
+            # Last, so a C5 keeps the 2.4 and 5 GHz band keys for its spectrum
+            # and this card answers 6 GHz. The resource marks the card it
+            # shares with the survey companion: a scan must have finished and
+            # released the interface before monitor mode takes it.
+            from .ac1200 import AC1200MonitorRadio
+            from .radios import AC1200_MONITOR_PROFILE
+            routes.append(ReceiverRoute(AC1200_MONITOR_PROFILE,
+                                        lambda: AC1200MonitorRadio(interface=wifi_name),
+                                        validated=True, resource="ac1200"))
         if len(routes) > 1 or selected == "mediatek":
             app.engine.configure_receivers(routes)
-    if selected in ("ac1200", "mediatek"):
+    if selected in ("ac1200", "mediatek") or wifi_route:
         # Passive observers beside the tuned receiver. Frames are read only
         # where the interface is a monitor: the snapshot session, or the
         # stock card taken into monitor mode with --monitor. In both, the
         # Bluetooth reader starts with the session, because an idle
         # controller's reset would take the receiver with it; on the
-        # scan-only stock driver it starts when its view first opens.
+        # scan-only stock driver it starts when its view first opens. So it
+        # does for a card that joined an AIO or C5 session: a launch that
+        # never selects the card sends its controller nothing.
         def bluetooth_reader(state, lock):
             from .ac1200 import SYS_NET, find_interface
             from .bluetooth import BluetoothWorker, find_controller
             if a.bluetooth == "off":
                 raise OSError("Bluetooth is switched off for this run (--bluetooth off)")
-            interface = a.wifi_interface or find_interface()
+            interface = wifi_name or find_interface()
             try:
                 device = str((SYS_NET / interface / "device").resolve(strict=True)) if interface else ""
             except OSError:
@@ -599,10 +623,10 @@ def main(argv=None):
             return BluetoothWorker(state, lock, name, description)
 
         monitor_reader = None
-        if selected == "mediatek" or a.monitor:
+        if selected == "mediatek" or a.monitor or wifi_route:
             def monitor_reader(state, lock):
                 from .wifi_monitor import MonitorWorker
-                return MonitorWorker(a.wifi_interface, state, lock)
+                return MonitorWorker(wifi_name, state, lock)
         app.engine.configure_observers(
             monitor=monitor_reader, bluetooth=bluetooth_reader,
             bluetooth_at_start=(selected == "mediatek" or a.monitor) and a.bluetooth != "off")

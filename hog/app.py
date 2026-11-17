@@ -704,7 +704,7 @@ class App(WorkspaceViews):
                      "Data: decoded Wi-Fi frames and driver RSSI in dBm" if monitor else
                      "Data: decoded Wi-Fi advertisements and driver RSSI in dBm",
                      *observers,
-                     "Stations come from received frames. EAPOL handshakes do too, and keep only the message, replay counter, descriptor and flags; nonces, MICs and key data are not kept. Spectrum and video need the snapshot session." if monitor else
+                     "Stations come from received frames. EAPOL handshakes do too, and keep the nonce, MIC, key data and PMKID. Spectrum and video need the snapshot session." if monitor else
                      "Spectrum and video need the snapshot session; stations need it or --monitor.",
                      *(("Other receivers: %s (F3 switches; managed mode is restored first)" % ", ".join(
                          p.key for p in receiver_profiles if p.key != profile.key),)

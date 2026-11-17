@@ -755,22 +755,25 @@ class Dot11Tests(unittest.TestCase):
         self.assertIn("5 to 15 dBm", lines)
         self.assertIn("AID 5", lines)
 
-    def test_eapol_headers_are_listed_and_key_material_is_not_kept(self):
-        nonce, mic, secret = b"N" * 32, b"M" * 16, b"PMKID-SECRET-DATA"
-        frames = [
-            (True, 0x008A, 5), (False, 0x010A, 5), (True, 0x13CA, 6), (False, 0x030A, 6)]
+    def test_eapol_nonce_mic_key_data_and_pmkid_are_kept(self):
+        anonce, snonce, mic = b"A" * 32, b"S" * 32, b"M" * 16
+        secret = b"PMKID-SECRET-DATA"
+        pmkid = b"P" * 16
+        kde = bytes([0xDD, 0x14, 0x00, 0x0F, 0xAC, 0x04]) + pmkid
+        frames = [(True, 0x008A, 5, anonce, kde), (False, 0x010A, 5, snonce, b""),
+                  (True, 0x13CA, 6, anonce, secret), (False, 0x030A, 6, snonce, b"")]
         obs = dot11.Observatory()
         obs.packet(radiotap() + management(8, BROADCAST, AP, AP, beacon_body()), 1.0)
-        for index, (from_ap, info, replay) in enumerate(frames):
-            body = _eapol_key(info, replay, nonce, mic, secret if from_ap and info & 0x1000 else b"")
+        for index, (from_ap, info, replay, nonce, key_data) in enumerate(frames):
+            body = _eapol_key(info, replay, nonce, mic, key_data)
             if from_ap:
                 frame = data_frame(STA, AP, STA, from_ds=True, subtype=0, payload=body)
             else:
                 frame = data_frame(AP, STA, STA, to_ds=True, subtype=0, payload=body)
             obs.packet(radiotap(5500, -58) + frame, 2.0 + index)
-        # An encrypted lookalike is not a handshake, and a group exchange is separate.
-        obs.packet(radiotap() + data_frame(AP, STA, STA, to_ds=True, subtype=0, payload=_eapol_key(0x010A, 9, nonce, mic, secret),
-                                           protected=True), 6.0)
+        # A protected frame is not read, even when its body looks like EAPOL.
+        obs.packet(radiotap() + data_frame(AP, STA, STA, to_ds=True, subtype=0, protected=True,
+                                           payload=_eapol_key(0x010A, 9, snonce, mic, secret)), 6.0)
         eap = bytes([2, 7, 0, 10, 1]) + b"alice"
         identity = b"\xaa\xaa\x03\x00\x00\x00\x88\x8e" + bytes([1, 0]) + struct.pack(">H", len(eap)) + eap
         obs.packet(radiotap(5500, -58) + data_frame(AP, STA, STA, to_ds=True, subtype=0, payload=identity), 7.0)
@@ -780,20 +783,25 @@ class Dot11Tests(unittest.TestCase):
         self.assertEqual(entry["state"], "4-way")
         self.assertEqual(entry["summary"], "M1/M2 at 5, M3/M4 at 6")
         self.assertEqual(entry["messages"], ("M1", "M2", "M3", "M4"))
-        self.assertEqual([item["key_data"] for item in entry["log"]], [0, 0, len(secret), 0])
+        self.assertEqual((entry["anonce"], entry["snonce"], entry["pmkids"]), (anonce, snonce, (pmkid,)))
+        self.assertEqual([item["key_data"] for item in entry["log"]], [kde, b"", secret, b""])
+        self.assertEqual([item["mic"] for item in entry["log"]], [b"", mic, mic, mic])
         self.assertEqual(entry["eap"], ("response identity alice",))
-        flat = repr(found)
-        for secret_text in (nonce, mic, secret):
-            self.assertNotIn(secret_text.decode(), flat)
-            self.assertNotIn(secret_text.hex(), flat)
         lines = "\n".join("%s %s" % row for row in dot11.handshake_lines(entry, obs.publish()[0], obs.publish()[2].values(), 8.0))
-        self.assertIn("4-way (M1/M2 at 5, M3/M4 at 6)", lines)
-        self.assertIn("nonces, MICs, key data and PMKIDs", lines)
-        self.assertNotIn(secret.decode(), lines)
+        for expected in (anonce.hex(), snonce.hex(), pmkid.hex(), mic.hex(), secret.hex(),
+                         "encrypted key data is not decrypted", "4-way (M1/M2 at 5, M3/M4 at 6)"):
+            self.assertIn(expected, lines)
         partial = dot11.Observatory()
         partial.packet(radiotap() + data_frame(
-            STA, AP, STA, from_ds=True, subtype=0, payload=_eapol_key(0x008A, 1, nonce, mic, b"")), 1.0)
+            STA, AP, STA, from_ds=True, subtype=0, payload=_eapol_key(0x008A, 1, anonce, mic, b"")), 1.0)
         self.assertEqual(partial.handshakes()[("02:aa:bb:cc:00:01", "0c:11:22:33:44:55")]["state"], "partial")
+        listed = (b"\x01\x00" + b"\x00\x0f\xac\x04" + b"\x01\x00\x00\x0f\xac\x04" + b"\x01\x00\x00\x0f\xac\x02"
+                  + b"\x00\x00" + struct.pack("<H", 1) + pmkid)
+        self.assertEqual(dot11.parse_elements(element(48, listed))["pmkids"], [pmkid])
+        huge = listed[:-18] + struct.pack("<H", 0xFFFF)
+        started = time.monotonic()
+        self.assertEqual(dot11.parse_elements(element(48, huge))["pmkids"], [])
+        self.assertLess(time.monotonic() - started, 0.05)
 
 
 def _eapol_key(info, replay, nonce, mic, key_data):

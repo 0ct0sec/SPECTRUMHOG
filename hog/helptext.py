@@ -38,7 +38,7 @@ AC1200_NOTES = (
 )
 _MONITOR_READING = (
     "Levels are the receiver's level for each sender's own frames, in dBm. The highlighted row's summary shows the receive-chain levels and the last frame's PHY; Enter has the rest of the beacon and of a station's own association elements. A station's -- means only its network addressed it.",
-    "Tab cycles networks, stations and EAPOL handshakes. A handshake row is the EAPOL-Key headers heard for that station: which messages, the replay counter, the descriptor and the flags. Nonces, MICs, key data and PMKIDs are not kept, and nothing is transmitted to cause an exchange.",
+    "Tab cycles networks, stations and EAPOL handshakes. A handshake row keeps the EAPOL-Key fields heard for that station: messages, replay counter, descriptor, flags, nonces, MICs, key data and PMKIDs. Encrypted key data is stored as received. Nothing is transmitted to cause an exchange.",
     "t holds the selected row's channel so its stations and handshakes fill in; t again resumes hopping. S chooses band, channel and dwell per tuning.",
 )
 _MONITOR_LIMITS = (
@@ -92,7 +92,7 @@ MEDIATEK_NOTES = (
     "The experimental driver must open idle in snapshot-only mode; stock drivers cannot provide this data.",
     "The 5 GHz panorama stitches fifteen 60 MHz tiles, one snapshot each, from 5035 to 5935 MHz; LIVE shows one 80 MHz snapshot.",
     "2.4 GHz (driver ABI 2) stitches two 40 MHz tiles from 2402 to 2482 MHz; the channel is widened for each capture, which takes about a quarter of a second.",
-    "Wi-Fi (5) hops the control channels and lists networks, stations and EAPOL handshakes from monitor frames; t holds one channel. A station's level is that of its own frames; -- means only its network addressed it. Handshake rows keep message headers only.",
+    "Wi-Fi (5) hops the control channels and lists networks, stations and EAPOL handshakes from monitor frames; t holds one channel. A station's level is that of its own frames; -- means only its network addressed it. A handshake keeps its nonce, MIC, key data and PMKID.",
     "Bluetooth (4) lists advertisers heard by the card's own controller in a passive scan; a controller cannot see connections.",
     "Video (6) measures line sync in each 410 microsecond capture and shows the sampled lines in arrival order. A capture has no usable time stamp, so there is no picture.",
     "2.4 GHz captures are tested for LoRa chirps. ELRS? needs chirps on four or more of its channels and remains an inference.",

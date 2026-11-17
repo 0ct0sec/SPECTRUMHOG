@@ -413,6 +413,17 @@ class DialogTests(AuditCase):
                     app.handle_key(key)
                 self.assertIn("║ %s " % expected, "\n".join(self.rows(app)))
 
+    def test_video_panel_keeps_its_no_video_label_in_a_short_wide_terminal(self):
+        # Beside the telemetry the picture is sized from the height: 5 columns at 12 rows.
+        for size, beside in (((85, 12), False), ((133, 12), False), ((100, 13), True), ((124, 27), True)):
+            for profile, heading in ((C5_PROFILE, "DECODER TELEMETRY"), (MEDIATEK_PROFILE, "CAPTURE EVIDENCE")):
+                with self.subTest(size=size, profile=profile.key):
+                    app = self.app(profile, "LIVE", size=size)
+                    app.open_overlay("vtx")
+                    text = "\n".join(self.rows(app))
+                    self.assertIn("NO VIDEO", text)
+                    self.assertEqual(heading in text, beside)
+
     def test_narrow_gutter_shows_no_fragment_of_the_view_underneath(self):
         app = self.app(AC1200_PROFILE, size=(80, 24))
         for key in ("DOWN", "DOWN"):

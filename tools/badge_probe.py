@@ -41,7 +41,8 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=badge_proto.PORT, help="badge link port (default: %(default)s)")
     parser.add_argument("--interval", type=float, help="seconds between pictures (default: the badge's setting, 2)")
     parser.add_argument("--save", metavar="PNG", help="write the last picture the badge showed to this file")
-    parser.add_argument("--sleep", type=int, metavar="MIN", help="start with 'Sleep between pictures' at MIN minutes")
+    parser.add_argument("--sleep", type=int, metavar="MIN", help="start with 'Sleep between pictures' at MIN minutes; "
+                                                                "0 switches off the setting the badge kept")
     parser.add_argument("--idle", type=int, metavar="S", help="seconds after the last button before a badge "
                                                               "allowed to sleep does (default: 60)")
     args = parser.parse_args(argv)
@@ -89,6 +90,8 @@ def main(argv=None):
     except OSError as exc:
         print("badge_probe: cannot listen on port %d: %s" % (args.port, exc.strerror or exc), file=sys.stderr)
         return 1
+    if args.sleep == 0:
+        server._greeted = True              # do not take the badge's kept setting over: it is being switched off
     times = []
     pressed = []
     key = head.key

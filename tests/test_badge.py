@@ -634,10 +634,11 @@ class FakeBadge:
     class Stop(Exception):
         pass
 
-    def __init__(self, port, *, rtc=False, host=""):
+    def __init__(self, port, *, rtc=False, host="", state=None):
         self.port, self.rtc, self.host = port, rtc, host
         self.started = time.monotonic()
         self.shown, self.texts, self.held, self.slept = [], [], set(), []
+        self.state, self.saves = dict(state or {}), 0
         self.wifi = True
         self.stop = False
 
@@ -711,6 +712,12 @@ class FakeBadge:
     def sleep(self, minutes):
         self.slept.append(minutes)
         self.rtc = True                                                    # the next start is the alarm's
+
+    def load_state(self):
+        return dict(self.state)
+
+    def save_state(self, state):
+        self.state, self.saves = dict(state), self.saves + 1
 
 
 class LinkTests(unittest.TestCase):
@@ -876,6 +883,83 @@ class LinkTests(unittest.TestCase):
         started = time.monotonic()
         other.farewell(5)
         self.assertLess(time.monotonic() - started, 4.0)
+
+    def test_a_badge_that_wakes_to_no_hog_says_so_once_and_sleeps_on(self):
+        self.server.close()
+        # It woke on its clock; the power was off, so all it knows is its note.
+        hal = FakeBadge(self.server.port, rtc=True, state={"sleep": 5, "lost": False})
+        badge = app.Badge(hal)
+        self.addCleanup(badge.close)
+        badge.run(cycles=3)
+        self.assertEqual(hal.slept, [5, 5, 5])                             # no staying up to try again
+        self.assertEqual(len(hal.texts), 1)                                # and the stale picture is replaced once
+        self.assertEqual(hal.texts[0][0], "No link to hog")
+        self.assertIn("Asleep; trying again every 5 min.", hal.texts[0][1])
+        self.assertEqual((hal.state, hal.saves), ({"sleep": 5, "lost": True}, 1))
+        # The next wake starts from the note alone and has nothing new to say or to write.
+        again = FakeBadge(self.server.port, rtc=True, state=hal.state)
+        badge = app.Badge(again)
+        self.addCleanup(badge.close)
+        badge.run(cycles=2)
+        self.assertEqual((again.slept, again.texts, again.saves), ([5, 5], [], 0))
+        # hog is back: the display holds words, so the badge asks for a whole picture and forgets the loss.
+        self.server = badge_server.BadgeServer(self.head, port=hal.port, host="127.0.0.1", log=self.log.append)
+        self.server.start()
+        self.head.sleep_min = 5
+        badge.run(cycles=1)
+        self.assertEqual([mode for _, mode in again.shown], [bp.FULL])
+        self.assertEqual((again.state, again.slept), ({"sleep": 5, "lost": False}, [5, 5, 5]))
+
+    def test_a_badge_left_alone_without_a_link_stops_trying_until_its_next_wake(self):
+        self.addCleanup(setattr, app, "QUIET_MS", app.QUIET_MS)
+        app.QUIET_MS = 0
+        self.server.close()
+        hal = FakeBadge(self.server.port, state={"sleep": 15})
+        badge = app.Badge(hal)
+        self.addCleanup(badge.close)
+        badge.wait = lambda milliseconds: None
+        badge.policy["idle"] = 0
+        badge.run(cycles=2)
+        self.assertEqual(hal.slept, [15, 15])
+        # With sleeping switched off the badge keeps trying, and only says what is wrong.
+        awake = FakeBadge(self.server.port)
+        badge = app.Badge(awake)
+        self.addCleanup(badge.close)
+        badge.wait = lambda milliseconds: None
+        badge.policy["idle"] = 0
+        badge.run(cycles=3)
+        self.assertEqual((awake.slept, len(awake.texts), awake.saves), ([], 1, 0))
+
+    def test_the_sleep_setting_is_remembered_across_power_off(self):
+        self.head.sleep_min = 15
+        hal, badge = self.badge()
+        self.assertTrue(self.wait(lambda: hal.state.get("sleep") == 15))
+        self.assertEqual(hal.saves, 1)
+        self.head.sleep_min = 0
+        self.assertTrue(self.wait(lambda: hal.state.get("sleep") == 0))
+        time.sleep(0.8)                                                    # pings and pictures write nothing
+        self.assertEqual(hal.saves, 2)
+
+    def test_a_new_session_takes_over_the_sleep_setting_the_badge_kept(self):
+        hal, badge = self.badge(state={"sleep": 15})
+        self.assertTrue(self.wait(lambda: self.head.sleep_min == 15))
+        self.assertTrue(self.wait(lambda: badge.policy.get("sleep") == 15))
+        # Switched off in the menu, it stays off when the badge comes back.
+        self.head.sleep_min = 0
+        self.assertTrue(self.wait(lambda: hal.state.get("sleep") == 0))
+        hal.state["sleep"] = 15
+        badge.saved["sleep"] = 15
+        badge.sock.close()
+        self.assertTrue(self.wait(lambda: sum(" connected (app " in line for line in self.log) == 2, timeout=8.0))
+        time.sleep(0.3)
+        self.assertEqual(self.head.sleep_min, 0)
+
+    def test_a_setting_made_in_this_session_is_not_replaced_by_the_badges(self):
+        self.head.sleep_min = 5
+        hal, badge = self.badge(state={"sleep": 60})
+        self.assertTrue(self.wait(lambda: badge.policy.get("sleep") == 5))
+        self.assertEqual(self.head.sleep_min, 5)
+        self.assertTrue(self.wait(lambda: hal.state.get("sleep") == 5))
 
     def test_the_sleep_setting_reaches_a_connected_badge(self):
         hal, badge = self.badge()

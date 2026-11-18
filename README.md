@@ -1586,7 +1586,7 @@ is unencrypted and unauthenticated; use it on a network you trust.
 | `firmware/` | ESP-IDF project for the ESP32-C5, derived from [ESPsoup firmware](https://github.com/pit711/espsoup-firmware) and [ESP-SDR](https://github.com/ESPARGOS/esp-sdr) (GPL-3.0), reduced to the C5 target, plus SPECTRUMHOG additions in `firmware/main/hog/`. |
 | `hog/` | The uConsole terminal UI, AC1200 Linux Wi-Fi and AIO v2 RTL-SDR backends, plus the C5 serial client (Python 3, pyserial, numpy). |
 | `badger/` | The MicroPython app for a Pimoroni Badger 2040 W used as a second, e-paper head, and its guide. |
-| `tools/` | Bench scripts, capture helpers, the offline UI audit (`ui_audit.py`), the badge installer and link probe (`badger_install.py`, `badge_probe.py`) and the optional AIO v2 desktop power controls. |
+| `tools/` | Bench scripts, capture helpers, the offline UI audit (`ui_audit.py`), the badge installer and link probe (`badger_install.py`, `badge_probe.py`), the logo's picture files (`make_logo.py`) and the optional AIO v2 desktop power controls. |
 | `docs/` | Research notes (`research.md`), hardware notes, protocol notes. |
 
 ## Building the firmware
@@ -1614,6 +1614,15 @@ truecolor terminal (falls back to 256 colours). If a receiver is absent or
 stops answering, hog reports the failure and retries the selected type.
 The spectrum receivers restore their gain and bandwidth after reconnect.
 A command the C5 firmware rejects is shown and does not reconnect.
+
+The start screen shows the SPECTRUMHOG mark over the name for a moment: a
+hog whose raised bristles are the bars of a spectrum, drawn in half blocks
+(a terminal with fewer than 24 rows shows the name alone). The first key
+ends it and is acted on. `F4` shows the mark again in the About panel, with
+the version, the session's receivers, the colour theme and the licence. The
+mark is one 32x24 two-tone bitmap in `hog/logo.py`; the Badger 2040 W draws
+the same one on its start screen, in its menu's About page and as its
+launcher icon.
 
 ### Colour themes
 
@@ -1653,7 +1662,7 @@ enabled setting; toggle labels describe the action that Enter will perform.
 | Aircraft (AIO) | ADS-B, airband listening, telemetry, sorting/filtering, map and history |
 | Receiver | Frequency, gain, acquisition settings for the current mode, and radio diagnostics |
 | Display | Spectrum style, peak hold, labels and dB range |
-| Session | Pause/resume, I/Q capture, event log, keyboard help and quit |
+| Session | Pause/resume, I/Q capture, event log, keyboard help, quit, ELRS bench setup and About (`F4`: the logo, the version, the session's receivers and the licence) |
 
 Only controls that apply to the current radio and view appear in each group;
 empty groups are omitted. Mode launchers stay available in their task group.
@@ -1741,9 +1750,10 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, BLE, vtx | `SPACE` | Pause reception | Pause or resume receiver acquisition. |
 | PANO, LIVE, BLE, WIFI | `c` | Capture I/Q | Review then save one I/Q snapshot (SigMF); briefly stops streams. |
 | PANO, LIVE, BLE, WIFI | `l` | Event log | Inspect recent receiver events and errors. |
-| PANO, LIVE, BLE, WIFI, elrs (Pocket USB), features, signals, signal_info, log, radio, capture, elrs, survey, aps, channels, vtx | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
+| PANO, LIVE, BLE, WIFI, elrs (Pocket USB), features, signals, signal_info, log, radio, capture, elrs, about, survey, aps, channels, vtx | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
 | PANO, LIVE, BLE, WIFI | `q` | Quit | Close the application and release the receiver. |
 | PANO, LIVE, BLE, WIFI | `F8` | ELRS drone setup | Open Air65 II bench setup and telemetry for a CRSF module bridge or Pocket USB trainer. |
+| PANO, LIVE, BLE, WIFI | `F4` | About SPECTRUMHOG | Show the logo, the version, the session's receivers and the licence. |
 | All contexts | `F10` / `CTRL-C` | Quit from any context | Close the application, including from panels and frequency entry. |
 | All contexts | `CTRL-L` | Redraw screen | Repaint the terminal from any view; keep reception, selection and pending input. |
 | All contexts | `F9` | Next colour theme | Switch to the next colour theme (DOS cyan, Neon); the choice is kept for later sessions. |
@@ -1754,8 +1764,8 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | BLE | `RIGHT` | Next BLE channel | Lock to the next advertising channel. |
 | BLE | `t` | Stop channel hopping | Toggle hopping across advertising channels 37-39. |
 | WIFI | `SPACE` | Pause reception | Pause/resume the returning view; the survey still finishes. |
-| elrs (Pocket USB), signals, signal_info, log, radio, capture, elrs, survey, aps, channels | `ESC` / `q` | Close panel | Return to the underlying view. |
-| elrs (Pocket USB), signals, signal_info, radio, capture, elrs, help, survey, aps, channels | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row. |
+| elrs (Pocket USB), signals, signal_info, log, radio, capture, elrs, about, survey, aps, channels | `ESC` / `q` | Close panel | Return to the underlying view. |
+| elrs (Pocket USB), signals, signal_info, radio, capture, elrs, about, help, survey, aps, channels | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row. |
 | elrs (Pocket USB) | `c` | Connect Pocket USB trainer | Props off; verify trainer mapping and physical ARM ownership. Open Pocket USB and request fixed minimum-throttle bench channels. |
 | elrs (Pocket USB), elrs | `d` | Disconnect ELRS transport | Stop outgoing channels and close the serial port; this sends no landing command. |
 | features | `ESC` / `q` / `/` / `F2` | Close feature menu | Return to the view without running the selected action. |
@@ -1766,7 +1776,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | signals | `i` | Carrier type evidence | Inspect the selected signal's measured evidence; return to the same list. |
 | signals | `6` | Video at selected signal | Open video at the selected signal's frequency; requires C5. |
 | signal_info | `ENTER` | Return to signals | Restore the original signal list, selection and scroll position. |
-| log, radio | `ENTER` | Close panel | Return to the underlying view. |
+| log, radio, about | `ENTER` | Close panel | Return to the underlying view. |
 | log | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down and Page Up/Down browse a frozen event log; Home goes to its start. End loads the latest events and resumes following. |
 | radio | `r` | Refresh diagnostics | Request receiver status again; briefly stops streams. |
 | radio | `l` | Toggle LED | Toggle the receiver's indicator LED. |
@@ -1848,9 +1858,10 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, FM, NFM, AM, ADSB, airband | `SPACE` | Pause reception | Pause or resume receiver acquisition. |
 | PANO, LIVE, FM, NFM, AM, ADSB | `c` | Capture I/Q | Review then save one I/Q snapshot (SigMF); briefly stops streams. |
 | PANO, LIVE, FM, NFM, AM, ADSB | `l` | Event log | Inspect recent receiver events and errors. |
-| PANO, LIVE, FM, NFM, AM, ADSB, elrs (Pocket USB), features, signals, signal_info, log, radio, capture, elrs, rds, aircraft, aircraft_stats | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
+| PANO, LIVE, FM, NFM, AM, ADSB, elrs (Pocket USB), features, signals, signal_info, log, radio, capture, elrs, about, rds, aircraft, aircraft_stats | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
 | PANO, LIVE, FM, NFM, AM, ADSB | `q` | Quit | Close the application and release the receiver. |
 | PANO, LIVE, FM, NFM, AM, ADSB | `F8` | ELRS drone setup | Open Air65 II bench setup and telemetry for a CRSF module bridge or Pocket USB trainer. |
+| PANO, LIVE, FM, NFM, AM, ADSB | `F4` | About SPECTRUMHOG | Show the logo, the version, the session's receivers and the licence. |
 | All contexts | `F10` / `CTRL-C` | Quit from any context | Close the application, including from panels and frequency entry. |
 | All contexts | `CTRL-L` | Redraw screen | Repaint the terminal from any view; keep reception, selection and pending input. |
 | All contexts | `F9` | Next colour theme | Switch to the next colour theme (DOS cyan, Neon); the choice is kept for later sessions. |
@@ -1888,8 +1899,8 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | ADSB | `v` | Spectrum averages | Ignored during ADS-B reception. |
 | ADSB | `t` | Use continuous acquisition | Ignored during ADS-B reception. |
 | ADSB | `LEFT` / `RIGHT` | Tune frequency | Ignored during ADS-B reception; the receiver stays at 1090 MHz. |
-| elrs (Pocket USB), signals, signal_info, log, radio, capture, elrs, rds, aircraft, aircraft_stats | `ESC` / `q` | Close panel | Return to the underlying view. |
-| elrs (Pocket USB), signals, signal_info, radio, capture, elrs, help, rds, aircraft, aircraft_stats | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row. |
+| elrs (Pocket USB), signals, signal_info, log, radio, capture, elrs, about, rds, aircraft, aircraft_stats | `ESC` / `q` | Close panel | Return to the underlying view. |
+| elrs (Pocket USB), signals, signal_info, radio, capture, elrs, about, help, rds, aircraft, aircraft_stats | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row. |
 | elrs (Pocket USB) | `c` | Connect Pocket USB trainer | Props off; verify trainer mapping and physical ARM ownership. Open Pocket USB and request fixed minimum-throttle bench channels. |
 | elrs (Pocket USB), elrs | `d` | Disconnect ELRS transport | Stop outgoing channels and close the serial port; this sends no landing command. |
 | features | `ESC` / `q` / `/` / `F2` | Close feature menu | Return to the view without running the selected action. |
@@ -1899,7 +1910,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | signals | `ENTER` | Tune selected row | Tune the frozen selected signal, network or channel and close the panel. |
 | signals | `i` | Carrier type evidence | Inspect the selected signal's measured evidence; return to the same list. |
 | signal_info | `ENTER` | Return to signals | Restore the original signal list, selection and scroll position. |
-| log, radio, rds, aircraft, aircraft_stats | `ENTER` | Close panel | Return to the underlying view. |
+| log, radio, about, rds, aircraft, aircraft_stats | `ENTER` | Close panel | Return to the underlying view. |
 | log | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down and Page Up/Down browse a frozen event log; Home goes to its start. End loads the latest events and resumes following. |
 | radio | `r` | Refresh diagnostics | Request receiver status again; briefly stops streams. |
 | capture | `ENTER` | Capture I/Q | Save one I/Q snapshot at the displayed settings (SigMF). |

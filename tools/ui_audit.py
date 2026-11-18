@@ -73,11 +73,11 @@ MAIN = ("c5/PANO", "c5/LIVE", "c5/BLE", "c5/WIFI", "c5w/LIVE",
         "ac/WIFI", "ac/BLE", "acm/WIFI", "acm/WIFI/stations", "acm/WIFI/handshakes", "acm/BLE",
         "mt/PANO", "mt/LIVE", "mt/WIFI", "mt/BLE")
 PANELS = {
-    "c5": ("features", "help", "log", "radio", "survey", "capture", "aps", "signals", "channels", "vtx", "elrs"),
+    "c5": ("features", "help", "log", "radio", "survey", "capture", "aps", "signals", "channels", "vtx", "elrs", "about"),
     "c5w": ("features", "help", "radio", "survey", "aps"),
-    "aio": ("features", "help", "log", "radio", "capture", "signals", "elrs"),
+    "aio": ("features", "help", "log", "radio", "capture", "signals", "elrs", "about"),
     "aiow": ("features", "help", "radio", "survey", "aps"),
-    "ac": ("features", "help", "log", "radio", "survey", "elrs"),
+    "ac": ("features", "help", "log", "radio", "survey", "elrs", "about"),
     "acm": ("features", "help", "log", "radio", "survey"),
     "mt": ("features", "help", "log", "radio", "survey", "capture", "aps", "signals", "vtx"),
 }

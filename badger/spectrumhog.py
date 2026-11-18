@@ -5,7 +5,8 @@ Copy this file to the badge as /examples/spectrumhog.py (tools/badger_install.py
 does it) and start it from the launcher. It joins the Wi-Fi network named in
 WIFI_CONFIG.py, finds a hog started with --badge on that network, shows the
 pictures hog sends and reports the buttons. hog draws everything; this file
-only connects, shows, reports and sleeps. A and C together leave the app.
+only connects, shows, reports and sleeps, and draws its own start screen
+while there is no hog to draw one. A and C together leave the app.
 
 Optional lines in WIFI_CONFIG.py:
 
@@ -34,7 +35,7 @@ try:
 except ImportError:
     crc32 = None
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 PROTO = 1
 PORT = 47873
 WIDTH, HEIGHT = 296, 128
@@ -46,6 +47,36 @@ RAW, DEFLATE, UNCHANGED = 0, 1, 255
 PRESS, LONG, REPEAT = 1, 2, 3
 BUTTON_A, BUTTON_B, BUTTON_C, BUTTON_UP, BUTTON_DOWN = 1, 2, 3, 4, 5
 MAX_PAYLOAD = 16 * 1024
+
+# The SPECTRUMHOG mark, a hog whose raised bristles are a spectrum: "#" is a
+# white pixel. hog/logo.py holds the same rows; the tests keep them alike.
+LOGO = (
+    "................................",
+    ".............##.................",
+    ".............##.................",
+    ".............##.................",
+    ".......##....##.................",
+    ".......##....##.##..............",
+    ".......##....##.##......#.......",
+    "....##.##....##.##.....##.......",
+    ".#..##.##.##.##.##....###.......",
+    "#.#.##.##.##.##.##....####......",
+    ".#..#################.#####.....",
+    ".#.#########################....",
+    "..########################.##...",
+    "..##############################",
+    "..############################.#",
+    "..##############################",
+    "..##############################",
+    "..#########################.....",
+    "..########################......",
+    "...#####################........",
+    ".....##..##.....##..##..........",
+    ".....##..##.....##..##..........",
+    ".....##..##.....##..##..........",
+    "................................",
+)
+LOGO_SCALE = 4                          # display pixels to one of the mark's
 
 SILENCE_MS = 20000                      # hog says something every five seconds
 LONG_MS = 700                           # A, B or C held this long is a long press
@@ -194,11 +225,25 @@ class Badge:
         self.welcomed = False
         self.connected_at = 0
         self.failing_since = None
-        self.screen = ""                # the status text on the display, or "" for a picture
+        self.screen = ""                # the words on the display, or "" for a picture
         self.woke_by_rtc = hal.woke_by_rtc()
         self.host = None
 
     # ------------------------------------------------------------- status
+    def greet(self):
+        """The start screen: the mark, and the network being joined.
+
+        A badge that woke on its clock still shows hog's last picture and
+        keeps it. The words stand until the first picture or the first
+        failure, so the search that follows redraws nothing.
+        """
+        if self.woke_by_rtc or self.pictures or self.screen:
+            return                              # a picture or other words are up: they stay
+        name = self.hal.wifi_name()
+        self.screen = "start"
+        self.hal.splash("Looking for hog" if self.hal.wifi_connected() else
+                        "Joining Wi-Fi " + name if name else "")
+
     def status(self, title, detail=""):
         """Say what is happening, once: e-paper is not for progress bars."""
         text = title + "|" + detail
@@ -254,7 +299,9 @@ class Badge:
             if not hal.wifi_name():
                 raise SetupError("On the uConsole, with the badge on USB: "
                                  "tools/badger_install.py --wifi NAME --country CODE --run")
-            if not self.pictures:               # a picture stays up while a lost network is rejoined
+            # A picture stays up while a lost network is rejoined, and the
+            # start screen has already named the network.
+            if not self.pictures and self.screen != "start":
                 self.status("Joining Wi-Fi", hal.wifi_name())
             if not hal.wifi_join(30000):
                 raise LinkError("Wi-Fi: " + hal.wifi_problem())
@@ -392,6 +439,7 @@ class Badge:
                 return
 
     def run(self, cycles=None):
+        self.greet()
         while cycles is None or cycles > 0:
             if cycles is not None:
                 cycles -= 1
@@ -545,6 +593,33 @@ class Hardware:
                         y += 1
         display.set_update_speed(speeds.UPDATE_NORMAL if mode == FULL else
                                  speeds.UPDATE_TURBO if mode == TURBO else speeds.UPDATE_FAST)
+        display.update()
+
+    def splash(self, detail):
+        """The start screen: the mark on the left, the name and `detail` beside it."""
+        display = self.display
+        display.set_pen(0)
+        display.clear()
+        display.set_pen(15)
+        scale = LOGO_SCALE
+        left, top = 6, (HEIGHT - 12 - len(LOGO) * scale) // 2
+        for y, row in enumerate(LOGO):
+            x = 0
+            while x < len(row):                     # one rectangle for each run of lit pixels
+                end = x
+                while end < len(row) and row[end] == "#":
+                    end += 1
+                if end > x:
+                    display.rectangle(left + x * scale, top + y * scale, (end - x) * scale, scale)
+                x = end + 1
+        display.set_font("bitmap8")
+        column = left + len(LOGO[0]) * scale + 8    # a character is at most seven pixels wide, times the size
+        display.text("SPECTRUMHOG", column, 28, WIDTH - column, 2)
+        display.text("badge " + VERSION, column, 50, WIDTH - column, 1)
+        if detail:
+            display.text(detail, column, 70, WIDTH - column - 2, 1)
+        display.text("A and C together leave the app", 6, 116, WIDTH - 12, 1)
+        display.set_update_speed(self.badger2040.UPDATE_FAST)
         display.update()
 
     def text(self, title, detail):

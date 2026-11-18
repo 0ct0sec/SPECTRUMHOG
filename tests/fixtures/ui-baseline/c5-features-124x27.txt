@@ -10,7 +10,7 @@
 ║ -70 │▇▇▇▇▇▇▇║  Decoders     2  │>* Live spectrum                                                         3 ║▇▇▇▇▇▇▇▇▇▇▇▇▇║
 ║      ────┼──║  Receiver    10  │   Signals                                                               s ║──┼──────────║
 ║MHz     2400 ║  Display     11  │                                                                           ║2470         ║
-╠══ WATERFALL ║  Session      6  │                                                                           ║5 dB  pk -62═╣
+╠══ WATERFALL ║  Session      7  │                                                                           ║5 dB  pk -62═╣
 ║now   ▀▀▀▀▀▀▀║                  │                                                                           ║▀▀▀▀▀▀▀▀▀▀▀▀▀║
 ║             ║                  │                                                                           ║             ║
 ║             ║                  │                                                                           ║             ║

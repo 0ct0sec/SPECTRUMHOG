@@ -11,7 +11,7 @@ from typing import Iterable, Optional, Sequence
 
 import numpy as np
 
-from . import theme
+from . import logo, theme
 from .screen import Screen
 
 
@@ -752,6 +752,54 @@ class VideoOverlay(Overlay):
             scr.put(image_x + max(0, (image_w - len(message)) // 2), image_y + image_h // 2,
                     message, theme.DIM, theme.BLACK, maxw=image_w)
         line(x + 2, y + h - 1, " " + footer + " ", w - 4, theme.OVERLAY_TITLE)
+
+
+def draw_mark(scr: Screen, x: int, y: int, fg=None, bg=None) -> int:
+    """The hog mark in half blocks from cell (x, y); returns the rows it takes."""
+    rows = logo.half_blocks()
+    for i, row in enumerate(rows):
+        scr.put(x, y + i, row, theme.TEXT if fg is None else fg, bg)
+    return len(rows)
+
+
+_MARK_TEXT = (36, 44)               # the narrowest and widest text column beside the mark
+
+
+def mark_lines(lines: Sequence, room: int, gap: int = 2) -> list:
+    """Overlay lines with the hog mark: beside the text where `room` columns hold both.
+
+    The text is wrapped to its column. A panel too narrow for a column of
+    text beside the mark has the mark above it, and one narrower than the
+    mark has the text alone. The mark takes the overlay's text colour.
+    """
+    def wrapped(width):
+        result = []
+        for line in lines:
+            text, colour = line if isinstance(line, tuple) else (line, theme.OVERLAY_FG)
+            # A continuation keeps the indent of the line it belongs to.
+            indent = " " * (len(text) - len(text.lstrip(" ")))
+            result.extend((part, colour) for part in
+                          (textwrap.wrap(text, width, subsequent_indent=indent) or [""]))
+        return result
+
+    mark = logo.half_blocks()
+    column = min(_MARK_TEXT[1], room - logo.WIDTH - gap)
+    if column < _MARK_TEXT[0]:
+        text = wrapped(max(1, room))
+        if room < logo.WIDTH:
+            return text
+        left = " " * ((room - logo.WIDTH) // 2)
+        return [(left + row, theme.OVERLAY_FG) for row in mark] + [""] + text
+    text = wrapped(column)
+    # Centre the shorter of the two on the taller.
+    rows = max(len(mark), len(text))
+    mark_top, text_top = (rows - len(mark)) // 2, (rows - len(text)) // 2
+    result = []
+    for row in range(rows):
+        art = mark[row - mark_top] if 0 <= row - mark_top < len(mark) else " " * logo.WIDTH
+        words, colour = text[row - text_top] if 0 <= row - text_top < len(text) else ("", theme.OVERLAY_FG)
+        result.append([(art, theme.OVERLAY_FG), (" " * gap + words, colour)])
+    return result
 
 
 def draw_logo(scr: Screen, y: int, small: bool = False):

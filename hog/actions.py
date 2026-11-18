@@ -286,7 +286,7 @@ def owners(*names):
 
 
 ORDINARY_PANELS = ("help", "log", "radio", "survey", "capture", "rds", "aps", "signals",
-                  "channels", "signal_info", "aircraft", "aircraft_stats", "details", "elrs")
+                  "channels", "signal_info", "aircraft", "aircraft_stats", "details", "elrs", "about")
 
 
 def contextual_help(context):
@@ -1041,6 +1041,8 @@ MAIN_ACTIONS = (
               panel_footer=(panel_hint("q", "Quit", 1, when=main, surface="header"),)),
     ActionDef("elrs", ("F8",), "Session", 6, "ELRS drone setup",
               "Open Air65 II bench setup and telemetry for a CRSF module bridge or Pocket USB trainer.", panel("elrs")),
+    ActionDef("about", ("F4",), "Session", 7, "About SPECTRUMHOG",
+              "Show the logo, the version, the session's receivers and the licence.", panel("about")),
     *GLOBAL_ACTIONS,
     ActionDef("menu", ("/", "F2"), "Navigation", 0, "Feature menu",
               "Browse grouped controls for the active receiver.", panel("features"), visible=never),
@@ -1183,14 +1185,14 @@ def _companion_list(context):
 def _panel_actions():
     """Controls owned by the ordinary panel controllers."""
     ordinary = ORDINARY_PANELS
-    closable = ("help", "log", "radio", "rds", "aircraft", "aircraft_stats", "details")
+    closable = ("help", "log", "radio", "rds", "aircraft", "aircraft_stats", "details", "about")
     return (
         ActionDef("panel.close", ("ESC", "q"), "Navigation", 0, "Close panel",
                   lambda c: "Restore the retained parent panel, or return to the main view. Help keys do not nest help."
                   if c.owner == "help" else "Return to the underlying view.", lambda app, key: app.panel.close("user"),
                   eligible=owners(*ordinary), visible=never,
               panel_footer=(
-                  panel_hint("Esc", "close", 99, when=owners("help", "log", "radio", "rds", "aircraft", "aircraft_stats", "survey", "aps", "channels", "details")),
+                  panel_hint("Esc", "close", 99, when=owners("help", "log", "radio", "rds", "aircraft", "aircraft_stats", "survey", "aps", "channels", "details", "about")),
                   panel_hint("Esc", lambda c: "close" if c.width >= 60 else "", 99, when=owners("elrs")),
                   panel_hint("Esc", "cancel", 99, when=owners("capture")),
                   panel_hint("Esc", "", 2, when=owners("signals")),
@@ -1379,7 +1381,7 @@ LIST_VIEW_ACTIONS = frozenset((
     "survey.run", "wifi.rescan", "survey.settings", "survey.control", "survey.start",
     "wifi.select", "wifi.details", "wifi.hold", "wifi.view", "mode.ble", "ble.select", "ble.details",
     "ble.retry", "radio", "radio.refresh", "log", "help", "quit", "quit.global", "menu",
-    "elrs", "elrs.connect", "elrs.disconnect", "elrs.bind",
+    "elrs", "elrs.connect", "elrs.disconnect", "elrs.bind", "about",
     "panel.close", "panel.dismiss", "panel.scroll", "menu.close", "menu.group",
     "menu.select", "menu.activate",
 ))

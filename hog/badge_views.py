@@ -22,7 +22,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from . import aircraft_map_data, aircraft_view, badge_proto as bp, widgets
+from . import aircraft_map_data, aircraft_view, badge_proto as bp, logo, widgets
 from .badge_canvas import BLACK, CELL_H, CELL_W, WHITE, WIDTH, Canvas, fit, text_width
 
 # Layout, in pixels.
@@ -410,7 +410,7 @@ class BadgeHead:
              ("sleep",), None),
             ("White background", ("invert",), self.invert),
             ("Refresh the display", ("full",), None),
-            ("About the link", ("info",), None),
+            ("About", ("info",), None),
         ]
         return items
 
@@ -896,10 +896,16 @@ class BadgeHead:
         return ("close", "close", "close")
 
     def _draw_info(self, c, snap):
+        """The mark, what runs at both ends of the link, and how the link is doing.
+
+        One page of ten lines. The first six stand beside the mark and are
+        the short ones; the others have the box's whole width.
+        """
         from .app import VERSION                # the app imports this module's users, not the reverse
         link = self.link
         lines = [
             "SPECTRUMHOG %s on %s" % (VERSION, socket.gethostname()),
+            "Receiver: %s" % (snap.device or snap.profile.key),
             "Badge app %s, firmware %s" % (link.get("app", "?"), link.get("fw", "?")),
             "Badge address %s" % link.get("peer", "?"),
             "Wi-Fi signal %s" % ("%d dBm" % link["rssi"] if link.get("rssi") else "not reported"),
@@ -907,12 +913,21 @@ class BadgeHead:
                                                "%.1f s" % (link["shown_ms"] / 1000) if link.get("shown_ms") else "--"),
             "A picture every %s; sleep %s" % (self._interval_text(),
                                               "%d min" % self.sleep_min if self.sleep_min else "off"),
-            "Receiver: %s" % (snap.device or snap.profile.key),
             "UP/DOWN change what A selects. B acts.",
             "C is the menu; hold C to clear ghosting.",
             "A and C together leave the app.",
         ]
-        self._lines_box(c, "LINK", lines)
+        rows = LINES_PER_PAGE - 1
+        w, h = 46 * CELL_W + 12, rows * CELL_H + 12
+        x, y = (WIDTH - w) // 2, 12
+        self._box(c, x, y, w, h, "ABOUT")
+        mark = logo.pixels(2)
+        c.stamp(x + 6, y + 6, mark)
+        beside = len(mark) // CELL_H                            # the lines the mark is high
+        indent = (mark.shape[1] // CELL_W + 2) * CELL_W         # the mark and a gap, in whole cells
+        for row, line in enumerate(lines[:rows]):
+            left = x + 6 + (indent if row < beside else 0)
+            c.text(left, y + 6 + row * CELL_H, fit(_ascii(line), x + w - 6 - left))
 
 
 def _ascii(text) -> str:

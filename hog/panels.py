@@ -503,14 +503,12 @@ class NetworksPanel(ListPanel):
 
     def scan_channel(self):
         """t: scan only the selected network's channel, or the whole scope again."""
-        with self.app.lock:
-            narrowed = bool(self.app.state.survey_channel)
         item = self.selected_item
-        if narrowed:
-            self.app.engine.post("wifi_select", 0)
+        if self.app._wifi_narrowed():
+            self.app._post_wifi_select(0)
             self.app.say("Scanning all channels of the scope again")
         elif item is not None:
-            self.app.engine.post("wifi_select", item[1])
+            self.app._post_wifi_select(item[1])
             self.app.say("Passive scan requested at %d MHz; t scans all channels again" % item[1])
 
 

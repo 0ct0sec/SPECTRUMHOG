@@ -595,8 +595,10 @@ visible as it moves; a hold keeps it still.
 The rate is frames divided by listening time, both counted per channel, so
 it does not depend on how the hop divides its time. A frame is counted on
 its network's channel when it was sent by or to a listed network or one of
-its stations inside the tuned block; any other frame, and every 2.4 GHz
-frame, is counted where the receiver was tuned. This is decoded traffic and
+its stations on a channel the tuning listens on; any other frame, and every
+2.4 GHz frame, is counted where the receiver was tuned. Frames decoded
+while the hop is paused are not measured, and the history starts again
+after another view or receiver was shown. This is decoded traffic and
 not channel power: a channel that was listened to and gave nothing is drawn
 faintly, and one the hop has stopped visiting (during a hold, or after the
 scope was narrowed) goes blank instead of keeping an old value. A scan-only

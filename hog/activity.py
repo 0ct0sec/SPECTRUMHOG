@@ -41,6 +41,7 @@ LO = -0.3                   # below zero, so a listened, silent channel is not t
 STALE_MIN_S = 8.0           # a channel is described at least this long after its last visit
 STALE_GAPS = 2.5            # ... and for this many of its own revisit intervals
 FIRST_GAP_S = 30.0          # revisit interval assumed before a second visit
+RESUME_GAP_S = 5.0          # rows further apart than this are two histories, not one
 
 
 def level(rate: float) -> float:
@@ -83,8 +84,9 @@ class History:
         self._listen = {}
         self._settled = None                    # listening totals one row ago
         self._row_at = None
+        self._listening = True                  # whether the previous row was measured
 
-    def update(self, heard: dict, listen: dict, now: Optional[float] = None) -> bool:
+    def update(self, heard: dict, listen: dict, now: Optional[float] = None, *, listening: bool = True) -> bool:
         """Take the running totals; once a second, measure and keep a row.
 
         Frames reach their total a moment after they were received (the
@@ -92,13 +94,23 @@ class History:
         is measured one row after it ended, against the frames counted by
         then. A channel whose listening did not grow keeps its frames for
         its next visit instead of losing them.
+
+        ``listening`` is false while the hop is stopped (a pause). The idle
+        receiver still decodes frames and no listening time is credited for
+        them, so those rows, and the first row after them, only move the
+        baselines: frames counted during the stop must not be divided into
+        the first dwell that follows it. Rows that stop arriving for a
+        while (another view or receiver was shown) end the history; the
+        next row starts a new one.
         """
         now = time.monotonic() if now is None else now
         if self._row_at is not None and now - self._row_at < ROW_S:
             return False
+        if self._row_at is not None and now - self._row_at > RESUME_GAP_S:
+            self.clear()
         settled, self._settled = self._settled, dict(listen)
-        first = self._row_at is None
         self._row_at = now
+        measured, self._listening = listening and self._listening, listening
         if settled is None:
             return False
         for mhz, seconds in settled.items():
@@ -107,8 +119,9 @@ class History:
                 continue
             frames = heard.get(mhz, 0)
             before = self._listen.get(mhz)
-            if before is None or seconds < before or frames < self._frames.get(mhz, 0):
-                # First sight of this channel, or totals that started again.
+            if not measured or before is None or seconds < before or frames < self._frames.get(mhz, 0):
+                # A stopped hop, first sight of this channel, or totals that
+                # started again: a baseline, paired as a measurement pairs them.
                 self._listen[mhz], self._frames[mhz] = seconds, frames
                 continue
             if seconds - before < MIN_LISTEN_S:
@@ -118,8 +131,6 @@ class History:
                 self._gap[index] = now - self._seen[index]
             self._seen[index] = now
             self._listen[mhz], self._frames[mhz] = seconds, frames
-        if first:
-            return False
         rates = self.rates(now)
         if not np.isfinite(rates).any() and not self.wf.count:
             return False
@@ -170,15 +181,16 @@ def layout(band: int, width: int, selected_mhz=None) -> Optional[Layout]:
     return Layout(band, plan, columns, selected)
 
 
+def band_order(selected_mhz, counts: dict, scope_band: int = 0) -> tuple:
+    """Every band, most wanted first: the highlighted row's, the scope's, then by what is listed."""
+    totals = {band: sum(count for (found, _), count in counts.items() if found == band) for band in PLANS}
+    wanted = [band_of(selected_mhz), scope_band, *sorted(PLANS, key=lambda band: (-totals[band], band))]
+    return tuple(dict.fromkeys(band for band in wanted if band in PLANS))
+
+
 def pick_band(selected_mhz, counts: dict, scope_band: int = 0) -> int:
     """The highlighted row's band, else the scope's, else the band with most to show."""
-    band = band_of(selected_mhz)
-    if band in PLANS:
-        return band
-    if scope_band in PLANS:
-        return scope_band
-    totals = {band: sum(count for (found, _), count in counts.items() if found == band) for band in PLANS}
-    return max(PLANS, key=lambda band: (totals[band], -band))
+    return band_order(selected_mhz, counts, scope_band)[0]
 
 
 def block_rows(height: int, live: bool) -> tuple:
@@ -251,7 +263,7 @@ def draw_labels(scr, x: int, y: int, lay: Layout, listening=()) -> None:
     widest = len(str(lay.plan[-1][0]))
     every = max(1, math.ceil((widest + 1) / lay.columns))
     spans = []
-    placed = []                                     # (start, text, channel)
+    placed = []                                     # (start, text, channel, position)
     order = sorted(range(len(lay.plan)), key=lambda position: lay.plan[position][0] != lay.selected)
     for position in order:
         channel = lay.plan[position][0]
@@ -262,14 +274,13 @@ def draw_labels(scr, x: int, y: int, lay: Layout, listening=()) -> None:
         if start < left or any(start < end + 1 and begin < start + len(text) + 1 for begin, end in spans):
             continue
         spans.append((start, start + len(text)))
-        placed.append((start, text, channel))
+        placed.append((start, text, channel, position))
     tuned = {position for position, (_, mhz) in enumerate(lay.plan) if mhz in listening}
     for position in tuned:
         # The gap after a channel joins the band only when the next one is tuned too.
         cells = lay.columns if position + 1 in tuned else lay.bar_cells
         scr.fill(left + position * lay.columns, y, cells, 1, " ", theme.WHITE, theme.MENU_BG)
-    for start, text, channel in placed:
-        position = next(index for index, (number, _) in enumerate(lay.plan) if number == channel)
+    for start, text, channel, position in placed:
         if channel == lay.selected:
             scr.put(start, y, text, theme.BLACK, theme.CURSOR, True, maxw=right - start)
         else:

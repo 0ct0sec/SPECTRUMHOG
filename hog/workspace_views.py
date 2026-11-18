@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import time
 
-from . import bluetooth, dot11, lora, remoteid, theme
+from . import activity, bluetooth, dot11, lora, remoteid, theme
 from .ac1200 import busy_share, busy_text, frequency_channel, listen_label
 from .proto import clean_text
 
@@ -179,15 +179,6 @@ def _by_station(handshakes):
 _HANDSHAKE_RANK = {"4-way": 0, "M1-M3": 1, "mixed": 2, "group": 3, "partial": 4, "EAP": 5, "seen": 6}
 
 
-def hold_hint(held: bool, channel, wide: bool) -> str:
-    """What t will do. A hold names the selected channel; a resume does not invent one."""
-    if held:
-        return "t resumes hopping" if wide else "t resume"
-    if wide:
-        return "t holds ch %s" % (channel or "--")
-    return "t hold"
-
-
 def station_summary(station: dict, names: dict, now: float):
     """Identity on the first line, frame evidence on the second. Both are clause lists."""
     signal = station.get("signal")
@@ -307,22 +298,26 @@ class WorkspaceViews:
         return int(self._wifi_selected[1]) if self._wifi_selected is not None else None
 
     def _scan_selected_wifi(self):
-        """Scan-only driver: scan the selected channel. Monitor hop: hold it there."""
+        """t narrows to the highlighted row's channel, and t again widens.
+
+        A monitor hop holds the channel and resumes hopping; a scan-only
+        card scans the one channel and then the whole scope again.
+        """
         with self.lock:
             hopping = self.state.profile.monitor_hop
             channel = self.state.survey_channel
-        if hopping and channel:
+        if channel:
             self.engine.post("wifi_select", 0)
-            self.say("Hopping all channels again")
+            self.say("Hopping all channels again" if hopping else "Scanning all channels of the scope again")
             return
         mhz = self._wifi_selected_mhz()
         if mhz is None:
             self.say("Select a network or station first" if hopping
-                     else "No row selected; 5 scans with the saved settings")
+                     else "No row selected; r scans with the saved scope")
             return
         self.engine.post("wifi_select", mhz)
         self.say("Holding %d MHz; t resumes hopping" % mhz if hopping
-                 else "Passive scan requested at %d MHz" % mhz)
+                 else "Passive scan requested at %d MHz; t scans all channels again" % mhz)
 
     def _open_wifi_details(self):
         if self._wifi_view == "handshakes":
@@ -361,11 +356,13 @@ class WorkspaceViews:
             return
         rows = self._wifi_rows()
         self._select_wifi(rows)
-        identity = self._wifi_selected
-        if identity is None:
+        if self._wifi_selected is None:
             self.say("No network selected")
             return
+        self._open_network_details(self._wifi_selected)
 
+    def _open_network_details(self, identity, parent=None):
+        """Everything decoded about one (BSSID, MHz); ``parent`` is the list to return to."""
         def lines():
             with self.lock:
                 ap = next((ap for ap in self.state.aps if (ap[0], ap[1]) == identity), None)
@@ -386,7 +383,7 @@ class WorkspaceViews:
                                  "counter over about the last five visits)" % (
                                      busy_text(measured), centre - width // 2, centre + width // 2)))
             return label_rows(rows)
-        self.open_details("NETWORK", lines)
+        self.open_details("NETWORK", lines, parent=parent)
 
     def _bluetooth_rows(self, devices=None):
         if devices is None:
@@ -417,12 +414,12 @@ class WorkspaceViews:
             return label_rows(bluetooth.detail_lines(entry, time.time()), 10)
         self.open_details("BLUETOOTH DEVICE", lines)
 
-    def open_details(self, title, lines):
+    def open_details(self, title, lines, parent=None):
         from . import panels
         self._workspace_pointer = None
-        if self.panel is not None:
+        if self.panel is not None and self.panel is not parent:
             self.panel.close("replace")
-        self.panel = panels.DetailPanel(self, title=title, lines=lines)
+        self.panel = panels.DetailPanel(self, title=title, lines=lines, parent=parent)
         self.panel.open()
 
     def _refresh_detail_overlay(self):
@@ -431,10 +428,140 @@ class WorkspaceViews:
         self.overlay.lines = wrap_lines(list(self.panel.lines()), self.overlay.width - 4)
 
     # ---------------------------------------------------------------- Wi-Fi
+    @staticmethod
+    def _table_rows(y, h, w, *, has_rows, live, reserved=0):
+        """(first row, row after the last, summary rows) of a Wi-Fi table.
+
+        Three rows above the table are its tabs, status and column heading,
+        with a rule under them when there is room. Below the rows come two
+        about the highlighted one, then whatever the activity block reserved.
+        A finished scan keeps the older, taller threshold for the summary.
+        """
+        top = y + 3 + (1 if h >= 12 else 0)
+        summary_rows = 2 if h >= (16 if live else 20) and w >= 60 and has_rows else 0
+        bottom = max(top + 1, y + h - reserved - summary_rows)
+        return top, bottom, summary_rows
+
+    def _draw_table_head(self, x, y, w, h, header, position):
+        """The column heading, the rule under it and, on that rule, where the selection is.
+
+        A view too short for the rule shows the position beside the heading,
+        or failing that at the end of the first row, after what is drawn there.
+        """
+        scr = self.scr
+        scr.put(x + 1, y + 2, header, theme.LABEL, None, True, maxw=w - 2)
+        if h < 12:
+            start = x + w - 1 - len(position)
+            if position and len(header) + len(position) + 3 <= w - 2:
+                scr.put(start, y + 2, position, theme.DIM, maxw=len(position))
+            elif position and self._wifi_row_end + 2 <= start:
+                scr.put(start, y, position, theme.DIM, maxw=len(position))
+            return
+        scr.hline(x + 1, y + 3, w - 2, "─", theme.GRID)
+        if position and len(position) + 6 <= w - 2:
+            scr.put(x + w - 4 - len(position), y + 3, " %s " % position, theme.DIM, maxw=len(position) + 2)
+
+    def _draw_tabs(self, x, y, w, view, counts, facts):
+        """The three tables Tab cycles through, the shown one highlighted, then facts about it."""
+        scr = self.scr
+        names = ("networks", "stations", "handshakes")
+        labels = {"networks": "Networks", "stations": "Stations", "handshakes": "Handshakes"}
+        width = max(1, w - 2)
+        order = names[names.index(view):] + names[:names.index(view)]
+        texts = {name: " %s %d " % (labels[name], counts[name]) for name in names}
+        shown = []
+        for name in order:                      # the shown table first when not all fit
+            if sum(len(texts[item]) for item in shown) + len(texts[name]) <= width:
+                shown.append(name)
+        if not shown:
+            text = fit_text(texts[view].strip(), width)
+            scr.put(x + 1, y, text, theme.CYAN, maxw=width)
+            return x + 1 + len(text)
+        cx = x + 1
+        for name in names:
+            if name not in shown:
+                continue
+            active = name == view
+            scr.put(cx, y, texts[name], theme.SELECT_FG if active else theme.CYAN,
+                    theme.SELECT_BG if active else None, active, maxw=x + 1 + width - cx)
+            cx += len(texts[name])
+        # Whole facts only: half a band count says less than none.
+        room, tail = x + 1 + width - cx - 2, []
+        for fact in facts:
+            if fact and len(" | ".join(tail + [fact])) <= room:
+                tail.append(fact)
+            else:
+                break
+        if tail:
+            text = "| " + " | ".join(tail)
+            scr.put(cx, y, text, theme.CYAN, maxw=x + 1 + width - cx)
+            cx += len(text)
+        return cx
+
+    def _activity_plan(self, w, h, aps, selected_mhz, live, scope_band):
+        """(layout, bar rows, waterfall rows, networks per channel) of the block, or None."""
+        if h < 11 or w < 48:
+            return None
+        counts = {}
+        for ap in aps:
+            band, channel = frequency_channel(int(ap[1]))
+            if band and channel:
+                counts[(band, channel)] = counts.get((band, channel), 0) + 1
+        if not live and not counts:
+            return None                         # a scan with nothing listed has nothing to count
+        lay = activity.layout(activity.pick_band(selected_mhz, counts, scope_band), w, selected_mhz)
+        if lay is None:
+            return None
+        bars, falls = activity.block_rows(h, live)
+        return lay, bars, falls, {channel: count for (band, channel), count in counts.items() if band == lay.band}
+
+    def _draw_activity(self, x, y, w, plan, *, live, busy, listening, now):
+        """Bars per channel under a titled rule and, for the live monitor, their waterfall."""
+        scr = self.scr
+        lay, bars, falls, counts = plan
+        scr.hline(x, y, w, theme.DOUBLE["h"], theme.BORDER)
+        scr.cell(x - 1, y, theme.DOUBLE["lt"], theme.BORDER, None, True)
+        scr.cell(x + w, y, theme.DOUBLE["rt"], theme.BORDER, None, True)
+        band = activity.BAND_NAMES[lay.band]
+        mhz = next((centre for channel, centre in lay.plan if channel == lay.selected), 0)
+        if live:
+            labels = (" ACTIVITY  %s  frames/s by channel " % band, " ACTIVITY  %s " % band)
+            rates = self._activity.rates(now)
+            values = [rates[activity.INDEX[centre]] for _, centre in lay.plan]
+            heights = [activity.level(value) / activity.HI if value == value else None for value in values]
+            axis = activity.axis_labels(bars, None)
+            readout = ""
+            if mhz:
+                rate = rates[activity.INDEX[mhz]]
+                parts = ["ch %d" % lay.selected, activity.rate_text(rate) if rate == rate else "not heard yet",
+                         busy_text(busy_share(busy or {}, mhz, time.time()))]
+                readout = "  ".join(part for part in parts if part)
+        else:
+            labels = (" NETWORKS PER CHANNEL  %s  last scan " % band, " NETWORKS PER CHANNEL  %s " % band,
+                      " PER CHANNEL  %s " % band)
+            peak = max(counts.values(), default=0)
+            heights = [counts[channel] / peak if counts.get(channel) else None for channel, _ in lay.plan]
+            axis = activity.axis_labels(bars, peak)
+            readout = "ch %d  %s" % (lay.selected, plural(counts.get(lay.selected, 0), "network")) if mhz else ""
+        label = next((text for text in labels if len(text) + 4 <= w), "")
+        if label:
+            scr.put(x + 2, y, label, theme.TITLE, None, True, maxw=w - 2)
+        if readout and 2 + len(label) + 2 + len(readout) + 1 <= w:
+            scr.put(x + w - len(readout) - 1, y, readout, theme.VALUE, None, True)
+        activity.draw_bars(scr, x, y + 1, bars, lay, heights, axis)
+        activity.draw_labels(scr, x, y + 1 + bars, lay, listening)
+        if falls:
+            activity.draw_waterfall(scr, x, y + 2 + bars, falls, lay, self._activity, now)
+
     def _draw_wifi(self, x, y, w, h, aps, connected, running, sampled, scope, error, *,
                    details=None, clients=None, handshakes=None, monitor=None, hop_mhz=0, held=False,
-                   busy=None):
-        """Networks, or with Tab stations and then EAPOL handshakes. Never a spectrum."""
+                   busy=None, heard=None, listen=None, listening=(), scope_band=0):
+        """Networks, or with Tab stations and then EAPOL handshakes. Never a spectrum.
+
+        Top to bottom: what is listed, what the receiver is doing, the table,
+        two rows about the highlighted row, then activity by channel. The
+        controls are in the key bar, not repeated here.
+        """
         scr = self.scr
         details, clients, handshakes = details or {}, clients or {}, handshakes or {}
         monitor = monitor or {}
@@ -443,6 +570,9 @@ class WorkspaceViews:
         self._select_wifi(aps)
         if self._wifi_view in ("stations", "handshakes") and not capturing:
             self._wifi_view = "networks"
+        now = time.monotonic()
+        if capturing:
+            self._activity.update(heard or {}, listen or {}, now)
         age = max(0, int(time.time() - sampled)) if sampled else None
         counts = {}
         for ap in aps:
@@ -451,11 +581,18 @@ class WorkspaceViews:
         bands = "  ".join("%s %d" % ({2: "2.4 GHz", 5: "5 GHz", 6: "6 GHz"}[band], count)
                           for band, count in sorted(counts.items()) if band in (2, 5, 6))
         if capturing:
-            parts = ["%d network%s | %d station%s" % (len(aps), "" if len(aps) == 1 else "s",
-                                                      len(clients), "" if len(clients) == 1 else "s"),
-                     "%.0f frames/s" % monitor.get("rate", 0.0)]
-            if handshakes:
-                parts.append("%d handshake%s" % (len(handshakes), "" if len(handshakes) == 1 else "s"))
+            if self._wifi_view == "stations":
+                heard_n = sum(1 for station in clients.values() if station.get("heard"))
+                fact = "%d heard, %d only addressed" % (heard_n, len(clients) - heard_n)
+            elif self._wifi_view == "handshakes":
+                complete = sum(1 for item in handshakes.values() if item.get("state") == "4-way")
+                fact = "%d complete (4-way)" % complete
+            else:
+                fact = bands
+            self._wifi_row_end = self._draw_tabs(
+                x, y, w, self._wifi_view,
+                {"networks": len(aps), "stations": len(clients), "handshakes": len(handshakes)},
+                [fact, "%.0f frames/s" % monitor.get("rate", 0.0)])
         else:
             if age is None:
                 saved = "no completed scan"
@@ -463,11 +600,10 @@ class WorkspaceViews:
                 saved = "Saved scan %ds ago" % age
             else:
                 saved = "scanned %ds ago" % age
-            parts = ["%d network%s | %s" % (len(aps), "" if len(aps) == 1 else "s", saved)]
-        if bands:
-            parts.append(bands)
-        summary = join_fit(parts, max(1, w - 2))
-        scr.put(x + 1, y, summary, theme.CYAN, maxw=w - 2)
+            parts = ["%d network%s | %s" % (len(aps), "" if len(aps) == 1 else "s", saved), bands]
+            summary = join_fit(parts, max(1, w - 2))
+            scr.put(x + 1, y, summary, theme.CYAN, maxw=w - 2)
+            self._wifi_row_end = x + 1 + len(summary)
         if not connected:
             status, colour = error or "Connecting to AC1200...", theme.WARN if error else theme.YELLOW
         elif capturing and monitor.get("error"):
@@ -477,9 +613,9 @@ class WorkspaceViews:
         elif capturing:
             where = listen_label(int(hop_mhz) if hop_mhz else 0)
             if not running:
-                status, colour = "PAUSED on %s - Space resumes" % where, theme.YELLOW
+                status, colour = "PAUSED on %s" % where, theme.YELLOW
             elif held:
-                status, colour = "HOLDING %s - t resumes hopping" % where, theme.YELLOW
+                status, colour = "HOLDING %s - the hop is stopped" % where, theme.YELLOW
             else:
                 status, colour = "LISTENING on %s - %s" % (where, scope or "hopping"), theme.CYAN
             status = fit_listen(status, max(1, w - 2))
@@ -490,13 +626,24 @@ class WorkspaceViews:
         elif sampled:
             status, colour = "Last scan: " + (scope or "completed"), theme.YELLOW
         else:
-            status, colour = "Waiting for the first passive scan; 5 scans with the saved settings.", theme.YELLOW
+            status, colour = "Waiting for the first passive scan; r scans with the saved scope.", theme.YELLOW
         scr.put(x + 1, y + 1, fit_text(clean_text(status, 400), max(1, w - 2)), colour, maxw=w - 2)
+        if self._wifi_view == "networks":
+            chosen = {"mhz": self._wifi_selected[1]} if self._wifi_selected is not None else None
+        else:
+            chosen = (clients.get(self._station_selected) if self._wifi_view == "stations"
+                      else handshakes.get(self._handshake_selected))
+        selected_mhz = int(chosen["mhz"]) if chosen and chosen.get("mhz") else None
+        plan = self._activity_plan(w, h, aps, selected_mhz, capturing, scope_band)
+        reserved = 2 + plan[1] + plan[2] if plan is not None else 0
+        if plan is not None:
+            self._draw_activity(x, y + h - reserved, w, plan, live=capturing, busy=busy,
+                                listening=listening if capturing and running else (), now=now)
         if self._wifi_view == "stations":
-            self._draw_stations(x, y, w, h, aps, clients, handshakes, held=held)
+            self._draw_stations(x, y, w, h, aps, clients, handshakes, reserved=reserved)
             return
         if self._wifi_view == "handshakes":
-            self._draw_handshakes(x, y, w, h, aps, clients, handshakes, held=held)
+            self._draw_handshakes(x, y, w, h, aps, clients, handshakes, reserved=reserved)
             return
         wide, medium, counted = w >= 96, w >= 75, w >= 52
         if wide:
@@ -508,29 +655,20 @@ class WorkspaceViews:
             header = "%5s %4s %4s %4s  %-8s  %s" % ("MHz", "ch", "dBm", "BW", "SECURITY", "SSID")
         else:
             header = "%4s %4s %3s  %s" % ("MHz", "dBm", "BW", "SSID")
-        scr.put(x + 1, y + 2, header, theme.LABEL, None, True, maxw=w - 2)
-        top = y + 3
-        if h >= 12:
-            scr.hline(x + 1, top, w - 2, "─", theme.GRID)
-            top += 1
-        layout = self._wifi_strip_layout(aps, w, self._wifi_selected) if h >= 11 and w >= 48 else None
-        # A 24-line terminal has 19 rows here. The live table gives two of them
-        # to the selected network; a finished scan keeps the older, taller
-        # threshold so its last visible row stays where the paging tests put it.
-        summary_rows = 2 if h >= (16 if capturing else 20) and w >= 60 and aps else 0
-        bottom = y + h - 1 - (2 if layout is not None else 0) - summary_rows
+        top, bottom, summary_rows = self._table_rows(y, h, w, has_rows=bool(aps), live=capturing, reserved=reserved)
         visible = max(1, bottom - top)
         self._wifi_page = visible
         identities = [self._wifi_identity(ap) for ap in aps]
         index = identities.index(self._wifi_selected) if self._wifi_selected in identities else 0
         self._wifi_scroll = self._scroll_to(self._wifi_scroll, index, len(aps), visible)
+        self._draw_table_head(x, y, w, h, header, "%d/%d" % (index + 1, len(aps)) if len(aps) > visible else "")
         if not aps:
             if capturing:
                 empty, hint = "No networks heard yet.", "Beacons arrive as the hop reaches each channel."
             elif sampled:
-                empty, hint = "No networks observed in this scan.", "Change the scope with S, then 5 scans again."
+                empty, hint = "No networks observed in this scan.", "S changes the scope; r scans again."
             elif connected:
-                empty, hint = "No networks listed yet.", "5 scans with the saved settings; W lists results."
+                empty, hint = "No networks listed yet.", "r scans with the saved scope."
             else:
                 empty, hint = "Survey results unavailable.", "Check the interface in radio diagnostics (i)."
             scr.put(x + 1, top, empty, theme.DIM, maxw=w - 2)
@@ -587,28 +725,6 @@ class WorkspaceViews:
                         theme.LIME if rssi >= -60 else theme.YELLOW if rssi >= -75 else theme.DIM, bg)
         if summary_rows:
             self._draw_network_summary(x, bottom, w, aps, details, clients, handshakes, busy)
-        if layout is not None:
-            self._draw_wifi_strip(x, bottom + summary_rows, w, layout)
-        position = "%d/%d" % (index + 1, len(aps)) if aps and len(aps) > visible else ""
-
-        def footer(wide):
-            parts = [position]
-            if self._wifi_selected is not None:
-                band, channel = frequency_channel(int(self._wifi_selected[1]))
-                parts.append("Enter details")
-                if capturing:
-                    parts.append(hold_hint(held, channel, wide))
-                    parts.append("Tab " + _tab_target(self._wifi_view))
-                else:
-                    parts.append("t scans ch %s (%d MHz)" % (channel or "--", self._wifi_selected[1])
-                                 if wide else "t scan ch %s" % (channel or "--"))
-            elif not capturing:
-                parts.append("5 scans with the saved settings")
-            parts.append("S scope" if capturing else "W list  S settings" if wide else "W list")
-            return parts
-
-        scr.put(x + 1, y + h - 1, fit_variants(([footer(True)] if w >= 60 else []) + [footer(False)], w - 2),
-                theme.DIM, maxw=w - 2)
 
     def _draw_network_summary(self, x, y, w, aps, details, clients, handshakes=None, busy=None):
         """Two rows about the highlighted network, so the table needs no detour."""
@@ -678,7 +794,7 @@ class WorkspaceViews:
         scr.put(x + 1, y, clean_text(join_fit(first, width, " · "), 240), theme.VALUE, maxw=width)
         scr.put(x + 1, y + 1, clean_text(join_fit(second, width, " · "), 240), theme.TEXT, maxw=width)
 
-    def _draw_stations(self, x, y, w, h, aps, clients, handshakes=None, held=False):
+    def _draw_stations(self, x, y, w, h, aps, clients, handshakes=None, reserved=0):
         scr = self.scr
         rows = self._wifi_station_rows(clients)
         caught = _by_station(handshakes)
@@ -695,17 +811,12 @@ class WorkspaceViews:
             header = "%-17s %4s %5s %4s  %-18s %s" % ("STATION", "dBm", "MHz", "AGE", "NETWORK", "VENDOR")
         else:
             header = "%-17s %4s  %s" % ("STATION", "dBm", "NETWORK")
-        scr.put(x + 1, y + 2, header, theme.LABEL, None, True, maxw=w - 2)
-        top = y + 3
-        if h >= 12:
-            scr.hline(x + 1, top, w - 2, "─", theme.GRID)
-            top += 1
-        summary_rows = 2 if h >= 16 and w >= 60 and rows else 0
-        bottom = y + h - 1 - summary_rows
+        top, bottom, summary_rows = self._table_rows(y, h, w, has_rows=bool(rows), live=True, reserved=reserved)
         visible = max(1, bottom - top)
         self._wifi_page = visible
         index = addresses.index(self._station_selected) if self._station_selected in addresses else 0
         self._wifi_scroll = self._scroll_to(self._wifi_scroll, index, len(rows), visible)
+        self._draw_table_head(x, y, w, h, header, "%d/%d" % (index + 1, len(rows)) if len(rows) > visible else "")
         if not rows:
             scr.put(x + 1, top, "No stations seen yet.", theme.DIM, maxw=w - 2)
             if visible > 1:
@@ -758,22 +869,8 @@ class WorkspaceViews:
             width = max(1, w - 2)
             scr.put(x + 1, bottom, clean_text(join_fit(head, width, " · "), 240), theme.VALUE, maxw=width)
             scr.put(x + 1, bottom + 1, clean_text(join_fit(tail, width, " · "), 240), theme.TEXT, maxw=width)
-        position = "%d/%d" % (index + 1, len(rows)) if rows and len(rows) > visible else ""
-        heard = sum(1 for row in rows if row.get("heard"))
-        channel = ""
-        if not held and self._station_selected:
-            chosen = next((row for row in rows if row["mac"] == self._station_selected), None)
-            if chosen and chosen.get("mhz"):
-                channel = frequency_channel(int(chosen["mhz"]))[1]
 
-        def footer(wide):
-            return [position, "%d heard, %d only addressed" % (heard, len(rows) - heard) if wide else "%d heard" % heard,
-                    "Enter details", hold_hint(held, channel, wide), "Tab " + _tab_target("stations")]
-
-        scr.put(x + 1, y + h - 1, fit_variants(([footer(True)] if w >= 60 else []) + [footer(False)], w - 2),
-                theme.DIM, maxw=w - 2)
-
-    def _draw_handshakes(self, x, y, w, h, aps, clients, handshakes, held=False):
+    def _draw_handshakes(self, x, y, w, h, aps, clients, handshakes, reserved=0):
         """EAPOL exchanges. Enter shows the nonce, MIC, key data and PMKID."""
         scr = self.scr
         rows = self._handshake_rows(handshakes)
@@ -791,21 +888,16 @@ class WorkspaceViews:
             header = "%-8s %-17s %-16s %4s  %s" % ("STATE", "STATION", "NETWORK", "AGE", "MESSAGES")
         else:
             header = "%-8s %-17s  %s" % ("STATE", "STATION", "NETWORK")
-        scr.put(x + 1, y + 2, header, theme.LABEL, None, True, maxw=w - 2)
-        top = y + 3
-        if h >= 12:
-            scr.hline(x + 1, top, w - 2, "─", theme.GRID)
-            top += 1
-        summary_rows = 2 if h >= 16 and w >= 60 and rows else 0
-        bottom = y + h - 1 - summary_rows
+        top, bottom, summary_rows = self._table_rows(y, h, w, has_rows=bool(rows), live=True, reserved=reserved)
         visible = max(1, bottom - top)
         self._wifi_page = visible
         index = keys.index(self._handshake_selected) if self._handshake_selected in keys else 0
         self._wifi_scroll = self._scroll_to(self._wifi_scroll, index, len(rows), visible)
+        self._draw_table_head(x, y, w, h, header, "%d/%d" % (index + 1, len(rows)) if len(rows) > visible else "")
         if not rows:
             scr.put(x + 1, top, "No EAPOL frames heard yet.", theme.DIM, maxw=w - 2)
             if visible > 1:
-                scr.put(x + 1, top + 1, "A handshake is visible only while its channel is heard. t holds one channel.",
+                scr.put(x + 1, top + 1, "A handshake is visible only while its channel is heard; hold one with t.",
                         theme.DIM, maxw=w - 2)
         now = time.time()
         shown = rows[self._wifi_scroll:self._wifi_scroll + visible]
@@ -866,20 +958,6 @@ class WorkspaceViews:
             width = max(1, w - 2)
             scr.put(x + 1, bottom, clean_text(join_fit(head, width, " · "), 240), theme.VALUE, maxw=width)
             scr.put(x + 1, bottom + 1, clean_text(join_fit(tail, width, " · "), 240), theme.TEXT, maxw=width)
-        position = "%d/%d" % (index + 1, len(rows)) if rows and len(rows) > visible else ""
-        complete = sum(1 for row in rows if row.get("state") == "4-way")
-        channel = ""
-        if not held and self._handshake_selected in keys:
-            chosen = rows[index]
-            if chosen.get("mhz"):
-                channel = frequency_channel(int(chosen["mhz"]))[1]
-
-        def footer(wide):
-            return [position, "%d 4-way, %d total" % (complete, len(rows)) if wide else "%d EAPOL" % len(rows),
-                    "Enter details", hold_hint(held, channel, wide), "Tab networks"]
-
-        scr.put(x + 1, y + h - 1, fit_variants(([footer(True)] if w >= 60 else []) + [footer(False)], w - 2),
-                theme.DIM, maxw=w - 2)
 
     # ------------------------------------------------------------ Bluetooth
     def _draw_bluetooth(self, x, y, w, h, devices, status, packets):
@@ -975,10 +1053,11 @@ class WorkspaceViews:
             if bars:
                 scr.put(x + w - 10, row, level_bar(rssi), fg if selected else
                         theme.LIME if age < 3 else theme.DIM, bg)
+        # What the list is, not how to use it: the key bar names the controls.
         position = "%d/%d" % (index + 1, len(rows)) if rows and len(rows) > visible else ""
         scr.put(x + 1, y + h - 1, fit_variants(
-            ([[position, "Enter details", "advertisers only; private addresses change"]] if w >= 80 else [])
-            + [[position, "Enter details", "advertisers only"]], w - 2), theme.DIM, maxw=w - 2)
+            ([[position, "advertisers only; private addresses change"]] if w >= 60 else [])
+            + [[position, "advertisers only"]], w - 2), theme.DIM, maxw=w - 2)
 
     # ------------------------------------------------------------- spectrum
     @staticmethod

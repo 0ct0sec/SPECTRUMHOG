@@ -684,7 +684,11 @@ class RouteViewTests(unittest.TestCase):
         self.assertIn("| `F3` | Next receiver |", reference)
         self.assertIn("AC1200 WIFI", reference)
         self.assertIn("Hold / hop channel", reference)
-        self.assertIn("Scan with AC1200", reference)
+        # The companion's Wi-Fi is one list, W; scanning and the scope are inside it.
+        self.assertIn("| `W` | Wi-Fi networks |", reference)
+        self.assertIn("| aps | `r` | Scan again | Run another AC1200 scan", reference)
+        self.assertIn("| aps | `S` | Scan scope |", reference)
+        self.assertNotIn("`U`", reference)
         for _, context in helptext.reference_contexts(AC1200_MONITOR_PROFILE, receiver_profiles=ROUTES):
             for action in actions.eligible_actions(context):
                 for key in action.keys:

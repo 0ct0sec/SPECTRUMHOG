@@ -142,15 +142,17 @@ class WorkspaceViewTests(unittest.TestCase):
     def test_network_table_shows_what_each_network_advertises(self):
         text = self.text(self.app())
         self.assertIn("WI-FI NETWORKS", text)
-        self.assertIn("HOPPING  2 networks  3 stations", text)
-        self.assertIn("2 networks | 3 stations | 42 frames/s | 2.4 GHz 1  5 GHz 1", text)
+        self.assertIn("═ HOPPING ═╗", text)
+        self.assertIn("Networks 2  Stations 3  Handshakes 0 | 2.4 GHz 1  5 GHz 1 | 42 frames/s", text)
         self.assertIn("LISTENING on ch 100 (5500 MHz) - 2.4 and 5 GHz, hopping 41 channels", text)
         self.assertRegex(text, r"02:aa:bb:cc:00:01  5500  100  -52   80  WPA2/3   Wi-Fi 6 +2  hangar")
         self.assertRegex(text, r"02:aa:bb:cc:00:02  2437    6  -80   20  Open     11b +0  cafe")
         # The highlighted network's own summary, without opening anything.
         self.assertIn("hangar · WPA2/3 PMF capable WPS · Wi-Fi 6 2x2", text)
         self.assertIn("reports 4 stations, 20% airtime · 2 stations seen (1 heard) · up 2d 00h · PL", text)
-        self.assertIn("Enter details | t holds ch 100 | Tab stations | S scope", text)
+        # The controls are in the key bar and nowhere inside the frame.
+        self.assertIn("Enter details  Space pause  t hold  Tab stations  S scope", text.splitlines()[-1])
+        self.assertNotIn("Enter details", "\n".join(text.splitlines()[:-1]))
         self.assertIn("frames via dumpcap", text)
 
     def test_tab_lists_stations_and_enter_explains_one(self):
@@ -217,8 +219,9 @@ class WorkspaceViewTests(unittest.TestCase):
         app.engine.cmds.queue.clear()
         app.state.survey_band, app.state.survey_channel = 5, 100
         text = self.text(app)
-        self.assertIn("HOLDING ch 100 (5500 MHz) - t resumes hopping", text)
-        self.assertIn("HOLD  2 networks", text)
+        self.assertIn("HOLDING ch 100 (5500 MHz) - the hop is stopped", text)
+        self.assertIn("t resume", text.splitlines()[-1])
+        self.assertIn("═ HOLD ═╗", text)
         app.handle_key("t")
         self.assertEqual(list(app.engine.cmds.queue), [("wifi_select", (0,))])
 
@@ -272,7 +275,8 @@ class WorkspaceViewTests(unittest.TestCase):
         text = self.text(app)
         self.assertIn("WI-FI SURVEY", text)
         self.assertRegex(text, r"5500  100  -52   80  WPA2/3   Wi-Fi 6 +4\*  hangar")   # reported, not seen
-        self.assertIn("Enter details | t scans ch 100 (5500 MHz) | W list  S settings", text)
+        self.assertIn("Enter details  t this ch  r rescan  S scope", text.splitlines()[-1])
+        self.assertNotIn("W list", text)
         app.handle_key("TAB")
         self.assertEqual(app._wifi_view, "networks")
         self.assertIn("snapshot session", app.toast)

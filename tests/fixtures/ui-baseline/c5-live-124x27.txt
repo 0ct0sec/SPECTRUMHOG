@@ -24,4 +24,4 @@
 ║                                                                                                                          ║
 ╚══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╝
  Fixture receiver │ fixture-v1                          25 fps │ 80 MS/s 1024-pt x4 │ bw wide │ 12 kB/s │ 41.5°C │ ui 0 fps
- ←→ tune  f mhz  Space pause  s sig  o ch  W list  S scan  g/G gain  a agc  b bw  r rate  n fft  v avg  t cont  V iso
+ ←→ tune  f mhz  Space pause  s sig  o ch  W list  S scope  g/G gain  a agc  b bw  r rate  n fft  v avg  t cont  V iso

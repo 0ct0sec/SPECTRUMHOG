@@ -5,13 +5,15 @@
 The module attributes are the active palette: ``apply`` rebinds them, and
 ``theme.NAME`` read while drawing follows the selected theme. Nothing may
 keep a colour from import time (a default argument, a module constant); a
-cache that holds colours registers with ``on_change``.
+cache that holds colours registers with ``on_change``. The module ends by
+applying ``DEFAULT``, so an import already has the default theme's colours.
 """
 import os
 from pathlib import Path
 
 # RGB tuples. Names describe use, not hue, so a theme swap is one edit. The
-# values below are the neon theme; every theme defines the same slots.
+# values below are the neon theme, collected into NEON further down; every
+# theme defines the same slots.
 BG = (6, 4, 14)                 # near-black with a blue tint
 PANEL_BG = (10, 6, 24)
 TEXT = (212, 208, 230)
@@ -144,8 +146,9 @@ DOS_CYAN = dict(
                  (1.0, (240, 244, 228))],
 )
 
-DEFAULT = "neon"
-THEMES = {"neon": ("Neon", NEON), "dos-cyan": ("DOS cyan", DOS_CYAN)}
+# The default comes first: F9 walks the themes in this order.
+DEFAULT = "dos-cyan"
+THEMES = {"dos-cyan": ("DOS cyan", DOS_CYAN), "neon": ("Neon", NEON)}
 NAMES = tuple(THEMES)
 current = DEFAULT
 _listeners = []
@@ -201,8 +204,7 @@ def write_saved(name, path=None):
     path.write_text(name + "\n", encoding="utf-8")
 
 
-WATERFALL = gradient(WATERFALL_STOPS, steps=48)
-TRACE_LUT = gradient(TRACE_STOPS, steps=24)
+apply(DEFAULT)
 
 # Glyphs
 DOUBLE = {"tl": "╔", "tr": "╗", "bl": "╚", "br": "╝", "h": "═", "v": "║", "lt": "╠", "rt": "╣"}

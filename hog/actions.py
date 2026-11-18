@@ -60,8 +60,13 @@ class Snapshot:
         return native_wifi(self.profile, self.wifi_enabled)
 
     @property
-    def scan_on_enter(self):
-        return scan_on_enter(self.profile, self.wifi_enabled)
+    def card_scans(self):
+        return card_scans(self.profile, self.wifi_enabled)
+
+    @property
+    def companion(self):
+        """The AC1200 scans beside this receiver; its Wi-Fi lives in the W panel."""
+        return self.wifi_enabled and self.profile.key not in ("ac1200", "mediatek")
 
     @property
     def list_view(self):
@@ -105,9 +110,10 @@ def list_view(profile, mode):
     return profile.key == "ac1200" or (profile.key == "mediatek" and mode in ("WIFI", "BLE"))
 
 
-def scan_on_enter(profile, wifi_enabled=False):
-    """The stock driver surveys: Enter on a network scans its channel instead
-    of tuning a spectrum. Labels and the panel itself both ask here."""
+def card_scans(profile, wifi_enabled=False):
+    """The AC1200's stock driver does the scanning, as the receiver itself or
+    as the companion: its networks are scanned and inspected, never tuned as
+    a spectrum. The settings panel and the network list both ask here."""
     return wifi_enabled or profile.key == "ac1200"
 
 
@@ -393,15 +399,28 @@ def _receiver_next(app, key):
     app._post_receiver_next()
 
 
-def _survey(app, key):
+def _scan(app, key):
+    """Order one passive scan with the saved scope."""
     if app.state.wifi_enabled:
         app.engine.post("wifi_scan")
         app.say("AC1200 scan requested")
     elif app.state.profile.monitor_hop:
-        app._post_mode("WIFI")
+        app._post_mode("WIFI")      # the live table listens; there is no scan to order
     else:
         app._post_mode("WIFI")
         app.say("Wi-Fi survey running...")
+
+
+def _open_wifi(app, key):
+    """The Wi-Fi mode key. A receiver whose Wi-Fi view is a table shows it and
+    orders nothing there: r is the table's scan. The C5 has no such view, so
+    its key runs the survey."""
+    state = app.state
+    if not state.wifi_enabled and state.profile.key in ("ac1200", "mediatek"):
+        if app._input_mode() != "WIFI":
+            app._post_mode("WIFI")
+        return
+    _scan(app, key)
 
 
 def _radio_status(app, key):
@@ -582,6 +601,20 @@ def _receiver(c):
 def _survey_view(c):
     """The AC1200 network table; the companion's list lives in its panel."""
     return main(c) and c.list_view and c.mode != "BLE"
+
+
+def _scan_table(c):
+    """The table of a card that looks by scanning; a monitor table listens instead."""
+    return _survey_view(c) and not c.profile.monitor_hop
+
+
+def _wifi_list(c):
+    """A network list over a spectrum: the C5's survey, or the AC1200 companion's."""
+    return main(c) and not c.list_view and (not c.aio or c.wifi_enabled)
+
+
+def _scope_label(c):
+    return "Listen scope" if c.profile.monitor_hop else "Scan scope"
 
 
 def _bluetooth_view(c):
@@ -785,31 +818,35 @@ MAIN_ACTIONS = (
               footer=(hint("Up/Dn", "select", lambda c: -1 if c.map_mode and c.width < 74 else 0, _aircraft),)),
     ActionDef("aircraft.close", ("ESC",), "Aircraft", 19, "Return to live spectrum",
               "Leave aircraft reception and return to live spectrum.", _mode("LIVE"), eligible=_aircraft, visible=never),
+    # Wi-Fi: one key for each verb, the same wherever the verb exists. 5 is the
+    # mode key and is named once, in the header; r scans again; S sets the
+    # scope; t narrows to the highlighted row's channel and back; Enter opens
+    # details; W is the list over a spectrum, never over the table itself.
     ActionDef("survey.run", ("5",), "Wi-Fi", 0,
-              lambda c: "Wi-Fi live monitor" if c.profile.monitor_hop else "Run Wi-Fi survey",
+              lambda c: "Wi-Fi live monitor" if c.profile.monitor_hop else
+              "Wi-Fi networks" if c.list_view else "Run Wi-Fi survey",
               lambda c: "Show the networks and stations the monitor receiver is hearing now; it hops until held."
-              if c.profile.monitor_hop else "Run a passive scan using the saved survey settings.", _survey,
+              if c.profile.monitor_hop else
+              "Show the network table. Coming back from Bluetooth scans once; r scans again."
+              if c.list_view else "Run a passive scan using the saved survey settings.", _open_wifi,
               eligible=lambda c: main(c) and "WIFI" in c.profile.modes,
-              visible=lambda c: main(c) and not c.aio, active=lambda c: c.mode == "WIFI", launch=True,
-              footer=(hint("5", lambda c: "live" if c.profile.monitor_hop else "scan", 0,
-                           lambda c: main(c) and c.profile.key == "ac1200" and c.mode != "BLE"),)),
-    ActionDef("wifi.scan", ("U",), "Wi-Fi", 0, "Run AC1200 survey",
-              "Scan with AC1200 while AIO spectrum, audio or aircraft reception continues.", _survey,
-              eligible=lambda c: main(c) and c.wifi_enabled,
-              visible=lambda c: main(c) and c.wifi_enabled, launch=True,
-              footer=(hint("U", "scan", 0, lambda c: main(c) and c.wifi_enabled),)),
-    ActionDef("survey.settings", ("S",), "Wi-Fi", 1,
-              lambda c: "Listen scope" if c.profile.monitor_hop else "Wi-Fi survey settings",
-              lambda c: "Wi-Fi survey is unavailable on AIO v2." if c.aio and not c.wifi_enabled else
+              visible=lambda c: main(c) and not c.aio, active=lambda c: c.mode == "WIFI", launch=True),
+    ActionDef("wifi.rescan", ("r",), "Wi-Fi", 1, "Scan again",
+              "Run a passive scan with the saved scope; the table keeps the last scan until this one completes.",
+              _scan, eligible=_scan_table, visible=_scan_table,
+              footer=(hint("r", "rescan", 5, _scan_table),)),
+    ActionDef("survey.settings", ("S",), "Wi-Fi", 2,
+              lambda c: _scope_label(c) if c.workspace or c.wifi_enabled else "Wi-Fi survey settings",
+              lambda c: "Wi-Fi survey is unavailable on AIO v2." if c.aio else
               "Choose the band, channel and dwell the receiver hops. One channel holds it there."
               if c.profile.monitor_hop else
               "Choose band, channel and dwell; Enter starts a scan.", panel("survey"),
-              eligible=_ordinary,
-              visible=lambda c: main(c) and (not c.aio or (c.wifi_enabled and c.mode != "ADSB")),
-              footer=(hint("S", lambda c: "scope" if c.profile.monitor_hop else "settings" if c.native_wifi else "scan",
-                           lambda c: 5 if c.mode == "WIFI" else 6,
-                           lambda c: (_spectrum(c) and not c.aio and not c.audio) or
-                           (main(c) and c.native_wifi and c.mode != "ADSB")),)),
+              # Beside an AIO the companion's scope is set from its list (W, then
+              # S): S alone is the aircraft statistics there in ADS-B.
+              eligible=lambda c: _ordinary(c) and not (c.aio and c.wifi_enabled),
+              visible=lambda c: main(c) and not c.aio,
+              footer=(hint("S", "scope", lambda c: 5.5 if c.list_view else 5 if c.mode == "WIFI" else 6,
+                           lambda c: _survey_view(c) or (_spectrum(c) and not c.aio and not c.audio)),)),
     ActionDef("wifi.select", ("UP", "DOWN", "PGUP", "PGDN", "HOME", "END"), "Wi-Fi", 3, "Select network",
               "Move through the listed networks; Page keys move a screen, Home/End choose the ends.",
               lambda app, key: app._wifi_select(key), eligible=_survey_view, visible=never,
@@ -819,13 +856,15 @@ MAIN_ACTIONS = (
               lambda app, key: app._open_wifi_details(), eligible=_survey_view, visible=never,
               footer=(hint("Enter", "details", 2, _survey_view),)),
     ActionDef("wifi.hold", ("t",), "Wi-Fi", 5,
-              lambda c: "Hold / hop channel" if c.profile.monitor_hop else "Scan selected channel",
+              lambda c: "Hold / hop channel" if c.profile.monitor_hop else
+              "Scan all channels again" if c.survey_channel else "Scan this channel only",
               lambda c: "Keep the frame receiver on the highlighted row's channel so its stations fill in; t again resumes hopping."
               if c.profile.monitor_hop else
-              "Request a passive scan of the highlighted network's channel; the list keeps the saved scan until it completes.",
+              "Narrow the scan to the highlighted network's channel and scan it; t again scans the whole scope. "
+              "The table keeps the last scan until the new one completes.",
               lambda app, key: app._scan_selected_wifi(), eligible=_survey_view, visible=_survey_view,
-              footer=(hint("t", lambda c: ("resume" if c.survey_channel else "hold") if c.profile.monitor_hop else "scan ch",
-                           3, _survey_view),)),
+              footer=(hint("t", lambda c: ("resume" if c.survey_channel else "hold") if c.profile.monitor_hop else
+                           "all ch" if c.survey_channel else "this ch", 3, _survey_view),)),
     ActionDef("wifi.view", ("TAB",), "Wi-Fi", 6, "Networks / stations / handshakes",
               "Cycle the table through access points, stations and EAPOL handshakes (needs frame capture).",
               lambda app, key: app._wifi_toggle_view(), eligible=_survey_view,
@@ -844,14 +883,16 @@ MAIN_ACTIONS = (
               "Start the passive Bluetooth scan again after an error.",
               post("bluetooth_retry"), eligible=_bluetooth_view, visible=_bluetooth_view,
               footer=(hint("r", "rescan", 3, _bluetooth_view),)),
-    ActionDef("survey.networks", ("W",), "Wi-Fi", 2, "Wi-Fi networks",
+    ActionDef("survey.networks", ("W",), "Wi-Fi", 2.5, "Wi-Fi networks",
               lambda c: "Wi-Fi survey is unavailable on AIO v2." if c.aio and not c.wifi_enabled else
-              "Inspect the last survey; Enter scans the selected network's channel." if c.scan_on_enter else
+              "List the AC1200's networks. In the list r scans again, S sets the scope, t scans one channel "
+              "and Enter opens a network's details." if c.wifi_enabled else
               "Inspect the last survey; Enter tunes a network.", panel("aps"),
-              visible=lambda c: main(c) and (not c.aio or c.wifi_enabled),
-              footer=(hint("W", "list", lambda c: 4 if c.mode == "WIFI" else 5,
-                           lambda c: not (c.profile.monitor_hop and c.list_view and c.mode == "WIFI") and
-                           ((_spectrum(c) and not c.aio and not c.audio) or (main(c) and c.native_wifi))),)),
+              # A table receiver's own view is this list; it has no panel of it.
+              eligible=lambda c: main(c) and not c.list_view,
+              visible=_wifi_list,
+              footer=(hint("W", lambda c: "wifi" if c.companion else "list", lambda c: 4 if c.mode == "WIFI" else 5,
+                           lambda c: _wifi_list(c) and (c.wifi_enabled or (_spectrum(c) and not c.audio))),)),
     ActionDef("channels", ("o",), "Wi-Fi", 3, "Channel occupancy",
               lambda c: "Wi-Fi channel occupancy is unavailable on AIO v2." if c.aio else
               "Compare channel power and eight-second occupancy.", panel("channels"), eligible=_ordinary,
@@ -1134,9 +1175,9 @@ ENTRY_ACTIONS = (
 PANEL_SCROLL_KEYS = ("UP", "DOWN", "PGUP", "PGDN", "HOME", "END")
 
 
-def _monitor_list(context):
-    """The stock monitor card's network list: Enter holds a channel, it does not scan."""
-    return context.owner == "aps" and context.profile.monitor_hop and context.scan_on_enter
+def _companion_list(context):
+    """The AC1200 companion's network list, opened with W over another receiver's view."""
+    return context.owner == "aps" and context.wifi_enabled
 
 
 def _panel_actions():
@@ -1206,17 +1247,14 @@ def _panel_actions():
               panel_footer=(panel_hint("Enter", "run", 1, when=owners("features")),)),
         ActionDef("list.tune", ("ENTER",), "Receiver", 0,
                   lambda c: "Close empty panel" if not c.has_selection else
-                  "Hold selected channel" if _monitor_list(c) else
-                  "Scan selected channel" if c.scan_on_enter and c.owner == "aps" else "Tune selected row",
+                  "Network details" if _companion_list(c) else "Tune selected row",
                   lambda c: "Return to the underlying view; this list has no selected row." if not c.has_selection else
-                  "Keep the frame receiver on this channel and close the list." if _monitor_list(c) else
-                  "Run a passive scan on the selected network's frequency and close the panel."
-                  if c.scan_on_enter and c.owner == "aps" else "Tune the frozen selected signal, network or channel and close the panel.",
+                  "Open everything the scan decoded about the selected network; Esc returns to this list."
+                  if _companion_list(c) else "Tune the frozen selected signal, network or channel and close the panel.",
                   lambda app, key: app.panel.tune(), eligible=owners("signals", "aps", "channels"), visible=never,
               panel_footer=(panel_hint("Enter", lambda c: "tune" if c.has_selection else "close", 1, 1, owners("signals")),
                             panel_hint("Enter", lambda c: "close" if not c.has_selection else
-                                       "hold" if _monitor_list(c) else
-                                       "scan channel" if c.scan_on_enter and c.owner == "aps" else "tune",
+                                       "details" if _companion_list(c) else "tune",
                                        0, when=owners("aps", "channels")),)),
         ActionDef("signal.info", ("i",), "Spectrum", 0, "Carrier type evidence",
                   "Inspect the selected signal's measured evidence; return to the same list.",
@@ -1239,18 +1277,21 @@ def _panel_actions():
                   "Toggle the receiver's indicator LED.", post("led_toggle"),
                   eligible=lambda c: c.owner == "radio" and c.profile.key == "c5", visible=never,
               panel_footer=(panel_hint("l", "LED", 1, 1, lambda c: c.owner == "radio" and c.profile.key == "c5"),)),
-        ActionDef("radio.survey", ("S",), "Wi-Fi", 2, "Survey settings",
-                  "Open the saved survey settings.", lambda app, key: app.open_overlay("survey"),
-                  eligible=lambda c: c.owner == "radio" and c.wifi, visible=never,
-              panel_footer=(panel_hint("S", "survey", 2, 2, lambda c: c.owner == "radio" and c.wifi),)),
-        ActionDef("wifi.scan.panel", ("U", "5"), "Wi-Fi", 2, "Scan again",
-                  "Run another AC1200 scan; the AIO receiver keeps its current mode.", _survey,
-                  eligible=lambda c: c.owner == "aps" and c.wifi_enabled, visible=never,
-              panel_footer=(panel_hint("U", "scan", 1, when=lambda c: c.owner == "aps" and c.wifi_enabled),)),
-        ActionDef("wifi.settings.panel", ("S",), "Wi-Fi", 3, "Survey settings",
-                  "Choose the AC1200 scan scope without changing AIO reception.", panel("survey"),
-                  eligible=lambda c: c.owner == "aps" and c.wifi_enabled, visible=never,
-              panel_footer=(panel_hint("S", "settings", 2, 2, lambda c: c.owner == "aps" and c.wifi_enabled),)),
+        ActionDef("wifi.scan.panel", ("r",), "Wi-Fi", 1, "Scan again",
+                  "Run another AC1200 scan with the saved scope; the other receiver keeps its current mode.", _scan,
+                  eligible=_companion_list, visible=never,
+              panel_footer=(panel_hint("r", "rescan", 2, when=_companion_list),)),
+        ActionDef("wifi.channel.panel", ("t",), "Wi-Fi", 2,
+                  lambda c: "Scan all channels again" if c.survey_channel else "Scan this channel only",
+                  "Narrow the AC1200 scan to the selected network's channel and scan it; t again scans the whole scope.",
+                  lambda app, key: app.panel.scan_channel(),
+                  eligible=lambda c: _companion_list(c) and (c.has_selection or bool(c.survey_channel)), visible=never,
+              panel_footer=(panel_hint("t", lambda c: "all ch" if c.survey_channel else "this ch", 1, 3,
+                                       lambda c: _companion_list(c) and (c.has_selection or bool(c.survey_channel))),)),
+        ActionDef("wifi.settings.panel", ("S",), "Wi-Fi", 3, "Scan scope",
+                  "Choose the AC1200 scan's band, channel and dwell without changing the other receiver.", panel("survey"),
+                  eligible=_companion_list, visible=never,
+              panel_footer=(panel_hint("S", "scope", 3, 2, _companion_list),)),
         ActionDef("survey.control", ("b", "d", "LEFT", "RIGHT"), "Wi-Fi", 0, "Survey settings",
                   "b cycles bands; Left/Right choose a channel; d cycles dwell time.",
                   lambda app, key: app.engine.post("survey_control", key), eligible=owners("survey"), visible=never,
@@ -1335,12 +1376,12 @@ def available(action, context):
 
 ROUTED_LIST_ACTIONS = frozenset(("receiver.next", "panorama.default", "panorama.next"))
 LIST_VIEW_ACTIONS = frozenset((
-    "survey.run", "survey.settings", "survey.networks", "survey.control", "survey.start",
+    "survey.run", "wifi.rescan", "survey.settings", "survey.control", "survey.start",
     "wifi.select", "wifi.details", "wifi.hold", "wifi.view", "mode.ble", "ble.select", "ble.details",
-    "ble.retry", "radio", "radio.refresh", "radio.survey", "log", "help", "quit", "quit.global", "menu",
+    "ble.retry", "radio", "radio.refresh", "log", "help", "quit", "quit.global", "menu",
     "elrs", "elrs.connect", "elrs.disconnect", "elrs.bind",
     "panel.close", "panel.dismiss", "panel.scroll", "menu.close", "menu.group",
-    "menu.select", "menu.activate", "list.tune",
+    "menu.select", "menu.activate",
 ))
 
 

@@ -84,7 +84,7 @@ class UiLayoutRegressions(unittest.TestCase):
                     for hint in ("r refresh", "Esc close", "↑↓"):
                         self.assertIn(hint, text)
                     self.assertEqual("l LED" in text, profile.key == "c5")
-                    self.assertEqual("S survey" in text, profile.key == "c5" and width > 40)
+                    self.assertNotIn("S survey", text)   # the scope is opened from the view, not from here
                     app.handle_key("r")
                     self.assertEqual(app.engine.cmds.get_nowait(), ("radio_status", ()))
                     app.handle_key("l")
@@ -155,7 +155,7 @@ class UiLayoutRegressions(unittest.TestCase):
         app.state.mode = "LIVE"
         app.draw()
         text = app.scr.dump_text()
-        for hint in ("h Help", "q Quit", "f mhz", "g/G gain", "a agc", "r rate", "c cap", "W list", "S scan"):
+        for hint in ("h Help", "q Quit", "f mhz", "g/G gain", "a agc", "r rate", "c cap", "W list", "S scope"):
             self.assertIn(hint, text)
         app.state.mode = "BLE"
         app.draw()

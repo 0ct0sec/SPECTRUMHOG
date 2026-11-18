@@ -173,8 +173,8 @@ class MapGeometryTests(unittest.TestCase):
     def test_shared_cell_keeps_detail_and_prioritizes_important_features(self):
         # One terminal cell has a single foreground. Even one coast, trail or
         # landmark pixel must retain its ink against a cell of lower-priority detail.
-        colors = ((72, 62, 88), (28, 80, 112), (40, 112, 144), (56, 144, 168),
-                  (60, 82, 72), theme.DIM, theme.PURPLE)
+        colors = (theme.MAP_BORDER, theme.MAP_RIVER, theme.MAP_LAKE, theme.MAP_COAST,
+                  theme.MAP_TRAIL, theme.DIM, theme.PURPLE)
         scr = Screen(out=io.StringIO())
         self.addCleanup(scr.out.close)
         scr.resize((2, 2))
@@ -988,8 +988,11 @@ class OverlayArrowTests(unittest.TestCase):
             aircraft_map.draw(scr, 0, 0, 80, 24, receiver=(0, 0), rows=rows, selected="BBBBBB", radius_nm=50)
         self.assertEqual(len(scr.images), 2)
         selected_payload = scr.images[-1][4]
-        self.assertIn("#4;2;100;90;0", selected_payload)   # yellow ink, full coverage level
-        self.assertIn("#4;2;22;100;8", scr.images[0][4])   # lime for the other plane
+        def full_ink(colour):                               # the palette entry at full coverage
+            return "#4;2;%d;%d;%d" % tuple(round(part * 100 / 255) for part in colour)
+
+        self.assertIn(full_ink(theme.YELLOW), selected_payload)
+        self.assertIn(full_ink(theme.LIME), scr.images[0][4])   # the other plane
         # Without a known cell size there is no pixel geometry to draw with.
         scr = self.screen()
         scr.cell_px = None

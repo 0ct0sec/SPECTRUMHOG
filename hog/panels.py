@@ -350,13 +350,16 @@ class SurveyPanel(Panel):
         return True
 
     def refresh(self):
-        self.view.title = "WI-FI LISTEN SCOPE" if self.app.state.profile.monitor_hop else "PASSIVE WI-FI SURVEY"
+        state = self.app.state
+        self.view.title = ("WI-FI LISTEN SCOPE" if state.profile.monitor_hop else
+                           "WI-FI SCAN SCOPE" if actions.card_scans(state.profile, state.wifi_enabled) else
+                           "PASSIVE WI-FI SURVEY")
         self.view.width = min(self.app.scr.w - 4, 66)
         self.view.lines = self.app._survey_lines()
         self.refresh_footer()
 
     def scan(self):
-        actions._survey(self.app, "ENTER")
+        actions._scan(self.app, "ENTER")
         self.close("action")
 
 
@@ -440,10 +443,20 @@ class ListPanel(Panel):
 
 
 class NetworksPanel(ListPanel):
+    """The network list over a spectrum: the C5's survey, or the AC1200 companion's.
+
+    A receiver whose own view is the network table has no such panel.
+    """
     kind = "aps"
     title = "WI-FI NETWORKS"
     renderer = "_refresh_ap_overlay"
-    validate = SurveyPanel.validate
+
+    @classmethod
+    def validate(cls, app, mhz=None):
+        if app._list_view() or app.state.profile.key == "ac1200":
+            app.say("The table is the network list")
+            return False
+        return SurveyPanel.validate(app, mhz)
 
     def freeze(self):
         with self.app.lock:
@@ -478,17 +491,27 @@ class NetworksPanel(ListPanel):
         return item[1]
 
     def tune(self):
+        """Enter: the C5 tunes to its network; the companion's network opens its details."""
         item = self.selected_item
-        if not actions.scan_on_enter(self.app.state.profile, self.app.state.wifi_enabled):
+        if not self.app.state.wifi_enabled:
             if item is not None:
                 self.app._tune_network(item[1])
             return self.close("action")
-        if item is not None:
+        if item is None:
+            return self.close("action")
+        self.app._open_network_details((item[0], item[1]), parent=self)
+
+    def scan_channel(self):
+        """t: scan only the selected network's channel, or the whole scope again."""
+        with self.app.lock:
+            narrowed = bool(self.app.state.survey_channel)
+        item = self.selected_item
+        if narrowed:
+            self.app.engine.post("wifi_select", 0)
+            self.app.say("Scanning all channels of the scope again")
+        elif item is not None:
             self.app.engine.post("wifi_select", item[1])
-            hopping = self.app.state.profile.monitor_hop
-            self.app.say("Holding %d MHz; t resumes hopping" % item[1] if hopping
-                         else "Passive scan requested at %d MHz" % item[1])
-        self.close("action")
+            self.app.say("Passive scan requested at %d MHz; t scans all channels again" % item[1])
 
 
 class SignalsPanel(ListPanel):
@@ -571,9 +594,23 @@ class DetailPanel(Panel):
         self.view.title = title
         self.lines = lines
 
+    def valid(self):
+        return super().valid() and (self.parent is None or (not self.parent.closed and self.parent.valid()))
+
     def draw(self):
         self.refresh()
         super().draw()
+
+    def on_close(self, reason):
+        # Opened from a list: Esc returns to it, with its selection, as the
+        # signal evidence panel does.
+        if self.parent is None or self.parent.closed:
+            return
+        if reason == "user":
+            self.app.panel = self.parent
+            self.parent.refresh()
+        else:
+            self.parent.close(reason)
 
 
 class AircraftPanel(Panel):

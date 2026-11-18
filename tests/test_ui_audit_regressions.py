@@ -4,6 +4,7 @@
 Every frame is rendered offline from fixed state. No receiver, worker or
 terminal is involved.
 """
+import re
 import time
 import unittest
 
@@ -67,48 +68,73 @@ class AuditCase(unittest.TestCase):
         return app.scr.dump_text().splitlines()
 
     def footer(self, app):
-        """The table's own hint row, inside the frame above its bottom border."""
+        """The last row inside the frame, above its bottom border."""
         return self.rows(app)[app.scr.h - 4].strip("║ ")
+
+    def tabs(self, app):
+        """The first row inside the frame: the tables Tab cycles, then facts about the shown one."""
+        return self.rows(app)[2].strip("║ ")
 
 
 class TableFooterTests(AuditCase):
     SIZES = ((40, 12), (48, 14), (60, 18), (64, 20), (80, 24), (100, 30), (128, 32))
+    TAB = r"(Networks|Stations|Handshakes) \d+"
+    FACT = (r"\d+ frames/s|\d+ heard, \d+ only addressed|\d+ complete \(4-way\)|"
+            r"(2\.4|5|6) GHz \d+(  (5|6) GHz \d+)*")
+    CONTROLS = ("Enter details", "W list", "S settings", "S scope", "t hold", "t resume", "t scans ch",
+                "t scan ch", "Tab stations", "Tab handshakes", "Tab networks", "r rescan")
 
-    def assert_whole_clauses(self, footer, size, view):
-        clauses = footer.split(" | ")
-        self.assertTrue(all(clauses), (size, view, footer))
-        last = clauses[-1]
-        # Each clause is one of the complete wordings; none is a prefix of one.
-        complete = (last in ("Enter details", "W list", "W list  S settings", "S scope", "advertisers only",
-                             "advertisers only; private addresses change", "t hold", "t resume",
-                             "t resumes hopping", "Tab stations", "Tab handshakes", "Tab networks")
-                    or last.endswith(("heard", "only addressed", "EAPOL", "total", "MHz)"))
-                    or last.startswith(("t holds ch ", "t scan ch ")) or "/" in last)
-        self.assertTrue(complete, (size, view, footer))
-
-    def test_workspace_footers_end_on_a_complete_clause_at_every_width(self):
+    def test_tab_rows_keep_whole_tabs_and_whole_facts_at_every_width(self):
         for size in self.SIZES:
             for view in ("networks", "stations", "handshakes"):
                 with self.subTest(size=size, view=view):
                     app = self.app(size=size)
                     app._wifi_view = view
-                    footer = self.footer(app)
-                    self.assertLessEqual(len(footer), size[0] - 4)
-                    self.assert_whole_clauses(footer, size, view)
-                    self.assertIn("Enter details", footer)
-            for profile in (AC1200_PROFILE, AC1200_MONITOR_PROFILE):
-                with self.subTest(size=size, profile=profile.monitor_hop):
-                    self.assert_whole_clauses(self.footer(self.app(profile, size=size)), size, "scan")
-                    self.assert_whole_clauses(self.footer(self.app(profile, "BLE", size=size)), size, "bluetooth")
+                    row = self.tabs(app)
+                    self.assertLessEqual(len(row), size[0] - 4)
+                    row = re.sub(r" +\d+/\d+$", "", row)      # a short view ends this row with the position
+                    tabs, *facts = row.split(" | ")
+                    # Each tab and each fact is complete; none is a prefix of one.
+                    self.assertRegex(tabs, r"^%s(  %s)*$" % (self.TAB, self.TAB))
+                    self.assertIn(view.capitalize(), tabs)          # the shown table is always among them
+                    for fact in facts:
+                        self.assertRegex(fact, "^(%s)$" % self.FACT)
 
-    def test_a_wide_footer_keeps_every_clause_and_a_narrow_one_drops_from_the_end(self):
+    def test_no_table_names_a_control_inside_the_frame(self):
+        for size in self.SIZES:
+            for profile, mode, view in ((AC1200_MONITOR_PROFILE, "WIFI", "networks"),
+                                        (AC1200_MONITOR_PROFILE, "WIFI", "stations"),
+                                        (AC1200_MONITOR_PROFILE, "WIFI", "handshakes"),
+                                        (AC1200_PROFILE, "WIFI", "networks"), (MEDIATEK_PROFILE, "WIFI", "networks"),
+                                        (AC1200_PROFILE, "BLE", "networks"), (AC1200_MONITOR_PROFILE, "BLE", "networks")):
+                with self.subTest(size=size, profile=profile.key, monitor=profile.monitor_hop, mode=mode, view=view):
+                    app = self.app(profile, mode, size=size)
+                    app._wifi_view = view
+                    rows = self.rows(app)
+                    inside = "\n".join(rows[1:-2])
+                    for control in self.CONTROLS:
+                        self.assertNotIn(control, inside)
+                    # The key bar is where they are, and it leads with selection and details.
+                    self.assertTrue(rows[-1].strip().startswith("Up/Dn select  Enter details"), rows[-1])
+                    if mode == "BLE":
+                        self.assertIn(self.footer(app).split(" | ")[-1],
+                                      ("advertisers only", "advertisers only; private addresses change"))
+
+    def test_a_wide_tab_row_keeps_every_fact_and_a_narrow_one_keeps_the_shown_table(self):
         app = self.app(size=(128, 32))
         app._wifi_view = "stations"
-        self.assertEqual(self.footer(app),
-                         "1/24 | 18 heard, 6 only addressed | Enter details | t holds ch 100 | Tab handshakes")
+        self.assertEqual(self.tabs(app),
+                         "Networks 33  Stations 24  Handshakes 14 | 18 heard, 6 only addressed | 42 frames/s")
+        rule = self.rows(app)[5].strip("║ ")
+        self.assertTrue(rule.endswith("─ 1/24 ─"), rule)             # the position is on the rule
+        self.assertEqual(app.scr.cells[2][2 + len(" Networks 33 ")][1:3], (theme.SELECT_FG, theme.SELECT_BG))
+        self.assertEqual(app.scr.cells[2][2][1:3], (theme.CYAN, theme.BG))
         narrow = self.app(size=(40, 12))
         narrow._wifi_view = "stations"
-        self.assertEqual(self.footer(narrow), "1/24 | 18 heard | Enter details")
+        # Too short for the rule and too narrow beside this heading: the position ends the first row.
+        self.assertRegex(self.tabs(narrow), r"^Stations 24  Handshakes 14 +1/24$")
+        narrow._wifi_view = "networks"
+        self.assertTrue(self.rows(narrow)[4].strip("║ ").endswith("SSID             1/33"))
 
     def test_ble_catcher_footer_drops_whole_fields(self):
         for size, expected in (((40, 12), "channel 37 (2402 MHz, hopping)"),
@@ -213,7 +239,7 @@ class TableLayoutTests(AuditCase):
 
 
 class TitleTests(AuditCase):
-    def test_table_title_keeps_its_view_before_the_counts(self):
+    def test_table_title_names_its_view_and_the_badge_only_the_receivers_state(self):
         for size in ((40, 12), (60, 18), (64, 20)):
             for view, name in (("networks", "WI-FI NETWORKS"), ("stations", "WI-FI STATIONS"),
                                ("handshakes", "WI-FI HANDSHAKES")):
@@ -224,8 +250,21 @@ class TitleTests(AuditCase):
                     self.assertIn(" %s " % name, title)
                     self.assertIn(" HOPPING ", title)
                     self.assertNotIn("%s  HOPPING" % name, title)
-        wide = self.rows(self.app(size=(124, 27), many=False))[1]
-        self.assertIn("HOPPING  3 networks  3 stations  2 handshakes", wide)
+        wide_app = self.app(size=(124, 27), many=False)
+        wide = self.rows(wide_app)
+        # However much room there is, the counts are said once, on the table's first row.
+        self.assertTrue(wide[1].rstrip("╗").rstrip().endswith("═ HOPPING ═"), wide[1])
+        self.assertNotIn("networks", wide[1])
+        self.assertIn("Networks 3  Stations 3  Handshakes 2", wide[2])
+        wide_app.state.survey_channel = 100
+        self.assertTrue(self.rows(wide_app)[1].rstrip("╗").rstrip().endswith("═ HOLD ═"))
+        scan = self.app(AC1200_PROFILE, size=(124, 27), many=False)
+        self.assertTrue(self.rows(scan)[1].rstrip("╗").rstrip().endswith("═ IDLE ═"))
+        self.assertIn("3 networks | scanned", self.rows(scan)[2])
+        scan.state.survey_running = True
+        self.assertTrue(self.rows(scan)[1].rstrip("╗").rstrip().endswith("═ SCANNING ═"))
+        scan.state.survey_running, scan.state.connected = False, False
+        self.assertTrue(self.rows(scan)[1].rstrip("╗").rstrip().endswith("═ OFFLINE ═"))
 
     def test_a_border_cell_separates_title_and_badge(self):
         for width in range(24, 70):
@@ -428,12 +467,13 @@ class DialogTests(AuditCase):
         app = self.app(AC1200_PROFILE, size=(80, 24))
         for key in ("DOWN", "DOWN"):
             app.handle_key(key)          # the table's own mark is on its third row
-        app.open_overlay("aps")
+        app.state.log.extend("12:00:%02d event %d" % (index, index) for index in range(40))
+        app.open_overlay("log")
         rows = self.rows(app)
         dialog = [row for row in rows if row.startswith("║") and len(row) > 2 and row[2] in "╔║╚"]
         self.assertGreater(len(dialog), 10)
         self.assertEqual({row[1] for row in dialog}, {" "})
-        self.assertEqual(sum(">" in row for row in rows), 1)       # only the list's own selection
+        self.assertEqual(sum(">" in row for row in rows), 0)       # the table's mark is under the dialog
         # The frame's borders still run to the dialog.
         self.assertTrue(rows[app.scr.h - 3].startswith("╚═╚"), rows[app.scr.h - 3])
 
@@ -441,7 +481,8 @@ class DialogTests(AuditCase):
         for size in ((40, 12), (60, 27), (80, 24)):
             with self.subTest(size=size):
                 app = self.app(AC1200_PROFILE, size=size)
-                app.open_overlay("aps")
+                app.state.log.extend("12:00:%02d event %d" % (index, index) for index in range(40))
+                app.open_overlay("log")
                 app.draw()
                 status = app.scr.cells[app.scr.h - 2]
                 self.assertEqual({cell[2] for cell in status}, {theme.STATUS_BG})
@@ -453,15 +494,20 @@ class DialogTests(AuditCase):
 
     def test_wide_gutter_keeps_the_view_underneath(self):
         app = self.app(AC1200_PROFILE, size=(128, 32))
-        app.open_overlay("aps")
+        app.open_overlay("log")
+        self.assertEqual(app.panel.kind, "log")
         rows = self.rows(app)
         self.assertTrue(any(row.startswith("║>02:aa:bb:cc:00:01") for row in rows))
 
-    def test_key_bar_names_the_listen_scope_like_its_panel(self):
-        bar = self.rows(self.app(size=(124, 27)))[-1]
-        self.assertIn("S scope", bar)
-        self.assertNotIn("S settings", bar)
-        self.assertIn("S settings", self.rows(self.app(AC1200_PROFILE, size=(124, 27)))[-1])
+    def test_key_bar_names_the_scope_like_its_panel(self):
+        for profile, title in ((AC1200_MONITOR_PROFILE, "WI-FI LISTEN SCOPE"), (AC1200_PROFILE, "WI-FI SCAN SCOPE")):
+            with self.subTest(monitor=profile.monitor_hop):
+                app = self.app(profile, size=(124, 27))
+                bar = self.rows(app)[-1]
+                self.assertIn("S scope", bar)
+                self.assertNotIn("S settings", bar)
+                app.handle_key("S")
+                self.assertIn(title, "\n".join(self.rows(app)))
 
 
 if __name__ == "__main__":

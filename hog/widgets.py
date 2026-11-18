@@ -297,7 +297,15 @@ class Waterfall:
         keep = (now - times >= 0) & (now - times <= window_s)
         return self.rows[index[keep]], times[keep]
 
-    def draw(self, scr: Screen, x: int, y: int, w: int, h: int, lo_db: float, hi_db: float):
+    def draw(self, scr: Screen, x: int, y: int, w: int, h: int, lo_db: float, hi_db: float,
+             columns: Optional[np.ndarray] = None):
+        """Paint the newest rows, two per screen line.
+
+        A row is resampled to the width, unless ``columns`` (length ``w``)
+        names the stored column each screen column shows; -1 leaves a column
+        at the floor colour. A view of channels uses it to show one band of
+        the stored row and to give every channel the same whole cells.
+        """
         if w <= 0 or h <= 0 or x >= scr.w or y >= scr.h or x + w <= 0 or y + h <= 0:
             return
         lut = theme.WATERFALL
@@ -306,12 +314,19 @@ class Waterfall:
             lo_db, hi_db = -70.0, 0.0
         span = hi_db - lo_db
         floor = lut[0]
+        if columns is not None:
+            columns = np.asarray(columns, dtype=np.intp)
+            shown = (columns >= 0) & (columns < self.width)
+            source = np.where(shown, columns, 0)
         for line in range(max(0, -y), min(h, scr.h - y)):
             top = self.row_at(2 * line)
             bot = self.row_at(2 * line + 1)
             if top is None:
                 scr.fill(x, y + line, w, 1, " ", floor, floor)
                 continue
+            if columns is not None:
+                top = np.where(shown, top[source], np.nan)
+                bot = np.where(shown, bot[source], np.nan) if bot is not None else None
             if len(top) != w:
                 top = resample_max(top, w)
             if bot is not None and len(bot) != w:

@@ -5,6 +5,8 @@ import contextlib
 import io
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -55,6 +57,16 @@ class ThemeCase(unittest.TestCase):
 
 
 class PaletteTests(ThemeCase):
+    def test_dos_cyan_is_the_default_and_an_import_already_has_its_colours(self):
+        self.assertEqual((theme.DEFAULT, theme.NAMES), ("dos-cyan", ("dos-cyan", "neon")))
+        # A fresh interpreter, so no earlier test has applied a theme.
+        code = ("from hog import theme; import sys; "
+                "sys.exit(0 if (theme.current, theme.CYAN, theme.BG, theme.WATERFALL[-1], theme.TRACE_LUT[0]) == "
+                "('dos-cyan', theme.DOS_CYAN['CYAN'], theme.DOS_CYAN['BG'], "
+                "theme.DOS_CYAN['WATERFALL_STOPS'][-1][1], theme.DOS_CYAN['TRACE_STOPS'][0][1]) else 1)")
+        result = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parent.parent)
+        self.assertEqual(result.returncode, 0)
+
     def test_every_theme_defines_every_slot(self):
         self.assertEqual(theme.NAMES[0], theme.DEFAULT)
         self.assertIn("dos-cyan", theme.NAMES)
@@ -169,7 +181,7 @@ class SwitchTests(ThemeCase):
                     context = actions.Snapshot(profile, mode)
                     listed = [item.identity for _, items in actions.feature_groups(context) for item in items]
                     self.assertNotIn("display.theme", listed)   # a global key, like redraw and quit
-                    self.assertIn("Neon, DOS cyan", actions.resolve(context, "F9").explain(context))
+                    self.assertIn("DOS cyan, Neon", actions.resolve(context, "F9").explain(context))
                     lines = [line for line in helptext.control_lines(context) if isinstance(line, str)]
                     self.assertEqual(sum(line.startswith("F9: Next colour theme.") for line in lines), 1)
 
@@ -246,6 +258,7 @@ class SwitchTests(ThemeCase):
         self.assertEqual(stale, {})
 
     def test_map_caches_are_rebuilt_for_the_new_theme(self):
+        theme.apply("neon")
         ink, cell_px = (200, 200, 200), (10, 22)
 
         def arrow():
@@ -293,10 +306,11 @@ class RememberTests(ThemeCase):
         app = self.app()
         self.assertIsNone(app.theme_path)
         app.handle_key("F9")
-        self.assertEqual((theme.current, list(home.iterdir())), ("dos-cyan", []))
+        self.assertEqual((theme.current, list(home.iterdir())), ("neon", []))
         app.theme_path = home / "spectrumhog" / "theme"
         app.handle_key("F9")
-        self.assertEqual((theme.current, app.theme_path.read_text(), app.toast), ("neon", "neon\n", "Theme: Neon"))
+        self.assertEqual((theme.current, app.theme_path.read_text(), app.toast),
+                         ("dos-cyan", "dos-cyan\n", "Theme: DOS cyan"))
 
     def test_a_failed_save_still_switches_and_says_so(self):
         home = self.config_home()
@@ -304,8 +318,8 @@ class RememberTests(ThemeCase):
         app = self.app()
         app.theme_path = home / "spectrumhog" / "theme"
         app.handle_key("F9")
-        self.assertEqual(theme.current, "dos-cyan")
-        self.assertRegex(app.toast, r"^Theme: DOS cyan \(not saved: .+\)$")
+        self.assertEqual(theme.current, "neon")
+        self.assertRegex(app.toast, r"^Theme: Neon \(not saved: .+\)$")
         self.assertEqual((home / "spectrumhog").read_text(), "a file where the directory belongs")
 
 
@@ -321,8 +335,8 @@ class LaunchTests(ThemeCase):
 
     def test_theme_option_selects_the_theme_for_a_run_without_saving_it(self):
         home = self.config_home()
-        self.run_main("--frames", "1", "--theme", "dos-cyan")
-        self.assertEqual((theme.current, list(home.iterdir())), ("dos-cyan", []))
+        self.run_main("--frames", "1", "--theme", "neon")
+        self.assertEqual((theme.current, list(home.iterdir())), ("neon", []))
         theme.write_saved("dos-cyan")
         app = self.run_main("--theme", "neon", tty=True)
         self.assertEqual((theme.current, theme.read_saved()), ("neon", "dos-cyan"))
@@ -331,19 +345,19 @@ class LaunchTests(ThemeCase):
     def test_terminal_session_starts_in_the_saved_theme(self):
         self.config_home()
         app = self.run_main(tty=True)
-        self.assertEqual((theme.current, app.theme_path), ("neon", theme.saved_path()))
-        theme.write_saved("dos-cyan")
-        self.run_main(tty=True)
-        self.assertEqual(theme.current, "dos-cyan")
-        theme.saved_path().write_text("amber\n")
+        self.assertEqual((theme.current, app.theme_path), ("dos-cyan", theme.saved_path()))
+        theme.write_saved("neon")
         self.run_main(tty=True)
         self.assertEqual(theme.current, "neon")
+        theme.saved_path().write_text("amber\n")
+        self.run_main(tty=True)
+        self.assertEqual(theme.current, "dos-cyan")     # an unknown name falls back to the default
 
     def test_headless_run_neither_reads_nor_writes_the_saved_theme(self):
         self.config_home()
-        theme.write_saved("dos-cyan")
+        theme.write_saved("neon")
         app = self.run_main("--frames", "1")
-        self.assertEqual(theme.current, "neon")
+        self.assertEqual(theme.current, "dos-cyan")
         self.assertNotEqual(app.theme_path, theme.saved_path())
 
     def test_unknown_theme_is_a_usage_error_naming_the_choices(self):

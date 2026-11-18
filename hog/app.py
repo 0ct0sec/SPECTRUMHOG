@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 0ct0 <0ct0sec@users.noreply.github.com>
-"""SPECTRUMHOG terminal application: DOS overlays, neon colours, one engine thread."""
+"""SPECTRUMHOG terminal application: DOS overlays, themed colours, one engine thread."""
 from __future__ import annotations
 
 from collections import deque
@@ -20,8 +20,8 @@ from typing import Optional
 
 import numpy as np
 
-from . import actions, aircraft, aircraft_alerts, aircraft_audio, aircraft_history, aircraft_map, aircraft_map_data, aircraft_stats, aircraft_view, audiorec, carriers, gps, helptext, listen_channels, measure, navigation, power, panels, spectrum_view, theme, ui_controls, video, widgets
-from .ac1200 import busy_summary, frequency_channel
+from . import actions, activity, aircraft, aircraft_alerts, aircraft_audio, aircraft_history, aircraft_map, aircraft_map_data, aircraft_stats, aircraft_view, audiorec, carriers, gps, helptext, listen_channels, measure, navigation, power, panels, spectrum_view, theme, ui_controls, video, widgets
+from .ac1200 import busy_summary, covered_channels
 from .bluetooth import quiet_seconds as bluetooth_quiet_seconds
 from .wifi_monitor import bad_checksum_text
 from .workspace_views import WorkspaceViews, age_text, bw_colours, fit_clauses, join_fit
@@ -157,7 +157,9 @@ class App(WorkspaceViews):
         self._wifi_scroll = 0
         self._wifi_page = 5          # rows the last survey table showed
         self._wifi_table = None      # last drawn table bounds and row identities
+        self._wifi_row_end = 0       # first free column of the table's first row
         self._wifi_view = "networks" # or "stations" or "handshakes"; Tab cycles while frames are captured
+        self._activity = activity.History()  # frames per second by Wi-Fi channel, as waterfall rows
         self._station_selected = None
         self._handshake_selected = None
         self._ble_selected = None    # (address, random) of the highlighted Bluetooth row
@@ -597,7 +599,7 @@ class App(WorkspaceViews):
         with self.lock:
             s = self.state
             band, channel, dwell = s.survey_band, s.survey_channel, s.survey_dwell_ms
-            native = actions.scan_on_enter(s.profile, s.wifi_enabled)
+            native = actions.card_scans(s.profile, s.wifi_enabled)
             hopping = s.profile.monitor_hop
             supported = hopping or "SURVEYCHAN" in (s.wifi_caps if s.wifi_enabled else s.radio_caps)
             connected = s.wifi_connected if s.wifi_enabled else s.connected
@@ -772,7 +774,7 @@ class App(WorkspaceViews):
                           "Wi-Fi bands: %s; %s enabled channels" % (wifi_status.get("bands", "pending"), wifi_status.get("channels", "--")),
                           *(("Wi-Fi chip temperature: %.0f C" % wifi_status["temperature_c"],)
                             if isinstance(wifi_status.get("temperature_c"), (int, float)) else ()),
-                          "U scans, W lists networks, S changes scan settings.",
+                          "W lists its networks; scanning and the scan scope are in that list.",
                           "Wi-Fi scans leave AIO tuning and playback running."]
                 if wifi_error:
                     lines.append("Wi-Fi error: " + clean_text(wifi_error, 300))
@@ -893,7 +895,7 @@ class App(WorkspaceViews):
                                            coverage=self._aircraft_coverage)
         signature = (s.profile.key, s.mode, s.band, s.paused, s.muted, s.peak_hold, s.recording, s.denoise,
                      s.continuous, s.gain is None, s.ble_hop, s.spectrum_style, s.labels,
-                     s.map_mode, s.altitude_colours, s.coverage, s.wifi_enabled)
+                     s.map_mode, s.altitude_colours, s.coverage, s.wifi_enabled, bool(s.survey_channel))
         if signature != self._feature_signature:
             self._feature_catalogue = navigation.feature_groups(
                 s, spectrum_style=s.spectrum_style, labels=s.labels, map_mode=s.map_mode,
@@ -925,7 +927,7 @@ class App(WorkspaceViews):
         if not self.panel.items:
             status = ("No networks observed in the last scan." if self.state.survey_time
                       else "No survey yet.")
-            next_step = "Press U to scan." if self.state.wifi_enabled else "Esc, then 5 to scan."
+            next_step = "r scans with the saved scope." if self.state.wifi_enabled else "Esc, then 5 to scan."
             self.overlay.lines = wrap_lines([status, "", next_step], body_width)
             return
         if body_width >= 55:
@@ -2022,7 +2024,8 @@ class App(WorkspaceViews):
             wifi_handshakes = dict(s.wifi_handshakes)
             wifi_monitor, wifi_hop_mhz = dict(s.wifi_monitor), s.wifi_channel_mhz
             wifi_busy = dict(s.wifi_busy)
-            survey_channel = s.survey_channel
+            wifi_heard, wifi_listen, wifi_tuned = s.wifi_heard, s.wifi_listen, s.wifi_tuned
+            survey_channel, survey_band = s.survey_channel, s.survey_band
             bt_status, lora_summary = dict(s.bt_status), dict(s.lora)
             err, survey_time = s.error, s.survey_time
             survey_running, survey_scope = s.survey_running, s.survey_scope
@@ -2142,12 +2145,10 @@ class App(WorkspaceViews):
         if list_view and mode == "BLE":
             right = "%d device%s" % (len(devices), "" if len(devices) == 1 else "s")
         elif list_view and wifi_monitor:
-            right = ("PAUSED" if paused else "HOLD" if survey_channel else "HOPPING") + (
-                "  %d network%s  %d station%s  %d handshake%s" % (
-                    len(aps), "" if len(aps) == 1 else "s", len(wifi_clients), "" if len(wifi_clients) == 1 else "s",
-                    len(wifi_handshakes), "" if len(wifi_handshakes) == 1 else "s"))
+            # What the receiver is doing. The counts are on the table's first row.
+            right = "PAUSED" if paused else "HOLD" if survey_channel else "HOPPING"
         elif list_view:
-            right = "SCANNING" if survey_running else "%d network%s" % (len(aps), "" if len(aps) == 1 else "s")
+            right = "SCANNING" if survey_running else "IDLE" if connected else "OFFLINE"
         if "HF_DIRECT" in radio_caps and mode == "LIVE" and centre < 28.8 and not paused:
             right = "HF direct"
         if mode == "VTX" and not paused:
@@ -2167,8 +2168,8 @@ class App(WorkspaceViews):
                 right += "  " + chirps
         # Frequency is already in the header. Preserve the workflow and its
         # state before repeating it or the application name. A table's badge
-        # gives up its counts first: the summary row repeats them, while the
-        # title alone says whether these are networks, stations or handshakes.
+        # is its receiver's state, and the Bluetooth list's gives up its count
+        # first: the summary row repeats it.
         compact_title = {"PANO": "PANORAMA", "WIFI": "WI-FI" if list_view else "WI-FI SURVEY",
                          "BLE": "BLUETOOTH" if list_view else "BLE", "VTX": "ANALOG VIDEO", "ADSB": "ADS-B",
                          "FM": "FM AUDIO", "NFM": "NFM VOICE", "AM": "AM VOICE"}.get(mode, mode)
@@ -2185,10 +2186,15 @@ class App(WorkspaceViews):
             self._draw_bluetooth(ix, iy, iw, ih, devices, bt_status, ble_packets)
         elif list_view:
             self._wf_pending = self._wf_pending_time = None
+            # The stock driver's wide tuning listens on every control channel
+            # of its block; the snapshot driver's frame receiver on one.
+            listening = (covered_channels(*wifi_tuned) if profile.key == "ac1200" and wifi_tuned
+                         else (wifi_hop_mhz,) if wifi_hop_mhz else ())
             self._draw_wifi(ix, iy, iw, ih, aps, connected, survey_running, survey_time, survey_scope, err,
                             details=wifi_details, clients=wifi_clients, handshakes=wifi_handshakes,
                             monitor=wifi_monitor, busy=wifi_busy,
-                            hop_mhz=wifi_hop_mhz, held=bool(survey_channel) and profile.monitor_hop)
+                            hop_mhz=wifi_hop_mhz, held=bool(survey_channel) and profile.monitor_hop,
+                            heard=wifi_heard, listen=wifi_listen, listening=listening, scope_band=survey_band)
         elif mode == "BLE":
             self._wf_pending = None
             self._wf_pending_time = None
@@ -2383,66 +2389,6 @@ class App(WorkspaceViews):
         if self._wifi_selected not in identities:
             self._wifi_selected = identities[0] if identities else None
             self._wifi_scroll = 0
-
-    @staticmethod
-    def _wifi_strip_layout(aps, width, selected=None):
-        """Per-channel network counts for the selected or busiest band, or None.
-
-        Returns (band, plan, counts, columns per channel, selected channel).
-        The counts are decoded advertisements per 20 MHz primary channel; they
-        are not channel power, duty cycle or occupancy.
-        """
-        counts = {}
-        for ap in aps:
-            band, channel = frequency_channel(int(ap[1]))
-            if band and channel:
-                counts[(band, channel)] = counts.get((band, channel), 0) + 1
-        if not counts:
-            return None
-        # The highlighted network's band, so its channel is shown among its
-        # neighbours; without a selection, the band with most observations.
-        band = frequency_channel(int(selected[1]))[0] if selected is not None else 0
-        if not any(key[0] == band for key in counts):
-            band = max((2, 5, 6), key=lambda b: (sum(c for (bb, _), c in counts.items() if bb == b), -b))
-        plan = {2: [ch for ch, _, _ in measure.WIFI_24], 5: [ch for ch, _, _ in measure.WIFI_5],
-                6: list(range(1, 234, 4))}[band]
-        available = width - 2 - 8
-        columns = max(1, min(3, available // len(plan)))
-        if columns * len(plan) > available:
-            return None
-        selected_channel = None
-        if selected is not None:
-            sel_band, sel_channel = frequency_channel(int(selected[1]))
-            if sel_band == band:
-                selected_channel = sel_channel
-        return band, plan, {ch: c for (b, ch), c in counts.items() if b == band}, columns, selected_channel
-
-    def _draw_wifi_strip(self, x, y, w, layout):
-        """Two rows: a bar per channel scaled to the busiest channel, then labels."""
-        scr = self.scr
-        band, plan, counts, columns, selected = layout
-        scr.put(x + 1, y, "APs/ch", theme.DIM, maxw=7)
-        scr.put(x + 1, y + 1, {2: "2.4 GHz", 5: "5 GHz", 6: "6 GHz"}[band], theme.DIM, maxw=7)
-        left = x + 1 + 8
-        right = x + w - 1
-        peak = max(counts.values())
-        bar_cells = columns if columns == 1 else columns - 1
-        every = max(1, math.ceil((len(str(plan[-1])) + 1) / columns))
-        label_end = -1
-        for index, channel in enumerate(plan):
-            cx = left + index * columns
-            count = counts.get(channel, 0)
-            colour = theme.CURSOR if channel == selected else theme.LIME
-            if count:
-                glyph = theme.EIGHTHS[max(1, round(count / peak * 8))]
-                for cell in range(bar_cells):
-                    if cx + cell < right:
-                        scr.cell(cx + cell, y, glyph, colour, theme.BG)
-            if index % every == 0 or channel == selected:
-                label = str(channel)
-                if cx >= label_end and cx + len(label) <= right:
-                    scr.put(cx, y + 1, label, colour if channel == selected else theme.DIM, maxw=right - cx)
-                    label_end = cx + len(label) + 1
 
     def _draw_spectrum_area(self, x, y, w, h, mode, band, pano, pano_peak, live, live_peak,
                             pano_f0, pano_f1, live_f0, live_f1, wf_row, aps,
@@ -2804,7 +2750,7 @@ class App(WorkspaceViews):
             self.engine.start()
             cleanup.callback(self.engine.join, timeout=3.0)
             try:
-                if survey and not actions.scan_on_enter(self.state.profile, self.state.wifi_enabled):
+                if survey and not actions.card_scans(self.state.profile, self.state.wifi_enabled):
                     self.engine.post("mode", "WIFI")
                 if not self.headless:
                     cleanup.callback(self._restore_tty)

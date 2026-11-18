@@ -908,7 +908,9 @@ class BadgeHead:
             "SPECTRUMHOG %s on %s" % (VERSION, socket.gethostname()),
             "Receiver: %s" % (snap.device or snap.profile.key),
             "Badge app %s, firmware %s" % (link.get("app", "?"), link.get("fw", "?")),
-            "Badge address %s" % link.get("peer", "?"),
+            # Which network carries the link: hog's own, or an access point both are on.
+            {"own": "Badge %s, hog's own network", "shared": "Badge %s, a shared network"}.get(
+                link.get("net"), "Badge address %s") % link.get("peer", "?"),
             "Wi-Fi signal %s" % ("%d dBm" % link["rssi"] if link.get("rssi") else "not reported"),
             "Pictures shown %d, last in %s" % (link.get("shown", 0),
                                                "%.1f s" % (link["shown_ms"] / 1000) if link.get("shown_ms") else "--"),

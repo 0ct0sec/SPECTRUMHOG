@@ -11,6 +11,8 @@ import importlib.util
 import io
 import json
 import os
+import stat
+import tempfile
 import types
 import unittest
 from pathlib import Path
@@ -140,6 +142,21 @@ CONFIG = 'SSID = ""\nPSK = ""\nCOUNTRY = ""\n'
 
 
 class InstallTests(unittest.TestCase):
+    def setUp(self):
+        # hog's network file is the user's own: the tests keep theirs in a directory of their own.
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        patch = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": home.name})
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.network_file = Path(home.name) / "spectrumhog" / "badge-network.json"
+
+    @staticmethod
+    def config(port):
+        scope = {}
+        exec(port.files["/WIFI_CONFIG.py"].decode(), scope)                # the badge imports it as Python
+        return scope
+
     def test_the_app_and_icon_arrive_whole_and_the_badge_restarts(self):
         port = FakeBadgePort({"/WIFI_CONFIG.py": CONFIG.encode()})
         code, out, err = run(port)
@@ -147,25 +164,78 @@ class InstallTests(unittest.TestCase):
         self.assertTrue(port.interrupted)
         self.assertEqual(port.files[tool.APP_PATH], tool.APP.read_bytes())
         self.assertEqual(port.files[tool.ICON_PATH], tool.ICON.read_bytes())
-        self.assertEqual(port.files["/WIFI_CONFIG.py"], CONFIG.encode())   # not asked to touch it
         self.assertIn("Installed /examples/spectrumhog.py", out)
-        self.assertIn("no Wi-Fi network yet", out)
         self.assertEqual((port.raw, port.resets), (False, 1))              # left the prompt, restarted the badge
         self.assertNotIn("/state/launcher.json", port.files)
+
+    def test_installing_pairs_the_badge_with_hogs_own_network(self):
+        port = FakeBadgePort({"/WIFI_CONFIG.py": CONFIG.encode()})
+        code, out, err = run(port)
+        self.assertEqual((code, err), (0, ""))
+        network = tool.badge_net.load()                                    # made by the first install, and kept
+        self.assertRegex(network.ssid, r"\Ahog-[0-9a-f]{4}\Z")
+        self.assertEqual(len(network.psk), 20)
+        self.assertEqual(stat.S_IMODE(self.network_file.stat().st_mode), 0o600)
+        config = self.config(port)
+        self.assertEqual((config["HOG_NET"], config["HOG_NET_PSK"], config["HOG_NET_IP"], config["HOG_NET_HOST"],
+                          config["HOG_NET_MASK"]),
+                         (network.ssid, network.psk, "10.72.79.2", "10.72.79.1", "255.255.255.0"))
+        self.assertEqual((config["SSID"], config["PSK"]), ("", ""))        # no network of anyone else's is needed
+        self.assertIn("Paired the badge with hog's own network %s, made now: the badge is 10.72.79.2, "
+                      "hog is 10.72.79.1." % network.ssid, out)
+        self.assertNotIn(network.psk, out + err)
+        self.assertNotIn("COUNTRY", out.replace("HOG_NET", ""))            # ... and so no country for one
+        written = port.files["/WIFI_CONFIG.py"]
+        code, out, err = run(port)
+        self.assertEqual((code, port.files["/WIFI_CONFIG.py"]), (0, written))
+        self.assertNotIn("Wrote", out)                                     # paired already: the file is left alone
+        self.assertIn("The badge is paired with hog's own network %s: " % network.ssid, out)
+        self.assertEqual(tool.badge_net.load(), network)
+
+    def test_a_new_network_replaces_the_old_one_on_both_sides(self):
+        port = FakeBadgePort({"/WIFI_CONFIG.py": CONFIG.encode()})
+        run(port)
+        first = tool.badge_net.load()
+        code, out, err = run(port, "--new-network")
+        second = tool.badge_net.load()
+        self.assertEqual(code, 0)
+        self.assertNotEqual(first.psk, second.psk)
+        self.assertEqual(self.config(port)["HOG_NET_PSK"], second.psk)
+        self.assertIn("Paired the badge with hog's own network %s, made now" % second.ssid, out)
+        self.assertNotIn(second.psk, out + err)
+
+    def test_a_network_file_that_cannot_be_read_stops_the_install(self):
+        self.network_file.parent.mkdir(parents=True)
+        self.network_file.write_text('{"ssid": "hog-1a2b", "psk": "short"}')
+        port = FakeBadgePort({"/WIFI_CONFIG.py": CONFIG.encode()})
+        code, out, err = run(port)
+        self.assertEqual(code, 1)
+        self.assertIn("badge-network.json: psk must be 8 to 63 printable ASCII characters", err)
+        self.assertEqual(port.files, {"/WIFI_CONFIG.py": CONFIG.encode()})  # nothing on the badge was changed
+        self.assertEqual(port.resets, 1)                                   # and it runs again
+
+    def test_the_shared_network_can_be_taken_off_again(self):
+        port = FakeBadgePort({"/WIFI_CONFIG.py": b'SSID = "home"\nPSK = "hunter2"\nCOUNTRY = "PL"\n'})
+        code, out, err = run(port, "--forget-wifi")
+        self.assertEqual((code, err), (0, ""))
+        config = self.config(port)
+        self.assertEqual((config["SSID"], config["PSK"], config["COUNTRY"]), ("", "", "PL"))
+        self.assertTrue(config["HOG_NET"])
+        self.assertNotIn("hunter2", out)
 
     def test_wifi_details_are_written_and_the_password_is_never_printed(self):
         port = FakeBadgePort({"/WIFI_CONFIG.py": (CONFIG + "# my note\nEXTRA = 1\n").encode()})
         with mock.patch.dict(os.environ, {"HOG_BADGE_PSK": 'p"a\\ss word'}):
             code, out, err = run(port, "--wifi", "home net", "--country", "pl", "--host", "192.168.50.96")
         self.assertEqual((code, err), (0, ""))
-        scope = {}
-        exec(port.files["/WIFI_CONFIG.py"].decode(), scope)                # the badge imports it as Python
+        scope = self.config(port)
         self.assertEqual((scope["SSID"], scope["PSK"], scope["COUNTRY"], scope["HOG_HOST"], scope["EXTRA"]),
                          ("home net", 'p"a\\ss word', "PL", "192.168.50.96", 1))
         self.assertIn("# my note", port.files["/WIFI_CONFIG.py"].decode())
         self.assertNotIn("ss word", out + err)
-        self.assertIn("Wrote COUNTRY, HOG_HOST, PSK, SSID to WIFI_CONFIG.py.", out)
-        self.assertNotIn("no Wi-Fi network", out)
+        self.assertIn("Wrote COUNTRY, HOG_HOST, HOG_NET, HOG_NET_HOST, HOG_NET_IP, HOG_NET_MASK, HOG_NET_PSK, "
+                      "PSK, SSID to WIFI_CONFIG.py.", out)
+        self.assertEqual(scope["HOG_NET"], tool.badge_net.load().ssid)     # the shared network is an addition
 
     def test_the_password_is_asked_for_without_echo(self):
         port = FakeBadgePort({"/WIFI_CONFIG.py": CONFIG.encode()})
@@ -196,14 +266,27 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(port.files, files)
         self.assertIn("Pimoroni Badger2040W 2MB with RP2040 | 1.23.0", out)
         self.assertIn("Free space: 480 KB", out)
-        self.assertIn("Wi-Fi:      home, password set, country PL", out)
+        self.assertIn("hog's own:  not paired: install to pair the badge with this uConsole", out)
+        self.assertIn("Shared:     home, password set, country PL; hog found by broadcast", out)
         self.assertIn("App:        0.9.0 (differs from this checkout's", out)
-        self.assertIn("hog:        found by broadcast", out)
         self.assertNotIn("hunter2", out)
+        self.assertFalse(self.network_file.exists())                       # looking makes no network either
         port = FakeBadgePort({"/WIFI_CONFIG.py": CONFIG.encode(), tool.APP_PATH: tool.APP.read_bytes()})
         code, out, err = run(port, "--info")
-        self.assertIn("Wi-Fi:      not set", out)
+        self.assertIn("Shared:     no network of anyone else's", out)
         self.assertRegex(out, r"App:        \d+\.\d+\.\d+\n")
+
+    def test_info_says_whether_the_badge_is_paired_with_this_uconsole(self):
+        port = FakeBadgePort({"/WIFI_CONFIG.py": CONFIG.encode()})
+        run(port)
+        network = tool.badge_net.load()
+        code, out, err = run(port, "--info")
+        self.assertIn("hog's own:  %s, the badge at 10.72.79.2, hog at 10.72.79.1" % network.ssid, out)
+        self.assertNotIn(network.psk, out)
+        tool.badge_net.create()                                            # this uConsole's network changed
+        code, out, err = run(port, "--info")
+        self.assertIn("hog's own:  %s, which is not this uConsole's (%s): install again to pair"
+                      % (network.ssid, tool.badge_net.load().ssid), out)
 
     def test_remove_deletes_the_app(self):
         port = FakeBadgePort({tool.APP_PATH: b"x", tool.ICON_PATH: b"y", "/examples/clock.py": b"z"})
@@ -238,7 +321,9 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(repl.run("print(6*7)"), "42\r\n")
 
     def test_options_that_make_no_sense_are_refused(self):
-        for arguments in (("--country", "Poland"), ("--remove", "--run"), ("--remove", "--wifi", "x")):
+        for arguments in (("--country", "Poland"), ("--remove", "--run"), ("--remove", "--wifi", "x"),
+                          ("--remove", "--new-network"), ("--forget-wifi", "--wifi", "x"),
+                          ("--info", "--new-network")):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 tool.main(list(arguments), port=FakeBadgePort())
 

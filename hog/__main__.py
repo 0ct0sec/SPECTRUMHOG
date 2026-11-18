@@ -42,6 +42,14 @@ def tcp_port(text):
     return value
 
 
+def badge_access_point(text):
+    from .badge_net import interface_argument
+    try:
+        return interface_argument(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("use auto, off or a Wi-Fi interface such as wlan0") from None
+
+
 def device_serial(text):
     if not text:
         raise argparse.ArgumentTypeError("use a non-empty USB serial number")
@@ -180,9 +188,14 @@ def main(argv=None):
     ap.add_argument("--video-port", type=tcp_port, metavar="PORT",
                     help="serve fresh C5 video for Fusion Console at http://127.0.0.1:PORT/video.mjpg (requires Pillow)")
     ap.add_argument("--badge", nargs="?", const=BADGE_PORT, type=tcp_port, metavar="PORT",
-                    help="serve a Pimoroni Badger 2040 W on the Wi-Fi network as a second, e-paper head: "
+                    help="serve a Pimoroni Badger 2040 W over Wi-Fi as a second, e-paper head: "
                          "spectrum, audio channel and aircraft views drawn by hog, buttons sent back "
                          "(TCP and UDP port, default: %d; see badger/README.md)" % BADGE_PORT)
+    ap.add_argument("--badge-ap", type=badge_access_point, metavar="auto|off|IFACE",
+                    help="with --badge: hog's own Wi-Fi network for the badge, so that the two need no access "
+                         "point of anyone else's. auto (default): on a Wi-Fi radio that has no network; "
+                         "IFACE: on that interface, which leaves its network until hog exits; off: none. "
+                         "A headless run (--frames) starts it only when this option is given")
     ap.add_argument("--wifi-interface", type=path_argument, metavar="IFACE",
                     help="AC1200 interface; survey companion and switchable receiver on AIO v2/C5, standalone on ac1200; "
                          "required exact adapter for experimental mediatek snapshots")
@@ -272,7 +285,7 @@ def main(argv=None):
         listing = "--list-wifi" if a.list_wifi else "--list-devices"
         conflicts = (("--radio", a.radio not in ("auto", "ac1200" if a.list_wifi else "aiov2")),
                      ("--video-port", a.video_port is not None), ("--vtx-width", a.vtx_width != 256),
-                     ("--badge", a.badge is not None),
+                     ("--badge", a.badge is not None), ("--badge-ap", a.badge_ap is not None),
                      ("--elrs", a.elrs), ("--elrs-port", a.elrs_port is not None),
                      ("--elrs-transport", a.elrs_transport is not None),
                      ("--elrs-baud", a.elrs_baud is not None),
@@ -436,6 +449,12 @@ def main(argv=None):
             ap.error("--monitor needs a detected AC1200 interface; check --list-wifi")
     # The card this session named or found; receivers and readers open it later.
     wifi_name = a.wifi_interface or detected_wifi
+    if a.badge_ap is not None and a.badge is None:
+        ap.error("--badge-ap belongs to the badge link; add --badge")
+    if (a.badge_ap not in (None, "auto", "off") and a.badge_ap == wifi_name
+            and (selected in ("ac1200", "mediatek") or companion or wifi_route)):
+        ap.error("--badge-ap %s: that interface is this session's Wi-Fi receiver; "
+                 "add --no-wifi or name another interface" % a.badge_ap)
     if selected == "ac1200" or companion:
         from .ac1200 import validate_survey
     if selected == "ac1200":
@@ -688,6 +707,29 @@ def main(argv=None):
             ap.error("--badge: cannot listen on port %d: %s" % (a.badge, exc.strerror or exc))
         badge_server.start()
         app.engine.log("Badge server listening on port %d" % badge_server.port)
+    badge_network = None
+    # hog's own network for the badge. A headless run is a check or a dump:
+    # it puts an access point on the air only when told to.
+    badge_ap = a.badge_ap or ("off" if a.frames is not None else "auto")
+    if a.badge is not None and badge_ap != "off":
+        from . import badge_net
+        try:
+            network = badge_net.load()
+        except badge_net.NetworkError as exc:
+            network = None
+            app.engine.log("Badge network: %s" % exc)
+        else:
+            if network is None:
+                app.engine.log("Badge network not started: no badge is paired (tools/badger_install.py)")
+        if network is not None:
+            # A card hog listens with is never chosen by itself: scanning
+            # and monitor mode would take the access point down.
+            from .ac1200 import list_devices as wifi_receivers
+            receivers = {device.interface for device in wifi_receivers()}
+            badge_network = badge_net.BadgeNetwork(network, interface=badge_ap,
+                                                   exclude=receivers | ({wifi_name} if wifi_name else set()),
+                                                   log=app.engine.log)
+            badge_network.start()
     try:
         app.run(frames=a.frames, dump=a.dump, fps=a.fps, survey=a.survey)
     except OSError as exc:
@@ -696,6 +738,8 @@ def main(argv=None):
     except KeyboardInterrupt:
         return 130
     finally:
+        if badge_network is not None:
+            badge_network.close()               # the radio goes back to what it was doing
         if badge_server is not None:
             badge_server.close()
     return 0

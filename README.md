@@ -1627,10 +1627,11 @@ The spectrum receivers restore their gain and bandwidth after reconnect.
 A command the C5 firmware rejects is shown and does not reconnect.
 
 The start screen shows the SPECTRUMHOG mark over the name for a moment: a
-hog with the peaks of a spectrum on its back. A terminal with sixel
-graphics (foot on the uConsole) draws the picture's own pixels with smooth
-edges; any other draws it in sextant cells, six pixels to a cell. The hog
-takes the text colour of the selected theme.
+hog with the peaks of a spectrum on its back and their trace drawn over
+them. A terminal with sixel graphics (foot on the uConsole) draws the
+picture's own pixels with smooth edges; any other draws it in sextant
+cells, six pixels to a cell. The hog takes the text colour of the selected
+theme.
 The mark is as tall as the screen has rows to spare, 8 to 14; a terminal
 with fewer than 21 rows shows the name alone. The first key ends the start
 screen and is acted on. `F4` shows the mark again in the About panel, with

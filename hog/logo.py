@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The SPECTRUMHOG mark: a hog with the peaks of a spectrum on its back.
+"""The SPECTRUMHOG mark: a hog with the peaks of a spectrum on its back, their trace over them.
 
 The picture is the project's own logo and is kept as its pixels, in
 hog/data/logo.png: two tones, the ground and the hog. NOTICE says where it
@@ -36,6 +36,7 @@ CELL_ASPECT = 2.0                   # a terminal cell's height over its width, w
 BADGE_BOX = (120, 100)              # the room for the mark on the badge's start screen, width by height
 ICON_SIZE = 52                      # Badger OS draws a launcher icon this size
 ICON_BOX = (44, 36)                 # the room for the mark on that icon
+ICON_SHARE = 0.45                   # the icon lights a pixel that the hog covers this much of
 
 _SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
@@ -229,14 +230,17 @@ def icon() -> np.ndarray:
     """The badge launcher's icon: the mark on a dark tile with cut corners, 0 black and 1 white.
 
     The launcher's page is white, so the tile carries the dark ground the
-    mark is drawn for.
+    mark is drawn for. A pixel of the icon is about a pixel of the
+    drawing, and the trace, one pixel thick, covers under half of each of
+    two pixels where it lies across them: a pixel is lit from
+    ``ICON_SHARE`` of it, which keeps the trace in one piece.
     """
     tile = np.ones((ICON_SIZE, ICON_SIZE), dtype=np.uint8)
     tile[2:-2, 2:-2] = 0
     for row, column in ((2, 2), (2, -3), (-3, 2), (-3, -3)):
         tile[row, column] = 1
     width, height = fit(*ICON_BOX)
-    mark = bitmap(height, width)
+    mark = (share(height, width) >= ICON_SHARE).astype(np.uint8)
     top, left = (ICON_SIZE - mark.shape[0]) // 2, (ICON_SIZE - mark.shape[1]) // 2
     tile[top:top + mark.shape[0], left:left + mark.shape[1]] |= mark
     return tile

@@ -810,11 +810,13 @@ class MarkLines(list):
 def mark_lines(lines: Sequence, room: int, gap: int = 2, cell_px=None, page: Optional[int] = None) -> MarkLines:
     """Overlay lines with the hog mark: beside the text where `room` columns hold both.
 
-    The text is wrapped to its column. A panel too narrow for a column of
-    text beside the mark has the mark above it, and one narrower than the
-    mark, or with a `page` of fewer rows than the mark is high, has the
-    text alone. The hog takes the overlay's text colour. `cell_px` is the
-    terminal's cell size, which sets the mark's width.
+    The text is wrapped to its column, `gap` columns from the mark; the gap
+    narrows to one column where that keeps the text its least width. A
+    panel too narrow for a column of text beside the mark has the mark
+    above it, and one narrower than the mark, or with a `page` of fewer
+    rows than the mark is high, has the text alone. The hog takes the
+    overlay's text colour. `cell_px` is the terminal's cell size, which
+    sets the mark's width.
     """
     def wrapped(width):
         result = []
@@ -827,6 +829,7 @@ def mark_lines(lines: Sequence, room: int, gap: int = 2, cell_px=None, page: Opt
         return result
 
     cols = logo.columns(MARK_ROWS, cell_px)
+    gap = max(1, min(gap, room - cols - _MARK_TEXT[0]))
     column = min(_MARK_TEXT[1], room - cols - gap)
     result = MarkLines()
     if column < _MARK_TEXT[0] or (page is not None and page < MARK_ROWS):

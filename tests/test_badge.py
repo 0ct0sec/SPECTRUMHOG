@@ -13,9 +13,11 @@ import socket
 import struct
 import threading
 import time
+import types
 import unittest
 import zlib
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -654,6 +656,15 @@ class MenuTests(unittest.TestCase):
         head.key(bp.BUTTON_A)
         self.assertIsNone(head.overlay)
 
+    def test_about_names_the_network_the_link_runs_on(self):
+        state, engine, head = session()
+        for net, peer, line in (("own", "10.72.79.2", "Badge 10.72.79.2, hog's own network"),
+                                ("shared", "192.168.150.200", "Badge 192.168.150.200, a shared net")):
+            head.link.update(app="1.3.0", fw="1.23.0", peer=peer, net=net)
+            self.choose(head, "About")
+            self.assertEqual(read(head.frame(), 76, 42, 35), line)          # 35 characters stand beside the mark
+            head.key(bp.BUTTON_A)
+
     def test_about_keeps_long_names_inside_the_box(self):
         state, engine, head = session()
         state.device = "A receiver with a name far longer than the column beside the mark"
@@ -674,14 +685,26 @@ class FakeBadge:
     class Stop(Exception):
         pass
 
-    def __init__(self, port, *, rtc=False, host="", state=None):
+    def __init__(self, port, *, rtc=False, host="", state=None, own="", shared="testnet", on=None):
         self.port, self.rtc, self.host = port, rtc, host
         self.started = time.monotonic()
         self.shown, self.texts, self.held, self.slept = [], [], set(), []
         self.splashes = []
         self.state, self.saves = dict(state or {}), 0
-        self.wifi = True
+        self.own, self.shared = own, shared                                # hog's network and the shared one
+        self.on = shared if on is None else on                             # the network the radio is on
+        self.air = {shared}                                                # the networks on the air
+        self.looks, self.joins = [], []
+        self.own_address = "127.0.0.1"                                     # where hog is on its own network
         self.stop = False
+
+    @property
+    def wifi(self):
+        return bool(self.on)
+
+    @wifi.setter
+    def wifi(self, connected):
+        self.on = (self.shared or self.own) if connected else ""
 
     def now(self):
         return int((time.monotonic() - self.started) * 1000)
@@ -720,17 +743,32 @@ class FakeBadge:
     def text(self, title, detail):
         self.texts.append((title, detail))
 
+    def own_network(self):
+        return self.own
+
+    def own_host(self):
+        return self.own_address, self.port
+
     def wifi_name(self):
-        return "testnet"
+        return self.shared
 
     def wifi_connected(self):
-        return self.wifi
+        return bool(self.on)
 
-    def wifi_join(self, timeout_ms):
-        return self.wifi
+    def wifi_on(self):
+        return self.on
+
+    def wifi_heard(self, name, looks):
+        self.looks.append((name, looks))
+        return name in self.air
+
+    def wifi_join(self, name, timeout_ms):
+        self.joins.append(name)
+        self.on = name if name in self.air else ""
+        return bool(self.on)
 
     def wifi_problem(self):
-        return "network testnet not found"
+        return "network %s not found" % (self.joins[-1] if self.joins else self.shared)
 
     def rssi(self):
         return -48
@@ -1043,14 +1081,7 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(sum(" connected (app " in line for line in self.log), 2)
 
     def test_the_start_screen_names_the_network_and_is_not_redrawn_to_say_it_again(self):
-        hal = FakeBadge(self.server.port)
-        hal.wifi = False
-
-        def join(timeout_ms):
-            hal.wifi = True
-            return True
-
-        hal.wifi_join = join
+        hal = FakeBadge(self.server.port, on="")
         badge = app.Badge(hal)
 
         def run():
@@ -1064,6 +1095,7 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(hal.splashes, ["Joining Wi-Fi testnet"])
         self.assertEqual(hal.texts, [])                                    # e-paper: one screen, then the picture
         self.assertEqual(hal.shown[0][1], bp.FULL)                         # which clears the start screen whole
+        self.assertEqual((hal.joins, hal.looks), (["testnet"], []))        # one network: nothing to look for first
 
     def test_a_failure_replaces_the_start_screen_at_once(self):
         self.server.close()
@@ -1077,8 +1109,8 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(hal.texts[0][0], "No link to hog")
 
     def test_no_network_says_so(self):
-        hal = FakeBadge(self.server.port)
-        hal.wifi = False
+        hal = FakeBadge(self.server.port, on="")
+        hal.air = set()
         badge = app.Badge(hal)
         with self.assertRaises(app.LinkError) as raised:
             badge.connect()
@@ -1086,16 +1118,117 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(hal.texts, [("Joining Wi-Fi", "testnet")])
 
     def test_a_badge_without_a_network_says_how_to_give_it_one(self):
-        hal = FakeBadge(self.server.port)
-        hal.wifi, hal.wifi_name = False, lambda: ""
-        hal.wifi_join = lambda timeout_ms: self.fail("tried to join although no network is named")
+        hal = FakeBadge(self.server.port, shared="", on="")
+        hal.wifi_join = lambda name, timeout_ms: self.fail("tried to join although no network is named")
         badge = app.Badge(hal)
         badge.wait = lambda milliseconds: None
         badge.run(cycles=2)
         self.assertEqual(hal.splashes, [""])                               # nothing to join: the mark alone
         self.assertEqual(len(hal.texts), 1)                                # said once, not redrawn every try
-        self.assertEqual(hal.texts[0][0], "Wi-Fi is not set up")
-        self.assertIn("tools/badger_install.py --wifi NAME --country CODE", hal.texts[0][1])
+        self.assertEqual(hal.texts[0][0], "Not paired with hog")
+        self.assertIn("tools/badger_install.py --run", hal.texts[0][1])
+
+    # ------------------------------------------------- hog's own network
+    def own(self, **options):
+        """A badge paired with hog's network; nothing joined yet."""
+        options.setdefault("shared", "")
+        hal = FakeBadge(self.server.port, own="hog-1a2b", on="", **options)
+        hal.air = {"hog-1a2b"}
+        hal.discover = lambda port: self.fail("searched for hog on hog's own network")
+        return hal
+
+    def test_hogs_own_network_is_joined_and_hog_is_not_searched_for(self):
+        hal = self.own()
+        badge = app.Badge(hal)
+
+        def run():
+            with contextlib.suppress(FakeBadge.Stop):
+                badge.run()
+
+        thread = threading.Thread(target=run, daemon=True)
+        self.addCleanup(self.stop, hal, thread, badge)
+        thread.start()
+        self.assertTrue(self.wait(lambda: hal.shown))
+        self.assertEqual(hal.splashes, ["Looking for hog-1a2b"])
+        self.assertEqual((hal.looks, hal.joins), ([("hog-1a2b", 2)], ["hog-1a2b"]))
+        self.assertEqual(hal.texts, [])
+        self.assertTrue(self.wait(lambda: self.head.link.get("net")))
+        self.assertEqual(self.head.link["net"], "own")
+
+    def test_a_badge_on_a_shared_network_says_so(self):
+        hal, badge = self.badge()
+        self.assertTrue(self.wait(lambda: self.head.link.get("net")))
+        self.assertEqual(self.head.link["net"], "shared")
+
+    def test_hogs_own_network_comes_first_when_both_are_on_the_air(self):
+        hal = self.own(shared="testnet")
+        hal.air = {"hog-1a2b", "testnet"}
+        badge = app.Badge(hal)
+        self.addCleanup(badge.close)
+        badge.greet()
+        badge.connect()
+        self.assertEqual(hal.splashes, ["Looking for hog-1a2b or testnet"])
+        self.assertEqual((badge.net, hal.joins), ("own", ["hog-1a2b"]))
+
+    def test_the_shared_network_serves_while_hogs_own_is_not_on_the_air(self):
+        hal = self.own(shared="testnet")
+        hal.air = {"testnet"}
+        hal.discover = FakeBadge.discover.__get__(hal)                     # on a shared network hog is searched for
+        badge = app.Badge(hal)
+        self.addCleanup(badge.close)
+        badge.connect()
+        self.assertEqual((badge.net, hal.looks, hal.joins), ("shared", [("hog-1a2b", 2)], ["testnet"]))
+
+    def test_a_badge_on_the_shared_network_moves_over_when_hogs_own_has_come_up(self):
+        hal = self.own(shared="testnet")
+        hal.on, hal.air = "testnet", {"testnet"}
+        hal.discover = FakeBadge.discover.__get__(hal)
+        badge = app.Badge(hal)
+        self.addCleanup(badge.close)
+        badge.connect()
+        self.assertEqual((badge.net, hal.joins, hal.on), ("shared", [], "testnet"))     # looked, and stayed
+        badge.close()
+        hal.air = {"testnet", "hog-1a2b"}
+        hal.discover = lambda port: self.fail("searched for hog on hog's own network")
+        badge.connect()
+        self.assertEqual((badge.net, hal.joins, hal.on), ("own", ["hog-1a2b"], "hog-1a2b"))
+        badge.close()
+        badge.connect()                                                    # on hog's network: no look, no join
+        self.assertEqual((len(hal.looks), hal.joins), (2, ["hog-1a2b"]))
+
+    def test_a_paired_badge_says_when_hogs_network_is_not_on_the_air(self):
+        hal = self.own()
+        hal.air = set()
+        badge = app.Badge(hal)
+        with self.assertRaises(app.LinkError) as raised:
+            badge.connect()
+        self.assertEqual(str(raised.exception), "hog's network hog-1a2b is not on the air (start hog with --badge)")
+        self.assertEqual(hal.joins, [])                                    # no long wait for what is not there
+
+    def test_a_network_that_refuses_the_badge_is_followed_by_the_other(self):
+        hal = self.own(shared="testnet")
+        hal.air = {"testnet"}
+        hal.wifi_heard = lambda name, looks: True                          # heard, but it will not let the badge in
+        hal.discover = FakeBadge.discover.__get__(hal)
+        badge = app.Badge(hal)
+        self.addCleanup(badge.close)
+        badge.connect()
+        self.assertEqual((badge.net, hal.joins), ("shared", ["hog-1a2b", "testnet"]))
+
+    def test_a_radio_that_cannot_look_joins_to_find_out(self):
+        hal = self.own()
+        hal.wifi_heard = lambda name, looks: None
+        badge = app.Badge(hal)
+        self.addCleanup(badge.close)
+        badge.connect()
+        self.assertEqual((badge.net, hal.joins), ("own", ["hog-1a2b"]))
+
+    def test_a_badge_that_woke_for_one_picture_looks_once(self):
+        hal = self.own(rtc=True)
+        badge = app.Badge(hal)
+        self.addCleanup(badge.close)
+        badge.connect()
+        self.assertEqual(hal.looks, [("hog-1a2b", 1)])
 
     def test_a_configured_address_skips_the_search(self):
         hal, badge = self.badge(host="127.0.0.1")
@@ -1235,6 +1368,173 @@ class OwnScreenTests(unittest.TestCase):
                          ["SPECTRUMHOG badge " + app.VERSION, "No link to hog", "hog went silent",
                           "A and C together leave the app"])
         self.assertTrue(display.levels[:18].all() and not display.levels[18:].any())   # the bar, and no mark
+
+
+class FakeWlan:
+    """The badge's Wi-Fi radio as MicroPython 1.23 presents it (network.WLAN on a Pico W)."""
+
+    def __init__(self, networks):
+        self.networks = networks                    # name -> (password, the address its DHCP gives, or None)
+        self.calls = []
+        self.joined, self.code = "", 0
+        self.dhcp, self.address = True, ("0.0.0.0", "255.255.255.0", "192.168.0.1", "8.8.8.8")
+        self.deaf = False
+
+    def active(self, on):
+        self.calls.append(("active", on))
+
+    def config(self, *names, **settings):
+        if names == ("ssid",):
+            return self.joined
+        self.calls.append(("config", settings))
+
+    def scan(self):
+        self.calls.append(("scan",))
+        if self.deaf:
+            raise OSError(5)
+        return [(name.encode(), bytes(6), 6, -40, 5, 1) for name in self.networks]
+
+    def _given(self):
+        """DHCP runs by itself while it is on; a fixed address stays whatever the network."""
+        given = self.networks[self.joined][1]
+        if self.dhcp:
+            self.address = ((given, "255.255.255.0", "192.168.50.1", "192.168.50.1") if given else
+                            ("0.0.0.0",) + self.address[1:])
+
+    def connect(self, name, password):
+        self.calls.append(("connect", name, password))
+        known = self.networks.get(name)
+        if known is None:
+            self.code = -2
+        elif known[0] != password:
+            self.code = -3
+        else:
+            self.joined, self.code = name, 2
+            self._given()
+
+    def disconnect(self):
+        self.calls.append(("disconnect",))
+        self.joined, self.code = "", 0
+
+    def isconnected(self):
+        return bool(self.joined) and self.address[0] != "0.0.0.0"
+
+    def status(self):
+        return 3 if self.isconnected() else self.code
+
+    def ifconfig(self, *arguments):
+        if not arguments:
+            return self.address
+        self.calls.append(("ifconfig", arguments[0]))
+        if arguments[0] == "dhcp":
+            self.dhcp = True
+            if not self.networks[self.joined][1]:                          # the address it had stays meanwhile
+                raise OSError("timeout waiting for DHCP to get IP address")
+            self._given()
+        else:
+            self.dhcp, self.address = False, tuple(arguments[0])
+
+
+class RadioTests(unittest.TestCase):
+    """The badge's own Wi-Fi code, against a radio that behaves as MicroPython's does."""
+    OWN = ("ifconfig", ("10.72.79.2", "255.255.255.0", "10.72.79.1", "10.72.79.1"))
+
+    def setUp(self):
+        clock = types.SimpleNamespace(ticks_ms=lambda: int(time.monotonic() * 1000),
+                                      ticks_diff=lambda later, earlier: later - earlier,
+                                      sleep_ms=lambda milliseconds: None)
+        patch = mock.patch.object(app, "time", clock)                      # MicroPython's time, for this file alone
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def hardware(self, **lines):
+        config = dict(SSID="home", PSK="hunter2hunter2", COUNTRY="PL", HOG_NET="hog-1a2b",
+                      HOG_NET_PSK="pw-of-hogs-network", HOG_NET_IP="10.72.79.2", HOG_NET_HOST="10.72.79.1",
+                      HOG_NET_MASK="255.255.255.0")
+        config.update(lines)
+        hardware = app.Hardware.__new__(app.Hardware)                      # no badge: the radio and its settings
+        hardware.config = types.SimpleNamespace(**config)
+        hardware.display = types.SimpleNamespace(keepalive=lambda: None)
+        hardware.wlan = FakeWlan({"hog-1a2b": ("pw-of-hogs-network", None), "home": ("hunter2hunter2", "192.168.50.63")})
+        hardware._on = hardware._tried = ""
+        return hardware
+
+    def test_hogs_network_is_joined_with_the_fixed_address_and_no_address_is_asked_for(self):
+        hardware = self.hardware()
+        self.assertEqual((hardware.own_network(), hardware.wifi_name()), ("hog-1a2b", "home"))
+        self.assertTrue(hardware.wifi_join("hog-1a2b", 1000))
+        calls = hardware.wlan.calls
+        self.assertLess(calls.index(self.OWN), calls.index(("connect", "hog-1a2b", "pw-of-hogs-network")))
+        self.assertNotIn(("ifconfig", "dhcp"), calls)
+        self.assertEqual(hardware.wlan.ifconfig()[0], "10.72.79.2")
+        self.assertEqual((hardware.wifi_on(), hardware.wifi_connected()), ("hog-1a2b", True))
+        self.assertEqual(hardware.own_host(), ("10.72.79.1", 47873))
+
+    def test_a_shared_network_gives_the_address_as_before(self):
+        hardware = self.hardware()
+        self.assertTrue(hardware.wifi_join("home", 1000))
+        self.assertEqual([call for call in hardware.wlan.calls if call[0] in ("ifconfig", "connect", "disconnect")],
+                         [("connect", "home", "hunter2hunter2")])          # the join the badge was verified with
+        self.assertEqual((hardware.wlan.ifconfig()[0], hardware.wifi_on()), ("192.168.50.63", "home"))
+
+    def test_moving_from_hogs_network_to_a_shared_one_asks_for_an_address_again(self):
+        hardware = self.hardware()
+        self.assertTrue(hardware.wifi_join("hog-1a2b", 1000))
+        del hardware.wlan.calls[:]
+        self.assertTrue(hardware.wifi_join("home", 1000))
+        moves = [call for call in hardware.wlan.calls if call[0] in ("ifconfig", "connect", "disconnect")]
+        self.assertEqual(moves, [("disconnect",), ("connect", "home", "hunter2hunter2"), ("ifconfig", "dhcp")])
+        self.assertEqual((hardware.wlan.ifconfig()[0], hardware.wifi_on()), ("192.168.50.63", "home"))
+        # ... and back: the fixed address again, and no address service.
+        del hardware.wlan.calls[:]
+        self.assertTrue(hardware.wifi_join("hog-1a2b", 1000))
+        self.assertIn(self.OWN, hardware.wlan.calls)
+        self.assertEqual(hardware.wlan.ifconfig()[0], "10.72.79.2")
+
+    def test_a_shared_network_that_gives_no_address_is_not_joined(self):
+        hardware = self.hardware()
+        hardware.wlan.networks["home"] = ("hunter2hunter2", None)
+        self.assertTrue(hardware.wifi_join("hog-1a2b", 1000))
+        self.assertFalse(hardware.wifi_join("home", 1000))
+        self.assertEqual(hardware.wlan.calls[-2:], [("ifconfig", "dhcp"), ("disconnect",)])
+        self.assertEqual(hardware.wifi_on(), "")                           # not left there with hog's address
+
+    def test_a_look_says_whether_hogs_network_is_on_the_air(self):
+        hardware = self.hardware()
+        self.assertIs(hardware.wifi_heard("hog-1a2b", 2), True)
+        self.assertEqual(hardware.wlan.calls.count(("scan",)), 1)          # heard: one look is enough
+        del hardware.wlan.networks["hog-1a2b"], hardware.wlan.calls[:]
+        self.assertIs(hardware.wifi_heard("hog-1a2b", 2), False)
+        self.assertEqual(hardware.wlan.calls.count(("scan",)), 2)          # one look can miss a network
+        self.assertEqual(hardware.wlan.calls[0], ("active", True))         # the radio is on before it looks
+        hardware.wlan.deaf = True
+        self.assertIsNone(hardware.wifi_heard("hog-1a2b", 2))
+
+    def test_a_refusal_names_the_network_and_what_to_do(self):
+        hardware = self.hardware(HOG_NET_PSK="an-old-password-of-hogs")
+        self.assertFalse(hardware.wifi_join("hog-1a2b", 1000))
+        self.assertEqual(hardware.wifi_problem(), "hog's network hog-1a2b: wrong password; install again")
+        self.assertEqual(hardware.wifi_on(), "")
+        del hardware.wlan.networks["home"]
+        self.assertFalse(hardware.wifi_join("home", 1000))
+        self.assertEqual(hardware.wifi_problem(), "network home not found")
+
+    def test_a_restarted_app_asks_the_radio_which_network_it_is_still_on(self):
+        hardware = self.hardware()
+        hardware.wlan.connect("home", "hunter2hunter2")                    # joined before the app started again
+        self.assertEqual(hardware.wifi_on(), "home")
+        hardware._on = ""
+        hardware.wlan.config = lambda *names: (_ for _ in ()).throw(ValueError("unknown config param"))
+        self.assertEqual(hardware.wifi_on(), "?")                          # some network: left for a known one
+        hardware.wlan.disconnect()
+        self.assertEqual(hardware.wifi_on(), "")
+
+    def test_a_badge_is_paired_only_with_every_line_of_hogs_network(self):
+        for missing in ("HOG_NET", "HOG_NET_PSK", "HOG_NET_IP", "HOG_NET_HOST"):
+            self.assertEqual(self.hardware(**{missing: ""}).own_network(), "", missing)
+        hardware = self.hardware()
+        hardware.config = None                                             # no WIFI_CONFIG.py at all
+        self.assertEqual((hardware.own_network(), hardware.wifi_name()), ("", ""))
 
 
 class CommandLineTests(unittest.TestCase):

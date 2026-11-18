@@ -2,15 +2,24 @@
 """SPECTRUMHOG remote head for the Pimoroni Badger 2040 W.
 
 Copy this file to the badge as /examples/spectrumhog.py (tools/badger_install.py
-does it) and start it from the launcher. It joins the Wi-Fi network named in
-WIFI_CONFIG.py, finds a hog started with --badge on that network, shows the
-pictures hog sends and reports the buttons. hog draws everything; this file
-only connects, shows, reports and sleeps, and draws its own start screen
-while there is no hog to draw one. A and C together leave the app.
+does it) and start it from the launcher. It joins the Wi-Fi network that a
+hog started with --badge puts on the air for it, shows the pictures hog
+sends and reports the buttons. hog draws everything; this file only
+connects, shows, reports and sleeps, and draws its own start screen while
+there is no hog to draw one. A and C together leave the app.
 
-Optional lines in WIFI_CONFIG.py:
+The installer writes hog's network into WIFI_CONFIG.py:
 
-    HOG_HOST = "192.168.1.20"     # skip the search for hog
+    HOG_NET = "hog-1a2b"          # hog's own network and its password
+    HOG_NET_PSK = "..."
+    HOG_NET_IP = "10.72.79.2"     # the badge's address on it: fixed, nobody hands addresses out
+    HOG_NET_HOST = "10.72.79.1"   # hog's address on it: nothing to search for
+
+Optional lines there, for an access point of someone else's that hog and
+the badge are both on; it is used while hog's own network is not on the air:
+
+    SSID = "..."                  # with PSK and COUNTRY, as Badger OS itself uses them
+    HOG_HOST = "192.168.1.20"     # skip the search for hog on that network
     HOG_PORT = 47873
 
 The protocol is hog/badge_proto.py's; the tests run this file under CPython
@@ -39,7 +48,7 @@ try:
 except ImportError:
     from ubinascii import unhexlify
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 PROTO = 1
 PORT = 47873
 WIDTH, HEIGHT = 296, 128
@@ -79,6 +88,7 @@ SILENCE_MS = 20000                      # hog says something every five seconds
 LONG_MS = 700                           # A, B or C held this long is a long press
 REPEAT_DELAY_MS, REPEAT_MS = 500, 300   # UP and DOWN repeat while held
 QUIET_MS = 10000                        # a lost link is retried this long before the screen says so
+JOIN_MS = 20000                         # how long a network is given to let the badge in
 
 
 class LinkError(Exception):
@@ -225,6 +235,7 @@ class Badge:
         self.screen = ""                # the words on the display, or "" for a picture
         self.woke_by_rtc = hal.woke_by_rtc()
         self.host = None
+        self.net = ""                   # the network the link runs on: "own" (hog's) or "shared"
 
     # ------------------------------------------------------------- status
     def greet(self):
@@ -236,9 +247,10 @@ class Badge:
         """
         if self.woke_by_rtc or self.pictures or self.screen:
             return                              # a picture or other words are up: they stay
-        name = self.hal.wifi_name()
+        own, name = self.hal.own_network(), self.hal.wifi_name()
         self.screen = "start"
         self.hal.splash("Looking for hog" if self.hal.wifi_connected() else
+                        "Looking for " + own + (" or " + name if name else "") if own else
                         "Joining Wi-Fi " + name if name else "")
 
     def status(self, title, detail=""):
@@ -290,31 +302,65 @@ class Badge:
             return host
         return self.hal.discover(PORT)
 
-    def connect(self):
+    def join(self):
+        """Be on a network hog can be on, and say which: "own" or "shared".
+
+        hog's own network is the one to be on whenever it is on the air: it
+        needs nobody else's access point, and hog's address on it is known.
+        The shared network, when the badge was given one, is for the times
+        hog runs without its own.
+        """
         hal = self.hal
-        if not hal.wifi_connected():
-            if not hal.wifi_name():
-                raise SetupError("On the uConsole, with the badge on USB: "
-                                 "tools/badger_install.py --wifi NAME --country CODE --run")
+        own, shared = hal.own_network(), hal.wifi_name()
+        if not own and not shared:
+            raise SetupError("On the uConsole, with the badge on USB: tools/badger_install.py --run")
+        on = hal.wifi_on()
+        if on and on == own:
+            return "own"
+        if on and on == shared and not own:
+            return "shared"
+        # A look at what is on the air takes a second or two and saves the
+        # long wait for a network that is not there. It is taken before
+        # every connection that is not on hog's network already, so a badge
+        # on the shared one moves over when hog's own has come up. One look
+        # can miss a network; a badge that woke for one picture still takes
+        # only one. None: the radio cannot say, and joining is how to know.
+        there = hal.wifi_heard(own, 1 if self.woke_by_rtc else 2) if own else False
+        if on and on == shared and not there:
+            return "shared"                         # hog's own is not up: stay where the badge is
+        wanted = ([own] if own and there is not False else []) + ([shared] if shared else [])
+        if not wanted:
+            raise LinkError("hog's network %s is not on the air (start hog with --badge)" % own)
+        for name in wanted:
             # A picture stays up while a lost network is rejoined, and the
             # start screen has already named the network.
             if not self.pictures and self.screen != "start":
-                self.status("Joining Wi-Fi", hal.wifi_name())
-            if not hal.wifi_join(30000):
-                raise LinkError("Wi-Fi: " + hal.wifi_problem())
-        target = self.find()
-        if target is None:
-            raise LinkError("no hog found on this network (start it with --badge)")
+                self.status("Joining Wi-Fi", name)
+            if hal.wifi_join(name, JOIN_MS):
+                return "own" if name == own else "shared"
+        raise LinkError("Wi-Fi: " + hal.wifi_problem())
+
+    def connect(self):
+        hal = self.hal
+        self.net = self.join()
+        if self.net == "own":
+            target = hal.own_host()                 # hog made this network: its address needs no search
+        else:
+            target = self.find()
+            if target is None:
+                raise LinkError("no hog found on this network (start it with --badge)")
         try:
             self.sock = hal.open(target)
         except OSError as exc:
             raise LinkError("hog at %s does not answer (%s)" % (target[0], exc))
-        self.host = target
+        if self.net == "shared":
+            self.host = target
         self.reader = Reader()
         self.poller = select.poll()
         self.poller.register(self.sock, select.POLLIN)
         hello = {"proto": PROTO, "app": VERSION, "model": "badger2040w", "uid": hal.uid(), "fw": hal.firmware(),
                  "w": WIDTH, "h": HEIGHT, "format": FORMAT, "z": 1 if hal.can_inflate else 0,
+                 "net": self.net,                                   # hog's own network, or a shared one
                  "sleep": int(self.saved.get("sleep") or 0),       # the setting this badge was last given
                  # A badge that woke on its clock still shows hog's last picture,
                  # unless that wake found no hog and said so on the display.
@@ -444,7 +490,7 @@ class Badge:
                 self.serve()
             except SetupError as exc:
                 self.close()
-                self.status("Wi-Fi is not set up", str(exc))
+                self.status("Not paired with hog", str(exc))
                 self.wait(5000)
             except LinkError as exc:
                 self.close()
@@ -531,6 +577,8 @@ class Hardware:
         except ImportError:
             self.config = None
         self._led_until = None
+        self._on = ""                               # the network joined, as far as this run knows
+        self._tried = ""                            # the network last tried
 
     # time
     def now(self):
@@ -634,26 +682,45 @@ class Hardware:
         display.update()
 
     # Wi-Fi
+    def own_network(self):
+        """The name of hog's own network; empty until the installer has paired the badge with a hog."""
+        config = self.config
+        for name in ("HOG_NET", "HOG_NET_PSK", "HOG_NET_IP", "HOG_NET_HOST"):
+            if not getattr(config, name, ""):
+                return ""
+        return config.HOG_NET
+
+    def own_host(self):
+        """Where hog is on its own network."""
+        return self.config.HOG_NET_HOST, int(getattr(self.config, "HOG_PORT", PORT))
+
     def wifi_name(self):
-        """The network to join; empty when WIFI_CONFIG.py names none."""
+        """The shared network to join when hog's own is not there; empty when WIFI_CONFIG.py names none."""
         return getattr(self.config, "SSID", "")
 
     def wifi_connected(self):
         return self.wlan.isconnected()
 
-    def wifi_problem(self):
-        status = self.wlan.status()
-        return {-3: "wrong password", -2: "network %s not found" % self.config.SSID,
-                -1: "connection failed"}.get(status, "no connection (status %s)" % status)
+    def wifi_on(self):
+        """The name of the network the radio is on; empty when it is on none."""
+        if not self.wlan.isconnected():
+            self._on = ""
+            return ""
+        if not self._on:
+            # A restart of the app alone keeps the radio's link: ask which network that is.
+            try:
+                name = self.wlan.config("ssid")
+                self._on = name.decode() if isinstance(name, bytes) else str(name)
+            except Exception:  # noqa: BLE001
+                self._on = "?"                      # some network: it is left for one whose name is known
+        return self._on
 
-    def wifi_join(self, timeout_ms):
-        config = self.config
-        if not getattr(config, "SSID", ""):
-            return False
+    def _radio(self):
+        """The Wi-Fi radio, switched on and told where it is."""
         try:
             import rp2
-            if getattr(config, "COUNTRY", ""):
-                rp2.country(config.COUNTRY)
+            if getattr(self.config, "COUNTRY", ""):
+                rp2.country(self.config.COUNTRY)
         except Exception:  # noqa: BLE001
             pass
         wlan = self.wlan
@@ -662,16 +729,83 @@ class Hardware:
             wlan.config(pm=0xa11140)                # no radio power saving: a button should not wait for it
         except Exception:  # noqa: BLE001
             pass
-        wlan.connect(config.SSID, getattr(config, "PSK", ""))
+        return wlan
+
+    def wifi_heard(self, name, looks):
+        """Whether the network `name` is on the air, in up to `looks` scans; None when the radio cannot say."""
+        wanted = name.encode()
+        try:
+            wlan = self._radio()
+            for _ in range(looks):
+                for found in wlan.scan():
+                    if found[0] == wanted:
+                        return True
+                self.display.keepalive()
+        except Exception:  # noqa: BLE001
+            return None
+        return False
+
+    def wifi_problem(self):
+        status = self.wlan.status()
+        if self._tried and self._tried == self.own_network():
+            return {-3: "hog's network %s: wrong password; install again" % self._tried,
+                    -2: "hog's network %s not found" % self._tried,
+                    -1: "hog's network %s: connection failed" % self._tried,
+                    }.get(status, "no connection (status %s)" % status)
+        return {-3: "wrong password", -2: "network %s not found" % self._tried,
+                -1: "connection failed"}.get(status, "no connection (status %s)" % status)
+
+    def wifi_join(self, name, timeout_ms):
+        config = self.config
+        if not name:
+            return False
+        own = name == self.own_network()
+        wlan = self._radio()
+        self._on, self._tried = "", name
+        if wlan.isconnected():
+            try:
+                wlan.disconnect()                   # on another network: one at a time
+            except Exception:  # noqa: BLE001
+                pass
+        fixed = getattr(config, "HOG_NET_IP", "")
+        left_behind = False
+        if own:
+            # hog's network hands out no addresses: the badge's is the one
+            # the installer wrote, and hog's is the only other.
+            host = config.HOG_NET_HOST
+            wlan.ifconfig((fixed, getattr(config, "HOG_NET_MASK", "255.255.255.0"), host, host))
+            wlan.connect(name, config.HOG_NET_PSK)
+        else:
+            # A shared network gives the badge an address. One left behind
+            # by hog's network has to be asked away once the link is up.
+            try:
+                left_behind = bool(fixed) and wlan.ifconfig()[0] == fixed
+            except Exception:  # noqa: BLE001
+                pass
+            wlan.connect(name, getattr(config, "PSK", ""))
         started = time.ticks_ms()
         while time.ticks_diff(time.ticks_ms(), started) < timeout_ms:
             if wlan.isconnected():
-                return True
+                break
             if wlan.status() < 0:
                 break
             self.display.keepalive()
             time.sleep_ms(100)
-        return wlan.isconnected()
+        if not wlan.isconnected():
+            return False
+        if left_behind:
+            try:
+                wlan.ifconfig("dhcp")               # waits for the network's answer, ten seconds at most
+            except Exception:  # noqa: BLE001
+                # No address of this network's: the radio must not stay on
+                # it with hog's, looking joined and reaching nobody.
+                try:
+                    wlan.disconnect()
+                except Exception:  # noqa: BLE001
+                    pass
+                return False
+        self._on = name
+        return True
 
     def rssi(self):
         try:

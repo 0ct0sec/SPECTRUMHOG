@@ -234,7 +234,8 @@ class BadgeServer(threading.Thread):
                 badge.shown, badge.since_full = kept
                 badge.last_full = now
             self.head.link.update(app=str(hello.get("app", "?"))[:16], fw=str(hello.get("fw", "?"))[:24],
-                                  peer=badge.peer[0], rssi=0)
+                                  peer=badge.peer[0], rssi=0,
+                                  net=hello.get("net") if hello.get("net") in ("own", "shared") else "")
             if not self._greeted:
                 # "Sleep between pictures" is the badge's setting and the badge
                 # keeps it: a session that has not been told otherwise takes it

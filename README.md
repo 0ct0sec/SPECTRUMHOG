@@ -67,7 +67,7 @@ USB devices; each tuned receiver opens only when selected:
 | RDS, CTCSS and audio recording | None; see [FM audio](#fm-broadcast-audio), [analog voice](#analog-amnfm-voice) and [audio recording](#audio-recording) |
 | C5 reception | [Build and flash the C5 firmware](firmware/README.md) |
 | C5 video feed for Fusion Console | `sudo apt install python3-pil`; [capture profile and launch guide](docs/fusion-video.md) |
-| Badger 2040 W e-paper head (`--badge`) | A Pimoroni Badger 2040 W on the same Wi-Fi network; [install and controls](badger/README.md) |
+| Badger 2040 W e-paper head (`--badge`) | A Pimoroni Badger 2040 W paired over USB; NetworkManager and `sudo apt install python3-dbus` for hog's own Wi-Fi network, so that no other network is needed; [install and controls](badger/README.md) |
 
 Press `h` for controls, `q` to quit the main view, or F10 / Ctrl-C to quit
 from any panel. Ctrl-L redraws the screen while preserving the current view
@@ -1561,23 +1561,33 @@ HOG_DESKTOP_TESTS=1 /usr/bin/python3 -m unittest discover -s tests -p test_aio_p
 
 ## Badger 2040 W remote head
 
-`--badge` serves a Pimoroni Badger 2040 W on the Wi-Fi network as a second
-head. The badge shows what hog draws for its 296x128 e-paper (the spectrum
-with a slow waterfall, the audio channel, the aircraft list and map, a
-menu) and its five buttons tune, select and switch views; the terminal and
-the badge follow each other, because both drive the same session. A picture
-goes out every two seconds by default and at once after a button. The badge
-has no speaker: sound stays on the uConsole.
+`--badge` serves a Pimoroni Badger 2040 W over Wi-Fi as a second head. The
+badge shows what hog draws for its 296x128 e-paper (the spectrum with a
+slow waterfall, the audio channel, the aircraft list and map, a menu) and
+its five buttons tune, select and switch views; the terminal and the badge
+follow each other, because both drive the same session. A picture goes out
+every two seconds by default and at once after a button. The badge has no
+speaker: sound stays on the uConsole.
+
+The two need no access point of anyone else's. hog puts a small WPA2
+network of its own on the air, through NetworkManager, on a Wi-Fi radio of
+the uConsole that has no network, and the badge joins it with the name,
+password and fixed addresses the installer gave it over USB. The network
+ends with the hog process. `--badge-ap IFACE` names the radio, which then
+leaves its network until hog exits; `--badge-ap off` starts none, for a
+badge that was also given a network both are on.
 
 ```
-/usr/bin/python3 -m hog --badge              # TCP and UDP port 47873
-tools/badger_install.py --wifi NAME --country PL --run    # once, badge on USB
+tools/badger_install.py --run                # once, badge on USB: the app and the pairing
+/usr/bin/python3 -m hog --badge              # hog's network when a radio is free; TCP and UDP port 47873
+/usr/bin/python3 -m hog --badge --badge-ap wlan0    # ... on wlan0 now, offline until hog exits
 ```
 
-[badger/README.md](badger/README.md) covers installing the app, the
-firewall rule an inbound-filtered uConsole needs, the buttons, the sleep
-setting for battery use and what has been verified on the badge. The link
-is unencrypted and unauthenticated; use it on a network you trust.
+[badger/README.md](badger/README.md) covers installing the app, hog's
+network and the optional shared one, the firewall rule an inbound-filtered
+uConsole needs, the buttons, the sleep setting for battery use and what
+has been verified on the badge. The link is unencrypted and
+unauthenticated beyond the network's password.
 
 ## Layout
 
@@ -2073,8 +2083,10 @@ original LED state when finished.
 
 `tools/badge_probe.py` serves a Badger 2040 W from a session without the
 terminal UI and prints each connection, picture (with the time the e-paper
-took) and button; `--demo` needs no receiver. The suites above run the
-badge's own app against the server with a stand-in for its hardware.
+took) and button; `--demo` needs no receiver, and `--ap` names the radio
+for hog's own network or switches it off. The suites above run the badge's
+own app against the server with a stand-in for its hardware, and hog's
+network against a stand-in for NetworkManager.
 
 For the AIO v2, close other SDR clients, list the receiver, and run a bounded
 live view. Replace `YOUR_SERIAL` with the receiver's exact USB serial from

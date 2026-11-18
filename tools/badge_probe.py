@@ -4,11 +4,16 @@
 
 Runs a headless session that serves the badge, and reports what the badge
 does: when it connects, each picture it shows with the time its e-paper
-took and the Wi-Fi level it reports, each button, each sleep. Start the app
-on the badge (its launcher, or tools/badger_install.py --run) and press its
-buttons while this runs.
+took and the Wi-Fi level it reports, each button, each sleep. Like hog
+itself it puts hog's own network on the air for the badge, on a Wi-Fi radio
+that has no network; --ap names a radio or switches that off. Start the
+app on the badge (its launcher, or tools/badger_install.py --run) and press
+its buttons while this runs.
 
     tools/badge_probe.py --demo                      synthetic radio, 60 s
+    tools/badge_probe.py --demo --ap wlan0           ... with hog's network on wlan0, which leaves
+                                                     its own network for the length of the run
+    tools/badge_probe.py --demo --ap off             ... on a network both are on already
     tools/badge_probe.py --seconds 120               AIO v2, LIVE at 98 MHz
     tools/badge_probe.py --mode ADSB --seconds 180   aircraft (readsb on PATH)
     tools/badge_probe.py --save shot.png             keep the last picture shown
@@ -24,7 +29,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from hog import badge_canvas, badge_proto  # noqa: E402
+from hog import badge_canvas, badge_net, badge_proto  # noqa: E402
 from hog.badge_server import BadgeServer  # noqa: E402
 from hog.badge_views import BadgeHead  # noqa: E402
 
@@ -39,6 +44,9 @@ def main(argv=None):
     parser.add_argument("--frequency", type=float, help="starting frequency in MHz (default: 98)")
     parser.add_argument("--serial", help="RTL-SDR USB serial number")
     parser.add_argument("--port", type=int, default=badge_proto.PORT, help="badge link port (default: %(default)s)")
+    parser.add_argument("--ap", default="auto", metavar="auto|off|IFACE",
+                        help="hog's own network for the badge: auto (default) on a Wi-Fi radio that has no "
+                             "network, IFACE on that interface, which leaves its network for the run, off for none")
     parser.add_argument("--interval", type=float, help="seconds between pictures (default: the badge's setting, 2)")
     parser.add_argument("--save", metavar="PNG", help="write the last picture the badge showed to this file")
     parser.add_argument("--sleep", type=int, metavar="MIN", help="start with 'Sleep between pictures' at MIN minutes; "
@@ -48,6 +56,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not args.seconds > 0:
         parser.error("--seconds must be positive")
+    try:
+        badge_net.interface_argument(args.ap)
+    except ValueError as exc:
+        parser.error("--ap %s" % exc)
 
     from hog.app import App
     from hog.engine import configure_start
@@ -92,6 +104,20 @@ def main(argv=None):
         return 1
     if args.sleep == 0:
         server._greeted = True              # do not take the badge's kept setting over: it is being switched off
+    network = None
+    if args.ap != "off":
+        try:
+            paired = badge_net.load()
+        except badge_net.NetworkError as exc:
+            paired = None
+            say("Badge network: %s" % exc)
+        if paired is None:
+            say("Badge network not started: no badge is paired (tools/badger_install.py)")
+        else:
+            from hog.ac1200 import list_devices
+            network = badge_net.BadgeNetwork(paired, interface=args.ap,
+                                             exclude={device.interface for device in list_devices()}, log=say)
+            network.start()
     times = []
     pressed = []
     key = head.key
@@ -122,8 +148,9 @@ def main(argv=None):
             super().update(**fields)
             if self.get("shown", 0) != before:
                 times.append(self.get("shown_ms", 0))
-                say("picture %d shown in %d ms, Wi-Fi %s dBm" % (self["shown"], self.get("shown_ms", 0),
-                                                                 self.get("rssi", "?")))
+                say("picture %d shown in %d ms, Wi-Fi %s dBm%s" % (
+                    self["shown"], self.get("shown_ms", 0), self.get("rssi", "?"),
+                    {"own": ", hog's own network", "shared": ", a shared network"}.get(self.get("net"), "")))
 
     head.link = Link()
     say("serving on port %d for %.0f s; %s %s" % (server.port, args.seconds,
@@ -133,9 +160,11 @@ def main(argv=None):
         app.run(frames=max(1, int(args.seconds * 12)), fps=12.0)
     finally:
         picture = server.last_picture()
+        if network is not None:
+            network.close()                 # the radio goes back to what it was doing
         server.close()
     if not times:
-        say("no badge showed a picture: is the app running on it, on this network?")
+        say("no badge showed a picture: is the app running on it, and paired with this uConsole?")
         return 1
     say("%d pictures; e-paper update %d-%d ms, median %d ms; %d button events" % (
         len(times), min(times), max(times), sorted(times)[len(times) // 2], len(pressed)))

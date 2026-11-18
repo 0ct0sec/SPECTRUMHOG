@@ -7,8 +7,9 @@ badge's buttons into the commands the terminal's keys post. The badge only
 shows the picture and reports the buttons (badger/spectrumhog.py).
 
 UP and DOWN change one value or move one selection; A chooses which value,
-or opens what is selected; B is the view's own action; C is the menu. The
-bottom row names A, B and C above the buttons themselves.
+or opens what is selected; B is the view's own action; C is the menu, and
+held, a clean redraw. The bottom row names A, B and C above the buttons
+themselves.
 """
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from . import aircraft_map_data, aircraft_view, badge_proto as bp, logo, widgets
+from . import aircraft_map_data, aircraft_view, badge_proto as bp, logo, power, widgets
 from .badge_canvas import BLACK, CELL_H, CELL_W, WHITE, WIDTH, Canvas, fit, text_width
 
 # Layout, in pixels.
@@ -46,6 +47,12 @@ RANGES_NM = (10, 25, 50, 100, 200)
 NOTE_S = 6.0
 LINES_PER_PAGE = (IN_B - IN_Y) // CELL_H
 MARK_HEIGHT = 5 * CELL_H            # the mark on the About page: five lines of text high
+LOW_PERCENT = 15                    # a battery at or under this is marked
+# What a lithium cell holds at the volts the badge measures on itself, in
+# use: an estimate, good to a tenth. Under the first entry no such cell is
+# alive; what feeds the badge then is of another kind (two AAA cells).
+_CELL = ((3.30, 0), (3.40, 5), (3.50, 12), (3.60, 24), (3.70, 42), (3.80, 60), (3.90, 75), (4.00, 90), (4.10, 100))
+LOW_VOLTS = 2.4                     # ... and those are nearly empty under this
 
 _FIELDS = (
     "profile", "receiver_profiles", "receiver_status", "mode", "band", "connected", "device", "error",
@@ -77,6 +84,43 @@ def gain_text(snap) -> str:
         return "AGC"
     value = "%.1f dB" % (snap.gain_values[index] / 10) if 0 <= index < len(snap.gain_values) else "%d" % index
     return "%s %s" % ("gain" if snap.gain is not None else "auto", value)
+
+
+def cell_percent(volts: float):
+    """The charge of a lithium cell at this voltage; None under the range such a cell works in."""
+    if volts < _CELL[0][0]:
+        return None
+    for (v0, p0), (v1, p1) in zip(_CELL, _CELL[1:]):
+        if volts <= v1:
+            return int(round(p0 + (p1 - p0) * (volts - v0) / (v1 - v0)))
+    return 100
+
+
+def badge_supply(supply):
+    """What feeds the badge as (level, volts or None, low); None when the badge does not say.
+
+    The level is "USB", a lithium cell's "87%", or the volts of a battery
+    that is no lithium cell.
+    """
+    if supply == bp.SUPPLY_USB:
+        return "USB", None, False
+    volts = bp.supply_volts(supply)
+    if volts is None:
+        return None
+    percent = cell_percent(volts)
+    if percent is None:
+        return "%.1fV" % volts, volts, volts < LOW_VOLTS
+    return "%d%%" % percent, volts, percent <= LOW_PERCENT
+
+
+def host_supply(status):
+    """The battery of the computer hog runs on as (level, state, low); None when it has none to read."""
+    if status is None or not status.present or status.capacity is None:
+        return None
+    charging = status.status == "Charging"
+    return ("%d%%%s" % (status.capacity, "+" if charging else ""),
+            {"Charging": "charging", "Full": "full"}.get(status.status, ""),
+            status.capacity <= LOW_PERCENT and not charging)
 
 
 def view_kind(snap) -> str:
@@ -169,6 +213,7 @@ class BadgeHead:
         self.note, self._note_until = "", 0.0
         self.link = {}                          # what the server knows about the badge
         self.clock = lambda: time.strftime("%H:%M")
+        self.power = power.BatteryMonitor(interval=20.0).snapshot   # the battery of the computer hog runs on
         self._tap_lock = threading.Lock()
         self._held = None                       # strongest levels since the last frame
         self._wf_key = None
@@ -261,12 +306,12 @@ class BadgeHead:
     def _key(self, button, kind):
         self._repeats = self._repeats + 1 if kind == bp.REPEAT else 0
         snap = self.snapshot()
-        if kind == bp.LONG:
-            if button == bp.BUTTON_C:
-                self.menu, self.overlay = None, None
-                self.full_refresh = True
-                self.say("Display refreshed")
+        if kind == bp.LONG and button == bp.BUTTON_C:
+            self.menu, self.overlay = None, None
+            self.full_refresh = True
+            self.say("Display refreshed")
             return
+        # A and B have one meaning each: held a little longer, they still act.
         if self.menu is not None:
             self._menu_key(button, snap)
         elif self.overlay is not None:
@@ -306,7 +351,10 @@ class BadgeHead:
                 for _ in range(self._steps()):
                     self._post("control", "RIGHT" if up else "LEFT")
             elif focus == "jump" and snap.mode == "PANO":
-                names = tuple(snap.profile.bands)
+                # Every band the session has a panorama of, as the terminal's
+                # band key walks them: one of another receiver hands over to it.
+                names = tuple(dict.fromkeys(name for profile in (snap.receiver_profiles or (snap.profile,))
+                                            if "PANO" in profile.modes for name in profile.bands))
                 index = names.index(snap.band) if snap.band in names else 0
                 self._post("band", names[(index + (1 if up else -1)) % len(names)])
             elif focus == "jump":
@@ -484,20 +532,41 @@ class BadgeHead:
         self._draw_bars(c, snap, keys, now)
         return c.levels(self.invert)
 
+    def _supplies(self):
+        """The batteries the top bar names: the badge's, then that of the computer hog runs on."""
+        try:
+            host = host_supply(self.power())
+        except Exception:  # noqa: BLE001 - a battery that cannot be read is left out
+            host = None
+        return badge_supply(self.link.get("supply")), host
+
     def _draw_bars(self, c, snap, keys, now):
         c.fill(0, 0, WIDTH, BAR_H, WHITE)
-        clock = self.clock()
-        c.text_right(WIDTH - 3, 1, clock, BLACK)
-        room = WIDTH - 6 - text_width(clock) - 2 * CELL_W
+        name = "SPECTRUMHOG  "
         if self.note and now < self._note_until:
-            text = self.note
+            name, text = "", self.note
         elif snap.error:
-            text = "! " + str(snap.error)
+            name, text = "", "! " + str(snap.error)
         elif not snap.connected:
-            text = "SPECTRUMHOG  connecting to the radio"
+            text = "connecting to the radio"
         else:
-            text = "SPECTRUMHOG  " + self._status(snap)
-        c.text(3, 1, fit(_ascii(text), room), BLACK)
+            text = self._status(snap)
+        text = _ascii(text)
+        # Beside the clock, the batteries: in words while what the bar says
+        # has room, then without hog's name, then as a letter each. A level
+        # that is low carries a mark.
+        clock = self.clock()
+        levels = [(label, level + ("!" if low else "")) for label, found in zip(("badge", "hog"), self._supplies())
+                  if found is not None for level, _, low in (found,)]
+        words = "  ".join(["%s %s" % pair for pair in levels] + [clock])
+        letters = " ".join(["%s%s" % (label[0].upper(), level.replace("USB", " USB")) for label, level in levels]
+                           + [clock])
+        for left, right in ((name + text, words), (text, words), (name + text, letters), (text, letters)):
+            room = WIDTH - 6 - text_width(right) - 2 * CELL_W
+            if text_width(left) <= room:
+                break
+        c.text_right(WIDTH - 3, 1, right, BLACK)
+        c.text(3, 1, fit(left, room), BLACK)
         c.fill(0, KEYS_Y, WIDTH, KEYS_H, WHITE)
         for index, label in enumerate(keys):
             if label:
@@ -904,6 +973,15 @@ class BadgeHead:
         """
         from .app import VERSION                # the app imports this module's users, not the reverse
         link = self.link
+        badge, host = self._supplies()
+        batteries = []
+        if badge is not None:
+            level, volts, low = badge
+            batteries.append("badge on USB" if volts is None else
+                             "badge %s" % level if level.endswith("V") else "badge %s %.2f V" % (level, volts))
+        if host is not None:
+            level, state, low = host
+            batteries.append(("hog %s %s" % (level.rstrip("+"), state)).rstrip())
         lines = [
             "SPECTRUMHOG %s on %s" % (VERSION, socket.gethostname()),
             "Receiver: %s" % (snap.device or snap.profile.key),
@@ -912,13 +990,13 @@ class BadgeHead:
             {"own": "Badge %s, hog's own network", "shared": "Badge %s, a shared network"}.get(
                 link.get("net"), "Badge address %s") % link.get("peer", "?"),
             "Wi-Fi signal %s" % ("%d dBm" % link["rssi"] if link.get("rssi") else "not reported"),
+            "Battery: %s" % (", ".join(batteries) or "not reported"),
             "Pictures shown %d, last in %s" % (link.get("shown", 0),
                                                "%.1f s" % (link["shown_ms"] / 1000) if link.get("shown_ms") else "--"),
             "A picture every %s; sleep %s" % (self._interval_text(),
                                               "%d min" % self.sleep_min if self.sleep_min else "off"),
             "UP/DOWN change what A selects. B acts.",
-            "C is the menu; hold C to clear ghosting.",
-            "A and C together leave the app.",
+            "C: menu; held: clean redraw. A and C: leave.",
         ]
         rows = LINES_PER_PAGE - 1
         w, h = 46 * CELL_W + 12, rows * CELL_H + 12

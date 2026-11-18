@@ -72,15 +72,23 @@ class Repl:
                 raise BadgeError("the badge did not answer (%r so far)" % data[-60:])
         return data
 
+    def _write(self, data):
+        try:
+            self.port.write(data)
+        except OSError as exc:
+            # A badge that is on USB and reads nothing: its firmware stands still.
+            raise BadgeError("the badge takes no input on USB (%s); press RESET on its back and run this again"
+                             % (exc.strerror or exc)) from None
+
     def enter(self):
-        self.port.write(b"\r\x03\x03")          # stop whatever runs (the launcher, an app)
+        self._write(b"\r\x03\x03")              # stop whatever runs (the launcher, an app)
         time.sleep(0.3)
         self.port.reset_input_buffer()
-        self.port.write(b"\r\x01")
+        self._write(b"\r\x01")
         self._read_until(b"raw REPL; CTRL-B to exit\r\n>", 5.0)
 
     def run(self, code, timeout=15.0):
-        self.port.write(code.encode("utf-8") + b"\x04")
+        self._write(code.encode("utf-8") + b"\x04")
         if self._read_until(b"OK", timeout)[-2:] != b"OK":
             raise BadgeError("the badge refused the program")
         output = self._read_until(b"\x04", timeout)[:-1]
@@ -91,10 +99,10 @@ class Repl:
         return output.decode("utf-8", "replace")
 
     def leave(self, restart=False):
-        self.port.write(b"\r\x02")              # back to the ordinary prompt
+        self._write(b"\r\x02")                  # back to the ordinary prompt
         if restart:
             time.sleep(0.2)
-            self.port.write(b"\x04")            # soft reset: main.py, the launcher, the running app
+            self._write(b"\x04")                # soft reset: main.py, the launcher, the running app
 
 
 def find_port():
@@ -244,7 +252,8 @@ def main(argv=None, port=None):
     try:
         if port is None:
             import serial
-            port = serial.Serial(args.port or find_port(), 115200, timeout=0.2)
+            # Without a limit a write to a badge that reads nothing waits for ever.
+            port = serial.Serial(args.port or find_port(), 115200, timeout=0.2, write_timeout=3.0)
         repl = Repl(port)
         repl.enter()
         try:

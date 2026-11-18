@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The badge link, version 1: messages between hog and the Badger 2350 app.
+"""The badge link, version 1: messages between hog and the Badger 2040 W app.
 
 One TCP connection per badge. A message is
 
     "HG"  type  flags  length (32 bits)  payload  CRC-32 of everything before it
 
 with little-endian integers. Control payloads are JSON objects; a frame's is
-binary. badger/spectrumhog/__init__.py holds the badge's side of the same
-format; the tests run the two against each other.
+binary. badger/spectrumhog.py holds the badge's side of the same format;
+the tests run the two against each other.
 """
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ SHOWN = 0x11                        # badge -> host
 KEY = 0x12                          # badge -> host
 CONFIG = 0x13                       # host -> badge, JSON
 PING = 0x14
-PONG = 0x15
+PONG = 0x15                         # may carry one byte: what feeds the badge, as in SHOWN
 BYE = 0x16                          # badge -> host, JSON
 
 # FRAME.mode: how the e-paper should change to the new picture
@@ -43,10 +43,14 @@ BUTTON_NAMES = {BUTTON_A: "A", BUTTON_B: "B", BUTTON_C: "C", BUTTON_UP: "UP", BU
 PRESS, LONG, REPEAT = 1, 2, 3
 # SHOWN.status
 SHOWN_OK, SHOWN_BAD = 0, 1
+# SHOWN.supply, a PONG's byte and HELLO's "batt": what feeds the badge.
+# Below SUPPLY_USB it is the battery's voltage in steps of 20 mV.
+SUPPLY_USB, SUPPLY_UNKNOWN = 254, 255
+SUPPLY_STEP_V = 0.02
 
 _HEADER = struct.Struct("<2sBBI")
 _FRAME = struct.Struct("<HBBHH")    # sequence, mode, encoding, width, height
-_SHOWN = struct.Struct("<HHBbB")    # sequence, milliseconds, battery %, RSSI dBm, status
+_SHOWN = struct.Struct("<HHBbB")    # sequence, milliseconds, supply, RSSI dBm, status
 _KEY = struct.Struct("<BBB")        # button, kind, count
 
 
@@ -113,15 +117,23 @@ def parse_frame(payload: bytes):
     return sequence, mode, width, height, data
 
 
-def shown_message(sequence: int, milliseconds: int, battery: int = 255, rssi: int = 0, status: int = SHOWN_OK) -> bytes:
+def shown_message(sequence: int, milliseconds: int, supply: int = SUPPLY_UNKNOWN, rssi: int = 0,
+                  status: int = SHOWN_OK) -> bytes:
     return message(SHOWN, _SHOWN.pack(sequence & 0xFFFF, min(65535, max(0, int(milliseconds))),
-                                      min(255, max(0, int(battery))), min(127, max(-128, int(rssi))), status))
+                                      min(255, max(0, int(supply))), min(127, max(-128, int(rssi))), status))
 
 
 def parse_shown(payload: bytes):
     if len(payload) != _SHOWN.size:
         raise ProtocolError("malformed SHOWN")
     return _SHOWN.unpack(payload)
+
+
+def supply_volts(supply):
+    """The battery's voltage a supply byte stands for; None on USB power and when it is not known."""
+    if type(supply) is not int or not 0 <= supply < SUPPLY_USB:
+        return None
+    return supply * SUPPLY_STEP_V
 
 
 def key_message(button: int, kind: int = PRESS, count: int = 1) -> bytes:

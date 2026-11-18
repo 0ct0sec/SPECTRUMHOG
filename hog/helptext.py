@@ -181,7 +181,7 @@ AIRBAND_NOTES = (
 
 BADGE_NOTES = (
     "The badge is a Pimoroni Badger 2040 W paired with this uConsole over USB (tools/badger_install.py --run). It shows the pictures hog draws for its e-paper and reports its five buttons; the terminal and the badge drive the same session.",
-    "b starts and stops the link without leaving hog. Started, hog listens on TCP and UDP port 47873 and puts a Wi-Fi network of its own on the air on a radio that has no network; --badge-ap names the radio or switches that off. Stopped, the radio goes back to what it was doing.",
+    "b starts and stops the link without leaving hog. Started, hog listens on TCP and UDP port 47873 and puts a Wi-Fi network of its own on the air on a radio that has no network, including an idle AC1200; a scan, the Wi-Fi receiver or Bluetooth borrows that card and the network pauses until the card is free. --badge-ap names the radio or switches that off. Stopped, the radio goes back to what it was doing.",
     "Link: connected, asleep (the badge said goodbye until its next picture; late when it did not come back) or waiting. Signal and battery are the badge's own reports: the battery is a lithium cell's charge at the voltage it measures, good to about a tenth.",
     "Network names hog's own network and the radio it is on, or why it is not on the air. A badge that was also given a shared network connects over that one meanwhile.",
     "The picture interval and the white background are kept for later sessions, with the badge's map range. Sleep between pictures is kept by the badge, which has to know it when it wakes without hog.",

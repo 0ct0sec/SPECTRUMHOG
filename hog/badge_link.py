@@ -23,6 +23,45 @@ LABEL_W = 10                        # the panel's label column, as in About
 WEAK_DBM = -85                      # the link was lost at -87 to -97 dBm on the bench
 
 
+def radios_in_use(engine, interface) -> frozenset:
+    """The Wi-Fi interface a listen holds right now.
+
+    An idle card is not here. hog's own network may use it until a scan,
+    the Wi-Fi receiver or Bluetooth needs it, and then that listen names it.
+    `interface` is the card's name, or empty when the session has none.
+    """
+    if not interface or engine is None:
+        return frozenset()
+    if getattr(engine, "_radio_held", False) or getattr(engine, "_survey_active", False):
+        return frozenset({interface})
+    state = getattr(engine, "state", None)
+    profile = getattr(state, "profile", None)
+    key = getattr(profile, "key", "")
+    if key in ("ac1200", "mediatek"):
+        return frozenset({interface})
+    receivers = getattr(engine, "receivers", None)
+    if receivers is not None and key:
+        try:
+            route = receivers.get(key)
+        except (StopIteration, KeyError, AttributeError):
+            route = None
+        if getattr(route, "resource", "") == "ac1200":
+            return frozenset({interface})
+    for name in ("monitor_worker", "bluetooth_worker"):
+        worker = getattr(engine, name, None)
+        alive = getattr(worker, "is_alive", None)
+        if callable(alive) and alive():
+            return frozenset({interface})
+    wifi = getattr(engine, "wifi_worker", None)
+    if wifi is not None:
+        if getattr(wifi, "radio", None) is not None:
+            return frozenset({interface})
+        done = getattr(wifi, "activity_done", None)
+        if done is not None and not done.is_set():
+            return frozenset({interface})
+    return frozenset()
+
+
 def settings_path() -> Path:
     """The per-user file; relative XDG_CONFIG_HOME values are not valid."""
     configured = os.environ.get("XDG_CONFIG_HOME", "")
@@ -85,7 +124,7 @@ class BadgeLink:
             self.engine.log("Badge network not started: %s" % self._network_note)
             return
         self.network = badge_net.BadgeNetwork(paired, interface=self.access_point,
-                                              exclude=self.exclude(), log=self.engine.log)
+                                              exclude=self.exclude, log=self.engine.log)
         self.network.start()
 
     def stop(self):

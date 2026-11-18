@@ -184,7 +184,38 @@ class NetworkTests(unittest.TestCase):
         self.assertTrue(self.wait(lambda: self.log))
         time.sleep(0.3)
         self.assertEqual(manager.started, [])
-        self.assertEqual(self.log, ['Badge network not started: wlan0 is on "home" (--badge-ap wlan0 takes it)'])
+        self.assertEqual(self.log, [
+            'Badge network not started: wlan1 is in use by this session; '
+            'wlan0 is on "home" (--badge-ap wlan0 takes it)'])
+
+    def test_an_idle_card_carries_the_network_while_another_radio_keeps_its_own(self):
+        manager = FakeManager(radio("wlan1"), radio("wlan0", ON_A_NETWORK))
+        network = self.network(manager)
+        self.assertTrue(self.wait(lambda: network.up))
+        self.assertEqual(manager.started, [("wlan1", "hog-1a2b", 1)])
+        self.assertEqual(self.log, ["Badge network hog-1a2b on wlan1, channel 1"])
+
+    def test_a_named_radio_the_session_is_using_is_not_taken(self):
+        manager = FakeManager(radio("wlan1"))
+        network = self.network(manager, interface="wlan1", exclude=lambda: {"wlan1"})
+        self.assertTrue(self.wait(lambda: self.log))
+        time.sleep(0.3)
+        self.assertEqual(manager.started, [])
+        self.assertEqual(self.log, ["Badge network not started: wlan1 is in use by this session"])
+
+    def test_a_listen_pauses_the_network_and_the_card_carries_it_again_when_free(self):
+        held = set()
+        manager = FakeManager(radio("wlan1"), radio("wlan0", ON_A_NETWORK))
+        network = self.network(manager, exclude=lambda: set(held))
+        self.assertTrue(self.wait(lambda: network.up))
+        held.add("wlan1")
+        self.assertTrue(network.yield_if_excluded(timeout=2))
+        self.assertFalse(network.up)
+        self.assertTrue(any(line.endswith("paused: wlan1 is in use by this session") for line in self.log))
+        self.assertEqual(manager.rejoined, [])          # the listen wants the radio; its old network stays off
+        manager.set("wlan1", FREE)
+        held.clear()
+        self.assertTrue(self.wait(lambda: network.up and len(manager.started) == 2))
 
     def test_a_radio_on_a_network_is_left_alone_until_it_is_free(self):
         manager = FakeManager(radio("wlan0", ON_A_NETWORK))

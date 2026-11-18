@@ -1588,12 +1588,14 @@ for later sessions.
 
 The two need no access point of anyone else's. hog puts a small WPA2
 network of its own on the air, through NetworkManager, on a Wi-Fi radio of
-the uConsole that has no network, and the badge joins it with the name,
-password and fixed addresses the installer gave it over USB. The network
-ends with the link: when it is stopped in the badge panel, and with the hog
-process. `--badge-ap IFACE` names the radio, which then leaves its network
-for as long as the link runs; `--badge-ap off` starts none, for a badge
-that was also given a network both are on.
+the uConsole that has no network. An idle AC1200 is that radio, so the one
+that holds the internet can keep it; a scan, the Wi-Fi receiver or Bluetooth
+borrows the card and the network comes back when the card is free. The badge
+joins with the name, password and fixed addresses the installer gave it over
+USB. The network ends with the link: when it is stopped in the badge panel,
+and with the hog process. `--badge-ap IFACE` names the radio, which then
+leaves its network for as long as the link runs; `--badge-ap off` starts
+none, for a badge that was also given a network both are on.
 
 ```
 tools/badger_install.py --run                # once, badge on USB: the app and the pairing

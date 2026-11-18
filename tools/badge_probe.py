@@ -12,6 +12,8 @@ buttons while this runs.
     tools/badge_probe.py --seconds 120               AIO v2, LIVE at 98 MHz
     tools/badge_probe.py --mode ADSB --seconds 180   aircraft (readsb on PATH)
     tools/badge_probe.py --save shot.png             keep the last picture shown
+    tools/badge_probe.py --demo --sleep 1 --idle 15 --seconds 300
+                                                     let the badge sleep between pictures
 
 Nothing is played unless an audio mode is chosen (--mode FM, or from the
 badge's menu). The exit status is 0 when the badge showed a picture.
@@ -39,6 +41,9 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=badge_proto.PORT, help="badge link port (default: %(default)s)")
     parser.add_argument("--interval", type=float, help="seconds between pictures (default: the badge's setting, 2)")
     parser.add_argument("--save", metavar="PNG", help="write the last picture the badge showed to this file")
+    parser.add_argument("--sleep", type=int, metavar="MIN", help="start with 'Sleep between pictures' at MIN minutes")
+    parser.add_argument("--idle", type=int, metavar="S", help="seconds after the last button before a badge "
+                                                              "allowed to sleep does (default: 60)")
     args = parser.parse_args(argv)
     if not args.seconds > 0:
         parser.error("--seconds must be positive")
@@ -74,6 +79,11 @@ def main(argv=None):
     head = BadgeHead(app.engine, app.state, app.lock, receiver=lambda: app.state.aircraft_receiver)
     if args.interval:
         head.interval_s = args.interval
+    if args.sleep:
+        head.sleep_min = args.sleep
+    if args.idle is not None:
+        from hog import badge_server
+        badge_server.IDLE_BEFORE_SLEEP_S = max(0, args.idle)
     try:
         server = BadgeServer(head, port=args.port, log=say)
     except OSError as exc:

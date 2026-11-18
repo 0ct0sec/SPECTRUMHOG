@@ -221,9 +221,10 @@ class BadgeServer(threading.Thread):
             badge.hello = hello
             badge.uid = str(hello.get("uid", ""))[:64]
             badge.compress = bool(hello.get("z"))
-            # A badge that slept kept its picture, ghosts and all; any other
-            # start shows the app's own screen and begins with a full update.
-            kept = self._remembered.get(badge.uid) if hello.get("wake") == "rtc" else None
+            # A badge that slept, or lost the link for a moment, kept its
+            # picture, ghosts and all; any other start shows the app's own
+            # screen and begins with a full update.
+            kept = self._remembered.get(badge.uid) if hello.get("wake") == "rtc" or hello.get("keeps") else None
             if kept is not None:
                 badge.shown, badge.since_full = kept
                 badge.last_full = now

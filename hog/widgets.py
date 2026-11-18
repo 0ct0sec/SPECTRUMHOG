@@ -350,7 +350,7 @@ class Waterfall:
 
 def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=None, fg=None, hot=None,
                   right: str = "", right_fg=None, tail_items: Sequence[tuple] = (), gap: int = 2,
-                  active_key=None, right_options: Sequence = ()):
+                  active_key=None, right_options: Sequence = (), spare_options: Sequence = ()):
     """DOS-style key bar: (hotkey, label) pairs, hotkeys highlighted.
 
     `right` keeps a readout on the spare end of a wide bar. Items stop before
@@ -359,7 +359,9 @@ def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=None, fg=None,
     `active_key` highlights the current workflow without adding columns.
     `right_options` are preferred lists of (text, colour) segments, tried in
     order before falling back to `right`. They preserve the active workflow
-    whenever it fits beside the fallback readout."""
+    whenever it fits beside the fallback readout. `spare_options` are longer
+    readouts of the same kind for room that is going spare: the first one
+    that leaves every item the bar shows without it where it is."""
     bg = theme.MENU_BG if bg is None else bg
     fg = theme.MENU_FG if fg is None else fg
     hot = theme.MENU_HOT if hot is None else hot
@@ -391,21 +393,32 @@ def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=None, fg=None,
         if sum(len(text) for text, _ in option) + protected_width + 3 <= scr.w:
             segments = option
             break
+    def placed(segments):
+        """The items that fit beside this readout, as (column, key, label)."""
+        width = sum(len(text) for text, _ in segments)
+        limit = scr.w - width - 2 if width else scr.w - 1
+        body_limit = limit - tail_width - gap if tail_items else limit
+        x, found = 1, []
+        for group, end in ((items, body_limit), (tail_items, limit)):
+            for item in group:
+                if x + item_width(item) > end:
+                    break
+                found.append((x, *item))
+                x += item_width(item) + gap
+        return found
+
+    shown = placed(segments)
+    for option in spare_options:
+        if placed(option) == shown:
+            segments = option
+            break
     right_width = sum(len(text) for text, _ in segments)
-    limit = scr.w - right_width - 2 if right_width else scr.w - 1
-    x = 1
-    body_limit = limit - tail_width - gap if tail_items else limit
-    for group, end in ((items, body_limit), (tail_items, limit)):
-        for key, label in group:
-            if x + item_width((key, label)) > end:
-                break
-            active = key == active_key
-            item_bg = theme.SELECT_BG if active else bg
-            item_fg = theme.SELECT_FG if active else fg
-            scr.put(x, y, key, item_fg if active else hot, item_bg, True)
-            x += len(key)
-            scr.put(x, y, " " + label, item_fg, item_bg, active)
-            x += len(label) + 1 + gap
+    for x, key, label in shown:
+        active = key == active_key
+        item_bg = theme.SELECT_BG if active else bg
+        item_fg = theme.SELECT_FG if active else fg
+        scr.put(x, y, key, item_fg if active else hot, item_bg, True)
+        scr.put(x + len(key), y, " " + label, item_fg, item_bg, active)
     x = scr.w - right_width - 1
     for text, colour in segments:
         scr.put(x, y, text, colour, bg, True, maxw=len(text))

@@ -46,6 +46,7 @@ class Snapshot:
     elrs_bind: bool = True
     wifi_view: str = "networks"
     survey_channel: int = 0
+    badge_running: bool = False
 
     @property
     def routed(self):
@@ -135,7 +136,8 @@ def snapshot(app, *, owner="main"):
             coverage=app._aircraft_coverage, saved=app._airband_saved,
             has_selection=has_selection, elrs_transport=transport,
             elrs_bind=link.get("capabilities", {}).get("bind", transport == "module-bridge"),
-            wifi_view=getattr(app, "_wifi_view", "networks"))
+            wifi_view=getattr(app, "_wifi_view", "networks"),
+            badge_running=owner == "badge" and app.badge.running)
 
 
 def value(resolver, context):
@@ -286,7 +288,7 @@ def owners(*names):
 
 
 ORDINARY_PANELS = ("help", "log", "radio", "survey", "capture", "rds", "aps", "signals",
-                  "channels", "signal_info", "aircraft", "aircraft_stats", "details", "elrs", "about")
+                  "channels", "signal_info", "aircraft", "aircraft_stats", "details", "elrs", "about", "badge")
 
 
 def contextual_help(context):
@@ -1043,6 +1045,8 @@ MAIN_ACTIONS = (
               "Open Air65 II bench setup and telemetry for a CRSF module bridge or Pocket USB trainer.", panel("elrs")),
     ActionDef("about", ("F4",), "Session", 7, "About SPECTRUMHOG",
               "Show the logo, the version, the session's receivers and the licence.", panel("about")),
+    ActionDef("badge", ("F5",), "Session", 8, "Badger 2040 W badge",
+              "Show the e-paper badge's link, battery and settings; start or stop the link.", panel("badge")),
     *GLOBAL_ACTIONS,
     ActionDef("menu", ("/", "F2"), "Navigation", 0, "Feature menu",
               "Browse grouped controls for the active receiver.", panel("features"), visible=never),
@@ -1182,17 +1186,22 @@ def _companion_list(context):
     return context.owner == "aps" and context.wifi_enabled
 
 
+def _badge_on(context):
+    """The badge panel while the link runs: its settings are the running head's."""
+    return context.owner == "badge" and context.badge_running
+
+
 def _panel_actions():
     """Controls owned by the ordinary panel controllers."""
     ordinary = ORDINARY_PANELS
-    closable = ("help", "log", "radio", "rds", "aircraft", "aircraft_stats", "details", "about")
+    closable = ("help", "log", "radio", "rds", "aircraft", "aircraft_stats", "details", "about", "badge")
     return (
         ActionDef("panel.close", ("ESC", "q"), "Navigation", 0, "Close panel",
                   lambda c: "Restore the retained parent panel, or return to the main view. Help keys do not nest help."
                   if c.owner == "help" else "Return to the underlying view.", lambda app, key: app.panel.close("user"),
                   eligible=owners(*ordinary), visible=never,
               panel_footer=(
-                  panel_hint("Esc", "close", 99, when=owners("help", "log", "radio", "rds", "aircraft", "aircraft_stats", "survey", "aps", "channels", "details", "about")),
+                  panel_hint("Esc", "close", 99, when=owners("help", "log", "radio", "rds", "aircraft", "aircraft_stats", "survey", "aps", "channels", "details", "about", "badge")),
                   panel_hint("Esc", lambda c: "close" if c.width >= 60 else "", 99, when=owners("elrs")),
                   panel_hint("Esc", "cancel", 99, when=owners("capture")),
                   panel_hint("Esc", "", 2, when=owners("signals")),
@@ -1225,6 +1234,30 @@ def _panel_actions():
                   "Put the receiver in bind mode, then request binding from the responding TX; this does not confirm pairing.",
                   lambda app, key: app.panel.bind(), eligible=owners("elrs"), visible=never,
                   panel_footer=(panel_hint("b", "bind", 3, when=owners("elrs")),)),
+        ActionDef("badge.link", ("b",), "Session", 0, "Start / stop the badge link",
+                  "Start serving the badge: hog listens for it and puts its own Wi-Fi network on the air when a "
+                  "radio is free. Stopping ends both and gives the radio back.",
+                  lambda app, key: app.panel.toggle(), eligible=owners("badge"), visible=never,
+                  panel_footer=(panel_hint("b", lambda c: "stop" if c.badge_running else "start", 4, 0,
+                                           owners("badge")),)),
+        ActionDef("badge.interval", ("p",), "Session", 1, "Picture interval",
+                  "Send the badge a picture every 1, 2, 5, 15 or 60 seconds. A button is answered at once "
+                  "whatever the interval.",
+                  lambda app, key: app.panel.change("next_interval"), eligible=_badge_on, visible=never,
+                  panel_footer=(panel_hint("p", "interval", 0, 2, _badge_on),)),
+        ActionDef("badge.sleep", ("s",), "Session", 2, "Sleep between pictures",
+                  "Let the badge switch off between pictures for 1, 5, 15 or 60 minutes, or keep it connected. "
+                  "The badge keeps this setting itself.",
+                  lambda app, key: app.panel.change("next_sleep"), eligible=_badge_on, visible=never,
+                  panel_footer=(panel_hint("s", "sleep", 1, 1, _badge_on),)),
+        ActionDef("badge.white", ("w",), "Session", 3, "White background",
+                  "Draw the badge's pictures black on white, or white on black as the terminal is.",
+                  lambda app, key: app.panel.change("toggle_white"), eligible=_badge_on, visible=never,
+                  panel_footer=(panel_hint("w", "white", 2, 3, _badge_on),)),
+        ActionDef("badge.refresh", ("r",), "Session", 4, "Redraw the badge's display",
+                  "Clear the e-paper's ghosts with one slow, clean redraw.",
+                  lambda app, key: app.panel.change("refresh"), eligible=_badge_on, visible=never,
+                  panel_footer=(panel_hint("r", "redraw", 3, 4, _badge_on),)),
         ActionDef("menu.close", ("ESC", "q", "/", "F2"), "Navigation", 0, "Close feature menu",
                   "Return to the view without running the selected action.",
                   lambda app, key: app.panel.close("user"), eligible=owners("features"), visible=never,
@@ -1382,6 +1415,7 @@ LIST_VIEW_ACTIONS = frozenset((
     "wifi.select", "wifi.details", "wifi.hold", "wifi.view", "mode.ble", "ble.select", "ble.details",
     "ble.retry", "radio", "radio.refresh", "log", "help", "quit", "quit.global", "menu",
     "elrs", "elrs.connect", "elrs.disconnect", "elrs.bind", "about",
+    "badge", "badge.link", "badge.interval", "badge.sleep", "badge.white", "badge.refresh",
     "panel.close", "panel.dismiss", "panel.scroll", "menu.close", "menu.group",
     "menu.select", "menu.activate",
 ))

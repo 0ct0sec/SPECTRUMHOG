@@ -8,7 +8,7 @@
 ║ ║  Aircraft     1  │>* Live spectrum                                     3 ║▔║
 ║ ║  Receiver     8  │   Signals                                           s ║▆║
 ║ ║  Display     11  │                                                       ║─║
-║ ║  Session      7  │                                                       ║ ║
+║ ║  Session      8  │                                                       ║ ║
 ╠═║                  │                                                       ║═╣
 ║ ║                  │                                                       ║▀║
 ║ ║                  │                                                       ║ ║

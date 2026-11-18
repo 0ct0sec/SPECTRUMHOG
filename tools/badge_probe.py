@@ -103,7 +103,7 @@ def main(argv=None):
         print("badge_probe: cannot listen on port %d: %s" % (args.port, exc.strerror or exc), file=sys.stderr)
         return 1
     if args.sleep == 0:
-        server._greeted = True              # do not take the badge's kept setting over: it is being switched off
+        server.sleep_is_set()               # do not take the badge's kept setting over: it is being switched off
     network = None
     if args.ap != "off":
         try:

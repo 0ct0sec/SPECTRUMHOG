@@ -189,13 +189,15 @@ def main(argv=None):
                     help="serve fresh C5 video for Fusion Console at http://127.0.0.1:PORT/video.mjpg (requires Pillow)")
     ap.add_argument("--badge", nargs="?", const=BADGE_PORT, type=tcp_port, metavar="PORT",
                     help="serve a Pimoroni Badger 2040 W over Wi-Fi as a second, e-paper head: "
-                         "spectrum, audio channel and aircraft views drawn by hog, buttons sent back "
-                         "(TCP and UDP port, default: %d; see badger/README.md)" % BADGE_PORT)
+                         "spectrum, audio channel, aircraft, Wi-Fi and Bluetooth views drawn by hog, buttons "
+                         "sent back (TCP and UDP port, default: %d; see badger/README.md). Without it the "
+                         "link is off until the badge panel (F5) starts it" % BADGE_PORT)
     ap.add_argument("--badge-ap", type=badge_access_point, metavar="auto|off|IFACE",
-                    help="with --badge: hog's own Wi-Fi network for the badge, so that the two need no access "
+                    help="hog's own Wi-Fi network for the badge link, so that the two need no access "
                          "point of anyone else's. auto (default): on a Wi-Fi radio that has no network; "
-                         "IFACE: on that interface, which leaves its network until hog exits; off: none. "
-                         "A headless run (--frames) starts it only when this option is given")
+                         "IFACE: on that interface, which leaves its network while the link runs; off: none. "
+                         "A headless run (--frames) needs --badge and starts the network only when this "
+                         "option is given")
     ap.add_argument("--wifi-interface", type=path_argument, metavar="IFACE",
                     help="AC1200 interface; survey companion and switchable receiver on AIO v2/C5, standalone on ac1200; "
                          "required exact adapter for experimental mediatek snapshots")
@@ -449,7 +451,9 @@ def main(argv=None):
             ap.error("--monitor needs a detected AC1200 interface; check --list-wifi")
     # The card this session named or found; receivers and readers open it later.
     wifi_name = a.wifi_interface or detected_wifi
-    if a.badge_ap is not None and a.badge is None:
+    if a.badge_ap is not None and a.badge is None and a.frames is not None:
+        # In the terminal the badge panel can start the link later; a
+        # headless run has no panel to start it from.
         ap.error("--badge-ap belongs to the badge link; add --badge")
     if (a.badge_ap not in (None, "auto", "off") and a.badge_ap == wifi_name
             and (selected in ("ac1200", "mediatek") or companion or wifi_route)):
@@ -687,49 +691,37 @@ def main(argv=None):
     app.state.survey_channel = a.survey_channel
     if a.elrs:
         app.open_overlay("elrs")
-    badge_server = None
+    # The Badger 2040 W link. --badge starts it with the session; the badge
+    # panel (F5) starts and stops it later, with the same settings.
+    def badge_position():
+        """The receiver position the aircraft views use: manual, else the GPS fix."""
+        if app.state.aircraft_receiver is not None:
+            return app.state.aircraft_receiver
+        client = app._gps_client
+        fix = client.snapshot().fix if client is not None else None
+        return fix.receiver if fix is not None else None
+
+    def badge_exclude():
+        # A card hog listens with is never chosen by itself: scanning and
+        # monitor mode would take the access point down.
+        from .ac1200 import list_devices as wifi_receivers
+        return {device.interface for device in wifi_receivers()} | ({wifi_name} if wifi_name else set())
+
+    app.badge.receiver = badge_position
+    app.badge.exclude = badge_exclude
     if a.badge is not None:
-        from .badge_server import BadgeServer
-        from .badge_views import BadgeHead
-
-        def badge_position():
-            """The receiver position the aircraft views use: manual, else the GPS fix."""
-            if app.state.aircraft_receiver is not None:
-                return app.state.aircraft_receiver
-            client = app._gps_client
-            fix = client.snapshot().fix if client is not None else None
-            return fix.receiver if fix is not None else None
-
-        try:
-            badge_server = BadgeServer(BadgeHead(app.engine, app.state, app.lock, receiver=badge_position),
-                                       port=a.badge, log=app.engine.log)
-        except OSError as exc:
-            ap.error("--badge: cannot listen on port %d: %s" % (a.badge, exc.strerror or exc))
-        badge_server.start()
-        app.engine.log("Badge server listening on port %d" % badge_server.port)
-    badge_network = None
+        app.badge.port = a.badge
     # hog's own network for the badge. A headless run is a check or a dump:
     # it puts an access point on the air only when told to.
-    badge_ap = a.badge_ap or ("off" if a.frames is not None else "auto")
-    if a.badge is not None and badge_ap != "off":
-        from . import badge_net
+    app.badge.access_point = a.badge_ap or ("off" if a.frames is not None else "auto")
+    if not headless:
+        from .badge_link import settings_path as badge_settings_path
+        app.badge.settings_path = badge_settings_path()
+    if a.badge is not None:
         try:
-            network = badge_net.load()
-        except badge_net.NetworkError as exc:
-            network = None
-            app.engine.log("Badge network: %s" % exc)
-        else:
-            if network is None:
-                app.engine.log("Badge network not started: no badge is paired (tools/badger_install.py)")
-        if network is not None:
-            # A card hog listens with is never chosen by itself: scanning
-            # and monitor mode would take the access point down.
-            from .ac1200 import list_devices as wifi_receivers
-            receivers = {device.interface for device in wifi_receivers()}
-            badge_network = badge_net.BadgeNetwork(network, interface=badge_ap,
-                                                   exclude=receivers | ({wifi_name} if wifi_name else set()),
-                                                   log=app.engine.log)
-            badge_network.start()
+            app.badge.start()
+        except OSError as exc:
+            ap.error("--badge: cannot listen on port %d: %s" % (a.badge, exc.strerror or exc))
     try:
         app.run(frames=a.frames, dump=a.dump, fps=a.fps, survey=a.survey)
     except OSError as exc:
@@ -738,10 +730,7 @@ def main(argv=None):
     except KeyboardInterrupt:
         return 130
     finally:
-        if badge_network is not None:
-            badge_network.close()               # the radio goes back to what it was doing
-        if badge_server is not None:
-            badge_server.close()
+        app.badge.close()                       # the radio goes back to what it was doing
     return 0
 
 

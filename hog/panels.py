@@ -292,6 +292,44 @@ class AboutPanel(Panel):
         self.refresh_footer()
 
 
+class BadgePanel(Panel):
+    """The Badger 2040 W as the terminal sees it: its link, its battery, its settings."""
+    kind = "badge"
+    title = "BADGER 2040 W"
+
+    def valid(self):
+        return True                 # the link belongs to the session, whichever receiver is selected
+
+    def refresh(self):
+        from . import badge_link
+        self.view.width = min(self.app.scr.w - 4, 76)
+        self.view.lines = badge_link.lines(self.app.badge.status(), self.view.width - 4)
+        self.refresh_footer()
+
+    def toggle(self):
+        """Start the link, or stop it and give the radio back."""
+        app = self.app
+        if app.badge.running:
+            app.badge.stop()
+            app.say("Badge link stopped")
+        else:
+            try:
+                app.badge.start()
+            except OSError as exc:
+                app.say("Badge link not started: cannot listen on port %d (%s)" % (
+                    app.badge.port, exc.strerror or exc))
+            else:
+                app.say("Badge link started on port %d" % app.badge.server.port, log=False)
+        self.refresh()
+
+    def change(self, setting):
+        """One of the link's settings, by the name of the method that changes it."""
+        said = getattr(self.app.badge, setting)()
+        if said:
+            self.app.say(said, log=False)
+        self.refresh()
+
+
 class LogPanel(Panel):
     kind = "log"
     title = "LOG"
@@ -782,7 +820,7 @@ class AirbandPanel(Panel):
 PANEL_TYPES = {cls.kind: cls for cls in (
     FeaturePanel, HelpPanel, LogPanel, RadioPanel, SurveyPanel, CapturePanel,
     RDSPanel, NetworksPanel, SignalsPanel, ChannelsPanel, AircraftPanel,
-    AircraftStatsPanel, VideoPanel, AirbandPanel, ElrsPanel, AboutPanel,
+    AircraftStatsPanel, VideoPanel, AirbandPanel, ElrsPanel, AboutPanel, BadgePanel,
 )}
 
 

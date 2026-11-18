@@ -23,8 +23,9 @@ Each frame is also saved as plain text so a finding can be read in place.
     tools/ui_audit.py --list
 
 A scenario is PROFILE/MODE[/VIEW][+TAG]; --list prints them with their steps.
-A step is a key name (f, ENTER, PGDN), open:PANEL or say:TEXT. The report
-names a frame SCENARIO@WIDTHxHEIGHT.
+A step is a key name (f, ENTER, PGDN), open:PANEL, say:TEXT or badge:STATE
+(a running badge link from a fixture: on, late or none). The report names a
+frame SCENARIO@WIDTHxHEIGHT.
 
 A clip or an overdraw is evidence, not a verdict. Names and SSIDs in the last
 column of a table end at the border by design, a notice is drawn over the
@@ -73,11 +74,12 @@ MAIN = ("c5/PANO", "c5/LIVE", "c5/BLE", "c5/WIFI", "c5w/LIVE",
         "ac/WIFI", "ac/BLE", "acm/WIFI", "acm/WIFI/stations", "acm/WIFI/handshakes", "acm/BLE",
         "mt/PANO", "mt/LIVE", "mt/WIFI", "mt/BLE")
 PANELS = {
-    "c5": ("features", "help", "log", "radio", "survey", "capture", "aps", "signals", "channels", "vtx", "elrs", "about"),
+    "c5": ("features", "help", "log", "radio", "survey", "capture", "aps", "signals", "channels", "vtx", "elrs", "about",
+           "badge"),
     "c5w": ("features", "help", "radio", "survey", "aps"),
-    "aio": ("features", "help", "log", "radio", "capture", "signals", "elrs", "about"),
+    "aio": ("features", "help", "log", "radio", "capture", "signals", "elrs", "about", "badge"),
     "aiow": ("features", "help", "radio", "survey", "aps"),
-    "ac": ("features", "help", "log", "radio", "survey", "elrs", "about"),
+    "ac": ("features", "help", "log", "radio", "survey", "elrs", "about", "badge"),
     "acm": ("features", "help", "log", "radio", "survey"),
     "mt": ("features", "help", "log", "radio", "survey", "capture", "aps", "signals", "vtx"),
 }
@@ -88,6 +90,22 @@ SPECTRUM_MODES = ("PANO", "LIVE", "FM", "NFM", "AM")
 WORKSPACES = ("acm/WIFI", "acm/WIFI/stations", "acm/WIFI/handshakes", "acm/BLE", "ac/WIFI", "ac/BLE", "mt/WIFI")
 NOTICE = "A fairly long notice that explains what just happened and why it matters to the operator right now"
 ALERT = "EMERGENCY ABC103: squawk 7700 (emergency)"
+
+# The badge link as the badge panel, the header and About show it.
+_BADGE = {"interval": "2 s", "sleep": "5 min", "white": False, "for_s": 725.0, "wake_in": None, "late": False,
+          "app": "1.5.1", "fw": "1.23.0", "peer": "10.72.79.2", "net": "own", "rssi": -52, "supply": 197,
+          "shown": 412, "shown_ms": 1098, "keys": 37,
+          "network": {"state": "up", "ssid": "hog-1a2b", "interface": "wlan0", "channel": 6}}
+BADGE_LINKS = {
+    "on": dict(_BADGE, state="connected"),
+    "late": dict(_BADGE, state="asleep", for_s=1500.0, wake_in=-900.0, late=True, supply=160, rssi=-91, net="shared",
+                 network={"state": "waiting", "ssid": "hog-1a2b",
+                          "reason": 'wlan0 is on "Extremely Long Guest Network Name 5G!" '
+                                    "(--badge-ap wlan0 takes it)"}),
+    "none": {"state": "waiting", "for_s": 12.0, "wake_in": None, "late": False, "interval": "1 min",
+             "sleep": "off", "white": True,
+             "network": {"state": "none", "reason": "no badge is paired (tools/badger_install.py)"}},
+}
 
 Scenario = collections.namedtuple("Scenario", "kind tag steps")
 
@@ -486,6 +504,11 @@ def scenarios():
             if panel not in ("help", "vtx"):
                 add(kind, panel + "-help", opened, "h")
                 add(kind, panel + "-toast", opened, "say:" + NOTICE[:72])
+            if panel == "badge":
+                # The link running: a badge connected, one that is late from
+                # its sleep while hog's network waits for a radio, and none.
+                for state in BADGE_LINKS:
+                    add(kind, "badge-" + state, "badge:" + state, opened)
     for kind in WORKSPACES:
         add(kind, "details", "ENTER")
         add(kind, "nav", "DOWN", "DOWN", "DOWN", "PGDN")
@@ -500,6 +523,9 @@ def scenarios():
         add(kind, "airband-entry", "L", "f", "1", "2", "1")
         add(kind, "toggle", "m")
         add(kind, "nav", "DOWN", "DOWN", "PGDN")
+    for state in BADGE_LINKS:       # the header's readout beside the battery, and About's line
+        add("aio/LIVE", "badgebar-" + state, "badge:" + state)
+        add("aio/LIVE", "badgebar-%s-about" % state, "badge:" + state, "open:about")
     add("c5/LIVE", "vtx-key", "6")
     add("mt/LIVE", "vtx-key", "6")
     add("c5/LIVE", "vtx-entry", "6", "f", "5", "8")
@@ -516,9 +542,33 @@ def sweep_scenarios():
     return out
 
 
+class FixtureBadge:
+    """A running badge link in one of BADGE_LINKS' states, without a server or a network."""
+    running = True
+    port = 47873
+
+    def __init__(self, state):
+        self._status = dict(BADGE_LINKS[state], running=True, port=self.port)
+
+    def status(self):
+        return dict(self._status)
+
+    def readout(self):
+        from hog import badge_link
+        return badge_link.readout(self._status)
+
+    def notices(self):
+        return []
+
+    def close(self):
+        pass
+
+
 def apply_step(app, step):
     if step.startswith("open:"):
         app.open_overlay(step[5:])
+    elif step.startswith("badge:"):
+        app.badge = FixtureBadge(step[6:])
     elif step.startswith("say:"):
         app.say(step[4:], log=False)
     else:
@@ -725,7 +775,8 @@ def main(argv=None):
     parser.add_argument("--hold", type=float, default=5.0, metavar="S", help="seconds --show stays up (default 5)")
     parser.add_argument("--theme", choices=theme.NAMES, default=theme.DEFAULT,
                         help="colour theme of the frames (default: %(default)s)")
-    parser.add_argument("steps", nargs="*", help="with --show: keys, open:PANEL or say:TEXT applied before the frame")
+    parser.add_argument("steps", nargs="*",
+                        help="with --show: keys, open:PANEL, say:TEXT or badge:STATE applied before the frame")
     args = parser.parse_args(argv)
     if args.steps and not args.show:
         parser.error("steps are only used with --show")

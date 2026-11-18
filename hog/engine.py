@@ -3458,6 +3458,13 @@ class Engine(threading.Thread):
         # The stock driver's wide tuning hears each control channel in its
         # block; the snapshot driver's frame receiver hears the selected one.
         listened = covered_channels(centre, width) if s.profile.key == "ac1200" else (control,)
+        observatory = getattr(self.monitor_worker, "observatory", None)
+        coverage = getattr(observatory, "coverage", None)
+        if coverage is not None and coverage.get(control) != frozenset(listened):
+            # The frame reader counts a frame on its network's channel only
+            # where this tuning listens, so no frame waits on a channel for
+            # listening time that is credited to another.
+            observatory.coverage = {**coverage, control: frozenset(listened)}
         tuned_at = time.monotonic()
 
         def credit_listening():

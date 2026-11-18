@@ -8,6 +8,7 @@ listening. Nothing here opens a receiver or starts a worker.
 import math
 import threading
 import time
+import types
 import unittest
 
 import numpy as np
@@ -56,6 +57,21 @@ class FrameCountTests(unittest.TestCase):
         self.assertEqual(obs.aps[dot11.mac(OTHER_AP)]["mhz"], 2437)
         self.assertEqual(obs.heard[2432], 1)
         self.assertNotIn(2437, obs.heard)
+
+    def test_a_frame_is_counted_on_its_networks_channel_only_where_the_tuning_listens(self):
+        obs = dot11.Observatory()
+        obs.packet(radiotap(5500) + management(8, BROADCAST, AP, AP, beacon_body(channel=104)), 1.0)
+        self.assertEqual(obs.heard, {5520: 1})
+        # The hop says the 5560 tuning listens on that one channel. A station of the 5520 network heard
+        # there is 5560's traffic: on 5520 it would wait for listening time that channel never got for it.
+        obs.coverage = {5560: frozenset((5560,))}
+        obs.packet(radiotap(5560) + data_frame(AP, STA, AP, to_ds=True), 2.0)
+        self.assertEqual(obs.heard, {5520: 1, 5560: 1})
+        # A tuning the hop described as the whole block counts it on the network's channel, as before.
+        obs.coverage = {5560: frozenset((5500, 5520, 5540, 5560))}
+        obs.packet(radiotap(5560) + data_frame(AP, STA, AP, to_ds=True), 3.0)
+        self.assertEqual(obs.heard, {5520: 2, 5560: 1})
+        self.assertEqual(sum(obs.heard.values()), obs.frames)
 
     def test_dropped_packets_are_not_activity_and_the_table_of_frequencies_is_bounded(self):
         obs = dot11.Observatory()
@@ -112,6 +128,27 @@ class ListenCreditTests(unittest.TestCase):
         engine._wifi_hop_round()
         self.assertEqual(state.wifi_tuned, (5530, 80))
         self.assertEqual(list(state.wifi_listen), [5560])
+
+    def test_the_hop_tells_the_frame_reader_which_channels_each_tuning_listens_on(self):
+        radio = MonitorRadioDouble()
+        state = State(profile=AC1200_MONITOR_PROFILE, mode="WIFI")
+        state.survey_dwell_ms = 20
+        engine = Engine(lambda: radio, state, threading.Lock())
+        engine._connect()
+        engine.monitor_worker = types.SimpleNamespace(observatory=dot11.Observatory())
+        self.assertTrue(engine._apply("wifi_select", (5995,)))
+        engine._wifi_hop_round()
+        self.assertEqual(engine.monitor_worker.observatory.coverage, {5995: frozenset((5955, 5975, 5995, 6015))})
+        # The snapshot driver's frame receiver hears the control channel alone.
+        state = State()
+        state.profile, state.mode, state.connected = MEDIATEK_PROFILE, "WIFI", True
+        state.survey_dwell_ms = 20
+        engine = Engine(lambda: None, state, threading.Lock())
+        engine.radio = WorkspaceRadio()
+        engine.monitor_worker = types.SimpleNamespace(observatory=dot11.Observatory())
+        self.assertTrue(engine._apply("wifi_select", (5560,)))
+        engine._wifi_hop_round()
+        self.assertEqual(engine.monitor_worker.observatory.coverage, {5560: frozenset((5560,))})
 
     def test_a_refused_tuning_is_not_listening(self):
         radio = MonitorRadioDouble()
@@ -181,6 +218,48 @@ class HistoryTests(unittest.TestCase):
         self.assertTrue(math.isnan(history.wf.row_at(0)[self.index(5180)]))
         self.assertFalse(math.isnan(history.wf.row_at(2 * int(activity.STALE_MIN_S))[self.index(5180)]))
 
+    def test_frames_decoded_while_the_hop_is_stopped_are_not_divided_into_the_next_dwell(self):
+        history = activity.History()
+        index = self.index(5500)
+        heard, listen = {5500: 0}, {5500: 0.0}
+        history.update(heard, listen, 100.0)
+        for step in range(1, 6):                                            # 10 frames in each 0.25 s dwell
+            listen, heard = {5500: listen[5500] + 0.25}, {5500: heard[5500] + 10}
+            history.update(heard, listen, 100.0 + step)
+        self.assertAlmostEqual(history.rates(105.0)[index], 40.0)
+        # A minute's pause: the receiver stays tuned, the reader keeps counting, nothing is credited.
+        for step in range(6, 66):
+            heard = {5500: heard[5500] + 40}
+            history.update(heard, listen, 100.0 + step, listening=False)
+        self.assertTrue(math.isnan(history.rates(165.0)[index]))            # and the old rate went stale
+        for step in range(66, 72):
+            listen, heard = {5500: listen[5500] + 0.25}, {5500: heard[5500] + 10}
+            history.update(heard, listen, 100.0 + step)
+            rate = history.rates(100.0 + step)[index]
+            self.assertTrue(math.isnan(rate) or abs(rate - 40.0) < 1e-9, rate)
+        self.assertAlmostEqual(history.rates(171.0)[index], 40.0)
+
+    def test_rows_that_stop_arriving_end_the_history(self):
+        history = activity.History()
+        heard, listen = {5500: 0}, {5500: 0.0}
+        history.update(heard, listen, 100.0)
+        for step in range(1, 5):
+            listen, heard = {5500: listen[5500] + 0.5}, {5500: heard[5500] + 5}
+            history.update(heard, listen, 100.0 + step)
+        self.assertEqual(history.wf.count, 3)
+        # Another receiver was shown for ten minutes. Its return starts a new history:
+        # old rows are not drawn straight under new ones, and the totals are a baseline again.
+        self.assertFalse(history.update({5500: 9000}, {5500: 2.5}, 704.0))
+        self.assertEqual(history.wf.count, 0)
+        self.assertTrue(np.isnan(history.rates(704.0)).all())
+        history.update({5500: 9000}, {5500: 2.5}, 705.0)
+        history.update({5500: 9000}, {5500: 3.0}, 706.0)                    # half a second of listening ...
+        history.update({5500: 9010}, {5500: 3.0}, 707.0)                    # ... and its ten frames a row later
+        index = self.index(5500)
+        self.assertAlmostEqual(history.rates(707.0)[index], 20.0)
+        self.assertEqual(history.wf.count, 1)
+        self.assertFalse(math.isnan(history.wf.row_at(0)[index]))
+
     def test_totals_that_start_again_are_a_new_baseline_and_unknown_frequencies_are_ignored(self):
         history = activity.History()
         history.update({5500: 100}, {5500: 2.0, 4321: 2.0}, 100.0)
@@ -224,6 +303,9 @@ class LayoutTests(unittest.TestCase):
 
     def test_band_follows_the_highlighted_row_then_the_scope_then_what_is_listed(self):
         counts = {(2, 1): 5, (5, 36): 2}
+        self.assertEqual(activity.band_order(5955, counts, 5), (6, 5, 2))
+        self.assertEqual(activity.band_order(None, counts, 0), (2, 5, 6))
+        self.assertEqual(activity.band_order(2437, {}, 2), (2, 5, 6))
         self.assertEqual(activity.pick_band(5955, counts, 2), 6)
         self.assertEqual(activity.pick_band(None, counts, 5), 5)
         self.assertEqual(activity.pick_band(None, counts, 0), 2)
@@ -383,6 +465,31 @@ class ActivityViewTests(unittest.TestCase):
         index, rows = self.heading(app)
         self.assertTrue(rows[index].rstrip("═╣").endswith("ch 100  200 fr/s"))
 
+    def test_a_band_too_wide_for_the_view_gives_way_to_one_that_fits(self):
+        app = self.app(size=(60, 32))
+        six = ("02:aa:bb:cc:00:06", 5955, -60.0, 80, "tower")
+        app.state.aps = [workspace.AP1, workspace.AP2, six]
+        self.feed(app)
+        index, rows = self.heading(app)
+        self.assertIn("ACTIVITY  5 GHz", rows[index])
+        # 6 GHz has 59 channels: they do not fit 60 columns. The block stays where it is,
+        # showing a band that fits, instead of vanishing and handing its rows to the table.
+        app._wifi_selected = (six[0], six[1])
+        moved, rows = self.heading(app)
+        self.assertEqual(moved, index)
+        self.assertNotIn("6 GHz", rows[moved])
+        self.assertNotIn(theme.CURSOR, [cell[2] for cell in app.scr.cells[moved + 3]])     # no channel of it to mark
+
+    def test_the_block_reads_the_row_the_table_highlights_when_the_selection_is_gone(self):
+        app = self.app()
+        app.state.wifi_clients = {"0c:11:22:33:44:55": workspace.station("0c:11:22:33:44:55", mhz=2437)}
+        self.feed(app)
+        app._wifi_view, app._station_selected = "stations", "0c:99:99:99:99:99"        # an evicted station
+        index, rows = self.heading(app)                         # one frame: the block and the table agree
+        self.assertEqual(app._station_selected, "0c:11:22:33:44:55")
+        self.assertIn("ACTIVITY  2.4 GHz", rows[index])
+        self.assertIn("ch 6  40 fr/s", rows[index])
+
     def test_stations_and_handshakes_show_the_activity_of_their_rows_channel(self):
         app = self.app()
         app.state.wifi_clients = {"0c:11:22:33:44:55": workspace.station("0c:11:22:33:44:55", mhz=2437)}
@@ -473,6 +580,33 @@ class ChannelScanTests(unittest.TestCase):
         self.assertFalse(engine._apply("wifi_select", (5503,)))         # not a channel
         self.assertIn("supported Wi-Fi channel", state.error)
         self.assertFalse(state.survey_requested)
+
+    def test_a_second_t_before_the_first_is_applied_widens_again(self):
+        app = App(lambda: None, headless=True, size=(100, 30))
+        self.addCleanup(app.scr.out.close)
+        app.state.profile = AC1200_PROFILE
+        configure_start(app.state, AC1200_PROFILE.default_band, "WIFI")
+        app.state.connected, app.state.aps = True, [workspace.AP1]
+        app._wifi_selected = (workspace.AP1[0], workspace.AP1[1])
+        posted = []
+
+        def post(command, *args):
+            posted.append((command, args, threading.Event()))
+            return posted[-1][2]
+
+        app.engine.post = post
+        app._scan_selected_wifi()
+        app._scan_selected_wifi()                               # the engine has applied neither yet
+        self.assertEqual([entry[:2] for entry in posted], [("wifi_select", (5500,)), ("wifi_select", (0,))])
+        for _, _, done in posted:                               # both applied: the scope is wide again
+            done.set()
+        app._scan_selected_wifi()
+        self.assertEqual(posted[-1][:2], ("wifi_select", (5500,)))
+        # An applied request no longer speaks for the state: a channel set elsewhere is seen.
+        posted[-1][2].set()
+        app.state.survey_channel = 0
+        app._scan_selected_wifi()
+        self.assertEqual(posted[-1][:2], ("wifi_select", (5500,)))
 
     def test_a_scope_chosen_by_hand_is_what_a_release_keeps(self):
         state = State(profile=AC1200_PROFILE, mode="WIFI")

@@ -902,6 +902,11 @@ class Observatory:
         self.kinds = {"beacon": 0, "probe": 0, "data": 0, "control": 0, "other": 0, "eapol": 0}
         # Frames decoded so far, by the 20 MHz channel they belong to.
         self.heard = {}
+        # The channels each tuning listens on, by the frequency its frames'
+        # headers name. The hop fills it in; a tuning it has not described
+        # is taken to be a whole block. Replaced, never changed in place:
+        # the hop writes it from another thread.
+        self.coverage = {}
 
     # ---------------------------------------------------------------- feed
     def packet(self, packet: bytes, now: float) -> None:
@@ -932,14 +937,20 @@ class Observatory:
         A wide 5 or 6 GHz tuning hears every control channel of its block,
         and the radiotap header names only the one that was tuned. A frame
         sent by or to a listed network, or by or to a station of one, is
-        counted on that network's channel when it lies in a block around
-        the tuned frequency. Any other frame is counted where the receiver
-        was tuned, and so is every 2.4 GHz frame: those channels overlap,
-        and a neighbour's beacon is traffic the tuned channel carries.
+        counted on that network's channel when the tuning listened there:
+        one of the channels the hop named for it, or, for a tuning the hop
+        has not described, a channel in a block around the tuned frequency.
+        A station of a network elsewhere (probing, say) is this channel's
+        traffic: counted on its network's channel it would wait there for
+        listening time that channel never got for it. Any other frame is
+        counted where the receiver was tuned, and so is every 2.4 GHz
+        frame: those channels overlap, and a neighbour's beacon is traffic
+        the tuned channel carries.
         """
         tuned = radio["mhz"]
         if tuned and tuned < 5000:
             return tuned
+        covered = self.coverage.get(tuned)
         for address in (header["addr2"], header["addr1"], header["addr3"]):
             if not address or is_group(address):
                 continue
@@ -951,7 +962,8 @@ class Observatory:
             if entry is None or not entry["mhz"]:
                 continue
             offset = entry["mhz"] - tuned
-            if not tuned or (abs(offset) <= BLOCK_SPAN_MHZ and offset % 20 == 0):
+            if not tuned or (entry["mhz"] in covered if covered is not None
+                             else abs(offset) <= BLOCK_SPAN_MHZ and offset % 20 == 0):
                 return entry["mhz"]
         return tuned
 

@@ -305,9 +305,8 @@ class WorkspaceViews:
         """
         with self.lock:
             hopping = self.state.profile.monitor_hop
-            channel = self.state.survey_channel
-        if channel:
-            self.engine.post("wifi_select", 0)
+        if self._wifi_narrowed():
+            self._post_wifi_select(0)
             self.say("Hopping all channels again" if hopping else "Scanning all channels of the scope again")
             return
         mhz = self._wifi_selected_mhz()
@@ -315,9 +314,25 @@ class WorkspaceViews:
             self.say("Select a network or station first" if hopping
                      else "No row selected; r scans with the saved scope")
             return
-        self.engine.post("wifi_select", mhz)
+        self._post_wifi_select(mhz)
         self.say("Holding %d MHz; t resumes hopping" % mhz if hopping
                  else "Passive scan requested at %d MHz; t scans all channels again" % mhz)
+
+    def _wifi_narrowed(self) -> bool:
+        """Whether t has narrowed the scope to one channel, counting a request still on its way.
+
+        The engine applies a selection after this thread posted it. A second
+        t pressed in between must widen again, not narrow a second time.
+        """
+        pending = self._wifi_select_pending
+        if pending is not None and pending[1] is not None and not pending[1].is_set():
+            return pending[0]
+        self._wifi_select_pending = None
+        with self.lock:
+            return bool(self.state.survey_channel)
+
+    def _post_wifi_select(self, mhz):
+        self._wifi_select_pending = (bool(mhz), self.engine.post("wifi_select", mhz))
 
     def _open_wifi_details(self):
         if self._wifi_view == "handshakes":
@@ -509,7 +524,12 @@ class WorkspaceViews:
                 counts[(band, channel)] = counts.get((band, channel), 0) + 1
         if not live and not counts:
             return None                         # a scan with nothing listed has nothing to count
-        lay = activity.layout(activity.pick_band(selected_mhz, counts, scope_band), w, selected_mhz)
+        # The highlighted row's band when its channels fit this width, else
+        # the next band that does: the block must not come and go, and the
+        # table's height with it, as the selection moves between bands.
+        lay = next((found for found in (activity.layout(band, w, selected_mhz)
+                                        for band in activity.band_order(selected_mhz, counts, scope_band))
+                    if found is not None), None)
         if lay is None:
             return None
         bars, falls = activity.block_rows(h, live)
@@ -555,7 +575,7 @@ class WorkspaceViews:
 
     def _draw_wifi(self, x, y, w, h, aps, connected, running, sampled, scope, error, *,
                    details=None, clients=None, handshakes=None, monitor=None, hop_mhz=0, held=False,
-                   busy=None, heard=None, listen=None, listening=(), scope_band=0):
+                   busy=None, heard=None, listen=None, listening=(), scope_band=0, paused=False):
         """Networks, or with Tab stations and then EAPOL handshakes. Never a spectrum.
 
         Top to bottom: what is listed, what the receiver is doing, the table,
@@ -572,7 +592,7 @@ class WorkspaceViews:
             self._wifi_view = "networks"
         now = time.monotonic()
         if capturing:
-            self._activity.update(heard or {}, listen or {}, now)
+            self._activity.update(heard or {}, listen or {}, now, listening=not paused)
         age = max(0, int(time.time() - sampled)) if sampled else None
         counts = {}
         for ap in aps:
@@ -628,11 +648,16 @@ class WorkspaceViews:
         else:
             status, colour = "Waiting for the first passive scan; r scans with the saved scope.", theme.YELLOW
         scr.put(x + 1, y + 1, fit_text(clean_text(status, 400), max(1, w - 2)), colour, maxw=w - 2)
+        # The row the table will highlight: a selection that is gone, or was
+        # never made, becomes the first row before the block reads its channel.
         if self._wifi_view == "networks":
             chosen = {"mhz": self._wifi_selected[1]} if self._wifi_selected is not None else None
+        elif self._wifi_view == "stations":
+            self._select_station(self._wifi_station_rows(clients))
+            chosen = clients.get(self._station_selected)
         else:
-            chosen = (clients.get(self._station_selected) if self._wifi_view == "stations"
-                      else handshakes.get(self._handshake_selected))
+            self._select_handshake(self._handshake_rows(handshakes))
+            chosen = handshakes.get(self._handshake_selected)
         selected_mhz = int(chosen["mhz"]) if chosen and chosen.get("mhz") else None
         plan = self._activity_plan(w, h, aps, selected_mhz, capturing, scope_band)
         reserved = 2 + plan[1] + plan[2] if plan is not None else 0
@@ -794,15 +819,27 @@ class WorkspaceViews:
         scr.put(x + 1, y, clean_text(join_fit(first, width, " · "), 240), theme.VALUE, maxw=width)
         scr.put(x + 1, y + 1, clean_text(join_fit(second, width, " · "), 240), theme.TEXT, maxw=width)
 
+    def _select_station(self, rows):
+        """The rows' addresses, after moving a selection that is not among them to the first."""
+        addresses = [row["mac"] for row in rows]
+        if self._station_selected not in addresses:
+            self._station_selected = addresses[0] if addresses else None
+            self._wifi_scroll = 0
+        return addresses
+
+    def _select_handshake(self, rows):
+        keys = [(row["bssid"], row["station"]) for row in rows]
+        if self._handshake_selected not in keys:
+            self._handshake_selected = keys[0] if keys else None
+            self._wifi_scroll = 0
+        return keys
+
     def _draw_stations(self, x, y, w, h, aps, clients, handshakes=None, reserved=0):
         scr = self.scr
         rows = self._wifi_station_rows(clients)
         caught = _by_station(handshakes)
         names = {ap[0]: ap[4] or "(hidden)" for ap in aps}
-        addresses = [row["mac"] for row in rows]
-        if self._station_selected not in addresses:
-            self._station_selected = addresses[0] if addresses else None
-            self._wifi_scroll = 0
+        addresses = self._select_station(rows)
         wide, medium = w >= 100, w >= 70
         if wide:
             header = "%-17s %4s %5s %6s %4s  %-14s %-20s %-7s %s" % (
@@ -876,10 +913,7 @@ class WorkspaceViews:
         rows = self._handshake_rows(handshakes)
         names = {ap[0]: ap[4] or "(hidden)" for ap in aps}
         vendors = {station["mac"]: station.get("vendor") or "" for station in clients.values()}
-        keys = [(row["bssid"], row["station"]) for row in rows]
-        if self._handshake_selected not in keys:
-            self._handshake_selected = keys[0] if keys else None
-            self._wifi_scroll = 0
+        keys = self._select_handshake(rows)
         wide, medium = w >= 100, w >= 72
         if wide:
             header = "%-8s %-17s %-18s %-14s %6s %4s  %s" % (

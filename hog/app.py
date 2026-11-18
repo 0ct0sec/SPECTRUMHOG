@@ -158,6 +158,7 @@ class App(WorkspaceViews):
         self._wifi_page = 5          # rows the last survey table showed
         self._wifi_table = None      # last drawn table bounds and row identities
         self._wifi_row_end = 0       # first free column of the table's first row
+        self._wifi_select_pending = None  # (narrowed, acknowledgement) of a t still on its way to the engine
         self._wifi_view = "networks" # or "stations" or "handshakes"; Tab cycles while frames are captured
         self._activity = activity.History()  # frames per second by Wi-Fi channel, as waterfall rows
         self._station_selected = None
@@ -2194,7 +2195,8 @@ class App(WorkspaceViews):
                             details=wifi_details, clients=wifi_clients, handshakes=wifi_handshakes,
                             monitor=wifi_monitor, busy=wifi_busy,
                             hop_mhz=wifi_hop_mhz, held=bool(survey_channel) and profile.monitor_hop,
-                            heard=wifi_heard, listen=wifi_listen, listening=listening, scope_band=survey_band)
+                            heard=wifi_heard, listen=wifi_listen, listening=listening, scope_band=survey_band,
+                            paused=paused)
         elif mode == "BLE":
             self._wf_pending = None
             self._wf_pending_time = None

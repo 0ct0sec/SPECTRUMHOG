@@ -30,6 +30,23 @@ FULL_EVERY_S = 300.0                # fast updates leave ghosts: clear them this
 FULL_EVERY_FRAMES = 120
 IDLE_BEFORE_SLEEP_S = 60            # a badge allowed to sleep waits this long after its last button
 SETTLE_S = 1.2                      # a button's quick picture is redrawn cleanly this long after the last one
+SUPPLY_JUMP = 5                     # a battery reading this many steps (0.1 V) higher is another or a charged battery
+
+
+def steady_supply(before, now):
+    """The supply reading to show after `before`.
+
+    A battery's voltage is read to a few hundredths of a volt and wanders
+    by more, and a number that wanders redraws the picture. While a battery
+    feeds the badge its level only falls, so the lowest reading stands.
+    """
+    if type(now) is not int or not 0 <= now <= bp.SUPPLY_UNKNOWN:
+        return before
+    if now == bp.SUPPLY_UNKNOWN and before is not None:
+        return before                               # one reading that failed
+    if now >= bp.SUPPLY_USB or type(before) is not int or before >= bp.SUPPLY_USB:
+        return now
+    return now if now < before or now >= before + SUPPLY_JUMP else before
 
 
 class _Badge:
@@ -52,6 +69,7 @@ class _Badge:
         self.settle_at = None               # when to redraw a quick picture without its ghosts
         self.last_rx = self.last_tx = time.monotonic()
         self.policy = None                  # the sleep policy the badge was last told
+        self.refused = False                # whether it has said of a picture that it cannot show it
 
 
 class BadgeServer(threading.Thread):
@@ -159,7 +177,11 @@ class BadgeServer(threading.Thread):
         badge, self._badge = self._badge, None
         if badge is None:
             return
-        if badge.uid and badge.shown is not None:
+        if badge.uid and badge.awaiting is not None and badge.awaiting[1] is not None:
+            # A picture was on its way: the display holds it or the one
+            # before, and nobody knows which. The badge's next one is whole.
+            self._remembered.pop(badge.uid, None)
+        elif badge.uid and badge.shown is not None:
             self._remembered[badge.uid] = (badge.shown, badge.since_full)
         # Said before the connection closes: the close is what tells a badge
         # going to sleep that it was heard.
@@ -235,7 +257,10 @@ class BadgeServer(threading.Thread):
                 badge.last_full = now
             self.head.link.update(app=str(hello.get("app", "?"))[:16], fw=str(hello.get("fw", "?"))[:24],
                                   peer=badge.peer[0], rssi=0,
-                                  net=hello.get("net") if hello.get("net") in ("own", "shared") else "")
+                                  net=hello.get("net") if hello.get("net") in ("own", "shared") else "",
+                                  # An app that does not say what feeds it is not the one that said so before.
+                                  supply=steady_supply(self.head.link.get("supply"), hello.get("batt"))
+                                  if "batt" in hello else None)
             if not self._greeted:
                 # "Sleep between pictures" is the badge's setting and the badge
                 # keeps it: a session that has not been told otherwise takes it
@@ -251,12 +276,17 @@ class BadgeServer(threading.Thread):
         elif badge.hello is None:
             raise bp.ProtocolError("message before HELLO")
         elif kind == bp.SHOWN:
-            sequence, milliseconds, _battery, rssi, status = bp.parse_shown(payload)
+            sequence, milliseconds, supply, rssi, status = bp.parse_shown(payload)
             if badge.awaiting is not None and badge.awaiting[0] == sequence:
-                if status == bp.SHOWN_OK and badge.awaiting[1] is not None:
-                    badge.shown = badge.awaiting[1]
-                badge.awaiting = None
-                self.head.link.update(shown=self.head.link.get("shown", 0) + 1, shown_ms=milliseconds, rssi=rssi)
+                picture, badge.awaiting = badge.awaiting[1], None
+                self.head.link.update(rssi=rssi, supply=steady_supply(self.head.link.get("supply"), supply))
+                if status != bp.SHOWN_OK:
+                    if not badge.refused:
+                        badge.refused = True
+                        self.log("Badge %s cannot show hog's pictures" % badge.peer[0])
+                elif picture is not None:           # not the answer to "keep the picture you show"
+                    badge.shown = picture
+                    self.head.link.update(shown=self.head.link.get("shown", 0) + 1, shown_ms=milliseconds)
         elif kind == bp.KEY:
             button, key_kind, count = bp.parse_key(payload)
             self.head.key(button, key_kind, count)
@@ -267,7 +297,10 @@ class BadgeServer(threading.Thread):
         elif kind == bp.BYE:
             fields = bp.json_payload(payload)
             self._drop("asleep for %s min" % fields.get("sleep", "?"))
-        # PONG and unknown types only prove the badge is there.
+        elif kind == bp.PONG:
+            if len(payload) == 1:                   # what feeds the badge, while its picture stays up
+                self.head.link.update(supply=steady_supply(self.head.link.get("supply"), payload[0]))
+        # Unknown types only prove the badge is there.
 
     # ---------------------------------------------------------------- serve
     def _policy(self) -> dict:

@@ -11,6 +11,7 @@ import io
 import math
 import socket
 import struct
+import sys
 import threading
 import time
 import types
@@ -21,7 +22,7 @@ from unittest import mock
 
 import numpy as np
 
-from hog import aircraft, badge_canvas as bc, badge_proto as bp, badge_server, badge_views as bv, logo, rds
+from hog import aircraft, badge_canvas as bc, badge_proto as bp, badge_server, badge_views as bv, logo, power, rds
 from hog.__main__ import main
 from hog.engine import Engine, State, configure_start
 from hog.radios import AIOV2_PROFILE, C5_PROFILE
@@ -65,6 +66,7 @@ def session(mode="LIVE"):
     engine = FakeEngine()
     head = bv.BadgeHead(engine, state, threading.Lock(), receiver=lambda: state.aircraft_receiver)
     head.clock = lambda: "12:34"             # a minute passing must not change a picture under test
+    head.power = power.BatteryStatus         # nor the battery of the machine the tests run on: it has none
     return state, engine, head
 
 
@@ -340,6 +342,29 @@ class SpectrumViewTests(unittest.TestCase):
         self.assertEqual(engine.take(), [("band", "air"), ("band", "ism")])
         head.key(bp.BUTTON_B)
         self.assertEqual(engine.take(), [("mode", "LIVE")])
+
+    def test_the_band_selector_walks_every_receiver_that_has_a_panorama(self):
+        state, engine, head = session("PANO")
+        monitor = types.SimpleNamespace(modes=("WIFI", "BLE"), bands={"2.4": {}, "5": {}, "6": {}})
+        state.receiver_profiles = (AIOV2_PROFILE, C5_PROFILE, monitor)
+        head.key(bp.BUTTON_A)
+        state.band = "ism"                                                 # the AIO v2's last band
+        head.key(bp.BUTTON_UP)
+        self.assertEqual(engine.take(), [("band", "2.4")])                 # the C5's first: the engine hands over
+        state.band = "5hi"                                                 # the C5's last; "6" has no panorama to show
+        head.key(bp.BUTTON_UP)
+        head.key(bp.BUTTON_DOWN)
+        self.assertEqual(engine.take(), [("band", "fm"), ("band", "5lo")])
+
+    def test_a_and_b_held_a_little_longer_still_act(self):
+        state, engine, head = session()
+        head.key(bp.BUTTON_A, bp.LONG)
+        self.assertEqual(keys(head.frame())[0], "▲▼ jump")
+        head.key(bp.BUTTON_B, bp.LONG)
+        self.assertEqual(engine.take(), [("mode", "PANO")])
+        head.key(bp.BUTTON_C)
+        head.key(bp.BUTTON_B, bp.LONG)                                     # "back", in the menu
+        self.assertIsNone(head.menu)
 
     def test_the_waterfall_keeps_the_strongest_level_between_pictures(self):
         state, engine, head = session()
@@ -649,12 +674,72 @@ class MenuTests(unittest.TestCase):
         self.assertEqual(read(picture, beside, 42, 27), "Badge address 192.168.50.20")
         self.assertEqual(read(picture, beside, 50, 20), "Wi-Fi signal -52 dBm")
         # The lines under the mark have the whole width.
-        self.assertEqual(read(picture, 10, 58, 31), "Pictures shown 7, last in 0.9 s")
-        self.assertEqual(read(picture, 10, 66, 30), "A picture every 2 s; sleep off")
-        self.assertEqual(read(picture, 10, 90, 31), "A and C together leave the app.")
+        self.assertEqual(read(picture, 10, 58, 22), "Battery: not reported ")
+        self.assertEqual(read(picture, 10, 66, 31), "Pictures shown 7, last in 0.9 s")
+        self.assertEqual(read(picture, 10, 74, 30), "A picture every 2 s; sleep off")
+        self.assertEqual(read(picture, 10, 90, 44), "C: menu; held: clean redraw. A and C: leave.")
         self.assertEqual(keys(picture), ("close", "close", "close"))
         head.key(bp.BUTTON_A)
         self.assertIsNone(head.overlay)
+
+    def test_the_top_bar_names_both_batteries_beside_the_clock(self):
+        state, engine, head = session()
+
+        def bar(right):
+            """What the bar says on the left, and whether it ends with `right`."""
+            picture, start = head.frame(), bc.WIDTH - 3 - 6 * len(right)
+            self.assertEqual(read(picture, start, 1, len(right), inverse=True), right)
+            return read(picture, 3, 1, (start - 3) // 6, inverse=True).rstrip()
+
+        self.assertEqual(bar("12:34"), "SPECTRUMHOG  AIO v2  25 fps")      # neither battery is known
+        # The badge says what feeds it; the computer hog runs on has a battery.
+        head.link["supply"] = round(3.92 / bp.SUPPLY_STEP_V)
+        head.power = lambda: power.BatteryStatus(capacity=70, status="Discharging", present=True)
+        self.assertEqual(bar("badge 78%  hog 70%  12:34"), "AIO v2  25 fps")       # in words, before hog's name
+        state.paused = True
+        self.assertEqual(bar("badge 78%  hog 70%  12:34"), "SPECTRUMHOG  PAUSED")
+        state.paused = False
+        head.say("The map needs the receiver's position")                  # more to say: a letter each
+        self.assertEqual(bar("  B78% H70% 12:34"), "The map needs the receiver's po")   # cut, two cells clear
+        head.note = ""
+        # On USB power, charging, and low.
+        head.link["supply"] = bp.SUPPLY_USB
+        head.power = lambda: power.BatteryStatus(capacity=12, status="Charging", present=True)
+        self.assertEqual(bar("badge USB  hog 12%+  12:34"), "AIO v2  25 fps")
+        head.link["supply"] = round(3.5 / bp.SUPPLY_STEP_V)
+        head.power = lambda: power.BatteryStatus(capacity=12, status="Discharging", present=True)
+        self.assertEqual(bar("badge 12%!  hog 12%!  12:34"), "AIO v2  25 fps")
+        # Two AAA cells are no lithium cell: their volts are the level. A battery that cannot be read is left out.
+        head.link["supply"] = round(2.9 / bp.SUPPLY_STEP_V)
+        head.power = lambda: 1 / 0
+        self.assertEqual(bar("  badge 2.9V  12:34"), "SPECTRUMHOG  AIO v2  25 fps")
+        head.link["supply"] = bp.SUPPLY_UNKNOWN
+        self.assertEqual(bar(" " * 12 + "12:34"), "SPECTRUMHOG  AIO v2  25 fps")
+
+    def test_a_lithium_cells_charge_is_read_from_its_volts(self):
+        self.assertEqual([bv.cell_percent(volts) for volts in (4.3, 4.1, 4.0, 3.85, 3.7, 3.5, 3.3, 3.29, 2.4)],
+                         [100, 100, 90, 68, 42, 12, 0, None, None])
+        self.assertEqual(bv.badge_supply(bp.SUPPLY_USB), ("USB", None, False))
+        self.assertEqual((bv.badge_supply(bp.SUPPLY_UNKNOWN), bv.badge_supply(None), bv.badge_supply("9")),
+                         (None, None, None))
+        self.assertEqual(bv.badge_supply(105)[::2], ("2.1V", True))        # two AAA cells, nearly empty
+        self.assertEqual(bv.host_supply(power.BatteryStatus(capacity=100, status="Full", present=True)),
+                         ("100%", "full", False))
+        self.assertIsNone(bv.host_supply(power.BatteryStatus()))           # a desk computer
+
+    def test_about_gives_both_batteries_in_full(self):
+        state, engine, head = session()
+        for supply, host, line in (
+                (round(3.92 / bp.SUPPLY_STEP_V), power.BatteryStatus(capacity=70, status="Charging", present=True),
+                 "Battery: badge 78% 3.92 V, hog 70% charging"),
+                (bp.SUPPLY_USB, power.BatteryStatus(capacity=100, status="Full", present=True),
+                 "Battery: badge on USB, hog 100% full"),
+                (round(2.9 / bp.SUPPLY_STEP_V), power.BatteryStatus(), "Battery: badge 2.9V"),
+                (None, power.BatteryStatus(capacity=41, status="Discharging", present=True), "Battery: hog 41%")):
+            head.link["supply"], head.power = supply, lambda host=host: host
+            self.choose(head, "About")
+            self.assertEqual(read(head.frame(), 10, 58, 46).rstrip(), line)
+            head.key(bp.BUTTON_A)
 
     def test_about_names_the_network_the_link_runs_on(self):
         state, engine, head = session()
@@ -682,14 +767,16 @@ class FakeBadge:
     """The Badger 2040 W as the app sees it."""
     can_inflate = True
 
-    class Stop(Exception):
-        pass
+    class Stop(BaseException):
+        """The end of a test's run, as the prompt's interrupt ends one on the badge: no fault of the app's."""
 
     def __init__(self, port, *, rtc=False, host="", state=None, own="", shared="testnet", on=None):
         self.port, self.rtc, self.host = port, rtc, host
         self.started = time.monotonic()
         self.shown, self.texts, self.held, self.slept = [], [], set(), []
-        self.splashes = []
+        self.splashes, self.feet = [], []
+        self.taps = set()                                                  # went down and up while the app was held up
+        self.supply = bp.SUPPLY_USB                                        # what feeds it, as the link carries it
         self.state, self.saves = dict(state or {}), 0
         self.own, self.shared = own, shared                                # hog's network and the shared one
         self.on = shared if on is None else on                             # the network the radio is on
@@ -717,6 +804,9 @@ class FakeBadge:
     def uid(self):
         return "e6614c311b7a6f21"
 
+    def battery(self):
+        return self.supply
+
     def firmware(self):
         return "1.23.0"
 
@@ -729,7 +819,8 @@ class FakeBadge:
     def pressed(self):
         if self.stop:
             raise self.Stop()
-        return set(self.held)
+        taps, self.taps = self.taps, set()
+        return set(self.held) | taps
 
     def blink(self):
         pass
@@ -740,8 +831,9 @@ class FakeBadge:
     def splash(self, detail):
         self.splashes.append(detail)
 
-    def text(self, title, detail):
+    def text(self, title, detail, foot=""):
         self.texts.append((title, detail))
+        self.feet.append(foot)
 
     def own_network(self):
         return self.own
@@ -978,7 +1070,8 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(hal.splashes, [])                                 # a wake by the clock keeps the picture
         self.assertEqual(len(hal.texts), 1)                                # and the stale picture is replaced once
         self.assertEqual(hal.texts[0][0], "No link to hog")
-        self.assertIn("Asleep; trying again every 5 min.", hal.texts[0][1])
+        self.assertNotIn("Asleep", hal.texts[0][1])                        # why, in the room the reason has ...
+        self.assertEqual(hal.feet, ["Asleep; trying again every 5 min. Any button wakes it."])   # ... and what now
         self.assertEqual((hal.state, hal.saves), ({"sleep": 5, "lost": True}, 1))
         # The next wake starts from the note alone and has nothing new to say or to write.
         again = FakeBadge(self.server.port, rtc=True, state=hal.state)
@@ -1107,6 +1200,136 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(hal.splashes, ["Looking for hog"])
         self.assertEqual(len(hal.texts), 1)                                # within QUIET_MS: words were up already
         self.assertEqual(hal.texts[0][0], "No link to hog")
+
+    def test_a_badge_someone_woke_to_no_hog_says_again_that_it_sleeps(self):
+        self.server.close()
+        # The note says the display holds the words of a lost link; then a button woke the badge,
+        # and its start screen replaced them.
+        hal = FakeBadge(self.server.port, state={"sleep": 5, "lost": True})
+        badge = app.Badge(hal)
+        self.addCleanup(badge.close)
+        badge.wait = lambda milliseconds: None
+        badge.policy["idle"] = 0
+        badge.run(cycles=2)
+        self.assertEqual(hal.splashes, ["Looking for hog"])
+        self.assertEqual(hal.slept, [5, 5])
+        self.assertEqual(hal.feet, ["Asleep; trying again every 5 min. Any button wakes it."])   # once, not twice
+        self.assertEqual((hal.state, hal.saves), ({"sleep": 5, "lost": True}, 0))                 # nothing new to note
+
+    def test_a_badge_that_wakes_to_find_sleeping_switched_off_stays_up(self):
+        self.addCleanup(setattr, app, "QUIET_MS", app.QUIET_MS)
+        app.QUIET_MS = 0
+        self.server._greeted = True                                        # "off" is this session's own setting
+        hal, badge = self.badge(rtc=True, state={"sleep": 5, "lost": False})
+        self.assertTrue(self.wait(lambda: hal.state.get("sleep") == 0))
+        self.assertTrue(self.wait(lambda: hal.shown))
+        time.sleep(0.4)
+        self.assertEqual(hal.slept, [])
+        self.assertFalse(badge.woke_by_rtc)                                # no longer up for one picture only
+        self.server.close()
+        self.assertTrue(self.wait(lambda: hal.texts, timeout=8.0))         # and it says so when the link is lost
+        self.assertEqual(hal.texts[0][0], "No link to hog")
+
+    def test_a_fault_that_is_no_lost_link_is_named_and_tried_again(self):
+        hal = FakeBadge(self.server.port)
+        faults = [OSError(5, "EIO"), MemoryError("memory allocation failed")]
+        on = hal.wifi_on
+
+        def radio():
+            if faults:
+                raise faults.pop(0)                                        # the radio's driver, then the heap
+            return on()
+
+        hal.wifi_on = radio
+        badge = app.Badge(hal)
+        self.addCleanup(badge.close)
+        badge.wait = lambda milliseconds: None
+        badge.run(cycles=2)                                                # the app is still running
+        self.assertEqual(hal.texts, [("No link to hog", "OSError: [Errno 5] EIO"),
+                                     ("No link to hog", "MemoryError: memory allocation failed")])
+        badge.connect()
+        self.assertTrue(self.wait(lambda: self.server.connected))
+
+    def test_a_tap_made_before_the_link_was_up_is_not_sent_to_hog(self):
+        hal = FakeBadge(self.server.port)
+        hal.taps = {app.BUTTON_B}                                          # tapped while the badge was joining
+        badge = app.Badge(hal)
+        self.addCleanup(badge.close)
+        badge.connect()
+        self.assertEqual(hal.taps, set())
+        for _ in range(3):
+            badge.keys()
+        self.assertTrue(self.wait(lambda: self.server.connected))
+        time.sleep(0.2)
+        self.assertEqual(self.engine.posted, [])
+
+    def test_a_tap_made_while_the_display_updated_is_sent(self):
+        self.head.interval_s = 60.0
+        hal, badge = self.badge()
+        self.assertTrue(self.wait(lambda: hal.shown))
+        hal.taps = {app.BUTTON_UP}                                         # down and up again before the app looked
+        self.assertTrue(self.wait(lambda: self.engine.posted))
+        self.assertEqual(self.engine.posted, [("control", "RIGHT")])
+        hal.taps = {app.BUTTON_C}                                          # A, B and C act when let go: the next look
+        self.assertTrue(self.wait(lambda: self.head.menu is not None))
+
+    def test_a_picture_that_was_on_its_way_when_the_link_broke_is_followed_by_a_whole_one(self):
+        self.head.interval_s = 60.0
+        hal, badge = self.badge()
+        self.assertTrue(self.wait(lambda: self.head.link.get("shown") == 1))
+        server_side = self.server._badge
+        # hog sent a picture and never heard of it: the display may hold it, or still the one before.
+        server_side.awaiting = (server_side.sequence, server_side.shown, time.monotonic())
+        badge.sock.close()
+        self.assertTrue(self.wait(lambda: len(hal.shown) >= 2, timeout=8.0))
+        self.assertEqual(hal.shown[1][1], bp.FULL)
+
+    def test_a_picture_the_badge_kept_is_not_counted_as_one_shown(self):
+        self.addCleanup(setattr, badge_server, "IDLE_BEFORE_SLEEP_S", badge_server.IDLE_BEFORE_SLEEP_S)
+        badge_server.IDLE_BEFORE_SLEEP_S = 0
+        self.head.sleep_min = 5
+        hal, badge = self.badge()
+        self.assertTrue(self.wait(lambda: len(hal.slept) >= 3))            # one picture, then wakes that kept it
+        self.assertEqual((len(hal.shown), self.head.link["shown"]), (1, 1))
+
+    def test_the_badge_says_what_feeds_it_and_the_picture_shows_it(self):
+        self.head.power = lambda: power.BatteryStatus(capacity=70, status="Discharging", present=True)
+        hal, badge = self.badge()
+        hal.supply = round(3.92 / bp.SUPPLY_STEP_V)
+        self.assertTrue(self.wait(lambda: self.head.link.get("supply") == 196))    # with a picture or a ping's answer
+        self.assertTrue(self.wait(lambda: find(bc.unpack(hal.shown[-1][0]), "badge 78%  hog 70%  12:34", 1, True) >= 0))
+        # The reading wanders; the level only falls while a battery feeds the badge ...
+        shown = len(hal.shown)
+        hal.supply = 198
+        time.sleep(1.0)
+        self.assertEqual((self.head.link["supply"], len(hal.shown)), (196, shown))
+        hal.supply = 191
+        self.assertTrue(self.wait(lambda: self.head.link["supply"] == 191))
+        # ... and USB power, or a fresh battery, is believed at once.
+        hal.supply = bp.SUPPLY_USB
+        self.assertTrue(self.wait(lambda: self.head.link["supply"] == bp.SUPPLY_USB))
+        hal.supply = 205
+        self.assertTrue(self.wait(lambda: self.head.link["supply"] == 205))
+
+    def test_a_reading_is_steadied(self):
+        steady = badge_server.steady_supply
+        self.assertEqual([steady(None, 190), steady(190, 192), steady(190, 189), steady(190, 195), steady(190, 254),
+                          steady(254, 180), steady(190, 255), steady(None, 255), steady(190, None), steady(190, "x")],
+                         [190, 190, 189, 195, 254, 180, 190, 255, 190, 190])
+
+    def test_an_app_that_does_not_say_what_feeds_it_shows_no_level(self):
+        self.head.link["supply"] = 190                                     # left by a newer app's connection
+        sock = self.client()
+        hello = {"proto": bp.VERSION, "app": "1.4.0", "uid": "old", "w": bc.WIDTH, "h": bc.HEIGHT, "format": bc.FORMAT}
+        sock.sendall(bp.json_message(bp.HELLO, hello))
+        self.assertTrue(self.wait(lambda: self.server.connected))
+        self.assertIsNone(self.head.link["supply"])
+        sock.sendall(bp.message(bp.PONG))                                  # its answer to a ping carries nothing
+        sock.sendall(bp.shown_message(1, 900))
+        time.sleep(0.3)
+        self.assertTrue(self.server.connected)
+        self.assertIn(self.head.link["supply"], (None, bp.SUPPLY_UNKNOWN))
+        self.assertIsNone(bv.badge_supply(self.head.link["supply"]))
 
     def test_no_network_says_so(self):
         hal = FakeBadge(self.server.port, on="")
@@ -1304,6 +1527,9 @@ class FakeDisplay:
     def text(self, text, x, y, wrap, scale):
         self.texts.append((text, x, y, wrap, scale, self.pen))
 
+    def measure_text(self, text, scale):
+        return len(text) * 5 * scale                                       # bitmap8 on average, as the badge measured
+
     def set_update_speed(self, speed):
         self.speed = speed
 
@@ -1368,6 +1594,243 @@ class OwnScreenTests(unittest.TestCase):
                          ["SPECTRUMHOG badge " + app.VERSION, "No link to hog", "hog went silent",
                           "A and C together leave the app"])
         self.assertTrue(display.levels[:18].all() and not display.levels[18:].any())   # the bar, and no mark
+
+    def test_the_status_screen_keeps_a_long_text_above_its_last_line(self):
+        def lines(detail, foot=""):
+            hardware = self.hardware()
+            hardware.text("No link to hog", detail, foot)
+            title, *between, last = hardware.display.texts[1:]
+            for text, x, y, wrap, scale, pen in between:
+                self.assertLessEqual(hardware.display.measure_text(text, scale), bc.WIDTH - 12, text)
+                self.assertLessEqual(y + 8 * scale, last[2], text)         # clear of the last line
+            ys = [y for _, _, y, *_ in between]
+            self.assertEqual(ys, sorted(set(ys)))
+            self.assertTrue(all(below - above >= 9 * scale for above, below, (*_, scale, _)
+                                in zip(ys, ys[1:], between)))
+            return [text for text, *_ in between], between[0][4], last[0]
+
+        # Three lines of the large letters ...
+        short = "hog's network hog-1a2b is not on the air (start hog with --badge)"
+        text, scale, last = lines(short)
+        self.assertEqual((" ".join(text), len(text), scale), (short, 3, 2))
+        self.assertEqual(last, "A and C together leave the app")
+        # ... and the small ones for what needs more, whole and in order.
+        long = short + " " + "and a driver's long complaint about it " * 3
+        text, scale, last = lines(long.strip(), "Asleep; trying again every 15 min. Any button wakes it.")
+        self.assertEqual((" ".join(text), scale), (long.strip(), 1))
+        self.assertGreater(len(text), 3)
+        self.assertEqual(last, "Asleep; trying again every 15 min. Any button wakes it.")
+        # What has no end is cut off before the last line, not drawn over it.
+        text, scale, last = lines("word " * 400)
+        self.assertEqual((len(text), scale), (7, 1))
+
+    def test_text_is_broken_between_words(self):
+        measure = len
+        self.assertEqual(app.wrap("one two three four", 9, measure), ["one two", "three", "four"])
+        self.assertEqual(app.wrap("  spaced   out  ", 20, measure), ["spaced out"])
+        self.assertEqual(app.wrap("unbreakable-and-too-long next", 10, measure), ["unbreakable-and-too-long", "next"])
+        self.assertEqual(app.wrap("", 10, measure), [])
+
+
+class FakePin:
+    """A button's pin: its level, and the interrupt MicroPython calls when it rises."""
+    IRQ_RISING = 8
+
+    def __init__(self):
+        self.level, self.handler, self.trigger = 0, None, None
+
+    def value(self):
+        return self.level
+
+    def irq(self, trigger=None, handler=None):
+        self.trigger, self.handler = trigger, handler
+
+    def down(self):
+        self.level = 1
+        if self.handler is not None:
+            self.handler(self)
+
+    def up(self):
+        self.level = 0
+
+
+class BadgeBoardTests(unittest.TestCase):
+    """Hardware() itself, on stand-ins for the modules the badge's firmware has."""
+
+    def setUp(self):
+        self.now = 1000
+        clock = types.SimpleNamespace(ticks_ms=lambda: self.now, ticks_diff=lambda later, earlier: later - earlier,
+                                      ticks_add=lambda ticks, more: ticks + more, sleep_ms=lambda milliseconds: None,
+                                      mktime=lambda fields: __import__("calendar").timegm(tuple(fields[:6]) + (0, 0, 0)),
+                                      localtime=time.gmtime)
+        patch = mock.patch.object(app, "time", clock)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.resets, self.calls = [], []
+        test = self
+
+        class Clock:
+            def datetime(self):
+                return (2026, 11, 30, 23, 58, 47, 0)                       # year, month, day, hour, minute, second, weekday
+
+            def __getattr__(self, name):
+                return lambda *arguments: test.calls.append((name,) + arguments)
+
+        class Display:
+            display = bytearray(bc.WIDTH * bc.HEIGHT // 8)
+
+            def led(self, brightness):
+                pass
+
+            def keepalive(self):
+                pass
+
+        self.pins = {name: FakePin() for name in ("A", "B", "C", "UP", "DOWN")}
+        self.badger = types.SimpleNamespace(
+            Badger2040=Display, woken_by_rtc=lambda: False, woken_by_button=lambda: False, rtc=Clock(),
+            reset_pressed_to_wake=lambda: None, BUTTON_A="A", BUTTON_B="B", BUTTON_C="C", BUTTON_UP="UP",
+            BUTTON_DOWN="DOWN", BUTTONS=self.pins, UPDATE_FAST=2, UPDATE_NORMAL=0, UPDATE_TURBO=3,
+            sleep_for=lambda minutes: self.calls.append(("sleep_for", minutes)),
+            turn_off=lambda: self.calls.append(("turn_off",)))
+        self.machine = types.SimpleNamespace(Pin=FakePin, reset=lambda: self.resets.append(self.now),
+                                             unique_id=lambda: b"\x01\x02")
+        wlan = types.SimpleNamespace(disconnect=lambda: None, active=lambda on: None)
+        self.network = types.SimpleNamespace(WLAN=lambda interface: wlan, STA_IF=0)
+
+    def hardware(self):
+        modules = {"badger2040": self.badger, "machine": self.machine, "network": self.network,
+                   "WIFI_CONFIG": types.SimpleNamespace()}
+        with mock.patch.dict(sys.modules, modules):
+            return app.Hardware()
+
+    def pin(self, button):
+        return self.pins[{app.BUTTON_A: "A", app.BUTTON_B: "B", app.BUTTON_C: "C", app.BUTTON_UP: "UP",
+                          app.BUTTON_DOWN: "DOWN"}[button]]
+
+    def test_a_tap_while_the_display_updates_is_seen_afterwards(self):
+        hardware = self.hardware()
+        self.assertEqual({pin.trigger for pin in self.pins.values()}, {FakePin.IRQ_RISING})
+        self.assertEqual(hardware.pressed(), set())
+        # The display updates for a second; B goes down and up in the middle of it.
+        self.now += 400
+        self.pin(app.BUTTON_B).down()
+        self.now += 80
+        self.pin(app.BUTTON_B).up()
+        self.now += 520
+        self.assertEqual(hardware.pressed(), {app.BUTTON_B})               # no pin shows it: the interrupt noted it
+        self.now += 20
+        self.assertEqual(hardware.pressed(), set())                        # once
+        # Through the app's own button logic that is one press, sent when "let go".
+        buttons = app.Buttons()
+        self.now += 1000
+        self.pin(app.BUTTON_A).down()
+        self.pin(app.BUTTON_A).up()
+        self.pin(app.BUTTON_UP).down()
+        self.pin(app.BUTTON_UP).up()
+        events = buttons.update(hardware.pressed(), self.now)
+        self.now += 20
+        events += buttons.update(hardware.pressed(), self.now)
+        self.assertEqual(sorted(events), [(app.BUTTON_A, app.PRESS), (app.BUTTON_UP, app.PRESS)])
+
+    def test_a_press_the_app_sees_on_the_pin_is_not_counted_twice(self):
+        hardware = self.hardware()
+        buttons, events = app.Buttons(), []
+        pin = self.pin(app.BUTTON_A)
+        for step in range(12):                                             # a look every 20 ms, as the app's loop takes
+            self.now += 20
+            if step == 2:
+                pin.down()
+            if step == 6:
+                pin.up()
+                pin.down()                                                 # the contact bounces as it opens
+                pin.up()
+            events += buttons.update(hardware.pressed(), self.now)
+        self.assertEqual(events, [(app.BUTTON_A, app.PRESS)])
+        # Held across an update, it is still one press, with the bounce of letting go in the pause.
+        pin.down()
+        self.now += 20
+        events = buttons.update(hardware.pressed(), self.now)
+        self.now += 1000
+        pin.up()
+        pin.down()
+        pin.up()
+        events += buttons.update(hardware.pressed(), self.now)
+        self.now += 20
+        events += buttons.update(hardware.pressed(), self.now)
+        self.assertEqual(events, [(app.BUTTON_A, app.LONG)])               # held for the length of the update
+
+    def test_a_and_c_together_still_leave_the_app(self):
+        self.hardware()                                                    # its interrupts took the launcher's place
+        self.pin(app.BUTTON_A).down()
+        self.pin(app.BUTTON_B).down()
+        self.assertEqual(self.resets, [])
+        self.pin(app.BUTTON_C).down()
+        self.assertEqual(self.resets, [self.now])                          # at once, also in the middle of an update
+
+    def test_a_firmware_without_pin_interrupts_still_reads_its_buttons(self):
+        for pin in self.pins.values():
+            pin.irq = None
+        hardware = self.hardware()
+        self.pin(app.BUTTON_DOWN).level = 1
+        self.assertEqual(hardware.pressed(), {app.BUTTON_DOWN})
+
+    def test_the_supply_is_read_on_the_wifi_chips_clock_pin_and_the_pin_given_back(self):
+        test, pad, function = self, 0x4001c078, 0x400140ec
+        memory = {pad: 0x77, function: 7}                                  # as the Wi-Fi driver set the pin up
+        during, readings = [], [100, 28400, 28500, 28600, 28700]           # the first after the change is low
+
+        class Converter:
+            def __init__(self, channel):
+                test.assertEqual(channel, 3)
+
+            def read_u16(self):
+                during.append((memory[pad], memory[function], test.irqs))
+                return readings[len(during) - 1]
+
+        class Pin(FakePin):
+            IN = 0
+
+            def __init__(self, name=None, mode=None):
+                super().__init__()
+                self.name = name
+
+        self.irqs = "on"
+        self.machine.Pin, self.machine.ADC, self.machine.mem32 = Pin, Converter, memory
+        self.machine.disable_irq = lambda: setattr(self, "irqs", "off") or "state"
+        self.machine.enable_irq = lambda state: setattr(self, "irqs", "on")
+        hardware = self.hardware()
+        self.assertEqual(hardware._usb.name, "WL_GPIO2")
+        hardware._usb.level = 1
+        self.assertEqual((hardware.battery(), during), (app.SUPPLY_USB, []))     # on USB power: nothing to measure
+        hardware._usb.level = 0
+        # 28550 of 65535 is 1.4376 V at the pin, a third of 4.31 V: 215 steps of 20 mV.
+        self.assertEqual(hardware.battery(), 215)
+        self.assertEqual(during, [(0x80, 0x1f, "off")] * 5)                # the pin was the converter's, undisturbed
+        self.assertEqual((memory, self.irqs), ({pad: 0x77, function: 7}, "on"))   # and is the Wi-Fi chip's again
+        self.assertAlmostEqual(bp.supply_volts(215), 4.30)
+        # A reading that fails gives the pin back all the same, and is "not known".
+        del readings[2:]
+        self.assertEqual(hardware.battery(), app.SUPPLY_UNKNOWN)
+        self.assertEqual((memory, self.irqs), ({pad: 0x77, function: 7}, "on"))
+        self.assertEqual((app.SUPPLY_USB, app.SUPPLY_UNKNOWN), (bp.SUPPLY_USB, bp.SUPPLY_UNKNOWN))
+
+    def test_a_board_that_cannot_measure_says_the_level_is_not_known(self):
+        hardware = self.hardware()                                         # no such pin, no converter here
+        self.assertEqual(hardware.battery(), app.SUPPLY_UNKNOWN)
+
+    def test_the_badge_sleeps_for_the_minutes_asked_to_the_second(self):
+        hardware = self.hardware()
+        del self.calls[:]
+        hardware.sleep(5)
+        # 23:58:47 on the 30th of a month of thirty days, and five minutes: 00:03:47 on the 1st.
+        self.assertEqual(self.calls, [("clear_alarm_flag",), ("set_alarm", 47, 3, 0, 1),
+                                      ("enable_alarm_interrupt", True), ("turn_off",)])
+        self.assertEqual(len(self.resets), 1)                              # on USB power: start again, as a wake does
+        # A clock that takes no such alarm: Badger OS's own sleep, to the minute.
+        del self.calls[:]
+        self.badger.rtc.datetime = lambda: (_ for _ in ()).throw(OSError(5))
+        hardware.sleep(0)
+        self.assertEqual(self.calls, [("sleep_for", 1)])
 
 
 class FakeWlan:

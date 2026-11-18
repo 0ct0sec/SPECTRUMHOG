@@ -1566,7 +1566,8 @@ badge shows what hog draws for its 296x128 e-paper (the spectrum with a
 slow waterfall, the audio channel, the aircraft list and map, a menu) and
 its five buttons tune, select and switch views; the terminal and the badge
 follow each other, because both drive the same session. A picture goes out
-every two seconds by default and at once after a button. The badge has no
+every two seconds by default and at once after a button. Its top row shows
+the badge's battery and the uConsole's beside the clock. The badge has no
 speaker: sound stays on the uConsole.
 
 The two need no access point of anyone else's. hog puts a small WPA2

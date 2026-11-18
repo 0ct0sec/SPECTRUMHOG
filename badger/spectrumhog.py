@@ -48,7 +48,7 @@ try:
 except ImportError:
     from ubinascii import unhexlify
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 PROTO = 1
 PORT = 47873
 WIDTH, HEIGHT = 296, 128
@@ -59,6 +59,7 @@ FAST, FULL, TURBO = 0, 1, 2
 RAW, DEFLATE, UNCHANGED = 0, 1, 255
 PRESS, LONG, REPEAT = 1, 2, 3
 BUTTON_A, BUTTON_B, BUTTON_C, BUTTON_UP, BUTTON_DOWN = 1, 2, 3, 4, 5
+SUPPLY_USB, SUPPLY_UNKNOWN = 254, 255   # what feeds the badge, in one byte: else the battery's volts in steps of 20 mV
 MAX_PAYLOAD = 16 * 1024
 
 # The SPECTRUMHOG mark as the start screen draws it, a hog with the peaks of
@@ -88,6 +89,7 @@ REPEAT_DELAY_MS, REPEAT_MS = 500, 300   # UP and DOWN repeat while held
 QUIET_MS = 10000                        # a lost link is retried this long before the screen says so
 JOIN_MS = 20000                         # how long a network is given to let the badge in
 JOIN_TRIES = (8, 3)                     # asks for a network the radio has just heard, and for one it has not
+TAP_AFTER_MS = 60                       # a look at the buttons this long after the last takes the taps in between
 
 
 class LinkError(Exception):
@@ -205,6 +207,21 @@ def time_diff(later, earlier):
         return later - earlier
 
 
+def wrap(text, width, measure):
+    """The text in lines no wider than `width`; `measure` gives the width of a piece of it."""
+    lines, line = [], ""
+    for word in text.split():
+        longer = line + " " + word if line else word
+        if line and measure(longer) > width:
+            lines.append(line)
+            line = word
+        else:
+            line = longer
+    if line:
+        lines.append(line)
+    return lines
+
+
 class Badge:
     """The app: one connection after another, for as long as the badge is on."""
 
@@ -227,12 +244,15 @@ class Badge:
         self.last_rx = 0
         self.last_key = hal.now()
         self.shown = 0                  # pictures shown or confirmed since connecting
-        self.pictures = 0               # pictures on the display since the app started
         self.welcomed = False
         self.connected_at = 0
         self.failing_since = None
-        self.screen = ""                # the words on the display, or "" for a picture
         self.woke_by_rtc = hal.woke_by_rtc()
+        # What the display holds. A badge that woke on its clock still shows
+        # what it went to sleep with: hog's picture, or the words of a wake
+        # that found no hog.
+        self.picture = self.woke_by_rtc and not self.lost       # hog's picture is up
+        self.screen = "lost" if self.woke_by_rtc and self.lost else ""     # the app's own words, or ""
         self.host = None
         self.net = ""                   # the network the link runs on: "own" (hog's) or "shared"
 
@@ -244,7 +264,7 @@ class Badge:
         keeps it. The words stand until the first picture or the first
         failure, so the search that follows redraws nothing.
         """
-        if self.woke_by_rtc or self.pictures or self.screen:
+        if self.woke_by_rtc or self.picture or self.screen:
             return                              # a picture or other words are up: they stay
         own, name = self.hal.own_network(), self.hal.wifi_name()
         self.screen = "start"
@@ -256,7 +276,7 @@ class Badge:
         """Say what is happening, once: e-paper is not for progress bars."""
         text = title + "|" + detail
         if text != self.screen and not self.woke_by_rtc:
-            self.screen = text
+            self.screen, self.picture = text, False
             self.hal.text(title, detail)
 
     def remember(self, **changes):
@@ -333,7 +353,7 @@ class Badge:
         for name in wanted:
             # A picture stays up while a lost network is rejoined, and the
             # start screen has already named the network.
-            if not self.pictures and self.screen != "start":
+            if not self.picture and self.screen != "start":
                 self.status("Joining Wi-Fi", name)
             if hal.wifi_join(name, JOIN_MS):
                 return "own" if name == own else "shared"
@@ -361,16 +381,18 @@ class Badge:
                  "w": WIDTH, "h": HEIGHT, "format": FORMAT, "z": 1 if hal.can_inflate else 0,
                  "net": self.net,                                   # hog's own network, or a shared one
                  "sleep": int(self.saved.get("sleep") or 0),       # the setting this badge was last given
+                 "batt": hal.battery(),                             # what feeds the badge (SUPPLY_USB, or volts / 0.02)
                  # A badge that woke on its clock still shows hog's last picture,
                  # unless that wake found no hog and said so on the display.
                  "wake": ("rtc" if not self.lost else "lost") if self.woke_by_rtc else
                          "button" if hal.woke_by_button() else "power",
                  # After a short loss of the link the last picture is still on the display.
-                 "keeps": 1 if self.pictures and not self.screen else 0}
+                 "keeps": 1 if self.picture else 0}
         self.send(message(HELLO, json.dumps(hello).encode()))
         self.last_rx = self.connected_at = hal.now()
         self.shown = 0
         self.welcomed = False
+        hal.pressed()                               # a tap made while there was no link is not for hog
 
     def receive(self, wait_ms):
         if not self.poller.poll(wait_ms):
@@ -399,8 +421,7 @@ class Badge:
                 status = 1                      # not a picture for this display: say so, show nothing
             else:
                 self.hal.show(data, mode)
-                self.screen = ""
-                self.pictures += 1
+                self.screen, self.picture = "", True
                 if self.lost:
                     self.lost = False
                     self.remember(lost=False)
@@ -411,7 +432,7 @@ class Badge:
             # runs from the first picture, not from the start of the search.
             self.last_key = self.hal.now()
         took = min(65535, max(0, time_diff(self.hal.now(), started)))
-        self.send(message(SHOWN, struct.pack("<HHBbB", sequence, took, 255, self.hal.rssi(), status)))
+        self.send(message(SHOWN, struct.pack("<HHBbB", sequence, took, self.hal.battery(), self.hal.rssi(), status)))
         self.last_rx = self.hal.now()           # the update took its time; hog was not silent
         gc.collect()
 
@@ -419,11 +440,18 @@ class Badge:
         if kind == FRAME:
             self.frame(payload)
         elif kind == PING:
-            self.send(message(PONG))
+            self.send(message(PONG, bytes((self.hal.battery(),))))  # a picture that stays up reports nothing else
         elif kind in (CONFIG, WELCOME):
-            self.policy.update(json.loads(payload))
+            fields = json.loads(payload)
+            if isinstance(fields, dict):
+                self.policy.update(fields)
             self.welcomed = True
-            self.remember(sleep=int(self.policy.get("sleep") or 0))
+            sleep = int(self.policy.get("sleep") or 0)
+            self.remember(sleep=sleep)
+            if not sleep:
+                # Sleeping was switched off while this badge slept: it woke
+                # for one picture and now stays up, as one someone started.
+                self.woke_by_rtc = False
 
     # --------------------------------------------------------------- loop
     def keys(self):
@@ -491,14 +519,19 @@ class Badge:
                 self.close()
                 self.status("Not paired with hog", str(exc))
                 self.wait(5000)
-            except LinkError as exc:
+            except Exception as exc:  # noqa: BLE001
+                # A lost link, and anything else that went wrong (the radio's
+                # driver, memory), is tried again: an app that ends leaves the
+                # badge in the launcher, where it shows and wakes for nothing.
                 self.close()
+                gc.collect()
+                reason = str(exc) if isinstance(exc, LinkError) else "%s: %s" % (type(exc).__name__, exc)
                 if self.failing_since is None:
                     self.failing_since = self.hal.now()
                 if self.dozes():
-                    self.doze(str(exc))
+                    self.doze(reason)
                     continue
-                self.trouble("No link to hog", str(exc))
+                self.trouble("No link to hog", reason)
                 self.wait(2000)
 
     def dozes(self):
@@ -519,13 +552,16 @@ class Badge:
 
     def doze(self, reason):
         minutes = int(self.policy["sleep"])
+        if self.screen != "lost":
+            # Said once: what the display shows is no longer current, and it
+            # does not say that the badge sleeps. The next wakes by the clock
+            # find these words still up and redraw nothing.
+            self.screen, self.picture = "lost", False
+            self.hal.text("No link to hog", reason,
+                          "Asleep; trying again every %d min. Any button wakes it." % minutes)
         if not self.lost:
-            # Said once, and remembered: the picture on the display is no
-            # longer current, and the next wakes need not redraw these words.
-            self.lost = True
+            self.lost = True                    # remembered: switching off forgets what the display holds
             self.remember(lost=True)
-            self.screen = "lost"
-            self.hal.text("No link to hog", "%s. Asleep; trying again every %d min." % (reason, minutes))
         self.hal.sleep(minutes)
         self.woke_by_rtc = self.hal.woke_by_rtc()
 
@@ -575,7 +611,22 @@ class Hardware:
             self.config = WIFI_CONFIG
         except ImportError:
             self.config = None
+        try:
+            self._usb = machine.Pin("WL_GPIO2", machine.Pin.IN)     # the Pico W's "USB power is there"
+            self._supply = machine.ADC(3)           # a third of what feeds the board, on pin 29
+        except Exception:  # noqa: BLE001 - another board or firmware: the level stays unknown
+            self._usb = self._supply = None
         self._led_until = None
+        self._tapped = 0                            # buttons that went down since the last look, a bit each
+        self._looked = time.ticks_ms()
+        try:
+            # The display's update holds the app up for one to five seconds,
+            # and a tap that begins and ends in that time shows on no pin
+            # afterwards. Each button's interrupt notes it instead.
+            for pin in self.pins.values():
+                pin.irq(trigger=machine.Pin.IRQ_RISING, handler=self._edge)
+        except Exception:  # noqa: BLE001 - a firmware without pin interrupts misses such taps
+            pass
         self._on = ""                               # the network joined, as far as this run knows
         self._tried = ""                            # the network last tried
         self._heard = None                          # (name, address, channel) of the network last heard
@@ -605,12 +656,58 @@ class Hardware:
         return self._woke_button
 
     # buttons and light
+    def _edge(self, pin):
+        """A button went down. Runs between two steps of the app, also while the display updates."""
+        pins = self.pins
+        if pins[BUTTON_A].value() and pins[BUTTON_C].value():
+            self.machine.reset()                    # Badger OS's way out of an app: this took its place on A and C
+        for button in pins:
+            if pins[button] is pin:
+                self._tapped |= 1 << button
+
     def pressed(self):
+        """The buttons held now, and those tapped while the app could not look."""
         self.display.keepalive()                    # on battery the power stays on while we run
-        if self._led_until is not None and time.ticks_diff(time.ticks_ms(), self._led_until) >= 0:
+        now = time.ticks_ms()
+        if self._led_until is not None and time.ticks_diff(now, self._led_until) >= 0:
             self._led_until = None
             self.display.led(0)
-        return set(button for button, pin in self.pins.items() if pin.value())
+        held = set(button for button, pin in self.pins.items() if pin.value())
+        tapped, self._tapped = self._tapped, 0
+        # An app that looks every few milliseconds sees each press on the
+        # pin, and an edge it is told of besides is the contact's bounce.
+        # After a long pause the edges are all there is of a short tap.
+        if tapped and time.ticks_diff(now, self._looked) > TAP_AFTER_MS:
+            for button in self.pins:
+                if tapped & (1 << button):
+                    held.add(button)
+        self._looked = now
+        return held
+
+    # power
+    def battery(self):
+        """What feeds the badge, as the link carries it: SUPPLY_USB, or the battery's volts in steps of 20 mV."""
+        try:
+            if self._usb.value():
+                return SUPPLY_USB
+            # Pin 29 measures the supply and is also the Wi-Fi chip's clock.
+            # It is borrowed with interrupts off, when nothing can be passing
+            # to the chip, and given back as it was found.
+            machine, read = self.machine, self._supply.read_u16
+            memory, pad, function = machine.mem32, 0x4001c078, 0x400140ec      # pin 29's pad and its function
+            was = memory[pad], memory[function]
+            held = machine.disable_irq()
+            try:
+                memory[function] = 0x1f             # no function: the pin is the converter's input
+                memory[pad] = 0x80                  # no output, no input buffer, no pulls
+                read()                              # the first reading after the change is low
+                raw = (read() + read() + read() + read()) // 4
+            finally:
+                memory[pad], memory[function] = was
+                machine.enable_irq(held)
+            return min(250, raw * 495 // 65535)     # full scale is three times 3.3 V: 495 steps of 20 mV
+        except Exception:  # noqa: BLE001
+            return SUPPLY_UNKNOWN
 
     def blink(self):
         """A press is felt at once on the LED; the picture follows when the display has it."""
@@ -665,7 +762,8 @@ class Hardware:
         display.set_update_speed(self.badger2040.UPDATE_FAST)
         display.update()
 
-    def text(self, title, detail):
+    def text(self, title, detail, foot=""):
+        """Words of the app's own: a title, what there is to say, and a last line (how to leave, unless given)."""
         display = self.display
         display.set_pen(0)
         display.clear()
@@ -676,8 +774,16 @@ class Hardware:
         display.text("SPECTRUMHOG badge " + VERSION, 4, 2, WIDTH, 2)
         display.set_pen(15)
         display.text(title, 6, 24, WIDTH - 12, 2)
-        display.text(detail, 6, 48, WIDTH - 12, 2)       # wraps: up to three lines above the last one
-        display.text("A and C together leave the app", 6, 116, WIDTH - 12, 1)
+        # Three lines of large letters fit between the title and the last
+        # line. A longer text takes the small ones, seven lines of them.
+        size = 2
+        lines = wrap(detail, WIDTH - 12, lambda piece: display.measure_text(piece, 2))
+        if len(lines) > 3:
+            size = 1
+            lines = wrap(detail, WIDTH - 12, lambda piece: display.measure_text(piece, 1))[:7]
+        for index, line in enumerate(lines):
+            display.text(line, 6, 48 + index * 9 * size, WIDTH, size)
+        display.text(foot or "A and C together leave the app", 6, 116, WIDTH - 12, 1)
         display.set_update_speed(self.badger2040.UPDATE_FAST)
         display.update()
 
@@ -898,7 +1004,6 @@ class Hardware:
         with open("/state/spectrumhog.json", "w") as file:
             file.write(json.dumps(state))
 
-    # power
     def sleep(self, minutes):
         """Off until the RTC's alarm or a button. On USB power the badge cannot switch
         itself off: the wait happens here, and a reset starts the app as a wake would."""
@@ -908,7 +1013,19 @@ class Hardware:
         except Exception:  # noqa: BLE001
             pass
         self.display.led(0)
-        self.badger2040.sleep_for(max(1, minutes))
+        badger, minutes = self.badger2040, max(1, minutes)
+        try:
+            # Badger OS's own sleep_for() sets the alarm to the start of a
+            # minute: "one minute" is then five to sixty-five seconds.
+            year, month, day, hour, minute, second, weekday = badger.rtc.datetime()
+            due = time.localtime(time.mktime((year, month, day, hour, minute, second, weekday, 0)) + 60 * minutes)
+            badger.rtc.clear_alarm_flag()
+            badger.rtc.set_alarm(due[5], due[4], due[3], due[2])
+            badger.rtc.enable_alarm_interrupt(True)
+        except Exception:  # noqa: BLE001 - a clock that cannot be set so: sleep as Badger OS does
+            badger.sleep_for(minutes)
+        else:
+            badger.turn_off()
         self.machine.reset()
 
 

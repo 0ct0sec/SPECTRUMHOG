@@ -148,9 +148,13 @@ def main(argv=None):
             super().update(**fields)
             if self.get("shown", 0) != before:
                 times.append(self.get("shown_ms", 0))
-                say("picture %d shown in %d ms, Wi-Fi %s dBm%s" % (
+                supply = self.get("supply")
+                volts = badge_proto.supply_volts(supply)
+                say("picture %d shown in %d ms, Wi-Fi %s dBm%s%s" % (
                     self["shown"], self.get("shown_ms", 0), self.get("rssi", "?"),
-                    {"own": ", hog's own network", "shared": ", a shared network"}.get(self.get("net"), "")))
+                    {"own": ", hog's own network", "shared": ", a shared network"}.get(self.get("net"), ""),
+                    ", on USB power" if supply == badge_proto.SUPPLY_USB else
+                    ", battery %.2f V" % volts if volts is not None else ""))
 
     head.link = Link()
     say("serving on port %d for %.0f s; %s %s" % (server.port, args.seconds,

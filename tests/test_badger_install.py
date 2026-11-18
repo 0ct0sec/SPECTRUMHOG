@@ -311,6 +311,20 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("the badge did not answer", err)
 
+    def test_a_badge_that_takes_no_input_is_an_error_not_a_hang(self):
+        # On USB, and its firmware stands still: the serial port's write runs into its time limit.
+        port = FakeBadgePort()
+
+        def write(data):
+            raise TimeoutError("Write timeout")                            # as pyserial's SerialTimeoutException, an OSError
+
+        port.write = write
+        code, out, err = run(port)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("the badge takes no input on USB (Write timeout); press RESET on its back", err)
+        self.assertNotIn(self.network_file.name, [path.name for path in self.network_file.parent.glob("*")]
+                         if self.network_file.parent.exists() else [])     # nothing was made for a badge not reached
+
     def test_an_error_on_the_badge_is_named(self):
         port = FakeBadgePort()
         repl = tool.Repl(port)

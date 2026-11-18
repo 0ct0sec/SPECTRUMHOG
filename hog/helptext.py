@@ -179,6 +179,17 @@ AIRBAND_NOTES = (
 )
 
 
+BADGE_NOTES = (
+    "The badge is a Pimoroni Badger 2040 W paired with this uConsole over USB (tools/badger_install.py --run). It shows the pictures hog draws for its e-paper and reports its five buttons; the terminal and the badge drive the same session.",
+    "b starts and stops the link without leaving hog. Started, hog listens on TCP and UDP port 47873 and puts a Wi-Fi network of its own on the air on a radio that has no network; --badge-ap names the radio or switches that off. Stopped, the radio goes back to what it was doing.",
+    "Link: connected, asleep (the badge said goodbye until its next picture; late when it did not come back) or waiting. Signal and battery are the badge's own reports: the battery is a lithium cell's charge at the voltage it measures, good to about a tenth.",
+    "Network names hog's own network and the radio it is on, or why it is not on the air. A badge that was also given a shared network connects over that one meanwhile.",
+    "The picture interval and the white background are kept for later sessions, with the badge's map range. Sleep between pictures is kept by the badge, which has to know it when it wakes without hog.",
+    "The header shows the badge beside the uConsole's battery while the link runs: its level, asleep, or -- when no badge is connected.",
+    "The link is not encrypted or authenticated beyond the network's password: whoever is on that network can see the pictures and press the badge's buttons.",
+)
+
+
 def wrap(lines, width):
     """Wrap text and headings without clipping any explanatory paragraph."""
     return _wrap(lines, width)[0]
@@ -289,6 +300,8 @@ def context_lines(context):
         lines += ["Missing telemetry remains not received. Each received field carries its own age; STALE means the value is retained without fresh evidence.",
                   "The stock Air65 II has no supported automatic takeoff or landing here. ELRS telemetry alone provides no measured height or position control.",
                   "Esc closes this panel and keeps the link running. d disconnects; exiting the application also closes the link."]
+    elif context.owner == 'badge':
+        lines += list(BADGE_NOTES)
     elif context.wifi_enabled and context.owner in ('survey', 'aps'):
         lines += [note.replace("One scan runs at startup.", "Use --survey to scan at startup.") for note in AC1200_NOTES]
     elif context.owner == 'airband':
@@ -341,24 +354,27 @@ def _reference_contexts(profile, wifi_enabled):
         band=profile.default_band, wifi_enabled=wifi_enabled, elrs_transport='pocket-usb', elrs_bind=False)
     if profile.key == 'ac1200':
         # No 'aps': the table is the network list, so the card has no panel of it.
-        for owner in ('features', 'log', 'radio', 'survey', 'details', 'elrs', 'about', 'help'):
-            yield owner, Snapshot(profile=profile, mode='WIFI', owner=owner, band=profile.default_band)
+        for owner in ('features', 'log', 'radio', 'survey', 'details', 'elrs', 'about', 'badge', 'help'):
+            yield owner, Snapshot(profile=profile, mode='WIFI', owner=owner, band=profile.default_band,
+                                  badge_running=owner == 'badge')
         return
     if profile.key == 'mediatek':
         for owner in ('features', 'signals', 'signal_info', 'log', 'radio', 'capture', 'survey', 'aps',
-                      'details', 'elrs', 'about', 'help', 'frequency'):
-            yield owner, Snapshot(profile=profile, mode='LIVE', owner=owner, band=profile.default_band)
+                      'details', 'elrs', 'about', 'badge', 'help', 'frequency'):
+            yield owner, Snapshot(profile=profile, mode='LIVE', owner=owner, band=profile.default_band,
+                                  badge_running=owner == 'badge')
         yield 'vtx', Snapshot(profile=profile, mode='VTX', owner='vtx', band=profile.default_band)
         return
     ordinary = [('features', 'PANO'), ('signals', 'LIVE'), ('signal_info', 'LIVE'),
                 ('log', 'LIVE'), ('radio', 'LIVE'), ('capture', 'LIVE'), ('elrs', 'LIVE'), ('about', 'LIVE'),
-                ('help', 'LIVE')]
+                ('badge', 'LIVE'), ('help', 'LIVE')]
     ordinary += ([('rds', 'FM'), ('aircraft', 'ADSB'), ('aircraft_stats', 'ADSB'), ('airband', 'ADSB')]
                  if profile.key == 'aiov2' else [('survey', 'WIFI'), ('aps', 'WIFI'), ('channels', 'LIVE'), ('vtx', 'VTX')])
     if wifi_enabled:
         ordinary += [('survey', 'PANO'), ('aps', 'PANO')]
     for owner, mode in ordinary:
-        yield owner, Snapshot(profile=profile, mode=mode, owner=owner, band=profile.default_band, wifi_enabled=wifi_enabled)
+        yield owner, Snapshot(profile=profile, mode=mode, owner=owner, band=profile.default_band,
+                              wifi_enabled=wifi_enabled, badge_running=owner == 'badge')
     yield 'Frequency entry', Snapshot(profile=profile, mode='LIVE', owner='frequency', wifi_enabled=wifi_enabled)
 
 

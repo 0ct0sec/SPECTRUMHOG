@@ -20,7 +20,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import actions, activity, aircraft, aircraft_alerts, aircraft_audio, aircraft_history, aircraft_map, aircraft_map_data, aircraft_stats, aircraft_view, audiorec, carriers, gps, helptext, listen_channels, logo, measure, navigation, power, panels, spectrum_view, theme, ui_controls, video, widgets
+from . import actions, activity, aircraft, aircraft_alerts, aircraft_audio, aircraft_history, aircraft_map, aircraft_map_data, aircraft_stats, aircraft_view, audiorec, badge_link, carriers, gps, helptext, listen_channels, logo, measure, navigation, power, panels, spectrum_view, theme, ui_controls, video, widgets
 from .ac1200 import busy_summary, covered_channels
 from .bluetooth import quiet_seconds as bluetooth_quiet_seconds
 from .wifi_monitor import bad_checksum_text
@@ -116,6 +116,8 @@ class App(WorkspaceViews):
         self.demo = demo
         from .elrs import ElrsLink
         self.elrs_link = ElrsLink()
+        # The Badger 2040 W link: off until --badge or the badge panel starts it.
+        self.badge = badge_link.BadgeLink(self.engine, self.state, self.lock)
         self._battery = power.BatteryMonitor()
         self.panel: Optional[panels.Panel] = None
         self._feature_group = None
@@ -884,6 +886,8 @@ class App(WorkspaceViews):
             # The session's other receivers, which F3 selects.
             *("%-10s%s" % ("" if index else "Also", receiver_name(profile)) for index, profile in enumerate(others)),
             "Theme     %s" % theme.label(),
+            # The second head, when the session serves one; F5 has the rest.
+            *(["Badge     %s" % badge_link.summary(self.badge.status())] if self.badge.running else []),
             "",
             ("Copyright (C) 2026 0ct0", theme.MENU_FG),
             ("GPL-3.0-or-later (LICENSE, NOTICE)", theme.MENU_FG),
@@ -1936,9 +1940,21 @@ class App(WorkspaceViews):
                 colour = theme.PINK if battery.capacity <= 10 else theme.WARN
         clock = ("  " + time.strftime("%H:%M"), theme.CYAN)
         cursor = (frequency, theme.VALUE)
-        return [[cursor, ("  " + full, colour), clock],
-                [cursor, ("  " + compact, colour), clock],
-                [cursor, clock]]
+        options = [[cursor, ("  " + full, colour), clock],
+                   [cursor, ("  " + compact, colour), clock],
+                   [cursor, clock]]
+        spare = []
+        badge = self.badge.readout()
+        if badge is not None:
+            # A session that serves a badge shows it beside its own battery:
+            # the badge's level, or that it sleeps, or that none is there.
+            # It takes room that is going spare and never a mode key's; the
+            # watts make way for it.
+            text, tone = badge
+            segment = ("  " + text, {"ok": theme.LIME, "low": theme.WARN, "idle": theme.CYAN}.get(tone, theme.MENU_FG))
+            spare = [[cursor, segment, ("  " + full, colour), clock],
+                     [cursor, segment, ("  " + compact, colour), clock]]
+        return options, spare
 
     def _notice_cut(self, row, left, width):
         """First column to blank beside a one-line notice that starts at `left`.
@@ -2089,6 +2105,8 @@ class App(WorkspaceViews):
             if profile.key not in ("ac1200", "mediatek") and not wifi_enabled and not wifi_monitor:
                 self.say("survey: %d networks" % len(aps), log=False)
         self._validate_panel()
+        for notice in self.badge.notices():
+            self.say(notice, 3.0, log=False)        # the badge server has logged it already
         if list_view:
             spec = None
         elif mode in ("PANO", "WIFI"):
@@ -2152,9 +2170,10 @@ class App(WorkspaceViews):
             hint_width += (1 if scr.w < 60 else 2) * max(0, len(essential) - 1)
             if hint_width + len(cursor_txt) + 3 > scr.w:
                 tail_items = [item for item in tail_items if item[0] != "h"]
+        readouts, spare_readouts = self._header_readouts(cursor_txt)
         widgets.draw_menu_bar(scr, 0, mode_items, right=cursor_txt, right_fg=theme.VALUE,
                               tail_items=tail_items, gap=1 if scr.w < 60 else 2,
-                              active_key=active_key, right_options=self._header_readouts(cursor_txt))
+                              active_key=active_key, right_options=readouts, spare_options=spare_readouts)
         title = {"PANO": "%s PANORAMA" % profile.bands[band]["name"], "LIVE": "LIVE %s" % widgets.fmt_mhz(centre, max(1, profile.frequency_digits)),
                  "BLE": "BLE ADVERTISING CATCHER", "WIFI": "WI-FI SURVEY", "VTX": "ANALOG VIDEO", "ADSB": "ADS-B 1090 MHz",
                  "FM": "FM AUDIO %s" % widgets.fmt_mhz(centre, profile.frequency_digits)}.get(mode, mode)
@@ -2762,6 +2781,7 @@ class App(WorkspaceViews):
     def run(self, frames: Optional[int] = None, dump: Optional[str] = None, fps: float = 12.0, survey: bool = False):
         with ExitStack() as cleanup:
             self._running = True
+            cleanup.callback(self.badge.close)      # the radio goes back to what it was doing
             cleanup.callback(self.elrs_link.close)
             cleanup.callback(self._close_gps)
             cleanup.callback(self._aircraft_audio.close)

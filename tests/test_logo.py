@@ -744,14 +744,15 @@ class AboutPanelTests(unittest.TestCase):
         app.handle_key("F10")
         self.assertTrue(app.quit)
 
-    def test_it_is_the_last_action_of_the_session_group_on_every_receiver(self):
+    def test_it_ends_the_session_group_with_the_badge_panel_on_every_receiver(self):
         for profile, mode in ((AIOV2_PROFILE, "LIVE"), (AIOV2_PROFILE, "ADSB"), (AIOV2_PROFILE, "FM"),
                               (C5_PROFILE, "PANO"), (C5_PROFILE, "BLE"), (AC1200_PROFILE, "WIFI"),
                               (AC1200_MONITOR_PROFILE, "WIFI")):
             with self.subTest(receiver=profile.key, mode=mode):
                 app = self.app(profile=profile, mode=mode)
                 session = dict(app._feature_groups())["Session"]
-                self.assertEqual((session[-1].key, session[-1].label), ("F4", "About SPECTRUMHOG"))
+                self.assertEqual([(action.key, action.label) for action in session[-2:]],
+                                 [("F4", "About SPECTRUMHOG"), ("F5", "Badger 2040 W badge")])
                 app.handle_key("F4")
                 self.assertEqual(app.overlay_kind, "about")
                 app.draw()
@@ -763,6 +764,7 @@ class AboutPanelTests(unittest.TestCase):
         menu = app.overlay
         menu.change_group(next(index for index, (name, _) in enumerate(menu.groups) if name == "Session") - menu.group)
         app.handle_key("END")
+        app.handle_key("UP")                                               # the badge panel is the last row
         self.assertEqual(menu.action.key, "F4")
         app.handle_key("ENTER")
         self.assertEqual(app.overlay_kind, "about")

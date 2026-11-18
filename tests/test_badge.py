@@ -25,7 +25,7 @@ import numpy as np
 from hog import aircraft, badge_canvas as bc, badge_proto as bp, badge_server, badge_views as bv, logo, power, rds
 from hog.__main__ import main
 from hog.engine import Engine, State, configure_start
-from hog.radios import AIOV2_PROFILE, C5_PROFILE
+from hog.radios import AC1200_MONITOR_PROFILE, AC1200_PROFILE, AIOV2_PROFILE, C5_PROFILE
 
 _SPEC = importlib.util.spec_from_file_location("badger_app", Path(__file__).parents[1] / "badger" / "spectrumhog.py")
 app = importlib.util.module_from_spec(_SPEC)
@@ -566,13 +566,332 @@ class AircraftViewTests(unittest.TestCase):
 
     def test_a_mode_the_badge_has_no_view_for_points_at_the_menu(self):
         state, engine, head = session()
-        state.profile, state.mode = C5_PROFILE, "BLE"
+        state.profile, state.mode = C5_PROFILE, "VTX"
         picture = head.frame()
-        self.assertEqual(title(picture), "BLUETOOTH")
+        self.assertEqual(title(picture), "ANALOG VIDEO")
         self.assertEqual(keys(picture), ("", "", "menu"))
+        self.assertGreaterEqual(find(picture, "Bluetooth views: C opens the menu", 65), 0)
         head.key(bp.BUTTON_UP)
         head.key(bp.BUTTON_A)
         self.assertEqual(engine.take(), [])
+
+
+def networks(count=14):
+    """Networks as a scan or the frame receiver lists them: (BSSID, MHz, dBm, width, SSID)."""
+    return [("02:aa:bb:cc:00:01", 5500, -52.0, 80, "hangar"), ("02:aa:bb:cc:00:02", 2437, -80.0, 20, "cafe"),
+            ("02:aa:bb:cc:00:03", 2412, -44.0, 40, "Extremely Long Guest Network Name 5G!"),
+            ("02:aa:bb:cc:00:04", 5955, -70.0, 0, "")] + [
+                ("02:aa:bb:cc:01:%02x" % i, (2412, 5180, 6135)[i % 3], -50.0 - 2 * i, 20, "net-%02d" % i)
+                for i in range(count - 4)]
+
+
+def network_details(source="scan"):
+    return {("02:aa:bb:cc:00:01", 5500): {"security": "WPA2/3", "standards": ["n", "ac", "ax"], "streams": 2,
+                                          "stations": 7, "clients": 3, "source": source, "vendor": "Ubiquiti Inc."},
+            ("02:aa:bb:cc:00:02", 2437): {"security": "Open", "stations": None, "clients": 0, "source": source}}
+
+
+ROW_Y = bv.IN_Y + 1 + bv.LIST_PITCH + 1        # the first row of a table, under its heading
+ROW_X = bv.IN_X + 1                            # the selection mark; the row's text starts a cell further
+
+
+def row(picture, index, count=45, inverse=False):
+    return read(picture, ROW_X, ROW_Y + index * bv.LIST_PITCH, count, inverse)
+
+
+class WifiViewTests(unittest.TestCase):
+    labels = MenuLabels = staticmethod(lambda head: [label for label, _, _ in head.menu_items(head.snapshot())])
+
+    def choose(self, head, label):
+        if head.menu is None:
+            head.key(bp.BUTTON_C)
+        target = self.labels(head).index(label)
+        while head.menu != target:
+            head.key(bp.BUTTON_DOWN)
+        head.key(bp.BUTTON_A)
+
+    def companion(self):
+        """An AIO v2 session with the AC1200 scanning beside it."""
+        state, engine, head = session()
+        state.wifi_enabled = state.wifi_connected = True
+        state.aps, state.wifi_details, state.survey_time = networks(), network_details(), time.time() - 75
+        return state, engine, head
+
+    def test_the_cards_networks_are_a_page_of_the_badge_beside_the_tuned_receiver(self):
+        state, engine, head = self.companion()
+        self.assertEqual(title(head.frame()), "LIVE 98.000 MHz")
+        self.choose(head, "Wi-Fi networks")
+        self.assertEqual(engine.take(), [])                                # the list is there: the receiver stays tuned
+        self.assertEqual(state.mode, "LIVE")
+        picture = head.frame()
+        self.assertEqual(title(picture), "WI-FI NETWORKS")
+        self.assertGreaterEqual(find(picture, " 14 networks ", bv.TITLE_Y), 0)
+        self.assertEqual(keys(picture), ("details", "scan", "menu"))
+        self.assertEqual(read(picture, ROW_X + bc.CELL_W, bv.IN_Y + 1, 44),
+                         "SSID                  MHz  dBm SECURITY  STA")
+        self.assertEqual(row(picture, 0, inverse=True), ">hangar               5500  -52 WPA2/3     7*")
+        self.assertEqual(row(picture, 1), " cafe                 2437  -80 Open       --")
+        self.assertEqual(row(picture, 2), " Extremely Long Guest 2412  -44            --")
+        self.assertEqual(row(picture, 3)[:22], " (hidden)             ")
+        self.assertGreaterEqual(find(picture, "1/14 | 2.4 GHz 6  5 GHz 4  6 GHz 4", bv.IN_B - bc.CELL_H), 0)
+        self.assertGreaterEqual(find(picture, "scanned 75s ago", 1, inverse=True), 0)
+        head.key(bp.BUTTON_B)
+        self.assertEqual(engine.take(), [("wifi_scan",)])
+        state.survey_running = True
+        later = time.monotonic() + bv.NOTE_S + 1                           # the note about the button has gone
+        self.assertGreaterEqual(find(head.frame(later), "scanning...", 1, inverse=True), 0)
+        head.key(bp.BUTTON_B)                                              # one scan at a time
+        self.assertEqual(engine.take(), [])
+        # The menu marks the page and not the mode under it; another view leaves the page.
+        head.key(bp.BUTTON_C)
+        marked = [label for label, _, active in head.menu_items(head.snapshot()) if active]
+        self.assertEqual(marked, ["Wi-Fi networks"])
+        self.choose(head, "Spectrum")
+        self.assertEqual(engine.take(), [("mode", "LIVE")])
+        self.assertEqual(title(head.frame()), "LIVE 98.000 MHz")
+
+    def test_a_list_without_a_scan_asks_for_one(self):
+        state, engine, head = self.companion()
+        state.aps, state.wifi_details, state.survey_time = [], {}, 0.0
+        self.choose(head, "Wi-Fi networks")
+        self.assertEqual(engine.take(), [("wifi_scan",)])
+        picture = head.frame()
+        self.assertGreaterEqual(find(picture, "No scan yet. B scans.", 61), 0)
+        self.assertEqual(keys(picture), ("", "scan", "menu"))
+        state.survey_running = True
+        self.assertGreaterEqual(find(head.frame(), "A scan is running...", 61), 0)
+        state.survey_running, state.survey_time = False, time.time()
+        self.assertGreaterEqual(find(head.frame(), "No networks in the last scan. B scans again.", 61), 0)
+        head.key(bp.BUTTON_A)                                              # nothing to open
+        self.assertIsNone(head.overlay)
+
+    def test_a_card_that_fails_is_named_in_the_top_bar(self):
+        state, engine, head = self.companion()
+        state.wifi_error = "wlan1 is down"
+        self.choose(head, "Wi-Fi networks")
+        self.assertGreaterEqual(find(head.frame(), "! wlan1 is down", 1, inverse=True), 0)
+
+    def test_the_selection_is_a_network_and_follows_it(self):
+        state, engine, head = self.companion()
+        self.choose(head, "Wi-Fi networks")
+        head.key(bp.BUTTON_DOWN)
+        head.key(bp.BUTTON_DOWN)
+        self.assertEqual(head.wifi_selected, ("02:aa:bb:cc:00:03", 2412))
+        state.aps = list(reversed(state.aps))                              # another scan, another order
+        picture = head.frame()
+        self.assertEqual(head.wifi_selected, ("02:aa:bb:cc:00:03", 2412))
+        self.assertGreaterEqual(find(picture, "12/14 | ", bv.IN_B - bc.CELL_H), 0)
+        self.assertEqual(row(picture, 7, 21, inverse=True), ">Extremely Long Guest")    # scrolled into view
+        for _ in range(30):
+            head.key(bp.BUTTON_UP, bp.REPEAT)                              # held: it stops at the first row
+        self.assertEqual(head.wifi_selected, (state.aps[0][0], state.aps[0][1]))
+        state.aps = state.aps[3:]                                          # the network is gone: the first row
+        head.frame()
+        self.assertEqual(head.wifi_selected, (state.aps[0][0], state.aps[0][1]))
+
+    def test_a_networks_details_open_over_the_list(self):
+        state, engine, head = self.companion()
+        self.choose(head, "Wi-Fi networks")
+        head.key(bp.BUTTON_A)
+        self.assertEqual(head.overlay, "network")
+        picture = head.frame()
+        self.assertGreaterEqual(find(picture, " NETWORK ", 10), 0)
+        self.assertEqual(keys(picture), ("close", "close", "close"))
+        self.assertEqual(read(picture, 10, 18, 16), "SSID     hangar ")
+        self.assertEqual(read(picture, 10, 26, 44), "BSSID    02:aa:bb:cc:00:01 Ubiquiti Inc.    ")
+        self.assertEqual(read(picture, 10, 34, 34), "Channel  5500 MHz, 80 MHz wide    ")
+        self.assertEqual(read(picture, 10, 50, 17), "Security WPA2/3  ")
+        head.key(bp.BUTTON_B)
+        self.assertIsNone(head.overlay)
+        # A network of which the scan decoded nothing more says so; one that left the list says that.
+        head.key(bp.BUTTON_DOWN)
+        head.key(bp.BUTTON_DOWN)
+        head.key(bp.BUTTON_A)
+        picture = head.frame()
+        self.assertEqual(read(picture, 10, 18, 30), "SSID    Extremely Long Guest N")
+        self.assertGreaterEqual(find(picture, "No further details were decoded.", 18 + 5 * bc.CELL_H), 0)
+        state.aps = state.aps[:2]
+        self.assertGreaterEqual(find(head.frame(), "That network is no longer listed.", 18), 0)
+        head.key(bp.BUTTON_A)                                              # closed: the list has a row again
+        head.frame()
+        self.assertEqual(head.wifi_selected, ("02:aa:bb:cc:00:01", 5500))
+
+    def test_a_receiver_that_hops_is_held_on_the_highlighted_networks_channel(self):
+        state, engine, head = session()
+        state.profile, state.mode = AC1200_MONITOR_PROFILE, "WIFI"
+        state.aps, state.wifi_details = networks(), network_details("monitor")
+        state.wifi_monitor = {"running": True, "rate": 87.4, "error": ""}
+        picture = head.frame()
+        self.assertEqual(title(picture), "WI-FI NETWORKS")
+        self.assertEqual(keys(picture), ("details", "hold", "menu"))
+        self.assertGreaterEqual(find(picture, "hopping  87 frames/s", 1, inverse=True), 0)
+        self.assertEqual(row(picture, 0, inverse=True), ">hangar               5500  -52 WPA2/3      3")   # the stations seen
+        head.key(bp.BUTTON_DOWN)
+        head.key(bp.BUTTON_B)
+        self.assertEqual(engine.take(), [("wifi_select", 2437)])
+        state.survey_channel, state.wifi_channel_mhz = 6, 2437             # the engine holds it
+        picture = head.frame(time.monotonic() + bv.NOTE_S + 1)             # the note about the button has gone
+        self.assertEqual(keys(picture)[1], "hop")
+        self.assertGreaterEqual(find(picture, "holding 2437 MHz", 1, inverse=True), 0)
+        head.key(bp.BUTTON_B)
+        self.assertEqual(engine.take(), [("wifi_select", 0)])
+        state.aps, state.survey_channel = [], 0
+        self.assertGreaterEqual(find(head.frame(), "No networks heard yet. Beacons arrive as the", 57), 0)
+        state.wifi_monitor = {"running": False, "error": "cannot open wlan1"}
+        self.assertGreaterEqual(find(head.frame(time.monotonic() + 2 * bv.NOTE_S), "! cannot open wlan1", 1,
+                                     inverse=True), 0)
+
+    def test_a_card_that_scans_is_asked_to_scan_again(self):
+        state, engine, head = session()
+        state.profile, state.mode = AC1200_PROFILE, "WIFI"
+        state.aps, state.survey_time = networks(), time.time()
+        self.assertEqual(keys(head.frame()), ("details", "scan", "menu"))
+        head.key(bp.BUTTON_B)
+        self.assertEqual(engine.take(), [("mode", "WIFI")])                # that receiver's own Wi-Fi key
+        self.assertEqual(self.labels(head)[:2], ["Wi-Fi networks", "Bluetooth"])
+
+    def test_the_c5_keeps_its_survey_as_a_page(self):
+        state, engine, head = session()
+        state.profile = C5_PROFILE
+        configure_start(state, "2.4", "PANO")
+        state.pano, state.pano_f0, state.pano_f1 = spectrum(4096, 2440.0, 80.0, 2437.0)
+        state.aps, state.survey_time = networks(6), time.time() - 5
+        self.choose(head, "Wi-Fi networks")
+        self.assertEqual(engine.take(), [])
+        self.assertEqual(title(head.frame()), "WI-FI NETWORKS")
+        head.key(bp.BUTTON_B)
+        self.assertEqual(engine.take(), [("mode", "WIFI")])                # its survey; the view comes back by itself
+        state.mode = "WIFI"
+        self.assertEqual(title(head.frame()), "WI-FI NETWORKS")
+        state.mode = "PANO"
+        self.assertEqual(title(head.frame()), "WI-FI NETWORKS")            # the page stays until another view is chosen
+        self.choose(head, "Panorama")
+        self.assertEqual(title(head.frame())[:8], "PANORAMA")
+
+    def test_another_receivers_tables_are_reached_by_their_mode(self):
+        state, engine, head = session()
+        state.receiver_profiles = (AIOV2_PROFILE, AC1200_MONITOR_PROFILE)
+        self.assertEqual(self.labels(head)[6:8], ["Wi-Fi networks", "Bluetooth"])
+        self.choose(head, "Wi-Fi networks")
+        self.choose(head, "Bluetooth")
+        self.assertEqual(engine.take(), [("mode", "WIFI"), ("mode", "BLE")])
+        self.assertIsNone(head.page)
+
+    def test_a_page_whose_receiver_left_the_session_gives_way(self):
+        state, engine, head = self.companion()
+        self.choose(head, "Wi-Fi networks")
+        state.wifi_enabled, state.aps = False, []
+        self.assertEqual(title(head.frame()), "LIVE 98.000 MHz")
+        self.assertIsNone(head.page)
+
+    def test_the_tables_are_copied_only_for_the_view_that_shows_them(self):
+        state, engine, head = self.companion()
+        snap = head.snapshot()
+        self.assertEqual((snap.aps, snap.wifi_details, snap.devices), ([], {}, {}))
+        head.page = "wifi"
+        snap = head.snapshot()
+        self.assertEqual(snap.aps, state.aps)
+        self.assertIsNot(snap.aps, state.aps)                              # the engine goes on changing its own
+
+
+def advertisers(count=12):
+    now = time.time()
+    return {("c0:ff:ee:00:00:%02x" % i, bool(i % 2)): {
+        "addr": "c0:ff:ee:00:00:%02x" % i, "random": bool(i % 2), "rssi": -40.0 - 3 * i, "last": now - 2 * i,
+        "count": 3 + i, "name": ("", "Galaxy Buds2 Pro (Left Earbud)", "Polar H10")[i % 3],
+        "vendor": ("Apple, Inc.", "", "Garmin")[i % 3], "kind": ("Apple Nearby", "Fast Pair", "")[i % 3],
+        "address_kind": "public"} for i in range(count)}
+
+
+class BluetoothViewTests(unittest.TestCase):
+    def host(self):
+        state, engine, head = session()
+        state.profile, state.mode = AC1200_MONITOR_PROFILE, "BLE"
+        state.bt_devices = advertisers()
+        state.bt_status = {"running": True, "scan": "LE", "controller": "hci1", "heard": time.time()}
+        return state, engine, head
+
+    def test_the_controllers_advertisers_are_listed_strongest_first(self):
+        state, engine, head = self.host()
+        picture = head.frame()
+        self.assertEqual(title(picture), "BLUETOOTH LE")
+        self.assertGreaterEqual(find(picture, " 12 devices ", bv.TITLE_Y), 0)
+        self.assertEqual(keys(picture), ("details", "", "menu"))
+        self.assertEqual(read(picture, ROW_X + bc.CELL_W, bv.IN_Y + 1, 40), "NAME OR ADDRESS      dBm  AGE ADVERTISES")
+        self.assertEqual(row(picture, 0, 43, inverse=True), ">c0:ff:ee:00:00:00    -40   0s Apple Nearby")
+        self.assertEqual(row(picture, 1, 40), " Galaxy Buds2 Pro (L  -43   2s Fast Pair")
+        self.assertEqual(row(picture, 2, 37), " Polar H10            -46   4s Garmin")       # no kind: the vendor
+        self.assertGreaterEqual(find(picture, "1/12 | private addresses change", bv.IN_B - bc.CELL_H), 0)
+        self.assertGreaterEqual(find(picture, "passive LE scan", 1, inverse=True), 0)
+        head.key(bp.BUTTON_DOWN)
+        self.assertEqual(head.ble_selected, ("c0:ff:ee:00:00:01", True))
+        head.key(bp.BUTTON_B)                                              # the scan runs: nothing to restart
+        self.assertEqual(engine.take(), [])
+
+    def test_a_devices_details_open_over_the_list(self):
+        state, engine, head = self.host()
+        head.key(bp.BUTTON_DOWN)
+        head.key(bp.BUTTON_A)
+        self.assertEqual(head.overlay, "device")
+        picture = head.frame()
+        self.assertGreaterEqual(find(picture, " BLUETOOTH DEVICE ", 10), 0)
+        self.assertEqual(read(picture, 10, 18, 35), "Address    c0:ff:ee:00:00:01 public")
+        self.assertEqual(read(picture, 10, 26, 41), "Name       Galaxy Buds2 Pro (Left Earbud)")
+        head.key(bp.BUTTON_C)
+        self.assertIsNone(head.overlay)
+        head.key(bp.BUTTON_A)
+        state.bt_devices = {}
+        self.assertGreaterEqual(find(head.frame(), "That device is no longer listed.", 18), 0)
+
+    def test_a_scan_that_failed_is_named_and_restarted(self):
+        state, engine, head = self.host()
+        state.bt_devices, state.bt_status = {}, {"running": False, "error": "hci1 does not answer"}
+        picture = head.frame()
+        self.assertEqual(keys(picture), ("", "restart", "menu"))
+        self.assertGreaterEqual(find(picture, "hci1 does not answer", 61), 0)
+        self.assertGreaterEqual(find(picture, "! Bluetooth: hci1 does not", 1, inverse=True), 0)
+        head.key(bp.BUTTON_B)
+        self.assertEqual(engine.take(), [("bluetooth_retry",)])
+        state.bt_status = {"running": True, "heard": time.time() - 90}
+        self.assertGreaterEqual(find(head.frame(time.monotonic() + 2 * bv.NOTE_S), "quiet for 90 s", 1, inverse=True), 0)
+        state.bt_status = {}
+        picture = head.frame(time.monotonic() + 2 * bv.NOTE_S)
+        self.assertGreaterEqual(find(picture, "starting the scan...", 1, inverse=True), 0)
+        self.assertGreaterEqual(find(picture, "No advertisers heard yet.", 61), 0)
+
+    def test_the_c5s_packet_catcher_lists_what_it_caught(self):
+        state, engine, head = session()
+        state.profile, state.mode = C5_PROFILE, "BLE"
+        now = time.time()
+        state.ble_devices = {("aa:bb:cc:00:00:01", False): {
+            "addr": "aa:bb:cc:00:00:01", "random": False, "rssi": -31.5, "last": now, "count": 42, "crc_ok": 40,
+            "name": "Tracker", "type": "ADV_IND", "chan": 38, "vendor": "Apple"}}
+        state.ble_packets, state.ble_channel, state.ble_hop = 4321, 38, True
+        picture = head.frame()
+        self.assertEqual(title(picture), "BLUETOOTH LE")
+        self.assertEqual(keys(picture), ("details", "hold", "menu"))
+        self.assertEqual(read(picture, ROW_X + bc.CELL_W, bv.IN_Y + 1, 37), "NAME OR ADDRESS     dBFS  AGE PACKETS")
+        self.assertEqual(row(picture, 0, 33, inverse=True), ">Tracker              -32   0s 42")
+        self.assertGreaterEqual(find(picture, "1/1 | channel 38, 2426 MHz", bv.IN_B - bc.CELL_H), 0)
+        self.assertGreaterEqual(find(picture, "ch 38 hopping  4321 packets", 1, inverse=True), 0)
+        head.key(bp.BUTTON_B)
+        self.assertEqual(engine.take(), [("control", "t")])
+        state.ble_hop = False
+        self.assertEqual(keys(head.frame(time.monotonic() + 2 * bv.NOTE_S))[1], "hop")
+        head.key(bp.BUTTON_A)
+        picture = head.frame()
+        self.assertEqual(read(picture, 10, 18, 33), "Address aa:bb:cc:00:00:01 public ")
+        self.assertEqual(read(picture, 10, 42, 39), "Packets 42, 40 with a good checksum    ")
+        self.assertEqual(read(picture, 10, 50, 30), "PDU     ADV_IND on channel 38 ")
+
+    def test_long_details_are_broken_between_words_under_their_own_column(self):
+        lines = bv.detail_rows([("Periodic", "train every 1250 ms on set 0 (announced; this scan does not follow it)"),
+                                ("A label that is far too long", "value")], 46)
+        self.assertEqual(lines, ["Periodic     train every 1250 ms on set 0",
+                                 "             (announced; this scan does not",
+                                 "             follow it)",
+                                 "A label that value"])
+        self.assertTrue(all(len(line) <= 46 for line in lines))
 
 
 class MenuTests(unittest.TestCase):
@@ -598,7 +917,7 @@ class MenuTests(unittest.TestCase):
         self.assertEqual(keys(picture), ("choose", "back", "close"))
         self.assertEqual(self.labels(head)[:6], ["Spectrum", "Panorama", "FM radio", "AM voice", "NFM voice", "Aircraft"])
         state.profile = C5_PROFILE                                         # no audio or aircraft modes there
-        self.assertEqual(self.labels(head)[:3], ["Spectrum", "Panorama", "Peak hold"])
+        self.assertEqual(self.labels(head)[:5], ["Spectrum", "Panorama", "Wi-Fi networks", "Bluetooth", "Peak hold"])
         self.assertNotIn("Mute the uConsole", self.labels(head))
 
     def test_choosing_a_view_posts_its_mode_and_closes_the_menu(self):
@@ -656,6 +975,31 @@ class MenuTests(unittest.TestCase):
         head.key(bp.BUTTON_C, bp.LONG)                                     # the same, without the menu
         self.assertTrue(head.full_refresh)
         self.assertEqual(engine.take(), [])
+
+    def test_settings_that_outlive_the_session_are_reported_and_taken_back(self):
+        state, engine, head = session()
+        changes = []
+        head.on_change = lambda: changes.append(head.settings())
+        self.choose(head, "Picture every")
+        self.choose(head, "White background")
+        self.choose(head, "Sleep between")                                 # the badge keeps that one itself
+        head.key(bp.BUTTON_B)
+        state.mode = "ADSB"
+        self.choose(head, "Map range")
+        self.assertEqual(changes, [{"interval": 5.0, "white": False, "range_nm": 50},
+                                   {"interval": 5.0, "white": True, "range_nm": 50},
+                                   {"interval": 5.0, "white": True, "range_nm": 100}])
+        later = session()[2]
+        later.apply(changes[-1])
+        self.assertEqual((later.interval_s, later.invert, bv.RANGES_NM[later.range_index]), (5.0, True, 100))
+        # What is no setting is left out, whatever the file held.
+        for kept in ({"interval": 3, "white": "yes", "range_nm": 7}, {"interval": None}, [], "nonsense", None):
+            later.apply(kept)
+        self.assertEqual((later.interval_s, later.invert, bv.RANGES_NM[later.range_index]), (5.0, True, 100))
+        # A setting that cannot be kept still applies.
+        head.on_change = lambda: 1 / 0
+        self.choose(head, "Picture every")
+        self.assertEqual((head.interval_s, head.note), (15.0, ""))
 
     def test_about_shows_the_mark_and_the_link(self):
         state, engine, head = session()
@@ -958,6 +1302,73 @@ class LinkTests(unittest.TestCase):
                          (app.VERSION, "1.23.0", "127.0.0.1", -48))
         self.assertIn("Badge 127.0.0.1 connected (app %s)" % app.VERSION, self.log)
         self.assertTrue(self.server.connected)
+
+    def test_the_terminal_is_told_how_the_link_is_doing(self):
+        status = self.server.status()
+        self.assertEqual((status["state"], status["wake_in"], status["late"]), ("waiting", None, False))
+        hal, badge = self.badge()
+        self.assertTrue(self.wait(lambda: self.head.link.get("shown")))
+        status = self.server.status()
+        self.assertEqual((status["state"], status["app"], status["peer"], status["net"], status["rssi"],
+                          status["supply"]), ("connected", app.VERSION, "127.0.0.1", "shared", -48, bp.SUPPLY_USB))
+        self.assertLess(status["for_s"], 5.0)
+        self.assertEqual(list(self.server.notices), ["Badge connected over a shared network"])
+        self.press(hal, bp.BUTTON_UP)
+        self.assertTrue(self.wait(lambda: self.server.status().get("keys") == 1))
+        self.stop(hal, self.badges[-1][1], badge)                          # switched off, or out of reach
+        self.assertTrue(self.wait(lambda: self.server.status()["state"] == "waiting"))
+        self.assertEqual(len(self.server.notices), 2)
+        self.assertTrue(self.server.notices[1].startswith("Badge link lost: "))
+        self.assertEqual(self.server.status()["app"], app.VERSION)         # what it last said of itself is kept
+        hal, badge = self.badge()                                          # and it is news when it is back
+        self.assertTrue(self.wait(lambda: self.server.status()["state"] == "connected"))
+        self.assertEqual(list(self.server.notices)[2:], ["Badge connected over a shared network"])
+
+    def test_a_badge_asleep_is_expected_back_and_missed_when_it_stays_away(self):
+        self.addCleanup(setattr, badge_server, "OVERDUE_S", badge_server.OVERDUE_S)
+        badge = app.Badge(FakeBadge(self.server.port))
+        self.addCleanup(badge.close)
+        badge.connect()
+        self.assertTrue(self.wait(lambda: self.server.status()["state"] == "connected"))
+        badge.farewell(5)
+        self.assertTrue(self.wait(lambda: self.server.status()["state"] == "asleep"))
+        status = self.server.status()
+        self.assertFalse(status["late"])
+        self.assertAlmostEqual(status["wake_in"], 300.0, delta=3.0)
+        # A wake for one picture lasts seconds: its goodbye is no news in the terminal.
+        self.assertEqual(list(self.server.notices), ["Badge connected over a shared network"])
+        badge_server.OVERDUE_S = -400.0                                    # as if its five minutes and the grace had passed
+        self.assertTrue(self.wait(lambda: self.server.status()["late"]))
+        self.assertTrue(self.wait(lambda: len(self.server.notices) == 2))
+        self.assertEqual(self.server.notices[1], "Badge did not come back from its sleep")
+        time.sleep(0.3)
+        self.assertEqual(self.log.count("Badge did not come back from its sleep"), 1)      # said once
+        back = app.Badge(FakeBadge(self.server.port, rtc=True))
+        self.addCleanup(back.close)
+        back.connect()
+        self.assertTrue(self.wait(lambda: self.server.status()["state"] == "connected"))
+        self.assertEqual(list(self.server.notices)[2:], ["Badge connected over a shared network"])
+
+    def test_a_badge_that_was_in_use_says_when_it_goes_to_sleep_and_is_expected_back(self):
+        self.addCleanup(setattr, badge_server, "AWAKE_S", badge_server.AWAKE_S)
+        badge_server.AWAKE_S = 0.0
+        badge = app.Badge(FakeBadge(self.server.port))
+        self.addCleanup(badge.close)
+        badge.connect()
+        self.assertTrue(self.wait(lambda: self.server.status()["state"] == "connected"))
+        badge.farewell(15)
+        self.assertTrue(self.wait(lambda: self.server.status()["state"] == "asleep"))
+        self.assertEqual(list(self.server.notices), ["Badge connected over a shared network",
+                                                     "Badge asleep, back in 15 min"])
+        back = app.Badge(FakeBadge(self.server.port, rtc=True))
+        self.addCleanup(back.close)
+        back.connect()
+        self.assertTrue(self.wait(lambda: self.server.status()["state"] == "connected"))
+        self.assertEqual(len(self.server.notices), 2)                      # back as announced: nothing to say
+        # A goodbye that names no time is a sleep without a due time, never a late one.
+        back.send(app.message(app.BYE, b'{"sleep": "soon"}'))
+        self.assertTrue(self.wait(lambda: self.server.status()["state"] == "asleep"))
+        self.assertEqual((self.server.status()["wake_in"], self.server.status()["late"]), (None, False))
 
     def test_a_picture_that_did_not_change_is_not_sent_again(self):
         hal, badge = self.badge()

@@ -6,6 +6,11 @@ here, 296x128 in black and white, from the engine's state, and turns the
 badge's buttons into the commands the terminal's keys post. The badge only
 shows the picture and reports the buttons (badger/spectrumhog.py).
 
+Its views are the terminal's: the spectrum, the audio channel, the aircraft
+list and map, airband listening, the Wi-Fi networks and the Bluetooth
+devices. A session mode the badge has no view of (analog video) is named,
+with the way to the others.
+
 UP and DOWN change one value or move one selection; A chooses which value,
 or opens what is selected; B is the view's own action; C is the menu, and
 held, a clean redraw. The bottom row names A, B and C above the buttons
@@ -23,8 +28,11 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from . import aircraft_map_data, aircraft_view, badge_proto as bp, logo, power, widgets
+from . import aircraft_map_data, aircraft_view, badge_proto as bp, bluetooth, dot11, logo, power, remoteid, widgets
+from .ac1200 import frequency_channel
 from .badge_canvas import BLACK, CELL_H, CELL_W, WHITE, WIDTH, Canvas, fit, text_width
+from .engine import BLE_ADV
+from .workspace_views import age_text
 
 # Layout, in pixels.
 BAR_H = 9                           # top bar, rows 0..8
@@ -62,12 +70,19 @@ _FIELDS = (
     "voice_squelch_db", "voice_squelch_open", "fm_rds", "voice_tone_hz", "voice_tone_last_hz", "rf_denoise",
     "aircraft_snapshot", "aircraft_status", "aircraft_error", "aircraft_receiver", "aircraft_listen",
     "aircraft_comms_mhz", "aircraft_scan", "aircraft_scan_holding", "aircraft_scan_position",
-    "aircraft_scan_total", "aircraft_scan_hits")
+    "aircraft_scan_total", "aircraft_scan_hits",
+    "wifi_enabled", "wifi_connected", "wifi_error", "survey_time", "survey_running", "survey_channel",
+    "wifi_channel_mhz", "bt_packets", "ble_packets", "ble_channel", "ble_hop")
+# Tables the engine goes on changing: copied under its lock, and only for the
+# view that shows them. A device's record is changed in place, so each is copied.
+_WIFI_TABLES = ("aps", "wifi_details", "wifi_clients", "wifi_handshakes", "wifi_monitor")
+_HOST_BLUETOOTH = ("ac1200", "mediatek")        # receivers whose Bluetooth list is the host controller's
 _FOCUS = {"spectrum": ("tune", "jump", "gain"),
           "audio": ("tune", "jump", "volume", "squelch"),
           "airband": ("channel", "fine", "volume", "squelch")}
 _MODE_TITLES = {"PANO": "PANORAMA", "LIVE": "LIVE", "FM": "FM AUDIO", "NFM": "NFM VOICE", "AM": "AM VOICE",
                 "ADSB": "ADS-B", "WIFI": "WI-FI", "BLE": "BLUETOOTH", "VTX": "ANALOG VIDEO"}
+_BANDS = {2: "2.4 GHz", 5: "5 GHz", 6: "6 GHz"}
 
 
 def mhz_text(mhz: float, digits: int = 3) -> str:
@@ -130,7 +145,23 @@ def view_kind(snap) -> str:
         return "audio"
     if snap.mode == "ADSB":
         return "airband" if snap.aircraft_listen else "aircraft"
+    if snap.mode == "WIFI":
+        return "wifi"
+    if snap.mode == "BLE":
+        return "bluetooth"
     return "other"
+
+
+def detail_rows(rows, columns: int) -> list:
+    """(label, value) rows as lines of `columns` cells; a long value continues under itself."""
+    rows = [(str(label), str(value)) for label, value in rows]
+    indent = min(12, max([4] + [len(label) for label, _ in rows])) + 1
+    lines = []
+    for label, value in rows:
+        parts = wrap(_ascii(value), max(8, columns - indent)) or [""]
+        lines.append("%-*s%s" % (indent, label[:indent - 1], parts[0]))
+        lines += [" " * indent + part for part in parts[1:]]
+    return lines
 
 
 def wrap(text: str, columns: int) -> list:
@@ -208,10 +239,18 @@ class BadgeHead:
         self.range_index = 2
         self.selected = None                    # the highlighted aircraft's address
         self.list_scroll = 0
+        # The network list as a page of the badge's own, over a session that
+        # is in another mode: a scan beside the tuned receiver fills it.
+        self.page = None
+        self.wifi_selected = None               # the highlighted network: (BSSID, MHz)
+        self.wifi_scroll = 0
+        self.ble_selected = None                # the highlighted device: (address, random)
+        self.ble_scroll = 0
         self.rows = deque(maxlen=WF_ROWS)       # waterfall: (levels at PLOT_W, monotonic time)
         self.pending = None                     # acknowledgement of the last command posted
         self.note, self._note_until = "", 0.0
         self.link = {}                          # what the server knows about the badge
+        self.on_change = None                   # called when a setting that outlives the session was changed
         self.clock = lambda: time.strftime("%H:%M")
         self.power = power.BatteryMonitor(interval=20.0).snapshot   # the battery of the computer hog runs on
         self._tap_lock = threading.Lock()
@@ -228,6 +267,52 @@ class BadgeHead:
         if taps is not None and self._row in taps:
             taps.remove(self._row)
 
+    # ------------------------------------------------------------ settings
+    def settings(self) -> dict:
+        """The badge's own settings that a later session should start with.
+
+        Not the sleep between pictures: the badge keeps that one itself,
+        because it has to know it when it wakes without a hog.
+        """
+        return {"interval": self.interval_s, "white": self.invert, "range_nm": RANGES_NM[self.range_index]}
+
+    def apply(self, settings):
+        """Take over what an earlier session kept; anything that is not a setting is left out."""
+        if not isinstance(settings, dict):
+            return
+        if settings.get("interval") in INTERVALS:
+            self.interval_s = float(settings["interval"])
+        if type(settings.get("white")) is bool:
+            self.invert = settings["white"]
+        if settings.get("range_nm") in RANGES_NM:
+            self.range_index = RANGES_NM.index(settings["range_nm"])
+
+    def _changed(self):
+        if self.on_change is not None:
+            try:
+                self.on_change()
+            except Exception:  # noqa: BLE001 - a setting that cannot be kept still applies to this session
+                pass
+
+    def next_interval(self):
+        self.interval_s = INTERVALS[(INTERVALS.index(self.interval_s) + 1) % len(INTERVALS)
+                                    if self.interval_s in INTERVALS else 1]
+        self._changed()
+
+    def next_sleep(self):
+        self.sleep_min = SLEEPS[(SLEEPS.index(self.sleep_min) + 1) % len(SLEEPS) if self.sleep_min in SLEEPS else 0]
+
+    def toggle_white(self):
+        self.invert = not self.invert
+        self.full_refresh = True
+        self._changed()
+
+    def interval_text(self) -> str:
+        return "%g s" % self.interval_s if self.interval_s < 60 else "%g min" % (self.interval_s / 60)
+
+    def sleep_text(self) -> str:
+        return "%d min" % self.sleep_min if self.sleep_min else "off"
+
     # ---------------------------------------------------------------- data
     def _row(self, row, acquired_at):
         """Engine thread, state lock held: keep the strongest level of every column."""
@@ -240,7 +325,16 @@ class BadgeHead:
 
     def snapshot(self):
         with self.lock:
-            snap = SimpleNamespace(**{name: getattr(self.state, name) for name in _FIELDS})
+            state = self.state
+            snap = SimpleNamespace(**{name: getattr(state, name) for name in _FIELDS})
+            wifi = state.mode == "WIFI" or self.page == "wifi"
+            snap.aps = list(state.aps) if wifi else []
+            for name in _WIFI_TABLES[1:]:
+                setattr(snap, name, dict(getattr(state, name)) if wifi else {})
+            snap.host_bluetooth = state.profile.key in _HOST_BLUETOOTH
+            devices = (state.bt_devices if snap.host_bluetooth else state.ble_devices) if state.mode == "BLE" else {}
+            snap.devices = {key: dict(device) for key, device in devices.items()}
+            snap.bt_status = dict(state.bt_status)
         try:
             snap.position = self._receiver() if self._receiver is not None else snap.aircraft_receiver
         except Exception:  # noqa: BLE001 - a position source must not stop the picture
@@ -319,7 +413,16 @@ class BadgeHead:
         elif button == bp.BUTTON_C:
             self.menu, self.menu_scroll = 0, 0
         else:
-            getattr(self, "_key_" + view_kind(snap))(button, snap)
+            getattr(self, "_key_" + self.kind(snap))(button, snap)
+
+    def kind(self, snap) -> str:
+        """The view the badge shows: the session's, or the badge's own page over it."""
+        kind = view_kind(snap)
+        if self.page == "wifi" and kind != "wifi":
+            if snap.wifi_enabled or snap.aps or snap.profile.key == "c5":
+                return "wifi"
+            self.page = None                    # the receiver that filled the list has left the session
+        return kind
 
     def _steps(self) -> int:
         """A held button moves faster: single steps, then fives, then twenty-fives."""
@@ -426,6 +529,62 @@ class BadgeHead:
     def _key_other(self, button, snap):
         pass                                    # only the menu acts here
 
+    @staticmethod
+    def _step_identity(identities, selected, delta):
+        """The identity `delta` rows from the selected one; lists change under the selection."""
+        if not identities:
+            return None
+        index = identities.index(selected) if selected in identities else 0
+        return identities[max(0, min(len(identities) - 1, index + delta))]
+
+    def _live_wifi(self, snap) -> bool:
+        """Whether the list comes from received frames (a receiver that hops) and not from scans."""
+        return view_kind(snap) == "wifi" and bool(getattr(snap.profile, "monitor_hop", False))
+
+    def _key_wifi(self, button, snap):
+        identities = [(ap[0], ap[1]) for ap in snap.aps]
+        if button in (bp.BUTTON_UP, bp.BUTTON_DOWN):
+            self.wifi_selected = self._step_identity(identities, self.wifi_selected,
+                                                     (-1 if button == bp.BUTTON_UP else 1) * self._steps())
+        elif button == bp.BUTTON_A:
+            self.wifi_selected = self._step_identity(identities, self.wifi_selected, 0)
+            if self.wifi_selected is not None:
+                self.overlay, self.overlay_scroll = "network", 0
+        elif button == bp.BUTTON_B:
+            if self._live_wifi(snap):
+                # A receiver that hops is held on the highlighted network's
+                # channel, so that its stations fill in, and let go again.
+                if snap.survey_channel:
+                    self._post("wifi_select", 0)
+                    self.say("Hopping all channels again")
+                elif self.wifi_selected in identities:
+                    self._post("wifi_select", int(self.wifi_selected[1]))
+                    self.say("Holding %d MHz" % self.wifi_selected[1])
+            elif snap.survey_running:
+                self.say("A scan is running")
+            elif snap.wifi_enabled:
+                self._post("wifi_scan")         # the card beside the tuned receiver: that one keeps its stream
+                self.say("Scan requested")
+            else:
+                self._post("mode", "WIFI")      # a receiver that looks by scanning: its Wi-Fi key
+                self.say("Scan requested")
+
+    def _key_bluetooth(self, button, snap):
+        identities = [key for key, _ in self._bluetooth_rows(snap)]
+        if button in (bp.BUTTON_UP, bp.BUTTON_DOWN):
+            self.ble_selected = self._step_identity(identities, self.ble_selected,
+                                                    (-1 if button == bp.BUTTON_UP else 1) * self._steps())
+        elif button == bp.BUTTON_A:
+            self.ble_selected = self._step_identity(identities, self.ble_selected, 0)
+            if self.ble_selected is not None:
+                self.overlay, self.overlay_scroll = "device", 0
+        elif button == bp.BUTTON_B:
+            if not snap.host_bluetooth:
+                self._post("control", "t")      # the packet catcher: hop its three channels, or stay on one
+            elif snap.bt_status.get("error"):
+                self._post("bluetooth_retry")
+                self.say("Bluetooth scan restarting")
+
     def _overlay_key(self, button, snap):
         if button == bp.BUTTON_UP:
             self.overlay_scroll = max(0, self.overlay_scroll - 4)
@@ -440,31 +599,32 @@ class BadgeHead:
         available = set(snap.profile.modes)
         for profile in snap.receiver_profiles or ():
             available |= set(profile.modes)
-        items = [(label, ("mode", mode), snap.mode == mode)
+        kind = self.kind(snap)
+        items = [(label, ("mode", mode), snap.mode == mode and self.page is None)
                  for label, mode in (("Spectrum", "LIVE"), ("Panorama", "PANO"), ("FM radio", "FM"),
                                      ("AM voice", "AM"), ("NFM voice", "NFM"), ("Aircraft", "ADSB"))
                  if mode in available]
+        if snap.wifi_enabled or "WIFI" in available:
+            items.append(("Wi-Fi networks", ("wifi",), kind == "wifi"))
+        if "BLE" in available:
+            items.append(("Bluetooth", ("mode", "BLE"), snap.mode == "BLE" and self.page is None))
         if snap.mode == "ADSB":
             items.append(("Airband listening", ("listen",), bool(snap.aircraft_listen)))
             items.append(("Map range %d NM" % RANGES_NM[self.range_index], ("range",), None))
-        if view_kind(snap) in ("spectrum", "audio"):
+        if kind in ("spectrum", "audio"):
             items.append(("Peak hold", ("peak",), bool(snap.peak_hold)))
             items.append(("Automatic gain", ("auto",), snap.gain is None))
         if "FM" in available:
             items.append(("Mute the uConsole", ("mute",), bool(snap.fm_muted)))
         items += [
             ("Pause", ("pause",), bool(snap.paused)),
-            ("Picture every %s" % self._interval_text(), ("interval",), None),
-            ("Sleep between pictures: %s" % ("%d min" % self.sleep_min if self.sleep_min else "off"),
-             ("sleep",), None),
+            ("Picture every %s" % self.interval_text(), ("interval",), None),
+            ("Sleep between pictures: %s" % self.sleep_text(), ("sleep",), None),
             ("White background", ("invert",), self.invert),
             ("Refresh the display", ("full",), None),
             ("About", ("info",), None),
         ]
         return items
-
-    def _interval_text(self) -> str:
-        return "%g s" % self.interval_s if self.interval_s < 60 else "%g min" % (self.interval_s / 60)
 
     def _menu_key(self, button, snap):
         items = self.menu_items(snap)
@@ -478,13 +638,31 @@ class BadgeHead:
         action = items[self.menu][1]
         name = action[0]
         if name == "mode":
+            self.page = None
             self._post("mode", action[1])
             self.menu = None
+        elif name == "wifi":
+            self.menu = None
+            if view_kind(snap) == "wifi":
+                pass                            # the session shows them already
+            elif snap.wifi_enabled or snap.profile.key == "c5":
+                # The list is there without leaving what the session does:
+                # the card beside the tuned receiver scans on its own, and
+                # the C5 keeps its last survey. One that has none yet is asked.
+                self.page = "wifi"
+                if not snap.survey_time and not snap.survey_running:
+                    if snap.wifi_enabled:
+                        self._post("wifi_scan")
+                    else:
+                        self._post("mode", "WIFI")
+            else:
+                self._post("mode", "WIFI")      # another receiver's view: the session goes there
         elif name == "listen":
             self._post("aircraft_listen", not snap.aircraft_listen)
             self.menu = None
         elif name == "range":
             self.range_index = (self.range_index + 1) % len(RANGES_NM)
+            self._changed()
         elif name == "peak":
             self._post("control", "p")
         elif name == "auto":
@@ -494,13 +672,11 @@ class BadgeHead:
         elif name == "pause":
             self._post("control", "SPACE")
         elif name == "interval":
-            self.interval_s = INTERVALS[(INTERVALS.index(self.interval_s) + 1) % len(INTERVALS)
-                                        if self.interval_s in INTERVALS else 1]
+            self.next_interval()
         elif name == "sleep":
-            self.sleep_min = SLEEPS[(SLEEPS.index(self.sleep_min) + 1) % len(SLEEPS) if self.sleep_min in SLEEPS else 0]
+            self.next_sleep()
         elif name == "invert":
-            self.invert = not self.invert
-            self.full_refresh = True
+            self.toggle_white()
         elif name == "full":
             self.full_refresh = True
             self.menu = None
@@ -514,12 +690,16 @@ class BadgeHead:
         snap = self.snapshot()
         c = Canvas()
         try:
-            keys = getattr(self, "_draw_" + view_kind(snap))(c, snap, now)
+            keys = getattr(self, "_draw_" + self.kind(snap))(c, snap, now)
             if self.menu is not None:
                 self._draw_menu(c, snap)
                 keys = ("choose", "back", "close")
             elif self.overlay == "detail":
                 keys = self._draw_detail(c, snap) or keys
+            elif self.overlay == "network":
+                keys = self._draw_network(c, snap)
+            elif self.overlay == "device":
+                keys = self._draw_device(c, snap)
             elif self.overlay == "info":
                 self._draw_info(c, snap)
                 keys = ("close", "close", "close")
@@ -574,7 +754,11 @@ class BadgeHead:
                 c.text(KEY_CENTRES[index] - text_width(text) // 2, KEYS_Y + 1, text, BLACK)
 
     def _status(self, snap) -> str:
-        kind = view_kind(snap)
+        kind = self.kind(snap)
+        if kind == "wifi":
+            return self._wifi_status(snap)
+        if kind == "bluetooth":
+            return self._bluetooth_status(snap)
         if kind in ("audio", "airband"):
             return str(snap.fm_status or "")
         if kind == "aircraft":
@@ -917,9 +1101,181 @@ class BadgeHead:
 
     def _draw_other(self, c, snap, now):
         self._frame(c, _MODE_TITLES.get(snap.mode, snap.mode))
-        self._message(c, "The terminal shows %s. The badge has the spectrum, audio and aircraft views: "
-                         "C opens the menu to choose one." % _MODE_TITLES.get(snap.mode, snap.mode).lower())
+        self._message(c, "The terminal shows %s. The badge has the spectrum, audio, aircraft, Wi-Fi and "
+                         "Bluetooth views: C opens the menu to choose one."
+                      % _MODE_TITLES.get(snap.mode, snap.mode).lower())
         return ("", "", "menu")
+
+    # ............................................................... Wi-Fi
+    def _wifi_status(self, snap) -> str:
+        """What the receiver that fills the list is doing, short enough for the top bar."""
+        live = self._live_wifi(snap)
+        if live:
+            if snap.wifi_monitor.get("error"):
+                return "! " + str(snap.wifi_monitor["error"])
+            if snap.paused:
+                return "PAUSED"
+            if snap.survey_channel and snap.wifi_channel_mhz:
+                return "holding %d MHz" % snap.wifi_channel_mhz
+            return "hopping  %.0f frames/s" % snap.wifi_monitor.get("rate", 0.0)
+        if snap.wifi_enabled and snap.wifi_error:
+            return "! " + str(snap.wifi_error)
+        if snap.survey_running:
+            return "scanning..."
+        if not snap.survey_time:
+            return "no scan yet"
+        return "scanned %s ago" % age_text(time.time() - snap.survey_time)
+
+    def _draw_wifi(self, c, snap, now):
+        """The networks the scan or the frame receiver listed, strongest first as the terminal has them."""
+        aps = snap.aps
+        live = self._live_wifi(snap)
+        identities = [(ap[0], ap[1]) for ap in aps]
+        # A network that left the list while its details are open stays the
+        # one they are about: they say that it is gone, not what another is.
+        if self.wifi_selected not in identities and self.overlay != "network":
+            self.wifi_selected = identities[0] if identities else None
+        self._frame(c, "WI-FI NETWORKS", "%d network%s" % (len(aps), "" if len(aps) == 1 else "s"))
+        keys = ("details", ("hop" if snap.survey_channel else "hold") if live else "scan", "menu")
+        if not aps:
+            self._message(c, "No networks heard yet. Beacons arrive as the receiver reaches each channel." if live else
+                          "A scan is running..." if snap.survey_running else
+                          "No networks in the last scan. B scans again." if snap.survey_time else
+                          "No scan yet. B scans.")
+            return ("", keys[1], "menu")
+        y = IN_Y + 1
+        c.text(IN_X + 1 + CELL_W, y, "%-20s %4s %4s %-8s %4s" % ("SSID", "MHz", "dBm", "SECURITY", "STA"))
+        y += LIST_PITCH + 1
+        visible = (IN_B - LIST_PITCH - y) // LIST_PITCH
+        index = identities.index(self.wifi_selected) if self.wifi_selected in identities else 0
+        self.wifi_scroll = max(0, min(self.wifi_scroll, len(aps) - visible))
+        if index < self.wifi_scroll:
+            self.wifi_scroll = index
+        if index >= self.wifi_scroll + visible:
+            self.wifi_scroll = index - visible + 1
+        for offset, ap in enumerate(aps[self.wifi_scroll:self.wifi_scroll + visible]):
+            info = snap.wifi_details.get((ap[0], ap[1]), {})
+            # The stations this receiver saw with the network, or the number
+            # the network reports about itself, marked as the terminal marks it.
+            if info.get("source") == "monitor":
+                stations = str(info.get("clients", 0))
+            else:
+                stations = "%d*" % info["stations"] if info.get("stations") is not None else "--"
+            line = "%-20s %4d %4.0f %-8s %4s" % (
+                _ascii(ap[4] or "(hidden)")[:20], int(ap[1]), ap[2], str(info.get("security", ""))[:8], stations)
+            line_y = y + offset * LIST_PITCH
+            chosen = self.wifi_scroll + offset == index
+            c.text(IN_X + 1, line_y, (">" if chosen else " ") + fit(line, IN_W - CELL_W - 2))
+            if chosen:
+                c.invert(IN_X, line_y - 1, IN_W, LIST_PITCH)
+        counts = {}
+        for ap in aps:
+            band = frequency_channel(int(ap[1]))[0]
+            counts[band] = counts.get(band, 0) + 1
+        bands = "  ".join("%s %d" % (_BANDS[band], count) for band, count in sorted(counts.items()) if band in _BANDS)
+        c.text(IN_X + 1, IN_B - CELL_H, fit("%d/%d | %s" % (index + 1, len(aps), bands), IN_W - 2))
+        return keys
+
+    def _draw_network(self, c, snap):
+        """Everything decoded about the highlighted network, as the terminal's details panel has it."""
+        ap = next((ap for ap in snap.aps if (ap[0], ap[1]) == self.wifi_selected), None)
+        if ap is None:
+            lines = ["That network is no longer listed."]
+        else:
+            details = snap.wifi_details.get(self.wifi_selected, {})
+            caught = [item for item in snap.wifi_handshakes.values() if item.get("bssid") == ap[0]]
+            lines = detail_rows(dot11.network_lines(ap, details, list(snap.wifi_clients.values()) if details else (),
+                                                    time.time(), caught), 46)
+            if not details:
+                lines += ["", "No further details were decoded."]
+        self._lines_box(c, "NETWORK", lines)
+        return ("close", "close", "close")
+
+    # ........................................................... Bluetooth
+    @staticmethod
+    def _bluetooth_rows(snap) -> list:
+        """(identity, device) of the advertisers heard, strongest first."""
+        return sorted(snap.devices.items(), key=lambda item: (-item[1].get("rssi", -127.0), item[1].get("addr", "")))
+
+    def _bluetooth_status(self, snap) -> str:
+        if not snap.host_bluetooth:
+            return "ch %d %s  %d packets" % (snap.ble_channel, "hopping" if snap.ble_hop else "held", snap.ble_packets)
+        status = snap.bt_status
+        if status.get("error"):
+            return "! Bluetooth: " + str(status["error"])
+        quiet = bluetooth.quiet_seconds(status)
+        if quiet:
+            return "quiet for %d s" % quiet
+        if status.get("running"):
+            return "passive %s scan" % (status.get("scan") or "LE")
+        return "starting the scan..."
+
+    def _draw_bluetooth(self, c, snap, now):
+        """The advertisers heard: by the card's own controller, or by the C5's packet catcher."""
+        rows = self._bluetooth_rows(snap)
+        identities = [key for key, _ in rows]
+        if self.ble_selected not in identities and self.overlay != "device":
+            self.ble_selected = identities[0] if identities else None
+        host = snap.host_bluetooth
+        self._frame(c, "BLUETOOTH LE", "%d device%s" % (len(rows), "" if len(rows) == 1 else "s"))
+        keys = ("details", ("restart" if snap.bt_status.get("error") else "") if host else
+                ("hold" if snap.ble_hop else "hop"), "menu")
+        if not rows:
+            self._message(c, str(snap.bt_status["error"]) if host and snap.bt_status.get("error") else
+                          "No advertisers heard yet.")
+            return ("", keys[1], "menu")
+        y = IN_Y + 1
+        c.text(IN_X + 1 + CELL_W, y, "%-19s %4s %4s %s" % ("NAME OR ADDRESS", "dBm" if host else "dBFS", "AGE",
+                                                           "ADVERTISES" if host else "PACKETS"))
+        y += LIST_PITCH + 1
+        visible = (IN_B - LIST_PITCH - y) // LIST_PITCH
+        index = identities.index(self.ble_selected) if self.ble_selected in identities else 0
+        self.ble_scroll = max(0, min(self.ble_scroll, len(rows) - visible))
+        if index < self.ble_scroll:
+            self.ble_scroll = index
+        if index >= self.ble_scroll + visible:
+            self.ble_scroll = index - visible + 1
+        wall = time.time()
+        for offset, (_, device) in enumerate(rows[self.ble_scroll:self.ble_scroll + visible]):
+            advert = device.get("kind") or device.get("vendor") or ""
+            if device.get("remote_id"):
+                advert = "RID " + remoteid.summary(device["remote_id"])     # a drone that says who it is
+            line = "%-19s %4.0f %4s %s" % (
+                _ascii(device.get("name") or device.get("addr", "?"))[:19], device.get("rssi", -127.0),
+                age_text(wall - device.get("last", wall)), _ascii(advert) if host else "%d" % device.get("count", 0))
+            line_y = y + offset * LIST_PITCH
+            chosen = self.ble_scroll + offset == index
+            c.text(IN_X + 1, line_y, (">" if chosen else " ") + fit(line, IN_W - CELL_W - 2))
+            if chosen:
+                c.invert(IN_X, line_y - 1, IN_W, LIST_PITCH)
+        # What the list is: the longest wording that fits whole beside the position.
+        position = "%d/%d | " % (index + 1, len(rows))
+        notes = ("advertisers only; private addresses change", "private addresses change", "advertisers only") \
+            if host else ("channel %d, %d MHz" % (snap.ble_channel, BLE_ADV.get(snap.ble_channel, 0)),)
+        note = next((note for note in notes if text_width(position + note) <= IN_W - 2), "")
+        c.text(IN_X + 1, IN_B - CELL_H, fit(position + note, IN_W - 2))
+        return keys
+
+    def _draw_device(self, c, snap):
+        device = snap.devices.get(self.ble_selected)
+        if device is None:
+            lines = ["That device is no longer listed."]
+        elif snap.host_bluetooth:
+            lines = detail_rows(bluetooth.detail_lines(device, time.time()), 46)
+        else:
+            wall = time.time()
+            rows = [("Address", "%s  %s" % (device.get("addr", "?"), "random" if device.get("random") else "public")),
+                    ("Name", device.get("name") or "(none advertised)"),
+                    ("Level", "%.1f dBFS, last %.0f s ago" % (device.get("rssi", 0.0),
+                                                             max(0.0, wall - device.get("last", wall)))),
+                    ("Packets", "%d, %d with a good checksum" % (device.get("count", 0), device.get("crc_ok", 0)))]
+            if device.get("type"):
+                rows.append(("PDU", "%s on channel %s" % (device["type"], device.get("chan", "?"))))
+            if device.get("vendor"):
+                rows.append(("Vendor", device["vendor"]))
+            lines = detail_rows(rows, 46)
+        self._lines_box(c, "BLUETOOTH DEVICE", lines)
+        return ("close", "close", "close")
 
     # ............................................................ overlays
     def _box(self, c, x, y, w, h, title):
@@ -993,8 +1349,7 @@ class BadgeHead:
             "Battery: %s" % (", ".join(batteries) or "not reported"),
             "Pictures shown %d, last in %s" % (link.get("shown", 0),
                                                "%.1f s" % (link["shown_ms"] / 1000) if link.get("shown_ms") else "--"),
-            "A picture every %s; sleep %s" % (self._interval_text(),
-                                              "%d min" % self.sleep_min if self.sleep_min else "off"),
+            "A picture every %s; sleep %s" % (self.interval_text(), self.sleep_text()),
             "UP/DOWN change what A selects. B acts.",
             "C: menu; held: clean redraw. A and C: leave.",
         ]

@@ -1563,25 +1563,43 @@ HOG_DESKTOP_TESTS=1 /usr/bin/python3 -m unittest discover -s tests -p test_aio_p
 
 `--badge` serves a Pimoroni Badger 2040 W over Wi-Fi as a second head. The
 badge shows what hog draws for its 296x128 e-paper (the spectrum with a
-slow waterfall, the audio channel, the aircraft list and map, a menu) and
-its five buttons tune, select and switch views; the terminal and the badge
-follow each other, because both drive the same session. A picture goes out
-every two seconds by default and at once after a button. Its top row shows
-the badge's battery and the uConsole's beside the clock. The badge has no
-speaker: sound stays on the uConsole.
+slow waterfall, the audio channel, the aircraft list and map, the Wi-Fi
+networks, the Bluetooth devices, a menu) and its five buttons tune, select
+and switch views; the terminal and the badge follow each other, because
+both drive the same session. A picture goes out every two seconds by
+default and at once after a button. Its top row shows the badge's battery
+and the uConsole's beside the clock. The badge has no speaker: sound stays
+on the uConsole.
+
+The terminal has the badge's side of it. `F5` opens the badge panel: whether
+the badge is connected, asleep and when it is due back, or lost; its
+address, app, signal and battery; what hog's own network is doing, or why
+it is not on the air; and the badge's settings, which the panel also
+changes (`p` picture interval, `s` sleep between pictures, `w` white
+background, `r` a clean redraw). `b` there starts and stops the link, so a
+session started without `--badge` can serve the badge later and give the
+radio back afterwards. While the link runs, the header shows the badge
+beside the uConsole's battery (`BADGE 87%`, `BADGE USB`, `BADGE asleep`,
+or `BADGE --` when none is connected) wherever that costs no mode key its
+place, and a notice says when the badge connects, goes to sleep, is lost
+or does not come back from its sleep. The picture interval, the white
+background and the map range are kept in `~/.config/spectrumhog/badge.json`
+for later sessions.
 
 The two need no access point of anyone else's. hog puts a small WPA2
 network of its own on the air, through NetworkManager, on a Wi-Fi radio of
 the uConsole that has no network, and the badge joins it with the name,
 password and fixed addresses the installer gave it over USB. The network
-ends with the hog process. `--badge-ap IFACE` names the radio, which then
-leaves its network until hog exits; `--badge-ap off` starts none, for a
-badge that was also given a network both are on.
+ends with the link: when it is stopped in the badge panel, and with the hog
+process. `--badge-ap IFACE` names the radio, which then leaves its network
+for as long as the link runs; `--badge-ap off` starts none, for a badge
+that was also given a network both are on.
 
 ```
 tools/badger_install.py --run                # once, badge on USB: the app and the pairing
 /usr/bin/python3 -m hog --badge              # hog's network when a radio is free; TCP and UDP port 47873
-/usr/bin/python3 -m hog --badge --badge-ap wlan0    # ... on wlan0 now, offline until hog exits
+/usr/bin/python3 -m hog --badge --badge-ap wlan0    # ... on wlan0 now, offline while the link runs
+/usr/bin/python3 -m hog --badge-ap wlan0            # the same once F5, b starts the link; b again gives wlan0 back
 ```
 
 [badger/README.md](badger/README.md) covers installing the app, hog's
@@ -1684,7 +1702,7 @@ enabled setting; toggle labels describe the action that Enter will perform.
 | Aircraft (AIO) | ADS-B, airband listening, telemetry, sorting/filtering, map and history |
 | Receiver | Frequency, gain, acquisition settings for the current mode, and radio diagnostics |
 | Display | Spectrum style, peak hold, labels and dB range |
-| Session | Pause/resume, I/Q capture, event log, keyboard help, quit, ELRS bench setup and About (`F4`: the logo, the version, the session's receivers and the licence) |
+| Session | Pause/resume, I/Q capture, event log, keyboard help, quit, ELRS bench setup, About (`F4`: the logo, the version, the session's receivers and the licence) and the Badger 2040 W badge (`F5`: its link, battery and settings) |
 
 Only controls that apply to the current radio and view appear in each group;
 empty groups are omitted. Mode launchers stay available in their task group.
@@ -1772,10 +1790,11 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, BLE, vtx | `SPACE` | Pause reception | Pause or resume receiver acquisition. |
 | PANO, LIVE, BLE, WIFI | `c` | Capture I/Q | Review then save one I/Q snapshot (SigMF); briefly stops streams. |
 | PANO, LIVE, BLE, WIFI | `l` | Event log | Inspect recent receiver events and errors. |
-| PANO, LIVE, BLE, WIFI, elrs (Pocket USB), features, signals, signal_info, log, radio, capture, elrs, about, survey, aps, channels, vtx | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
+| PANO, LIVE, BLE, WIFI, elrs (Pocket USB), features, signals, signal_info, log, radio, capture, elrs, about, badge, survey, aps, channels, vtx | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
 | PANO, LIVE, BLE, WIFI | `q` | Quit | Close the application and release the receiver. |
 | PANO, LIVE, BLE, WIFI | `F8` | ELRS drone setup | Open Air65 II bench setup and telemetry for a CRSF module bridge or Pocket USB trainer. |
 | PANO, LIVE, BLE, WIFI | `F4` | About SPECTRUMHOG | Show the logo, the version, the session's receivers and the licence. |
+| PANO, LIVE, BLE, WIFI | `F5` | Badger 2040 W badge | Show the e-paper badge's link, battery and settings; start or stop the link. |
 | All contexts | `F10` / `CTRL-C` | Quit from any context | Close the application, including from panels and frequency entry. |
 | All contexts | `CTRL-L` | Redraw screen | Repaint the terminal from any view; keep reception, selection and pending input. |
 | All contexts | `F9` | Next colour theme | Switch to the next colour theme (DOS cyan, Neon); the choice is kept for later sessions. |
@@ -1786,8 +1805,8 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | BLE | `RIGHT` | Next BLE channel | Lock to the next advertising channel. |
 | BLE | `t` | Stop channel hopping | Toggle hopping across advertising channels 37-39. |
 | WIFI | `SPACE` | Pause reception | Pause/resume the returning view; the survey still finishes. |
-| elrs (Pocket USB), signals, signal_info, log, radio, capture, elrs, about, survey, aps, channels | `ESC` / `q` | Close panel | Return to the underlying view. |
-| elrs (Pocket USB), signals, signal_info, radio, capture, elrs, about, help, survey, aps, channels | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row. |
+| elrs (Pocket USB), signals, signal_info, log, radio, capture, elrs, about, badge, survey, aps, channels | `ESC` / `q` | Close panel | Return to the underlying view. |
+| elrs (Pocket USB), signals, signal_info, radio, capture, elrs, about, badge, help, survey, aps, channels | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row. |
 | elrs (Pocket USB) | `c` | Connect Pocket USB trainer | Props off; verify trainer mapping and physical ARM ownership. Open Pocket USB and request fixed minimum-throttle bench channels. |
 | elrs (Pocket USB), elrs | `d` | Disconnect ELRS transport | Stop outgoing channels and close the serial port; this sends no landing command. |
 | features | `ESC` / `q` / `/` / `F2` | Close feature menu | Return to the view without running the selected action. |
@@ -1798,13 +1817,18 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | signals | `i` | Carrier type evidence | Inspect the selected signal's measured evidence; return to the same list. |
 | signals | `6` | Video at selected signal | Open video at the selected signal's frequency; requires C5. |
 | signal_info | `ENTER` | Return to signals | Restore the original signal list, selection and scroll position. |
-| log, radio, about | `ENTER` | Close panel | Return to the underlying view. |
+| log, radio, about, badge | `ENTER` | Close panel | Return to the underlying view. |
 | log | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down and Page Up/Down browse a frozen event log; Home goes to its start. End loads the latest events and resumes following. |
 | radio | `r` | Refresh diagnostics | Request receiver status again; briefly stops streams. |
 | radio | `l` | Toggle LED | Toggle the receiver's indicator LED. |
 | capture | `ENTER` | Capture I/Q | Save one I/Q snapshot at the displayed settings (SigMF). |
 | elrs | `c` | Connect ELRS bridge | Props off; verify AETR and AUX1 ARM-high. Open the configured bridge and send fixed minimum-throttle bench channels. |
 | elrs | `b` | Request ELRS binding | Put the receiver in bind mode, then request binding from the responding TX; this does not confirm pairing. |
+| badge | `b` | Start / stop the badge link | Start serving the badge: hog listens for it and puts its own Wi-Fi network on the air when a radio is free. Stopping ends both and gives the radio back. |
+| badge | `p` | Picture interval | Send the badge a picture every 1, 2, 5, 15 or 60 seconds. A button is answered at once whatever the interval. |
+| badge | `s` | Sleep between pictures | Let the badge switch off between pictures for 1, 5, 15 or 60 minutes, or keep it connected. The badge keeps this setting itself. |
+| badge | `w` | White background | Draw the badge's pictures black on white, or white on black as the terminal is. |
+| badge | `r` | Redraw the badge's display | Clear the e-paper's ghosts with one slow, clean redraw. |
 | help | `ESC` / `q` | Close panel | Restore the retained parent panel, or return to the main view. Help keys do not nest help. |
 | help | `ENTER` | Close panel | Restore the retained parent panel, or return to the main view. |
 | survey | `b` / `d` / `LEFT` / `RIGHT` | Survey settings | b cycles bands; Left/Right choose a channel; d cycles dwell time. |
@@ -1880,10 +1904,11 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, FM, NFM, AM, ADSB, airband | `SPACE` | Pause reception | Pause or resume receiver acquisition. |
 | PANO, LIVE, FM, NFM, AM, ADSB | `c` | Capture I/Q | Review then save one I/Q snapshot (SigMF); briefly stops streams. |
 | PANO, LIVE, FM, NFM, AM, ADSB | `l` | Event log | Inspect recent receiver events and errors. |
-| PANO, LIVE, FM, NFM, AM, ADSB, elrs (Pocket USB), features, signals, signal_info, log, radio, capture, elrs, about, rds, aircraft, aircraft_stats | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
+| PANO, LIVE, FM, NFM, AM, ADSB, elrs (Pocket USB), features, signals, signal_info, log, radio, capture, elrs, about, badge, rds, aircraft, aircraft_stats | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
 | PANO, LIVE, FM, NFM, AM, ADSB | `q` | Quit | Close the application and release the receiver. |
 | PANO, LIVE, FM, NFM, AM, ADSB | `F8` | ELRS drone setup | Open Air65 II bench setup and telemetry for a CRSF module bridge or Pocket USB trainer. |
 | PANO, LIVE, FM, NFM, AM, ADSB | `F4` | About SPECTRUMHOG | Show the logo, the version, the session's receivers and the licence. |
+| PANO, LIVE, FM, NFM, AM, ADSB | `F5` | Badger 2040 W badge | Show the e-paper badge's link, battery and settings; start or stop the link. |
 | All contexts | `F10` / `CTRL-C` | Quit from any context | Close the application, including from panels and frequency entry. |
 | All contexts | `CTRL-L` | Redraw screen | Repaint the terminal from any view; keep reception, selection and pending input. |
 | All contexts | `F9` | Next colour theme | Switch to the next colour theme (DOS cyan, Neon); the choice is kept for later sessions. |
@@ -1921,8 +1946,8 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | ADSB | `v` | Spectrum averages | Ignored during ADS-B reception. |
 | ADSB | `t` | Use continuous acquisition | Ignored during ADS-B reception. |
 | ADSB | `LEFT` / `RIGHT` | Tune frequency | Ignored during ADS-B reception; the receiver stays at 1090 MHz. |
-| elrs (Pocket USB), signals, signal_info, log, radio, capture, elrs, about, rds, aircraft, aircraft_stats | `ESC` / `q` | Close panel | Return to the underlying view. |
-| elrs (Pocket USB), signals, signal_info, radio, capture, elrs, about, help, rds, aircraft, aircraft_stats | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row. |
+| elrs (Pocket USB), signals, signal_info, log, radio, capture, elrs, about, badge, rds, aircraft, aircraft_stats | `ESC` / `q` | Close panel | Return to the underlying view. |
+| elrs (Pocket USB), signals, signal_info, radio, capture, elrs, about, badge, help, rds, aircraft, aircraft_stats | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row. |
 | elrs (Pocket USB) | `c` | Connect Pocket USB trainer | Props off; verify trainer mapping and physical ARM ownership. Open Pocket USB and request fixed minimum-throttle bench channels. |
 | elrs (Pocket USB), elrs | `d` | Disconnect ELRS transport | Stop outgoing channels and close the serial port; this sends no landing command. |
 | features | `ESC` / `q` / `/` / `F2` | Close feature menu | Return to the view without running the selected action. |
@@ -1932,12 +1957,17 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | signals | `ENTER` | Tune selected row | Tune the frozen selected signal, network or channel and close the panel. |
 | signals | `i` | Carrier type evidence | Inspect the selected signal's measured evidence; return to the same list. |
 | signal_info | `ENTER` | Return to signals | Restore the original signal list, selection and scroll position. |
-| log, radio, about, rds, aircraft, aircraft_stats | `ENTER` | Close panel | Return to the underlying view. |
+| log, radio, about, badge, rds, aircraft, aircraft_stats | `ENTER` | Close panel | Return to the underlying view. |
 | log | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down and Page Up/Down browse a frozen event log; Home goes to its start. End loads the latest events and resumes following. |
 | radio | `r` | Refresh diagnostics | Request receiver status again; briefly stops streams. |
 | capture | `ENTER` | Capture I/Q | Save one I/Q snapshot at the displayed settings (SigMF). |
 | elrs | `c` | Connect ELRS bridge | Props off; verify AETR and AUX1 ARM-high. Open the configured bridge and send fixed minimum-throttle bench channels. |
 | elrs | `b` | Request ELRS binding | Put the receiver in bind mode, then request binding from the responding TX; this does not confirm pairing. |
+| badge | `b` | Start / stop the badge link | Start serving the badge: hog listens for it and puts its own Wi-Fi network on the air when a radio is free. Stopping ends both and gives the radio back. |
+| badge | `p` | Picture interval | Send the badge a picture every 1, 2, 5, 15 or 60 seconds. A button is answered at once whatever the interval. |
+| badge | `s` | Sleep between pictures | Let the badge switch off between pictures for 1, 5, 15 or 60 minutes, or keep it connected. The badge keeps this setting itself. |
+| badge | `w` | White background | Draw the badge's pictures black on white, or white on black as the terminal is. |
+| badge | `r` | Redraw the badge's display | Clear the e-paper's ghosts with one slow, clean redraw. |
 | help | `ESC` / `q` | Close panel | Restore the retained parent panel, or return to the main view. Help keys do not nest help. |
 | help | `ENTER` | Close panel | Restore the retained parent panel, or return to the main view. |
 | aircraft | `[` / `]` / `{` / `}` / `\` | Replay aircraft history | [ / ] move -/+10 seconds; { / } move -/+60 seconds; \ returns to live aircraft reports. |

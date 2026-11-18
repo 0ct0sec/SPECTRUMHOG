@@ -332,7 +332,11 @@ class BadgeNetwork(threading.Thread):
         self._taken = False                 # whether that radio was on a network when hog took it
         self._insist = interface != "auto"  # a named radio is taken from its network, the first time
         self._not_before = 0.0              # no new attempt before this time
-        self.status = {"state": "waiting", "ssid": network.ssid}
+        # For whoever shows the network's state: replaced whole, never
+        # changed in place, so another thread reads a consistent one.
+        # "reason" says why a waiting network is not on the air, "" while
+        # a free radio is still being watched.
+        self.status = {"state": "waiting", "ssid": network.ssid, "reason": ""}
 
     # ------------------------------------------------------------ lifecycle
     def close(self):
@@ -355,12 +359,14 @@ class BadgeNetwork(threading.Thread):
                 except NetworkError as exc:
                     self._say("Badge network: %s" % exc)
                     manager = self._end(manager)            # a fresh connection for the next try
+                    self.status = dict(self.status, reason=str(exc))
                     self._not_before = time.monotonic() + RETRY_S
                     if "python3-dbus" in str(exc):
                         return                              # nothing will change while hog runs
                 except Exception as exc:  # noqa: BLE001 - the session goes on without its own network
                     self._say("Badge network: %s" % exc)
                     manager = self._end(manager)
+                    self.status = dict(self.status, reason=str(exc))
                     self._not_before = time.monotonic() + RETRY_S
                 self._stop_event.wait(WATCH_S)
         finally:
@@ -375,7 +381,7 @@ class BadgeNetwork(threading.Thread):
         """Take the network down and give the radio back. Returns None: there is no manager after it."""
         active, radio, taken = self._active, self._radio, self._taken
         self._active, self._radio, self._taken = None, None, False
-        self.status = {"state": "waiting", "ssid": self.network.ssid}
+        self.status = {"state": "waiting", "ssid": self.network.ssid, "reason": ""}
         if manager is not None:
             if active is not None:
                 manager.stop(active)
@@ -398,12 +404,14 @@ class BadgeNetwork(threading.Thread):
                 manager.stop(self._active)
             self._active, self._radio, self._taken, self._insist = None, None, False, False
             self._free_since.clear()
-            self.status = {"state": "waiting", "ssid": self.network.ssid}
+            self.status = {"state": "waiting", "ssid": self.network.ssid, "reason": ""}
             return
         if now < self._not_before:
             return
         radio, reason = self._choose(manager.radios(), now)
         if radio is None:
+            if reason != self.status.get("reason"):
+                self.status = dict(self.status, reason=reason)
             self._say(reason and "Badge network not started: %s" % reason)
             return
         channel = quietest(manager.heard(radio))

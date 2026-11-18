@@ -45,6 +45,7 @@ SLEEPS = (0, 1, 5, 15, 60)          # minutes asleep between frames; 0 stays con
 RANGES_NM = (10, 25, 50, 100, 200)
 NOTE_S = 6.0
 LINES_PER_PAGE = (IN_B - IN_Y) // CELL_H
+MARK_HEIGHT = 6 * CELL_H            # the mark on the About page: six lines of text high
 
 _FIELDS = (
     "profile", "receiver_profiles", "receiver_status", "mode", "band", "connected", "device", "error",
@@ -921,7 +922,7 @@ class BadgeHead:
         w, h = 46 * CELL_W + 12, rows * CELL_H + 12
         x, y = (WIDTH - w) // 2, 12
         self._box(c, x, y, w, h, "ABOUT")
-        mark = logo.pixels(2)
+        mark = logo.bitmap(MARK_HEIGHT)
         c.stamp(x + 6, y + 6, mark)
         beside = len(mark) // CELL_H                            # the lines the mark is high
         indent = (mark.shape[1] // CELL_W + 2) * CELL_W         # the mark and a gap, in whole cells

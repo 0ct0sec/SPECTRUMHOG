@@ -280,6 +280,10 @@ class AboutPanel(Panel):
     kind = "about"
     title = "ABOUT"
 
+    def __init__(self, app, **options):
+        super().__init__(app, **options)
+        self.view = widgets.MarkOverlay(self.title, [], width=self.width, footer="")
+
     def valid(self):
         return True                 # it describes the session, whichever receiver is selected
 

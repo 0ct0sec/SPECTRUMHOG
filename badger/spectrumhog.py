@@ -34,8 +34,12 @@ try:
     from binascii import crc32
 except ImportError:
     crc32 = None
+try:
+    from binascii import unhexlify
+except ImportError:
+    from ubinascii import unhexlify
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 PROTO = 1
 PORT = 47873
 WIDTH, HEIGHT = 296, 128
@@ -48,35 +52,28 @@ PRESS, LONG, REPEAT = 1, 2, 3
 BUTTON_A, BUTTON_B, BUTTON_C, BUTTON_UP, BUTTON_DOWN = 1, 2, 3, 4, 5
 MAX_PAYLOAD = 16 * 1024
 
-# The SPECTRUMHOG mark, a hog whose raised bristles are a spectrum: "#" is a
-# white pixel. hog/logo.py holds the same rows; the tests keep them alike.
-LOGO = (
-    "................................",
-    ".............##.................",
-    ".............##.................",
-    ".............##.................",
-    ".......##....##.................",
-    ".......##....##.##..............",
-    ".......##....##.##......#.......",
-    "....##.##....##.##.....##.......",
-    ".#..##.##.##.##.##....###.......",
-    "#.#.##.##.##.##.##....####......",
-    ".#..#################.#####.....",
-    ".#.#########################....",
-    "..########################.##...",
-    "..##############################",
-    "..############################.#",
-    "..##############################",
-    "..##############################",
-    "..#########################.....",
-    "..########################......",
-    "...#####################........",
-    ".....##..##.....##..##..........",
-    ".....##..##.....##..##..........",
-    ".....##..##.....##..##..........",
-    "................................",
+# The SPECTRUMHOG mark as the start screen draws it, a hog whose bristles are
+# the bars of a spectrum. For each row of the bitmap: the count of its white
+# runs, then each run's first column and its length, one byte each.
+# hog/logo.py draws the same bitmap from the picture; the tests keep them alike.
+# --- the mark: tools/make_logo.py writes these lines from hog/data/logo.png ---
+LOGO_SIZE = (120, 100)
+LOGO = unhexlify(
+    "012d07012d07012d07012d07012d07012d070322072d0738070322072d0738070322072d0738070322072d0738070322072d"
+    "07380704170722072d07380705170722072d073807430705170722072d073807430705170722072d07380743070517072207"
+    "2d073807430705170722072d073807430705170722072d0738074307060c07170722072d0738074307060c07170722072d07"
+    "38074307070c07170722072d07380743074e07070c07170722072d07380743074e07070c07170722072d07380743074e0707"
+    "0c07170722072d07380743074e07070c07170722072d07380743074e07060c0717073301380743074e07040c07170143074e"
+    "07030c0746044e07030c031c164e07030c02172350050312304c025302020f394b04010d44020b424f030209445102020845"
+    "510302074652040205485304020449530502044a540602034c540702024d540802024e5508020151550901015e01015e0100"
+    "6002005a5b0502005a5d0402005a5e0302015b5f0301016201016301016401016501016601026601026801026901036a0103"
+    "6b02046c760202046d75030205646a0d020562690e02065d690d02075d680e02075e670e02085f680d02095f6a0a020a606c"
+    "07020b606e04010c61020d4d6805010e40010f3f021013252903101328143e0f0310122d0a3f0e020f133f0e020f12400d02"
+    "0e13400d020e12400e020e12410d020e11410d020e10420c030e071707420d040e06180642054906040e05180642054a0504"
+    "0e05190542044a05040e05190542044b04040d051a0442044b04040d051a0442034b04040c061a0541044b05040b061a0541"
+    "054b05040b061a0641054c05040a061a0640064c05040a061b0540064c050409041b0541044d050409031c0441044e04"
 )
-LOGO_SCALE = 4                          # display pixels to one of the mark's
+# --- end of the mark ---
 
 SILENCE_MS = 20000                      # hog says something every five seconds
 LONG_MS = 700                           # A, B or C held this long is a long press
@@ -601,19 +598,17 @@ class Hardware:
         display.set_pen(0)
         display.clear()
         display.set_pen(15)
-        scale = LOGO_SCALE
-        left, top = 6, (HEIGHT - 12 - len(LOGO) * scale) // 2
-        for y, row in enumerate(LOGO):
-            x = 0
-            while x < len(row):                     # one rectangle for each run of lit pixels
-                end = x
-                while end < len(row) and row[end] == "#":
-                    end += 1
-                if end > x:
-                    display.rectangle(left + x * scale, top + y * scale, (end - x) * scale, scale)
-                x = end + 1
+        width, height = LOGO_SIZE
+        left, top = 6, (HEIGHT - 12 - height) // 2
+        at = 0
+        for y in range(height):                     # one rectangle for each run of white pixels
+            count = LOGO[at]
+            at += 1
+            for _ in range(count):
+                display.rectangle(left + LOGO[at], top + y, LOGO[at + 1], 1)
+                at += 2
         display.set_font("bitmap8")
-        column = left + len(LOGO[0]) * scale + 8    # a character is at most seven pixels wide, times the size
+        column = left + width + 8                   # a character is at most seven pixels wide, times the size
         display.text("SPECTRUMHOG", column, 28, WIDTH - column, 2)
         display.text("badge " + VERSION, column, 50, WIDTH - column, 1)
         if detail:

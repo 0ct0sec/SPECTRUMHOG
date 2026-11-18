@@ -161,12 +161,14 @@ class BadgeServer(threading.Thread):
             return
         if badge.uid and badge.shown is not None:
             self._remembered[badge.uid] = (badge.shown, badge.since_full)
+        # Said before the connection closes: the close is what tells a badge
+        # going to sleep that it was heard.
+        if reason and badge.hello is not None:
+            self.log("Badge %s: %s" % (badge.peer[0], reason))
         try:
             badge.sock.close()
         except OSError:
             pass
-        if reason and badge.hello is not None:
-            self.log("Badge %s: %s" % (badge.peer[0], reason))
 
     def _send(self, badge, data) -> bool:
         """Write a whole message. The badge reads promptly or is dropped: hog does not wait."""

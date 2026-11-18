@@ -875,7 +875,7 @@ class LinkTests(unittest.TestCase):
         started = time.monotonic()
         badge.farewell(5)                                                  # returns when hog closed the connection
         self.assertLess(time.monotonic() - started, 2.5)
-        self.assertTrue(any(line.endswith("asleep for 5 min") for line in self.log))
+        self.assertTrue(self.wait(lambda: any(line.endswith("asleep for 5 min") for line in self.log)))
         # A hog that is gone does not keep the badge awake for long, and is no error.
         other = app.Badge(FakeBadge(self.server.port))
         other.sock, other.poller = socket.socket(), app.select.poll()

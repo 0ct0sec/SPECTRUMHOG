@@ -2,8 +2,10 @@
 """Input order and hidden-view mouse controls must preserve user intent."""
 import unittest
 import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
+from hog import power
 from hog.app import App
 from hog.radios import AIOV2_PROFILE
 
@@ -154,9 +156,16 @@ class UIControlsRegressionTests(unittest.TestCase):
                 for keys in (("END", "UP"), ("END", "PGUP"),
                              ("END", "DOWN", "DOWN", "UP"),
                              ("HOME", "PGDN", "PGDN", "UP")):
-                    with self.subTest(kind=kind, size=size, keys=keys):
+                    # The header shows this machine's battery and the time of day. Two screens that
+                    # must match are given one reading of each: a charger plugged in, or a minute
+                    # ending, between two draws is no difference in how the keys were handled.
+                    battery = SimpleNamespace(snapshot=lambda now=None: power.BatteryStatus(
+                        capacity=64, watts=5.0, status="Discharging", present=True))
+                    with self.subTest(kind=kind, size=size, keys=keys), \
+                            patch.object(time, "strftime", return_value="12:34"):
                         apps = [self.app(), self.app()]
                         for app in apps:
+                            app._battery = battery
                             app.scr.resize(size)
                             app.state.log.extend("Event %02d" % n for n in range(50))
                             app.open_overlay(kind)

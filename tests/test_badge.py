@@ -1,0 +1,981 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The Badger 2040 W head: its picture, its buttons, the link and the app on the badge.
+
+The app (badger/spectrumhog.py) is MicroPython; its logic runs here under
+CPython with a stand-in for the display, the buttons and the Wi-Fi, against
+the real server over real sockets. Nothing here needs the badge.
+"""
+import contextlib
+import importlib.util
+import io
+import math
+import socket
+import struct
+import threading
+import time
+import unittest
+import zlib
+from pathlib import Path
+
+import numpy as np
+
+from hog import aircraft, badge_canvas as bc, badge_proto as bp, badge_server, badge_views as bv, rds
+from hog.__main__ import main
+from hog.engine import Engine, State, configure_start
+from hog.radios import AIOV2_PROFILE, C5_PROFILE
+
+_SPEC = importlib.util.spec_from_file_location("badger_app", Path(__file__).parents[1] / "badger" / "spectrumhog.py")
+app = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(app)
+
+
+class FakeEngine:
+    def __init__(self):
+        self.row_taps, self.posted = [], []
+
+    def post(self, command, *args):
+        self.posted.append((command, *args))
+        done = threading.Event()
+        done.set()
+        return done
+
+    def take(self):
+        posted, self.posted = self.posted, []
+        return posted
+
+
+def spectrum(n=2048, centre=98.0, span=2.4, carrier=98.0, level=38.0):
+    f = np.linspace(centre - span / 2, centre + span / 2, n)
+    db = np.full(n, -62.0) + 0.5 * np.sin(np.arange(n))
+    return np.maximum(db, -62 + level * np.exp(-((f - carrier) / 0.08) ** 2)), float(f[0]), float(f[-1])
+
+
+def session(mode="LIVE"):
+    state = State(profile=AIOV2_PROFILE)
+    configure_start(state, "fm", mode)
+    state.connected, state.device, state.centre_mhz = True, "AIO v2 RTL-SDR", 98.0
+    state.gain_values, state.rf_gain_index, state.frames_per_s = tuple(range(0, 500, 17)), 12, 25.0
+    if mode in ("LIVE", "FM", "NFM", "AM"):
+        state.live, state.live_f0, state.live_f1 = spectrum()
+        state.live_peak = state.live + 3
+    if mode == "PANO":
+        state.pano, state.pano_f0, state.pano_f1 = spectrum(4096, 98.0, 20.0)
+    engine = FakeEngine()
+    head = bv.BadgeHead(engine, state, threading.Lock(), receiver=lambda: state.aircraft_receiver)
+    head.clock = lambda: "12:34"             # a minute passing must not change a picture under test
+    return state, engine, head
+
+
+def planes(count=12):
+    rows = []
+    for i in range(count):
+        rows.append({"hex": "%06x" % (0x3C6440 + i * 257), "flight": "TEST%d" % i, "alt_baro": 1000 + 1500 * i,
+                     "gs": 180.0 + 9 * i, "track": (37 * i) % 360, "baro_rate": 640 if i % 2 else -640,
+                     "squawk": "7700" if i == 3 else "1200", "seen": 0.5 + i, "seen_pos": 1.0,
+                     "lat": 50.06 + 0.05 * i * math.cos(i), "lon": 19.94 + 0.08 * i * math.sin(i)})
+    return aircraft.Snapshot(aircraft=tuple(rows), messages=4321, updated_at=time.monotonic(),
+                             received_at=time.monotonic(), source_time=time.time())
+
+
+def read(picture, x, y, count, inverse=False):
+    """The text drawn in `count` font cells from (x, y)."""
+    text = ""
+    for index in range(count):
+        cell = picture[y:y + bc.CELL_H, x + index * bc.CELL_W:x + (index + 1) * bc.CELL_W].astype(bool)
+        cell = ~cell if inverse else cell
+        text += next((char for char, glyph in bc.GLYPHS.items() if np.array_equal(glyph, cell)), "\x00")
+    return text
+
+
+def find(picture, text, y, inverse=False):
+    """The column where `text` is drawn on row y, or -1."""
+    for x in range(0, bc.WIDTH - len(text) * bc.CELL_W + 1):
+        if read(picture, x, y, len(text), inverse) == text:
+            return x
+    return -1
+
+
+def title(picture):
+    return read(picture, 8 + bc.CELL_W, bv.TITLE_Y, 30).split("\x00")[0].rstrip()
+
+
+def keys(picture):
+    """The soft-key labels over buttons A, B and C."""
+    labels = []
+    for name, centre in zip("ABC", bv.KEY_CENTRES):
+        label = ""
+        for x in range(centre - 60, centre):     # a label is centred on its button: find where it starts
+            if read(picture, x, bv.KEYS_Y + 1, 2, inverse=True) == name + " ":
+                text = read(picture, x + 2 * bc.CELL_W, bv.KEYS_Y + 1, 16, inverse=True)
+                label = text.split("\x00")[0].split("  ")[0].strip()
+                break
+        labels.append(label)
+    return tuple(labels)
+
+
+class CanvasTests(unittest.TestCase):
+    def test_a_picture_is_packed_as_the_displays_own_buffer(self):
+        levels = np.zeros((bc.HEIGHT, bc.WIDTH), dtype=np.uint8)
+        levels[21, 37] = 1
+        packed = bc.pack(levels)
+        self.assertEqual(len(packed), 296 * 128 // 8)
+        # PicoGraphics' 1-bit pen for this panel: byte y/8 + x*height/8, bit 7 - y%8, set is white.
+        self.assertEqual([index for index, byte in enumerate(packed) if byte], [37 * 16 + 21 // 8])
+        self.assertEqual(packed[37 * 16 + 2], 1 << (7 - 21 % 8))
+        self.assertTrue(np.array_equal(bc.unpack(packed), levels))
+        with self.assertRaises(ValueError):
+            bc.unpack(packed[:-1])
+
+    def test_text_is_the_cell_font_clipped_to_the_picture(self):
+        canvas = bc.Canvas()
+        end = canvas.text(12, 20, "LIVE 98.000 MHz")
+        self.assertEqual(end, 12 + 15 * bc.CELL_W)
+        picture = canvas.levels()
+        self.assertEqual(read(picture, 12, 20, 15), "LIVE 98.000 MHz")
+        canvas.text(bc.WIDTH - 9, bc.HEIGHT - 4, "edge")                     # runs off two sides: no error
+        canvas.text(4, 40, "no room", maxw=20)
+        self.assertEqual(read(canvas.levels(), 4, 40, 7), "no     ")
+        canvas.fill(0, 60, bc.WIDTH, 9, bc.WHITE)
+        canvas.text(6, 61, "A tune", bc.BLACK)
+        self.assertEqual(read(canvas.levels(), 6, 61, 6, inverse=True), "A tune")
+        # An unknown character is drawn as a question mark, not skipped: columns stay aligned.
+        canvas.text(4, 80, "a中b")
+        self.assertEqual(read(canvas.levels(), 4, 80, 3), "a?b")
+
+    def test_plot_areas_are_dithered_and_lines_are_not(self):
+        canvas = bc.Canvas()
+        canvas.image(0, 0, np.tile(np.linspace(0.0, 1.0, 256, dtype=np.float32), (32, 1)))
+        canvas.hline(0, 40, 256, 0.6)                                        # a line is black or white
+        picture = canvas.levels()
+        thirds = [picture[:32, start:start + 64].mean() for start in (0, 96, 192)]
+        self.assertLess(thirds[0], 0.2)
+        self.assertTrue(0.35 < thirds[1] < 0.65)
+        self.assertGreater(thirds[2], 0.8)
+        self.assertTrue(picture[40, :256].all())
+        self.assertTrue(np.array_equal(canvas.levels(invert=True)[40, :256], np.zeros(256, dtype=np.uint8)))
+
+    def test_png_holds_the_picture(self):
+        canvas = bc.Canvas()
+        canvas.frame(0, 0, bc.WIDTH, bc.HEIGHT)
+        data = bc.png(canvas.levels(), 2)
+        self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(struct.unpack(">II", data[16:24]), (bc.WIDTH * 2, bc.HEIGHT * 2))
+
+
+class ProtocolTests(unittest.TestCase):
+    def test_messages_survive_any_split_of_the_stream(self):
+        stream = (bp.json_message(bp.HELLO, {"proto": 1, "uid": "abc"}) + bp.key_message(bp.BUTTON_UP, bp.REPEAT, 3)
+                  + bp.shown_message(513, 930, 255, -52) + bp.message(bp.PING))
+        for size in (1, 3, 7, len(stream)):
+            reader, found = bp.Reader(), []
+            for start in range(0, len(stream), size):
+                found += reader.feed(stream[start:start + size])
+            self.assertEqual([kind for kind, _, _ in found], [bp.HELLO, bp.KEY, bp.SHOWN, bp.PING])
+            self.assertEqual(bp.json_payload(found[0][2]), {"proto": 1, "uid": "abc"})
+            self.assertEqual(bp.parse_key(found[1][2]), (bp.BUTTON_UP, bp.REPEAT, 3))
+            self.assertEqual(bp.parse_shown(found[2][2]), (513, 930, 255, -52, bp.SHOWN_OK))
+
+    def test_a_damaged_or_foreign_stream_is_refused(self):
+        good = bp.key_message(bp.BUTTON_A)
+        for bad in (b"GET / HTTP/1.1\r\n\r\n", good[:-1] + bytes([good[-1] ^ 1]),
+                    b"HG" + bytes([bp.FRAME, 0]) + struct.pack("<I", bp.MAX_PAYLOAD + 1)):
+            with self.assertRaises(bp.ProtocolError):
+                bp.Reader().feed(bad + good)
+        for payload in (b"", b"\x09\x01\x01", b"\x01\x07\x01"):
+            with self.assertRaises(bp.ProtocolError):
+                bp.parse_key(payload)
+        with self.assertRaises(bp.ProtocolError):
+            bp.json_payload(b"[1]")
+
+    def test_a_frame_travels_raw_deflated_or_as_no_change(self):
+        canvas = bc.Canvas()
+        canvas.text(4, 4, "SPECTRUMHOG")
+        packed = bc.pack(canvas.levels())
+        for compress in (False, True):
+            (_, _, payload), = bp.Reader().feed(bp.frame_message(7, packed, bc.WIDTH, bc.HEIGHT, mode=bp.TURBO,
+                                                                 compress=compress))
+            self.assertEqual(bp.parse_frame(payload), (7, bp.TURBO, bc.WIDTH, bc.HEIGHT, packed))
+            self.assertEqual(len(payload) < 400, compress)
+        (_, _, payload), = bp.Reader().feed(bp.unchanged_message(8, bc.WIDTH, bc.HEIGHT))
+        self.assertEqual(bp.parse_frame(payload), (8, bp.FAST, bc.WIDTH, bc.HEIGHT, None))
+        for bad in (struct.pack("<HBBHH", 1, bp.FAST, bp.RAW, bc.WIDTH, bc.HEIGHT) + bytes(10),
+                    struct.pack("<HBBHH", 1, bp.FAST, bp.DEFLATE, bc.WIDTH, bc.HEIGHT) + b"not deflate",
+                    struct.pack("<HBBHH", 1, bp.FAST, 7, bc.WIDTH, bc.HEIGHT) + packed, payload[:5]):
+            with self.assertRaises(bp.ProtocolError):
+                bp.parse_frame(bad)
+
+    def test_the_app_on_the_badge_speaks_the_same_format(self):
+        self.assertEqual((app.PROTO, app.PORT, app.FORMAT, app.WIDTH, app.HEIGHT),
+                         (bp.VERSION, bp.PORT, bc.FORMAT, bc.WIDTH, bc.HEIGHT))
+        for name in ("HELLO", "WELCOME", "FRAME", "SHOWN", "KEY", "CONFIG", "PING", "PONG", "BYE", "FAST", "FULL",
+                     "TURBO", "RAW", "DEFLATE", "UNCHANGED", "PRESS", "LONG", "REPEAT", "BUTTON_A", "BUTTON_B",
+                     "BUTTON_C", "BUTTON_UP", "BUTTON_DOWN"):
+            self.assertEqual(getattr(app, name), getattr(bp, name), name)
+        (kind, _, payload), = bp.Reader().feed(app.message(app.KEY, bytes((app.BUTTON_C, app.LONG, 1))))
+        self.assertEqual((kind, bp.parse_key(payload)), (bp.KEY, (bp.BUTTON_C, bp.LONG, 1)))
+        packed = bc.pack(bc.Canvas().levels())
+        (kind, payload), = app.Reader().feed(bp.frame_message(3, packed, bc.WIDTH, bc.HEIGHT))
+        self.assertEqual(kind, app.FRAME)
+        self.assertEqual(app.inflate(bytes(payload[8:])), packed)
+        with self.assertRaises(app.LinkError):
+            app.Reader().feed(b"xx" + bp.message(bp.PING))
+        # The app's bit-by-bit CRC, for a firmware without binascii.crc32, is the same CRC.
+        crc, app.crc32 = app.crc32, None
+        try:
+            self.assertEqual(app._crc(b"spectrumhog"), zlib.crc32(b"spectrumhog"))
+        finally:
+            app.crc32 = crc
+
+
+class ButtonTests(unittest.TestCase):
+    def test_a_b_and_c_act_when_released_and_a_long_hold_is_its_own_event(self):
+        buttons = app.Buttons()
+        self.assertEqual(buttons.update({app.BUTTON_A}, 0), [])
+        self.assertEqual(buttons.update({app.BUTTON_A}, 200), [])
+        self.assertEqual(buttons.update(set(), 220), [(app.BUTTON_A, app.PRESS)])
+        self.assertEqual(buttons.update({app.BUTTON_C}, 1000), [])
+        self.assertEqual(buttons.update({app.BUTTON_C}, 1000 + app.LONG_MS), [(app.BUTTON_C, app.LONG)])
+        self.assertEqual(buttons.update({app.BUTTON_C}, 3000), [])           # one long press, however long
+        self.assertEqual(buttons.update(set(), 3100), [])                    # and no press after it
+
+    def test_up_and_down_act_at_once_and_repeat_while_held(self):
+        buttons = app.Buttons()
+        self.assertEqual(buttons.update({app.BUTTON_UP}, 0), [(app.BUTTON_UP, app.PRESS)])
+        self.assertEqual(buttons.update({app.BUTTON_UP}, app.REPEAT_DELAY_MS - 1), [])
+        self.assertEqual(buttons.update({app.BUTTON_UP}, app.REPEAT_DELAY_MS), [(app.BUTTON_UP, app.REPEAT)])
+        self.assertEqual(buttons.update({app.BUTTON_UP}, app.REPEAT_DELAY_MS + app.REPEAT_MS - 1), [])
+        self.assertEqual(buttons.update({app.BUTTON_UP}, app.REPEAT_DELAY_MS + app.REPEAT_MS),
+                         [(app.BUTTON_UP, app.REPEAT)])
+        self.assertEqual(buttons.update(set(), 2000), [])
+
+    def test_a_and_c_together_belong_to_the_launcher(self):
+        buttons = app.Buttons()
+        buttons.update({app.BUTTON_A}, 0)
+        self.assertEqual(buttons.update({app.BUTTON_A, app.BUTTON_C}, 100), [])
+        self.assertEqual(buttons.update(set(), 200), [])
+
+
+class SpectrumViewTests(unittest.TestCase):
+    def test_live_names_the_frequency_the_gain_and_the_soft_keys(self):
+        state, engine, head = session()
+        picture = head.frame()
+        self.assertEqual(picture.shape, (bc.HEIGHT, bc.WIDTH))
+        self.assertEqual(set(np.unique(picture)), {0, 1})
+        self.assertEqual(title(picture), "LIVE 98.000 MHz")
+        self.assertGreaterEqual(find(picture, "auto 20.4 dB  peak", bv.TITLE_Y), 0)
+        self.assertEqual(read(picture, 3, 1, 26, inverse=True), "SPECTRUMHOG  AIO v2  25 fp")
+        self.assertEqual(read(picture, bc.WIDTH - 3 - 5 * bc.CELL_W, 1, 5, inverse=True), "12:34")
+        self.assertEqual(keys(picture), ("▲▼ tune", "pano", "menu"))
+        self.assertGreaterEqual(find(picture, "WATERFALL  96.8-99.2 MHz", 71), 0)
+        self.assertGreaterEqual(find(picture, "pk -21", 71), 0)             # the peak-hold level at the tuned bin
+        # The carrier stands over the floor in the middle of the plot.
+        column = bv.PLOT_X + bv.PLOT_W // 2
+        self.assertTrue(picture[24:57, column].any())
+        self.assertFalse(picture[21:40, bv.PLOT_X + 20].any() and picture[21:40, bv.PLOT_X + 21].any())
+
+    def test_the_picture_says_what_is_wrong_before_there_is_a_spectrum(self):
+        state, engine, head = session()
+        state.live = None
+        self.assertGreaterEqual(find(head.frame(), "waiting for the radio...", 61), 0)
+        state.connected, state.error = False, "RTL-SDR not found"
+        picture = head.frame()
+        self.assertEqual(read(picture, 3, 1, 19, inverse=True), "! RTL-SDR not found")
+        self.assertGreaterEqual(find(picture, "RTL-SDR not found", 61), 0)
+
+    def test_up_and_down_change_what_a_selected(self):
+        state, engine, head = session()
+        head.key(bp.BUTTON_UP)
+        head.key(bp.BUTTON_DOWN)
+        self.assertEqual(engine.take(), [("control", "RIGHT"), ("control", "LEFT")])
+        head.key(bp.BUTTON_A)
+        self.assertEqual(keys(head.frame())[0], "▲▼ jump")
+        head.key(bp.BUTTON_UP)
+        head.key(bp.BUTTON_A)
+        self.assertEqual(keys(head.frame())[0], "▲▼ gain")
+        head.key(bp.BUTTON_UP)
+        head.key(bp.BUTTON_DOWN)
+        self.assertEqual(engine.take(), [("control", "PGDN"), ("control", "G"), ("control", "g")])
+        head.key(bp.BUTTON_A)                                              # back to tuning
+        head.key(bp.BUTTON_B)
+        self.assertEqual(engine.take(), [("mode", "PANO")])
+
+    def test_a_held_button_steps_faster(self):
+        state, engine, head = session()
+        head.key(bp.BUTTON_UP)
+        counts = [len(engine.take())]
+        for _ in range(11):
+            head.key(bp.BUTTON_UP, bp.REPEAT)
+            counts.append(len(engine.take()))
+        self.assertEqual(counts, [1, 1, 1, 1, 5, 5, 5, 5, 5, 5, 25, 25])
+        head.key(bp.BUTTON_UP)                                             # a new press starts again
+        self.assertEqual(len(engine.take()), 1)
+
+    def test_panorama_steps_through_the_receivers_bands(self):
+        state, engine, head = session("PANO")
+        picture = head.frame()
+        self.assertEqual(title(picture), "PANORAMA 98.000 MHz")
+        self.assertEqual(keys(picture), ("▲▼ tune", "live", "menu"))
+        head.key(bp.BUTTON_A)
+        self.assertEqual(keys(head.frame())[0], "▲▼ band")
+        head.key(bp.BUTTON_UP)
+        head.key(bp.BUTTON_DOWN)
+        self.assertEqual(engine.take(), [("band", "air"), ("band", "ism")])
+        head.key(bp.BUTTON_B)
+        self.assertEqual(engine.take(), [("mode", "LIVE")])
+
+    def test_the_waterfall_keeps_the_strongest_level_between_pictures(self):
+        state, engine, head = session()
+        now = 1000.0
+        head.frame(now)                                                    # the first picture names the span
+        quiet = state.live
+        burst = quiet.copy()
+        burst[100:140] += 30.0                                             # heard between two pictures only
+        for row in (quiet, burst, quiet):
+            engine.row_taps[0](row, now)
+        head.frame(now + 2)
+        self.assertEqual(len(head.rows), 1)
+        levels = head.rows[0][0]
+        self.assertEqual(len(levels), bv.PLOT_W)
+        self.assertGreater(levels[100 * bv.PLOT_W // 2048 + 1], quiet.max() - 12)
+        column = bv.PLOT_X + 100 * bv.PLOT_W // 2048 + 2
+        picture = head.frame(now + 4)
+        self.assertTrue(picture[80:80 + bv.WF_ROW_PX, column:column + 3].any())
+        self.assertEqual(read(picture, bv.IN_X, 80, 3), "now")
+        # Nothing new arrived: no row is invented. A pause keeps what there is.
+        self.assertEqual(len(head.rows), 1)
+        state.paused = True
+        engine.row_taps[0](quiet, now)
+        head.frame(now + 6)
+        self.assertEqual(len(head.rows), 1)
+
+    def test_another_span_starts_another_waterfall(self):
+        state, engine, head = session()
+        head.frame(0.0)
+        engine.row_taps[0](state.live, 0.0)
+        head.frame(2.0)
+        self.assertEqual(len(head.rows), 1)
+        state.live, state.live_f0, state.live_f1 = spectrum(centre=100.0, carrier=100.0)
+        state.centre_mhz = 100.0
+        engine.row_taps[0](state.live, 2.5)
+        head.frame(4.0)
+        self.assertEqual(len(head.rows), 0)                                # those levels may be the old span's
+        engine.row_taps[0](state.live, 4.5)
+        head.frame(6.0)
+        self.assertEqual(len(head.rows), 1)
+
+    def test_a_view_that_cannot_draw_says_so_and_a_button_that_fails_is_named(self):
+        state, engine, head = session()
+        state.live = "not a spectrum"
+        picture = head.frame()
+        self.assertEqual(title(picture), "BADGE VIEW FAILED")
+        self.assertEqual(keys(picture), ("", "", "menu"))
+        state.live = None
+
+        def refuse(command, *args):
+            raise RuntimeError("engine stopped")
+
+        engine.post = refuse
+        head.key(bp.BUTTON_UP)
+        self.assertEqual(read(head.frame(), 3, 1, 28, inverse=True), "RuntimeError: engine stopped")
+
+    def test_closing_the_head_leaves_the_engine_alone(self):
+        state, engine, head = session()
+        self.assertEqual(len(engine.row_taps), 1)
+        head.close()
+        self.assertEqual(engine.row_taps, [])
+
+    def test_the_engine_hands_every_row_to_its_taps(self):
+        state = State(profile=AIOV2_PROFILE)
+        engine = Engine(lambda: None, state, threading.Lock())
+        seen = []
+        engine.row_taps.append(lambda row, at: seen.append((row.copy(), at)))
+        with engine.lock:
+            engine._push_row(np.array([-60.0, -20.0]), 12.5)
+        self.assertEqual(seen[0][1], 12.5)
+        self.assertEqual(list(seen[0][0]), [-60.0, -20.0])
+
+
+class AudioViewTests(unittest.TestCase):
+    def test_broadcast_fm_shows_the_station_and_seeks(self):
+        state, engine, head = session("FM")
+        state.fm_status, state.fm_snr_db = "Listening", 31.2
+        state.fm_rds = rds.StationInfo(pi=0x3222, ps="RADIO 1", rt="Now playing: a song", synced=True)
+        picture = head.frame()
+        self.assertEqual(title(picture), "FM AUDIO")
+        self.assertGreaterEqual(find(picture, "volume 50%", bv.TITLE_Y), 0)
+        self.assertEqual(read(picture, 3, 1, 22, inverse=True), "SPECTRUMHOG  Listening")
+        self.assertGreaterEqual(find(picture, "SNR 31 dB", 40), 0)
+        self.assertGreaterEqual(find(picture, "Now playing: a song", 49), 0)
+        self.assertEqual(keys(picture), ("▲▼ tune", "seek", "menu"))
+        head.key(bp.BUTTON_B)
+        state.fm_seeking = True
+        self.assertEqual(keys(head.frame())[1], "stop")
+        head.key(bp.BUTTON_B)
+        self.assertEqual(engine.take(), [("fm_seek", 1), ("fm_seek_stop",)])
+        # Tune, jump, volume: broadcast FM has no squelch to select.
+        names = []
+        for _ in range(4):
+            head.key(bp.BUTTON_A)
+            names.append(keys(head.frame())[0])
+        self.assertEqual(names, ["▲▼ jump", "▲▼ volume", "▲▼ tune", "▲▼ jump"])
+        head.key(bp.BUTTON_A)
+        head.key(bp.BUTTON_UP)
+        head.key(bp.BUTTON_DOWN)
+        self.assertEqual(engine.take(), [("fm_volume", 0.1), ("fm_volume", -0.1)])
+        state.fm_muted = True
+        self.assertGreaterEqual(find(head.frame(), "MUTED", bv.TITLE_Y), 0)
+
+    def test_voice_shows_the_squelch_and_mutes(self):
+        state, engine, head = session("NFM")
+        state.centre_mhz, state.fm_status, state.voice_tone_last_hz = 145.5, "Squelch closed", 88.5
+        picture = head.frame()
+        self.assertEqual(title(picture), "NFM VOICE")
+        self.assertGreaterEqual(find(picture, "squelch 8 dB  tone 88.5 Hz  denoise", 49), 0)
+        self.assertEqual(keys(picture), ("▲▼ tune", "mute", "menu"))
+        for _ in range(3):
+            head.key(bp.BUTTON_A)
+        self.assertEqual(keys(head.frame())[0], "▲▼ squelch")
+        head.key(bp.BUTTON_UP)
+        head.key(bp.BUTTON_B)
+        self.assertEqual(engine.take(), [("voice_squelch", 1.0), ("fm_mute",)])
+
+
+class AircraftViewTests(unittest.TestCase):
+    def aircraft(self, count=12, receiver=(50.06, 19.94)):
+        state, engine, head = session("ADSB")
+        state.aircraft_snapshot, state.aircraft_receiver = planes(count), receiver
+        state.aircraft_status = "Receiving 1090 MHz - readsb"
+        return state, engine, head
+
+    def test_the_list_shows_range_and_alerts_and_follows_the_selection(self):
+        state, engine, head = self.aircraft()
+        picture = head.frame()
+        self.assertEqual(title(picture), "ADS-B 1090 MHz")
+        self.assertGreaterEqual(find(picture, "12 aircraft", bv.TITLE_Y), 0)
+        self.assertEqual(read(picture, bv.IN_X + 1, bv.IN_Y + 1, 26), "! EMERGENCY 3C6743: squawk")
+        self.assertEqual(read(picture, bv.IN_X + 1 + bc.CELL_W, bv.IN_Y + 1 + bv.LIST_PITCH, 45),
+                         "ICAO   CALLSIGN  ALT ft GS kt RNG NM BRG  AGE")
+        first = bv.IN_Y + 2 + 2 * bv.LIST_PITCH
+        self.assertEqual(read(picture, bv.IN_X + 1, first, 24, inverse=True), ">3C6440 TEST0      1000\u2193")
+        self.assertEqual(read(picture, bv.IN_X + 1, first + bv.LIST_PITCH, 24), " 3C6541 TEST1      2500↑")
+        self.assertEqual(keys(picture), ("details", "map", "menu"))
+        self.assertEqual(read(picture, bv.IN_X + 1, bv.IN_B - bc.CELL_H, 20), "1/12 | 4321 messages")
+        for _ in range(9):
+            head.key(bp.BUTTON_DOWN)
+        picture = head.frame()
+        self.assertEqual(head.selected, "3c6d49")
+        self.assertEqual(read(picture, bv.IN_X + 1, bv.IN_B - bc.CELL_H, 5), "10/12")
+        self.assertGreaterEqual(find(picture, ">3C6D49 TEST9", first + 6 * bv.LIST_PITCH, inverse=True), 0)
+        # The selection is an address: it stays on its aircraft when the table changes around it.
+        state.aircraft_snapshot = aircraft.Snapshot(
+            aircraft=state.aircraft_snapshot.aircraft[5:], messages=1, updated_at=time.monotonic(),
+            received_at=time.monotonic(), source_time=time.time())
+        self.assertEqual(read(head.frame(), bv.IN_X + 1, bv.IN_B - bc.CELL_H, 3), "5/7")
+        self.assertEqual(engine.take(), [])                                # selecting is the badge's own business
+
+    def test_details_open_over_the_list(self):
+        state, engine, head = self.aircraft()
+        head.key(bp.BUTTON_DOWN)
+        head.key(bp.BUTTON_A)
+        picture = head.frame()
+        self.assertGreaterEqual(find(picture, "AIRCRAFT 1-10/", 10), 0)
+        self.assertEqual(read(picture, 10, 18, 15), "Address: 3C6541")
+        self.assertEqual(keys(picture), ("close", "close", "close"))
+        head.key(bp.BUTTON_DOWN)
+        self.assertGreaterEqual(find(head.frame(), "AIRCRAFT 5-14/", 10), 0)
+        head.key(bp.BUTTON_B)
+        self.assertIsNone(head.overlay)
+
+    def test_the_map_needs_a_position_and_draws_what_is_in_range(self):
+        state, engine, head = self.aircraft(receiver=None)
+        head.key(bp.BUTTON_B)
+        self.assertFalse(head.map)
+        self.assertEqual(read(head.frame(), 3, 1, 37, inverse=True), "The map needs the receiver's position")
+        state.aircraft_receiver = (50.06, 19.94)
+        head.key(bp.BUTTON_B)
+        picture = head.frame()
+        self.assertTrue(head.map)
+        self.assertEqual(read(picture, bv.IN_X + 1, bv.IN_Y + 1, 8), "N↑ 50 NM")
+        self.assertEqual(keys(picture), ("details", "list", "menu"))
+        self.assertGreaterEqual(find(picture, "TEST0  1000 ft  180 kt", bv.IN_B - bc.CELL_H, inverse=True), 0)
+        centre = picture[(bv.IN_Y + bv.IN_B) // 2 - 8:(bv.IN_Y + bv.IN_B) // 2 + 8, 140:156]
+        self.assertGreater(int(centre.sum()), 12)                          # the arrow of the aircraft overhead
+        head.range_index = 0
+        self.assertEqual(read(head.frame(), bv.IN_X + 1, bv.IN_Y + 1, 8), "N↑ 10 NM")
+
+    def test_airband_listening_is_tuned_scanned_and_named(self):
+        state, engine, head = self.aircraft()
+        state.aircraft_listen, state.aircraft_comms_mhz = True, 121.508333
+        state.fm_status = "Listening"
+        picture = head.frame()
+        self.assertEqual(title(picture), "AIRBAND AM")
+        self.assertEqual(keys(picture), ("▲▼ 25 kHz", "scan", "menu"))
+        head.key(bp.BUTTON_UP)
+        head.key(bp.BUTTON_A)
+        self.assertEqual(keys(head.frame())[0], "▲▼ 8.33 kHz")
+        head.key(bp.BUTTON_DOWN)
+        head.key(bp.BUTTON_B)
+        state.aircraft_scan = state.aircraft_scan_holding = True
+        self.assertEqual(keys(head.frame())[1], "next")
+        head.key(bp.BUTTON_B)
+        self.assertEqual(engine.take(), [("aircraft_comms_step", "RIGHT"), ("aircraft_comms_step", "DOWN"),
+                                         ("aircraft_scan",), ("aircraft_scan_next",)])
+
+    def test_a_mode_the_badge_has_no_view_for_points_at_the_menu(self):
+        state, engine, head = session()
+        state.profile, state.mode = C5_PROFILE, "BLE"
+        picture = head.frame()
+        self.assertEqual(title(picture), "BLUETOOTH")
+        self.assertEqual(keys(picture), ("", "", "menu"))
+        head.key(bp.BUTTON_UP)
+        head.key(bp.BUTTON_A)
+        self.assertEqual(engine.take(), [])
+
+
+class MenuTests(unittest.TestCase):
+    def labels(self, head):
+        return [label for label, _, _ in head.menu_items(head.snapshot())]
+
+    def choose(self, head, label):
+        """Open the menu, move to the row that starts with `label`, press A."""
+        if head.menu is None:
+            head.key(bp.BUTTON_C)
+        target = next(index for index, name in enumerate(self.labels(head)) if name.startswith(label))
+        while head.menu != target:
+            head.key(bp.BUTTON_DOWN)
+        head.key(bp.BUTTON_A)
+
+    def test_the_menu_lists_what_the_receiver_has_and_marks_what_is_on(self):
+        state, engine, head = session()
+        head.key(bp.BUTTON_C)
+        picture = head.frame()
+        self.assertGreaterEqual(find(picture, "MENU 1/15", 10), 0)
+        self.assertEqual(read(picture, 46, 18, 12, inverse=True), ">* Spectrum ")
+        self.assertEqual(read(picture, 46, 26, 11), "   Panorama")
+        self.assertEqual(keys(picture), ("choose", "back", "close"))
+        self.assertEqual(self.labels(head)[:6], ["Spectrum", "Panorama", "FM radio", "AM voice", "NFM voice", "Aircraft"])
+        state.profile = C5_PROFILE                                         # no audio or aircraft modes there
+        self.assertEqual(self.labels(head)[:3], ["Spectrum", "Panorama", "Peak hold"])
+        self.assertNotIn("Mute the uConsole", self.labels(head))
+
+    def test_choosing_a_view_posts_its_mode_and_closes_the_menu(self):
+        state, engine, head = session()
+        self.choose(head, "FM radio")
+        self.assertEqual(engine.take(), [("mode", "FM")])
+        self.assertIsNone(head.menu)
+        self.choose(head, "Aircraft")
+        state.mode = "ADSB"
+        self.choose(head, "Airband listening")
+        self.assertEqual(engine.take(), [("mode", "ADSB"), ("aircraft_listen", True)])
+
+    def test_switches_act_and_keep_the_menu_open(self):
+        state, engine, head = session()
+        for label, command in (("Peak hold", ("control", "p")), ("Automatic gain", ("gain", None)),
+                               ("Mute the uConsole", ("fm_mute",)), ("Pause", ("control", "SPACE"))):
+            self.choose(head, label)
+            self.assertEqual(engine.take(), [command])
+            self.assertIsNotNone(head.menu)
+        head.key(bp.BUTTON_B)
+        self.assertIsNone(head.menu)
+        head.key(bp.BUTTON_C)
+        head.key(bp.BUTTON_UP)                                             # wraps to the last row
+        self.assertEqual(head.menu, len(self.labels(head)) - 1)
+        self.assertGreaterEqual(find(head.frame(), ">  About the link", 18 + 10 * bc.CELL_H, inverse=True), 0)
+        head.key(bp.BUTTON_C)
+        self.assertIsNone(head.menu)
+
+    def test_the_badges_own_settings(self):
+        state, engine, head = session()
+        seen = []
+        for _ in range(len(bv.INTERVALS)):
+            self.choose(head, "Picture every")
+            seen.append(head.interval_s)
+        self.assertEqual(seen, [5.0, 15.0, 60.0, 1.0, 2.0])
+        self.assertIn("Picture every 2 s", self.labels(head))
+        seen = []
+        for _ in range(len(bv.SLEEPS)):
+            self.choose(head, "Sleep between")
+            seen.append(head.sleep_min)
+        self.assertEqual(seen, [1, 5, 15, 60, 0])
+        head.key(bp.BUTTON_B)
+        dark = head.frame()
+        self.choose(head, "White background")
+        head.key(bp.BUTTON_B)
+        self.assertTrue(head.full_refresh)                                 # so no ghost of the old picture stays
+        self.assertTrue(np.array_equal(head.frame(), 1 - dark))
+        self.choose(head, "White background")
+        head.key(bp.BUTTON_B)
+        head.full_refresh = False
+        self.choose(head, "Refresh the display")
+        self.assertTrue(head.full_refresh)
+        self.assertIsNone(head.menu)
+        head.full_refresh = False
+        head.key(bp.BUTTON_C, bp.LONG)                                     # the same, without the menu
+        self.assertTrue(head.full_refresh)
+        self.assertEqual(engine.take(), [])
+
+    def test_link_information(self):
+        state, engine, head = session()
+        head.link.update(app="1.0.0", fw="1.23.0", peer="192.168.50.20", rssi=-52, shown=7, shown_ms=930)
+        self.choose(head, "About the link")
+        picture = head.frame()
+        self.assertGreaterEqual(find(picture, "LINK", 10), 0)
+        self.assertEqual(read(picture, 10, 26, 36), "Badge app 1.0.0, firmware 1.23.0    ")
+        self.assertEqual(read(picture, 10, 42, 20), "Wi-Fi signal -52 dBm")
+        self.assertEqual(read(picture, 10, 50, 33), "Pictures shown 7, last in 0.9 s  ")
+        head.key(bp.BUTTON_A)
+        self.assertIsNone(head.overlay)
+
+
+class FakeBadge:
+    """The Badger 2040 W as the app sees it."""
+    can_inflate = True
+
+    class Stop(Exception):
+        pass
+
+    def __init__(self, port, *, rtc=False, host=""):
+        self.port, self.rtc, self.host = port, rtc, host
+        self.started = time.monotonic()
+        self.shown, self.texts, self.held, self.slept = [], [], set(), []
+        self.wifi = True
+        self.stop = False
+
+    def now(self):
+        return int((time.monotonic() - self.started) * 1000)
+
+    def pause(self, milliseconds):
+        if self.stop:
+            raise self.Stop()
+        time.sleep(milliseconds / 1000)
+
+    def uid(self):
+        return "e6614c311b7a6f21"
+
+    def firmware(self):
+        return "1.23.0"
+
+    def woke_by_rtc(self):
+        return self.rtc
+
+    def woke_by_button(self):
+        return False
+
+    def pressed(self):
+        if self.stop:
+            raise self.Stop()
+        return set(self.held)
+
+    def blink(self):
+        pass
+
+    def show(self, data, mode):
+        self.shown.append((bytes(data), mode))
+
+    def text(self, title, detail):
+        self.texts.append((title, detail))
+
+    def wifi_name(self):
+        return "testnet"
+
+    def wifi_connected(self):
+        return self.wifi
+
+    def wifi_join(self, timeout_ms):
+        return self.wifi
+
+    def wifi_problem(self):
+        return "network testnet not found"
+
+    def rssi(self):
+        return -48
+
+    def configured_host(self):
+        return self.host, self.port
+
+    def discover(self, port):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.settimeout(1.0)
+        try:
+            sock.sendto(bp.DISCOVER, ("127.0.0.1", self.port))
+            data, peer = sock.recvfrom(16)
+        except OSError:
+            return None
+        finally:
+            sock.close()
+        return peer[0], struct.unpack("<H", data[4:6])[0]
+
+    def open(self, target):
+        return socket.create_connection(target, 5)
+
+    def sleep(self, minutes):
+        self.slept.append(minutes)
+        self.rtc = True                                                    # the next start is the alarm's
+
+
+class LinkTests(unittest.TestCase):
+    """The app on the badge against the server, over the loopback interface."""
+
+    def setUp(self):
+        self.patches = [(badge_server, "KEY_SETTLE_S", 0.05), (badge_server, "IDLE_PING_S", 0.3)]
+        for owner, name, value in self.patches:
+            self.addCleanup(setattr, owner, name, getattr(owner, name))
+            setattr(owner, name, value)
+        self.state, self.engine, self.head = session()
+        self.head.interval_s = 0.2
+        self.log = []
+        self.server = badge_server.BadgeServer(self.head, port=0, host="127.0.0.1", log=self.log.append)
+        self.server.start()
+        self.addCleanup(self.server.close)
+        self.badges = []
+
+    def badge(self, **options):
+        hal = FakeBadge(self.server.port, **options)
+        badge = app.Badge(hal)
+
+        def run():
+            with contextlib.suppress(FakeBadge.Stop):
+                badge.run()
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        self.badges.append((hal, thread))
+        self.addCleanup(self.stop, hal, thread)
+        return hal, badge
+
+    @staticmethod
+    def stop(hal, thread):
+        hal.stop = True
+        thread.join(timeout=3.0)
+
+    def wait(self, condition, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if condition():
+                return True
+            time.sleep(0.01)
+        return bool(condition())
+
+    def press(self, hal, button, seconds=0.06):
+        hal.held = {button}
+        time.sleep(seconds)
+        hal.held = set()
+
+    def test_the_badge_finds_hog_and_shows_its_picture(self):
+        hal, badge = self.badge()
+        self.assertTrue(self.wait(lambda: hal.shown))
+        data, mode = hal.shown[0]
+        self.assertEqual(mode, bp.FULL)                                    # the first picture clears the screen
+        picture = bc.unpack(data)
+        self.assertEqual(title(picture), "LIVE 98.000 MHz")
+        self.assertEqual(hal.texts, [])                                    # joined and found: nothing to say
+        self.assertTrue(self.wait(lambda: self.head.link.get("shown")))
+        self.assertEqual((self.head.link["app"], self.head.link["fw"], self.head.link["peer"], self.head.link["rssi"]),
+                         (app.VERSION, "1.23.0", "127.0.0.1", -48))
+        self.assertIn("Badge 127.0.0.1 connected (app %s)" % app.VERSION, self.log)
+        self.assertTrue(self.server.connected)
+
+    def test_a_picture_that_did_not_change_is_not_sent_again(self):
+        hal, badge = self.badge()
+        self.assertTrue(self.wait(lambda: hal.shown))
+        time.sleep(1.0)                                                    # five intervals, and pings between
+        self.assertEqual(len(hal.shown), 1)
+        self.assertTrue(self.server.connected)
+        self.state.centre_mhz = 98.1
+        self.assertTrue(self.wait(lambda: len(hal.shown) == 2))
+        self.assertEqual(hal.shown[1][1], bp.FAST)
+        self.assertEqual(title(bc.unpack(hal.shown[1][0])), "LIVE 98.100 MHz")
+
+    def test_ghosts_are_cleared_when_there_are_any(self):
+        self.addCleanup(setattr, badge_server, "FULL_EVERY_S", badge_server.FULL_EVERY_S)
+        badge_server.FULL_EVERY_S = 0.6
+        hal, badge = self.badge()
+        self.assertTrue(self.wait(lambda: hal.shown))
+        time.sleep(1.2)                                                    # nothing changed: nothing to clear
+        self.assertEqual([mode for _, mode in hal.shown], [bp.FULL])
+        self.state.centre_mhz = 98.1                                       # a fast update, and its ghosts
+        self.assertTrue(self.wait(lambda: len(hal.shown) >= 3))
+        self.assertEqual([mode for _, mode in hal.shown[:3]], [bp.FULL, bp.FAST, bp.FULL])
+        self.assertEqual(hal.shown[1][0], hal.shown[2][0])                 # the same picture, drawn cleanly
+        time.sleep(1.0)
+        self.assertEqual(len(hal.shown), 3)
+
+    def test_a_button_is_applied_and_answered_at_once(self):
+        self.head.interval_s = 60.0
+        hal, badge = self.badge()
+        self.assertTrue(self.wait(lambda: hal.shown))
+        self.press(hal, app.BUTTON_UP)
+        self.assertTrue(self.wait(lambda: self.engine.posted))
+        self.assertEqual(self.engine.posted, [("control", "RIGHT")])
+        self.press(hal, app.BUTTON_C)
+        self.assertTrue(self.wait(lambda: len(hal.shown) >= 2))
+        data, mode = hal.shown[1]
+        self.assertEqual(mode, bp.TURBO)                                   # a button's picture is the quick kind
+        self.assertGreaterEqual(find(bc.unpack(data), "MENU 1/15", 10), 0)
+        # ... and when the buttons rest it is drawn again without the ghosts a quick update leaves.
+        self.assertTrue(self.wait(lambda: len(hal.shown) >= 3))
+        self.assertEqual(hal.shown[2], (data, bp.FAST))
+        time.sleep(0.5)
+        self.assertEqual(len(hal.shown), 3)                                # once
+        self.press(hal, app.BUTTON_C, seconds=app.LONG_MS / 1000 + 0.2)   # held: clear the ghosting
+        self.assertTrue(self.wait(lambda: hal.shown[-1][1] == bp.FULL))
+        self.assertIsNone(self.head.menu)
+
+    def test_a_badge_asleep_between_pictures_wakes_for_one(self):
+        self.addCleanup(setattr, badge_server, "IDLE_BEFORE_SLEEP_S", badge_server.IDLE_BEFORE_SLEEP_S)
+        badge_server.IDLE_BEFORE_SLEEP_S = 0
+        self.head.sleep_min = 5
+        hal, badge = self.badge()
+        self.assertTrue(self.wait(lambda: len(hal.slept) >= 2))
+        self.assertEqual(hal.slept[:2], [5, 5])
+        # The first start showed the picture; the alarm's start found it unchanged and showed nothing.
+        self.assertEqual(len(hal.shown), 1)
+        self.assertTrue(any(line.endswith("asleep for 5 min") for line in self.log))
+        self.state.centre_mhz = 99.0
+        shown = len(hal.shown)
+        self.assertTrue(self.wait(lambda: len(hal.shown) > shown))
+        self.assertEqual(hal.shown[-1][1], bp.FAST)                        # no flash for a badge that kept its picture
+        self.assertEqual(title(bc.unpack(hal.shown[-1][0])), "LIVE 99.000 MHz")
+        self.assertEqual(hal.texts, [])
+
+    def test_the_sleep_setting_reaches_a_connected_badge(self):
+        hal, badge = self.badge()
+        self.assertTrue(self.wait(lambda: hal.shown))
+        self.assertEqual(badge.policy, {"sleep": 0, "idle": badge_server.IDLE_BEFORE_SLEEP_S, "proto": 1,
+                                        "name": socket.gethostname()[:32]})
+        self.head.sleep_min = 15
+        self.assertTrue(self.wait(lambda: badge.policy["sleep"] == 15))
+        self.assertEqual(hal.slept, [])                                    # a minute after the last button, not now
+
+    def test_a_lost_link_is_retried_quietly_then_named_once(self):
+        self.addCleanup(setattr, app, "QUIET_MS", app.QUIET_MS)
+        app.QUIET_MS = 300
+        hal, badge = self.badge()
+        self.assertTrue(self.wait(lambda: hal.shown))
+        self.server.close()
+        self.assertTrue(self.wait(lambda: hal.texts, timeout=8.0))
+        self.assertEqual(hal.texts[0][0], "No link to hog")
+        time.sleep(2.5)                                                    # another attempt: the same words stay
+        self.assertEqual(len(hal.texts), 1)
+        self.server = badge_server.BadgeServer(self.head, port=hal.port, host="127.0.0.1", log=self.log.append)
+        self.server.start()
+        self.assertTrue(self.wait(lambda: len(hal.shown) >= 2, timeout=8.0))
+        self.assertEqual(hal.shown[-1][1], bp.FULL)                        # over the words: a clean picture
+
+    def test_no_network_says_so(self):
+        hal = FakeBadge(self.server.port)
+        hal.wifi = False
+        badge = app.Badge(hal)
+        with self.assertRaises(app.LinkError) as raised:
+            badge.connect()
+        self.assertEqual(str(raised.exception), "Wi-Fi: network testnet not found")
+        self.assertEqual(hal.texts, [("Joining Wi-Fi", "testnet")])
+
+    def test_a_badge_without_a_network_says_how_to_give_it_one(self):
+        hal = FakeBadge(self.server.port)
+        hal.wifi, hal.wifi_name = False, lambda: ""
+        hal.wifi_join = lambda timeout_ms: self.fail("tried to join although no network is named")
+        badge = app.Badge(hal)
+        badge.wait = lambda milliseconds: None
+        badge.run(cycles=2)
+        self.assertEqual(len(hal.texts), 1)                                # said once, not redrawn every try
+        self.assertEqual(hal.texts[0][0], "Wi-Fi is not set up")
+        self.assertIn("tools/badger_install.py --wifi NAME --country CODE", hal.texts[0][1])
+
+    def test_a_configured_address_skips_the_search(self):
+        hal, badge = self.badge(host="127.0.0.1")
+        hal.discover = lambda port: self.fail("searched although an address was configured")
+        self.assertTrue(self.wait(lambda: hal.shown))
+
+    def test_a_picture_for_another_display_is_reported_not_shown(self):
+        hal = FakeBadge(self.server.port)
+        badge = app.Badge(hal)
+        sent = []
+        badge.sock = object()
+        badge.send = sent.append
+        badge.frame(struct.pack("<HBBHH", 9, bp.FAST, bp.RAW, 264, 176) + bytes(264 * 176 // 8))
+        self.assertEqual(hal.shown, [])
+        (kind, _, payload), = bp.Reader().feed(sent[0])
+        self.assertEqual((kind, bp.parse_shown(payload)[0], bp.parse_shown(payload)[4]), (bp.SHOWN, 9, bp.SHOWN_BAD))
+
+    def client(self):
+        sock = socket.create_connection(("127.0.0.1", self.server.port), 5)
+        self.addCleanup(sock.close)
+        return sock
+
+    def test_a_stranger_is_dropped_and_the_badge_still_served(self):
+        hello = {"proto": bp.VERSION, "app": "9", "uid": "x", "w": bc.WIDTH, "h": bc.HEIGHT, "format": bc.FORMAT}
+        for first in (b"GET / HTTP/1.1\r\n\r\n", bp.key_message(bp.BUTTON_A),
+                      bp.json_message(bp.HELLO, dict(hello, proto=2)),
+                      bp.json_message(bp.HELLO, dict(hello, w=264, h=176)),
+                      bp.json_message(bp.HELLO, dict(hello, format="grey2"))):
+            sock = self.client()
+            sock.sendall(first)
+            sock.settimeout(3.0)
+            self.assertEqual(sock.recv(64), b"", first[:12])               # closed, nothing said
+        self.assertEqual(self.engine.posted, [])
+        hal, badge = self.badge()
+        self.assertTrue(self.wait(lambda: hal.shown))
+
+    def test_discovery_names_the_port(self):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.addCleanup(sock.close)
+        sock.settimeout(2.0)
+        sock.sendto(b"HELLO?", ("127.0.0.1", self.server.port))            # not the question: no answer
+        sock.sendto(bp.DISCOVER, ("127.0.0.1", self.server.port))
+        data, _ = sock.recvfrom(16)
+        self.assertEqual(data, bp.ANNOUNCE + struct.pack("<H", self.server.port))
+
+    def test_a_second_port_in_use_is_an_error_not_a_second_server(self):
+        with self.assertRaises(OSError):
+            badge_server.BadgeServer(self.head, port=self.server.port, host="127.0.0.1")
+
+
+class CommandLineTests(unittest.TestCase):
+    def free_port(self):
+        with socket.socket() as sock:
+            sock.bind(("", 0))
+            return sock.getsockname()[1]
+
+    def test_a_demo_session_serves_a_badge(self):
+        port = self.free_port()
+        result = []
+        thread = threading.Thread(target=lambda: result.append(
+            main(["--demo", "--frames", "40", "--size", "80x24", "--badge", str(port)])), daemon=True)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            thread.start()
+            hal = FakeBadge(port)
+            badge = app.Badge(hal)
+            deadline = time.monotonic() + 8.0
+            while not hal.shown and time.monotonic() < deadline:
+                try:
+                    badge.serve() if badge.sock is None else None
+                except app.LinkError:
+                    time.sleep(0.05)
+                except FakeBadge.Stop:
+                    break
+                if badge.sock is not None:
+                    hal.stop = bool(hal.shown)
+            thread.join(timeout=15.0)
+        self.assertEqual(result, [0])
+        self.assertTrue(hal.shown)
+        self.assertTrue(title(bc.unpack(hal.shown[0][0])).startswith("PANORAMA 2437.000 MHz"))
+
+    def test_a_port_in_use_is_reported_before_the_session_starts(self):
+        with socket.socket() as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(("", 0))
+            sock.listen(1)
+            error = io.StringIO()
+            with contextlib.redirect_stderr(error), self.assertRaises(SystemExit) as raised:
+                main(["--demo", "--frames", "2", "--size", "80x24", "--badge", str(sock.getsockname()[1])])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("--badge: cannot listen on port", error.getvalue())
+        for bad in ("0", "65536", "wifi"):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                main(["--demo", "--frames", "2", "--badge", bad])
+
+
+if __name__ == "__main__":
+    unittest.main()

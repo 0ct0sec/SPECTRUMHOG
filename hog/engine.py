@@ -471,6 +471,10 @@ class Engine(threading.Thread):
         self._vtx_seek = None       # (carrier MHz being left, tunings visited) during "next"
         self._vtx_pass = 0
         self._lora = lora.Tracker()
+        # Second heads (the badge) that keep their own waterfall: each is
+        # called with every spectrum row and its acquisition time, with the
+        # state lock held, and must only copy what it needs.
+        self.row_taps = []
 
     # ------------------------------------------------------------ helpers
     def configure_receivers(self, routes):
@@ -3100,6 +3104,8 @@ class Engine(threading.Thread):
         else:
             np.maximum(s.wf_acc, row, out=s.wf_acc)
         s.wf_acquired_at = time.monotonic() if acquired_at is None else acquired_at
+        for tap in self.row_taps:
+            tap(row, s.wf_acquired_at)
 
     def _live_continuous(self):
         """CSPEC: continuous max-hold spectra; one waterfall row per block."""

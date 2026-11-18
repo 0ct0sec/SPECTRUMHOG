@@ -67,6 +67,7 @@ USB devices; each tuned receiver opens only when selected:
 | RDS, CTCSS and audio recording | None; see [FM audio](#fm-broadcast-audio), [analog voice](#analog-amnfm-voice) and [audio recording](#audio-recording) |
 | C5 reception | [Build and flash the C5 firmware](firmware/README.md) |
 | C5 video feed for Fusion Console | `sudo apt install python3-pil`; [capture profile and launch guide](docs/fusion-video.md) |
+| Badger 2040 W e-paper head (`--badge`) | A Pimoroni Badger 2040 W on the same Wi-Fi network; [install and controls](badger/README.md) |
 
 Press `h` for controls, `q` to quit the main view, or F10 / Ctrl-C to quit
 from any panel. Ctrl-L redraws the screen while preserving the current view
@@ -103,8 +104,9 @@ Jump to [AC1200 Wi-Fi survey](#ac1200-wi-fi-survey),
 [audio recording](#audio-recording),
 [aircraft and airband](#aircraft-and-airband),
 [map and rewind](#aircraft-map-and-rewind),
-[C5 controls](#running-the-ui), [troubleshooting](#troubleshooting),
-[checks](#checks), or [firmware build](firmware/README.md).
+[C5 controls](#running-the-ui), the [Badger 2040 W head](#badger-2040-w-remote-head),
+[troubleshooting](#troubleshooting), [checks](#checks), or
+[firmware build](firmware/README.md).
 
 ## What it does
 
@@ -1557,13 +1559,34 @@ test suite. Hidden GTK integration checks can also be run in a desktop session:
 HOG_DESKTOP_TESTS=1 /usr/bin/python3 -m unittest discover -s tests -p test_aio_power_ui.py
 ```
 
+## Badger 2040 W remote head
+
+`--badge` serves a Pimoroni Badger 2040 W on the Wi-Fi network as a second
+head. The badge shows what hog draws for its 296x128 e-paper (the spectrum
+with a slow waterfall, the audio channel, the aircraft list and map, a
+menu) and its five buttons tune, select and switch views; the terminal and
+the badge follow each other, because both drive the same session. A picture
+goes out every two seconds by default and at once after a button. The badge
+has no speaker: sound stays on the uConsole.
+
+```
+/usr/bin/python3 -m hog --badge              # TCP and UDP port 47873
+tools/badger_install.py --wifi NAME --country PL --run    # once, badge on USB
+```
+
+[badger/README.md](badger/README.md) covers installing the app, the
+firewall rule an inbound-filtered uConsole needs, the buttons, the sleep
+setting for battery use and what has been verified on the badge. The link
+is unencrypted and unauthenticated; use it on a network you trust.
+
 ## Layout
 
 | Path | Contents |
 | --- | --- |
 | `firmware/` | ESP-IDF project for the ESP32-C5, derived from [ESPsoup firmware](https://github.com/pit711/espsoup-firmware) and [ESP-SDR](https://github.com/ESPARGOS/esp-sdr) (GPL-3.0), reduced to the C5 target, plus SPECTRUMHOG additions in `firmware/main/hog/`. |
 | `hog/` | The uConsole terminal UI, AC1200 Linux Wi-Fi and AIO v2 RTL-SDR backends, plus the C5 serial client (Python 3, pyserial, numpy). |
-| `tools/` | Bench scripts, capture helpers, the offline UI audit (`ui_audit.py`) and the optional AIO v2 desktop power controls. |
+| `badger/` | The MicroPython app for a Pimoroni Badger 2040 W used as a second, e-paper head, and its guide. |
+| `tools/` | Bench scripts, capture helpers, the offline UI audit (`ui_audit.py`), the badge installer and link probe (`badger_install.py`, `badge_probe.py`) and the optional AIO v2 desktop power controls. |
 | `docs/` | Research notes (`research.md`), hardware notes, protocol notes. |
 
 ## Building the firmware
@@ -2027,6 +2050,11 @@ python3 tools/c5_radio_check.py --port /dev/ttyACM0
 
 This receive-only bench check does not flash the board and restores its
 original LED state when finished.
+
+`tools/badge_probe.py` serves a Badger 2040 W from a session without the
+terminal UI and prints each connection, picture (with the time the e-paper
+took) and button; `--demo` needs no receiver. The suites above run the
+badge's own app against the server with a stand-in for its hardware.
 
 For the AIO v2, close other SDR clients, list the receiver, and run a bounded
 live view. Replace `YOUR_SERIAL` with the receiver's exact USB serial from

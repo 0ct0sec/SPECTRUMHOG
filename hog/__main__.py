@@ -8,6 +8,7 @@ import sys
 import threading
 
 from . import theme
+from .badge_proto import PORT as BADGE_PORT
 
 # Modes that can start from the command line; VTX is entered from
 # the running UI only, so a receiver's mode list is filtered by this.
@@ -178,6 +179,10 @@ def main(argv=None):
                     help="C5 video samples per line; 256 preserves most detail, 96 sends more rows (default: %(default)s)")
     ap.add_argument("--video-port", type=tcp_port, metavar="PORT",
                     help="serve fresh C5 video for Fusion Console at http://127.0.0.1:PORT/video.mjpg (requires Pillow)")
+    ap.add_argument("--badge", nargs="?", const=BADGE_PORT, type=tcp_port, metavar="PORT",
+                    help="serve a Pimoroni Badger 2040 W on the Wi-Fi network as a second, e-paper head: "
+                         "spectrum, audio channel and aircraft views drawn by hog, buttons sent back "
+                         "(TCP and UDP port, default: %d; see badger/README.md)" % BADGE_PORT)
     ap.add_argument("--wifi-interface", type=path_argument, metavar="IFACE",
                     help="AC1200 interface; survey companion and switchable receiver on AIO v2/C5, standalone on ac1200; "
                          "required exact adapter for experimental mediatek snapshots")
@@ -267,6 +272,7 @@ def main(argv=None):
         listing = "--list-wifi" if a.list_wifi else "--list-devices"
         conflicts = (("--radio", a.radio not in ("auto", "ac1200" if a.list_wifi else "aiov2")),
                      ("--video-port", a.video_port is not None), ("--vtx-width", a.vtx_width != 256),
+                     ("--badge", a.badge is not None),
                      ("--elrs", a.elrs), ("--elrs-port", a.elrs_port is not None),
                      ("--elrs-transport", a.elrs_transport is not None),
                      ("--elrs-baud", a.elrs_baud is not None),
@@ -662,6 +668,26 @@ def main(argv=None):
     app.state.survey_channel = a.survey_channel
     if a.elrs:
         app.open_overlay("elrs")
+    badge_server = None
+    if a.badge is not None:
+        from .badge_server import BadgeServer
+        from .badge_views import BadgeHead
+
+        def badge_position():
+            """The receiver position the aircraft views use: manual, else the GPS fix."""
+            if app.state.aircraft_receiver is not None:
+                return app.state.aircraft_receiver
+            client = app._gps_client
+            fix = client.snapshot().fix if client is not None else None
+            return fix.receiver if fix is not None else None
+
+        try:
+            badge_server = BadgeServer(BadgeHead(app.engine, app.state, app.lock, receiver=badge_position),
+                                       port=a.badge, log=app.engine.log)
+        except OSError as exc:
+            ap.error("--badge: cannot listen on port %d: %s" % (a.badge, exc.strerror or exc))
+        badge_server.start()
+        app.engine.log("Badge server listening on port %d" % badge_server.port)
     try:
         app.run(frames=a.frames, dump=a.dump, fps=a.fps, survey=a.survey)
     except OSError as exc:
@@ -669,6 +695,9 @@ def main(argv=None):
         return 1
     except KeyboardInterrupt:
         return 130
+    finally:
+        if badge_server is not None:
+            badge_server.close()
     return 0
 
 

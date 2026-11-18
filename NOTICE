@@ -58,3 +58,14 @@ https://www.naturalearthdata.com/about/terms-of-use/
 The bundled data is simplified cartographic context, not an aeronautical
 chart. See hog/data/NATURAL_EARTH.md for source versions, transformations,
 accuracy limitations, and the reproducible build tool with archive hashes.
+
+Badger 2040 W head
+------------------
+
+badger/spectrumhog.py runs on Pimoroni's MicroPython firmware for the Badger
+2040 W (https://github.com/pimoroni/badger2040, MIT) and uses its badger2040
+and PicoGraphics modules; none of that firmware is distributed here. The
+glyph bitmaps in hog/badge_canvas.py are the customary 5x7 dot-matrix
+character set found in LCD controllers and many display libraries; the extra
+arrow and marker glyphs are SPECTRUMHOG's own. Badger is a product of
+Pimoroni Ltd; SPECTRUMHOG is not affiliated with Pimoroni.

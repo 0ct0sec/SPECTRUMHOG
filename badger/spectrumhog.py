@@ -178,6 +178,15 @@ class Badge:
         self.reader = None
         self.poller = None
         self.policy = {"sleep": 0, "idle": 60}
+        # What a badge that switches itself off must still know when it wakes:
+        # how long it sleeps, and whether its display says the link is lost.
+        self.saved = {"sleep": 0, "lost": False}
+        try:
+            self.saved.update(hal.load_state())
+        except Exception:  # noqa: BLE001 - a damaged note is the same as none
+            pass
+        self.policy["sleep"] = int(self.saved.get("sleep") or 0)
+        self.lost = bool(self.saved.get("lost"))
         self.last_rx = 0
         self.last_key = hal.now()
         self.shown = 0                  # pictures shown or confirmed since connecting
@@ -196,6 +205,15 @@ class Badge:
         if text != self.screen and not self.woke_by_rtc:
             self.screen = text
             self.hal.text(title, detail)
+
+    def remember(self, **changes):
+        """Keep a note across power-off; flash is written only when the note changes."""
+        if any(self.saved.get(name) != value for name, value in changes.items()):
+            self.saved.update(changes)
+            try:
+                self.hal.save_state(self.saved)
+            except Exception:  # noqa: BLE001 - the badge works without its note
+                pass
 
     def trouble(self, title, detail=""):
         """A failure: retried quietly at first, on the screen when it lasts."""
@@ -253,7 +271,11 @@ class Badge:
         self.poller.register(self.sock, select.POLLIN)
         hello = {"proto": PROTO, "app": VERSION, "model": "badger2040w", "uid": hal.uid(), "fw": hal.firmware(),
                  "w": WIDTH, "h": HEIGHT, "format": FORMAT, "z": 1 if hal.can_inflate else 0,
-                 "wake": "rtc" if self.woke_by_rtc else "button" if hal.woke_by_button() else "power",
+                 "sleep": int(self.saved.get("sleep") or 0),       # the setting this badge was last given
+                 # A badge that woke on its clock still shows hog's last picture,
+                 # unless that wake found no hog and said so on the display.
+                 "wake": ("rtc" if not self.lost else "lost") if self.woke_by_rtc else
+                         "button" if hal.woke_by_button() else "power",
                  # After a short loss of the link the last picture is still on the display.
                  "keeps": 1 if self.pictures and not self.screen else 0}
         self.send(message(HELLO, json.dumps(hello).encode()))
@@ -290,6 +312,9 @@ class Badge:
                 self.hal.show(data, mode)
                 self.screen = ""
                 self.pictures += 1
+                if self.lost:
+                    self.lost = False
+                    self.remember(lost=False)
         self.shown += 1
         self.failing_since = None
         if self.shown == 1 and not self.woke_by_rtc:
@@ -309,6 +334,7 @@ class Badge:
         elif kind in (CONFIG, WELCOME):
             self.policy.update(json.loads(payload))
             self.welcomed = True
+            self.remember(sleep=int(self.policy.get("sleep") or 0))
 
     # --------------------------------------------------------------- loop
     def keys(self):
@@ -377,12 +403,41 @@ class Badge:
                 self.wait(5000)
             except LinkError as exc:
                 self.close()
-                if self.woke_by_rtc and self.policy.get("sleep"):
-                    self.hal.sleep(int(self.policy["sleep"]))   # keep the picture; try at the next wake
-                    self.woke_by_rtc = self.hal.woke_by_rtc()
+                if self.failing_since is None:
+                    self.failing_since = self.hal.now()
+                if self.dozes():
+                    self.doze(str(exc))
                     continue
                 self.trouble("No link to hog", str(exc))
                 self.wait(2000)
+
+    def dozes(self):
+        """Whether a badge without a link sleeps until its next try instead of trying on.
+
+        One that woke on its clock for a picture does; so does one that was
+        left alone for as long as it would have stayed up with a link.
+        Trying on keeps the radio on, and a battery does not last a day of it.
+        """
+        if not self.policy.get("sleep"):
+            return False
+        if self.woke_by_rtc:
+            return True
+        now = self.hal.now()
+        return (self.failing_since is not None
+                and time_diff(now, self.failing_since) >= 1000 * self.policy.get("idle", 60)
+                and time_diff(now, self.last_key) >= 1000 * self.policy.get("idle", 60))
+
+    def doze(self, reason):
+        minutes = int(self.policy["sleep"])
+        if not self.lost:
+            # Said once, and remembered: the picture on the display is no
+            # longer current, and the next wakes need not redraw these words.
+            self.lost = True
+            self.remember(lost=True)
+            self.screen = "lost"
+            self.hal.text("No link to hog", "%s. Asleep; trying again every %d min." % (reason, minutes))
+        self.hal.sleep(minutes)
+        self.woke_by_rtc = self.hal.woke_by_rtc()
 
     def wait(self, milliseconds):
         """Pause between attempts; the buttons are still watched (A and C leave the app)."""
@@ -598,6 +653,24 @@ class Hardware:
             sock.close()
             raise
         return sock
+
+    # a note that survives power-off
+    def load_state(self):
+        try:
+            with open("/state/spectrumhog.json") as file:
+                state = json.loads(file.read())
+        except (OSError, ValueError):
+            return {}
+        return state if isinstance(state, dict) else {}
+
+    def save_state(self, state):
+        import os
+        try:
+            os.mkdir("/state")
+        except OSError:
+            pass
+        with open("/state/spectrumhog.json", "w") as file:
+            file.write(json.dumps(state))
 
     # power
     def sleep(self, minutes):

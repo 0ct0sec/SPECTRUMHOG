@@ -19,6 +19,7 @@ import time
 import numpy as np
 
 from . import badge_canvas, badge_proto as bp
+from .badge_views import SLEEPS
 
 IDLE_PING_S = 5.0                   # say something this often, so the badge knows the link is up
 SILENCE_S = 30.0                    # a badge that says nothing for this long is gone
@@ -61,6 +62,7 @@ class BadgeServer(threading.Thread):
         self._stop_event = threading.Event()
         self._badge = None
         self._remembered = {}               # badge id -> (the picture it was left showing, fast updates since a full one)
+        self._greeted = False               # whether a badge has connected to this session yet
         self._listen = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._listen.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -222,7 +224,8 @@ class BadgeServer(threading.Thread):
             badge.uid = str(hello.get("uid", ""))[:64]
             badge.compress = bool(hello.get("z"))
             # A badge that slept, or lost the link for a moment, kept its
-            # picture, ghosts and all; any other start shows the app's own
+            # picture, ghosts and all; any other start (also a wake that says
+            # "lost": its display holds the app's words) shows the app's own
             # screen and begins with a full update.
             kept = self._remembered.get(badge.uid) if hello.get("wake") == "rtc" or hello.get("keeps") else None
             if kept is not None:
@@ -230,6 +233,14 @@ class BadgeServer(threading.Thread):
                 badge.last_full = now
             self.head.link.update(app=str(hello.get("app", "?"))[:16], fw=str(hello.get("fw", "?"))[:24],
                                   peer=badge.peer[0], rssi=0)
+            if not self._greeted:
+                # "Sleep between pictures" is the badge's setting and the badge
+                # keeps it: a session that has not been told otherwise takes it
+                # over, instead of switching a battery-powered badge's sleep off.
+                self._greeted = True
+                kept_sleep = hello.get("sleep")
+                if not self.head.sleep_min and type(kept_sleep) is int and kept_sleep in SLEEPS:
+                    self.head.sleep_min = kept_sleep
             badge.policy = self._policy()
             if self._send(badge, bp.json_message(bp.WELCOME, dict(badge.policy, proto=bp.VERSION,
                                                                   name=socket.gethostname()[:32]))) and first:

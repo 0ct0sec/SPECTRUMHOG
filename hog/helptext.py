@@ -341,17 +341,18 @@ def _reference_contexts(profile, wifi_enabled):
         band=profile.default_band, wifi_enabled=wifi_enabled, elrs_transport='pocket-usb', elrs_bind=False)
     if profile.key == 'ac1200':
         # No 'aps': the table is the network list, so the card has no panel of it.
-        for owner in ('features', 'log', 'radio', 'survey', 'details', 'elrs', 'help'):
+        for owner in ('features', 'log', 'radio', 'survey', 'details', 'elrs', 'about', 'help'):
             yield owner, Snapshot(profile=profile, mode='WIFI', owner=owner, band=profile.default_band)
         return
     if profile.key == 'mediatek':
         for owner in ('features', 'signals', 'signal_info', 'log', 'radio', 'capture', 'survey', 'aps',
-                      'details', 'elrs', 'help', 'frequency'):
+                      'details', 'elrs', 'about', 'help', 'frequency'):
             yield owner, Snapshot(profile=profile, mode='LIVE', owner=owner, band=profile.default_band)
         yield 'vtx', Snapshot(profile=profile, mode='VTX', owner='vtx', band=profile.default_band)
         return
     ordinary = [('features', 'PANO'), ('signals', 'LIVE'), ('signal_info', 'LIVE'),
-                ('log', 'LIVE'), ('radio', 'LIVE'), ('capture', 'LIVE'), ('elrs', 'LIVE'), ('help', 'LIVE')]
+                ('log', 'LIVE'), ('radio', 'LIVE'), ('capture', 'LIVE'), ('elrs', 'LIVE'), ('about', 'LIVE'),
+                ('help', 'LIVE')]
     ordinary += ([('rds', 'FM'), ('aircraft', 'ADSB'), ('aircraft_stats', 'ADSB'), ('airband', 'ADSB')]
                  if profile.key == 'aiov2' else [('survey', 'WIFI'), ('aps', 'WIFI'), ('channels', 'LIVE'), ('vtx', 'VTX')])
     if wifi_enabled:

@@ -170,9 +170,9 @@ class ModalBehaviorFixtureTests(unittest.TestCase):
                         if expected['panel'] in ('signals', 'aps', 'channels') and expected['view']:
                             expected['view']['scroll'] = None
                         if scenario['kind'] == 'features' and scenario['variant'] == 'Session' and key == 'END':
-                            # The new ELRS setup action follows Quit. Preserve
-                            # every historical effect except this final row.
-                            expected['view'].update(selected=5, scroll=3, key='F8')
+                            # ELRS setup and About follow Quit. Preserve every
+                            # historical effect except this final row.
+                            expected['view'].update(selected=6, scroll=4, key='F4')
                         self.assertEqual(observe(App, scenario, key), expected)
 
 

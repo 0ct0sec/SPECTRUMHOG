@@ -19,7 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
-from hog import aircraft, badge_canvas as bc, badge_proto as bp, badge_server, badge_views as bv, rds
+from hog import aircraft, badge_canvas as bc, badge_proto as bp, badge_server, badge_views as bv, logo, rds
 from hog.__main__ import main
 from hog.engine import Engine, State, configure_start
 from hog.radios import AIOV2_PROFILE, C5_PROFILE
@@ -125,6 +125,22 @@ class CanvasTests(unittest.TestCase):
         self.assertTrue(np.array_equal(bc.unpack(packed), levels))
         with self.assertRaises(ValueError):
             bc.unpack(packed[:-1])
+
+    def test_a_mask_is_stamped_over_what_the_picture_shows(self):
+        canvas = bc.Canvas()
+        canvas.fill(0, 0, bc.WIDTH, bc.HEIGHT, 0.5, dither=True)
+        before = canvas.levels()
+        mark = logo.pixels(2)
+        canvas.stamp(20, 30, mark)
+        picture = canvas.levels()
+        area = picture[30:30 + mark.shape[0], 20:20 + mark.shape[1]]
+        self.assertTrue(np.array_equal(area[mark == 1], np.ones(int(mark.sum()), dtype=np.uint8)))
+        self.assertTrue(np.array_equal(area[mark == 0], before[30:30 + mark.shape[0], 20:20 + mark.shape[1]][mark == 0]))
+        canvas.stamp(bc.WIDTH - 10, bc.HEIGHT - 10, mark)                    # runs off two sides: no error
+        canvas.stamp(-200, -200, mark)                                       # wholly outside: nothing drawn
+        outside = canvas.levels()
+        outside[bc.HEIGHT - 10:, bc.WIDTH - 10:] = picture[bc.HEIGHT - 10:, bc.WIDTH - 10:]
+        self.assertTrue(np.array_equal(outside, picture))
 
     def test_text_is_the_cell_font_clipped_to_the_picture(self):
         canvas = bc.Canvas()
@@ -580,7 +596,7 @@ class MenuTests(unittest.TestCase):
         head.key(bp.BUTTON_C)
         head.key(bp.BUTTON_UP)                                             # wraps to the last row
         self.assertEqual(head.menu, len(self.labels(head)) - 1)
-        self.assertGreaterEqual(find(head.frame(), ">  About the link", 18 + 10 * bc.CELL_H, inverse=True), 0)
+        self.assertGreaterEqual(find(head.frame(), ">  About", 18 + 10 * bc.CELL_H, inverse=True), 0)
         head.key(bp.BUTTON_C)
         self.assertIsNone(head.menu)
 
@@ -614,17 +630,39 @@ class MenuTests(unittest.TestCase):
         self.assertTrue(head.full_refresh)
         self.assertEqual(engine.take(), [])
 
-    def test_link_information(self):
+    def test_about_shows_the_mark_and_the_link(self):
         state, engine, head = session()
         head.link.update(app="1.0.0", fw="1.23.0", peer="192.168.50.20", rssi=-52, shown=7, shown_ms=930)
-        self.choose(head, "About the link")
+        self.choose(head, "About")
         picture = head.frame()
-        self.assertGreaterEqual(find(picture, "LINK", 10), 0)
-        self.assertEqual(read(picture, 10, 26, 36), "Badge app 1.0.0, firmware 1.23.0    ")
-        self.assertEqual(read(picture, 10, 42, 20), "Wi-Fi signal -52 dBm")
-        self.assertEqual(read(picture, 10, 50, 33), "Pictures shown 7, last in 0.9 s  ")
+        self.assertGreaterEqual(find(picture, "ABOUT", 10), 0)
+        # The mark, twice its size, in the box's top-left corner; six lines stand beside it.
+        mark = logo.pixels(2)
+        self.assertTrue(np.array_equal(picture[18:18 + mark.shape[0], 10:10 + mark.shape[1]], mark))
+        beside = 10 + 72
+        self.assertEqual(read(picture, beside, 18, 11), "SPECTRUMHOG")
+        self.assertEqual(read(picture, beside, 26, 24), "Receiver: AIO v2 RTL-SDR")
+        self.assertEqual(read(picture, beside, 34, 34), "Badge app 1.0.0, firmware 1.23.0  ")
+        self.assertEqual(read(picture, beside, 42, 27), "Badge address 192.168.50.20")
+        self.assertEqual(read(picture, beside, 50, 20), "Wi-Fi signal -52 dBm")
+        self.assertEqual(read(picture, beside, 58, 33), "Pictures shown 7, last in 0.9 s  ")
+        # The lines under the mark have the whole width.
+        self.assertEqual(read(picture, 10, 66, 30), "A picture every 2 s; sleep off")
+        self.assertEqual(read(picture, 10, 90, 31), "A and C together leave the app.")
+        self.assertEqual(keys(picture), ("close", "close", "close"))
         head.key(bp.BUTTON_A)
         self.assertIsNone(head.overlay)
+
+    def test_about_keeps_long_names_inside_the_box(self):
+        state, engine, head = session()
+        state.device = "A receiver with a name far longer than the column beside the mark"
+        head.link.update(app="1.0.0", fw="a-firmware-version-string", peer="192.168.150.200")
+        self.choose(head, "About")
+        picture = head.frame()
+        # The box's double frame is whole: nothing was drawn across it.
+        self.assertTrue(picture[12:104, 291].all() and picture[14:102, 289].all())
+        self.assertFalse(picture[13:103, 290].any())
+        self.assertEqual(read(picture, 82, 26, 34), "Receiver: A receiver with a name f")
 
 
 class FakeBadge:
@@ -638,6 +676,7 @@ class FakeBadge:
         self.port, self.rtc, self.host = port, rtc, host
         self.started = time.monotonic()
         self.shown, self.texts, self.held, self.slept = [], [], set(), []
+        self.splashes = []
         self.state, self.saves = dict(state or {}), 0
         self.wifi = True
         self.stop = False
@@ -672,6 +711,9 @@ class FakeBadge:
 
     def show(self, data, mode):
         self.shown.append((bytes(data), mode))
+
+    def splash(self, detail):
+        self.splashes.append(detail)
 
     def text(self, title, detail):
         self.texts.append((title, detail))
@@ -778,6 +820,7 @@ class LinkTests(unittest.TestCase):
         picture = bc.unpack(data)
         self.assertEqual(title(picture), "LIVE 98.000 MHz")
         self.assertEqual(hal.texts, [])                                    # joined and found: nothing to say
+        self.assertEqual(hal.splashes, ["Looking for hog"])                # the start screen, once
         self.assertTrue(self.wait(lambda: self.head.link.get("shown")))
         self.assertEqual((self.head.link["app"], self.head.link["fw"], self.head.link["peer"], self.head.link["rssi"]),
                          (app.VERSION, "1.23.0", "127.0.0.1", -48))
@@ -892,6 +935,7 @@ class LinkTests(unittest.TestCase):
         self.addCleanup(badge.close)
         badge.run(cycles=3)
         self.assertEqual(hal.slept, [5, 5, 5])                             # no staying up to try again
+        self.assertEqual(hal.splashes, [])                                 # a wake by the clock keeps the picture
         self.assertEqual(len(hal.texts), 1)                                # and the stale picture is replaced once
         self.assertEqual(hal.texts[0][0], "No link to hog")
         self.assertIn("Asleep; trying again every 5 min.", hal.texts[0][1])
@@ -996,6 +1040,40 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(hal.texts, [])
         self.assertEqual(sum(" connected (app " in line for line in self.log), 2)
 
+    def test_the_start_screen_names_the_network_and_is_not_redrawn_to_say_it_again(self):
+        hal = FakeBadge(self.server.port)
+        hal.wifi = False
+
+        def join(timeout_ms):
+            hal.wifi = True
+            return True
+
+        hal.wifi_join = join
+        badge = app.Badge(hal)
+
+        def run():
+            with contextlib.suppress(FakeBadge.Stop):
+                badge.run()
+
+        thread = threading.Thread(target=run, daemon=True)
+        self.addCleanup(self.stop, hal, thread, badge)
+        thread.start()
+        self.assertTrue(self.wait(lambda: hal.shown))
+        self.assertEqual(hal.splashes, ["Joining Wi-Fi testnet"])
+        self.assertEqual(hal.texts, [])                                    # e-paper: one screen, then the picture
+        self.assertEqual(hal.shown[0][1], bp.FULL)                         # which clears the start screen whole
+
+    def test_a_failure_replaces_the_start_screen_at_once(self):
+        self.server.close()
+        hal = FakeBadge(self.server.port)
+        badge = app.Badge(hal)
+        self.addCleanup(badge.close)
+        badge.wait = lambda milliseconds: None
+        badge.run(cycles=2)
+        self.assertEqual(hal.splashes, ["Looking for hog"])
+        self.assertEqual(len(hal.texts), 1)                                # within QUIET_MS: words were up already
+        self.assertEqual(hal.texts[0][0], "No link to hog")
+
     def test_no_network_says_so(self):
         hal = FakeBadge(self.server.port)
         hal.wifi = False
@@ -1012,6 +1090,7 @@ class LinkTests(unittest.TestCase):
         badge = app.Badge(hal)
         badge.wait = lambda milliseconds: None
         badge.run(cycles=2)
+        self.assertEqual(hal.splashes, [""])                               # nothing to join: the mark alone
         self.assertEqual(len(hal.texts), 1)                                # said once, not redrawn every try
         self.assertEqual(hal.texts[0][0], "Wi-Fi is not set up")
         self.assertIn("tools/badger_install.py --wifi NAME --country CODE", hal.texts[0][1])
@@ -1063,6 +1142,91 @@ class LinkTests(unittest.TestCase):
     def test_a_second_port_in_use_is_an_error_not_a_second_server(self):
         with self.assertRaises(OSError):
             badge_server.BadgeServer(self.head, port=self.server.port, host="127.0.0.1")
+
+
+class FakeDisplay:
+    """PicoGraphics as the app's own screens use it: what was drawn, and where."""
+
+    def __init__(self):
+        self.levels = np.zeros((bc.HEIGHT, bc.WIDTH), dtype=np.uint8)
+        self.pen, self.font, self.speed, self.updates = None, None, None, 0
+        self.texts, self.outside = [], 0
+
+    def set_pen(self, pen):
+        self.pen = pen
+
+    def clear(self):
+        self.levels[:] = 1 if self.pen else 0
+
+    def rectangle(self, x, y, w, h):
+        if x < 0 or y < 0 or x + w > bc.WIDTH or y + h > bc.HEIGHT:
+            self.outside += 1
+        self.levels[max(0, y):y + h, max(0, x):x + w] = 1 if self.pen else 0
+
+    def set_font(self, name):
+        self.font = name
+
+    def text(self, text, x, y, wrap, scale):
+        self.texts.append((text, x, y, wrap, scale, self.pen))
+
+    def set_update_speed(self, speed):
+        self.speed = speed
+
+    def update(self):
+        self.updates += 1
+
+
+class OwnScreenTests(unittest.TestCase):
+    """What the badge draws by itself, before hog sends a picture."""
+    WIDEST = 7                                                             # bitmap8: six pixels and one between
+
+    def hardware(self):
+        hardware = app.Hardware.__new__(app.Hardware)                      # no badge: only the display is needed
+        hardware.display = FakeDisplay()
+        hardware.badger2040 = type("badger2040", (), {"UPDATE_FAST": 2, "UPDATE_NORMAL": 0})
+        return hardware
+
+    def test_the_badge_and_hog_draw_the_same_mark(self):
+        self.assertEqual(tuple(app.LOGO), logo.ROWS)
+
+    def test_the_start_screen_draws_the_mark_whole_beside_the_name(self):
+        hardware = self.hardware()
+        hardware.splash("Joining Wi-Fi testnet")
+        display = hardware.display
+        self.assertEqual((display.updates, display.speed, display.outside), (1, 2, 0))
+        mark = logo.pixels(app.LOGO_SCALE)
+        rows, columns = np.nonzero(display.levels)
+        top, left = rows.min() - np.nonzero(mark)[0].min(), columns.min() - np.nonzero(mark)[1].min()
+        expected = np.zeros_like(display.levels)
+        expected[top:top + mark.shape[0], left:left + mark.shape[1]] = mark
+        self.assertTrue(np.array_equal(display.levels, expected))          # the mark, and nothing else in pixels
+        right = left + mark.shape[1]
+        words = {text: (x, y, wrap, scale) for text, x, y, wrap, scale, pen in display.texts}
+        self.assertEqual([pen for *_, pen in display.texts], [15] * 4)     # white on the black screen
+        self.assertEqual(set(words), {"SPECTRUMHOG", "badge " + app.VERSION, "Joining Wi-Fi testnet",
+                                      "A and C together leave the app"})
+        for text in ("SPECTRUMHOG", "badge " + app.VERSION, "Joining Wi-Fi testnet"):
+            x, y, wrap, scale = words[text]
+            self.assertGreater(x, right, text)                             # beside the mark, not over it
+            self.assertLessEqual(x + wrap, bc.WIDTH, text)
+        # The name does not wrap: it fits even if every letter were the font's widest.
+        x, y, wrap, scale = words["SPECTRUMHOG"]
+        self.assertLessEqual(len("SPECTRUMHOG") * self.WIDEST * scale, wrap)
+        # The lines beside the mark keep clear of each other and of the bottom line.
+        beside = sorted((words[text][1], 8 * words[text][3]) for text in words if words[text][0] > right)
+        for (y, height), (below, _) in zip(beside, beside[1:]):
+            self.assertLessEqual(y + height, below)
+        self.assertGreater(words["A and C together leave the app"][1], rows.max())
+
+    def test_the_status_screen_is_unchanged_by_the_mark(self):
+        hardware = self.hardware()
+        hardware.text("No link to hog", "hog went silent")
+        display = hardware.display
+        self.assertEqual(display.updates, 1)
+        self.assertEqual([text for text, *_ in display.texts],
+                         ["SPECTRUMHOG badge " + app.VERSION, "No link to hog", "hog went silent",
+                          "A and C together leave the app"])
+        self.assertTrue(display.levels[:18].all() and not display.levels[18:].any())   # the bar, and no mark
 
 
 class CommandLineTests(unittest.TestCase):

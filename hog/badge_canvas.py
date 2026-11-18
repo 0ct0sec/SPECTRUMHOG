@@ -122,6 +122,16 @@ class Canvas:
             self.tone[y0:y1, x0:x1] = tones[y0 - int(y):y1 - int(y), x0 - int(x):x1 - int(x)]
             self.dither[y0:y1, x0:x1] = True
 
+    def stamp(self, x, y, mask: np.ndarray, tone=WHITE):
+        """Paint the set pixels of a mask (rows by columns) in one tone; the others keep what they show."""
+        rows, columns = mask.shape
+        box = self._clip(x, y, columns, rows)
+        if box is not None:
+            x0, y0, x1, y1 = box
+            part = mask[y0 - int(y):y1 - int(y), x0 - int(x):x1 - int(x)].astype(bool)
+            self.tone[y0:y1, x0:x1][part] = tone
+            self.dither[y0:y1, x0:x1][part] = False
+
     # ------------------------------------------------------------ lines
     def pixel(self, x, y, tone):
         if 0 <= x < WIDTH and 0 <= y < HEIGHT:

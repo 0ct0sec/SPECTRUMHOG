@@ -20,7 +20,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import actions, activity, aircraft, aircraft_alerts, aircraft_audio, aircraft_history, aircraft_map, aircraft_map_data, aircraft_stats, aircraft_view, audiorec, carriers, gps, helptext, listen_channels, measure, navigation, power, panels, spectrum_view, theme, ui_controls, video, widgets
+from . import actions, activity, aircraft, aircraft_alerts, aircraft_audio, aircraft_history, aircraft_map, aircraft_map_data, aircraft_stats, aircraft_view, audiorec, carriers, gps, helptext, listen_channels, logo, measure, navigation, power, panels, spectrum_view, theme, ui_controls, video, widgets
 from .ac1200 import busy_summary, covered_channels
 from .bluetooth import quiet_seconds as bluetooth_quiet_seconds
 from .wifi_monitor import bad_checksum_text
@@ -85,6 +85,12 @@ def airband_text(mhz: float) -> str:
     if len(text.split(".")[-1]) < 3:
         text = "%.3f" % mhz
     return text + " MHz"
+
+
+def receiver_name(profile) -> str:
+    """A receiver as the splash and the About panel name it."""
+    return {"aiov2": "AIO v2 RTL-SDR", "ac1200": "HackerGadgets AC1200 Wi-Fi",
+            "mediatek": "AC1200 RAW80 snapshots"}.get(profile.key, "XIAO ESP32-C5 radio")
 
 
 def wrap_lines(lines, width):
@@ -860,6 +866,25 @@ class App(WorkspaceViews):
         if profile.key == "mediatek":
             lines.append("One frozen ring (about 102 us), not a continuous recording")
         return wrap_lines(lines, max(20, self.scr.w - 10))
+
+    def _about_lines(self):
+        """The mark, and what this program and this session are."""
+        with self.lock:
+            active = self.state.profile
+            others = [profile for profile in self.state.receiver_profiles if profile.key != active.key]
+        text = [
+            ("SPECTRUMHOG %s" % VERSION, theme.OVERLAY_TITLE),
+            "A spectrum analyser and Wi-Fi survey terminal for the ClockworkPi uConsole.",
+            "",
+            "Receiver  %s" % receiver_name(active),
+            # The session's other receivers, which F3 selects.
+            *("%-10s%s" % ("" if index else "Also", receiver_name(profile)) for index, profile in enumerate(others)),
+            "Theme     %s" % theme.label(),
+            "",
+            ("Copyright (C) 2026 0ct0", theme.MENU_FG),
+            ("GPL-3.0-or-later (LICENSE, NOTICE)", theme.MENU_FG),
+        ]
+        return widgets.mark_lines(text, max(20, self.scr.w - 10))
 
     @property
     def overlay(self):
@@ -2709,15 +2734,20 @@ class App(WorkspaceViews):
         scr.clear()
         if self._draw_size_warning():
             return
-        logo_h = len(theme.LOGO)
-        widgets.draw_logo(scr, max(1, scr.h // 2 - logo_h), small=False)
-        sub = "spectrum hog for the uConsole  ·  %s  ·  v%s" % (
-            {"aiov2": "AIO v2 RTL-SDR", "ac1200": "HackerGadgets AC1200 Wi-Fi",
-             "mediatek": "AC1200 RAW80 snapshots"}.get(
-                self.state.profile.key, "XIAO ESP32-C5 radio"), VERSION)
-        scr.put((scr.w - len(sub)) // 2, scr.h // 2 + 2, sub, theme.CYAN)
+        name_h = len(theme.LOGO)
+        mark_h = len(logo.half_blocks())
+        # The name, two rows, the receiver line, a row, the tip: ten rows
+        # from the name's top. The mark stands over them, a row apart,
+        # where the screen has the rows and the columns for it.
+        top = max(1, scr.h // 2 - name_h)
+        if scr.h >= mark_h + 13 and scr.w >= logo.WIDTH + 2:
+            top = (scr.h - (mark_h + 11)) // 2
+            top += widgets.draw_mark(scr, (scr.w - logo.WIDTH) // 2, top) + 1
+        widgets.draw_logo(scr, top, small=False)
+        sub = "spectrum hog for the uConsole  ·  %s  ·  v%s" % (receiver_name(self.state.profile), VERSION)
+        scr.put((scr.w - len(sub)) // 2, top + name_h + 2, sub, theme.CYAN)
         tip = "connecting to the radio..." if not self.demo else "demo radio, no hardware"
-        scr.put((scr.w - len(tip)) // 2, scr.h // 2 + 4, tip, theme.DIM)
+        scr.put((scr.w - len(tip)) // 2, top + name_h + 4, tip, theme.DIM)
         scr.flush(force=True)
 
     def run(self, frames: Optional[int] = None, dump: Optional[str] = None, fps: float = 12.0, survey: bool = False):

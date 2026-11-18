@@ -276,6 +276,18 @@ class ElrsPanel(Panel):
         self.refresh()
 
 
+class AboutPanel(Panel):
+    kind = "about"
+    title = "ABOUT"
+
+    def valid(self):
+        return True                 # it describes the session, whichever receiver is selected
+
+    def refresh(self):
+        self.view.lines = self.app._about_lines()
+        self.refresh_footer()
+
+
 class LogPanel(Panel):
     kind = "log"
     title = "LOG"
@@ -766,7 +778,7 @@ class AirbandPanel(Panel):
 PANEL_TYPES = {cls.kind: cls for cls in (
     FeaturePanel, HelpPanel, LogPanel, RadioPanel, SurveyPanel, CapturePanel,
     RDSPanel, NetworksPanel, SignalsPanel, ChannelsPanel, AircraftPanel,
-    AircraftStatsPanel, VideoPanel, AirbandPanel, ElrsPanel,
+    AircraftStatsPanel, VideoPanel, AirbandPanel, ElrsPanel, AboutPanel,
 )}
 
 

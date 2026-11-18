@@ -194,7 +194,8 @@ def main(argv=None):
                          "link is off until the badge panel (F5) starts it" % BADGE_PORT)
     ap.add_argument("--badge-ap", type=badge_access_point, metavar="auto|off|IFACE",
                     help="hog's own Wi-Fi network for the badge link, so that the two need no access "
-                         "point of anyone else's. auto (default): on a Wi-Fi radio that has no network; "
+                         "point of anyone else's. auto (default): on a Wi-Fi radio that has no network, "
+                         "including an idle AC1200 until a scan, the Wi-Fi receiver or Bluetooth needs that card; "
                          "IFACE: on that interface, which leaves its network while the link runs; off: none. "
                          "A headless run (--frames) needs --badge and starts the network only when this "
                          "option is given")
@@ -456,7 +457,10 @@ def main(argv=None):
         # headless run has no panel to start it from.
         ap.error("--badge-ap belongs to the badge link; add --badge")
     if (a.badge_ap not in (None, "auto", "off") and a.badge_ap == wifi_name
-            and (selected in ("ac1200", "mediatek") or companion or wifi_route)):
+            and selected in ("ac1200", "mediatek")):
+        # The session starts on this card, so an access point there would have
+        # to come down before the first listen. auto pauses for a listen that
+        # starts later; a session that is already that listen has no such gap.
         ap.error("--badge-ap %s: that interface is this session's Wi-Fi receiver; "
                  "add --no-wifi or name another interface" % a.badge_ap)
     if selected == "ac1200" or companion:
@@ -702,13 +706,19 @@ def main(argv=None):
         return fix.receiver if fix is not None else None
 
     def badge_exclude():
-        # A card hog listens with is never chosen by itself: scanning and
-        # monitor mode would take the access point down.
-        from .ac1200 import list_devices as wifi_receivers
-        return {device.interface for device in wifi_receivers()} | ({wifi_name} if wifi_name else set())
+        # A card the session is listening with. An idle AC1200 is free for
+        # the badge; a scan, the Wi-Fi receiver or Bluetooth names it, and
+        # the network pauses until the card is free again.
+        from .badge_link import radios_in_use
+        return radios_in_use(app.engine, wifi_name)
+
+    def release_badge_radio():
+        network = app.badge.network
+        return True if network is None else network.yield_if_excluded()
 
     app.badge.receiver = badge_position
     app.badge.exclude = badge_exclude
+    app.engine.release_radio = release_badge_radio
     if a.badge is not None:
         app.badge.port = a.badge
     # hog's own network for the badge. A headless run is a check or a dump:

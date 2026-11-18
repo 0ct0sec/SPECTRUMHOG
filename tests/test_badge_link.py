@@ -10,6 +10,7 @@ import socket
 import tempfile
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -21,6 +22,36 @@ from hog.radios import AC1200_PROFILE, AIOV2_PROFILE
 from tests.test_badge import FakeBadge, app as badge_app
 
 NETWORK = badge_net.Network("hog-1a2b", "pw-of-hogs-network")
+
+
+class RadiosInUseTests(unittest.TestCase):
+    def engine(self, **fields):
+        engine = types.SimpleNamespace(
+            _radio_held=False, _survey_active=False, state=None, receivers=None,
+            monitor_worker=None, bluetooth_worker=None, wifi_worker=None)
+        for name, value in fields.items():
+            setattr(engine, name, value)
+        return engine
+
+    def test_an_idle_card_is_free_for_the_badge(self):
+        self.assertEqual(badge_link.radios_in_use(self.engine(), "wlan1"), frozenset())
+        self.assertEqual(badge_link.radios_in_use(self.engine(), ""), frozenset())
+        self.assertEqual(badge_link.radios_in_use(None, "wlan1"), frozenset())
+
+    def test_a_listen_names_the_card(self):
+        self.assertEqual(badge_link.radios_in_use(self.engine(_radio_held=True), "wlan1"), frozenset({"wlan1"}))
+        self.assertEqual(badge_link.radios_in_use(self.engine(_survey_active=True), "wlan1"), frozenset({"wlan1"}))
+        profile = types.SimpleNamespace(key="ac1200")
+        self.assertEqual(badge_link.radios_in_use(
+            self.engine(state=types.SimpleNamespace(profile=profile)), "wlan1"), frozenset({"wlan1"}))
+        alive = types.SimpleNamespace(is_alive=lambda: True)
+        self.assertEqual(badge_link.radios_in_use(self.engine(bluetooth_worker=alive), "wlan1"),
+                         frozenset({"wlan1"}))
+        scanning = types.SimpleNamespace(radio=object(), activity_done=threading.Event())
+        self.assertEqual(badge_link.radios_in_use(self.engine(wifi_worker=scanning), "wlan1"), frozenset({"wlan1"}))
+        idle = types.SimpleNamespace(radio=None, activity_done=threading.Event())
+        idle.activity_done.set()
+        self.assertEqual(badge_link.radios_in_use(self.engine(wifi_worker=idle), "wlan1"), frozenset())
 
 
 class FakeEngine:
@@ -95,7 +126,7 @@ class LinkTests(unittest.TestCase):
             made.return_value.status = {"state": "up", "ssid": "hog-1a2b", "interface": "wlan9", "channel": 6}
             link.start()
             (network,), options = made.call_args
-            self.assertEqual((network, options["interface"], options["exclude"]), (NETWORK, "wlan9", {"wlan1"}))
+            self.assertEqual((network, options["interface"], options["exclude"]()), (NETWORK, "wlan9", {"wlan1"}))
             made.return_value.start.assert_called_once_with()
             self.assertEqual(link.status()["network"],
                              {"state": "up", "ssid": "hog-1a2b", "interface": "wlan9", "channel": 6})

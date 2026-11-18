@@ -308,8 +308,12 @@ class BadgeNetwork(threading.Thread):
 
     `interface` is a radio's name, which is then taken from whatever network
     it is on and put back at the end, or "auto": the first radio that has
-    been without a network for a few seconds, never one in `exclude`. With
-    no such radio the thread waits for one and says once why it waits.
+    been without a network for a few seconds, never one `exclude` names.
+    `exclude` is a collection of interface names, or a callable that returns
+    one: the radios the session is listening with right now. An idle card is
+    not among them, so the badge can use it; when a listen names it, the
+    access point pauses and starts again once the card is free. With no
+    radio the thread waits for one and says once why it waits.
 
     A network that someone else ended (Wi-Fi switched off, another network
     chosen by hand) is started again only on a radio that is free: hog
@@ -321,10 +325,12 @@ class BadgeNetwork(threading.Thread):
         super().__init__(daemon=True, name="hog-badge-net")
         self.network = network
         self.interface = interface
-        self.exclude = frozenset(exclude)
+        self.exclude = exclude             # names, or a callable that returns the names, of radios in use
         self.log = log or (lambda message: None)
         self._manager = manager
         self._stop_event = threading.Event()
+        self._cond = threading.Condition()
+        self._starting = ""                 # a radio name while NetworkManager is being asked to start
         self._said = None
         self._free_since = {}               # radio name -> when it was first seen without a network
         self._active = None                 # the access point's path in NetworkManager
@@ -341,8 +347,46 @@ class BadgeNetwork(threading.Thread):
     # ------------------------------------------------------------ lifecycle
     def close(self):
         self._stop_event.set()
+        with self._cond:
+            self._cond.notify_all()
         if self.is_alive():
             self.join(timeout=CALL_TIMEOUT_S + 5.0)
+
+    def _excluded(self):
+        source = self.exclude
+        found = source() if callable(source) else source
+        return frozenset(found or ())
+
+    def yield_if_excluded(self, timeout=None) -> bool:
+        """Wait until the access point is off any radio `exclude` names.
+
+        The caller names the radio before this, so the network is not started
+        again while the wait runs. True when that radio is free of the access
+        point. False when it was still up at the end of the wait.
+        """
+        if timeout is None:
+            timeout = CALL_TIMEOUT_S + 5.0
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            self._cond.notify_all()
+            while self._blocks():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._cond.wait(min(0.2, remaining))
+            return True
+
+    def _blocks(self) -> bool:
+        """True while hog's network is, or is about to be, on a radio the session is using."""
+        names = self._excluded()
+        if not names:
+            return False
+        status = self.status
+        if status.get("state") == "up" and status.get("interface") in names:
+            return True
+        if self._active is not None and self._radio is not None and self._radio.name in names:
+            return True
+        return self._starting in names
 
     @property
     def up(self) -> bool:
@@ -368,7 +412,9 @@ class BadgeNetwork(threading.Thread):
                     manager = self._end(manager)
                     self.status = dict(self.status, reason=str(exc))
                     self._not_before = time.monotonic() + RETRY_S
-                self._stop_event.wait(WATCH_S)
+                with self._cond:
+                    if not self._stop_event.is_set():
+                        self._cond.wait(WATCH_S)
         finally:
             self._end(manager)
 
@@ -391,9 +437,30 @@ class BadgeNetwork(threading.Thread):
         return None
 
     # ----------------------------------------------------------------- loop
+    def _pause(self, manager, radio):
+        """The session wants this radio. Stop the access point and leave the radio to it.
+
+        The network it was taken from is not put back: the listen is about to
+        use the interface, and hog's own network returns when that is over.
+        """
+        name = radio.name
+        self._say("Badge network %s on %s paused: %s is in use by this session" % (
+            self.network.ssid, name, name))
+        if self._active is not None:
+            manager.stop(self._active)
+        self._active, self._radio, self._taken, self._insist = None, None, False, False
+        self._free_since.clear()
+        self.status = {"state": "waiting", "ssid": self.network.ssid,
+                       "reason": "%s is in use by this session" % name}
+        with self._cond:
+            self._cond.notify_all()
+
     def _step(self, manager):
         now = time.monotonic()
         if self._active is not None:
+            if self._radio is not None and self._radio.name in self._excluded():
+                self._pause(manager, self._radio)
+                return
             state = manager.state(self._active)
             if state == _ACTIVATED:
                 return
@@ -415,12 +482,30 @@ class BadgeNetwork(threading.Thread):
             self._say(reason and "Badge network not started: %s" % reason)
             return
         channel = quietest(manager.heard(radio))
-        active = manager.start(radio, self.network, channel)
-        self._active, self._radio, self._taken = active, radio, not radio.free
-        while True:
-            state = manager.state(active)
-            if state != _ACTIVATING or time.monotonic() - now > START_TIMEOUT_S or self._stop_event.wait(0.2):
-                break
+        with self._cond:
+            # Rechecked under the same lock yield_if_excluded waits on, so a
+            # listen that arrived during the choice cannot find the access
+            # point coming up underneath it.
+            if radio.name in self._excluded():
+                self.status = {"state": "waiting", "ssid": self.network.ssid,
+                               "reason": "%s is in use by this session" % radio.name}
+                self._cond.notify_all()
+                return
+            self._starting = radio.name
+        try:
+            active = manager.start(radio, self.network, channel)
+            self._active, self._radio, self._taken = active, radio, not radio.free
+            while True:
+                if self._radio is not None and self._radio.name in self._excluded():
+                    self._pause(manager, self._radio)
+                    return
+                state = manager.state(active)
+                if state != _ACTIVATING or time.monotonic() - now > START_TIMEOUT_S or self._stop_event.wait(0.2):
+                    break
+        finally:
+            with self._cond:
+                self._starting = ""
+                self._cond.notify_all()
         if state != _ACTIVATED:
             if self._stop_event.is_set():
                 return                                      # the end of the session tidies up
@@ -438,17 +523,22 @@ class BadgeNetwork(threading.Thread):
 
     def _choose(self, radios, now):
         """The radio to use, or None and why not ("" while a free one is still being watched)."""
+        excluded = self._excluded()
         if self.interface != "auto":
             radio = next((radio for radio in radios if radio.name == self.interface), None)
             if radio is None:
                 return None, "%s is not a Wi-Fi interface NetworkManager knows" % self.interface
+            if radio.name in excluded:
+                return None, "%s is in use by this session" % radio.name
             if radio.problem:
                 return None, "%s %s" % (radio.name, radio.problem)
             if self._insist:
                 return radio, ""
-            able = [radio]
+            able, held = [radio], []
         else:
-            able = [radio for radio in radios if radio.name not in self.exclude and radio.can_ap and radio.has_24]
+            candidates = [radio for radio in radios if radio.can_ap and radio.has_24]
+            held = [radio for radio in candidates if radio.name in excluded]
+            able = [radio for radio in candidates if radio.name not in excluded]
         for name in list(self._free_since):
             if not any(radio.name == name and radio.free for radio in able):
                 del self._free_since[name]
@@ -462,12 +552,19 @@ class BadgeNetwork(threading.Thread):
                 waiting = True
         if waiting:
             return None, ""
+        held_text = "%s is in use by this session" % held[0].name if held else ""
+
+        def reason(text):
+            return "%s; %s" % (held_text, text) if held_text else text
+
         busy = [radio for radio in able if radio.state > _DISCONNECTED and radio.connection]
         if busy:
             radio = busy[0]
-            return None, '%s is on "%s"%s' % (radio.name, radio.connection,
-                                              " (--badge-ap %s takes it)" % radio.name
-                                              if self.interface == "auto" else "")
+            return None, reason('%s is on "%s"%s' % (
+                radio.name, radio.connection,
+                " (--badge-ap %s takes it)" % radio.name if self.interface == "auto" else ""))
         if able:
-            return None, "%s %s" % (able[0].name, able[0].problem or "is busy")
+            return None, reason("%s %s" % (able[0].name, able[0].problem or "is busy"))
+        if held_text:
+            return None, held_text
         return None, "no Wi-Fi radio here can be a 2.4 GHz access point"

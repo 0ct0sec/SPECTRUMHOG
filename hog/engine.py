@@ -400,6 +400,8 @@ class Engine(threading.Thread):
         self._ownership_uncertain = ""
         self._survey_active = False
         self._survey_deadline = 0.0
+        self._radio_held = False            # a listen has asked for the Wi-Fi card, ahead of the durable sign
+        self.release_radio = None           # optional: stop the badge network if it holds that card
         self._acquisition_cancel = threading.Event()
         self.wifi_worker = None
         self._bluetooth_retry = False
@@ -631,6 +633,8 @@ class Engine(threading.Thread):
             self._connect()
         except (HogError, OSError) as exc:
             self._route_blocked = True
+            if getattr(s.profile, "key", "") not in ("ac1200", "mediatek"):
+                self._radio_held = False
             with self.lock:
                 s.connected = False
                 s.pano = s.pano_peak = s.live = s.live_peak = s.wf_acc = None
@@ -700,7 +704,26 @@ class Engine(threading.Thread):
             self.state.wifi_busy = {}
             self.state.wifi_tuned = ()
 
+    def _release_for_badge(self):
+        """Stop the badge's access point when it is on the card this listen needs.
+
+        The caller has already made `radios_in_use` name that card, so the
+        network is not started again underneath the listen.
+        """
+        release = self.release_radio
+        if release is not None and not release():
+            raise HogError("the Wi-Fi card is still the badge's network; the listen did not start")
+
     def _prepare_route_resource(self, route):
+        # The card leaves the badge's network before monitor mode takes it.
+        # The flag stays up until the selected receiver itself says so, so a
+        # gap between this and the profile change cannot start the network.
+        entering = route is not None and getattr(route, "resource", "") == "ac1200"
+        if entering:
+            self._radio_held = True
+            self._release_for_badge()
+        else:
+            self._radio_held = False
         if self.wifi_worker is None:
             return
         if route.resource == "ac1200":
@@ -716,6 +739,18 @@ class Engine(threading.Thread):
 
     def _routed_survey(self, command, args):
         """Lend AC1200 to an explicit survey, then restore the selected route."""
+        # The card may be the badge's access point. It is named busy, and
+        # given up, before the spectrum stops: a failure here leaves the
+        # receiver where it was.
+        self._radio_held = True
+        try:
+            self._release_for_badge()
+        except (HogError, OSError) as exc:
+            self._radio_held = False
+            self._route_blocked = True
+            with self.lock:
+                self.state.error = "survey handoff failed: %s" % exc
+            return True
         try:
             if not self._survey_active:
                 with self.lock:
@@ -735,6 +770,8 @@ class Engine(threading.Thread):
             self._route_blocked = True
             with self.lock:
                 self.state.error = "survey handoff failed: %s" % exc
+        finally:
+            self._radio_held = False
         return True
 
     def _finish_routed_survey(self):
@@ -823,14 +860,30 @@ class Engine(threading.Thread):
                 if not self.state.bt_status:
                     self.state.bt_status = {"running": False, "error": "no Bluetooth controller configured"}
             return
+        # The controller shares the card with the badge's network. The scan
+        # keeps running after its view closes, so the card stays taken.
+        self._radio_held = True
+        try:
+            self._release_for_badge()
+        except HogError as exc:
+            self._radio_held = False
+            self.bluetooth_worker = None
+            with self.lock:
+                self.state.bt_status = {"running": False, "error": clean_text(str(exc), 200)}
+            self.log("Bluetooth: %s" % exc)
+            return
         try:
             self.bluetooth_worker = self._bluetooth_factory(self.state, self.lock)
         except OSError as exc:
             self.bluetooth_worker = None
+            self._radio_held = False
             with self.lock:
                 self.state.bt_status = {"running": False, "error": clean_text(str(exc), 200)}
             return
-        self.bluetooth_worker.start()
+        try:
+            self.bluetooth_worker.start()
+        finally:
+            self._radio_held = False        # the running reader is what keeps the card
         self.log("Bluetooth: passive scan on %s" % self.bluetooth_worker.controller)
 
     def _stop_observers(self):
@@ -857,7 +910,10 @@ class Engine(threading.Thread):
         wifi_command = self._wifi_command(cmd)
         if wifi_command is not None and (not self._wifi_conflicts() or wifi_command == "control"):
             # Wi-Fi never waits for an AIO read or asks its stream to stop.
-            return self.wifi_worker.post(wifi_command, *args)
+            # A scan that might be on the badge's card is queued instead, so
+            # the engine thread can stop that network before the scan starts.
+            if self.release_radio is None or wifi_command == "control":
+                return self.wifi_worker.post(wifi_command, *args)
         if cmd == "quit":
             # Reads poll this flag even while a synchronous scan is waiting
             # for its first reply. The queue wakes a disconnected/paused wait.
@@ -986,6 +1042,18 @@ class Engine(threading.Thread):
         if wifi_command is not None:
             if self._wifi_conflicts() and wifi_command != "control":
                 return self._routed_survey(wifi_command, args)
+            if wifi_command != "control" and self.release_radio is not None:
+                self._radio_held = True
+                try:
+                    self._release_for_badge()
+                    self.wifi_worker.post(wifi_command, *args)
+                except HogError as exc:
+                    with self.lock:
+                        self.state.error = str(exc)
+                    self.log(str(exc))
+                finally:
+                    self._radio_held = False
+                return False
             self.wifi_worker.post(wifi_command, *args)
             return False  # The primary acquisition has no work to interrupt.
         if self.receivers is not None and cmd in ("tune", "centre", "band", "mode", "receiver", "receiver_next"):

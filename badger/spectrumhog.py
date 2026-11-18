@@ -1,0 +1,598 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""SPECTRUMHOG remote head for the Pimoroni Badger 2040 W.
+
+Copy this file to the badge as /examples/spectrumhog.py (tools/badger_install.py
+does it) and start it from the launcher. It joins the Wi-Fi network named in
+WIFI_CONFIG.py, finds a hog started with --badge on that network, shows the
+pictures hog sends and reports the buttons. hog draws everything; this file
+only connects, shows, reports and sleeps. A and C together leave the app.
+
+Optional lines in WIFI_CONFIG.py:
+
+    HOG_HOST = "192.168.1.20"     # skip the search for hog
+    HOG_PORT = 47873
+
+The protocol is hog/badge_proto.py's; the tests run this file under CPython
+against the real server with a stand-in for the hardware below.
+"""
+import gc
+import json
+import struct
+import sys
+import time
+
+try:
+    import socket
+except ImportError:                     # older MicroPython names
+    import usocket as socket
+try:
+    import select
+except ImportError:
+    import uselect as select
+try:
+    from binascii import crc32
+except ImportError:
+    crc32 = None
+
+VERSION = "1.0.0"
+PROTO = 1
+PORT = 47873
+WIDTH, HEIGHT = 296, 128
+FORMAT = "mono-y"                       # one bit a pixel, by column: the display's own buffer
+
+HELLO, WELCOME, FRAME, SHOWN, KEY, CONFIG, PING, PONG, BYE = 0x01, 0x02, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16
+FAST, FULL, TURBO = 0, 1, 2
+RAW, DEFLATE, UNCHANGED = 0, 1, 255
+PRESS, LONG, REPEAT = 1, 2, 3
+BUTTON_A, BUTTON_B, BUTTON_C, BUTTON_UP, BUTTON_DOWN = 1, 2, 3, 4, 5
+MAX_PAYLOAD = 16 * 1024
+
+SILENCE_MS = 20000                      # hog says something every five seconds
+LONG_MS = 700                           # A, B or C held this long is a long press
+REPEAT_DELAY_MS, REPEAT_MS = 500, 300   # UP and DOWN repeat while held
+QUIET_MS = 10000                        # a lost link is retried this long before the screen says so
+
+
+class LinkError(Exception):
+    pass
+
+
+class SetupError(LinkError):
+    """Something only the owner can put right; the screen says what, at once."""
+
+
+def _crc(data):
+    if crc32 is not None:
+        return crc32(data) & 0xFFFFFFFF
+    value = 0xFFFFFFFF                  # a firmware without binascii.crc32: bit by bit
+    for byte in data:
+        value ^= byte
+        for _ in range(8):
+            value = (value >> 1) ^ 0xEDB88320 if value & 1 else value >> 1
+    return value ^ 0xFFFFFFFF
+
+
+def message(kind, payload=b"", flags=0):
+    head = b"HG" + bytes((kind, flags)) + struct.pack("<I", len(payload)) + payload
+    return head + struct.pack("<I", _crc(head))
+
+
+def inflate(data):
+    """Undo zlib compression with whatever this firmware has; None when it has nothing."""
+    try:
+        import deflate
+        import io
+        return deflate.DeflateIO(io.BytesIO(data), deflate.ZLIB).read()
+    except ImportError:
+        pass
+    try:
+        import zlib
+    except ImportError:
+        try:
+            import uzlib as zlib
+        except ImportError:
+            return None
+    return zlib.decompress(data)
+
+
+def can_inflate():
+    try:
+        return inflate(b"x\x9c\x03\x00\x00\x00\x00\x01") == b""
+    except Exception:  # noqa: BLE001
+        return False
+
+
+class Reader:
+    """Cut the received bytes into (type, payload) messages."""
+
+    def __init__(self):
+        self.buffer = b""
+
+    def feed(self, data):
+        self.buffer += data
+        found = []
+        while len(self.buffer) >= 8:
+            if self.buffer[:2] != b"HG":
+                raise LinkError("not a hog message")
+            length = struct.unpack("<I", self.buffer[4:8])[0]
+            if length > MAX_PAYLOAD:
+                raise LinkError("message too long")
+            end = 8 + length
+            if len(self.buffer) < end + 4:
+                break
+            if _crc(self.buffer[:end]) != struct.unpack("<I", self.buffer[end:end + 4])[0]:
+                raise LinkError("checksum mismatch")
+            found.append((self.buffer[2], self.buffer[8:end]))
+            self.buffer = self.buffer[end + 4:]
+        return found
+
+
+class Buttons:
+    """Turn the buttons' levels into presses, long presses and repeats."""
+
+    def __init__(self):
+        self.down = {}                  # button -> [since ms, reported long or last repeat ms]
+
+    def update(self, pressed, now):
+        """`pressed` is the set of buttons held now; returns [(button, kind)]."""
+        events = []
+        if BUTTON_A in pressed and BUTTON_C in pressed:
+            self.down = {}              # the launcher's own way out of an app
+            return events
+        for button in pressed:
+            state = self.down.get(button)
+            if state is None:
+                self.down[button] = [now, 0]
+                if button in (BUTTON_UP, BUTTON_DOWN):
+                    events.append((button, PRESS))
+            elif button in (BUTTON_UP, BUTTON_DOWN):
+                since = state[1] or state[0] + REPEAT_DELAY_MS - REPEAT_MS
+                if time_diff(now, since) >= REPEAT_MS:
+                    state[1] = now
+                    events.append((button, REPEAT))
+            elif not state[1] and time_diff(now, state[0]) >= LONG_MS:
+                state[1] = 1
+                events.append((button, LONG))
+        for button in list(self.down):
+            if button not in pressed:
+                state = self.down.pop(button)
+                if button not in (BUTTON_UP, BUTTON_DOWN) and not state[1]:
+                    events.append((button, PRESS))      # A, B and C act when let go, unless held long
+        return events
+
+
+def time_diff(later, earlier):
+    try:
+        return time.ticks_diff(later, earlier)
+    except AttributeError:
+        return later - earlier
+
+
+class Badge:
+    """The app: one connection after another, for as long as the badge is on."""
+
+    def __init__(self, hal):
+        self.hal = hal
+        self.buttons = Buttons()
+        self.sock = None
+        self.reader = None
+        self.poller = None
+        self.policy = {"sleep": 0, "idle": 60}
+        self.last_rx = 0
+        self.last_key = hal.now()
+        self.shown = 0                  # pictures shown or confirmed since connecting
+        self.pictures = 0               # pictures on the display since the app started
+        self.welcomed = False
+        self.connected_at = 0
+        self.failing_since = None
+        self.screen = ""                # the status text on the display, or "" for a picture
+        self.woke_by_rtc = hal.woke_by_rtc()
+        self.host = None
+
+    # ------------------------------------------------------------- status
+    def status(self, title, detail=""):
+        """Say what is happening, once: e-paper is not for progress bars."""
+        text = title + "|" + detail
+        if text != self.screen and not self.woke_by_rtc:
+            self.screen = text
+            self.hal.text(title, detail)
+
+    def trouble(self, title, detail=""):
+        """A failure: retried quietly at first, on the screen when it lasts."""
+        now = self.hal.now()
+        if self.failing_since is None:
+            self.failing_since = now
+        if self.screen or time_diff(now, self.failing_since) >= QUIET_MS:
+            self.status(title, detail)
+
+    # --------------------------------------------------------------- link
+    def close(self):
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+        self.sock = self.reader = self.poller = None
+
+    def send(self, data):
+        try:
+            self.sock.write(data) if hasattr(self.sock, "write") else self.sock.sendall(data)
+        except OSError as exc:
+            raise LinkError("send failed: %s" % exc)
+
+    def find(self):
+        """hog's address: the one configured, the one that worked last, or a broadcast's answer."""
+        host, port = self.hal.configured_host()
+        if host:
+            return host, port
+        if self.host is not None:
+            host, self.host = self.host, None       # tried once; a failure searches again
+            return host
+        return self.hal.discover(PORT)
+
+    def connect(self):
+        hal = self.hal
+        if not hal.wifi_connected():
+            if not hal.wifi_name():
+                raise SetupError("On the uConsole, with the badge on USB: "
+                                 "tools/badger_install.py --wifi NAME --country CODE --run")
+            if not self.pictures:               # a picture stays up while a lost network is rejoined
+                self.status("Joining Wi-Fi", hal.wifi_name())
+            if not hal.wifi_join(30000):
+                raise LinkError("Wi-Fi: " + hal.wifi_problem())
+        target = self.find()
+        if target is None:
+            raise LinkError("no hog found on this network (start it with --badge)")
+        try:
+            self.sock = hal.open(target)
+        except OSError as exc:
+            raise LinkError("hog at %s does not answer (%s)" % (target[0], exc))
+        self.host = target
+        self.reader = Reader()
+        self.poller = select.poll()
+        self.poller.register(self.sock, select.POLLIN)
+        hello = {"proto": PROTO, "app": VERSION, "model": "badger2040w", "uid": hal.uid(), "fw": hal.firmware(),
+                 "w": WIDTH, "h": HEIGHT, "format": FORMAT, "z": 1 if hal.can_inflate else 0,
+                 "wake": "rtc" if self.woke_by_rtc else "button" if hal.woke_by_button() else "power"}
+        self.send(message(HELLO, json.dumps(hello).encode()))
+        self.last_rx = self.connected_at = hal.now()
+        self.shown = 0
+        self.welcomed = False
+
+    def receive(self, wait_ms):
+        if not self.poller.poll(wait_ms):
+            return []
+        try:
+            data = self.sock.recv(2048)
+        except OSError as exc:
+            raise LinkError("receive failed: %s" % exc)
+        if not data:
+            raise LinkError("hog closed the connection")
+        self.last_rx = self.hal.now()
+        return self.reader.feed(data)
+
+    # ------------------------------------------------------------- frames
+    def frame(self, payload):
+        if len(payload) < 8:
+            raise LinkError("short frame")
+        sequence, mode, encoding, width, height = struct.unpack("<HBBHH", payload[:8])
+        started = self.hal.now()
+        status = 0
+        if encoding != UNCHANGED:
+            data = payload[8:]
+            if encoding == DEFLATE:
+                data = inflate(data)
+            if (width, height) != (WIDTH, HEIGHT) or data is None or len(data) != WIDTH * HEIGHT // 8:
+                status = 1                      # not a picture for this display: say so, show nothing
+            else:
+                self.hal.show(data, mode)
+                self.screen = ""
+                self.pictures += 1
+        self.shown += 1
+        self.failing_since = None
+        took = min(65535, max(0, time_diff(self.hal.now(), started)))
+        self.send(message(SHOWN, struct.pack("<HHBbB", sequence, took, 255, self.hal.rssi(), status)))
+        self.last_rx = self.hal.now()           # the update took its time; hog was not silent
+        gc.collect()
+
+    def handle(self, kind, payload):
+        if kind == FRAME:
+            self.frame(payload)
+        elif kind == PING:
+            self.send(message(PONG))
+        elif kind in (CONFIG, WELCOME):
+            self.policy.update(json.loads(payload))
+            self.welcomed = True
+
+    # --------------------------------------------------------------- loop
+    def keys(self):
+        now = self.hal.now()
+        for button, kind in self.buttons.update(self.hal.pressed(), now):
+            self.last_key = now
+            self.woke_by_rtc = False            # someone is here: stay awake for a while
+            self.hal.blink()
+            if self.sock is not None:
+                self.send(message(KEY, bytes((button, kind, 1))))
+
+    def sleepy(self):
+        """Whether to switch off until the next picture is due."""
+        minutes = self.policy.get("sleep", 0)
+        if not minutes or not self.shown:
+            return False
+        if self.woke_by_rtc:
+            return True                         # woke for one picture and has it
+        return time_diff(self.hal.now(), self.last_key) >= 1000 * self.policy.get("idle", 60)
+
+    def serve(self):
+        """One connection, until it fails or the badge goes to sleep."""
+        self.connect()
+        while True:
+            for kind, payload in self.receive(20):
+                self.handle(kind, payload)
+            self.keys()
+            now = self.hal.now()
+            if time_diff(now, self.last_rx) > SILENCE_MS:
+                raise LinkError("hog went silent")
+            if not self.welcomed and time_diff(now, self.connected_at) > 8000:
+                raise LinkError("hog did not answer the greeting")
+            if self.sleepy() and not self.hal.pressed():
+                minutes = int(self.policy["sleep"])
+                self.send(message(BYE, json.dumps({"sleep": minutes}).encode()))
+                self.close()
+                self.hal.sleep(minutes)         # the badge is off from here; the app starts again on waking
+                self.woke_by_rtc = self.hal.woke_by_rtc()
+                return
+
+    def run(self, cycles=None):
+        while cycles is None or cycles > 0:
+            if cycles is not None:
+                cycles -= 1
+            try:
+                self.serve()
+            except SetupError as exc:
+                self.close()
+                self.status("Wi-Fi is not set up", str(exc))
+                self.wait(5000)
+            except LinkError as exc:
+                self.close()
+                if self.woke_by_rtc and self.policy.get("sleep"):
+                    self.hal.sleep(int(self.policy["sleep"]))   # keep the picture; try at the next wake
+                    self.woke_by_rtc = self.hal.woke_by_rtc()
+                    continue
+                self.trouble("No link to hog", str(exc))
+                self.wait(2000)
+
+    def wait(self, milliseconds):
+        """Pause between attempts; the buttons are still watched (A and C leave the app)."""
+        end = self.hal.now()
+        while time_diff(self.hal.now(), end) < milliseconds:
+            self.keys()
+            self.hal.pause(20)
+
+
+class Hardware:
+    """The Badger 2040 W: display, buttons, Wi-Fi, RTC. Everything above is plain Python."""
+
+    def __init__(self):
+        import badger2040
+        import machine
+        import network
+        self.badger2040, self.machine, self.network = badger2040, machine, network
+        self.display = badger2040.Badger2040()
+        self.display.led(0)
+        self._woke_rtc = badger2040.woken_by_rtc()
+        self._woke_button = badger2040.woken_by_button()
+        try:                                        # the alarm that woke the badge is spent
+            badger2040.rtc.clear_alarm_flag()
+            badger2040.rtc.enable_alarm_interrupt(False)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.buffer = memoryview(self.display.display)
+            if len(self.buffer) != WIDTH * HEIGHT // 8:
+                self.buffer = None
+        except Exception:  # noqa: BLE001 - an old firmware without buffer access: draw pixel by pixel
+            self.buffer = None
+        self.can_inflate = can_inflate()
+        self.wlan = network.WLAN(network.STA_IF)
+        self.pins = {BUTTON_A: badger2040.BUTTONS[badger2040.BUTTON_A],
+                     BUTTON_B: badger2040.BUTTONS[badger2040.BUTTON_B],
+                     BUTTON_C: badger2040.BUTTONS[badger2040.BUTTON_C],
+                     BUTTON_UP: badger2040.BUTTONS[badger2040.BUTTON_UP],
+                     BUTTON_DOWN: badger2040.BUTTONS[badger2040.BUTTON_DOWN]}
+        try:
+            import WIFI_CONFIG
+            self.config = WIFI_CONFIG
+        except ImportError:
+            self.config = None
+        self._led_until = None
+
+    # time
+    def now(self):
+        return time.ticks_ms()
+
+    def pause(self, milliseconds):
+        time.sleep_ms(milliseconds)
+        if self._led_until is not None and time.ticks_diff(time.ticks_ms(), self._led_until) >= 0:
+            self._led_until = None
+            self.display.led(0)
+
+    # identity
+    def uid(self):
+        return "".join("%02x" % byte for byte in self.machine.unique_id())
+
+    def firmware(self):
+        import os
+        return os.uname().release
+
+    def woke_by_rtc(self):
+        return self._woke_rtc and not self._woke_button
+
+    def woke_by_button(self):
+        return self._woke_button
+
+    # buttons and light
+    def pressed(self):
+        self.display.keepalive()                    # on battery the power stays on while we run
+        if self._led_until is not None and time.ticks_diff(time.ticks_ms(), self._led_until) >= 0:
+            self._led_until = None
+            self.display.led(0)
+        return set(button for button, pin in self.pins.items() if pin.value())
+
+    def blink(self):
+        """A press is felt at once on the LED; the picture follows when the display has it."""
+        self.display.led(96)
+        self._led_until = time.ticks_add(time.ticks_ms(), 80)
+
+    # display
+    def show(self, data, mode):
+        display, speeds = self.display, self.badger2040
+        if self.buffer is not None:
+            self.buffer[:] = data
+        else:
+            display.set_pen(0)
+            display.clear()
+            display.set_pen(15)
+            pixel = display.pixel
+            for x in range(WIDTH):
+                for part in range(HEIGHT // 8):
+                    bits = data[x * (HEIGHT // 8) + part]
+                    y = part * 8
+                    while bits:
+                        if bits & 0x80:
+                            pixel(x, y)
+                        bits = (bits << 1) & 0xFF
+                        y += 1
+        display.set_update_speed(speeds.UPDATE_NORMAL if mode == FULL else
+                                 speeds.UPDATE_TURBO if mode == TURBO else speeds.UPDATE_FAST)
+        display.update()
+
+    def text(self, title, detail):
+        display = self.display
+        display.set_pen(0)
+        display.clear()
+        display.set_pen(15)
+        display.set_font("bitmap8")
+        display.rectangle(0, 0, WIDTH, 18)
+        display.set_pen(0)
+        display.text("SPECTRUMHOG badge " + VERSION, 4, 2, WIDTH, 2)
+        display.set_pen(15)
+        display.text(title, 6, 24, WIDTH - 12, 2)
+        display.text(detail, 6, 48, WIDTH - 12, 2)       # wraps: up to three lines above the last one
+        display.text("A and C together leave the app", 6, 116, WIDTH - 12, 1)
+        display.set_update_speed(self.badger2040.UPDATE_FAST)
+        display.update()
+
+    # Wi-Fi
+    def wifi_name(self):
+        """The network to join; empty when WIFI_CONFIG.py names none."""
+        return getattr(self.config, "SSID", "")
+
+    def wifi_connected(self):
+        return self.wlan.isconnected()
+
+    def wifi_problem(self):
+        status = self.wlan.status()
+        return {-3: "wrong password", -2: "network %s not found" % self.config.SSID,
+                -1: "connection failed"}.get(status, "no connection (status %s)" % status)
+
+    def wifi_join(self, timeout_ms):
+        config = self.config
+        if not getattr(config, "SSID", ""):
+            return False
+        try:
+            import rp2
+            if getattr(config, "COUNTRY", ""):
+                rp2.country(config.COUNTRY)
+        except Exception:  # noqa: BLE001
+            pass
+        wlan = self.wlan
+        wlan.active(True)
+        try:
+            wlan.config(pm=0xa11140)                # no radio power saving: a button should not wait for it
+        except Exception:  # noqa: BLE001
+            pass
+        wlan.connect(config.SSID, getattr(config, "PSK", ""))
+        started = time.ticks_ms()
+        while time.ticks_diff(time.ticks_ms(), started) < timeout_ms:
+            if wlan.isconnected():
+                return True
+            if wlan.status() < 0:
+                break
+            self.display.keepalive()
+            time.sleep_ms(100)
+        return wlan.isconnected()
+
+    def rssi(self):
+        try:
+            return max(-128, min(127, int(self.wlan.status("rssi"))))
+        except Exception:  # noqa: BLE001
+            return 0
+
+    def configured_host(self):
+        return getattr(self.config, "HOG_HOST", ""), int(getattr(self.config, "HOG_PORT", PORT))
+
+    def discover(self, port):
+        """Ask the network where hog is; (address, TCP port) or None."""
+        targets = ["255.255.255.255"]
+        try:
+            address, mask = self.wlan.ifconfig()[:2]
+            parts = [int(a) | (~int(m) & 255) for a, m in zip(address.split("."), mask.split("."))]
+            targets.append(".".join(str(part) for part in parts))   # this network's own broadcast address
+        except Exception:  # noqa: BLE001
+            pass
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            try:
+                sock.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_BROADCAST", 0x20), 1)
+            except Exception:  # noqa: BLE001
+                pass
+            sock.settimeout(1.0)
+            for _ in range(3):
+                for target in targets:
+                    try:
+                        sock.sendto(b"HOG?", (target, port))
+                    except OSError:
+                        continue
+                try:
+                    data, peer = sock.recvfrom(16)
+                except OSError:
+                    continue
+                if data[:4] == b"HOG!" and len(data) >= 6:
+                    return peer[0], struct.unpack("<H", data[4:6])[0]
+        finally:
+            sock.close()
+        return None
+
+    def open(self, target):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(8)
+        try:
+            sock.connect(socket.getaddrinfo(target[0], target[1])[0][-1])
+        except OSError:
+            sock.close()
+            raise
+        return sock
+
+    # power
+    def sleep(self, minutes):
+        """Off until the RTC's alarm or a button. On USB power the badge cannot switch
+        itself off: the wait happens here, and a reset starts the app as a wake would."""
+        try:
+            self.wlan.disconnect()
+            self.wlan.active(False)
+        except Exception:  # noqa: BLE001
+            pass
+        self.display.led(0)
+        self.badger2040.sleep_for(max(1, minutes))
+        self.machine.reset()
+
+
+def main():
+    Badge(Hardware()).run()
+
+
+# The launcher starts an app by importing it. A bench check imports this file
+# without starting it by putting "hog_badge_import_only" into sys.modules first.
+if sys.implementation.name == "micropython" and "hog_badge_import_only" not in sys.modules:
+    main()

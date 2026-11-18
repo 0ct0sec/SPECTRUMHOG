@@ -1,0 +1,920 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""What the Badger 2040 W shows and what its five buttons do.
+
+The badge is a second head on a running session. hog draws its picture
+here, 296x128 in black and white, from the engine's state, and turns the
+badge's buttons into the commands the terminal's keys post. The badge only
+shows the picture and reports the buttons (badger/spectrumhog.py).
+
+UP and DOWN change one value or move one selection; A chooses which value,
+or opens what is selected; B is the view's own action; C is the menu. The
+bottom row names A, B and C above the buttons themselves.
+"""
+from __future__ import annotations
+
+import math
+import socket
+import threading
+import time
+from collections import deque
+from functools import lru_cache
+from types import SimpleNamespace
+
+import numpy as np
+
+from . import aircraft_map_data, aircraft_view, badge_proto as bp, widgets
+from .badge_canvas import BLACK, CELL_H, CELL_W, WHITE, WIDTH, Canvas, fit, text_width
+
+# Layout, in pixels.
+BAR_H = 9                           # top bar, rows 0..8
+TITLE_Y = 10                        # frame title text, on the frame's top border
+FRAME_Y, FRAME_H = 13, 103          # the double-line frame: rows 13..115
+IN_X, IN_R = 5, 291                 # interior columns 5..290
+IN_Y, IN_B = 19, 112                # interior rows 19..111
+IN_W = IN_R - IN_X
+KEYS_Y, KEYS_H = 118, 10            # soft-key bar, rows 118..127
+KEY_CENTRES = (41, 147, 253)        # the middles of buttons A, B and C
+PLOT_X, PLOT_W = 34, 256            # every plot: after the level axis, to the frame
+TEXT_COLUMNS = IN_W // CELL_W       # 47
+LIST_PITCH = CELL_H + 1             # table rows keep a pixel between them
+
+WF_ROW_PX = 2                       # a waterfall row's height
+WF_ROWS = 24                        # rows kept
+INTERVALS = (1.0, 2.0, 5.0, 15.0, 60.0)
+SLEEPS = (0, 1, 5, 15, 60)          # minutes asleep between frames; 0 stays connected
+RANGES_NM = (10, 25, 50, 100, 200)
+NOTE_S = 6.0
+LINES_PER_PAGE = (IN_B - IN_Y) // CELL_H
+
+_FIELDS = (
+    "profile", "receiver_profiles", "receiver_status", "mode", "band", "connected", "device", "error",
+    "centre_mhz", "gain", "gain_values", "rf_gain_index", "paused", "peak_hold",
+    "pano", "pano_peak", "pano_f0", "pano_f1", "live", "live_peak", "live_f0", "live_f1",
+    "frames_per_s", "sweeps_per_s", "fm_status", "fm_seeking", "fm_snr_db", "fm_volume", "fm_muted",
+    "voice_squelch_db", "voice_squelch_open", "fm_rds", "voice_tone_hz", "voice_tone_last_hz", "rf_denoise",
+    "aircraft_snapshot", "aircraft_status", "aircraft_error", "aircraft_receiver", "aircraft_listen",
+    "aircraft_comms_mhz", "aircraft_scan", "aircraft_scan_holding", "aircraft_scan_position",
+    "aircraft_scan_total", "aircraft_scan_hits")
+_FOCUS = {"spectrum": ("tune", "jump", "gain"),
+          "audio": ("tune", "jump", "volume", "squelch"),
+          "airband": ("channel", "fine", "volume", "squelch")}
+_MODE_TITLES = {"PANO": "PANORAMA", "LIVE": "LIVE", "FM": "FM AUDIO", "NFM": "NFM VOICE", "AM": "AM VOICE",
+                "ADSB": "ADS-B", "WIFI": "WI-FI", "BLE": "BLUETOOTH", "VTX": "ANALOG VIDEO"}
+
+
+def mhz_text(mhz: float, digits: int = 3) -> str:
+    """A frequency with at least kHz, and more when the channel needs it (8.33 kHz airband)."""
+    text = ("%.6f" % mhz).rstrip("0")
+    if len(text.split(".")[-1]) < digits:
+        text = "%.*f" % (digits, mhz)
+    return text
+
+
+def gain_text(snap) -> str:
+    index = snap.gain if snap.gain is not None else snap.rf_gain_index
+    if index is None:
+        return "AGC"
+    value = "%.1f dB" % (snap.gain_values[index] / 10) if 0 <= index < len(snap.gain_values) else "%d" % index
+    return "%s %s" % ("gain" if snap.gain is not None else "auto", value)
+
+
+def view_kind(snap) -> str:
+    if snap.mode in ("PANO", "LIVE"):
+        return "spectrum"
+    if snap.mode in ("FM", "NFM", "AM"):
+        return "audio"
+    if snap.mode == "ADSB":
+        return "airband" if snap.aircraft_listen else "aircraft"
+    return "other"
+
+
+def wrap(text: str, columns: int) -> list:
+    lines, line = [], ""
+    for word in str(text).split():
+        if line and len(line) + 1 + len(word) > columns:
+            lines.append(line)
+            line = word
+        else:
+            line = (line + " " + word) if line else word
+        while len(line) > columns:
+            lines.append(line[:columns])
+            line = line[columns:]
+    return lines + ([line] if line else [])
+
+
+@lru_cache(maxsize=4)
+def _basemap(receiver, range_nm: int):
+    """Coasts, borders and rivers around the receiver as picture points, and the places to name.
+
+    Offsets use the local tangent plane, good to a pixel at these ranges.
+    The result is cached: the geography does not move, and only the
+    receiver's rounded position and the range select it.
+    """
+    lat0, lon0 = receiver
+    scale = (IN_B - IN_Y - 4) / 2 / range_nm            # pixels per nautical mile
+    half_w = IN_W / 2 / scale
+    data = aircraft_map_data.nearby(receiver, max(range_nm, half_w) + 5)
+    east_per_degree = 60.0 * math.cos(math.radians(lat0))
+    points = set()
+    cx, cy = (IN_X + IN_R) // 2, (IN_Y + IN_B) // 2
+    for feature in data.polylines:
+        coast = feature.kind in ("coast", "lake")
+        previous = None
+        for lat, lon in feature.points:
+            x = cx + ((lon - lon0 + 180) % 360 - 180) * east_per_degree * scale
+            y = cy - (lat - lat0) * 60.0 * scale
+            current = (x, y)
+            if previous is not None and (IN_X <= x < IN_R or IN_X <= previous[0] < IN_R) \
+                    and (IN_Y <= y < IN_B or IN_Y <= previous[1] < IN_B):
+                steps = int(max(abs(x - previous[0]), abs(y - previous[1]), 1))
+                if steps < 2 * WIDTH:
+                    for step in range(steps + 1):
+                        px = int(round(previous[0] + (x - previous[0]) * step / steps))
+                        py = int(round(previous[1] + (y - previous[1]) * step / steps))
+                        # A coast is a solid line; borders and rivers are dotted.
+                        if IN_X <= px < IN_R and IN_Y <= py < IN_B and (coast or (px + py) % 2 == 0):
+                            points.add((px, py))
+            previous = current
+    places = []
+    for landmark in data.landmarks:
+        x = cx + ((landmark.lon - lon0 + 180) % 360 - 180) * east_per_degree * scale
+        y = cy - (landmark.lat - lat0) * 60.0 * scale
+        if IN_X + 2 <= x < IN_R - 2 and IN_Y + 2 <= y < IN_B - 2 and landmark.name:
+            places.append((int(round(x)), int(round(y)), landmark.name))
+    return tuple(points), tuple(places[:24]), scale
+
+
+class BadgeHead:
+    """The badge's view of the session: its picture, its selection, its buttons."""
+
+    def __init__(self, engine, state, lock, *, receiver=None):
+        self.engine, self.state, self.lock = engine, state, lock
+        self._receiver = receiver               # callable: the receiver's (lat, lon) or None
+        self.interval_s = 2.0
+        self.sleep_min = 0
+        self.invert = False
+        self.full_refresh = False               # the next frame is to clear the ghosting
+        self.menu = None                        # highlighted menu row while the menu is open
+        self.menu_scroll = 0
+        self.overlay = None                     # "detail" or "info"
+        self.overlay_scroll = 0
+        self.focus = {name: 0 for name in _FOCUS}
+        self.map = False
+        self.range_index = 2
+        self.selected = None                    # the highlighted aircraft's address
+        self.list_scroll = 0
+        self.rows = deque(maxlen=WF_ROWS)       # waterfall: (levels at PLOT_W, monotonic time)
+        self.pending = None                     # acknowledgement of the last command posted
+        self.note, self._note_until = "", 0.0
+        self.link = {}                          # what the server knows about the badge
+        self.clock = lambda: time.strftime("%H:%M")
+        self._tap_lock = threading.Lock()
+        self._held = None                       # strongest levels since the last frame
+        self._wf_key = None
+        self._lo, self._hi, self._snap_range = -70.0, 0.0, 3
+        self._repeats = 0
+        taps = getattr(engine, "row_taps", None)
+        if taps is not None:
+            taps.append(self._row)
+
+    def close(self):
+        taps = getattr(self.engine, "row_taps", None)
+        if taps is not None and self._row in taps:
+            taps.remove(self._row)
+
+    # ---------------------------------------------------------------- data
+    def _row(self, row, acquired_at):
+        """Engine thread, state lock held: keep the strongest level of every column."""
+        reduced = widgets.resample_max(row, PLOT_W)
+        with self._tap_lock:
+            if self._held is None or len(self._held) != len(reduced):
+                self._held = reduced
+            else:
+                np.fmax(self._held, reduced, out=self._held)
+
+    def snapshot(self):
+        with self.lock:
+            snap = SimpleNamespace(**{name: getattr(self.state, name) for name in _FIELDS})
+        try:
+            snap.position = self._receiver() if self._receiver is not None else snap.aircraft_receiver
+        except Exception:  # noqa: BLE001 - a position source must not stop the picture
+            snap.position = snap.aircraft_receiver
+        return snap
+
+    def say(self, text):
+        self.note, self._note_until = text, time.monotonic() + NOTE_S
+
+    def _post(self, command, *args):
+        self.pending = self.engine.post(command, *args)
+
+    def _range(self, data, peak):
+        """The level range of the plot: hog's autoscale, eased faster for a slow display."""
+        finite = data[np.isfinite(data)]
+        if not len(finite):
+            return self._lo, self._hi
+        floor, top = float(np.percentile(finite, 8)), float(finite.max())
+        if peak is not None:
+            held = peak[np.isfinite(peak)]
+            if len(held):
+                top = max(top, float(held.max()))
+        lo = floor - 6.0
+        hi = max(top + 8.0, lo + 30.0)
+        if self._snap_range > 0:
+            self._snap_range -= 1
+            self._lo, self._hi = lo, hi
+        else:
+            self._lo = min(0.5 * self._lo + 0.5 * lo, floor - 1.0)
+            self._hi = max(0.5 * self._hi + 0.5 * hi, top + 1.0)
+        return self._lo, self._hi
+
+    def _spectrum_data(self, snap):
+        if snap.mode in ("PANO", "WIFI"):
+            return snap.pano, snap.pano_peak, snap.pano_f0, snap.pano_f1
+        return snap.live, snap.live_peak, snap.live_f0, snap.live_f1
+
+    def _take_row(self, snap, f0, f1, now):
+        """Move what was received since the last frame into the waterfall."""
+        key = (snap.mode if snap.mode != "WIFI" else "PANO", snap.band if snap.mode == "PANO" else "",
+               round(f0, 6), round(f1, 6))
+        with self._tap_lock:
+            held, self._held = self._held, None
+        if key != self._wf_key:
+            self._wf_key = key
+            self.rows.clear()
+            self._snap_range = 3
+            return                              # those levels may belong to the previous span
+        if held is not None and not snap.paused:
+            self.rows.appendleft((held, now))
+
+    def aircraft_rows(self, snap):
+        return aircraft_view.rows(snap.aircraft_snapshot, receiver=snap.position)
+
+    # ---------------------------------------------------------------- keys
+    def key(self, button, kind=bp.PRESS, count=1):
+        """One button event from the badge."""
+        try:
+            self._key(button, kind)
+        except Exception as exc:  # noqa: BLE001 - a button that cannot be applied is said, not fatal
+            self.say("%s: %s" % (type(exc).__name__, exc))
+
+    def _key(self, button, kind):
+        self._repeats = self._repeats + 1 if kind == bp.REPEAT else 0
+        snap = self.snapshot()
+        if kind == bp.LONG:
+            if button == bp.BUTTON_C:
+                self.menu, self.overlay = None, None
+                self.full_refresh = True
+                self.say("Display refreshed")
+            return
+        if self.menu is not None:
+            self._menu_key(button, snap)
+        elif self.overlay is not None:
+            self._overlay_key(button, snap)
+        elif button == bp.BUTTON_C:
+            self.menu, self.menu_scroll = 0, 0
+        else:
+            getattr(self, "_key_" + view_kind(snap))(button, snap)
+
+    def _steps(self) -> int:
+        """A held button moves faster: single steps, then fives, then twenty-fives."""
+        return 1 if self._repeats < 4 else 5 if self._repeats < 10 else 25
+
+    def _focus_name(self, kind, snap) -> str:
+        names = _FOCUS[kind]
+        if kind == "audio" and snap.mode == "FM":
+            names = names[:3]                   # broadcast FM has no squelch
+        self.focus[kind] %= len(names)
+        return names[self.focus[kind]]
+
+    def _cycle_focus(self, kind, snap):
+        self.focus[kind] += 1
+        self._focus_name(kind, snap)
+
+    def _volume(self, up):
+        self._post("fm_volume", 0.1 if up else -0.1)
+
+    def _key_spectrum(self, button, snap):
+        if button == bp.BUTTON_A:
+            self._cycle_focus("spectrum", snap)
+        elif button == bp.BUTTON_B:
+            self._post("mode", "LIVE" if snap.mode == "PANO" else "PANO")
+        elif button in (bp.BUTTON_UP, bp.BUTTON_DOWN):
+            up = button == bp.BUTTON_UP
+            focus = self._focus_name("spectrum", snap)
+            if focus == "tune":
+                for _ in range(self._steps()):
+                    self._post("control", "RIGHT" if up else "LEFT")
+            elif focus == "jump" and snap.mode == "PANO":
+                names = tuple(snap.profile.bands)
+                index = names.index(snap.band) if snap.band in names else 0
+                self._post("band", names[(index + (1 if up else -1)) % len(names)])
+            elif focus == "jump":
+                self._post("control", "PGDN" if up else "PGUP")
+            else:
+                self._post("control", "G" if up else "g")
+
+    def _key_audio(self, button, snap):
+        if button == bp.BUTTON_A:
+            self._cycle_focus("audio", snap)
+        elif button == bp.BUTTON_B:
+            if snap.mode == "FM":
+                self._post("fm_seek_stop") if snap.fm_seeking else self._post("fm_seek", 1)
+            else:
+                self._post("fm_mute")
+        elif button in (bp.BUTTON_UP, bp.BUTTON_DOWN):
+            up = button == bp.BUTTON_UP
+            focus = self._focus_name("audio", snap)
+            if focus == "tune":
+                for _ in range(min(self._steps(), 5)):
+                    self._post("control", "RIGHT" if up else "LEFT")
+            elif focus == "jump":
+                self._post("control", "PGDN" if up else "PGUP")
+            elif focus == "volume":
+                self._volume(up)
+            else:
+                self._post("voice_squelch", 1.0 if up else -1.0)
+
+    def _key_airband(self, button, snap):
+        if button == bp.BUTTON_A:
+            self._cycle_focus("airband", snap)
+        elif button == bp.BUTTON_B:
+            self._post("aircraft_scan_next" if snap.aircraft_scan and snap.aircraft_scan_holding else "aircraft_scan")
+        elif button in (bp.BUTTON_UP, bp.BUTTON_DOWN):
+            up = button == bp.BUTTON_UP
+            focus = self._focus_name("airband", snap)
+            if focus == "channel":
+                self._post("aircraft_comms_step", "RIGHT" if up else "LEFT")
+            elif focus == "fine":
+                self._post("aircraft_comms_step", "UP" if up else "DOWN")
+            elif focus == "volume":
+                self._volume(up)
+            else:
+                self._post("voice_squelch", 1.0 if up else -1.0)
+
+    def _select(self, rows, delta):
+        """Move the highlighted aircraft; it is an address, so it follows its aircraft."""
+        if not rows:
+            self.selected = None
+            return
+        addresses = [str(row.get("hex", "")) for row in rows]
+        index = addresses.index(self.selected) if self.selected in addresses else 0
+        self.selected = addresses[max(0, min(len(rows) - 1, index + delta))]
+
+    def _key_aircraft(self, button, snap):
+        rows = self.aircraft_rows(snap)
+        if button in (bp.BUTTON_UP, bp.BUTTON_DOWN):
+            self._select(rows, (-1 if button == bp.BUTTON_UP else 1) * self._steps())
+        elif button == bp.BUTTON_A:
+            self._select(rows, 0)
+            if self.selected is not None:
+                self.overlay, self.overlay_scroll = "detail", 0
+        elif button == bp.BUTTON_B:
+            if not self.map and snap.position is None:
+                self.say("The map needs the receiver's position")
+            else:
+                self.map = not self.map
+
+    def _key_other(self, button, snap):
+        pass                                    # only the menu acts here
+
+    def _overlay_key(self, button, snap):
+        if button == bp.BUTTON_UP:
+            self.overlay_scroll = max(0, self.overlay_scroll - 4)
+        elif button == bp.BUTTON_DOWN:
+            self.overlay_scroll += 4
+        else:
+            self.overlay = None
+
+    # ---------------------------------------------------------------- menu
+    def menu_items(self, snap) -> list:
+        """(label, action, active) rows; active is None for a row that is not a switch."""
+        available = set(snap.profile.modes)
+        for profile in snap.receiver_profiles or ():
+            available |= set(profile.modes)
+        items = [(label, ("mode", mode), snap.mode == mode)
+                 for label, mode in (("Spectrum", "LIVE"), ("Panorama", "PANO"), ("FM radio", "FM"),
+                                     ("AM voice", "AM"), ("NFM voice", "NFM"), ("Aircraft", "ADSB"))
+                 if mode in available]
+        if snap.mode == "ADSB":
+            items.append(("Airband listening", ("listen",), bool(snap.aircraft_listen)))
+            items.append(("Map range %d NM" % RANGES_NM[self.range_index], ("range",), None))
+        if view_kind(snap) in ("spectrum", "audio"):
+            items.append(("Peak hold", ("peak",), bool(snap.peak_hold)))
+            items.append(("Automatic gain", ("auto",), snap.gain is None))
+        if "FM" in available:
+            items.append(("Mute the uConsole", ("mute",), bool(snap.fm_muted)))
+        items += [
+            ("Pause", ("pause",), bool(snap.paused)),
+            ("Picture every %s" % self._interval_text(), ("interval",), None),
+            ("Sleep between pictures: %s" % ("%d min" % self.sleep_min if self.sleep_min else "off"),
+             ("sleep",), None),
+            ("White background", ("invert",), self.invert),
+            ("Refresh the display", ("full",), None),
+            ("About the link", ("info",), None),
+        ]
+        return items
+
+    def _interval_text(self) -> str:
+        return "%g s" % self.interval_s if self.interval_s < 60 else "%g min" % (self.interval_s / 60)
+
+    def _menu_key(self, button, snap):
+        items = self.menu_items(snap)
+        self.menu = min(self.menu, len(items) - 1)
+        if button in (bp.BUTTON_B, bp.BUTTON_C):
+            self.menu = None
+            return
+        if button in (bp.BUTTON_UP, bp.BUTTON_DOWN):
+            self.menu = (self.menu + (-1 if button == bp.BUTTON_UP else 1)) % len(items)
+            return
+        action = items[self.menu][1]
+        name = action[0]
+        if name == "mode":
+            self._post("mode", action[1])
+            self.menu = None
+        elif name == "listen":
+            self._post("aircraft_listen", not snap.aircraft_listen)
+            self.menu = None
+        elif name == "range":
+            self.range_index = (self.range_index + 1) % len(RANGES_NM)
+        elif name == "peak":
+            self._post("control", "p")
+        elif name == "auto":
+            self._post("gain", None)
+        elif name == "mute":
+            self._post("fm_mute")
+        elif name == "pause":
+            self._post("control", "SPACE")
+        elif name == "interval":
+            self.interval_s = INTERVALS[(INTERVALS.index(self.interval_s) + 1) % len(INTERVALS)
+                                        if self.interval_s in INTERVALS else 1]
+        elif name == "sleep":
+            self.sleep_min = SLEEPS[(SLEEPS.index(self.sleep_min) + 1) % len(SLEEPS) if self.sleep_min in SLEEPS else 0]
+        elif name == "invert":
+            self.invert = not self.invert
+            self.full_refresh = True
+        elif name == "full":
+            self.full_refresh = True
+            self.menu = None
+        elif name == "info":
+            self.menu, self.overlay, self.overlay_scroll = None, "info", 0
+
+    # ------------------------------------------------------------- drawing
+    def frame(self, now=None) -> np.ndarray:
+        """The picture to show now: rows by columns of 0 (black) and 1 (white)."""
+        now = time.monotonic() if now is None else now
+        snap = self.snapshot()
+        c = Canvas()
+        try:
+            keys = getattr(self, "_draw_" + view_kind(snap))(c, snap, now)
+            if self.menu is not None:
+                self._draw_menu(c, snap)
+                keys = ("choose", "back", "close")
+            elif self.overlay == "detail":
+                keys = self._draw_detail(c, snap) or keys
+            elif self.overlay == "info":
+                self._draw_info(c, snap)
+                keys = ("close", "close", "close")
+        except Exception as exc:  # noqa: BLE001 - a view that cannot draw says so; the link stays up
+            c = Canvas()
+            self._frame(c, "BADGE VIEW FAILED")
+            self._message(c, "%s: %s" % (type(exc).__name__, exc))
+            self.menu = self.overlay = None
+            keys = ("", "", "menu")
+        self._draw_bars(c, snap, keys, now)
+        return c.levels(self.invert)
+
+    def _draw_bars(self, c, snap, keys, now):
+        c.fill(0, 0, WIDTH, BAR_H, WHITE)
+        clock = self.clock()
+        c.text_right(WIDTH - 3, 1, clock, BLACK)
+        room = WIDTH - 6 - text_width(clock) - 2 * CELL_W
+        if self.note and now < self._note_until:
+            text = self.note
+        elif snap.error:
+            text = "! " + str(snap.error)
+        elif not snap.connected:
+            text = "SPECTRUMHOG  connecting to the radio"
+        else:
+            text = "SPECTRUMHOG  " + self._status(snap)
+        c.text(3, 1, fit(_ascii(text), room), BLACK)
+        c.fill(0, KEYS_Y, WIDTH, KEYS_H, WHITE)
+        for index, label in enumerate(keys):
+            if label:
+                text = "%s %s" % ("ABC"[index], label)
+                c.text(KEY_CENTRES[index] - text_width(text) // 2, KEYS_Y + 1, text, BLACK)
+
+    def _status(self, snap) -> str:
+        kind = view_kind(snap)
+        if kind in ("audio", "airband"):
+            return str(snap.fm_status or "")
+        if kind == "aircraft":
+            return str(snap.aircraft_error or snap.aircraft_status or "")
+        if kind == "spectrum":
+            if snap.paused:
+                return "PAUSED"
+            rate = snap.sweeps_per_s if snap.mode == "PANO" else snap.frames_per_s
+            name = {"aiov2": "AIO v2", "c5": "C5", "ac1200": "AC1200", "mediatek": "AC1200"}.get(snap.profile.key, "")
+            return ("%s  %.0f %s" % (name, rate, "sweeps/s" if snap.mode == "PANO" else "fps")) if rate else name
+        return ""
+
+    def _frame(self, c, title, right=""):
+        c.frame(0, FRAME_Y, WIDTH, FRAME_H)
+        end = c.text(8, TITLE_Y, " %s " % fit(title, WIDTH - 40), WHITE, BLACK)
+        if right and end + text_width(right) + 3 * CELL_W <= WIDTH - 8:
+            c.text_right(WIDTH - 8, TITLE_Y, " %s " % right, WHITE, BLACK)
+
+    def _message(self, c, text, y0=IN_Y, y1=IN_B):
+        lines = wrap(text, TEXT_COLUMNS - 2)[:(y1 - y0) // CELL_H]
+        top = y0 + ((y1 - y0) - len(lines) * CELL_H) // 2
+        for index, line in enumerate(lines):
+            c.text_centre(IN_X, IN_W, top + index * CELL_H, _ascii(line))
+
+    # ............................................................ spectrum
+    def _plot(self, c, snap, y, h, lo, hi, cols, peak_cols, f0, f1, labels=True):
+        """Bars for the levels, a line for the held peaks, a dotted grid every 10 dB."""
+        span = hi - lo
+        c.vline(PLOT_X - 2, y, h, WHITE)
+        last_label = None
+        for db in range(int(math.ceil(lo / 10.0)) * 10, int(hi) + 1, 10) if labels else ():
+            row = y + h - 1 - int(round((db - lo) / span * (h - 1)))
+            if y <= row < y + h:
+                c.dotted_h(PLOT_X, row, PLOT_W, WHITE, 4)
+                if (last_label is None or last_label - row >= CELL_H) and row - 3 >= y - 2:
+                    c.text_right(PLOT_X - 4, row - 3, "%d" % db)
+                    last_label = row
+        if f1 > f0 and f0 <= snap.centre_mhz <= f1:
+            c.dotted_v(PLOT_X + int((snap.centre_mhz - f0) / (f1 - f0) * (PLOT_W - 1)), y, h, WHITE, 2)
+        level = np.clip((np.nan_to_num(cols, nan=lo) - lo) / span, 0.0, 1.0)
+        heights = np.where(np.isfinite(cols), np.maximum(1, np.round(level * h)), 0).astype(int)
+        area = np.arange(h, 0, -1)[:, None] <= heights[None, :]
+        box = c.tone[y:y + h, PLOT_X:PLOT_X + PLOT_W]
+        # The body of a bar is grey and its top white: the trace reads as a
+        # line over a shaded floor instead of a white block.
+        body = area & (np.arange(h, 0, -1)[:, None] < heights[None, :])
+        box[body] = 0.5
+        c.dither[y:y + h, PLOT_X:PLOT_X + PLOT_W][body] = True
+        top = area & ~body
+        box[top] = WHITE
+        c.dither[y:y + h, PLOT_X:PLOT_X + PLOT_W][top] = False
+        if peak_cols is not None:
+            held = np.clip((np.nan_to_num(peak_cols, nan=lo) - lo) / span, 0.0, 1.0)
+            rows = y + h - np.maximum(1, np.round(held * h)).astype(int)
+            for column in np.nonzero(np.isfinite(peak_cols))[0][::2]:      # every other column: a dotted line
+                if rows[column] < y + h - heights[column]:
+                    c.pixel(PLOT_X + int(column), int(rows[column]), WHITE)
+
+    def _axis(self, c, snap, y, f0, f1, cols):
+        """The frequency axis under a plot: ticks, their MHz, the tuned frequency and the peak."""
+        c.hline(PLOT_X - 2, y, PLOT_W + 2, WHITE)
+        if not f1 > f0:
+            return
+        decimals, ticks = widgets.axis_ticks(f0, f1, 5)
+        if all(float(tick).is_integer() for tick in ticks):
+            decimals = 0                        # 2425, not 2425.0
+        end = PLOT_X - 2
+        c.text(IN_X, y + 4, "MHz")
+        for tick in ticks:
+            x = PLOT_X + int(round((tick - f0) / (f1 - f0) * (PLOT_W - 1)))
+            c.vline(x, y + 1, 2, WHITE)
+            label = "%.*f" % (decimals, tick)
+            start = min(max(x - text_width(label) // 2, PLOT_X), PLOT_X + PLOT_W - text_width(label))
+            if start >= end + CELL_W:
+                c.text(start, y + 4, label)
+                end = start + text_width(label)
+        if f0 <= snap.centre_mhz <= f1:
+            x = PLOT_X + int((snap.centre_mhz - f0) / (f1 - f0) * (PLOT_W - 1))
+            for row in range(3):                # a solid triangle under the tuned frequency
+                c.hline(x - row, y + 1 + row, 2 * row + 1, WHITE)
+
+    def _waterfall(self, c, y, h, lo, hi, now, ages=True):
+        """Rows of the strongest levels between pictures, newest on top."""
+        count = min(len(self.rows), h // WF_ROW_PX)
+        if not count:
+            return
+        # The floor sits a little above `lo`: lift it out, so quiet spectrum
+        # is black and only what stands above the noise is drawn.
+        low, high = lo + 9.0, hi - 6.0
+        tones = np.zeros((count * WF_ROW_PX, PLOT_W), dtype=np.float32)
+        for index in range(count):
+            levels = self.rows[index][0]
+            tone = np.clip((np.nan_to_num(levels, nan=low) - low) / max(1.0, high - low), 0.0, 1.0)
+            tones[index * WF_ROW_PX:(index + 1) * WF_ROW_PX] = tone[:PLOT_W]
+        c.image(PLOT_X, y, tones)
+        if ages:
+            c.text(IN_X, y, "now")
+            age = now - self.rows[count - 1][1]
+            if count * WF_ROW_PX >= 2 * CELL_H + 2 and age >= 1:
+                c.text(IN_X, y + count * WF_ROW_PX - CELL_H + 1,
+                       "%ds" % round(age) if age < 100 else "%dm" % round(age / 60))
+
+    def _draw_spectrum(self, c, snap, now):
+        data, peak, f0, f1 = self._spectrum_data(snap)
+        focus = self._focus_name("spectrum", snap)
+        focus_label = {"tune": "tune", "jump": "band" if snap.mode == "PANO" else "jump", "gain": "gain"}[focus]
+        keys = ("▲▼ " + focus_label, "live" if snap.mode == "PANO" else "pano", "menu")
+        title = "%s %s MHz" % (_MODE_TITLES.get(snap.mode, snap.mode), mhz_text(snap.centre_mhz))
+        self._frame(c, title, gain_text(snap) + ("  peak" if snap.peak_hold else ""))
+        self._take_row(snap, f0, f1, now)
+        if data is None or not len(data):
+            self._message(c, "waiting for the radio..." if snap.connected else
+                          str(snap.error or "connecting to the radio..."))
+            return keys
+        peak = peak if snap.peak_hold and peak is not None and len(peak) == len(data) else None
+        lo, hi = self._range(data, peak)
+        cols = widgets.resample_max(data, PLOT_W)
+        peak_cols = widgets.resample_max(peak, PLOT_W) if peak is not None else None
+        self._plot(c, snap, 20, 38, lo, hi, cols, peak_cols, f0, f1)
+        self._axis(c, snap, 58, f0, f1, cols)
+        c.rule(0, 74, WIDTH)
+        label = " WATERFALL  %g-%g MHz " % (f0, f1)
+        end = c.text(8, 71, label, WHITE, BLACK)
+        if f1 > f0 and f0 <= snap.centre_mhz <= f1:
+            index = min(len(data) - 1, max(0, int((snap.centre_mhz - f0) / (f1 - f0) * len(data))))
+            if np.isfinite(data[index]):
+                readout = " %+.0f dB " % data[index]
+                if peak is not None and np.isfinite(peak[index]):
+                    readout = " %+.0f dB  pk %+.0f " % (data[index], peak[index])
+                if end + text_width(readout) + CELL_W <= WIDTH - 8:
+                    c.text_right(WIDTH - 8, 71, readout, WHITE, BLACK)
+        self._waterfall(c, 80, IN_B - 80, lo, hi, now)
+        return keys
+
+    # ............................................................... audio
+    def _draw_audio(self, c, snap, now):
+        focus = self._focus_name("audio", snap)
+        keys = ("▲▼ " + focus,
+                ("stop" if snap.fm_seeking else "seek") if snap.mode == "FM" else
+                ("unmute" if snap.fm_muted else "mute"), "menu")
+        self._frame(c, _MODE_TITLES.get(snap.mode, snap.mode), self._volume_text(snap))
+        station = snap.fm_rds
+        name = ""
+        lines = []
+        if snap.mode == "FM":
+            if station is not None:
+                name = (station.ps or station.ps_partial or "").strip()
+                if station.rt:
+                    lines += wrap(_ascii(station.rt), TEXT_COLUMNS)[:2]
+            if snap.fm_seeking:
+                lines.insert(0, "Seeking...")
+        else:
+            name = "OPEN" if snap.voice_squelch_open else "closed"
+            tone = snap.voice_tone_hz or snap.voice_tone_last_hz
+            lines.append("squelch %.0f dB%s%s" % (snap.voice_squelch_db, "  tone %.1f Hz" % tone if tone else "",
+                                                  "  denoise" if snap.rf_denoise else ""))
+        self._audio_panel(c, snap, mhz_text(snap.centre_mhz), name, lines, now)
+        return keys
+
+    def _volume_text(self, snap) -> str:
+        return "MUTED" if snap.fm_muted else "volume %d%%" % round(snap.fm_volume * 100)
+
+    def _audio_panel(self, c, snap, frequency, name, lines, now):
+        """The tuned channel in large digits, what is known about it, and its spectrum."""
+        scale = 3 if len(frequency) <= 7 else 2
+        end = c.text(IN_X + 3, 22, frequency, scale=scale)
+        c.text(end + 3, 22 + CELL_H * (scale - 1), "MHz")
+        if name:
+            c.text_right(IN_R - 3, 22, fit(_ascii(name), 96, 2), scale=2)
+        snr = snap.fm_snr_db
+        if snr is not None and math.isfinite(snr):
+            c.text_right(IN_R - 3, 40, "SNR %.0f dB" % snr)
+        y = 49
+        for line in lines[:2]:
+            c.text(IN_X + 3, y, fit(line, IN_W - 6))
+            y += CELL_H + 1
+        data, peak, f0, f1 = self._spectrum_data(snap)
+        self._take_row(snap, f0, f1, now)
+        top = 70
+        c.rule(0, top, WIDTH)
+        if data is None or not len(data):
+            return
+        lo, hi = self._range(data, None)
+        self._plot(c, snap, top + 5, 20, lo, hi, widgets.resample_max(data, PLOT_W), None, f0, f1, labels=False)
+        c.text(IN_X, top + 6, "dB")
+        c.text(IN_X, top + 6 + CELL_H, "%4.0f" % hi, maxw=PLOT_X - IN_X - 4)
+        self._waterfall(c, top + 27, IN_B - (top + 27), lo, hi, now, ages=False)
+
+    def _draw_airband(self, c, snap, now):
+        focus = self._focus_name("airband", snap)
+        label = {"channel": "25 kHz", "fine": "8.33 kHz"}.get(focus, focus)
+        scanning = snap.aircraft_scan
+        keys = ("▲▼ " + label, ("next" if snap.aircraft_scan_holding else "stop") if scanning else "scan", "menu")
+        self._frame(c, "AIRBAND AM", self._volume_text(snap))
+        lines = ["squelch %.0f dB%s" % (snap.voice_squelch_db, "  denoise" if snap.rf_denoise else "")]
+        if scanning and snap.aircraft_scan_total:
+            lines[0] += "  scan %d/%d" % (snap.aircraft_scan_position, snap.aircraft_scan_total)
+        hits = ["%s %+.0f" % (mhz_text(hit[0]), hit[1]) for hit in (snap.aircraft_scan_hits or ())[:4]
+                if len(hit) >= 2]
+        if hits:
+            lines.append("heard " + "  ".join(hits))
+        self._audio_panel(c, snap, mhz_text(snap.aircraft_comms_mhz),
+                          "OPEN" if snap.voice_squelch_open else "closed", lines, now)
+        return keys
+
+    # ............................................................ aircraft
+    @staticmethod
+    def _aircraft_line(row) -> str:
+        altitude = aircraft_view.column_value(row, "alt_baro", 6, "%.0f")
+        if altitude != "--" and len(altitude) < 7:
+            altitude += aircraft_view.trend(row)
+        return "%-6s %-8s %7s %5s %6s %3s %4s" % (
+            aircraft_view.value(row, "hex").upper()[:6], aircraft_view.value(row, "flight")[:8], altitude,
+            aircraft_view.column_value(row, "gs", 5, "%.0f"), aircraft_view.column_value(row, "_range_nm", 6, "%.1f"),
+            aircraft_view.column_value(row, "_bearing_deg", 3, "%.0f"), aircraft_view.column_value(row, "_age", 4, "%.0f"))
+
+    def _draw_aircraft(self, c, snap, now):
+        rows = self.aircraft_rows(snap)
+        addresses = [str(row.get("hex", "")) for row in rows]
+        if self.selected not in addresses:
+            self.selected = addresses[0] if addresses else None
+        messages = snap.aircraft_snapshot.messages if snap.aircraft_snapshot is not None else 0
+        self._frame(c, "ADS-B 1090 MHz", "%d aircraft" % len(rows))
+        keys = ("details", "list" if self.map else "map", "menu")
+        if self.map and snap.position is not None:
+            self._draw_map(c, snap, rows)
+            return keys
+        self.map = False
+        if not rows:
+            # The top bar already carries the decoder's status; say what the empty table means.
+            self._message(c, str(snap.aircraft_error) if snap.aircraft_error else
+                          "No aircraft heard yet." if snap.aircraft_snapshot is not None else
+                          str(snap.aircraft_status or "Starting the aircraft decoder..."))
+            return keys
+        y = IN_Y + 1
+        alerts = [(row, aircraft_view.alert(row)) for row in rows]
+        alerts = [(row, found) for row, found in alerts if found is not None]
+        if alerts:
+            row, (kind, reason) = alerts[0]
+            c.text(IN_X + 1, y, fit("! %s %s: %s" % (kind.upper(), aircraft_view.value(row, "hex").upper(), reason),
+                                    IN_W - 2))
+            y += LIST_PITCH
+        c.text(IN_X + 1 + CELL_W, y, "%-6s %-8s %7s %5s %6s %3s %4s" % (
+            "ICAO", "CALLSIGN", "ALT ft", "GS kt", "RNG NM", "BRG", "AGE"))
+        y += LIST_PITCH + 1
+        visible = (IN_B - LIST_PITCH - y) // LIST_PITCH
+        index = addresses.index(self.selected)
+        self.list_scroll = max(0, min(self.list_scroll, len(rows) - visible))
+        if index < self.list_scroll:
+            self.list_scroll = index
+        if index >= self.list_scroll + visible:
+            self.list_scroll = index - visible + 1
+        for offset, row in enumerate(rows[self.list_scroll:self.list_scroll + visible]):
+            line_y = y + offset * LIST_PITCH
+            chosen = self.list_scroll + offset == index
+            c.text(IN_X + 1, line_y, (">" if chosen else "!" if aircraft_view.alert(row) else " ")
+                   + fit(self._aircraft_line(row), IN_W - CELL_W - 2))
+            if chosen:
+                c.invert(IN_X, line_y - 1, IN_W, LIST_PITCH)
+        c.text(IN_X + 1, IN_B - CELL_H, fit("%d/%d | %d messages%s" % (
+            index + 1, len(rows), messages, "" if snap.position is not None else " | no receiver position"), IN_W - 2))
+        return keys
+
+    def _draw_map(self, c, snap, rows):
+        receiver = (round(snap.position[0], 2), round(snap.position[1], 2))
+        range_nm = RANGES_NM[self.range_index]
+        points, places, scale = _basemap(receiver, range_nm)
+        cx, cy = (IN_X + IN_R) // 2, (IN_Y + IN_B) // 2
+        for x, y in points:
+            c.pixel(x, y, WHITE)
+        for ring in (range_nm, range_nm / 2):
+            c.circle(cx, cy, ring * scale, WHITE, period=3)
+        c.hline(cx - 2, cy, 5, WHITE)
+        c.vline(cx, cy - 2, 5, WHITE)
+        taken = []
+
+        def label(x, y, text, inverse=False):
+            box = (x, y, x + text_width(text), y + CELL_H)
+            if box[0] < IN_X or box[2] > IN_R or box[1] < IN_Y or box[3] > IN_B:
+                return False
+            if any(box[0] < other[2] and other[0] < box[2] and box[1] < other[3] and other[1] < box[3]
+                   for other in taken):
+                return False
+            taken.append(box)
+            c.text(x, y, text, BLACK if inverse else WHITE, WHITE if inverse else BLACK)
+            return True
+
+        label(IN_X + 1, IN_Y + 1, "N↑ %d NM" % range_nm)
+        taken.append((IN_X, IN_B - CELL_H - 1, IN_R, IN_B))       # the selected aircraft's readout
+        east_per_degree = 60.0 * math.cos(math.radians(snap.position[0]))
+        chosen = None
+        marks = []
+        for row in rows:
+            lat, lon = row.get("lat"), row.get("lon")
+            if not aircraft_view.valid_position(lat, lon):
+                continue
+            x = cx + ((lon - snap.position[1] + 180) % 360 - 180) * east_per_degree * scale
+            y = cy - (lat - snap.position[0]) * 60.0 * scale
+            if IN_X + 3 <= x < IN_R - 3 and IN_Y + 3 <= y < IN_B - CELL_H - 4:
+                marks.append((int(round(x)), int(round(y)), row))
+                if str(row.get("hex", "")) == self.selected:
+                    chosen = marks[-1]
+        for x, y, row in marks:
+            self._plane(c, x, y, row.get("track"))
+            taken.append((x - 5, y - 5, x + 6, y + 6))
+        for x, y, row in sorted(marks, key=lambda mark: mark is not chosen):
+            name = aircraft_view.value(row, "flight")
+            name = name if name != "--" else aircraft_view.value(row, "hex").upper()
+            for dx, dy in ((7, -3), (7, 4), (-7 - text_width(name), -3), (7, -11)):
+                if label(x + dx, y + dy, name, inverse=chosen is not None and row is chosen[2]):
+                    break
+        for x, y, name in places:
+            if label(x + 3, y - 3, _ascii(name)[:10]):
+                c.fill(x - 1, y - 1, 2, 2, WHITE)
+        if chosen is not None:
+            row = chosen[2]
+            text = " %s  %s ft  %s kt  %s°  %s NM " % (
+                aircraft_view.value(row, "flight"), aircraft_view.column_value(row, "alt_baro", 6, "%.0f"),
+                aircraft_view.column_value(row, "gs", 5, "%.0f"), aircraft_view.column_value(row, "track", 3, "%.0f"),
+                aircraft_view.column_value(row, "_range_nm", 6, "%.1f"))
+            c.text(IN_X + 1, IN_B - CELL_H, fit(text, IN_W - 2), BLACK, WHITE)
+
+    @staticmethod
+    def _plane(c, x, y, track):
+        """A solid arrowhead along the track; a square for an aircraft that reports none."""
+        if not aircraft_view.number(track):
+            c.fill(x - 2, y - 2, 4, 4, WHITE)
+            c.fill(x - 1, y - 1, 2, 2, BLACK)
+            return
+        angle = math.radians(track)
+        nose = (x + 6 * math.sin(angle), y - 6 * math.cos(angle))
+        wings = [(x + 5 * math.sin(angle + turn), y - 5 * math.cos(angle + turn)) for turn in (2.5, -2.5)]
+        for px in range(x - 7, x + 8):
+            for py in range(y - 7, y + 8):
+                signs = []
+                for (ax, ay), (bx, by) in ((nose, wings[0]), (wings[0], wings[1]), (wings[1], nose)):
+                    signs.append((bx - ax) * (py - ay) - (by - ay) * (px - ax))
+                if all(sign >= -0.5 for sign in signs) or all(sign <= 0.5 for sign in signs):
+                    c.pixel(px, py, WHITE)
+
+    def _draw_other(self, c, snap, now):
+        self._frame(c, _MODE_TITLES.get(snap.mode, snap.mode))
+        self._message(c, "The terminal shows %s. The badge has the spectrum, audio and aircraft views: "
+                         "C opens the menu to choose one." % _MODE_TITLES.get(snap.mode, snap.mode).lower())
+        return ("", "", "menu")
+
+    # ............................................................ overlays
+    def _box(self, c, x, y, w, h, title):
+        c.shade(x + 4, y + 4, w, h)
+        c.fill(x, y, w, h, BLACK)
+        c.frame(x, y, w, h)
+        c.text_centre(x, w, y - 2, " %s " % title, WHITE, BLACK)
+
+    def _draw_menu(self, c, snap):
+        items = self.menu_items(snap)
+        self.menu = min(self.menu, len(items) - 1)
+        visible = 11
+        if self.menu < self.menu_scroll:
+            self.menu_scroll = self.menu
+        if self.menu >= self.menu_scroll + visible:
+            self.menu_scroll = self.menu - visible + 1
+        self.menu_scroll = max(0, min(self.menu_scroll, max(0, len(items) - visible)))
+        w, h = 34 * CELL_W + 12, min(visible, len(items)) * CELL_H + 12
+        x, y = (WIDTH - w) // 2, 12
+        self._box(c, x, y, w, h, "MENU %d/%d" % (self.menu + 1, len(items)))
+        for offset, (label, _, active) in enumerate(items[self.menu_scroll:self.menu_scroll + visible]):
+            chosen = self.menu_scroll + offset == self.menu
+            line_y = y + 6 + offset * CELL_H
+            c.text(x + 6, line_y, "%s%s %s" % (">" if chosen else " ", "*" if active else " ", fit(label, w - 30)))
+            if chosen:
+                c.invert(x + 4, line_y, w - 8, CELL_H)
+
+    def _lines_box(self, c, title, lines):
+        rows = LINES_PER_PAGE - 1
+        self.overlay_scroll = max(0, min(self.overlay_scroll, max(0, len(lines) - rows)))
+        w, h = 46 * CELL_W + 12, rows * CELL_H + 12
+        x, y = (WIDTH - w) // 2, 12
+        more = " %d-%d/%d" % (self.overlay_scroll + 1, min(len(lines), self.overlay_scroll + rows), len(lines)) \
+            if len(lines) > rows else ""
+        self._box(c, x, y, w, h, title + more)
+        for offset, line in enumerate(lines[self.overlay_scroll:self.overlay_scroll + rows]):
+            c.text(x + 6, y + 6 + offset * CELL_H, fit(_ascii(line), w - 12))
+
+    def _draw_detail(self, c, snap):
+        rows = self.aircraft_rows(snap)
+        row = next((row for row in rows if str(row.get("hex", "")) == self.selected), None)
+        lines = aircraft_view.detail_lines(row, 46)
+        self._lines_box(c, "AIRCRAFT", lines)
+        return ("close", "close", "close")
+
+    def _draw_info(self, c, snap):
+        from .app import VERSION                # the app imports this module's users, not the reverse
+        link = self.link
+        lines = [
+            "SPECTRUMHOG %s on %s" % (VERSION, socket.gethostname()),
+            "Badge app %s, firmware %s" % (link.get("app", "?"), link.get("fw", "?")),
+            "Badge address %s" % link.get("peer", "?"),
+            "Wi-Fi signal %s" % ("%d dBm" % link["rssi"] if link.get("rssi") else "not reported"),
+            "Pictures shown %d, last in %s" % (link.get("shown", 0),
+                                               "%.1f s" % (link["shown_ms"] / 1000) if link.get("shown_ms") else "--"),
+            "A picture every %s; sleep %s" % (self._interval_text(),
+                                              "%d min" % self.sleep_min if self.sleep_min else "off"),
+            "Receiver: %s" % (snap.device or snap.profile.key),
+            "UP/DOWN change what A selects. B acts.",
+            "C is the menu; hold C to clear ghosting.",
+            "A and C together leave the app.",
+        ]
+        self._lines_box(c, "LINK", lines)
+
+
+def _ascii(text) -> str:
+    """Text the badge font can draw: unknown characters become a question mark there."""
+    return str(text).replace("–", "-").replace("—", "-").replace("‘", "'").replace("’", "'")

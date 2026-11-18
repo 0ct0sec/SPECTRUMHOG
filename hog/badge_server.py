@@ -1,0 +1,316 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Serve a Badger 2040 W over Wi-Fi: pictures out, button presses in.
+
+One thread beside the engine. It answers the badge's broadcast, accepts its
+TCP connection, and sends the picture badge_views draws: when the picture
+changed and the interval has passed, or at once after a button. A picture
+is sent only after the previous one was reported shown, so a slow display
+or a weak link delays the badge's picture and nothing else: the engine and
+the terminal never wait for a badge.
+"""
+from __future__ import annotations
+
+import select
+import socket
+import struct
+import threading
+import time
+
+import numpy as np
+
+from . import badge_canvas, badge_proto as bp
+
+IDLE_PING_S = 5.0                   # say something this often, so the badge knows the link is up
+SILENCE_S = 30.0                    # a badge that says nothing for this long is gone
+SHOWN_TIMEOUT_S = 40.0              # ... and so is one that never reports a picture shown
+KEY_SETTLE_S = 0.3                  # after the engine applied a button's command: time for new data
+KEY_WAIT_S = 1.5                    # longest wait for the engine before answering a button anyway
+FULL_EVERY_S = 300.0                # fast updates leave ghosts: clear them this often
+FULL_EVERY_FRAMES = 120
+IDLE_BEFORE_SLEEP_S = 60            # a badge allowed to sleep waits this long after its last button
+SETTLE_S = 1.2                      # a button's quick picture is redrawn cleanly this long after the last one
+
+
+class _Badge:
+    """One connected badge."""
+
+    def __init__(self, sock, peer):
+        self.sock, self.peer = sock, peer
+        self.reader = bp.Reader()
+        self.hello = None
+        self.uid = ""
+        self.width, self.height = badge_canvas.WIDTH, badge_canvas.HEIGHT
+        self.compress = False
+        self.sequence = 0
+        self.awaiting = None                # (sequence, picture, sent at) of the frame not yet shown
+        self.shown = None                   # the picture the badge shows
+        self.last_frame = 0.0               # when a picture was last sent or found unchanged
+        self.last_full = 0.0
+        self.since_full = 0
+        self.key_at = None                  # a button waits for its picture since then
+        self.settle_at = None               # when to redraw a quick picture without its ghosts
+        self.last_rx = self.last_tx = time.monotonic()
+        self.policy = None                  # the sleep policy the badge was last told
+
+
+class BadgeServer(threading.Thread):
+    def __init__(self, head, *, port: int = bp.PORT, host: str = "", log=None):
+        super().__init__(daemon=True, name="hog-badge")
+        self.head = head
+        self.log = log or (lambda message: None)
+        self._stop_event = threading.Event()
+        self._badge = None
+        self._remembered = {}               # badge id -> (the picture it was left showing, fast updates since a full one)
+        self._listen = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._listen.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._udp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            self._listen.bind((host, port))
+            self._listen.listen(1)
+            self.port = self._listen.getsockname()[1]
+            # Discovery answers on the link's own port number, so a server
+            # on a port of its choosing (a test) is found the same way.
+            self._udp.bind((host, self.port))
+        except OSError:
+            self._listen.close()
+            self._udp.close()
+            raise
+        self._listen.setblocking(False)
+        self._udp.setblocking(False)
+
+    # ------------------------------------------------------------ lifecycle
+    def close(self):
+        self._stop_event.set()
+        if self.is_alive():
+            self.join(timeout=2.0)
+        self._drop("server closed")
+        for sock in (self._listen, self._udp):
+            try:
+                sock.close()
+            except OSError:
+                pass
+        self.head.close()
+
+    def run(self):
+        while not self._stop_event.is_set():
+            try:
+                self._step()
+            except Exception as exc:  # noqa: BLE001 - a badge fault must not end the session's server
+                self.log("Badge: %s" % exc)
+                self._drop("")
+                time.sleep(0.2)
+
+    @property
+    def connected(self) -> bool:
+        badge = self._badge
+        return badge is not None and badge.hello is not None
+
+    def last_picture(self):
+        """The picture the badge last reported shown, or None; for bench checks."""
+        badge = self._badge
+        if badge is not None and badge.shown is not None:
+            return badge.shown
+        kept = list(self._remembered.values())
+        return kept[-1][0] if kept else None
+
+    # ----------------------------------------------------------------- loop
+    def _step(self):
+        badge = self._badge
+        watched = [self._listen, self._udp] + ([badge.sock] if badge is not None else [])
+        readable, _, _ = select.select(watched, [], [], 0.05)
+        if self._udp in readable:
+            self._discovery()
+        if self._listen in readable:
+            self._accept()
+            badge = self._badge
+        if badge is not None and badge.sock in readable:
+            self._receive(badge)
+        badge = self._badge
+        if badge is not None and badge.hello is not None:
+            self._serve(badge, time.monotonic())
+
+    def _discovery(self):
+        try:
+            data, peer = self._udp.recvfrom(64)
+        except OSError:
+            return
+        if data.startswith(bp.DISCOVER):
+            try:
+                self._udp.sendto(bp.ANNOUNCE + struct.pack("<H", self.port), peer)
+            except OSError:
+                pass
+
+    def _accept(self):
+        try:
+            sock, peer = self._listen.accept()
+        except OSError:
+            return
+        # One badge: a new connection is the same badge back after a reset,
+        # a sleep or a lost link, and the old socket is dead weight.
+        self._drop("")
+        sock.setblocking(False)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self._badge = _Badge(sock, peer)
+
+    def _drop(self, reason):
+        badge, self._badge = self._badge, None
+        if badge is None:
+            return
+        if badge.uid and badge.shown is not None:
+            self._remembered[badge.uid] = (badge.shown, badge.since_full)
+        try:
+            badge.sock.close()
+        except OSError:
+            pass
+        if reason and badge.hello is not None:
+            self.log("Badge %s: %s" % (badge.peer[0], reason))
+
+    def _send(self, badge, data) -> bool:
+        """Write a whole message. The badge reads promptly or is dropped: hog does not wait."""
+        deadline = time.monotonic() + 2.0
+        view = memoryview(data)
+        while view:
+            try:
+                sent = badge.sock.send(view)
+            except (BlockingIOError, InterruptedError):
+                if time.monotonic() > deadline:
+                    self._drop("link too slow")
+                    return False
+                select.select([], [badge.sock], [], 0.1)
+                continue
+            except OSError as exc:
+                self._drop("connection lost (%s)" % (exc.strerror or exc))
+                return False
+            view = view[sent:]
+        badge.last_tx = time.monotonic()
+        return True
+
+    # -------------------------------------------------------------- receive
+    def _receive(self, badge):
+        try:
+            data = badge.sock.recv(4096)
+        except (BlockingIOError, InterruptedError):
+            return
+        except OSError as exc:
+            self._drop("connection lost (%s)" % (exc.strerror or exc))
+            return
+        if not data:
+            self._drop("disconnected")
+            return
+        badge.last_rx = time.monotonic()
+        try:
+            for kind, _flags, payload in badge.reader.feed(data):
+                self._message(badge, kind, payload)
+                if self._badge is not badge:
+                    return
+        except bp.ProtocolError as exc:
+            self._drop("protocol error: %s" % exc)
+
+    def _message(self, badge, kind, payload):
+        now = time.monotonic()
+        if kind == bp.HELLO:
+            hello = bp.json_payload(payload)
+            if hello.get("proto") != bp.VERSION or hello.get("format") != badge_canvas.FORMAT:
+                self._drop("speaks protocol %r, picture format %r" % (hello.get("proto"), hello.get("format")))
+                return
+            if (hello.get("w"), hello.get("h")) != (badge_canvas.WIDTH, badge_canvas.HEIGHT):
+                self._drop("has a %sx%s screen" % (hello.get("w"), hello.get("h")))
+                return
+            first = badge.hello is None
+            badge.hello = hello
+            badge.uid = str(hello.get("uid", ""))[:64]
+            badge.compress = bool(hello.get("z"))
+            # A badge that slept kept its picture, ghosts and all; any other
+            # start shows the app's own screen and begins with a full update.
+            kept = self._remembered.get(badge.uid) if hello.get("wake") == "rtc" else None
+            if kept is not None:
+                badge.shown, badge.since_full = kept
+                badge.last_full = now
+            self.head.link.update(app=str(hello.get("app", "?"))[:16], fw=str(hello.get("fw", "?"))[:24],
+                                  peer=badge.peer[0], rssi=0)
+            badge.policy = self._policy()
+            if self._send(badge, bp.json_message(bp.WELCOME, dict(badge.policy, proto=bp.VERSION,
+                                                                  name=socket.gethostname()[:32]))) and first:
+                self.log("Badge %s connected (app %s)" % (badge.peer[0], self.head.link["app"]))
+        elif badge.hello is None:
+            raise bp.ProtocolError("message before HELLO")
+        elif kind == bp.SHOWN:
+            sequence, milliseconds, _battery, rssi, status = bp.parse_shown(payload)
+            if badge.awaiting is not None and badge.awaiting[0] == sequence:
+                if status == bp.SHOWN_OK and badge.awaiting[1] is not None:
+                    badge.shown = badge.awaiting[1]
+                badge.awaiting = None
+                self.head.link.update(shown=self.head.link.get("shown", 0) + 1, shown_ms=milliseconds, rssi=rssi)
+        elif kind == bp.KEY:
+            button, key_kind, count = bp.parse_key(payload)
+            self.head.key(button, key_kind, count)
+            if badge.key_at is None:
+                badge.key_at = now
+        elif kind == bp.PING:
+            self._send(badge, bp.message(bp.PONG))
+        elif kind == bp.BYE:
+            fields = bp.json_payload(payload)
+            self._drop("asleep for %s min" % fields.get("sleep", "?"))
+        # PONG and unknown types only prove the badge is there.
+
+    # ---------------------------------------------------------------- serve
+    def _policy(self) -> dict:
+        return {"sleep": int(self.head.sleep_min), "idle": IDLE_BEFORE_SLEEP_S}
+
+    def _serve(self, badge, now):
+        if now - badge.last_rx > SILENCE_S:
+            self._drop("silent")
+            return
+        policy = self._policy()
+        if policy != badge.policy:
+            badge.policy = policy
+            if not self._send(badge, bp.json_message(bp.CONFIG, policy)):
+                return
+        if badge.awaiting is not None:
+            if now - badge.awaiting[2] > SHOWN_TIMEOUT_S:
+                self._drop("did not show a picture")
+            return
+        urgent = False
+        if badge.key_at is not None:
+            pending = self.head.pending
+            applied = pending is None or pending.is_set()
+            if (applied and now - badge.key_at >= KEY_SETTLE_S) or now - badge.key_at >= KEY_WAIT_S:
+                urgent = True
+        first = badge.last_frame == 0.0
+        settle = badge.settle_at is not None and now >= badge.settle_at
+        if not (urgent or first or settle or self.head.full_refresh
+                or now - badge.last_frame >= self.head.interval_s):
+            if now - badge.last_tx > IDLE_PING_S:
+                self._send(badge, bp.message(bp.PING))
+            return
+        if urgent:
+            badge.key_at = None
+        picture = self.head.frame(now)
+        badge.last_frame = now
+        # Ghosts come from fast updates: a picture that has not changed since
+        # the last full update has none to clear, however long ago that was.
+        full = (self.head.full_refresh or badge.since_full >= FULL_EVERY_FRAMES
+                or (now - badge.last_full >= FULL_EVERY_S and (badge.since_full > 0 or badge.last_full == 0.0)))
+        self.head.full_refresh = False
+        badge.sequence = (badge.sequence + 1) & 0xFFFF
+        if not full and not settle and badge.shown is not None and np.array_equal(picture, badge.shown):
+            if first:
+                # A badge that woke for a picture is told there is none, so it can sleep again.
+                self._send(badge, bp.unchanged_message(badge.sequence, badge.width, badge.height))
+                badge.awaiting = (badge.sequence, None, now)
+            elif now - badge.last_tx > IDLE_PING_S:
+                self._send(badge, bp.message(bp.PING))
+            return
+        # A button's picture is the quickest update the panel has. It leaves
+        # ghosts of what it replaced, so when the buttons rest the same
+        # picture is drawn once more with the ordinary update.
+        mode = bp.FULL if full else bp.TURBO if urgent else bp.FAST
+        badge.settle_at = now + SETTLE_S if mode == bp.TURBO else None
+        if full:
+            badge.since_full, badge.last_full = 0, now
+        else:
+            badge.since_full += 1
+        if self._send(badge, bp.frame_message(badge.sequence, badge_canvas.pack(picture), badge.width, badge.height,
+                                              mode=mode, compress=badge.compress)):
+            badge.awaiting = (badge.sequence, picture, now)

@@ -77,12 +77,12 @@ PANELS = {
     "c5w": ("features", "help", "radio", "survey", "aps"),
     "aio": ("features", "help", "log", "radio", "capture", "signals", "elrs"),
     "aiow": ("features", "help", "radio", "survey", "aps"),
-    "ac": ("features", "help", "log", "radio", "survey", "aps", "elrs"),
-    "acm": ("features", "help", "log", "radio", "survey", "aps"),
+    "ac": ("features", "help", "log", "radio", "survey", "elrs"),
+    "acm": ("features", "help", "log", "radio", "survey"),
     "mt": ("features", "help", "log", "radio", "survey", "capture", "aps", "signals", "vtx"),
 }
 PANEL_MODE = {"c5": "LIVE", "c5w": "LIVE", "aio": "LIVE", "aiow": "LIVE", "ac": "WIFI", "acm": "WIFI", "mt": "LIVE"}
-SWEEP_PANELS = (("acm", "aps"), ("acm", "radio"), ("mt", "radio"), ("c5", "features"), ("aio", "help"),
+SWEEP_PANELS = (("aiow", "aps"), ("acm", "radio"), ("mt", "radio"), ("c5", "features"), ("aio", "help"),
                 ("c5", "vtx"), ("aio", "radio"), ("ac", "survey"))
 SPECTRUM_MODES = ("PANO", "LIVE", "FM", "NFM", "AM")
 WORKSPACES = ("acm/WIFI", "acm/WIFI/stations", "acm/WIFI/handshakes", "acm/BLE", "ac/WIFI", "ac/BLE", "mt/WIFI")
@@ -260,6 +260,30 @@ def busy_table():
     return table
 
 
+def fill_activity(app, seconds=40):
+    """Frames and listening time as a hop would have counted them, a row a second.
+
+    Every tuning is visited once in each second. A channel's rate is ten
+    beacons a second for each fixture network on it, a steady load on some
+    channels, and a burst that moves across the band so the rows differ.
+    """
+    from hog.ac1200 import covered_channels, monitor_hop_plan
+    networks = collections.Counter(ap[1] for ap in APS)
+    plan = monitor_hop_plan()
+    heard, listen = {}, {}
+    end = time.monotonic()
+    for step in range(seconds + 1):
+        for _control, centre, width, _primary in plan:
+            for position, mhz in enumerate(covered_channels(centre, width)):
+                rate = 10.0 * networks.get(mhz, 0) + (0, 0, 4, 60, 900)[(mhz // 20) % 5]
+                if (mhz // 20 + step // 4) % 9 == 0:
+                    rate += 250.0
+                listen[mhz] = listen.get(mhz, 0.0) + 0.12
+                heard[mhz] = heard.get(mhz, 0) + int(rate * 0.12 + 0.5)
+        app._activity.update(heard, listen, end - seconds + step)
+    return heard, listen
+
+
 def stations():
     out, now = {}, time.time()
     for i in range(24):
@@ -383,6 +407,8 @@ def make(kind, size):
             s.wifi_monitor = {"running": True, "source": "dumpcap", "frames": 90000, "rate": 142.0, "error": "",
                               "bad_fcs": 41234}
             s.wifi_channel_mhz, s.survey_running = 5500, True
+            s.wifi_tuned = (5530, 80)
+            s.wifi_heard, s.wifi_listen = fill_activity(app)
             s.survey_scope = "2.4, 5 and 6 GHz, hopping 97 channels; 120 ms per channel"
             if prof == "acm":           # the stock monitor reads the chip's counter and sensor
                 s.wifi_busy, s.temperature = busy_table(), 61.0

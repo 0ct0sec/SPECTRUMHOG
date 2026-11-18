@@ -329,8 +329,10 @@ class RadioPanelTests(unittest.TestCase):
         app.handle_key("l")
         self.assertEqual(app.engine.cmds.get_nowait(), ("radio_status", ()))
         self.assertEqual(app.engine.cmds.get_nowait(), ("led_toggle", ()))
+        # The scan scope has one way in, S from the view; the panel does not repeat it.
         app.handle_key("S")
-        self.assertEqual(app.overlay_kind, "survey")
+        self.assertEqual(app.overlay_kind, "radio")
+        self.assertTrue(app.engine.cmds.empty())
 
 
 class SurveyLaunchTests(unittest.TestCase):

@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from hog import dot11
+from hog import actions, dot11
 from hog.ac1200 import (AC1200MonitorRadio, WiFiDevice, _CommandError, listen_label, monitor_hop_plan)
 from hog.app import App
 from hog.engine import Engine, State, configure_start
@@ -461,14 +461,14 @@ class MonitorViewTests(unittest.TestCase):
         text = app.scr.dump_text()
         self.assertIn("chains -58/-67 dBm", text)
         self.assertIn("last frame Wi-Fi 6, 80 MHz, 286.8 Mb/s", text)
-        self.assertIn("t holds ch 100", text)
+        self.assertNotIn("t holds", text)               # the key bar names the control, once
         bar = text.splitlines()[-1]
         self.assertIn("t hold", bar)
         self.assertIn("Tab handshakes", bar)
         self.assertNotIn("W list", text)
         self.assertNotIn("Tab stations", bar)
 
-    def test_hold_hint_names_the_next_action(self):
+    def test_key_bar_names_the_next_hold_action_and_the_status_says_what_is_happening(self):
         app = self.app()
         app.draw()
         self.assertIn("t hold", app.scr.dump_text().splitlines()[-1])
@@ -477,8 +477,14 @@ class MonitorViewTests(unittest.TestCase):
         app.draw()
         text = app.scr.dump_text()
         self.assertIn("t resume", text.splitlines()[-1])
-        self.assertIn("t resumes hopping", text)
-        self.assertIn("HOLDING ch 100 (5500 MHz) - t resumes hopping", text)
+        self.assertIn("HOLDING ch 100 (5500 MHz) - the hop is stopped", text)
+        self.assertNotIn("t resumes", "\n".join(text.splitlines()[:-1]))
+        # Neither a scan key nor the list of the table itself exists while it listens.
+        context = actions.Snapshot(AC1200_MONITOR_PROFILE, mode="WIFI")
+        for key in ("r", "U", "W"):
+            self.assertIsNone(actions.resolve(context, key), key)
+        app.handle_key("5")                 # the mode key of the view already shown
+        self.assertTrue(app.engine.cmds.empty())
 
     def test_scope_panel_describes_a_listen(self):
         app = self.app()

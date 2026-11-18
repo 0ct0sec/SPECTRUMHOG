@@ -49,6 +49,7 @@ class WiFiWorker(threading.Thread):
         self._suspended = threading.Event()
         self._released = threading.Event()
         self._unsafe_scan = False
+        self._band_before_select = None     # the scope's band while one channel is selected
         self.activity_done = threading.Event()
         if not auto_scan:
             self.activity_done.set()
@@ -160,6 +161,8 @@ class WiFiWorker(threading.Thread):
             raise HogError("unknown Wi-Fi survey control")
         with self.lock:
             s = self.state
+            if key != "d":
+                self._band_before_select = None     # the scope was chosen by hand
             if key == "b":
                 bands = (0, 2, 5, 6)
                 index = bands.index(s.survey_band) if s.survey_band in bands else -1
@@ -184,6 +187,14 @@ class WiFiWorker(threading.Thread):
             self._want_status = True
         elif name == "control" and len(args) == 1:
             self._control(args[0])
+        elif name == "select" and len(args) == 1 and type(args[0]) in (int, float) and args[0] == 0:
+            # Release a selected channel: the scope it was narrowed from again.
+            with self.lock:
+                if self._band_before_select is not None:
+                    self.state.survey_band = self._band_before_select
+                self.state.survey_channel = 0
+            self._band_before_select = None
+            self._want_scan = True
         elif name == "select" and len(args) == 1:
             try:
                 mhz = args[0]
@@ -198,6 +209,8 @@ class WiFiWorker(threading.Thread):
             except (TypeError, ValueError):
                 raise HogError("Select a supported Wi-Fi channel frequency") from None
             with self.lock:
+                if not self.state.survey_channel:
+                    self._band_before_select = self.state.survey_band
                 self.state.survey_band = band
                 self.state.survey_channel = channel
             self._want_scan = True

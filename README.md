@@ -75,7 +75,8 @@ airband listening panel it tunes the channel. For scripts or a shell without
 a terminal, use `--demo --frames 12 --size 124x27 --dump /tmp/hog-frame.txt`.
 
 Click a signal, Wi-Fi network or channel row to select it, then press Enter
-to tune. On the AC1200, Enter on a network starts a scan of its channel. List
+to tune. On the AC1200, Enter on a network opens its details and `t` scans
+or holds its channel. List
 panels, workspace tables and the feature menu mark the selected row with `>`;
 the menu's `*` still marks an active mode or setting. Feature menus show
 PgUp/PgDn navigation at every supported width, plus Home/End when space permits.
@@ -298,13 +299,15 @@ are sent by this workspace.
 With both receivers connected, plain `hog` or `--radio aiov2` uses the AIO
 for spectrum, audio or ADS-B and adds the AC1200 twice: as an independent
 survey companion, and as a switchable receiver behind `F3`. The companion
-stays idle until requested. Press `U` to scan again or `W` to inspect the
-network list; `S` in that list opens scan settings. Main-view `S` also
-opens scan settings in spectrum and audio modes. ADS-B keeps `S` for
-aircraft statistics, so use `W` then `S` there. The AIO's existing `5`
-shortcut still selects NFM. The AIO keeps its mode, frequency and stream
-while scans and Wi-Fi panels run. Enter on a network scans its Wi-Fi
-channel; it does not retune the AIO.
+stays idle until requested, and everything it does is in one place: `W`
+opens its network list over whatever the AIO is showing. In the list `r`
+scans again, `S` opens the scan scope (band, channel, dwell), `t` scans
+only the selected network's channel until `t` widens it again, and Enter
+opens that network's details, from which Esc returns to the list. The AIO
+view itself has no other Wi-Fi key: `S` there stays the aircraft
+statistics in ADS-B and `5` still selects NFM. The AIO keeps its mode,
+frequency and stream while scans and Wi-Fi panels run; nothing in the list
+retunes it.
 
 `F3` selects the AC1200 itself: the companion releases the interface, the
 card enters monitor mode, and the same tables fill live with networks and
@@ -410,6 +413,9 @@ lists the networks and `Enter` tunes to one; a 2.4 GHz channel beyond the
 capture centres (1, 2, 12 to 14) is shown from the nearest centre.
 A 5 GHz channel is tuned as its 80 MHz block with that channel as
 the control subchannel, so 20, 40 and 80 MHz frames can all be received.
+Under the table, [channel activity](#channel-activity) shows the frames
+decoded per second of listening on each channel, with a waterfall of the
+last minutes.
 Frames with a failed checksum are never used, payloads are never inspected,
 and 6 GHz is outside this driver's tuning plan (the stock-driver survey
 covers it).
@@ -514,16 +520,23 @@ password inside the TUI. If sudo authorization is missing, establish it in the
 shell with `sudo -v` before starting hog, or use your existing administrator
 policy for `iw`. Hog does not install a sudo rule or grant capabilities.
 
-The standalone AC1200 opens its Wi-Fi view and scans once. Press `5` to repeat, `S` to
-choose band/channel/dwell, `W` to inspect the network list, `4` for the
-Bluetooth device list, or `i` for interface and scan diagnostics. The view is
+The standalone AC1200 opens its Wi-Fi view and scans once. Each thing the
+view can do has one key, named once in the key bar: `r` scans again with
+the saved scope, `S` sets that scope (band, channel, dwell), `t` scans
+only the highlighted network's channel until `t` widens it again, Enter
+opens the highlighted row's details, `4` is the Bluetooth device list and
+`i` the interface and scan diagnostics. `5` is the Wi-Fi view's mode key:
+it comes back from Bluetooth (scanning once on the way) and orders nothing
+while the table is already shown. The table is the network list, so there
+is no separate list panel. The view is
 a table in the same style as the aircraft list: BSSID, frequency, channel,
 driver RSSI, advertised width, security, Wi-Fi generation and the station
 count the network reports (marked `*`), strongest first, with level bars on
 wide terminals and the width column in the spectrum views' 20/40/80/160
 colours. Up/Down, Page keys, Home/End, the wheel or a click select a row;
-Enter opens that network's details and `t` scans its channel. Below the rows, when the terminal is tall enough, a strip counts
-networks per 20 MHz channel in the selected network's band; it counts decoded
+the position in the list is shown on the rule under the column heading.
+Below the rows, when the terminal is tall enough, bars count the
+networks per 20 MHz channel in the selected network's band; they count decoded
 advertisements, not channel power. The list shows access points received
 during the last successful scan, with its age; a failed scan keeps those
 observations and reports the error. It is not a continuous RF trace.
@@ -538,8 +551,10 @@ sends the controller nothing. Leaving the receiver restores managed mode. A stan
 run still uses `--radio ac1200 --monitor`. Either path hops the enabled
 2.4, 5 and 6 GHz channels (80 MHz blocks where they exist, about 15 ms per
 retune); `t` holds the selected channel as the control frequency inside
-its block, `Tab` shows stations, and Enter shows each sender's two
-antenna-chain levels and last PHY. The interface must be unassociated; hog
+its block, `Tab` moves through networks, stations and handshakes (the
+first row names the three and highlights the one shown), and Enter shows
+each sender's two antenna-chain levels and last PHY. There is no scan key
+here, because the table listens all the time. The interface must be unassociated; hog
 refuses an associated one, takes NetworkManager off the card, and restores
 managed mode and NetworkManager state when the monitor ends. The frame
 reader stops before that restore. Nothing is transmitted. This is the stock driver's frame
@@ -562,6 +577,31 @@ station marked Remote ID. What the card offers and what hog uses of it is
 recorded in the capability audit, with one
 caution: an unconfirmed report says this chip radiates a short burst when
 it retunes in monitor mode, and holding a channel with `t` avoids retunes.
+
+#### Channel activity
+
+While the card listens, the lower part of the Wi-Fi view is its activity by
+channel, laid out like a spectrum view. One bar per 20 MHz channel of the
+highlighted row's band shows the frames decoded there per second of
+listening, on a logarithmic scale that tops out at 1000 frames a second
+(ten beacons a second from one quiet network is a third of the way up).
+Under the bars a waterfall keeps one row a second, newest on top, in the
+same colours as the spectrum waterfall, with ages in the left margin. The
+rule above the bars names the band and, for the highlighted row's channel,
+its current rate and the chip's busy share. The lit band behind the channel
+numbers marks the channels being listened to at this moment, so the hop is
+visible as it moves; a hold keeps it still.
+
+The rate is frames divided by listening time, both counted per channel, so
+it does not depend on how the hop divides its time. A frame is counted on
+its network's channel when it was sent by or to a listed network or one of
+its stations inside the tuned block; any other frame, and every 2.4 GHz
+frame, is counted where the receiver was tuned. This is decoded traffic and
+not channel power: a channel that was listened to and gave nothing is drawn
+faintly, and one the hop has stopped visiting (during a hold, or after the
+scope was narrowed) goes blank instead of keeping an old value. A scan-only
+session has no frames to count; there the bars are networks per channel
+and there is no waterfall.
 
 The band selector includes 2.4, 5 and 6 GHz. Channel numbers need a band:
 `--survey-band 6 --survey-channel 1` means 5955 MHz, while 2.4 GHz channel 1
@@ -1554,8 +1594,8 @@ A command the C5 firmware rejects is shown and does not reconnect.
 
 | Theme | Look |
 | --- | --- |
-| Neon (`neon`, the default) | Saturated cyan, magenta, lime and yellow on near-black |
-| DOS cyan (`dos-cyan`) | The EGA cyan of DOS menus on a dark teal screen: black-on-cyan status bar and selection, cyan frames and spectrum, and dimmed accents that are easier on the eyes in a long session |
+| DOS cyan (`dos-cyan`, the default) | The EGA cyan of DOS menus on a dark teal screen: black-on-cyan status bar and selection, cyan frames and spectrum, and dimmed accents that are easier on the eyes in a long session |
+| Neon (`neon`) | Saturated cyan, magenta, lime and yellow on near-black |
 
 F9 switches to the next theme from any view, panel or frequency entry, and
 repaints at once; reception is not interrupted. Like Ctrl-L and F10 it is
@@ -1681,7 +1721,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, BLE, WIFI | `F8` | ELRS drone setup | Open Air65 II bench setup and telemetry for a CRSF module bridge or Pocket USB trainer. |
 | All contexts | `F10` / `CTRL-C` | Quit from any context | Close the application, including from panels and frequency entry. |
 | All contexts | `CTRL-L` | Redraw screen | Repaint the terminal from any view; keep reception, selection and pending input. |
-| All contexts | `F9` | Next colour theme | Switch to the next colour theme (Neon, DOS cyan); the choice is kept for later sessions. |
+| All contexts | `F9` | Next colour theme | Switch to the next colour theme (DOS cyan, Neon); the choice is kept for later sessions. |
 | PANO, LIVE, BLE, WIFI | `/` / `F2` | Feature menu | Browse grouped controls for the active receiver. |
 | PANO, LIVE, BLE, WIFI | `TAB` | Next mode | Cycle panorama, live spectrum and BLE when supported. |
 | PANO, LIVE, BLE, WIFI | `7` | Aircraft unavailable | Aircraft reception needs AIO v2 RTL-SDR. |
@@ -1705,7 +1745,6 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | log | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down and Page Up/Down browse a frozen event log; Home goes to its start. End loads the latest events and resumes following. |
 | radio | `r` | Refresh diagnostics | Request receiver status again; briefly stops streams. |
 | radio | `l` | Toggle LED | Toggle the receiver's indicator LED. |
-| radio | `S` | Survey settings | Open the saved survey settings. |
 | capture | `ENTER` | Capture I/Q | Save one I/Q snapshot at the displayed settings (SigMF). |
 | elrs | `c` | Connect ELRS bridge | Props off; verify AETR and AUX1 ARM-high. Open the configured bridge and send fixed minimum-throttle bench channels. |
 | elrs | `b` | Request ELRS binding | Put the receiver in bind mode, then request binding from the responding TX; this does not confirm pairing. |
@@ -1789,7 +1828,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, FM, NFM, AM, ADSB | `F8` | ELRS drone setup | Open Air65 II bench setup and telemetry for a CRSF module bridge or Pocket USB trainer. |
 | All contexts | `F10` / `CTRL-C` | Quit from any context | Close the application, including from panels and frequency entry. |
 | All contexts | `CTRL-L` | Redraw screen | Repaint the terminal from any view; keep reception, selection and pending input. |
-| All contexts | `F9` | Next colour theme | Switch to the next colour theme (Neon, DOS cyan); the choice is kept for later sessions. |
+| All contexts | `F9` | Next colour theme | Switch to the next colour theme (DOS cyan, Neon); the choice is kept for later sessions. |
 | PANO, LIVE, FM, NFM, AM, ADSB | `/` / `F2` | Feature menu | Browse grouped controls for the active receiver. |
 | PANO, LIVE, FM, NFM, AM, ADSB | `TAB` | Next mode | Cycle panorama, live spectrum and BLE when supported. |
 | FM, NFM, AM, airband | `C` | Record audio | Write the audio to captures/*.wav; voice modes skip closed squelch. |

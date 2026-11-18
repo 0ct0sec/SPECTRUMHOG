@@ -389,6 +389,9 @@ class SpectrumViewTests(unittest.TestCase):
         return cell[0] not in "▲◀▶" and blue == 0 and red > green > 0
 
     def test_cursor_drops_to_its_level_and_slices_back_through_history(self):
+        # _cursor_ink recognises shades of the neon theme's pure yellow cursor.
+        theme.apply("neon")
+        self.addCleanup(theme.apply, theme.DEFAULT)
         # Shift 16, 72 columns: the cursor column is 42. A quiet -50 dB trace
         # sits on row 18 with three drop-line rows beneath it and its back
         # ridge on row 9; a loud -5 dB trace in white and cyan shades sits on

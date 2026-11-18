@@ -199,6 +199,27 @@ def credit_busy(table: dict, centre, width, active_ms, busy_ms, now: float) -> d
             key: entry}
 
 
+def covered_channels(centre, width) -> tuple:
+    """The 20 MHz control channels (MHz) one tuning listens on."""
+    offsets = _CONTROL_OFFSETS.get(int(width))
+    return tuple(int(centre) + offset for offset in offsets) if offsets else (int(centre),)
+
+
+def credit_listen(table: dict, channels, seconds: float) -> dict:
+    """A copy of the listening table with one dwell added to each channel it covered.
+
+    The table is seconds listened so far by channel MHz. With the frames
+    decoded per channel it gives a rate that does not depend on how the hop
+    divides its time: frames per second of listening on that channel.
+    """
+    if not seconds > 0:
+        return table
+    updated = dict(table)
+    for mhz in channels:
+        updated[int(mhz)] = updated.get(int(mhz), 0.0) + seconds
+    return updated
+
+
 def busy_share(table: dict, mhz, now: float):
     """(share 0..1, tuned centre MHz, width MHz) for the tuning covering ``mhz``, or None.
 

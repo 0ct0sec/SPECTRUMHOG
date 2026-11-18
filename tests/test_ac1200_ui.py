@@ -45,7 +45,7 @@ class AC1200UITests(unittest.TestCase):
     def test_legacy_shortcuts_cannot_queue_receiver_operations(self):
         app = self.app()
         for key in ("1", "2", "3", "6", "7", "ENTER", "TAB", "f", "g", "G", "a",
-                    "b", "r", "n", "v", "t", "c", "s", "o", "d", "V", "LEFT", "RIGHT", "SPACE"):
+                    "b", "n", "v", "t", "c", "s", "o", "d", "V", "LEFT", "RIGHT", "SPACE", "U", "W"):
             with self.subTest(key=key):
                 app.handle_key(key)
                 self.assertTrue(app.engine.cmds.empty())
@@ -55,6 +55,46 @@ class AC1200UITests(unittest.TestCase):
         app.handle_key("4")
         self.assertEqual(list(app.engine.cmds.queue), [("mode", ("BLE",))])
 
+    def test_the_mode_key_shows_the_table_and_r_is_the_one_scan_key(self):
+        app = self.app()
+        # 5 names the view. Pressed in the view it orders nothing.
+        app.handle_key("5")
+        self.assertTrue(app.engine.cmds.empty())
+        self.assertEqual(app.toast, "")
+        app.handle_key("r")
+        self.assertEqual(list(app.engine.cmds.queue), [("mode", ("WIFI",))])   # the engine scans on this
+        self.assertIn("survey running", app.toast)
+        app.engine.cmds.queue.clear()
+        # From the Bluetooth list 5 comes back; the engine scans once on the way in.
+        app.state.mode = "BLE"
+        app._mode_request = None
+        app.handle_key("5")
+        self.assertEqual(list(app.engine.cmds.queue), [("mode", ("WIFI",))])
+        # The header names the mode key; the key bar does not repeat it and has one scan hint.
+        app.state.mode = "WIFI"
+        app._mode_request = None
+        app.draw()
+        lines = app.scr.dump_text().splitlines()
+        self.assertIn("5 Wi-Fi", lines[0])
+        self.assertEqual(lines[-1].strip(),
+                         "Up/Dn select  Enter details  t this ch  r rescan  S scope  i radio  l log")
+        context = actions.Snapshot(AC1200_PROFILE, mode="WIFI")
+        scans = [action.identity for action in actions.eligible_actions(context)
+                 if action.handler in (actions._scan, actions._open_wifi)]
+        self.assertEqual(scans, ["survey.run", "wifi.rescan"])
+        self.assertIsNone(actions.resolve(context, "W"))    # the table is the list; it has no panel of itself
+        self.assertIsNone(actions.resolve(context, "U"))
+
+    def test_no_wifi_control_is_named_inside_the_frame(self):
+        for size in ((40, 12), (60, 18), (80, 24), (124, 27)):
+            with self.subTest(size=size):
+                app = self.surveyed(size)
+                app.draw()
+                inside = "\n".join(app.scr.dump_text().splitlines()[1:-2])
+                for hint in ("Enter details", "W list", "S settings", "S scope", "t scans ch", "t scan ch",
+                             "5 scan", "r rescan"):
+                    self.assertNotIn(hint, inside)
+
     def test_feature_menu_and_reference_contain_only_supported_workflows(self):
         app = self.app()
         groups = actions.feature_groups(app.state)
@@ -62,7 +102,12 @@ class AC1200UITests(unittest.TestCase):
         context = actions.Snapshot(AC1200_PROFILE, mode="WIFI")
         self.assertFalse(context.spectrum)
         text = markdown("ac1200")
-        self.assertIn("Scan selected channel", text)
+        self.assertIn("| WIFI | `t` | Scan this channel only |", text)
+        self.assertIn("| WIFI | `r` | Scan again |", text)
+        self.assertIn("| WIFI, BLE | `5` | Wi-Fi networks |", text)
+        self.assertNotIn("`W`", text)
+        self.assertNotIn("`U`", text)
+        self.assertNotIn("aps", text)
         self.assertIn("Network, station or handshake details", text)
         self.assertIn("Bluetooth LE devices", text)
         self.assertIn("`5`", text)
@@ -92,12 +137,20 @@ class AC1200UITests(unittest.TestCase):
         app = self.app()
         app.state.aps = [("aa:bb:cc:dd:ee:01", 2412, -30, 20, "Two"),
                          ("aa:bb:cc:dd:ee:02", 5955, -52, 80, "Six")]
-        app.handle_key("W")
         app.handle_key("DOWN")
-        app.handle_key("ENTER")
+        app.handle_key("t")
         self.assertEqual(app.engine.cmds.get_nowait(), ("wifi_select", (5955,)))
+        self.assertIn("5955 MHz", app.toast)
         self.assertEqual(app.state.mode, "WIFI")
         self.assertIsNone(app.panel)
+        # Once the scope is one channel, t widens it again whatever row is highlighted.
+        app.state.survey_band, app.state.survey_channel = 6, 1
+        app.handle_key("UP")
+        app.handle_key("t")
+        self.assertEqual(app.engine.cmds.get_nowait(), ("wifi_select", (0,)))
+        self.assertIn("all channels", app.toast)
+        app.draw()
+        self.assertIn("t all ch", app.scr.dump_text().splitlines()[-1])
 
     def test_diagnostics_render_native_interface_fields(self):
         app = self.app()
@@ -128,14 +181,14 @@ class AC1200UITests(unittest.TestCase):
     def test_completed_empty_scan_is_distinct_from_no_scan(self):
         app = self.app()
         app.state.survey_time = time.time()
-        app.handle_key("W")
         app.draw()
         self.assertIn("No networks observed", app.scr.dump_text())
+        self.assertIn("S changes the scope; r scans again.", app.scr.dump_text())
         self.assertNotIn("no survey yet", app.scr.dump_text())
 
     def test_every_supported_panel_draws_and_closes_at_compact_sizes(self):
         for size in ((40, 12), (60, 18), (124, 27)):
-            for key in ("S", "W", "i", "h", "/", "l"):
+            for key in ("S", "i", "h", "/", "l"):
                 with self.subTest(size=size, key=key):
                     app = self.app(size)
                     app.handle_key(key)
@@ -171,9 +224,8 @@ class AC1200UITests(unittest.TestCase):
     def test_unknown_advertised_width_stays_unknown_in_network_panel(self):
         app = self.app()
         app.state.aps = [("aa:bb:cc:dd:ee:01", 2412, -30, 0, "Width unknown")]
-        app.handle_key("W")
         app.draw()
-        self.assertIn("  --  Width unknown", app.scr.dump_text())
+        self.assertRegex(app.scr.dump_text(), r"2412    1  -30   --  --  +--  +Width unknown")
 
     SAMPLE = (("aa:bb:cc:dd:ee:01", 5180, -42, 80, "Lab-5G"), ("aa:bb:cc:dd:ee:02", 2437, -48, 20, "Lab-2G"),
               ("aa:bb:cc:dd:ee:03", 5500, -62, 80, "it hurts when IP"), ("aa:bb:cc:dd:ee:04", 2412, -66, 40, "UPC"),
@@ -231,7 +283,9 @@ class AC1200UITests(unittest.TestCase):
         app.handle_key("DOWN")
         app.draw()
         self.assertEqual(app._wifi_selected, ("aa:bb:cc:dd:ee:03", 5500))
-        self.assertIn("3/14 | Enter details | t scans ch 100 (5500 MHz) | W list  S settings", app.scr.dump_text())
+        _, rule = self.row_of(app, "───")
+        self.assertTrue(rule.rstrip(" ║").endswith("─ 3/14 ─"))      # where the selection is, on the rule
+        self.assertIn("ch 100  1 network", self.row_of(app, "NETWORKS PER CHANNEL")[1])
         app.handle_key("t")
         self.assertEqual(list(app.engine.cmds.queue), [("wifi_select", (5500,))])
         self.assertIn("5500 MHz", app.toast)
@@ -261,31 +315,42 @@ class AC1200UITests(unittest.TestCase):
         app._handle_mouse(0, left + 3, top + 40, True)       # outside the table changes nothing
         self.assertEqual(app._wifi_selected, identities[1])
 
-    def test_channel_strip_counts_networks_per_channel_for_the_selected_band_when_room_allows(self):
+    def test_bars_count_networks_per_channel_for_the_selected_band_when_room_allows(self):
         app = self.surveyed()
         app.draw()
-        text = app.scr.dump_text()
-        strip_row, line = self.row_of(app, "APs/ch")
-        self.assertIn("5 GHz", app.scr.dump_text().splitlines()[strip_row + 1])
-        self.assertIn(" 36 ", app.scr.dump_text().splitlines()[strip_row + 1])
-        app.handle_key("DOWN")   # 2.4 GHz network: the strip follows its band
+        heading_row, heading = self.row_of(app, "NETWORKS PER CHANNEL")
+        self.assertIn("5 GHz", heading)
+        self.assertIn("ch 36  1 network", heading)
+        self.assertEqual((heading[0], heading[-1]), ("╠", "╣"))          # a titled rule across the frame
+        self.assertEqual(app.scr.cells[heading_row][3][1], theme.TITLE)
+        lines = app.scr.dump_text().splitlines()
+        self.assertRegex(lines[heading_row + 2], r"ch  36 +44 +52 ")
+        self.assertEqual(lines[heading_row + 3][0], "╚")                 # a scan has no waterfall under its bars
+        app.handle_key("DOWN")   # 2.4 GHz network: the bars follow its band
         app.draw()
-        strip_row, line = self.row_of(app, "APs/ch")
-        labels = app.scr.dump_text().splitlines()[strip_row + 1]
-        self.assertIn("2.4 GHz", labels)
-        self.assertRegex(labels, r"1 +2 +3 +4 +5 +6 ")
-        bars = [cell for cell in app.scr.cells[strip_row] if cell[0] in theme.EIGHTHS[1:]]
+        heading_row, heading = self.row_of(app, "NETWORKS PER CHANNEL")
+        self.assertIn("2.4 GHz", heading)
+        self.assertIn("ch 6  3 networks", heading)
+        lines = app.scr.dump_text().splitlines()
+        labels = lines[heading_row + 2]
+        self.assertRegex(labels, r"ch  1 +2 +3 +4 +5 +6 ")
+        bars = [cell for cell in app.scr.cells[heading_row + 1] if cell[0] in theme.EIGHTHS[1:]]
         self.assertTrue(bars)
-        # Channel 6 holds three observations: the tallest bar, in the cursor colour because it is selected.
-        six = line.index("APs/ch") + 8 + 5 * 3
-        self.assertEqual(app.scr.cells[strip_row][six][0], theme.EIGHTHS[8])
-        self.assertEqual(app.scr.cells[strip_row][six][1], theme.CURSOR)
+        # Channel 6 holds three observations: the tallest bar, in the trace colours' top shade.
+        six = labels.index(" 6 ") + 1
+        self.assertEqual(app.scr.cells[heading_row + 1][six][:2], (theme.EIGHTHS[8], theme.TRACE_LUT[-1]))
+        one = labels.index(" 1 ") + 1                                   # one network of three: a third of the row
+        self.assertEqual(app.scr.cells[heading_row + 1][one][0], theme.EIGHTHS[3])
+        self.assertEqual(lines[heading_row + 1][1:7], "   3 ┤")         # the axis names the tallest count
+        # The highlighted network's channel is named in the cursor's colours.
+        self.assertEqual(app.scr.cells[heading_row + 2][six][1:], (theme.BLACK, theme.CURSOR, True))
+        self.assertEqual(app.scr.cells[heading_row + 2][one][1], theme.DIM)
         for size in ((40, 12), (60, 12)):
             with self.subTest(size=size):
                 compact = self.surveyed(size)
                 compact.draw()
                 text = compact.scr.dump_text()
-                self.assertNotIn("APs/ch", text)
+                self.assertNotIn("PER CHANNEL", text)
                 self.assertRegex(text, r"5180  -42  80  Lab-5G" if size[0] < 52 else r"5180   36  -42   80  --  +Lab-5G")
 
     def test_empty_states_and_selection_without_networks_stay_explicit(self):
@@ -295,7 +360,8 @@ class AC1200UITests(unittest.TestCase):
         self.assertIn("0 networks | no completed scan", text)
         self.assertIn("Waiting for the first passive scan", text)
         self.assertIn("No networks listed yet.", text)
-        self.assertIn("5 scans with the saved settings | W list  S settings", text)
+        self.assertIn("r scans with the saved scope.", text)
+        self.assertNotIn("PER CHANNEL", text)       # nothing listed, nothing to count
         app.handle_key("ENTER")
         app.handle_key("DOWN")
         self.assertTrue(app.engine.cmds.empty())
@@ -318,7 +384,7 @@ class AC1200UITests(unittest.TestCase):
         app.state.aps = [app.state.aps[1], app.state.aps[0]]
         app.draw()
         self.assertEqual(app._wifi_selected, ("aa:bb:cc:dd:ee:02", 2437))
-        self.assertIn("t scans ch 6 (2437 MHz)", app.scr.dump_text())
+        self.assertIn("ch 6  1 network", app.scr.dump_text())
         app.state.aps = [app.state.aps[1]]
         app.draw()
         self.assertEqual(app._wifi_selected, ("aa:bb:cc:dd:ee:01", 5180))

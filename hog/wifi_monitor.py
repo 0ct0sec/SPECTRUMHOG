@@ -128,6 +128,7 @@ class MonitorWorker(threading.Thread):
             s.wifi_details = details
             s.wifi_clients = stations
             s.wifi_handshakes = self.observatory.handshakes()
+            s.wifi_heard = dict(self.observatory.heard)
             s.survey_time = time.time()
             s.wifi_monitor = {**s.wifi_monitor, "running": True, "error": "",
                               "frames": self.observatory.frames, "rate": rate,

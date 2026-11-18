@@ -36,7 +36,7 @@ import numpy as np
 
 from . import (airband, aircraft, audio_buffer, audiorec, ble, ctcss, denoise, fm, lora, measure, rds, rfauto, speech,
                video, voice, vtxsnap)
-from .ac1200 import credit_busy, monitor_hop_plan as stock_hop_plan
+from .ac1200 import covered_channels, credit_busy, credit_listen, monitor_hop_plan as stock_hop_plan
 from .mediatek import wifi_hop_plan
 from .proto import HogCancelled, HogError, HogProtocolError, HogTimeout, RATE_HZ, SURVEY_CHANNELS, clean_text
 from .radios import C5_PROFILE, RadioProfile, ReceiverRegistry
@@ -262,6 +262,13 @@ class State:
     # Share of each tuning's listening time the chip counted its receiver
     # busy, by (tuned centre MHz, width); see ac1200.credit_busy.
     wifi_busy: dict = field(default_factory=dict)
+    # Channel activity of the live monitor, both by 20 MHz channel MHz and
+    # both running totals: frames decoded (from the frame reader) and seconds
+    # listened (from the hop). The view turns their changes into frames per
+    # second of listening. ``wifi_tuned`` is the (centre, width) in use.
+    wifi_heard: dict = field(default_factory=dict)
+    wifi_listen: dict = field(default_factory=dict)
+    wifi_tuned: tuple = ()
     # Independent host Bluetooth observer; never merge its dBm reports with
     # C5 packet-catcher measurements, even for the same advertiser address.
     bt_devices: dict = field(default_factory=dict)
@@ -687,6 +694,7 @@ class Engine(threading.Thread):
             self.state.survey_running = False
             self.state.wifi_channel_mhz = 0
             self.state.wifi_busy = {}
+            self.state.wifi_tuned = ()
 
     def _prepare_route_resource(self, route):
         if self.wifi_worker is None:
@@ -1005,20 +1013,7 @@ class Engine(threading.Thread):
             if cmd == "wifi_select":
                 if self.state.profile.monitor_hop:
                     return self._apply_wifi_hold(args)
-                from .ac1200 import frequency_channel
-                try:
-                    band, channel = frequency_channel(args[0])
-                    if not band:
-                        raise ValueError("not a Wi-Fi channel")
-                except (ValueError, TypeError):
-                    with self.lock:
-                        self.state.error = "Select a supported Wi-Fi channel frequency"
-                    return False
-                with self.lock:
-                    self.state.survey_band = band
-                    self.state.survey_channel = channel
-                    self.state.survey_requested = True
-                return True
+                return self._apply_wifi_scan_channel(args)
         if cmd == "bluetooth_retry":
             self._bluetooth_retry = True
             return False
@@ -3361,6 +3356,33 @@ class Engine(threading.Thread):
             self._watch_wifi_band(name)
         return True
 
+    def _apply_wifi_scan_channel(self, args):
+        """Scan-only card: scan one channel (0: the scope it was narrowed from again)."""
+        from .ac1200 import frequency_channel
+        if args and not args[0]:
+            with self.lock:
+                if self._wifi_scope_before_hold is not None:
+                    self.state.survey_band = self._wifi_scope_before_hold
+                self._wifi_scope_before_hold = None
+                self.state.survey_channel = 0
+                self.state.survey_requested = True
+            return True
+        try:
+            band, channel = frequency_channel(args[0])
+            if not band:
+                raise ValueError("not a Wi-Fi channel")
+        except (ValueError, TypeError, IndexError):
+            with self.lock:
+                self.state.error = "Select a supported Wi-Fi channel frequency"
+            return False
+        with self.lock:
+            if not self.state.survey_channel:
+                self._wifi_scope_before_hold = self.state.survey_band
+            self.state.survey_band = band
+            self.state.survey_channel = channel
+            self.state.survey_requested = True
+        return True
+
     def _apply_wifi_hold(self, args):
         """Hold the hop on one channel (0: resume hopping the chosen band).
 
@@ -3433,8 +3455,18 @@ class Engine(threading.Thread):
                 self.log("error: " + text)
             self._drain_cmds(max(dwell, 0.1))
             return
+        # The stock driver's wide tuning hears each control channel in its
+        # block; the snapshot driver's frame receiver hears the selected one.
+        listened = covered_channels(centre, width) if s.profile.key == "ac1200" else (control,)
+        tuned_at = time.monotonic()
+
+        def credit_listening():
+            with self.lock:
+                s.wifi_listen = credit_listen(s.wifi_listen, listened, time.monotonic() - tuned_at)
+
         with self.lock:
             s.wifi_channel_mhz = control
+            s.wifi_tuned = (centre, width)
             s.survey_running = True
             # The stock plan's entries are tunings: one 80 MHz block covers
             # four control channels. The snapshot plan emits one entry per
@@ -3456,12 +3488,15 @@ class Engine(threading.Thread):
                 break
             if self._drain_cmds(min(remaining, 0.1)) or s.mode != "WIFI" or s.paused:
                 self._channel_time_mark = None
+                credit_listening()
                 with self.lock:
                     s.survey_running = False
                 return
             if self._wifi_hop_key != (s.survey_band, s.survey_channel):
                 self._channel_time_mark = None
+                credit_listening()
                 return
+        credit_listening()
         if not self.stop_flag:
             self._note_channel_time(centre, width, dwell)
         self._wifi_hop_index += 1

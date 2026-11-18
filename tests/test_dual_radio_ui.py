@@ -33,16 +33,41 @@ class DualRadioUITests(unittest.TestCase):
         app._aircraft_audio.cancel = Mock(return_value=True)
         return app
 
-    def test_scan_key_never_requests_an_aio_mode_change_or_cancels_audio(self):
+    def test_scanning_from_the_list_never_requests_an_aio_mode_change_or_cancels_audio(self):
         for mode in AIOV2_PROFILE.modes:
             with self.subTest(mode=mode):
                 app = self.app(mode)
                 original = (app.state.mode, app.state.centre_mhz)
-                app.handle_key("U")
+                app.handle_key("U")                 # the companion has no key of its own in the view
+                app.engine.post.assert_not_called()
+                app.handle_key("W")
+                app.handle_key("r")
                 app.engine.post.assert_called_once_with("wifi_scan")
+                self.assertEqual(app.overlay_kind, "aps")       # the list stays to show the result
                 app._aircraft_audio.cancel.assert_not_called()
                 self.assertEqual((app.state.mode, app.state.centre_mhz), original)
                 self.assertIsNone(app._mode_request)
+
+    def test_the_view_names_one_wifi_key_and_the_list_has_every_wifi_control(self):
+        for mode in AIOV2_PROFILE.modes:
+            with self.subTest(mode=mode):
+                app = self.app(mode, size=(160, 30))
+                app.draw()
+                bar = app.scr.dump_text().splitlines()[-1]
+                self.assertIn("W wifi", bar)
+                for stray in ("U scan", "S settings", "S scope", "W list"):
+                    self.assertNotIn(stray, bar)
+                context = actions.snapshot(app)
+                wifi = sorted(action.identity for action in actions.eligible_actions(context)
+                              if action.group == "Wi-Fi" and action.visible(context))
+                self.assertEqual(wifi, ["survey.networks"])
+        app = self.app()
+        app.handle_key("W")
+        app.draw()
+        self.assertEqual(app.overlay.footer, "Enter details  t this ch  r rescan  S scope  Esc close")
+        app.state.survey_channel = 1
+        app.draw()
+        self.assertEqual(app.overlay.footer, "Enter details  t all ch  r rescan  S scope  Esc close")
 
     def test_settings_and_selected_network_scan_use_companion_commands(self):
         for mode in AIOV2_PROFILE.modes:
@@ -51,13 +76,20 @@ class DualRadioUITests(unittest.TestCase):
                 original = (app.state.mode, app.state.centre_mhz)
                 app.handle_key("W")
                 app.handle_key("DOWN")
-                app.handle_key("ENTER")
+                app.handle_key("t")
                 app.engine.post.assert_called_once_with("wifi_select", 5955)
+                self.assertIn("5955 MHz", app.toast)
+                self.assertEqual(app.overlay_kind, "aps")
                 self.assertEqual((app.state.mode, app.state.centre_mhz), original)
                 app.engine.reset_mock()
-                app.handle_key("W")
+                app.state.survey_band, app.state.survey_channel = 6, 1     # as the worker leaves it
+                app.handle_key("t")
+                app.engine.post.assert_called_once_with("wifi_select", 0)  # t again: the whole scope
+                app.state.survey_band, app.state.survey_channel = 0, 0
+                app.engine.reset_mock()
                 app.handle_key("S")
                 self.assertEqual(app.overlay_kind, "survey")
+                self.assertEqual(app.overlay.title, "WI-FI SCAN SCOPE")
                 app.handle_key("b")
                 app.handle_key("ENTER")
                 self.assertEqual(app.engine.post.call_args_list, [call("survey_control", "b"), call("wifi_scan")])
@@ -86,8 +118,32 @@ class DualRadioUITests(unittest.TestCase):
         app.draw()
         self.assertEqual(app.panel.items, (AP2, AP1))
         self.assertEqual(app.panel.selected_item, AP2)
-        app.handle_key("ENTER")
+        app.handle_key("t")
         app.engine.post.assert_called_once_with("wifi_select", 5955)
+
+    def test_enter_opens_the_network_details_and_esc_returns_to_the_list(self):
+        app = self.app()
+        app.state.wifi_details = {(AP2[0], AP2[1]): {"security": "WPA3", "standards": ("ax",), "source": "scan"}}
+        app.handle_key("W")
+        app.handle_key("DOWN")
+        networks = app.panel
+        app.handle_key("ENTER")
+        self.assertEqual((app.panel.kind, app.panel.parent), ("details", networks))
+        app.engine.post.assert_not_called()                 # looking at a network orders nothing
+        app.draw()
+        text = app.scr.dump_text()
+        self.assertIn("NETWORK", text)
+        self.assertIn(AP2[0], text)
+        self.assertIn("WPA3", text)
+        app.handle_key("ESC")
+        self.assertIs(app.panel, networks)
+        self.assertFalse(networks.closed)
+        self.assertEqual(networks.selected_item, AP2)       # the same row is still highlighted
+        app.handle_key("ENTER")
+        app.handle_key("ENTER")                             # Enter closes the details too
+        self.assertIs(app.panel, networks)
+        app.handle_key("ESC")
+        self.assertIsNone(app.panel)
 
     def test_enter_before_next_paint_uses_last_visible_network(self):
         app = self.app()
@@ -95,13 +151,16 @@ class DualRadioUITests(unittest.TestCase):
         app.draw()
         app.state.aps = [AP2]
         app.state.survey_time += 1
-        app.handle_key("ENTER")
+        app.handle_key("t")
         app.engine.post.assert_called_once_with("wifi_select", 2412)
+        app.handle_key("ENTER")                             # and the details are that network's
+        app.draw()
+        self.assertIn("%s on %d MHz is no longer listed." % AP1[:2], app.scr.dump_text())
 
     def test_network_panel_rescan_and_empty_result_keep_primary_mode(self):
         app = self.app("FM")
         app.handle_key("W")
-        app.handle_key("U")
+        app.handle_key("r")
         app.engine.post.assert_called_once_with("wifi_scan")
         app.state.aps = []
         app.state.survey_time += 1
@@ -144,8 +203,10 @@ class DualRadioUITests(unittest.TestCase):
     def test_reference_and_contexts_have_unique_bindings_and_both_radios(self):
         text = markdown("aiov2-wifi")
         self.assertIn("AIO v2 + AC1200", text)
-        self.assertIn("Scan with AC1200", text)
-        self.assertIn("Scan selected channel", text)
+        self.assertIn("| aps | `r` | Scan again | Run another AC1200 scan", text)
+        self.assertIn("| aps | `t` | Scan this channel only |", text)
+        self.assertIn("| aps | `ENTER` | Network details |", text)
+        self.assertNotIn("`U`", text)
         for _, context in helptext.reference_contexts(AIOV2_PROFILE, wifi_enabled=True):
             for action in actions.eligible_actions(context):
                 for key in action.keys:
@@ -153,7 +214,8 @@ class DualRadioUITests(unittest.TestCase):
         main = actions.Snapshot(AIOV2_PROFILE, mode="ADSB", wifi_enabled=True)
         notes = helptext.plain(helptext.context_lines(main))
         self.assertIn("AIO v2 and AC1200 run independently", notes)
-        self.assertIn("W then S", notes)
+        self.assertIn("everything Wi-Fi is done there", notes)
+        self.assertIn("S changes the scan scope", notes)
 
     def test_survey_startup_flag_does_not_duplicate_worker_initial_scan(self):
         app = self.app()

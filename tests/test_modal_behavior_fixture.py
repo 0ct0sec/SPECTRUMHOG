@@ -161,6 +161,12 @@ class ModalBehaviorFixtureTests(unittest.TestCase):
                             # main view. Retain the historical '+' command oracle.
                             expected = deepcopy(next(item['effect'] for item in case['groups']
                                                      if '+' in item['keys']))
+                        if scenario['kind'] == 'radio' and key == 'S':
+                            # The diagnostics panel no longer opens the survey
+                            # settings: S from the view is the one way in. The
+                            # key is now unbound here, like 'z'.
+                            expected = deepcopy(next(item['effect'] for item in case['groups']
+                                                     if 'z' in item['keys']))
                         if expected['panel'] in ('signals', 'aps', 'channels') and expected['view']:
                             expected['view']['scroll'] = None
                         if scenario['kind'] == 'features' and scenario['variant'] == 'Session' and key == 'END':

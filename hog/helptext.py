@@ -23,13 +23,23 @@ C5_NOTES = (
     "Scanning all channels at 1500 ms dwell can take over a minute.",
     "Radio diagnostics briefly stop streams while querying status.",
 )
+# What the standalone table draws under its rows; the companion's list has no bars.
+AC1200_TABLE_NOTE = (
+    "The bars under the table count the networks on each channel of the highlighted network's band in the last scan. "
+    "They are not channel power.")
+ACTIVITY_NOTE = (
+    "ACTIVITY is the frames decoded per second of listening on each channel of the highlighted row's band, on a "
+    "logarithmic scale that tops out at 1000. The rows under it keep one line a second, newest on top, in the "
+    "spectrum waterfall's colours. It is decoded traffic, not channel power: a channel listened to in silence is "
+    "drawn faintly, and one the hop no longer visits is left blank. The lit band under the bars marks the channels "
+    "being listened to now.")
 AC1200_NOTES = (
     "AC1200 shows decoded Wi-Fi advertisements from passive scans, with driver RSSI in dBm.",
     "BW is the advertised channel width in MHz when available; -- means unknown. It is not a measured spectrum width.",
-    "One scan runs at startup. Press 5 to refresh; results stay visible between scans.",
+    "One scan runs at startup. r scans again; results stay visible between scans.",
     "S chooses band and channel. Country rules limit the channels. The driver times its scans itself and does not use the requested dwell; the last scan's line says how long it took.",
     "SECURITY, STD and STA are what each network advertises; STA with * is the station count the network reports about itself.",
-    "Enter opens the highlighted network's details; t scans only its channel. W opens the complete network list.",
+    "Enter opens the highlighted network's details. t scans only its channel; t again scans the whole scope.",
     "4 lists Bluetooth LE advertisers heard by the card's own controller: a passive scan through a sudo -n relay that never pairs or connects. Private addresses change, so one device can appear as several rows.",
     "2.4, 5 and 6 GHz channel numbers overlap; MHz identifies the band unambiguously.",
     "The scan preserves interface mode and network configuration; it does not associate with a network.",
@@ -40,6 +50,7 @@ _MONITOR_READING = (
     "Levels are the receiver's level for each sender's own frames, in dBm. The highlighted row's summary shows the receive-chain levels and the last frame's PHY; Enter has the rest of the beacon and of a station's own association elements. A station's -- means only its network addressed it.",
     "Tab cycles networks, stations and EAPOL handshakes. A handshake row keeps the EAPOL-Key fields heard for that station: messages, replay counter, descriptor, flags, nonces, MICs, key data and PMKIDs. Encrypted key data is stored as received. Nothing is transmitted to cause an exchange.",
     "t holds the selected row's channel so its stations and handshakes fill in; t again resumes hopping. S chooses band, channel and dwell per tuning.",
+    ACTIVITY_NOTE,
     "\"channel N % busy\" is the chip's own receiver-busy counter over the selected network's tuning, about the last five visits. It rises with any transmission there, decoded or not. It does not run on 2.4 GHz, so nothing is shown there. The radio panel (i) lists the busiest tunings, the chip temperature and how many frames failed their checksum.",
     "A network that another network's beacon carries has no beacon of its own and is listed with that network's channel and level. \"points to 6 GHz\" is what a beacon's neighbor report names, not something heard. A drone sending Remote ID in Wi-Fi NAN frames is a station row marked Remote ID.",
 )
@@ -72,14 +83,14 @@ AC1200_ROUTE_COMPANION_NOTE = (
 DUAL_RADIO_NOTES = (
     "AIO v2 and AC1200 run independently. Wi-Fi scans do not retune or pause AIO spectrum, audio or aircraft reception.",
     "The companion stays idle at startup unless --survey requests a scan. Cached networks remain readable.",
-    "U scans with AC1200; W opens its network list over the current AIO view. S changes scan scope; in ADS-B use W then S because main-view S opens aircraft statistics.",
-    "The network list refreshes when a completed scan is painted. Enter scans the selected network's channel on AC1200.",
+    "W opens the AC1200's network list over the current AIO view; everything Wi-Fi is done there. r scans again, S changes the scan scope, and t scans only the selected network's channel until t widens it again.",
+    "The network list refreshes when a completed scan is painted. Enter opens the selected network's details; Esc returns to the list.",
     "Wi-Fi failures leave AIO reception running and preserve the last completed scan with its age.",
 )
 C5_WIFI_NOTES = (
     "C5 and AC1200 run independently. Wi-Fi scans do not retune or pause C5 spectrum, BLE or video reception.",
-    "The companion stays idle at startup unless --survey requests a scan. U scans with AC1200; W opens its network list; S changes scan scope.",
-    "Enter on a network scans its channel on AC1200. Wi-Fi errors preserve C5 reception and the last completed scan with its age.",
+    "The companion stays idle at startup unless --survey requests a scan. 5 scans with AC1200 and S changes the scan scope. W opens its network list, where r scans again and t scans only the selected network's channel until t widens it again.",
+    "Enter on a network opens its details; Esc returns to the list. Wi-Fi errors preserve C5 reception and the last completed scan with its age.",
 )
 ROUTED_RADIO_NOTES = (
     "The selected receiver acquires spectra; inactive receivers stay idle.",
@@ -96,6 +107,7 @@ MEDIATEK_NOTES = (
     "The 5 GHz panorama stitches fifteen 60 MHz tiles, one snapshot each, from 5035 to 5935 MHz; LIVE shows one 80 MHz snapshot.",
     "2.4 GHz (driver ABI 2) stitches two 40 MHz tiles from 2402 to 2482 MHz; the channel is widened for each capture, which takes about a quarter of a second.",
     "Wi-Fi (5) hops the control channels and lists networks, stations and EAPOL handshakes from monitor frames; t holds one channel. A station's level is that of its own frames; -- means only its network addressed it. A handshake keeps its nonce, MIC, key data and PMKID.",
+    ACTIVITY_NOTE,
     "Bluetooth (4) lists advertisers heard by the card's own controller in a passive scan; a controller cannot see connections.",
     "Video (6) measures line sync in each 410 microsecond capture and shows the sampled lines in arrival order. A capture has no usable time stamp, so there is no picture.",
     "2.4 GHz captures are tested for LoRa chirps. ELRS? needs chirps on four or more of its channels and remains an inference.",
@@ -278,8 +290,7 @@ def context_lines(context):
                   "The stock Air65 II has no supported automatic takeoff or landing here. ELRS telemetry alone provides no measured height or position control.",
                   "Esc closes this panel and keeps the link running. d disconnects; exiting the application also closes the link."]
     elif context.wifi_enabled and context.owner in ('survey', 'aps'):
-        lines += [note.replace("One scan runs at startup.", "Use --survey to scan at startup.").replace("Press 5", "Press U")
-                  for note in AC1200_NOTES]
+        lines += [note.replace("One scan runs at startup.", "Use --survey to scan at startup.") for note in AC1200_NOTES]
     elif context.owner == 'airband':
         lines += list(AIRBAND_NOTES)
     elif context.mode == 'ADSB' or context.owner in ('aircraft', 'aircraft_stats'):
@@ -287,7 +298,7 @@ def context_lines(context):
     elif context.profile.key == 'ac1200' and context.profile.monitor_hop:
         lines += list(AC1200_ROUTE_NOTES if context.routed else AC1200_MONITOR_NOTES)
     elif context.profile.key == 'ac1200':
-        lines += list(AC1200_NOTES)
+        lines += [*AC1200_NOTES, AC1200_TABLE_NOTE]
     elif context.profile.key == 'mediatek':
         lines += list(MEDIATEK_NOTES)
     else:
@@ -329,7 +340,8 @@ def _reference_contexts(profile, wifi_enabled):
         profile=profile, mode='WIFI' if profile.key == 'ac1200' else 'LIVE', owner='elrs',
         band=profile.default_band, wifi_enabled=wifi_enabled, elrs_transport='pocket-usb', elrs_bind=False)
     if profile.key == 'ac1200':
-        for owner in ('features', 'log', 'radio', 'survey', 'aps', 'details', 'elrs', 'help'):
+        # No 'aps': the table is the network list, so the card has no panel of it.
+        for owner in ('features', 'log', 'radio', 'survey', 'details', 'elrs', 'help'):
             yield owner, Snapshot(profile=profile, mode='WIFI', owner=owner, band=profile.default_band)
         return
     if profile.key == 'mediatek':

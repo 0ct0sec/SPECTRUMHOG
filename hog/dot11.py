@@ -33,6 +33,8 @@ MAX_APS = 1024
 MAX_PROBES = 8
 MAX_HANDSHAKES = 512
 MAX_MESSAGES = 16
+MAX_HEARD_CHANNELS = 256    # frequencies the per-channel frame counter keeps; a header can name any
+BLOCK_SPAN_MHZ = 60         # farthest control channel from the tuned one inside an 80 MHz block
 MAX_NEIGHBORS = 16      # entries kept from one network's reduced neighbor reports
 MAX_PROFILES = 16       # networks one beacon may speak for (multiple BSSID)
 _AUTH = {0: "open", 1: "shared key", 2: "FT", 3: "SAE", 4: "FILS"}
@@ -898,6 +900,8 @@ class Observatory:
         self.dropped = 0
         self.bad_fcs = 0
         self.kinds = {"beacon": 0, "probe": 0, "data": 0, "control": 0, "other": 0, "eapol": 0}
+        # Frames decoded so far, by the 20 MHz channel they belong to.
+        self.heard = {}
 
     # ---------------------------------------------------------------- feed
     def packet(self, packet: bytes, now: float) -> None:
@@ -918,6 +922,38 @@ class Observatory:
             return
         self.frames += 1
         self.frame(radio, header, now)
+        mhz = self._frame_mhz(radio, header)
+        if mhz and (mhz in self.heard or len(self.heard) < MAX_HEARD_CHANNELS):
+            self.heard[mhz] = self.heard.get(mhz, 0) + 1
+
+    def _frame_mhz(self, radio: dict, header: dict) -> int:
+        """The channel a frame is counted on: its network's, else the tuned one.
+
+        A wide 5 or 6 GHz tuning hears every control channel of its block,
+        and the radiotap header names only the one that was tuned. A frame
+        sent by or to a listed network, or by or to a station of one, is
+        counted on that network's channel when it lies in a block around
+        the tuned frequency. Any other frame is counted where the receiver
+        was tuned, and so is every 2.4 GHz frame: those channels overlap,
+        and a neighbour's beacon is traffic the tuned channel carries.
+        """
+        tuned = radio["mhz"]
+        if tuned and tuned < 5000:
+            return tuned
+        for address in (header["addr2"], header["addr1"], header["addr3"]):
+            if not address or is_group(address):
+                continue
+            key = mac(address)
+            entry = self.aps.get(key)
+            if entry is None:
+                station = self.stations.get(key)
+                entry = self.aps.get(station["bssid"]) if station is not None and station["bssid"] else None
+            if entry is None or not entry["mhz"]:
+                continue
+            offset = entry["mhz"] - tuned
+            if not tuned or (abs(offset) <= BLOCK_SPAN_MHZ and offset % 20 == 0):
+                return entry["mhz"]
+        return tuned
 
     def _ap(self, bssid: bytes, radio: dict, now: float):
         key = mac(bssid)

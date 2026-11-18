@@ -36,6 +36,20 @@ def unsextant(rows):
     return bits.reshape(len(rows), -1, 3, 2).transpose(0, 2, 1, 3).reshape(len(rows) * 3, -1).astype(np.uint8)
 
 
+def pieces(lit):
+    """How many pieces the lit pixels of a small picture are in; pixels that touch at a corner are one piece."""
+    left = {(int(row), int(column)) for row, column in zip(*np.nonzero(lit))}
+    count = 0
+    while left:
+        count, edge = count + 1, [left.pop()]
+        while edge:
+            row, column = edge.pop()
+            near = {(row + down, column + right) for down in (-1, 0, 1) for right in (-1, 0, 1)} & left
+            left -= near
+            edge.extend(near)
+    return count
+
+
 def mark_text(rows, cell_px=None):
     """The mark's cells as plain rows of text."""
     return ["".join(text for text, _ in runs)
@@ -54,13 +68,13 @@ def find_mark(scr, rows=widgets.MARK_ROWS, cell_px=None):
 class PictureTests(unittest.TestCase):
     def test_the_picture_is_two_tones_cut_to_what_is_drawn(self):
         art = logo.art()
-        self.assertEqual(art.shape, (298, 428))
+        self.assertEqual(art.shape, (310, 463))
         self.assertEqual(set(np.unique(art)), {logo.GROUND, logo.HOG})
         lit = art != logo.GROUND
         self.assertTrue(lit[0].any() and lit[-1].any() and lit[:, 0].any() and lit[:, -1].any())   # no empty margin
         self.assertTrue(0.3 < lit.mean() < 0.5)
         self.assertEqual(logo.check(art), "")
-        self.assertAlmostEqual(logo.aspect(), 428 / 298)
+        self.assertAlmostEqual(logo.aspect(), 463 / 310)
         with self.assertRaises(ValueError):
             art[0, 0] = logo.HOG                                           # shared by every caller: read only
 
@@ -71,9 +85,9 @@ class PictureTests(unittest.TestCase):
             return np.flatnonzero(np.diff(np.concatenate(([0], row, [0])))).reshape(-1, 2)
 
         peak, feet = runs(lit[0]), runs(lit[-1])
-        self.assertEqual(len(peak), 1)                                     # the top row is the tip of the tallest peak
-        self.assertLess(peak[0][1] - peak[0][0], lit.shape[1] // 20)
-        self.assertEqual(len(feet), 2)                                     # the bottom row is its two legs
+        self.assertEqual(len(peak), 1)                                     # the top row is the trace over the tallest peak
+        self.assertLess(peak[0][1] - peak[0][0], lit.shape[1] // 10)
+        self.assertEqual(len(feet), 4)                                     # the bottom row is its two legs, each hoof cloven
         self.assertTrue(lit.any(axis=1).all())                             # one drawing: no empty row across it
         # Ground shut in by the hog: the apple, the eye, the nostrils. A name's letters would stand apart instead.
         ground = ~lit
@@ -125,42 +139,42 @@ class PictureTests(unittest.TestCase):
 
 class ResizeTests(unittest.TestCase):
     def test_the_share_at_the_pictures_own_size_is_its_tones(self):
-        self.assertTrue(np.allclose(logo.share(298, 428), logo.art() == logo.HOG))
+        self.assertTrue(np.allclose(logo.share(310, 463), logo.art() == logo.HOG))
 
     def test_the_share_keeps_the_covered_part_at_every_size(self):
         art = logo.art()
-        for size in ((306, 440), (84, 120), (33, 58), (24, 29), (7, 5), (596, 856), (500, 300)):
+        for size in ((306, 440), (80, 120), (33, 58), (24, 29), (7, 5), (620, 926), (500, 300)):
             with self.subTest(size=size):
                 share = logo.share(*size)
                 self.assertEqual(share.shape, size)
                 self.assertGreaterEqual(share.min(), -1e-9)
                 self.assertLessEqual(share.max(), 1 + 1e-9)
                 self.assertAlmostEqual(share.mean(), (art == logo.HOG).mean(), places=9)
-        twice = logo.share(596, 856)                                       # twice the size: each pixel four times
+        twice = logo.share(620, 926)                                       # twice the size: each pixel four times
         self.assertTrue(np.allclose(twice, np.repeat(np.repeat(art == logo.HOG, 2, axis=0), 2, axis=1)))
         with self.assertRaises(ValueError):
-            logo.share(84, 120)[0, 0] = 1.0                                # cached: read only
+            logo.share(80, 120)[0, 0] = 1.0                                # cached: read only
 
     def test_a_small_picture_is_the_hog_where_it_covers_half_a_pixel(self):
-        for size in ((84, 120), (40, 57), (42, 90), (31, 44), (24, 46), (24, 29)):
+        for size in ((80, 120), (40, 60), (42, 94), (29, 44), (24, 48), (24, 29)):
             with self.subTest(size=size):
                 tones = logo.tones(*size)
                 self.assertEqual((tones.shape, tones.dtype), (size, np.uint8))
                 self.assertTrue(np.array_equal(tones == logo.HOG, logo.share(*size) >= 0.5))
                 self.assertTrue(set(np.unique(tones)) == {logo.GROUND, logo.HOG})
         with self.assertRaises(ValueError):
-            logo.tones(84, 120)[0, 0] = logo.HOG
+            logo.tones(80, 120)[0, 0] = logo.HOG
 
 
 class CellTests(unittest.TestCase):
     def test_the_mark_takes_the_columns_the_cells_shape_asks_for(self):
-        self.assertEqual([logo.columns(rows) for rows in (8, 11, 14)], [23, 32, 41])       # cells twice as tall as wide
-        self.assertEqual([logo.columns(rows, CELL) for rows in (8, 11, 14)], [26, 35, 45])
-        self.assertEqual(logo.columns(11, (10, 10)), 16)
+        self.assertEqual([logo.columns(rows) for rows in (8, 11, 14)], [24, 33, 42])       # cells twice as tall as wide
+        self.assertEqual([logo.columns(rows, CELL) for rows in (8, 11, 14)], [27, 37, 47])
+        self.assertEqual(logo.columns(11, (10, 10)), 17)
         self.assertEqual(logo.columns(1, (40, 10)), 1)
 
     def test_cells_are_sextants_of_the_small_picture(self):
-        for rows, cols in ((14, 45), (11, 35), (11, 32), (8, 23)):
+        for rows, cols in ((14, 47), (11, 37), (11, 33), (8, 24)):
             with self.subTest(rows=rows, cols=cols):
                 glyphs = logo.cells(rows, cols)
                 self.assertEqual((len(glyphs), {len(row) for row in glyphs}), (rows, {cols}))
@@ -170,8 +184,8 @@ class CellTests(unittest.TestCase):
                 self.assertTrue(any(row[0] != " " for row in glyphs) and any(row[-1] != " " for row in glyphs))
 
     def test_mark_cells_are_those_glyphs_in_one_colour(self):
-        rows = widgets.mark_cells(11, 35, (1, 2, 3))
-        self.assertEqual(rows, [[(text, (1, 2, 3))] for text in logo.cells(11, 35)])
+        rows = widgets.mark_cells(11, 37, (1, 2, 3))
+        self.assertEqual(rows, [[(text, (1, 2, 3))] for text in logo.cells(11, 37)])
 
 
 class RasterTests(unittest.TestCase):
@@ -196,37 +210,50 @@ class RasterTests(unittest.TestCase):
 
 class BadgePictureTests(unittest.TestCase):
     def test_the_bitmap_is_the_small_picture_in_two_tones(self):
-        self.assertEqual(logo.fit(*logo.BADGE_BOX), (120, 84))
+        self.assertEqual(logo.fit(*logo.BADGE_BOX), (120, 80))
         picture = logo.badge_bitmap()
-        self.assertEqual((picture.shape, picture.dtype), ((84, 120), np.uint8))
-        self.assertTrue(np.array_equal(picture, logo.tones(84, 120) != logo.GROUND))
-        self.assertTrue(np.array_equal(logo.bitmap(84, 120), picture))
-        self.assertEqual(logo.bitmap(40).shape, (40, 57))                 # its width follows from the picture
+        self.assertEqual((picture.shape, picture.dtype), ((80, 120), np.uint8))
+        self.assertTrue(np.array_equal(picture, logo.tones(80, 120) != logo.GROUND))
+        self.assertTrue(np.array_equal(logo.bitmap(80, 120), picture))
+        self.assertEqual(logo.bitmap(40).shape, (40, 60))                 # its width follows from the picture
         self.assertTrue(0.3 < picture.mean() < 0.5)
 
     def test_runs_pack_a_bitmap_and_open_again(self):
-        picture = logo.bitmap(84, 120)
+        picture = logo.bitmap(80, 120)
         packed = logo.runs(picture)
         self.assertLess(len(packed), 800)
-        self.assertTrue(np.array_equal(logo.unruns(packed, 120, 84), picture))
+        self.assertTrue(np.array_equal(logo.unruns(packed, 120, 80), picture))
         rows = np.array([[0, 0, 0, 0], [1, 1, 1, 1], [1, 0, 0, 1], [0, 1, 1, 0]], dtype=np.uint8)
         self.assertEqual(logo.runs(rows), bytes([0, 1, 0, 4, 2, 0, 1, 3, 1, 1, 1, 2]))
         self.assertTrue(np.array_equal(logo.unruns(logo.runs(rows), 4, 4), rows))
         with self.assertRaises(ValueError):
-            logo.unruns(packed + b"\x00", 120, 84)
+            logo.unruns(packed + b"\x00", 120, 80)
 
     def test_the_launcher_icon_is_the_mark_on_a_dark_tile(self):
         icon = logo.icon()
         self.assertEqual(icon.shape, (52, 52))
         self.assertTrue(icon[:2].all() and icon[-2:].all() and icon[:, :2].all() and icon[:, -2:].all())
-        self.assertEqual(logo.fit(*logo.ICON_BOX), (44, 31))
-        mark = logo.bitmap(31, 44)
+        self.assertEqual(logo.fit(*logo.ICON_BOX), (44, 29))
+        mark = (logo.share(29, 44) >= logo.ICON_SHARE).astype(np.uint8)
+        self.assertLess(logo.ICON_SHARE, 0.5)                              # a thin line across two pixels still counts
         top, left = (52 - mark.shape[0]) // 2, (52 - mark.shape[1]) // 2
         self.assertTrue(np.array_equal(icon[top:top + mark.shape[0], left:left + mark.shape[1]], mark))
         inside = icon[2:-2, 2:-2].copy()
         inside[top - 2:top - 2 + mark.shape[0], left - 2:left - 2 + mark.shape[1]] = 0
         self.assertEqual(int(inside.sum()), 4)                             # the four cut corners, nothing else
         self.assertGreaterEqual(min(top, left) - 2, 2)                     # clear of the tile's edge
+
+    def test_the_trace_is_one_line_apart_from_the_hog_at_every_size_drawn(self):
+        # Three pieces, as in the picture: the hog, the trace over its back, the white of its eye.
+        icon = logo.icon()[2:-2, 2:-2].copy()
+        for row, column in ((0, 0), (0, -1), (-1, 0), (-1, -1)):           # the tile's cut corners are not the mark
+            icon[row, column] = 0
+        drawn = [("start screen", logo.badge_bitmap()), ("About page", logo.bitmap(40)), ("icon", icon)]
+        drawn += [("%d rows of cells" % rows, logo.tones(rows * 3, logo.columns(rows, cell) * 2))
+                  for rows in (8, 11, 14) for cell in (None, CELL)]
+        for name, picture in drawn:
+            with self.subTest(name=name):
+                self.assertEqual(pieces(picture), 3)
 
 
 class ToolTests(unittest.TestCase):
@@ -277,11 +304,11 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(self.icon.read_bytes(), make_logo.icon_png())
         source = self.app.read_text()
         self.assertTrue(source.startswith("before\n" + make_logo.BEGIN) and source.endswith(make_logo.END + "after\n"))
-        self.assertIn("LOGO_SIZE = (120, 84)\n", source)
+        self.assertIn("LOGO_SIZE = (120, 80)\n", source)
         self.assertTrue(all(len(line) <= 106 for line in source.splitlines()))
         scope = {"unhexlify": bytes.fromhex}
         exec(source[source.index(make_logo.BEGIN):source.index(make_logo.END)], scope)
-        self.assertTrue(np.array_equal(logo.unruns(scope["LOGO"], *scope["LOGO_SIZE"]), logo.bitmap(84, 120)))
+        self.assertTrue(np.array_equal(logo.unruns(scope["LOGO"], *scope["LOGO_SIZE"]), logo.bitmap(80, 120)))
         self.assertEqual(self.run_tool("--check")[0], 0)
         self.icon.write_bytes(self.icon.read_bytes()[:-1])
         status, said = self.run_tool("--check")
@@ -289,7 +316,7 @@ class ToolTests(unittest.TestCase):
         self.assertIn(str(self.icon), said)
         self.assertNotIn(str(self.app), said)
         self.run_tool()
-        self.app.write_text(self.app.read_text().replace("LOGO_SIZE = (120, 84)", "LOGO_SIZE = (120, 83)"))
+        self.app.write_text(self.app.read_text().replace("LOGO_SIZE = (120, 80)", "LOGO_SIZE = (120, 79)"))
         status, said = self.run_tool("--check")
         self.assertEqual(status, 1)
         self.assertIn(str(self.app), said)
@@ -299,9 +326,9 @@ class ToolTests(unittest.TestCase):
         picture = self.folder / "mark.png"
         status, said = self.run_tool("--png", str(picture), "--height", "60")
         self.assertEqual(status, 0)
-        self.assertIn("(86x60)", said)
+        self.assertIn("(90x60)", said)
         levels = logo.decode_png(picture.read_bytes())
-        self.assertTrue(np.array_equal(levels, logo.raster(60, 86)))
+        self.assertTrue(np.array_equal(levels, logo.raster(60, 90)))
         for arguments in (["--height", "0"], ["--check", "--from", "x.png"]):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 make_logo.main(arguments)
@@ -368,11 +395,11 @@ class MarkLinesTests(unittest.TestCase):
     def test_a_wide_panel_has_the_text_beside_the_mark(self):
         lines = widgets.mark_lines(self.TEXT, 90)
         mark = mark_text(self.ROWS)
-        self.assertEqual((self.ROWS, self.COLS), (11, 32))
+        self.assertEqual((self.ROWS, self.COLS), (11, 33))
         self.assertEqual(len(lines), len(mark))                            # the mark is the taller of the two
-        self.assertEqual(lines.mark, (0, 0, 11, 32))
+        self.assertEqual(lines.mark, (0, 0, 11, 33))
         self.assertEqual([text[:self.COLS] for text in self.texts(lines)], mark)
-        self.assertEqual([line[:-1] for line in lines], widgets.mark_cells(11, 32, theme.OVERLAY_FG))
+        self.assertEqual([line[:-1] for line in lines], widgets.mark_cells(11, 33, theme.OVERLAY_FG))
         words = [line[-1][0] for line in lines]
         self.assertTrue(all(len(text) <= 2 + 44 for text in words))
         shown = [text[2:] for text in words if text.strip()]
@@ -388,21 +415,28 @@ class MarkLinesTests(unittest.TestCase):
 
     def test_the_cells_shape_sets_the_marks_width(self):
         lines = widgets.mark_lines(self.TEXT, 90, cell_px=CELL)
-        self.assertEqual(lines.mark, (0, 0, 11, 35))
-        self.assertEqual([text[:35] for text in self.texts(lines)], mark_text(11, CELL))
+        self.assertEqual(lines.mark, (0, 0, 11, 37))
+        self.assertEqual([text[:37] for text in self.texts(lines)], mark_text(11, CELL))
 
     def test_the_text_column_narrows_before_the_mark_moves_above_it(self):
         beside = widgets.mark_lines(self.TEXT, self.COLS + 2 + 36)
-        self.assertEqual(beside.mark, (0, 0, 11, 32))                      # still beside
+        self.assertEqual(beside.mark, (0, 0, 11, 33))                      # still beside
         self.assertTrue(all(len(text) <= self.COLS + 2 + 36 for text in self.texts(beside)))
-        stacked = widgets.mark_lines(self.TEXT, self.COLS + 2 + 35)
+        self.assertIn("  SPECTRUMHOG", [text[self.COLS:] for text in self.texts(beside)])
+        tight = widgets.mark_lines(self.TEXT, self.COLS + 1 + 36)          # a column short: the gap gives one of its two
+        self.assertEqual(tight.mark, (0, 0, 11, 33))
+        self.assertTrue(all(len(text) <= self.COLS + 1 + 36 for text in self.texts(tight)))
+        self.assertIn(" SPECTRUMHOG", [text[self.COLS:] for text in self.texts(tight)])
+        self.assertEqual([text[self.COLS + 1:] for text in self.texts(tight)],
+                         [text[self.COLS + 2:] for text in self.texts(beside)])            # the same 36 columns of text
+        stacked = widgets.mark_lines(self.TEXT, self.COLS + 36)
         texts = self.texts(stacked)
         mark = mark_text(self.ROWS)
-        left = (2 + 35) // 2
-        self.assertEqual(stacked.mark, (0, left, 11, 32))
+        left = 36 // 2
+        self.assertEqual(stacked.mark, (0, left, 11, 33))
         self.assertEqual(texts[:len(mark)], [" " * left + row for row in mark])                  # centred above
         self.assertEqual(texts[len(mark):len(mark) + 2], ["", "SPECTRUMHOG"])
-        self.assertTrue(all(len(text) <= self.COLS + 2 + 35 for text in texts))
+        self.assertTrue(all(len(text) <= self.COLS + 36 for text in texts))
 
     def test_a_panel_narrower_than_the_mark_has_the_text_alone(self):
         lines = widgets.mark_lines(self.TEXT, self.COLS - 1)
@@ -426,7 +460,7 @@ class MarkLinesTests(unittest.TestCase):
         text = ["line %d" % index for index in range(15)]
         lines = widgets.mark_lines(text, 90)
         self.assertEqual(len(lines), 15)
-        self.assertEqual(lines.mark, (2, 0, 11, 32))
+        self.assertEqual(lines.mark, (2, 0, 11, 33))
         art = [text[:self.COLS] for text in self.texts(lines)]
         self.assertEqual(art[2:13], mark_text(self.ROWS))
         self.assertTrue(all(row == " " * self.COLS for row in art[:2] + art[13:]))
@@ -460,7 +494,7 @@ class SplashTests(unittest.TestCase):
 
     def test_the_mark_stands_centred_over_the_name_as_tall_as_the_screen_allows(self):
         for size, rows in (((128, 32), 14), ((124, 31), 14), ((124, 27), 14), ((100, 24), 11), ((80, 24), 11),
-                           ((124, 23), 10), ((60, 21), 8), ((40, 30), 13)):
+                           ((124, 23), 10), ((60, 21), 8), ((40, 30), 12)):
             with self.subTest(size=size):
                 app = self.app(size)
                 app.splash()
@@ -496,18 +530,18 @@ class SplashTests(unittest.TestCase):
                 self.assertLessEqual(left, CELL[0])                        # the picture fills its box
 
     def test_the_mark_fits_any_box_whole(self):
-        self.assertEqual(logo.fit(120, 100), (120, 84))                    # as wide as the box
-        self.assertEqual(logo.fit(200, 100), (144, 100))                   # as tall as the box
-        self.assertEqual(logo.fit(60, 100), (60, 42))
+        self.assertEqual(logo.fit(120, 100), (120, 80))                    # as wide as the box
+        self.assertEqual(logo.fit(200, 100), (149, 100))                   # as tall as the box
+        self.assertEqual(logo.fit(60, 100), (60, 40))
         self.assertEqual(logo.fit(1, 1), (1, 1))
 
     def test_narrow_cells_make_a_wide_mark_that_is_kept_inside_the_screen(self):
         app = self.app((40, 30), pictures=True)
-        app.scr.cell_px = (8, 20)                                          # 14 rows would take 51 columns
+        app.scr.cell_px = (8, 20)                                          # 14 rows would take 53 columns
         app.splash()
         x, y, w, h, _, _ = app.scr.images[0]
         self.assertEqual((w, h), (logo.columns(10, (8, 20)), 10))
-        self.assertEqual((x, w), (2, 36))
+        self.assertEqual((x, w), (1, 38))
         self.below_the_mark(app, (40, 30), y, 10)
 
     def test_pictures_need_the_cells_size_in_pixels(self):
@@ -773,24 +807,24 @@ class DrawMarkTests(unittest.TestCase):
 
     def test_draw_mark_draws_cells_in_its_colours_and_reports_its_width(self):
         scr = self.screen()
-        self.assertEqual(widgets.draw_mark(scr, 3, 1, 11, fg=(200, 100, 50), bg=(9, 9, 9)), 32)
+        self.assertEqual(widgets.draw_mark(scr, 3, 1, 11, fg=(200, 100, 50), bg=(9, 9, 9)), 33)
         self.assertEqual(find_mark(scr, 11), (3, 1))
-        cells = [cell for row in scr.cells[1:12] for cell in row[3:35]]
+        cells = [cell for row in scr.cells[1:12] for cell in row[3:36]]
         self.assertEqual({cell[2] for cell in cells}, {(9, 9, 9)})
         self.assertEqual({cell[1] for cell in cells if cell[0] != " "}, {(200, 100, 50)})
         self.assertFalse(any(cell[3] for cell in cells))                   # never bold
-        self.assertEqual(widgets.draw_mark(scr, 50, 15, 8), 23)            # off two edges: clipped, no error
+        self.assertEqual(widgets.draw_mark(scr, 50, 15, 8), 24)            # off two edges: clipped, no error
         self.assertEqual((len(scr.cells), len(scr.cells[0])), (20, 60))
         self.assertEqual(scr.cells[15][50][1:3], (theme.TEXT, theme.BG))   # the theme's own colours by default
         self.assertEqual(scr.images, [])
 
     def test_draw_mark_registers_a_picture_and_blanks_the_cells_under_it(self):
         scr = self.screen(pictures=True)
-        self.assertEqual(widgets.draw_mark(scr, 3, 1, 11, fg=(200, 100, 50), bg=(9, 9, 9)), 35)
-        self.assertEqual([image[:4] for image in scr.images], [(3, 1, 35, 11)])
+        self.assertEqual(widgets.draw_mark(scr, 3, 1, 11, fg=(200, 100, 50), bg=(9, 9, 9)), 37)
+        self.assertEqual([image[:4] for image in scr.images], [(3, 1, 37, 11)])
         self.assertTrue(scr.images[0][4].startswith("\x1bP") and scr.images[0][4].endswith("\x1b\\"))
         self.assertTrue(all(cell == (" ", (200, 100, 50), (9, 9, 9), False)
-                            for row in scr.cells[1:12] for cell in row[3:38]))
+                            for row in scr.cells[1:12] for cell in row[3:40]))
         self.assertEqual(scr.cells[0][3][2], (9, 9, 9))                    # nothing outside the box
         self.assertEqual(scr.cells[12][3][0], " ")
 
@@ -804,10 +838,10 @@ class DrawMarkTests(unittest.TestCase):
 
     def test_the_picture_is_made_once_for_a_size_and_its_colours(self):
         widgets._mark_picture.cache_clear()
-        arguments = (11, 35, CELL, (1, 2, 3), (200, 210, 220))
+        arguments = (11, 37, CELL, (1, 2, 3), (200, 210, 220))
         first = widgets._mark_picture(*arguments)
         self.assertIs(widgets._mark_picture(*arguments), first)
-        self.assertNotEqual(widgets._mark_picture(11, 35, CELL, (9, 9, 9), (200, 210, 220)), first)
+        self.assertNotEqual(widgets._mark_picture(11, 37, CELL, (9, 9, 9), (200, 210, 220)), first)
         self.assertEqual(widgets._mark_picture.cache_info().misses, 2)
         # 240 pixel rows are forty whole sixel bands: no partial band reaches the row below the box.
         self.assertEqual(first.count("-") + 1, 11 * 22 // sixel.BAND)

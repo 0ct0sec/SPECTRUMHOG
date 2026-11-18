@@ -1005,7 +1005,7 @@ class BadgeHead:
         mark = logo.bitmap(MARK_HEIGHT)
         c.stamp(x + 6, y + 6, mark)
         beside = len(mark) // CELL_H                            # the lines the mark is high
-        indent = (mark.shape[1] // CELL_W + 2) * CELL_W         # the mark and a gap, in whole cells
+        indent = (-(-mark.shape[1] // CELL_W) + 1) * CELL_W     # the mark in whole cells, and one more for a gap
         for row, line in enumerate(lines[:rows]):
             left = x + 6 + (indent if row < beside else 0)
             c.text(left, y + 6 + row * CELL_H, fit(_ascii(line), x + w - 6 - left))

@@ -81,20 +81,67 @@ def planes(count=12):
                              received_at=time.monotonic(), source_time=time.time())
 
 
-def read(picture, x, y, count, inverse=False):
+class _Seen(str):
+    """Text read back from a picture.
+
+    bitmap8 draws 0 and O as one glyph. bitmap6 draws a letter and its
+    capital as one glyph, and a few marks the same way. Equality follows
+    the pixels, so a test still names the text that was asked for.
+    """
+
+    def __new__(cls, text, glyphs):
+        self = str.__new__(cls, text)
+        self._glyphs = glyphs
+        return self
+
+    def __eq__(self, other):
+        if not isinstance(other, str) or len(self) != len(other):
+            return NotImplemented
+        for got, want in zip(self, other):
+            if got == want:
+                continue
+            left, right = self._glyphs.get(got), self._glyphs.get(want)
+            if left is None or right is None or not np.array_equal(left, right):
+                return False
+        return True
+
+    def __getitem__(self, item):
+        got = str.__getitem__(self, item)
+        return _Seen(got, self._glyphs) if isinstance(item, slice) else got
+
+    def split(self, sep=None, maxsplit=-1):
+        return [_Seen(part, self._glyphs) for part in str.split(self, sep, maxsplit)]
+
+    def strip(self, chars=None):
+        return _Seen(str.strip(self, chars), self._glyphs)
+
+    def rstrip(self, chars=None):
+        return _Seen(str.rstrip(self, chars), self._glyphs)
+
+    def startswith(self, prefix, start=0, end=None):
+        if str.startswith(self, prefix, start, end):
+            return True
+        if not isinstance(prefix, str):
+            return False
+        portion = self[start:end]
+        return len(portion) >= len(prefix) and portion[:len(prefix)] == prefix
+
+
+def read(picture, x, y, count, inverse=False, font=None):
     """The text drawn in `count` font cells from (x, y)."""
-    text = ""
+    glyphs = bc.GLYPHS if font is None else font
+    chars = []
     for index in range(count):
         cell = picture[y:y + bc.CELL_H, x + index * bc.CELL_W:x + (index + 1) * bc.CELL_W].astype(bool)
         cell = ~cell if inverse else cell
-        text += next((char for char, glyph in bc.GLYPHS.items() if np.array_equal(glyph, cell)), "\x00")
-    return text
+        chars.append(next((char for char, glyph in glyphs.items() if np.array_equal(glyph, cell)), "\x00"))
+    return _Seen("".join(chars), glyphs)
 
 
-def find(picture, text, y, inverse=False):
+def find(picture, text, y, inverse=False, font=None):
     """The column where `text` is drawn on row y, or -1."""
     for x in range(0, bc.WIDTH - len(text) * bc.CELL_W + 1):
-        if read(picture, x, y, len(text), inverse) == text:
+        if read(picture, x, y, len(text), inverse, font) == text:
             return x
     return -1
 
@@ -109,8 +156,8 @@ def keys(picture):
     for name, centre in zip("ABC", bv.KEY_CENTRES):
         label = ""
         for x in range(centre - 60, centre):     # a label is centred on its button: find where it starts
-            if read(picture, x, bv.KEYS_Y + 1, 2, inverse=True) == name + " ":
-                text = read(picture, x + 2 * bc.CELL_W, bv.KEYS_Y + 1, 16, inverse=True)
+            if read(picture, x, bv.KEYS_Y + 1, 2, inverse=True, font=bc.BITMAP6) == name + " ":
+                text = read(picture, x + 2 * bc.CELL_W, bv.KEYS_Y + 1, 16, inverse=True, font=bc.BITMAP6)
                 label = text.split("\x00")[0].split("  ")[0].strip()
                 break
         labels.append(label)
@@ -152,6 +199,10 @@ class CanvasTests(unittest.TestCase):
         self.assertEqual(end, 12 + 15 * bc.CELL_W)
         picture = canvas.levels()
         self.assertEqual(read(picture, 12, 20, 15), "LIVE 98.000 MHz")
+        # News draws its header in bitmap6 and the article in bitmap8. These are those glyphs.
+        columns = lambda glyph, count: [sum(int(glyph[y, x]) << y for y in range(bc.CELL_H)) for x in range(count)]
+        self.assertEqual(columns(bc.GLYPHS["A"], 4), [0x7e, 0x09, 0x09, 0x7e])
+        self.assertEqual(columns(bc.BITMAP6["A"], 5), [0x3c, 0x12, 0x12, 0x12, 0x3e])
         canvas.text(bc.WIDTH - 9, bc.HEIGHT - 4, "edge")                     # runs off two sides: no error
         canvas.text(4, 40, "no room", maxw=20)
         self.assertEqual(read(canvas.levels(), 4, 40, 7), "no     ")
@@ -283,8 +334,8 @@ class SpectrumViewTests(unittest.TestCase):
         self.assertEqual(set(np.unique(picture)), {0, 1})
         self.assertEqual(title(picture), "LIVE 98.000 MHz")
         self.assertGreaterEqual(find(picture, "auto 20.4 dB  peak", bv.TITLE_Y), 0)
-        self.assertEqual(read(picture, 3, 1, 26, inverse=True), "SPECTRUMHOG  AIO v2  25 fp")
-        self.assertEqual(read(picture, bc.WIDTH - 3 - 5 * bc.CELL_W, 1, 5, inverse=True), "12:34")
+        self.assertEqual(read(picture, 3, 1, 26, inverse=True, font=bc.BITMAP6), "SPECTRUMHOG  AIO v2  25 fp")
+        self.assertEqual(read(picture, bc.WIDTH - 3 - 5 * bc.CELL_W, 1, 5, inverse=True, font=bc.BITMAP6), "12:34")
         self.assertEqual(keys(picture), ("▲▼ tune", "pano", "menu"))
         self.assertGreaterEqual(find(picture, "WATERFALL  96.8-99.2 MHz", 71), 0)
         self.assertGreaterEqual(find(picture, "pk -21", 71), 0)             # the peak-hold level at the tuned bin
@@ -299,7 +350,7 @@ class SpectrumViewTests(unittest.TestCase):
         self.assertGreaterEqual(find(head.frame(), "waiting for the radio...", 61), 0)
         state.connected, state.error = False, "RTL-SDR not found"
         picture = head.frame()
-        self.assertEqual(read(picture, 3, 1, 19, inverse=True), "! RTL-SDR not found")
+        self.assertEqual(read(picture, 3, 1, 19, inverse=True, font=bc.BITMAP6), "! RTL-SDR not found")
         self.assertGreaterEqual(find(picture, "RTL-SDR not found", 61), 0)
 
     def test_up_and_down_change_what_a_selected(self):
@@ -419,7 +470,7 @@ class SpectrumViewTests(unittest.TestCase):
 
         engine.post = refuse
         head.key(bp.BUTTON_UP)
-        self.assertEqual(read(head.frame(), 3, 1, 28, inverse=True), "RuntimeError: engine stopped")
+        self.assertEqual(read(head.frame(), 3, 1, 28, inverse=True, font=bc.BITMAP6), "RuntimeError: engine stopped")
 
     def test_closing_the_head_leaves_the_engine_alone(self):
         state, engine, head = session()
@@ -446,7 +497,7 @@ class AudioViewTests(unittest.TestCase):
         picture = head.frame()
         self.assertEqual(title(picture), "FM AUDIO")
         self.assertGreaterEqual(find(picture, "volume 50%", bv.TITLE_Y), 0)
-        self.assertEqual(read(picture, 3, 1, 22, inverse=True), "SPECTRUMHOG  Listening")
+        self.assertEqual(read(picture, 3, 1, 22, inverse=True, font=bc.BITMAP6), "SPECTRUMHOG  Listening")
         self.assertGreaterEqual(find(picture, "SNR 31 dB", 40), 0)
         self.assertGreaterEqual(find(picture, "Now playing: a song", 49), 0)
         self.assertEqual(keys(picture), ("▲▼ tune", "seek", "menu"))
@@ -533,7 +584,7 @@ class AircraftViewTests(unittest.TestCase):
         state, engine, head = self.aircraft(receiver=None)
         head.key(bp.BUTTON_B)
         self.assertFalse(head.map)
-        self.assertEqual(read(head.frame(), 3, 1, 37, inverse=True), "The map needs the receiver's position")
+        self.assertEqual(read(head.frame(), 3, 1, 37, inverse=True, font=bc.BITMAP6), "The map needs the receiver's position")
         state.aircraft_receiver = (50.06, 19.94)
         head.key(bp.BUTTON_B)
         picture = head.frame()
@@ -634,12 +685,12 @@ class WifiViewTests(unittest.TestCase):
         self.assertEqual(row(picture, 2), " Extremely Long Guest 2412  -44            --")
         self.assertEqual(row(picture, 3)[:22], " (hidden)             ")
         self.assertGreaterEqual(find(picture, "1/14 | 2.4 GHz 6  5 GHz 4  6 GHz 4", bv.IN_B - bc.CELL_H), 0)
-        self.assertGreaterEqual(find(picture, "scanned 75s ago", 1, inverse=True), 0)
+        self.assertGreaterEqual(find(picture, "scanned 75s ago", 1, inverse=True, font=bc.BITMAP6), 0)
         head.key(bp.BUTTON_B)
         self.assertEqual(engine.take(), [("wifi_scan",)])
         state.survey_running = True
         later = time.monotonic() + bv.NOTE_S + 1                           # the note about the button has gone
-        self.assertGreaterEqual(find(head.frame(later), "scanning...", 1, inverse=True), 0)
+        self.assertGreaterEqual(find(head.frame(later), "scanning...", 1, inverse=True, font=bc.BITMAP6), 0)
         head.key(bp.BUTTON_B)                                              # one scan at a time
         self.assertEqual(engine.take(), [])
         # The menu marks the page and not the mode under it; another view leaves the page.
@@ -669,7 +720,7 @@ class WifiViewTests(unittest.TestCase):
         state, engine, head = self.companion()
         state.wifi_error = "wlan1 is down"
         self.choose(head, "Wi-Fi networks")
-        self.assertGreaterEqual(find(head.frame(), "! wlan1 is down", 1, inverse=True), 0)
+        self.assertGreaterEqual(find(head.frame(), "! wlan1 is down", 1, inverse=True, font=bc.BITMAP6), 0)
 
     def test_the_selection_is_a_network_and_follows_it(self):
         state, engine, head = self.companion()
@@ -724,7 +775,7 @@ class WifiViewTests(unittest.TestCase):
         picture = head.frame()
         self.assertEqual(title(picture), "WI-FI NETWORKS")
         self.assertEqual(keys(picture), ("details", "hold", "menu"))
-        self.assertGreaterEqual(find(picture, "hopping  87 frames/s", 1, inverse=True), 0)
+        self.assertGreaterEqual(find(picture, "hopping  87 frames/s", 1, inverse=True, font=bc.BITMAP6), 0)
         self.assertEqual(row(picture, 0, inverse=True), ">hangar               5500  -52 WPA2/3      3")   # the stations seen
         head.key(bp.BUTTON_DOWN)
         head.key(bp.BUTTON_B)
@@ -732,14 +783,14 @@ class WifiViewTests(unittest.TestCase):
         state.survey_channel, state.wifi_channel_mhz = 6, 2437             # the engine holds it
         picture = head.frame(time.monotonic() + bv.NOTE_S + 1)             # the note about the button has gone
         self.assertEqual(keys(picture)[1], "hop")
-        self.assertGreaterEqual(find(picture, "holding 2437 MHz", 1, inverse=True), 0)
+        self.assertGreaterEqual(find(picture, "holding 2437 MHz", 1, inverse=True, font=bc.BITMAP6), 0)
         head.key(bp.BUTTON_B)
         self.assertEqual(engine.take(), [("wifi_select", 0)])
         state.aps, state.survey_channel = [], 0
         self.assertGreaterEqual(find(head.frame(), "No networks heard yet. Beacons arrive as the", 57), 0)
         state.wifi_monitor = {"running": False, "error": "cannot open wlan1"}
         self.assertGreaterEqual(find(head.frame(time.monotonic() + 2 * bv.NOTE_S), "! cannot open wlan1", 1,
-                                     inverse=True), 0)
+                                     inverse=True, font=bc.BITMAP6), 0)
 
     def test_a_card_that_scans_is_asked_to_scan_again(self):
         state, engine, head = session()
@@ -822,7 +873,7 @@ class BluetoothViewTests(unittest.TestCase):
         self.assertEqual(row(picture, 1, 40), " Galaxy Buds2 Pro (L  -43   2s Fast Pair")
         self.assertEqual(row(picture, 2, 37), " Polar H10            -46   4s Garmin")       # no kind: the vendor
         self.assertGreaterEqual(find(picture, "1/12 | private addresses change", bv.IN_B - bc.CELL_H), 0)
-        self.assertGreaterEqual(find(picture, "passive LE scan", 1, inverse=True), 0)
+        self.assertGreaterEqual(find(picture, "passive LE scan", 1, inverse=True, font=bc.BITMAP6), 0)
         head.key(bp.BUTTON_DOWN)
         self.assertEqual(head.ble_selected, ("c0:ff:ee:00:00:01", True))
         head.key(bp.BUTTON_B)                                              # the scan runs: nothing to restart
@@ -849,14 +900,14 @@ class BluetoothViewTests(unittest.TestCase):
         picture = head.frame()
         self.assertEqual(keys(picture), ("", "restart", "menu"))
         self.assertGreaterEqual(find(picture, "hci1 does not answer", 61), 0)
-        self.assertGreaterEqual(find(picture, "! Bluetooth: hci1 does not", 1, inverse=True), 0)
+        self.assertGreaterEqual(find(picture, "! Bluetooth: hci1 does not", 1, inverse=True, font=bc.BITMAP6), 0)
         head.key(bp.BUTTON_B)
         self.assertEqual(engine.take(), [("bluetooth_retry",)])
         state.bt_status = {"running": True, "heard": time.time() - 90}
-        self.assertGreaterEqual(find(head.frame(time.monotonic() + 2 * bv.NOTE_S), "quiet for 90 s", 1, inverse=True), 0)
+        self.assertGreaterEqual(find(head.frame(time.monotonic() + 2 * bv.NOTE_S), "quiet for 90 s", 1, inverse=True, font=bc.BITMAP6), 0)
         state.bt_status = {}
         picture = head.frame(time.monotonic() + 2 * bv.NOTE_S)
-        self.assertGreaterEqual(find(picture, "starting the scan...", 1, inverse=True), 0)
+        self.assertGreaterEqual(find(picture, "starting the scan...", 1, inverse=True, font=bc.BITMAP6), 0)
         self.assertGreaterEqual(find(picture, "No advertisers heard yet.", 61), 0)
 
     def test_the_c5s_packet_catcher_lists_what_it_caught(self):
@@ -873,7 +924,7 @@ class BluetoothViewTests(unittest.TestCase):
         self.assertEqual(read(picture, ROW_X + bc.CELL_W, bv.IN_Y + 1, 37), "NAME OR ADDRESS     dBFS  AGE PACKETS")
         self.assertEqual(row(picture, 0, 33, inverse=True), ">Tracker              -32   0s 42")
         self.assertGreaterEqual(find(picture, "1/1 | channel 38, 2426 MHz", bv.IN_B - bc.CELL_H), 0)
-        self.assertGreaterEqual(find(picture, "ch 38 hopping  4321 packets", 1, inverse=True), 0)
+        self.assertGreaterEqual(find(picture, "ch 38 hopping  4321 packets", 1, inverse=True, font=bc.BITMAP6), 0)
         head.key(bp.BUTTON_B)
         self.assertEqual(engine.take(), [("control", "t")])
         state.ble_hop = False
@@ -1032,8 +1083,8 @@ class MenuTests(unittest.TestCase):
         def bar(right):
             """What the bar says on the left, and whether it ends with `right`."""
             picture, start = head.frame(), bc.WIDTH - 3 - 6 * len(right)
-            self.assertEqual(read(picture, start, 1, len(right), inverse=True), right)
-            return read(picture, 3, 1, (start - 3) // 6, inverse=True).rstrip()
+            self.assertEqual(read(picture, start, 1, len(right), inverse=True, font=bc.BITMAP6), right)
+            return read(picture, 3, 1, (start - 3) // 6, inverse=True, font=bc.BITMAP6).rstrip()
 
         self.assertEqual(bar("12:34"), "SPECTRUMHOG  AIO v2  25 fps")      # neither battery is known
         # The badge says what feeds it; the computer hog runs on has a battery.
@@ -1708,7 +1759,7 @@ class LinkTests(unittest.TestCase):
         hal, badge = self.badge()
         hal.supply = round(3.92 / bp.SUPPLY_STEP_V)
         self.assertTrue(self.wait(lambda: self.head.link.get("supply") == 196))    # with a picture or a ping's answer
-        self.assertTrue(self.wait(lambda: find(bc.unpack(hal.shown[-1][0]), "badge 78%  hog 70%  12:34", 1, True) >= 0))
+        self.assertTrue(self.wait(lambda: find(bc.unpack(hal.shown[-1][0]), "badge 78%  hog 70%  12:34", 1, True, bc.BITMAP6) >= 0))
         # The reading wanders; the level only falls while a battery feeds the badge ...
         shown = len(hal.shown)
         hal.supply = 198

@@ -30,7 +30,7 @@ import numpy as np
 
 from . import aircraft_map_data, aircraft_view, badge_proto as bp, bluetooth, dot11, logo, power, remoteid, widgets
 from .ac1200 import frequency_channel
-from .badge_canvas import BLACK, CELL_H, CELL_W, WHITE, WIDTH, Canvas, fit, text_width
+from .badge_canvas import BITMAP6, BLACK, CELL_H, CELL_W, WHITE, WIDTH, Canvas, fit, text_width
 from .engine import BLE_ADV
 from .workspace_views import age_text
 
@@ -745,13 +745,13 @@ class BadgeHead:
             room = WIDTH - 6 - text_width(right) - 2 * CELL_W
             if text_width(left) <= room:
                 break
-        c.text_right(WIDTH - 3, 1, right, BLACK)
-        c.text(3, 1, fit(left, room), BLACK)
+        c.text_right(WIDTH - 3, 1, right, BLACK, font=BITMAP6)
+        c.text(3, 1, fit(left, room), BLACK, font=BITMAP6)
         c.fill(0, KEYS_Y, WIDTH, KEYS_H, WHITE)
         for index, label in enumerate(keys):
             if label:
                 text = "%s %s" % ("ABC"[index], label)
-                c.text(KEY_CENTRES[index] - text_width(text) // 2, KEYS_Y + 1, text, BLACK)
+                c.text(KEY_CENTRES[index] - text_width(text) // 2, KEYS_Y + 1, text, BLACK, font=BITMAP6)
 
     def _status(self, snap) -> str:
         kind = self.kind(snap)

@@ -65,7 +65,8 @@ The SPECTRUMHOG mark
 hog/data/logo.png, the hog with the peaks of a spectrum on its back and
 their trace drawn over them, holds the pixels of tests/fixtures/logo-source.png, the
 project's logo, which the project's owner supplied for it on 2026-11-18
-(a first drawing, and the corrected one in use the same day).
+(a first drawing, and the corrected one in use the same day, with the
+apple taken out of the hog).
 tools/make_logo.py cut the hog out of that image, left out the name under
 it (each screen writes the name in its own letters) and kept its light
 pixels as the mark's two tones; the badge's bitmap and launcher icon are
@@ -77,7 +78,8 @@ Badger 2040 W head
 badger/spectrumhog.py runs on Pimoroni's MicroPython firmware for the Badger
 2040 W (https://github.com/pimoroni/badger2040, MIT) and uses its badger2040
 and PicoGraphics modules; none of that firmware is distributed here. The
-glyph bitmaps in hog/badge_canvas.py are the customary 5x7 dot-matrix
-character set found in LCD controllers and many display libraries; the extra
-arrow and marker glyphs are SPECTRUMHOG's own. Badger is a product of
-Pimoroni Ltd; SPECTRUMHOG is not affiliated with Pimoroni.
+glyph bitmaps in hog/badge_font.py are bitmap6 and bitmap8 from Pimoroni's
+pimoroni-pico library (libraries/bitmap_fonts, MIT, copyright 2021 Pimoroni
+Ltd), the faces the stock News example draws with. The extra arrow and
+marker glyphs in hog/badge_canvas.py are SPECTRUMHOG's own. Badger is a
+product of Pimoroni Ltd; SPECTRUMHOG is not affiliated with Pimoroni.

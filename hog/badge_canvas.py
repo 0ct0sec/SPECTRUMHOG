@@ -8,6 +8,10 @@ gradient survives on a display with two shades.
 
 The picture is dark, like the terminal: white on black, with inverse bars.
 The terminal's colour themes do not reach the badge.
+
+Text is Badger OS's own bitmap fonts, the ones its News app draws with:
+bitmap8 for the picture, bitmap6 for the two bars. hog/badge_font.py holds
+the glyphs. Both sit in one 6x8 cell, so a table still lines up.
 """
 from __future__ import annotations
 
@@ -16,33 +20,19 @@ import zlib
 
 import numpy as np
 
+from .badge_font import BITMAP6 as _BITMAP6, BITMAP8 as _BITMAP8
+
 WIDTH, HEIGHT = 296, 128
-CELL_W, CELL_H = 6, 8               # the 5x7 font's cell; a descender uses the eighth row
+CELL_W, CELL_H = 6, 8               # both News fonts sit in this cell; bitmap6 uses its top six rows
 COLUMNS, ROWS = WIDTH // CELL_W, HEIGHT // CELL_H
 
 BLACK, WHITE = 0.0, 1.0
 FORMAT = "mono-y"                   # what pack() produces; the badge names the format it shows
 
-# The customary 5x7 LCD character set, one byte per column, bit 0 at the top;
-# bit 7 is the descender row. Codes 0x20 to 0x7E.
-_ASCII = """
-00 00 00 00 00|00 00 5F 00 00|00 07 00 07 00|14 7F 14 7F 14|24 2A 7F 2A 12|23 13 08 64 62|36 49 56 20 50|00 08 07 03 00
-00 1C 22 41 00|00 41 22 1C 00|2A 1C 7F 1C 2A|08 08 3E 08 08|00 80 70 30 00|08 08 08 08 08|00 00 60 60 00|20 10 08 04 02
-3E 51 49 45 3E|00 42 7F 40 00|72 49 49 49 46|21 41 49 4D 33|18 14 12 7F 10|27 45 45 45 39|3C 4A 49 49 31|41 21 11 09 07
-36 49 49 49 36|46 49 49 29 1E|00 00 14 00 00|00 40 34 00 00|00 08 14 22 41|14 14 14 14 14|00 41 22 14 08|02 01 59 09 06
-3E 41 5D 59 4E|7C 12 11 12 7C|7F 49 49 49 36|3E 41 41 41 22|7F 41 41 41 3E|7F 49 49 49 41|7F 09 09 09 01|3E 41 41 51 73
-7F 08 08 08 7F|00 41 7F 41 00|20 40 41 3F 01|7F 08 14 22 41|7F 40 40 40 40|7F 02 1C 02 7F|7F 04 08 10 7F|3E 41 41 41 3E
-7F 09 09 09 06|3E 41 51 21 5E|7F 09 19 29 46|26 49 49 49 32|03 01 7F 01 03|3F 40 40 40 3F|1F 20 40 20 1F|3F 40 38 40 3F
-63 14 08 14 63|03 04 78 04 03|61 59 49 4D 43|00 7F 41 41 41|02 04 08 10 20|00 41 41 41 7F|04 02 01 02 04|40 40 40 40 40
-00 03 07 08 00|20 54 54 78 40|7F 28 44 44 38|38 44 44 44 28|38 44 44 28 7F|38 54 54 54 18|00 08 7E 09 02|18 A4 A4 9C 78
-7F 08 04 04 78|00 44 7D 40 00|20 40 40 3D 00|7F 10 28 44 00|00 41 7F 40 00|7C 04 78 04 78|7C 08 04 04 78|38 44 44 44 38
-FC 18 24 24 18|18 24 24 18 FC|7C 08 04 04 08|48 54 54 54 24|04 04 3F 44 24|3C 40 40 20 7C|1C 20 40 20 1C|3C 40 30 40 3C
-44 28 10 28 44|4C 90 90 90 7C|44 64 54 4C 44|00 08 36 41 00|00 00 77 00 00|00 41 36 08 00|02 01 02 04 02
-"""
-# The glyphs hog's text uses beyond ASCII.
+# Marks the News fonts do not have. One byte per column, bit 0 at the top.
 _EXTRA = {
     "←": "08 1C 2A 08 08", "→": "08 08 2A 1C 08", "↑": "04 02 7F 02 04", "↓": "10 20 7F 20 10",
-    "°": "00 07 05 07 00", "▲": "40 70 7C 70 40", "▼": "01 07 1F 07 01", "◆": "08 1C 3E 1C 08",
+    "▲": "10 1C 1F 1C 10", "▼": "01 07 1F 07 01", "◆": "08 1C 3E 1C 08",
     "█": "7F 7F 7F 7F 7F", "▶": "7F 3E 1C 08 00", "·": "00 00 08 00 00", "♪": "30 78 3F 02 06",
     "✓": "10 20 10 08 04", "│": "00 00 FF 00 00", "─": "08 08 08 08 08", "┆": "00 00 55 00 00",
     "…": "40 00 40 00 40", "Δ": "60 58 46 58 60", "±": "44 44 5F 44 44", "•": "00 18 18 00 00",
@@ -58,10 +48,15 @@ def _glyph(columns: bytes) -> np.ndarray:
     return bitmap
 
 
-GLYPHS = {chr(0x20 + index): _glyph(bytes.fromhex(item))
-          for index, item in enumerate(item for row in _ASCII.strip().splitlines() for item in row.split("|"))}
-GLYPHS.update((char, _glyph(bytes.fromhex(columns))) for char, columns in _EXTRA.items())
-assert len(GLYPHS) == 95 + len(_EXTRA)
+def _with_marks(face: dict) -> dict:
+    glyphs = dict(face)
+    glyphs.update((char, _glyph(bytes.fromhex(columns))) for char, columns in _EXTRA.items())
+    return glyphs
+
+
+GLYPHS = _with_marks(_BITMAP8)      # bitmap8: the News article, and this picture's text
+BITMAP6 = _with_marks(_BITMAP6)     # bitmap6: the News header, used on the two bars
+assert len(GLYPHS) == len(BITMAP6) == 96 + len(_EXTRA)
 
 # Ordered dither thresholds, 4x4 Bayer, tiled over the picture.
 _BAYER = (np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]], dtype=np.float32) + 0.5) / 16.0
@@ -186,14 +181,18 @@ class Canvas:
         self.pixel(x + w - 3, y + 1, BLACK)
 
     # ------------------------------------------------------------- text
-    def text(self, x, y, text, fg=WHITE, bg=None, scale=1, maxw=None):
-        """Draw text in the 6x8 cell font; returns the x after it."""
+    def text(self, x, y, text, fg=WHITE, bg=None, scale=1, maxw=None, font=None):
+        """Draw text in a 6x8 cell font; returns the x after it.
+
+        ``font`` defaults to bitmap8. The bars pass bitmap6, the News header.
+        """
         text = str(text)
         if maxw is not None:
             text = fit(text, maxw, scale)
         if not text:
             return int(x)
-        mask = np.hstack([GLYPHS.get(char, GLYPHS["?"]) for char in text])
+        glyphs = GLYPHS if font is None else font
+        mask = np.hstack([glyphs.get(char, glyphs["?"]) for char in text])
         if scale != 1:
             mask = np.repeat(np.repeat(mask, scale, axis=0), scale, axis=1)
         rows, columns = mask.shape
@@ -210,15 +209,15 @@ class Canvas:
             flags[part] = False
         return int(x) + columns
 
-    def text_right(self, right, y, text, fg=WHITE, bg=None, scale=1):
+    def text_right(self, right, y, text, fg=WHITE, bg=None, scale=1, font=None):
         """Text ending at `right`; returns where it starts."""
         start = int(right) - text_width(str(text), scale)
-        self.text(start, y, text, fg, bg, scale)
+        self.text(start, y, text, fg, bg, scale, font=font)
         return start
 
-    def text_centre(self, x, w, y, text, fg=WHITE, bg=None, scale=1):
+    def text_centre(self, x, w, y, text, fg=WHITE, bg=None, scale=1, font=None):
         text = fit(str(text), w, scale)
-        return self.text(int(x) + (int(w) - text_width(text, scale)) // 2, y, text, fg, bg, scale)
+        return self.text(int(x) + (int(w) - text_width(text, scale)) // 2, y, text, fg, bg, scale, font=font)
 
     # ----------------------------------------------------------- result
     def levels(self, invert: bool = False) -> np.ndarray:

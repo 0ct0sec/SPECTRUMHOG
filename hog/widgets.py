@@ -762,32 +762,13 @@ SPLASH_MARK_ROWS = (8, 14)          # the least and the most rows the start scre
 _MARK_TEXT = (36, 44)               # the narrowest and widest text column beside the mark
 
 
-def mark_inks() -> tuple:
-    """The bars' colours, foot to top: the trace's own, from a quarter of the way up its scale."""
-    lut = theme.TRACE_LUT
-    return tuple(lut[int((0.25 + 0.75 * step / (logo.BAR_TONES - 1)) * (len(lut) - 1))]
-                 for step in range(logo.BAR_TONES))
-
-
 def mark_cells(rows: int, cols: int, hog) -> list:
-    """The mark in sextant cells: each row a list of (text, colour) runs, the bars in ``mark_inks``."""
-    glyphs, ink = logo.cells(rows, cols)
-    inks = mark_inks()
-    heat = logo.heat(rows)
-    result = []
-    for row in range(rows):
-        bar = inks[min(int(heat[row] * len(inks)), len(inks) - 1)]
-        runs, start = [], 0
-        for col in range(1, cols + 1):
-            if col == cols or (ink[row, col] == logo.BARS) != (ink[row, start] == logo.BARS):
-                runs.append((glyphs[row][start:col], bar if ink[row, start] == logo.BARS else hog))
-                start = col
-        result.append(runs)
-    return result
+    """The mark in sextant cells: each row a list of (text, colour) runs."""
+    return [[(text, hog)] for text in logo.cells(rows, cols)]
 
 
 @lru_cache(maxsize=4)
-def _mark_picture(rows, cols, cell_px, ground, hog, inks) -> str:
+def _mark_picture(rows, cols, cell_px, ground, hog) -> str:
     """Sixel data for the mark in a box of `rows` by `cols` cells, centred, on whole sixel bands."""
     cw, ch = cell_px
     height = rows * ch // sixel.BAND * sixel.BAND
@@ -795,22 +776,22 @@ def _mark_picture(rows, cols, cell_px, ground, hog, inks) -> str:
     levels = np.zeros((height, cols * cw), dtype=np.uint8)
     left = (cols * cw - width) // 2
     levels[:, left:left + width] = logo.raster(height, width)
-    return sixel.encode(levels, logo.palette(ground, hog, inks))
+    return sixel.encode(levels, logo.palette(ground, hog))
 
 
 def draw_mark(scr: Screen, x: int, y: int, rows: int, fg=None, bg=None) -> int:
     """The mark from cell (x, y), `rows` high; returns the columns it takes.
 
     A terminal with sixel graphics shows the picture's own pixels, and
-    any other its sextant cells. The hog takes `fg` (the text colour),
-    the bars the trace's colours; `bg` is the ground they stand on.
+    any other its sextant cells. The hog takes `fg` (the text colour);
+    `bg` is the ground it stands on.
     """
     cols = logo.columns(rows, scr.cell_px)
     hog = theme.TEXT if fg is None else fg
     ground = theme.BG if bg is None else bg
     if scr.sixel and scr.cell_px and rows * scr.cell_px[1] >= sixel.BAND:
         scr.fill(x, y, cols, rows, " ", hog, ground)
-        if scr.image(x, y, cols, rows, _mark_picture(rows, cols, tuple(scr.cell_px), ground, hog, mark_inks())):
+        if scr.image(x, y, cols, rows, _mark_picture(rows, cols, tuple(scr.cell_px), ground, hog)):
             return cols
     for row, runs in enumerate(mark_cells(rows, cols, hog)):
         at = x

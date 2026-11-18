@@ -45,7 +45,7 @@ SLEEPS = (0, 1, 5, 15, 60)          # minutes asleep between frames; 0 stays con
 RANGES_NM = (10, 25, 50, 100, 200)
 NOTE_S = 6.0
 LINES_PER_PAGE = (IN_B - IN_Y) // CELL_H
-MARK_HEIGHT = 6 * CELL_H            # the mark on the About page: six lines of text high
+MARK_HEIGHT = 5 * CELL_H            # the mark on the About page: five lines of text high
 
 _FIELDS = (
     "profile", "receiver_profiles", "receiver_status", "mode", "band", "connected", "device", "error",
@@ -899,7 +899,7 @@ class BadgeHead:
     def _draw_info(self, c, snap):
         """The mark, what runs at both ends of the link, and how the link is doing.
 
-        One page of ten lines. The first six stand beside the mark and are
+        One page of ten lines. The first five stand beside the mark and are
         the short ones; the others have the box's whole width.
         """
         from .app import VERSION                # the app imports this module's users, not the reverse

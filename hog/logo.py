@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The SPECTRUMHOG mark: a hog whose bristles are the bars of a spectrum.
+"""The SPECTRUMHOG mark: a hog with the peaks of a spectrum on its back.
 
-The picture is kept as its pixels, in
-hog/data/logo.png: three tones, the ground, the hog and the bars. NOTICE
-says where it came from, and ``tools/make_logo.py --from`` takes another.
-Every place that shows the mark draws it from those pixels at its own size:
+The picture is the project's own logo and is kept as its pixels, in
+hog/data/logo.png: two tones, the ground and the hog. NOTICE says where it
+came from, and ``tools/make_logo.py --from`` takes another. Every place
+that shows the mark draws it from those pixels at its own size:
 
 - a terminal with sixel graphics gets them as a picture with smooth edges
-  (``raster`` and ``palette``), in the theme's colours;
+  (``raster`` and ``palette``), in the theme's text colour;
 - other terminals get sextant cells, six pixels to a cell (``cells``);
-- the badge and its launcher icon get two tones (``bitmap``, ``icon``).
+- the badge and its launcher icon get the two tones (``bitmap``, ``icon``).
 
 The badge app (badger/spectrumhog.py) is one file on the badge and carries
 the bitmap of its start screen as runs (``runs``). tools/make_logo.py
@@ -28,11 +28,10 @@ import numpy as np
 from .graphics import sextant
 
 ART = Path(__file__).resolve().parent / "data" / "logo.png"
-GROUND, HOG, BARS = 0, 1, 2
-FILE_COLOURS = ((14, 12, 20), (236, 230, 240), (255, 0, 128))   # the tones in a picture viewer
+GROUND, HOG = 0, 1
+FILE_COLOURS = ((14, 12, 20), (236, 230, 240))                  # the tones in a picture viewer
 
 SHADES = 4                          # steps of coverage along an edge of the smooth picture
-BAR_TONES = 12                      # steps of colour up the bars
 CELL_ASPECT = 2.0                   # a terminal cell's height over its width, where the terminal does not say
 BADGE_BOX = (120, 100)              # the room for the mark on the badge's start screen, width by height
 ICON_SIZE = 52                      # Badger OS draws a launcher icon this size
@@ -84,13 +83,10 @@ def decode_png(data: bytes) -> np.ndarray:
 def check(tones) -> str:
     """Why `tones` cannot be the mark, or "" when it can."""
     tones = np.asarray(tones)
-    if tones.ndim != 2 or not set(np.unique(tones)) <= {GROUND, HOG, BARS}:
-        return "the picture needs exactly three tones: ground, hog and bars"
+    if tones.ndim != 2 or not set(np.unique(tones)) <= {GROUND, HOG}:
+        return "the picture needs exactly two tones: ground and hog"
     if not (tones == HOG).any():
         return "the picture has no hog"
-    columns = np.flatnonzero((tones == BARS).any(axis=0))
-    if len(columns) == 0 or int((np.diff(columns) > 1).sum()) + 1 < 3:
-        return "the picture needs at least three bars with gaps between them"
     lit = tones != GROUND
     if not (lit[0].any() and lit[-1].any() and lit[:, 0].any() and lit[:, -1].any()):
         return "the picture has an empty margin"
@@ -99,7 +95,7 @@ def check(tones) -> str:
 
 @lru_cache(maxsize=1)
 def art() -> np.ndarray:
-    """The picture's tones, rows by columns: 0 ground, 1 hog, 2 bars."""
+    """The picture's tones, rows by columns: 0 ground, 1 hog."""
     tones = decode_png(ART.read_bytes()).copy()
     problem = check(tones)
     if problem:
@@ -144,60 +140,17 @@ def _covered(lit: np.ndarray, height: int, width: int) -> np.ndarray:
 
 
 @lru_cache(maxsize=16)
-def shares(height: int, width: int) -> tuple:
-    """How much of each pixel of a `height` by `width` picture the hog covers, and the bars: 0 to 1."""
-    result = tuple(_covered(art() == tone, height, width) for tone in (HOG, BARS))
-    for share in result:
-        share.setflags(write=False)
+def share(height: int, width: int) -> np.ndarray:
+    """How much of each pixel of a `height` by `width` picture the hog covers: 0 to 1."""
+    result = _covered(art() == HOG, height, width)
+    result.setflags(write=False)
     return result
-
-
-@lru_cache(maxsize=1)
-def bars() -> tuple:
-    """The bars as the picture has them: each one's first column, the column after its last, and its top row."""
-    lit = art() == BARS
-    columns = np.flatnonzero(lit.any(axis=0))
-    return tuple((int(group[0]), int(group[-1]) + 1, int(np.flatnonzero(lit[:, group[0]:group[-1] + 1].any(axis=1))[0]))
-                 for group in np.split(columns, np.flatnonzero(np.diff(columns) > 1) + 1))
-
-
-def heat(height: int) -> np.ndarray:
-    """For each row of a picture `height` high, how far up the bars it is: 0 at their foot, 1 at the tallest one's top."""
-    rows = np.flatnonzero((art() == BARS).any(axis=1))
-    scale = height / art().shape[0]
-    top, foot = rows[0] * scale, (rows[-1] + 1) * scale
-    return np.clip((foot - (np.arange(height) + 0.5)) / (foot - top), 0.0, 1.0)
 
 
 @lru_cache(maxsize=16)
 def tones(height: int, width: int) -> np.ndarray:
-    """The picture at a size with one tone to a pixel, the bars set on the pixel grid.
-
-    Shrunk like the hog, a row of bars a few pixels wide comes out in
-    unequal widths and gaps. They are laid out again instead: equal bars
-    at an equal pitch about the same centre, each as tall as the picture
-    has it, and a pixel clear of the hog, so that two tones still show
-    where the bars end and the hog begins.
-    """
-    source = art()
-    result = (shares(height, width)[0] >= 0.5).astype(np.uint8) * HOG
-    down, across = height / source.shape[0], width / source.shape[1]
-    found = bars()
-    lit = source == BARS
-    feet = source.shape[0] - np.argmax(lit[::-1], axis=0)         # the row under each column's lowest bar pixel
-    pitch = max(2, round((found[-1][0] - found[0][0]) / (len(found) - 1) * across))
-    wide = min(pitch - 1, max(1, round(sum(last - first for first, last, _ in found) / len(found) * across)))
-    left = round((found[0][0] + found[-1][1]) / 2 * across - ((len(found) - 1) * pitch + wide) / 2)
-    for index, (first, last, top) in enumerate(found):
-        for step in range(wide):
-            column = left + index * pitch + step
-            if not 0 <= column < width:
-                continue
-            foot = max(1, round(feet[first + int((step + 0.5) / wide * (last - first))] * down))
-            bar = result[max(0, min(round(top * down), foot - 1)):foot, column]
-            bar[bar == GROUND] = BARS
-    resting = (result[:-1] == BARS) & (result[1:] == HOG)
-    result[:-1][resting] = GROUND
+    """The picture at a size with one tone to a pixel: the hog where it covers half a pixel or more."""
+    result = (share(height, width) >= 0.5).astype(np.uint8) * HOG
     result.setflags(write=False)
     return result
 
@@ -211,38 +164,24 @@ def columns(rows: int, cell_px=None) -> int:
 
 @lru_cache(maxsize=8)
 def cells(rows: int, cols: int) -> tuple:
-    """The mark for a terminal without pictures: sextant glyphs, six pixels to a cell.
-
-    Returns the rows as strings and, cell for cell, the tone each glyph is
-    drawn in. A cell has one ink: where bars and hog meet in one, the hog
-    keeps it and the bars end above.
-    """
+    """The mark for a terminal without pictures: rows of sextant glyphs, six pixels to a cell."""
     blocks = tones(rows * 3, cols * 2).reshape(rows, 3, cols, 2).transpose(0, 2, 1, 3).reshape(rows, cols, 6)
-    ink = np.where((blocks == HOG).any(axis=2), HOG, np.where((blocks == BARS).any(axis=2), BARS, GROUND))
-    masks = (((blocks == ink[..., None]) & (ink[..., None] != GROUND)) * (1 << np.arange(6))).sum(axis=2)
-    ink = ink.astype(np.uint8)
-    ink.setflags(write=False)
-    return tuple("".join(sextant(int(mask)) for mask in row) for row in masks), ink
+    masks = ((blocks == HOG) * (1 << np.arange(6))).sum(axis=2)
+    return tuple("".join(sextant(int(mask)) for mask in row) for row in masks)
 
 
 def raster(height: int, width: int) -> np.ndarray:
     """The picture with smooth edges, as indices into ``palette``; 0 leaves the ground as it is.
 
-    An edge pixel takes the ink that covers more of it, in the shade of
-    how much is covered. The bars change tone by the row, foot to top.
+    An edge pixel is drawn in the shade of how much of it the hog covers.
     """
-    hog, bar = shares(height, width)
-    level = np.rint(np.clip(hog + bar, 0.0, 1.0) * SHADES).astype(int)
-    tone = np.minimum((heat(height) * BAR_TONES).astype(int), BAR_TONES - 1)[:, None]
-    return np.where(level == 0, 0, np.where(bar > hog, SHADES * (1 + tone) + level, level)).astype(np.uint8)
+    return np.rint(np.clip(share(height, width), 0.0, 1.0) * SHADES).astype(np.uint8)
 
 
-def palette(ground, hog, bar_tones) -> list:
-    """The colours ``raster`` counts from 1: the hog, then the bars' tones foot to top, each in shades up from the ground."""
-    if len(bar_tones) != BAR_TONES:
-        raise ValueError("the bars take %d tones" % BAR_TONES)
-    return [tuple(round(base + (channel - base) * step / SHADES) for base, channel in zip(ground, colour))
-            for colour in (hog, *bar_tones) for step in range(1, SHADES + 1)]
+def palette(ground, hog) -> list:
+    """The colours ``raster`` counts from 1: the hog's, in shades up from the ground."""
+    return [tuple(round(base + (channel - base) * step / SHADES) for base, channel in zip(ground, hog))
+            for step in range(1, SHADES + 1)]
 
 
 # ------------------------------------------------------------ the badge

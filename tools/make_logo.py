@@ -2,20 +2,21 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Take the SPECTRUMHOG mark's picture, and write what is made from it.
 
-The mark is a picture kept as pixels: hog/data/logo.png, three tones (the
-ground, the hog, the bars). hog/logo.py draws it for the terminal and the
-badge from those pixels. Two things carry a copy made from them: the badge
+The mark is a picture kept as pixels: hog/data/logo.png, two tones (the
+ground and the hog). hog/logo.py draws it for the terminal and the badge
+from those pixels. Two things carry a copy made from them: the badge
 launcher's icon file, and the bitmap of the start screen in the badge app,
 which is one file on the badge.
 
     tools/make_logo.py                          rewrite the icon and the badge app's bitmap from the picture
     tools/make_logo.py --check                  say whether those two are what the picture gives; change nothing
-    tools/make_logo.py --from IMAGE             take a new picture first: IMAGE's pixels become the three tones
+    tools/make_logo.py --from IMAGE             take a new picture first: IMAGE's light pixels become the hog
     tools/make_logo.py --png FILE --height 300  also write the mark as the terminal's default theme shows it
 
---from needs Pillow (python3-pil) and an image with a dark ground, a light
-hog and bars in a strong colour; NOTICE records the picture in use. Nothing else here needs
-Pillow.
+--from needs Pillow (python3-pil) and an image of a light drawing on a dark
+ground. What stands apart from the drawing, above or under it, such as a
+name, is left out: the name is written in each screen's own letters. NOTICE
+records the picture in use. Nothing else here needs Pillow.
 """
 import argparse
 import os
@@ -25,14 +26,15 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from hog import badge_canvas, logo, theme, widgets  # noqa: E402
+from hog import badge_canvas, logo, theme  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 ICON = ROOT / "badger" / "icon-spectrumhog.png"
 APP = ROOT / "badger" / "spectrumhog.py"
 BEGIN = "# --- the mark: tools/make_logo.py writes these lines from hog/data/logo.png ---\n"
 END = "# --- end of the mark ---\n"
-LIGHT, STRONG = 132, 120            # the least a hog pixel's darkest channel is; the least a bar pixel's channels differ
+LIGHT = 132                         # the least a hog pixel's darkest channel is
+WIDEST = 512                        # the kept picture is at most this wide: more than any screen draws it
 
 
 def icon_png() -> bytes:
@@ -54,17 +56,33 @@ def with_block(source: str) -> str:
     return source[:start] + app_block() + source[end:]
 
 
+def _cut(lit: np.ndarray) -> np.ndarray:
+    """A picture without its empty margins."""
+    rows, columns = np.flatnonzero(lit.any(axis=1)), np.flatnonzero(lit.any(axis=0))
+    return lit[rows[0]:rows[-1] + 1, columns[0]:columns[-1] + 1]
+
+
 def tones_of(path) -> np.ndarray:
-    """An image's pixels as the mark's three tones, cut to what is drawn."""
+    """An image's light pixels as the mark's two tones, cut to the drawing.
+
+    The drawing is the tallest band of rows with something light in them.
+    Bands apart from it by empty rows, a name under the hog, are left out.
+    A drawing wider than the kept picture needs to be is shrunk by a whole
+    number, each kept pixel lit where at least half of it was.
+    """
     from PIL import Image
 
-    rgb = np.asarray(Image.open(path).convert("RGB")).astype(int)
-    darkest, spread = rgb.min(axis=2), rgb.max(axis=2) - rgb.min(axis=2)
-    tones = np.where(spread > STRONG, logo.BARS, np.where(darkest > LIGHT, logo.HOG, logo.GROUND)).astype(np.uint8)
-    rows, columns = np.nonzero(tones)
-    if not len(rows):
-        raise ValueError("the image has neither a light hog nor bars in a strong colour")
-    tones = tones[rows.min():rows.max() + 1, columns.min():columns.max() + 1]
+    lit = np.asarray(Image.open(path).convert("RGB")).min(axis=2) > LIGHT
+    if not lit.any():
+        raise ValueError("the image has no light drawing on a dark ground")
+    rows = lit.any(axis=1)
+    edges = np.flatnonzero(np.diff(np.concatenate(([0], rows, [0]))))
+    first, after = max(zip(edges[::2], edges[1::2]), key=lambda band: band[1] - band[0])
+    lit = _cut(lit[first:after])
+    by = -(-lit.shape[1] // WIDEST)
+    if by > 1:
+        lit = _cut(logo._covered(lit, round(lit.shape[0] / by), round(lit.shape[1] / by)) >= 0.5)
+    tones = lit.astype(np.uint8) * logo.HOG
     problem = logo.check(tones)
     if problem:
         raise ValueError(problem)
@@ -73,7 +91,7 @@ def tones_of(path) -> np.ndarray:
 
 def terminal_png(height: int) -> bytes:
     """The mark as a terminal with pictures shows it in the default theme: a PNG file."""
-    colours = (theme.BG, *logo.palette(theme.BG, theme.TEXT, widgets.mark_inks()))
+    colours = (theme.BG, *logo.palette(theme.BG, theme.TEXT))
     return logo.encode_png(logo.raster(height, round(height * logo.aspect())), colours)
 
 
@@ -82,7 +100,7 @@ def main(argv=None):
     parser.add_argument("--check", action="store_true",
                         help="compare the icon and the badge app's bitmap with the picture; write nothing")
     parser.add_argument("--from", dest="image", metavar="IMAGE",
-                        help="take a new picture: a dark ground, a light hog, bars in a strong colour (needs Pillow)")
+                        help="take a new picture: a light drawing on a dark ground (needs Pillow)")
     parser.add_argument("--png", metavar="FILE", help="also write the mark as the terminal's default theme shows it")
     parser.add_argument("--height", type=int, default=300, help="the height of --png in pixels (default: %(default)s)")
     args = parser.parse_args(argv)
@@ -107,9 +125,9 @@ def main(argv=None):
         except (OSError, ValueError) as err:
             parser.error("%s: %s" % (args.image, err))
         logo.ART.write_bytes(logo.encode_png(tones))
-        for cached in (logo.art, logo.shares, logo.bars, logo.tones, logo.cells):
+        for cached in (logo.art, logo.share, logo.tones, logo.cells):
             cached.cache_clear()
-        print("Wrote %s (%dx%d, %d bars)" % (logo.ART, tones.shape[1], tones.shape[0], len(logo.bars())))
+        print("Wrote %s (%dx%d)" % (logo.ART, tones.shape[1], tones.shape[0]))
     ICON.write_bytes(icon_png())
     print("Wrote %s (%dx%d)" % (ICON, logo.ICON_SIZE, logo.ICON_SIZE))
     APP.write_text(with_block(APP.read_text()))

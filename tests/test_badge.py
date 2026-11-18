@@ -638,9 +638,9 @@ class MenuTests(unittest.TestCase):
         self.choose(head, "About")
         picture = head.frame()
         self.assertGreaterEqual(find(picture, "ABOUT", 10), 0)
-        # The mark, six lines high, in the box's top-left corner; six lines stand beside it.
+        # The mark, five lines high, in the box's top-left corner; five lines stand beside it.
         mark = logo.bitmap(bv.MARK_HEIGHT)
-        self.assertEqual(mark.shape, (48, 57))
+        self.assertEqual(mark.shape, (40, 57))
         self.assertTrue(np.array_equal(picture[18:18 + mark.shape[0], 10:10 + mark.shape[1]], mark))
         beside = 10 + 66                                                   # the mark's nine cells and two more
         self.assertEqual(read(picture, beside, 18, 11), "SPECTRUMHOG")
@@ -648,8 +648,8 @@ class MenuTests(unittest.TestCase):
         self.assertEqual(read(picture, beside, 34, 34), "Badge app 1.0.0, firmware 1.23.0  ")
         self.assertEqual(read(picture, beside, 42, 27), "Badge address 192.168.50.20")
         self.assertEqual(read(picture, beside, 50, 20), "Wi-Fi signal -52 dBm")
-        self.assertEqual(read(picture, beside, 58, 33), "Pictures shown 7, last in 0.9 s  ")
         # The lines under the mark have the whole width.
+        self.assertEqual(read(picture, 10, 58, 31), "Pictures shown 7, last in 0.9 s")
         self.assertEqual(read(picture, 10, 66, 30), "A picture every 2 s; sleep off")
         self.assertEqual(read(picture, 10, 90, 31), "A and C together leave the app.")
         self.assertEqual(keys(picture), ("close", "close", "close"))
@@ -1334,9 +1334,9 @@ class OwnScreenTests(unittest.TestCase):
         display = hardware.display
         self.assertEqual((display.updates, display.speed, display.outside), (1, 2, 0))
         mark = logo.badge_bitmap()
-        self.assertEqual(mark.shape, (100, 120))
+        self.assertEqual(mark.shape, (84, 120))
         rows, columns = np.nonzero(display.levels)
-        self.assertEqual((rows.min(), columns.min()), (8, 6))              # six pixels in, centred above the last line
+        self.assertEqual((rows.min(), columns.min()), (16, 6))             # six pixels in, centred above the last line
         top, left = rows.min() - np.nonzero(mark)[0].min(), columns.min() - np.nonzero(mark)[1].min()
         expected = np.zeros_like(display.levels)
         expected[top:top + mark.shape[0], left:left + mark.shape[1]] = mark

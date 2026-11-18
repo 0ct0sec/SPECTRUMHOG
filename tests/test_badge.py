@@ -130,7 +130,7 @@ class CanvasTests(unittest.TestCase):
         canvas = bc.Canvas()
         canvas.fill(0, 0, bc.WIDTH, bc.HEIGHT, 0.5, dither=True)
         before = canvas.levels()
-        mark = logo.pixels(2)
+        mark = logo.bitmap(48)
         canvas.stamp(20, 30, mark)
         picture = canvas.levels()
         area = picture[30:30 + mark.shape[0], 20:20 + mark.shape[1]]
@@ -636,10 +636,11 @@ class MenuTests(unittest.TestCase):
         self.choose(head, "About")
         picture = head.frame()
         self.assertGreaterEqual(find(picture, "ABOUT", 10), 0)
-        # The mark, twice its size, in the box's top-left corner; six lines stand beside it.
-        mark = logo.pixels(2)
+        # The mark, six lines high, in the box's top-left corner; six lines stand beside it.
+        mark = logo.bitmap(bv.MARK_HEIGHT)
+        self.assertEqual(mark.shape, (48, 57))
         self.assertTrue(np.array_equal(picture[18:18 + mark.shape[0], 10:10 + mark.shape[1]], mark))
-        beside = 10 + 72
+        beside = 10 + 66                                                   # the mark's nine cells and two more
         self.assertEqual(read(picture, beside, 18, 11), "SPECTRUMHOG")
         self.assertEqual(read(picture, beside, 26, 24), "Receiver: AIO v2 RTL-SDR")
         self.assertEqual(read(picture, beside, 34, 34), "Badge app 1.0.0, firmware 1.23.0  ")
@@ -662,7 +663,8 @@ class MenuTests(unittest.TestCase):
         # The box's double frame is whole: nothing was drawn across it.
         self.assertTrue(picture[12:104, 291].all() and picture[14:102, 289].all())
         self.assertFalse(picture[13:103, 290].any())
-        self.assertEqual(read(picture, 82, 26, 34), "Receiver: A receiver with a name f")
+        self.assertEqual(read(picture, 76, 26, 35), "Receiver: A receiver with a name fa")
+        self.assertFalse(picture[26:34, 76 + 35 * 6:289].any())            # and nothing after the 35th character
 
 
 class FakeBadge:
@@ -1187,15 +1189,21 @@ class OwnScreenTests(unittest.TestCase):
         return hardware
 
     def test_the_badge_and_hog_draw_the_same_mark(self):
-        self.assertEqual(tuple(app.LOGO), logo.ROWS)
+        self.assertEqual(app.LOGO_SIZE, logo.fit(*logo.BADGE_BOX))
+        self.assertIsInstance(app.LOGO, bytes)
+        self.assertEqual(app.LOGO, logo.runs(logo.badge_bitmap()))
+        self.assertTrue(np.array_equal(logo.unruns(app.LOGO, *app.LOGO_SIZE), logo.badge_bitmap()))
+        self.assertLess(len(app.LOGO), 800)                                # a small part of the badge's memory
 
     def test_the_start_screen_draws_the_mark_whole_beside_the_name(self):
         hardware = self.hardware()
         hardware.splash("Joining Wi-Fi testnet")
         display = hardware.display
         self.assertEqual((display.updates, display.speed, display.outside), (1, 2, 0))
-        mark = logo.pixels(app.LOGO_SCALE)
+        mark = logo.badge_bitmap()
+        self.assertEqual(mark.shape, (100, 120))
         rows, columns = np.nonzero(display.levels)
+        self.assertEqual((rows.min(), columns.min()), (8, 6))              # six pixels in, centred above the last line
         top, left = rows.min() - np.nonzero(mark)[0].min(), columns.min() - np.nonzero(mark)[1].min()
         expected = np.zeros_like(display.levels)
         expected[top:top + mark.shape[0], left:left + mark.shape[1]] = mark

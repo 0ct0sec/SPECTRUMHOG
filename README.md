@@ -1616,13 +1616,22 @@ The spectrum receivers restore their gain and bandwidth after reconnect.
 A command the C5 firmware rejects is shown and does not reconnect.
 
 The start screen shows the SPECTRUMHOG mark over the name for a moment: a
-hog whose raised bristles are the bars of a spectrum, drawn in half blocks
-(a terminal with fewer than 24 rows shows the name alone). The first key
-ends it and is acted on. `F4` shows the mark again in the About panel, with
-the version, the session's receivers, the colour theme and the licence. The
-mark is one 32x24 two-tone bitmap in `hog/logo.py`; the Badger 2040 W draws
-the same one on its start screen, in its menu's About page and as its
-launcher icon.
+hog whose bristles are the bars of a spectrum. A terminal with sixel
+graphics (foot on the uConsole) draws the picture's own pixels with smooth
+edges; any other draws it in sextant cells, six pixels to a cell. The hog
+takes the text colour and the bars the trace colours of the selected theme.
+The mark is as tall as the screen has rows to spare, 8 to 14; a terminal
+with fewer than 21 rows shows the name alone. The first key ends the start
+screen and is acted on. `F4` shows the mark again in the About panel, with
+the version, the session's receivers, the colour theme and the licence.
+
+The mark is a picture kept as its pixels in
+`hog/data/logo.png`: three tones, the ground, the hog and the bars
+([NOTICE](NOTICE) records where it came from). `hog/logo.py` draws every
+size from those pixels, and the Badger 2040 W shows the same hog on its
+start screen, in its menu's About page and as its launcher icon.
+`tools/make_logo.py --from IMAGE` takes another picture (it needs
+`python3-pil`), and without arguments rewrites the badge's copies.
 
 ### Colour themes
 

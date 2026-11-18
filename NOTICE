@@ -59,6 +59,14 @@ The bundled data is simplified cartographic context, not an aeronautical
 chart. See hog/data/NATURAL_EARTH.md for source versions, transformations,
 accuracy limitations, and the reproducible build tool with archive hashes.
 
+The SPECTRUMHOG mark
+-------------------
+
+hog/data/logo.png, the hog with a spectrum for bristles, holds the pixels of
+the drawing of 2026-11-18. tools/make_logo.py cut the image to its drawing and sorted
+its pixels into three tones; the badge's bitmap and launcher icon are made
+from the same pixels.
+
 Badger 2040 W head
 ------------------
 

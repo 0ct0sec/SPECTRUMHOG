@@ -146,6 +146,7 @@ class App(WorkspaceViews):
         self.tune_error = ""
         self._keybuf = b""
         self._discard_sequence = None
+        self._sixel_asked = False   # the terminal has been asked about sixel and has not answered
         self._paste_data = None
         self._paste_tail = b""
         self._paste_overflow = False
@@ -235,11 +236,13 @@ class App(WorkspaceViews):
         report the cell size in pixels.
         """
         wanted = os.environ.get("SPECTRUMHOG_SIXEL", "")
+        self._sixel_asked = False
         if wanted == "1":
             self.scr.sixel = True
         elif wanted != "0":
             self.scr.out.write("\x1b[c")
             self.scr.out.flush()
+            self._sixel_asked = True
 
     def _restore_tty(self):
         try:
@@ -371,6 +374,7 @@ class App(WorkspaceViews):
                 if buf[i] == ord("c") and buf[2:3] == b"?":
                     # Primary device attributes answer the startup probe.
                     self.scr.sixel = b"4" in buf[3:i].split(b";")
+                    self._sixel_asked = False
                     return self._pop_key(0)
                 key = KEYMAP.get(buf[:i + 1].decode("ascii"))
                 return key if key is not None else self._pop_key(0)
@@ -884,7 +888,8 @@ class App(WorkspaceViews):
             ("Copyright (C) 2026 0ct0", theme.MENU_FG),
             ("GPL-3.0-or-later (LICENSE, NOTICE)", theme.MENU_FG),
         ]
-        return widgets.mark_lines(text, max(20, self.scr.w - 10))
+        # A panel's page is the screen less its frame, its margins and the bars: eight rows.
+        return widgets.mark_lines(text, max(20, self.scr.w - 10), cell_px=self.scr.cell_px, page=self.scr.h - 8)
 
     @property
     def overlay(self):
@@ -2735,14 +2740,18 @@ class App(WorkspaceViews):
         if self._draw_size_warning():
             return
         name_h = len(theme.LOGO)
-        mark_h = len(logo.half_blocks())
         # The name, two rows, the receiver line, a row, the tip: ten rows
-        # from the name's top. The mark stands over them, a row apart,
-        # where the screen has the rows and the columns for it.
+        # from the name's top. The mark stands over them, a row apart, as
+        # tall as the screen has rows to spare and columns to hold.
         top = max(1, scr.h // 2 - name_h)
-        if scr.h >= mark_h + 13 and scr.w >= logo.WIDTH + 2:
-            top = (scr.h - (mark_h + 11)) // 2
-            top += widgets.draw_mark(scr, (scr.w - logo.WIDTH) // 2, top) + 1
+        least, most = widgets.SPLASH_MARK_ROWS
+        rows = min(most, scr.h - 13)
+        while rows >= least and logo.columns(rows, scr.cell_px) + 2 > scr.w:
+            rows -= 1
+        if rows >= least:
+            top = (scr.h - (rows + 11)) // 2
+            widgets.draw_mark(scr, (scr.w - logo.columns(rows, scr.cell_px)) // 2, top, rows)
+            top += rows + 1
         widgets.draw_logo(scr, top, small=False)
         sub = "spectrum hog for the uConsole  ·  %s  ·  v%s" % (receiver_name(self.state.profile), VERSION)
         scr.put((scr.w - len(sub)) // 2, top + name_h + 2, sub, theme.CYAN)
@@ -2789,11 +2798,20 @@ class App(WorkspaceViews):
                     self._setup_tty()
                     cleanup.callback(self.scr.leave)
                     self.scr.enter()
-                    self.splash()
+                    # The terminal says within milliseconds whether it draws
+                    # pictures. The start screen waits for that, a tenth of
+                    # a second at most, so that the mark is drawn once; an
+                    # answer that comes later draws it again.
                     # The logo yields to the first key without eating it.
                     t0 = time.monotonic()
+                    pictured = None
                     while time.monotonic() - t0 < 1.2 and not self.quit:
-                        key = self._read_key(0.05)
+                        pictures = bool(self.scr.sixel and self.scr.cell_px)
+                        asking = self._sixel_asked and time.monotonic() - t0 < 0.1
+                        if pictured != pictures and not (pictured is None and asking):
+                            self.splash()
+                            pictured = pictures
+                        key = self._read_key(0.01 if pictured is None else 0.05)
                         if key is not None:
                             if isinstance(key, tuple) and key[0] == "mouse":
                                 self._handle_mouse(*key[1:])

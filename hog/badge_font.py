@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2021 Pimoroni Ltd
+"""bitmap6 and bitmap8, the fonts the stock Badger OS News app draws with.
+
+News puts bitmap6 in its header bar and bitmap8 on the article (the title
+at twice the height). The columns are Pimoroni's, from pimoroni-pico
+``libraries/bitmap_fonts`` (font6_data.cpp and font8_data.cpp), set into the
+6 by 8 cell this picture already uses. bitmap8 is at most five columns wide
+and the sixth is the gap between letters. bitmap6 is six pixels tall and
+sits at the top of the cell; its lower case is the same drawing as its
+capitals, which is how that font is.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+"""
+from __future__ import annotations
+
+import numpy as np
+
+_CELL = (8, 6)
+
+
+def _face(blob: bytes, height: int) -> dict:
+    """One font: 95 ASCII glyphs and a degree sign, each a 6 by 8 cell."""
+    raw = bytes.fromhex(blob)
+    glyphs = {}
+    for index in range(96):
+        bitmap = np.zeros(_CELL, dtype=bool)
+        for x, bits in enumerate(raw[index * 6:(index + 1) * 6]):
+            for y in range(height):
+                bitmap[y, x] = bool(bits & (1 << y))
+        glyphs["°" if index == 95 else chr(32 + index)] = bitmap
+    return glyphs
+
+
+# 96 glyphs, six column bytes each. The last glyph is the degree sign.
+_BITMAP8 = (
+    "0000000000005f0000000000030003000000287c287c2800"
+    "247a2f1200006610086600003649497c0000030000000000"
+    "1c224100000041221c000000543854000000103810000000"
+    "806000000000101010000000606000000000601806010000"
+    "3e41413e0000427f4000000062514946000021494d330000"
+    "1816117f00004f49493100003c4a49300000016119070000"
+    "3649493600000649291e0000330000000000806c00000000"
+    "102844000000282828000000442810000000025109060000"
+    "3e49555e00007e09097e00007f49493600003e4141220000"
+    "7f41413e00007f49494100007f09090100003e4149790000"
+    "7f08087f0000417f410000003040403f00007f0814630000"
+    "7f40404000007f0204027f007f02047f00003e41413e0000"
+    "7f09090600003e41215e00007f0919660000464949310000"
+    "01017f0101003f40403f00007f40201f00003f4020403f00"
+    "7708087700004748483f00007149454300007f4100000000"
+    "010618600000417f00000000040204000000404040000000"
+    "0101000000002054547800007f4444380000384444280000"
+    "3844447f00003854545800007e090902000018a4a47c0000"
+    "7f0404780000047d400000006080807d00007f1028440000"
+    "017f400000007c04780478007c0404780000384444380000"
+    "fc2424180000182424fc00007c0804040000485454240000"
+    "3e44442000003c40407c00007c40201c00003c4020403c00"
+    "6c10106c00001ca0a07c000064544c000000083e41000000"
+    "7f0000000000413e08000000080408040000020502000000"
+)
+_BITMAP6 = (
+    "0000000000002e0000000000060006000000143e143e1400"
+    "042a3e2a1000221008042200142a2a2c1028060000000000"
+    "1c2200000000221c00000000140814000000081c08000000"
+    "600000000000080808000000200000000000300c02000000"
+    "1c2222221e00023e00000000322a2a2400002a2a2a160000"
+    "0e10103e10002e2a2a1200003c2a2a2a1200060222120e00"
+    "142a2a2a1600042a2a2a1e00240000000000640000000000"
+    "081422000000141414000000221408000000022a0a040000"
+    "3c021a2a221e3c1212123e003c2a2a2e10001c2222220000"
+    "3c2222221c003c2a2a2a00003c12121200003c22222a1a00"
+    "3e08083e0000223e220000003022221e00003e080c320000"
+    "3e20202000003c023c023c003c0202023e001c2222221e00"
+    "3c1212120e001c2222621e003c1212320e00242a2a120000"
+    "02023e0202001e2020201e000e1020100e003e201e201e00"
+    "3608083600002628281e0000322a2a2600003e2200000000"
+    "020c30000000223e00000000040204000000202020000000"
+    "0204000000003c1212123e003c2a2a2e10001c2222220000"
+    "3c2222221c003c2a2a2a00003c12121200003c22222a1a00"
+    "3e08083e0000223e220000003022221e00003e080c320000"
+    "3e20202000003c023c023e003c0202023e001c2222221e00"
+    "3c1212120e001c2222621e003c1212320e00242a2a120000"
+    "02023e0202001e2020201e000e1020100e003e201e201e00"
+    "3608083600002628281e0000322a2a260000083e22000000"
+    "3e0000000000223e08000000040202000000020502000000"
+)
+
+BITMAP8 = _face("".join(_BITMAP8), 8)
+BITMAP6 = _face("".join(_BITMAP6), 6)

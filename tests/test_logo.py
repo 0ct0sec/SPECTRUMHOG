@@ -72,7 +72,7 @@ class PictureTests(unittest.TestCase):
         self.assertEqual(set(np.unique(art)), {logo.GROUND, logo.HOG})
         lit = art != logo.GROUND
         self.assertTrue(lit[0].any() and lit[-1].any() and lit[:, 0].any() and lit[:, -1].any())   # no empty margin
-        self.assertTrue(0.3 < lit.mean() < 0.5)
+        self.assertTrue(0.3 < lit.mean() < 0.6)                          # a drawing: not a few strokes, not a solid block
         self.assertEqual(logo.check(art), "")
         self.assertAlmostEqual(logo.aspect(), 463 / 310)
         with self.assertRaises(ValueError):
@@ -89,7 +89,9 @@ class PictureTests(unittest.TestCase):
         self.assertLess(peak[0][1] - peak[0][0], lit.shape[1] // 10)
         self.assertEqual(len(feet), 4)                                     # the bottom row is its two legs, each hoof cloven
         self.assertTrue(lit.any(axis=1).all())                             # one drawing: no empty row across it
-        # Ground shut in by the hog: the apple, the eye, the nostrils. A name's letters would stand apart instead.
+        # Ground shut in by the hog: the eye and the two nostrils. The apple is
+        # gone, so the left half of the drawing, where it sat, holds none.
+        # A name's letters would stand apart instead.
         ground = ~lit
         outside = np.zeros_like(ground)
         outside[0], outside[-1], outside[:, 0], outside[:, -1] = ground[0], ground[-1], ground[:, 0], ground[:, -1]
@@ -103,7 +105,9 @@ class PictureTests(unittest.TestCase):
             if (grown == outside).all():
                 break
             outside = grown
-        self.assertGreater(int((ground & ~outside).sum()), 1500)
+        shut = ground & ~outside
+        self.assertEqual(int(shut[:, : shut.shape[1] // 2].sum()), 0)
+        self.assertGreater(int(shut.sum()), 1500)
 
     def test_the_file_is_a_png_that_opens_as_the_same_tones(self):
         data = logo.ART.read_bytes()

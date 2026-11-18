@@ -740,13 +740,15 @@ class LinkTests(unittest.TestCase):
         thread = threading.Thread(target=run, daemon=True)
         thread.start()
         self.badges.append((hal, thread))
-        self.addCleanup(self.stop, hal, thread)
+        self.addCleanup(self.stop, hal, thread, badge)
         return hal, badge
 
     @staticmethod
-    def stop(hal, thread):
+    def stop(hal, thread, badge=None):
         hal.stop = True
         thread.join(timeout=3.0)
+        if badge is not None:
+            badge.close()
 
     def wait(self, condition, timeout=5.0):
         deadline = time.monotonic() + timeout
@@ -838,6 +840,43 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(title(bc.unpack(hal.shown[-1][0])), "LIVE 99.000 MHz")
         self.assertEqual(hal.texts, [])
 
+    def test_a_badge_someone_woke_stays_up_from_its_first_picture(self):
+        self.addCleanup(setattr, badge_server, "IDLE_BEFORE_SLEEP_S", badge_server.IDLE_BEFORE_SLEEP_S)
+        badge_server.IDLE_BEFORE_SLEEP_S = 1
+        self.head.sleep_min = 5
+        hal = FakeBadge(self.server.port)
+        badge = app.Badge(hal)
+        badge.last_key -= 60_000                                           # joining and searching took a while
+
+        def run():
+            with contextlib.suppress(FakeBadge.Stop):
+                badge.run(cycles=1)
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        self.addCleanup(self.stop, hal, thread, badge)
+        self.assertTrue(self.wait(lambda: hal.shown))
+        time.sleep(0.5)
+        self.assertEqual(hal.slept, [])                                    # the idle time starts at the picture
+        self.assertTrue(self.wait(lambda: hal.slept == [5], timeout=4.0))
+
+    def test_the_badge_sleeps_only_after_hog_heard_it_say_so(self):
+        hal = FakeBadge(self.server.port)
+        badge = app.Badge(hal)
+        self.addCleanup(badge.close)
+        badge.connect()
+        started = time.monotonic()
+        badge.farewell(5)                                                  # returns when hog closed the connection
+        self.assertLess(time.monotonic() - started, 2.5)
+        self.assertTrue(any(line.endswith("asleep for 5 min") for line in self.log))
+        # A hog that is gone does not keep the badge awake for long, and is no error.
+        other = app.Badge(FakeBadge(self.server.port))
+        other.sock, other.poller = socket.socket(), app.select.poll()
+        self.addCleanup(other.sock.close)
+        started = time.monotonic()
+        other.farewell(5)
+        self.assertLess(time.monotonic() - started, 4.0)
+
     def test_the_sleep_setting_reaches_a_connected_badge(self):
         hal, badge = self.badge()
         self.assertTrue(self.wait(lambda: hal.shown))
@@ -861,6 +900,17 @@ class LinkTests(unittest.TestCase):
         self.server.start()
         self.assertTrue(self.wait(lambda: len(hal.shown) >= 2, timeout=8.0))
         self.assertEqual(hal.shown[-1][1], bp.FULL)                        # over the words: a clean picture
+
+    def test_a_short_loss_of_the_link_keeps_the_picture(self):
+        hal, badge = self.badge()
+        self.assertTrue(self.wait(lambda: hal.shown))
+        badge.sock.close()                                                 # the network drops the connection
+        self.state.centre_mhz = 98.3
+        self.assertTrue(self.wait(lambda: len(hal.shown) >= 2, timeout=8.0))
+        self.assertEqual(hal.shown[1][1], bp.FAST)                         # no slow redraw: nothing was lost
+        self.assertEqual(title(bc.unpack(hal.shown[1][0])), "LIVE 98.300 MHz")
+        self.assertEqual(hal.texts, [])
+        self.assertEqual(sum(" connected (app " in line for line in self.log), 2)
 
     def test_no_network_says_so(self):
         hal = FakeBadge(self.server.port)
@@ -958,6 +1008,7 @@ class CommandLineTests(unittest.TestCase):
                 if badge.sock is not None:
                     hal.stop = bool(hal.shown)
             thread.join(timeout=15.0)
+        badge.close()
         self.assertEqual(result, [0])
         self.assertTrue(hal.shown)
         self.assertTrue(title(bc.unpack(hal.shown[0][0])).startswith("PANORAMA 2437.000 MHz"))

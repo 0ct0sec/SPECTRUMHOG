@@ -253,7 +253,9 @@ class Badge:
         self.poller.register(self.sock, select.POLLIN)
         hello = {"proto": PROTO, "app": VERSION, "model": "badger2040w", "uid": hal.uid(), "fw": hal.firmware(),
                  "w": WIDTH, "h": HEIGHT, "format": FORMAT, "z": 1 if hal.can_inflate else 0,
-                 "wake": "rtc" if self.woke_by_rtc else "button" if hal.woke_by_button() else "power"}
+                 "wake": "rtc" if self.woke_by_rtc else "button" if hal.woke_by_button() else "power",
+                 # After a short loss of the link the last picture is still on the display.
+                 "keeps": 1 if self.pictures and not self.screen else 0}
         self.send(message(HELLO, json.dumps(hello).encode()))
         self.last_rx = self.connected_at = hal.now()
         self.shown = 0
@@ -290,6 +292,10 @@ class Badge:
                 self.pictures += 1
         self.shown += 1
         self.failing_since = None
+        if self.shown == 1 and not self.woke_by_rtc:
+            # Someone started or woke the badge: the time before it may sleep
+            # runs from the first picture, not from the start of the search.
+            self.last_key = self.hal.now()
         took = min(65535, max(0, time_diff(self.hal.now(), started)))
         self.send(message(SHOWN, struct.pack("<HHBbB", sequence, took, 255, self.hal.rssi(), status)))
         self.last_rx = self.hal.now()           # the update took its time; hog was not silent
@@ -323,6 +329,22 @@ class Badge:
             return True                         # woke for one picture and has it
         return time_diff(self.hal.now(), self.last_key) >= 1000 * self.policy.get("idle", 60)
 
+    def farewell(self, minutes):
+        """Tell hog the badge is going to sleep, and wait until hog has heard.
+
+        hog answers by closing the connection. Switching the radio off right
+        after writing would leave the words, and the report of the last
+        picture before them, unsent.
+        """
+        try:
+            self.send(message(BYE, json.dumps({"sleep": minutes}).encode()))
+            started = self.hal.now()
+            while time_diff(self.hal.now(), started) < 3000:
+                if self.poller.poll(100) and not self.sock.recv(256):
+                    return
+        except (LinkError, OSError):
+            pass                                # the link is gone anyway; sleep all the same
+
     def serve(self):
         """One connection, until it fails or the badge goes to sleep."""
         self.connect()
@@ -337,7 +359,7 @@ class Badge:
                 raise LinkError("hog did not answer the greeting")
             if self.sleepy() and not self.hal.pressed():
                 minutes = int(self.policy["sleep"])
-                self.send(message(BYE, json.dumps({"sleep": minutes}).encode()))
+                self.farewell(minutes)
                 self.close()
                 self.hal.sleep(minutes)         # the badge is off from here; the app starts again on waking
                 self.woke_by_rtc = self.hal.woke_by_rtc()
@@ -385,6 +407,9 @@ class Hardware:
         try:                                        # the alarm that woke the badge is spent
             badger2040.rtc.clear_alarm_flag()
             badger2040.rtc.enable_alarm_interrupt(False)
+            # ... and so is the record of what woke it: a soft restart keeps
+            # that record, and would read as another wake by the clock.
+            badger2040.reset_pressed_to_wake()
         except Exception:  # noqa: BLE001
             pass
         try:

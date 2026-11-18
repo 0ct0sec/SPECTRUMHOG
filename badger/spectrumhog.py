@@ -48,7 +48,7 @@ try:
 except ImportError:
     from ubinascii import unhexlify
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 PROTO = 1
 PORT = 47873
 WIDTH, HEIGHT = 296, 128
@@ -89,6 +89,7 @@ LONG_MS = 700                           # A, B or C held this long is a long pre
 REPEAT_DELAY_MS, REPEAT_MS = 500, 300   # UP and DOWN repeat while held
 QUIET_MS = 10000                        # a lost link is retried this long before the screen says so
 JOIN_MS = 20000                         # how long a network is given to let the badge in
+JOIN_TRIES = (8, 3)                     # asks for a network the radio has just heard, and for one it has not
 
 
 class LinkError(Exception):
@@ -579,6 +580,7 @@ class Hardware:
         self._led_until = None
         self._on = ""                               # the network joined, as far as this run knows
         self._tried = ""                            # the network last tried
+        self._heard = None                          # (name, address, channel) of the network last heard
 
     # time
     def now(self):
@@ -734,11 +736,13 @@ class Hardware:
     def wifi_heard(self, name, looks):
         """Whether the network `name` is on the air, in up to `looks` scans; None when the radio cannot say."""
         wanted = name.encode()
+        self._heard = None
         try:
             wlan = self._radio()
             for _ in range(looks):
                 for found in wlan.scan():
                     if found[0] == wanted:
+                        self._heard = (name, found[1], found[2])    # where it is: the join goes straight there
                         return True
                 self.display.keepalive()
         except Exception:  # noqa: BLE001
@@ -762,11 +766,15 @@ class Hardware:
         own = name == self.own_network()
         wlan = self._radio()
         self._on, self._tried = "", name
+        started = time.ticks_ms()
         if wlan.isconnected():
             try:
                 wlan.disconnect()                   # on another network: one at a time
             except Exception:  # noqa: BLE001
                 pass
+            # The radio goes on saying it is connected for a moment after leaving.
+            while wlan.isconnected() and time.ticks_diff(time.ticks_ms(), started) < 1000:
+                time.sleep_ms(5)
         fixed = getattr(config, "HOG_NET_IP", "")
         left_behind = False
         if own:
@@ -774,7 +782,7 @@ class Hardware:
             # the installer wrote, and hog's is the only other.
             host = config.HOG_NET_HOST
             wlan.ifconfig((fixed, getattr(config, "HOG_NET_MASK", "255.255.255.0"), host, host))
-            wlan.connect(name, config.HOG_NET_PSK)
+            password = config.HOG_NET_PSK
         else:
             # A shared network gives the badge an address. One left behind
             # by hog's network has to be asked away once the link is up.
@@ -782,15 +790,31 @@ class Hardware:
                 left_behind = bool(fixed) and wlan.ifconfig()[0] == fixed
             except Exception:  # noqa: BLE001
                 pass
-            wlan.connect(name, getattr(config, "PSK", ""))
-        started = time.ticks_ms()
-        while time.ticks_diff(time.ticks_ms(), started) < timeout_ms:
-            if wlan.isconnected():
+            password = getattr(config, "PSK", "")
+        heard, self._heard = self._heard, None
+        if heard is not None and heard[0] != name:
+            heard = None
+        # The radio's own search for a network is one quick pass, and it
+        # misses an access point that a scan has just heard more often than
+        # not. So it is asked again; told the address and channel the scan
+        # found, a miss costs 60 ms instead of half a second.
+        for _ in range(JOIN_TRIES[0] if heard is not None else JOIN_TRIES[1]):
+            try:
+                if heard is not None:
+                    wlan.connect(name, password, bssid=heard[1], channel=heard[2])
+                else:
+                    wlan.connect(name, password)
+            except TypeError:                       # a firmware whose connect() takes the name and password only
+                heard = None
+                wlan.connect(name, password)
+            while time.ticks_diff(time.ticks_ms(), started) < timeout_ms:
+                if wlan.isconnected() or wlan.status() < 0:
+                    break
+                self.display.keepalive()
+                time.sleep_ms(50)
+            # A refused password is not a miss: asking again changes nothing.
+            if wlan.isconnected() or wlan.status() == -3 or time.ticks_diff(time.ticks_ms(), started) >= timeout_ms:
                 break
-            if wlan.status() < 0:
-                break
-            self.display.keepalive()
-            time.sleep_ms(100)
         if not wlan.isconnected():
             return False
         if left_behind:

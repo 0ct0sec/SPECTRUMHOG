@@ -1379,6 +1379,14 @@ class FakeWlan:
         self.joined, self.code = "", 0
         self.dhcp, self.address = True, ("0.0.0.0", "255.255.255.0", "192.168.0.1", "8.8.8.8")
         self.deaf = False
+        self.misses = {}                            # name -> how many more asks for it find nothing
+        self.where = []                             # the address and channel each ask named
+        self.lingering = 0                          # questions still answered "connected" after leaving
+        self.plain = False                          # a firmware whose connect() knows no address or channel
+
+    @staticmethod
+    def address_of(name):
+        return name.encode()[:6].ljust(6, b"-")
 
     def active(self, on):
         self.calls.append(("active", on))
@@ -1392,7 +1400,7 @@ class FakeWlan:
         self.calls.append(("scan",))
         if self.deaf:
             raise OSError(5)
-        return [(name.encode(), bytes(6), 6, -40, 5, 1) for name in self.networks]
+        return [(name.encode(), self.address_of(name), 6, -40, 5, 1) for name in self.networks]
 
     def _given(self):
         """DHCP runs by itself while it is on; a fixed address stays whatever the network."""
@@ -1401,10 +1409,14 @@ class FakeWlan:
             self.address = ((given, "255.255.255.0", "192.168.50.1", "192.168.50.1") if given else
                             ("0.0.0.0",) + self.address[1:])
 
-    def connect(self, name, password):
+    def connect(self, name, password, **where):
+        if where and self.plain:
+            raise TypeError("extra keyword arguments given")
         self.calls.append(("connect", name, password))
+        self.where.append((where.get("bssid"), where.get("channel")))
         known = self.networks.get(name)
-        if known is None:
+        if known is None or self.misses.get(name, 0) > 0:
+            self.misses[name] = self.misses.get(name, 0) - 1               # the radio's quick search found nothing
             self.code = -2
         elif known[0] != password:
             self.code = -3
@@ -1414,9 +1426,13 @@ class FakeWlan:
 
     def disconnect(self):
         self.calls.append(("disconnect",))
+        self.lingering = 3 if self.joined else 0                           # as the Pico W's radio does
         self.joined, self.code = "", 0
 
     def isconnected(self):
+        if self.lingering:
+            self.lingering -= 1
+            return True
         return bool(self.joined) and self.address[0] != "0.0.0.0"
 
     def status(self):
@@ -1457,6 +1473,7 @@ class RadioTests(unittest.TestCase):
         hardware.display = types.SimpleNamespace(keepalive=lambda: None)
         hardware.wlan = FakeWlan({"hog-1a2b": ("pw-of-hogs-network", None), "home": ("hunter2hunter2", "192.168.50.63")})
         hardware._on = hardware._tried = ""
+        hardware._heard = None
         return hardware
 
     def test_hogs_network_is_joined_with_the_fixed_address_and_no_address_is_asked_for(self):
@@ -1515,9 +1532,58 @@ class RadioTests(unittest.TestCase):
         self.assertFalse(hardware.wifi_join("hog-1a2b", 1000))
         self.assertEqual(hardware.wifi_problem(), "hog's network hog-1a2b: wrong password; install again")
         self.assertEqual(hardware.wifi_on(), "")
+        self.assertEqual(len(hardware.wlan.where), 1)                      # asking again would change nothing
         del hardware.wlan.networks["home"]
         self.assertFalse(hardware.wifi_join("home", 1000))
         self.assertEqual(hardware.wifi_problem(), "network home not found")
+
+    def test_a_network_the_radio_misses_is_asked_for_again_where_the_look_found_it(self):
+        # Seen on the badge: the radio's own search missed hog's access point
+        # on two asks in three, half a second each, right after a scan heard it.
+        hardware = self.hardware()
+        hardware.wlan.misses = {"hog-1a2b": 3}
+        self.assertTrue(hardware.wifi_heard("hog-1a2b", 2))
+        self.assertTrue(hardware.wifi_join("hog-1a2b", 1000))
+        self.assertEqual(hardware.wlan.where, [(b"hog-1a", 6)] * 4)        # the address and channel of the scan
+        self.assertEqual((hardware.wifi_on(), hardware.wlan.ifconfig()[0]), ("hog-1a2b", "10.72.79.2"))
+        # What was heard is used once: the next join looks for itself.
+        hardware.wlan.disconnect()
+        del hardware.wlan.where[:]
+        self.assertTrue(hardware.wifi_join("hog-1a2b", 1000))
+        self.assertEqual(hardware.wlan.where, [(None, None)])
+
+    def test_a_network_that_stays_missing_is_given_up(self):
+        hardware = self.hardware()
+        hardware.wlan.misses = {"hog-1a2b": 99, "home": 99}
+        self.assertTrue(hardware.wifi_heard("hog-1a2b", 1))
+        self.assertFalse(hardware.wifi_join("hog-1a2b", 1000))
+        self.assertEqual(len(hardware.wlan.where), 8)                      # heard a moment ago: worth eight asks
+        self.assertEqual(hardware.wifi_problem(), "hog's network hog-1a2b not found")
+        del hardware.wlan.where[:]
+        self.assertFalse(hardware.wifi_join("home", 1000))
+        self.assertEqual(hardware.wlan.where, [(None, None)] * 3)          # not heard: three
+
+    def test_what_was_heard_of_one_network_is_not_used_for_another(self):
+        hardware = self.hardware()
+        self.assertTrue(hardware.wifi_heard("hog-1a2b", 1))
+        self.assertTrue(hardware.wifi_join("home", 1000))
+        self.assertEqual(hardware.wlan.where, [(None, None)])
+
+    def test_the_radio_is_not_believed_while_it_is_still_leaving(self):
+        # Seen on the badge: connected, by its own account, for a moment after disconnect().
+        hardware = self.hardware()
+        self.assertTrue(hardware.wifi_join("home", 1000))
+        del hardware.wlan.networks["hog-1a2b"]                             # gone since it was heard
+        hardware._heard = ("hog-1a2b", b"hog-1a", 6)
+        self.assertFalse(hardware.wifi_join("hog-1a2b", 1000))
+        self.assertEqual(hardware.wifi_on(), "")
+
+    def test_a_firmware_that_takes_no_address_is_asked_by_name(self):
+        hardware = self.hardware()
+        hardware.wlan.plain = True
+        self.assertTrue(hardware.wifi_heard("hog-1a2b", 1))
+        self.assertTrue(hardware.wifi_join("hog-1a2b", 1000))
+        self.assertEqual(hardware.wlan.where, [(None, None)])
 
     def test_a_restarted_app_asks_the_radio_which_network_it_is_still_on(self):
         hardware = self.hardware()
@@ -1526,7 +1592,7 @@ class RadioTests(unittest.TestCase):
         hardware._on = ""
         hardware.wlan.config = lambda *names: (_ for _ in ()).throw(ValueError("unknown config param"))
         self.assertEqual(hardware.wifi_on(), "?")                          # some network: left for a known one
-        hardware.wlan.disconnect()
+        hardware.wlan.joined = ""                                          # the access point went away
         self.assertEqual(hardware.wifi_on(), "")
 
     def test_a_badge_is_paired_only_with_every_line_of_hogs_network(self):

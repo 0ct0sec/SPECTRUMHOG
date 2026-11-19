@@ -28,7 +28,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from . import aircraft_map_data, aircraft_view, badge_proto as bp, bluetooth, dot11, logo, power, remoteid, widgets
+from . import aircraft_map_data, aircraft_view, badge_proto as bp, bluetooth, dot11, logo, power, remoteid, rfauto, widgets
 from .ac1200 import frequency_channel
 from .badge_canvas import BITMAP6, BLACK, CELL_H, CELL_W, WHITE, WIDTH, Canvas, fit, text_width
 from .engine import BLE_ADV
@@ -46,6 +46,11 @@ KEY_CENTRES = (41, 147, 253)        # the middles of buttons A, B and C
 PLOT_X, PLOT_W = 34, 256            # every plot: after the level axis, to the frame
 TEXT_COLUMNS = IN_W // CELL_W       # 47
 LIST_PITCH = CELL_H + 1             # table rows keep a pixel between them
+MENU_Y = 12
+# Menu rows use the same pitch: bitmap8 fills its cell, and a descender
+# would otherwise sit on the highlight of the row below. Only as many as
+# fit above the key bar, with the box's own padding and a small gap.
+MENU_VISIBLE = (KEYS_Y - MENU_Y - 16) // LIST_PITCH
 
 WF_ROW_PX = 2                       # a waterfall row's height
 WF_ROWS = 24                        # rows kept
@@ -613,7 +618,8 @@ class BadgeHead:
             items.append(("Map range %d NM" % RANGES_NM[self.range_index], ("range",), None))
         if kind in ("spectrum", "audio"):
             items.append(("Peak hold", ("peak",), bool(snap.peak_hold)))
-            items.append(("Automatic gain", ("auto",), snap.gain is None))
+            if snap.profile.gain_control:
+                items.append(("Automatic gain", ("auto",), snap.gain is None))
         if "FM" in available:
             items.append(("Mute the uConsole", ("mute",), bool(snap.fm_muted)))
         items += [
@@ -666,7 +672,15 @@ class BadgeHead:
         elif name == "peak":
             self._post("control", "p")
         elif name == "auto":
-            self._post("gain", None)
+            # A switch, as the star says. Turning it off keeps the level
+            # automatic gain had reached, which is where a manual step starts.
+            if snap.gain is None:
+                index = snap.rf_gain_index
+                if type(index) is not int:
+                    index = rfauto.default_index(snap.gain_values) if snap.gain_values else 0
+                self._post("gain", index)
+            else:
+                self._post("gain", None)
         elif name == "mute":
             self._post("fm_mute")
         elif name == "pause":
@@ -907,7 +921,7 @@ class BadgeHead:
             if station is not None:
                 name = (station.ps or station.ps_partial or "").strip()
                 if station.rt:
-                    lines += wrap(_ascii(station.rt), TEXT_COLUMNS)[:2]
+                    lines.append(station.rt)
             if snap.fm_seeking:
                 lines.insert(0, "Seeking...")
         else:
@@ -932,8 +946,20 @@ class BadgeHead:
         if snr is not None and math.isfinite(snr):
             c.text_right(IN_R - 3, 40, "SNR %.0f dB" % snr)
         y = 49
-        for line in lines[:2]:
-            c.text(IN_X + 3, y, fit(line, IN_W - 6))
+        # The line is inset. A line that fits is kept as written, spaces and
+        # all. One that does not is folded to the pixels it is given, or the
+        # last letter is cut off and the next line never sees it.
+        columns = (IN_W - 6) // CELL_W
+        folded = []
+        for line in lines:
+            text = _ascii(line)
+            if not text:
+                continue
+            folded.extend([text] if len(text) <= columns else wrap(text, columns))
+            if len(folded) >= 2:
+                break
+        for line in folded[:2]:
+            c.text(IN_X + 3, y, line)
             y += CELL_H + 1
         data, peak, f0, f1 = self._spectrum_data(snap)
         self._take_row(snap, f0, f1, now)
@@ -1287,18 +1313,18 @@ class BadgeHead:
     def _draw_menu(self, c, snap):
         items = self.menu_items(snap)
         self.menu = min(self.menu, len(items) - 1)
-        visible = 11
+        visible = MENU_VISIBLE
         if self.menu < self.menu_scroll:
             self.menu_scroll = self.menu
         if self.menu >= self.menu_scroll + visible:
             self.menu_scroll = self.menu - visible + 1
         self.menu_scroll = max(0, min(self.menu_scroll, max(0, len(items) - visible)))
-        w, h = 34 * CELL_W + 12, min(visible, len(items)) * CELL_H + 12
-        x, y = (WIDTH - w) // 2, 12
+        w, h = 34 * CELL_W + 12, min(visible, len(items)) * LIST_PITCH + 12
+        x, y = (WIDTH - w) // 2, MENU_Y
         self._box(c, x, y, w, h, "MENU %d/%d" % (self.menu + 1, len(items)))
         for offset, (label, _, active) in enumerate(items[self.menu_scroll:self.menu_scroll + visible]):
             chosen = self.menu_scroll + offset == self.menu
-            line_y = y + 6 + offset * CELL_H
+            line_y = y + 6 + offset * LIST_PITCH
             c.text(x + 6, line_y, "%s%s %s" % (">" if chosen else " ", "*" if active else " ", fit(label, w - 30)))
             if chosen:
                 c.invert(x + 4, line_y, w - 8, CELL_H)
@@ -1306,8 +1332,8 @@ class BadgeHead:
     def _lines_box(self, c, title, lines):
         rows = LINES_PER_PAGE - 1
         self.overlay_scroll = max(0, min(self.overlay_scroll, max(0, len(lines) - rows)))
-        w, h = 46 * CELL_W + 12, rows * CELL_H + 12
-        x, y = (WIDTH - w) // 2, 12
+        w, h = 46 * CELL_W + 12, _page_height(rows)
+        x, y = (WIDTH - w) // 2, MENU_Y
         more = " %d-%d/%d" % (self.overlay_scroll + 1, min(len(lines), self.overlay_scroll + rows), len(lines)) \
             if len(lines) > rows else ""
         self._box(c, x, y, w, h, title + more)
@@ -1354,8 +1380,8 @@ class BadgeHead:
             "C: menu; held: clean redraw. A and C: leave.",
         ]
         rows = LINES_PER_PAGE - 1
-        w, h = 46 * CELL_W + 12, rows * CELL_H + 12
-        x, y = (WIDTH - w) // 2, 12
+        w, h = 46 * CELL_W + 12, _page_height(rows)
+        x, y = (WIDTH - w) // 2, MENU_Y
         self._box(c, x, y, w, h, "ABOUT")
         mark = logo.bitmap(MARK_HEIGHT)
         c.stamp(x + 6, y + 6, mark)
@@ -1364,6 +1390,11 @@ class BadgeHead:
         for row, line in enumerate(lines[:rows]):
             left = x + 6 + (indent if row < beside else 0)
             c.text(left, y + 6 + row * CELL_H, fit(_ascii(line), x + w - 6 - left))
+
+
+def _page_height(rows: int) -> int:
+    """A page of `rows`, tall enough that the list's own last line does not show under it."""
+    return max(rows * CELL_H + 12, KEYS_Y - MENU_Y - 4)
 
 
 def _ascii(text) -> str:

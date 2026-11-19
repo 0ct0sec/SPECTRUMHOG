@@ -6,6 +6,7 @@ CPython with a stand-in for the display, the buttons and the Wi-Fi, against
 the real server over real sockets. Nothing here needs the badge.
 """
 import contextlib
+from dataclasses import replace
 import importlib.util
 import io
 import math
@@ -325,6 +326,12 @@ class ButtonTests(unittest.TestCase):
         self.assertEqual(buttons.update({app.BUTTON_A, app.BUTTON_C}, 100), [])
         self.assertEqual(buttons.update(set(), 200), [])
 
+    def test_a_and_c_held_from_the_first_look_still_do_not_act(self):
+        buttons = app.Buttons()
+        for now in (0, 20, app.LONG_MS):
+            self.assertEqual(buttons.update({app.BUTTON_A, app.BUTTON_C}, now), [])
+        self.assertEqual(buttons.update(set(), app.LONG_MS + 20), [])
+
 
 class SpectrumViewTests(unittest.TestCase):
     def test_live_names_the_frequency_the_gain_and_the_soft_keys(self):
@@ -519,6 +526,13 @@ class AudioViewTests(unittest.TestCase):
         state.fm_muted = True
         self.assertGreaterEqual(find(head.frame(), "MUTED", bv.TITLE_Y), 0)
 
+    def test_a_full_radiotext_keeps_its_last_letter(self):
+        state, _, head = session("FM")
+        state.fm_rds = rds.StationInfo(pi=1, ps="RADIO 1", rt="x" * 47, synced=True)
+        picture = head.frame()
+        self.assertEqual(read(picture, bv.IN_X + 3, 49, 46), "x" * 46)
+        self.assertEqual(read(picture, bv.IN_X + 3, 49 + bc.CELL_H + 1, 1), "x")
+
     def test_voice_shows_the_squelch_and_mutes(self):
         state, engine, head = session("NFM")
         state.centre_mhz, state.fm_status, state.voice_tone_last_hz = 145.5, "Squelch closed", 88.5
@@ -574,6 +588,7 @@ class AircraftViewTests(unittest.TestCase):
         picture = head.frame()
         self.assertGreaterEqual(find(picture, "AIRCRAFT 1-10/", 10), 0)
         self.assertEqual(read(picture, 10, 18, 15), "Address: 3C6541")
+        self.assertLess(find(picture, "4321 messages", bv.IN_B - bc.CELL_H), 0)   # the list's own line stays under the page
         self.assertEqual(keys(picture), ("close", "close", "close"))
         head.key(bp.BUTTON_DOWN)
         self.assertGreaterEqual(find(head.frame(), "AIRCRAFT 5-14/", 10), 0)
@@ -964,12 +979,16 @@ class MenuTests(unittest.TestCase):
         picture = head.frame()
         self.assertGreaterEqual(find(picture, "MENU 1/15", 10), 0)
         self.assertEqual(read(picture, 46, 18, 12, inverse=True), ">* Spectrum ")
-        self.assertEqual(read(picture, 46, 26, 11), "   Panorama")
+        self.assertEqual(read(picture, 46, bv.MENU_Y + 6 + bv.LIST_PITCH, 11), "   Panorama")
         self.assertEqual(keys(picture), ("choose", "back", "close"))
         self.assertEqual(self.labels(head)[:6], ["Spectrum", "Panorama", "FM radio", "AM voice", "NFM voice", "Aircraft"])
         state.profile = C5_PROFILE                                         # no audio or aircraft modes there
         self.assertEqual(self.labels(head)[:5], ["Spectrum", "Panorama", "Wi-Fi networks", "Bluetooth", "Peak hold"])
         self.assertNotIn("Mute the uConsole", self.labels(head))
+        state.profile = replace(C5_PROFILE, gain_control=False)           # a spectrum with nothing to switch
+        state.mode = "LIVE"
+        self.assertIn("Peak hold", self.labels(head))
+        self.assertNotIn("Automatic gain", self.labels(head))
 
     def test_choosing_a_view_posts_its_mode_and_closes_the_menu(self):
         state, engine, head = session()
@@ -983,17 +1002,21 @@ class MenuTests(unittest.TestCase):
 
     def test_switches_act_and_keep_the_menu_open(self):
         state, engine, head = session()
-        for label, command in (("Peak hold", ("control", "p")), ("Automatic gain", ("gain", None)),
+        for label, command in (("Peak hold", ("control", "p")), ("Automatic gain", ("gain", 12)),
                                ("Mute the uConsole", ("fm_mute",)), ("Pause", ("control", "SPACE"))):
             self.choose(head, label)
             self.assertEqual(engine.take(), [command])
             self.assertIsNotNone(head.menu)
+        state.gain = 12                                                    # the level automatic gain was holding
+        self.choose(head, "Automatic gain")
+        self.assertEqual(engine.take(), [("gain", None)])                  # the switch turns it back on
         head.key(bp.BUTTON_B)
         self.assertIsNone(head.menu)
         head.key(bp.BUTTON_C)
         head.key(bp.BUTTON_UP)                                             # wraps to the last row
         self.assertEqual(head.menu, len(self.labels(head)) - 1)
-        self.assertGreaterEqual(find(head.frame(), ">  About", 18 + 10 * bc.CELL_H, inverse=True), 0)
+        self.assertGreaterEqual(find(head.frame(), ">  About",
+                                     bv.MENU_Y + 6 + (bv.MENU_VISIBLE - 1) * bv.LIST_PITCH, inverse=True), 0)
         head.key(bp.BUTTON_C)
         self.assertIsNone(head.menu)
 
@@ -1171,6 +1194,7 @@ class FakeBadge:
         self.shown, self.texts, self.held, self.slept = [], [], set(), []
         self.splashes, self.feet = [], []
         self.taps = set()                                                  # went down and up while the app was held up
+        self._tap_queue = []
         self.supply = bp.SUPPLY_USB                                        # what feeds it, as the link carries it
         self.state, self.saves = dict(state or {}), 0
         self.own, self.shared = own, shared                                # hog's network and the shared one
@@ -1212,10 +1236,37 @@ class FakeBadge:
         return False
 
     def pressed(self):
+        """Buttons held now, and one tap the app missed, oldest first.
+
+        Two taps reported together were read as A and C held at once, which
+        is the shortcut that leaves and which drops both.
+        """
         if self.stop:
             raise self.Stop()
-        taps, self.taps = self.taps, set()
-        return set(self.held) | taps
+        if isinstance(self.taps, set):
+            self._tap_queue.extend(sorted(self.taps))
+        else:
+            self._tap_queue.extend(self.taps)
+        self.taps = set()
+        down = set(self.held)
+        if self._tap_queue:
+            button = self._tap_queue[0]
+            other = app.BUTTON_C if button == app.BUTTON_A else app.BUTTON_A if button == app.BUTTON_C else None
+            if button not in down and (other is None or other not in down):
+                down.add(self._tap_queue.pop(0))
+        return down
+
+    def down(self):
+        if self.stop:
+            raise self.Stop()
+        return set(self.held)
+
+    def waiting(self):
+        return bool(self._tap_queue)
+
+    def quiet(self):
+        self.taps = set()
+        self._tap_queue = []
 
     def blink(self):
         pass
@@ -1735,6 +1786,14 @@ class LinkTests(unittest.TestCase):
         hal.taps = {app.BUTTON_C}                                          # A, B and C act when let go: the next look
         self.assertTrue(self.wait(lambda: self.head.menu is not None))
 
+    def test_taps_during_an_update_act_in_the_order_they_happened(self):
+        self.head.interval_s = 60.0
+        hal, badge = self.badge()
+        self.assertTrue(self.wait(lambda: hal.shown))
+        hal.taps = [app.BUTTON_UP, app.BUTTON_C]                          # up, then the menu, while the glass changed
+        self.assertTrue(self.wait(lambda: self.head.menu is not None))
+        self.assertEqual(self.engine.posted, [("control", "RIGHT")])      # up acted before the menu took the buttons
+
     def test_a_picture_that_was_on_its_way_when_the_link_broke_is_followed_by_a_whole_one(self):
         self.head.interval_s = 60.0
         hal, badge = self.badge()
@@ -2090,8 +2149,22 @@ class OwnScreenTests(unittest.TestCase):
         measure = len
         self.assertEqual(app.wrap("one two three four", 9, measure), ["one two", "three", "four"])
         self.assertEqual(app.wrap("  spaced   out  ", 20, measure), ["spaced out"])
-        self.assertEqual(app.wrap("unbreakable-and-too-long next", 10, measure), ["unbreakable-and-too-long", "next"])
+        self.assertEqual(app.wrap("unbreakable-and-too-long next", 10, measure),
+                         ["unbreakabl", "e-and-too-", "long next"])
         self.assertEqual(app.wrap("", 10, measure), [])
+
+    def test_a_long_start_line_stays_above_the_last_line(self):
+        hardware = self.hardware()
+        hardware.splash("Looking for " + "n" * 80)
+        texts = hardware.display.texts
+        foot = texts[-1]
+        self.assertEqual(foot[0], "A and C together leave the app")
+        detail = [item for item in texts if item[2] >= 70 and item is not foot]
+        self.assertGreater(len(detail), 1)
+        self.assertTrue(detail[0][0].startswith("Looking"))
+        for text, _x, y, wrap, scale, _pen in detail:
+            self.assertLessEqual(y + 8 * scale, foot[2], text)
+            self.assertLessEqual(hardware.display.measure_text(text, scale), wrap, text)
 
 
 class FakePin:
@@ -2193,6 +2266,21 @@ class BadgeBoardTests(unittest.TestCase):
         self.now += 20
         events += buttons.update(hardware.pressed(), self.now)
         self.assertEqual(sorted(events), [(app.BUTTON_A, app.PRESS), (app.BUTTON_UP, app.PRESS)])
+
+    def test_taps_during_an_update_come_back_one_at_a_time_and_in_order(self):
+        hardware = self.hardware()
+        hardware.pressed()                                                # the look before the glass went busy
+        buttons, events = app.Buttons(), []
+        self.now += 1000
+        self.pin(app.BUTTON_C).down()
+        self.pin(app.BUTTON_C).up()
+        self.pin(app.BUTTON_A).down()
+        self.pin(app.BUTTON_A).up()
+        for _ in range(4):
+            self.now += 20
+            events += buttons.update(hardware.pressed(), self.now)
+        self.assertEqual(events, [(app.BUTTON_C, app.PRESS), (app.BUTTON_A, app.PRESS)])
+        self.assertEqual(self.resets, [])                                 # they were not down together
 
     def test_a_press_the_app_sees_on_the_pin_is_not_counted_twice(self):
         hardware = self.hardware()

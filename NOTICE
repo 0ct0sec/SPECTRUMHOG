@@ -63,11 +63,11 @@ The SPECTRUMHOG mark
 -------------------
 
 hog/data/logo.png, the hog with the peaks of a spectrum on its back and
-their trace drawn over them, holds the pixels of tests/fixtures/logo-source.png, the
-project's logo, which the project's owner supplied for it on 2026-11-18
-(a first drawing, and the corrected one in use the same day, with the
-apple taken out of the hog).
-tools/make_logo.py cut the hog out of that image, left out the name under
+their trace drawn over them, preserves the pixel artwork.
+That picture is the owner's logo of 2026-11-18 (the corrected drawing,
+with the apple taken out), redrawn on 2026-11-19 as fat pixels, the same
+hog.
+tools/make_logo.py cut the hog out of that image, left out any name under
 it (each screen writes the name in its own letters) and kept its light
 pixels as the mark's two tones; the badge's bitmap and launcher icon are
 made from the same pixels.

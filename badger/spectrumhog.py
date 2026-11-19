@@ -48,7 +48,7 @@ try:
 except ImportError:
     from ubinascii import unhexlify
 
-VERSION = "1.5.1"
+VERSION = "1.5.2"
 PROTO = 1
 PORT = 47873
 WIDTH, HEIGHT = 296, 128
@@ -209,15 +209,27 @@ def time_diff(later, earlier):
 
 
 def wrap(text, width, measure):
-    """The text in lines no wider than `width`; `measure` gives the width of a piece of it."""
+    """The text in lines no wider than `width`; `measure` gives the width of a piece of it.
+
+    A word wider than the line is broken, so a long name or error does not
+    run off the side of the screen.
+    """
     lines, line = [], ""
     for word in text.split():
-        longer = line + " " + word if line else word
+        longer = (line + " " + word) if line else word
         if line and measure(longer) > width:
             lines.append(line)
             line = word
         else:
             line = longer
+        while line and measure(line) > width:
+            cut = 1
+            while cut < len(line) and measure(line[:cut + 1]) <= width:
+                cut += 1
+            if measure(line[:cut]) > width:
+                break
+            lines.append(line[:cut])
+            line = line[cut:]
     if line:
         lines.append(line)
     return lines
@@ -393,7 +405,7 @@ class Badge:
         self.last_rx = self.connected_at = hal.now()
         self.shown = 0
         self.welcomed = False
-        hal.pressed()                               # a tap made while there was no link is not for hog
+        hal.quiet()                                 # a tap made while there was no link is not for hog
 
     def receive(self, wait_ms):
         if not self.poller.poll(wait_ms):
@@ -501,7 +513,7 @@ class Badge:
                 raise LinkError("hog went silent")
             if not self.welcomed and time_diff(now, self.connected_at) > 8000:
                 raise LinkError("hog did not answer the greeting")
-            if self.sleepy() and not self.hal.pressed():
+            if self.sleepy() and not self.hal.down() and not self.hal.waiting():
                 minutes = int(self.policy["sleep"])
                 self.farewell(minutes)
                 self.close()
@@ -619,6 +631,8 @@ class Hardware:
             self._usb = self._supply = None
         self._led_until = None
         self._tapped = 0                            # buttons that went down since the last look, a bit each
+        self._order = []                            # those edges, in the order they arrived
+        self._pending = []                          # taps finished during an update, not yet reported
         self._looked = time.ticks_ms()
         try:
             # The display's update holds the app up for one to five seconds,
@@ -663,26 +677,55 @@ class Hardware:
         if pins[BUTTON_A].value() and pins[BUTTON_C].value():
             self.machine.reset()                    # Badger OS's way out of an app: this took its place on A and C
         for button in pins:
-            if pins[button] is pin:
+            if pins[button] is pin and not (self._tapped & (1 << button)):
                 self._tapped |= 1 << button
+                self._order.append(button)
+
+    def down(self):
+        """The buttons whose pins are down now. Does not consume a latched tap."""
+        return set(button for button, pin in self.pins.items() if pin.value())
+
+    def waiting(self):
+        """Whether a tap made during an update has not been reported yet."""
+        return bool(self._pending)
+
+    def quiet(self):
+        """Forget taps made while the app was not watching, such as while joining."""
+        self._tapped = 0
+        self._order = []
+        self._pending = []
 
     def pressed(self):
-        """The buttons held now, and those tapped while the app could not look."""
+        """The buttons held now, and at most one tap the app could not watch.
+
+        Taps that finished during a display update are reported one per look,
+        in the order they happened. Reporting them together made A and C,
+        tapped apart, look like the shortcut that leaves the app, and both
+        were dropped. A button that is still down is the hold itself.
+        """
         self.display.keepalive()                    # on battery the power stays on while we run
         now = time.ticks_ms()
         if self._led_until is not None and time.ticks_diff(now, self._led_until) >= 0:
             self._led_until = None
             self.display.led(0)
-        held = set(button for button, pin in self.pins.items() if pin.value())
-        tapped, self._tapped = self._tapped, 0
+        held = self.down()
         # An app that looks every few milliseconds sees each press on the
         # pin, and an edge it is told of besides is the contact's bounce.
         # After a long pause the edges are all there is of a short tap.
-        if tapped and time.ticks_diff(now, self._looked) > TAP_AFTER_MS:
-            for button in self.pins:
-                if tapped & (1 << button):
-                    held.add(button)
+        if self._tapped and time.ticks_diff(now, self._looked) > TAP_AFTER_MS:
+            for button in self._order:
+                if button not in self._pending:
+                    self._pending.append(button)
+        self._tapped = 0
+        self._order = []
         self._looked = now
+        while self._pending and self._pending[0] in held:
+            self._pending.pop(0)                    # that edge was this hold beginning
+        if self._pending:
+            button = self._pending[0]
+            other = BUTTON_C if button == BUTTON_A else BUTTON_A if button == BUTTON_C else None
+            if other is None or other not in held:
+                held.add(self._pending.pop(0))
         return held
 
     # power
@@ -758,7 +801,12 @@ class Hardware:
         display.text("SPECTRUMHOG", column, 28, WIDTH - column, 2)
         display.text("badge " + VERSION, column, 50, WIDTH - column, 1)
         if detail:
-            display.text(detail, column, 70, WIDTH - column - 2, 1)
+            # Four lines fit between the version and the last line. A longer
+            # network name is cut there rather than drawn over the last line.
+            room = WIDTH - column - 2
+            lines = wrap(detail, room, lambda piece: display.measure_text(piece, 1))[:4]
+            for index, line in enumerate(lines):
+                display.text(line, column, 70 + index * 9, room, 1)
         display.text("A and C together leave the app", 6, 116, WIDTH - 12, 1)
         display.set_update_speed(self.badger2040.UPDATE_FAST)
         display.update()

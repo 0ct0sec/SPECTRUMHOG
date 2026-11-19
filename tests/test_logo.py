@@ -68,13 +68,13 @@ def find_mark(scr, rows=widgets.MARK_ROWS, cell_px=None):
 class PictureTests(unittest.TestCase):
     def test_the_picture_is_two_tones_cut_to_what_is_drawn(self):
         art = logo.art()
-        self.assertEqual(art.shape, (310, 463))
+        self.assertEqual(art.shape, (272, 406))
         self.assertEqual(set(np.unique(art)), {logo.GROUND, logo.HOG})
         lit = art != logo.GROUND
         self.assertTrue(lit[0].any() and lit[-1].any() and lit[:, 0].any() and lit[:, -1].any())   # no empty margin
         self.assertTrue(0.3 < lit.mean() < 0.6)                          # a drawing: not a few strokes, not a solid block
         self.assertEqual(logo.check(art), "")
-        self.assertAlmostEqual(logo.aspect(), 463 / 310)
+        self.assertAlmostEqual(logo.aspect(), 406 / 272)
         with self.assertRaises(ValueError):
             art[0, 0] = logo.HOG                                           # shared by every caller: read only
 
@@ -143,7 +143,7 @@ class PictureTests(unittest.TestCase):
 
 class ResizeTests(unittest.TestCase):
     def test_the_share_at_the_pictures_own_size_is_its_tones(self):
-        self.assertTrue(np.allclose(logo.share(310, 463), logo.art() == logo.HOG))
+        self.assertTrue(np.allclose(logo.share(272, 406), logo.art() == logo.HOG))
 
     def test_the_share_keeps_the_covered_part_at_every_size(self):
         art = logo.art()
@@ -154,7 +154,7 @@ class ResizeTests(unittest.TestCase):
                 self.assertGreaterEqual(share.min(), -1e-9)
                 self.assertLessEqual(share.max(), 1 + 1e-9)
                 self.assertAlmostEqual(share.mean(), (art == logo.HOG).mean(), places=9)
-        twice = logo.share(620, 926)                                       # twice the size: each pixel four times
+        twice = logo.share(544, 812)                                       # twice the size: each pixel four times
         self.assertTrue(np.allclose(twice, np.repeat(np.repeat(art == logo.HOG, 2, axis=0), 2, axis=1)))
         with self.assertRaises(ValueError):
             logo.share(80, 120)[0, 0] = 1.0                                # cached: read only
@@ -173,7 +173,7 @@ class ResizeTests(unittest.TestCase):
 class CellTests(unittest.TestCase):
     def test_the_mark_takes_the_columns_the_cells_shape_asks_for(self):
         self.assertEqual([logo.columns(rows) for rows in (8, 11, 14)], [24, 33, 42])       # cells twice as tall as wide
-        self.assertEqual([logo.columns(rows, CELL) for rows in (8, 11, 14)], [27, 37, 47])
+        self.assertEqual([logo.columns(rows, CELL) for rows in (8, 11, 14)], [27, 37, 46])
         self.assertEqual(logo.columns(11, (10, 10)), 17)
         self.assertEqual(logo.columns(1, (40, 10)), 1)
 

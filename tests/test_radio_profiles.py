@@ -294,6 +294,23 @@ class ProfileAcquisitionTests(unittest.TestCase):
         self.assertIn("standard orientation", meta["global"]["core:description"])
         self.assertNotIn("negate Q", meta["global"]["core:description"])
         self.assertIn("Frequency correction: -12 ppm (librtlsdr).", meta["global"]["core:description"])
+        self.assertIn("Timestamp clock: host UTC.", meta["global"]["core:description"])
+        self.assertIn("GPS fix: unavailable.", meta["global"]["core:description"])
+        self.assertNotIn("core:geolocation", meta["global"])
+
+    def test_capture_records_a_fresh_gps_fix_without_changing_the_utc_stamp(self):
+        eng = engine()
+        eng.state.device = "AIO v2 RTL-SDR"
+        eng.gps_status = lambda: type("Fix", (), {"lat": 52.229676, "lon": 21.012229, "mode": 3})()
+        eng.radio = Mock()
+        eng.radio.capture.return_value = Capture(2, 2_400_000, 7.1, b"\x00\x01\x02\x03")
+        with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory):
+            eng._capture(2, 7.1, 0)
+            meta = json.loads(Path(eng.state.last_capture).with_suffix(".sigmf-meta").read_text())
+        self.assertEqual(meta["global"]["core:geolocation"],
+                         {"type": "Point", "coordinates": [21.012229, 52.229676]})
+        self.assertIn("latitude 52.229676, longitude 21.012229 (3D).", meta["global"]["core:description"])
+        self.assertTrue(meta["captures"][0]["core:datetime"].endswith("Z"))
 
 
 if __name__ == "__main__":

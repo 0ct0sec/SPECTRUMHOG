@@ -594,8 +594,7 @@ class ChannelsPanel(ListPanel):
             app.say("AC1200 reports Wi-Fi advertisements, not spectrum occupancy")
             return False
         if app.state.profile.key == "aiov2":
-            app.say("Wi-Fi channel occupancy is unavailable on AIO v2")
-            return False
+            return True
         if app.state.profile.key == "mediatek":
             app.say("Snapshot gaps do not establish Wi-Fi channel occupancy")
             return False

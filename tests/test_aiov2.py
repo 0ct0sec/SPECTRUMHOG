@@ -266,6 +266,22 @@ class NativeBindingTests(unittest.TestCase):
         self.assertEqual([item for item in lib.calls if item[0] == "set_direct_sampling"],
                          [("set_direct_sampling", 2), ("set_direct_sampling", 0)])
 
+    def test_direct_sampling_follows_the_dial_when_the_lo_is_offset(self):
+        radio, lib = self.driver()
+        radio.set_freq(28.75, path_mhz=29.0)
+        self.assertNotIn(("set_direct_sampling", 2), lib.calls)
+        self.assertEqual((radio.direct, radio.mhz), (0, 28.75))
+        lib.calls.clear()
+        radio.set_freq(6.85, path_mhz=7.1)
+        self.assertIn(("set_direct_sampling", 2), lib.calls)
+        self.assertEqual(radio.direct, 2)
+        self.assertNotIn(("set_direct_sampling", 1), lib.calls)
+        lib.calls.clear()
+        radio.set_freq(144.75, path_mhz=145.0)
+        self.assertEqual([item for item in lib.calls if item[0] == "set_direct_sampling"],
+                         [("set_direct_sampling", 0)])
+        self.assertEqual(radio.mhz, 144.75)
+
     def test_blog_v4_upconverter_does_not_select_hf_direct_sampling(self):
         lib = FakeRTL()
         lib.manufacturer, lib.product = b"RTLSDRBlog", b"Blog V4"

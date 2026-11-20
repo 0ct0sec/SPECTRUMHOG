@@ -1,11 +1,11 @@
  Esc Back h Help F10 Quit 98 MHz  12:34
-╔ ╔════════════ FEATURES ══════ 3/4 ═╗═╗
+╔ ╔════════════ FEATURES ══════ 3/5 ═╗═╗
 ║ ║ < Spectrum 1/6                 > ║·║
-║ ║   FM panorama                  1 █·║
-║ ║   Next panorama preset         2 ░▂║
-║ ║>* Live spectrum                3 ░─║
-║ ║ Inspect the spectrum at the      ║ ║
-╠═║ cursor frequency.                ║═╣
+║ ║   Next panorama preset         2 █·║
+║ ║>* Live spectrum                3 ░▂║
+║ ║ Inspect the spectrum at the      ║─║
+║ ║ cursor frequency.                ║ ║
+╠═║                                  ║═╣
 ║ ║                                  ║▀║
 ╚═║ ←→/Tab group  PgUp/PgDn page     ║═╝
   ╚═ ↑↓ select Enter run Esc close ══╝s

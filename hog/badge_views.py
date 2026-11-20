@@ -146,7 +146,7 @@ def host_supply(status):
 def view_kind(snap) -> str:
     if snap.mode in ("PANO", "LIVE"):
         return "spectrum"
-    if snap.mode in ("FM", "NFM", "AM"):
+    if snap.mode in ("FM", "NFM", "AM", "USB", "LSB", "CW"):
         return "audio"
     if snap.mode == "ADSB":
         return "airband" if snap.aircraft_listen else "aircraft"

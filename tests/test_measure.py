@@ -12,7 +12,7 @@ from tests.help_assertions import logical_text, rendered_segments
 from hog.measure import (
     WIDE_PEAK_MHZ, WIDE_SMOOTH_MHZ, WIFI_24, WIFI_5, NoiseFloor, Occupancy, Peak, RowHistory,
     band_channels, bin_mhz, channel_powers, find_peaks, merge_wide_peaks, peak_activity, peak_shape,
-    wide_peak_threshold,
+    span_busy_counts, wide_peak_threshold, SpanOccupancy,
 )
 from hog.screen import Screen
 from hog.widgets import resample_max
@@ -278,6 +278,40 @@ class OccupancyTests(unittest.TestCase):
         occ.update("high", [(1, True)], 120)
         self.assertEqual(occ.fraction(1, 120), 1)
         self.assertIsNone(occ.fraction(6, 120))
+
+
+class SpanOccupancyTests(unittest.TestCase):
+    def test_bin_time_fraction_follows_one_span_for_eight_seconds(self):
+        db = np.full(10, -80.0)
+        db[0] = -40.0
+        self.assertEqual(span_busy_counts(db, -70.0), [(1, 10)])
+        self.assertEqual(span_busy_counts(np.vstack([db, db]), -70.0), [(1, 10), (1, 10)])
+        self.assertEqual(span_busy_counts(db, float("nan")), [])
+        span = SpanOccupancy(window_s=8)
+        span.update("air", [(1, 10)], 100)
+        span.update("air", [(5, 10)], 104)
+        spectra, fraction, incomplete = span.snapshot("air", 104)
+        self.assertEqual((spectra, incomplete), (2, False))
+        self.assertAlmostEqual(fraction, 0.3)
+        # A hop keeps the window that left the screen until its samples age out.
+        span.update("two-metre", [(10, 10)], 104)
+        spectra, fraction, incomplete = span.snapshot("air", 104)
+        self.assertEqual((spectra, incomplete), (2, False))
+        self.assertAlmostEqual(fraction, 0.3)
+        self.assertEqual(span.snapshot("two-metre", 104), (1, 1.0, False))
+        spectra, fraction, incomplete = span.snapshot("air", 112)
+        self.assertEqual((spectra, incomplete), (1, False))
+        self.assertAlmostEqual(fraction, 0.5)
+        self.assertEqual(span.snapshot("air", 113), (0, None, False))
+        self.assertEqual(span.snapshot("two-metre", 113), (0, None, False))
+        # Gain, bandwidth and FFT size are part of the key, so they start a new fraction.
+        span.update(("live", 0), [(1, 10)], 200)
+        span.update(("live", 1), [(9, 10)], 201)
+        self.assertAlmostEqual(span.snapshot(("live", 0), 201)[1], 0.1)
+        self.assertAlmostEqual(span.snapshot(("live", 1), 201)[1], 0.9)
+        span.update(None, (), 201)
+        self.assertEqual(span.snapshot(("live", 0), 201), (0, None, False))
+        self.assertEqual(span.snapshot("two-metre", 201), (0, None, False))
 
 
 class OverlayTests(unittest.TestCase):

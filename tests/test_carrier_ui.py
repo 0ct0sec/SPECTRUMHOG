@@ -151,7 +151,12 @@ class CarrierUITests(unittest.TestCase):
                 app = self.app(profile)
                 self.acquire(app)
                 app.handle_key("8")
-                self.assertTrue(app.engine.cmds.empty())
+                if profile.key == "aiov2":
+                    self.assertEqual(list(app.engine.cmds.queue), [("mode", ("USB",))])
+                    while not app.engine.cmds.empty():
+                        app.engine.cmds.get_nowait()
+                else:
+                    self.assertTrue(app.engine.cmds.empty())
                 app.draw()
                 self.assertNotIn("TETRA", app.scr.dump_text())
                 self.assertNotIn("TETRA", str(help_lines(124, profile.key == "aiov2")))

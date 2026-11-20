@@ -53,12 +53,68 @@ NAVGS = (1, 2, 4, 8, 16)
 BANDWIDTHS = [0, 11, 16, 24, 32, 40]
 SURVEY_DWELLS = (20, 60, 120, 250, 500, 1000, 1500)
 VTX_DWELLS = (0.8, 1.6, 3.2)
-AUDIO_MODES = ("FM", "NFM", "AM")
-VOICE_MODES = ("NFM", "AM")
+SIDEBAND_MODES = voice.SIDEBAND_MODES
+AUDIO_MODES = ("FM", "NFM", "AM", *SIDEBAND_MODES)
+VOICE_MODES = ("NFM", "AM", *SIDEBAND_MODES)
 # Modes that read a continuous AIO I/Q stream, where automatic gain acts.
 STREAM_MODES = (*AUDIO_MODES, "ADSB")
 # Keep the offset local oscillator in the RTL-SDR tuner path, above HF.
 VOICE_MIN_MHZ, VOICE_MAX_MHZ = 29.05, 1740.0
+# USB, LSB and CW may enter the direct-sampling path. The dial stays high
+# enough that the -250 kHz listening offset remains inside 0.1-1740 MHz.
+SIDEBAND_MIN_MHZ = 0.35
+# Direct sampling starts below this frequency. A dial in the gap would park
+# the listening offset on the other side of that switch.
+HF_SWITCH_MHZ = 28.8
+
+
+def voice_limits(mode):
+    """Inclusive MHz span for one analog voice mode, or None for other modes."""
+    if mode in SIDEBAND_MODES:
+        return SIDEBAND_MIN_MHZ, VOICE_MAX_MHZ
+    if mode in ("NFM", "AM"):
+        return VOICE_MIN_MHZ, VOICE_MAX_MHZ
+    return None
+
+
+def sideband_gap(mhz):
+    """True when this dial would put the listening offset across the HF switch."""
+    return math.isfinite(mhz) and HF_SWITCH_MHZ <= mhz < VOICE_MIN_MHZ
+
+
+def sideband_allowed(mhz):
+    low, high = SIDEBAND_MIN_MHZ, VOICE_MAX_MHZ
+    return math.isfinite(mhz) and low <= mhz <= high and not sideband_gap(mhz)
+
+
+def sideband_below_switch():
+    """Highest six-digit dial that stays on the direct-sampling side."""
+    return round(HF_SWITCH_MHZ - 1e-6, 6)
+
+
+def sideband_move(mhz, step):
+    """Step a sideband dial. A step that would land in the path gap jumps it."""
+    value = mhz + step
+    if sideband_gap(value):
+        value = VOICE_MIN_MHZ if step > 0 else sideband_below_switch()
+    return max(SIDEBAND_MIN_MHZ, min(VOICE_MAX_MHZ, value))
+
+
+def voice_tune_ok(mode, mhz):
+    if mode in SIDEBAND_MODES:
+        return sideband_allowed(mhz)
+    limits = voice_limits(mode)
+    return limits is None or limits[0] <= mhz <= limits[1]
+
+
+def _voice_tune_error(mode):
+    low, high = voice_limits(mode)
+    if mode in SIDEBAND_MODES:
+        return ("USB/LSB/CW audio tunes %.2f to %.0f MHz, except %.1f up to %.2f MHz"
+                % (low, high, HF_SWITCH_MHZ, VOICE_MIN_MHZ))
+    return "AM/NFM audio tunes %.2f to %.0f MHz" % (low, high)
+
+
 # Aeronautical VHF voice: 25 kHz channels on an 8.33 kHz grid. The guard
 # frequency is a documented default, not a prediction of local traffic.
 AIRBAND_MIN_MHZ, AIRBAND_MAX_MHZ = airband.MIN_MHZ, airband.MAX_MHZ
@@ -374,6 +430,7 @@ class State:
     wf_acc: Optional[np.ndarray] = None   # max-hold waterfall row since the UI last took it
     wf_acquired_at: Optional[float] = None
     occupancy: measure.Occupancy = field(default_factory=measure.Occupancy)
+    span_occupancy: measure.SpanOccupancy = field(default_factory=measure.SpanOccupancy)
 
 
 class _Command(tuple):
@@ -403,6 +460,7 @@ class Engine(threading.Thread):
         self._survey_deadline = 0.0
         self._radio_held = False            # a listen has asked for the Wi-Fi card, ahead of the durable sign
         self.release_radio = None           # optional: stop the badge network if it holds that card
+        self.gps_status = None              # optional: current gpsd fix, or None; never starts gpsd
         self._acquisition_cancel = threading.Event()
         self.wifi_worker = None
         self._bluetooth_retry = False
@@ -557,6 +615,7 @@ class Engine(threading.Thread):
             s.wf_acquired_at = None
             s.frames_per_s = s.sweeps_per_s = s.bytes_per_s = 0.0
             s.occupancy.update(None, (), time.monotonic())
+            s.span_occupancy.update(None, (), time.monotonic())
             s.rf_gain_index = s.rf_level_dbfs = s.rf_afc_hz = s.rf_ppm_estimate = None
             s.rf_ppm_channels = 0
             s.fm_status = ""
@@ -991,11 +1050,16 @@ class Engine(threading.Thread):
                                         "b", "r", "n", "v", "t"):
             return None
         if key in ("LEFT", "RIGHT", "PGUP", "PGDN", "HOME", "END"):
-            if s.mode in VOICE_MODES:
-                step = {"LEFT": -0.00625, "RIGHT": 0.00625, "PGUP": -1, "PGDN": 1}.get(key, 0)
-                value = max(VOICE_MIN_MHZ, min(VOICE_MAX_MHZ, s.centre_mhz + step))
-                return "centre", tuned_mhz(VOICE_MIN_MHZ if key == "HOME" else
-                                            VOICE_MAX_MHZ if key == "END" else value, s.profile)
+            limits = voice_limits(s.mode)
+            if limits:
+                low, high = limits
+                if s.mode in SIDEBAND_MODES:
+                    step = {"LEFT": -0.001, "RIGHT": 0.001, "PGUP": -0.1, "PGDN": 0.1}.get(key, 0)
+                    value = sideband_move(s.centre_mhz, step) if step else s.centre_mhz
+                else:
+                    step = {"LEFT": -0.00625, "RIGHT": 0.00625, "PGUP": -1, "PGDN": 1}.get(key, 0)
+                    value = max(low, min(high, s.centre_mhz + step))
+                return "centre", tuned_mhz(low if key == "HOME" else high if key == "END" else value, s.profile)
             if s.mode == "FM":
                 step = {"LEFT": -0.1, "RIGHT": 0.1, "PGUP": -1, "PGDN": 1}.get(key, 0)
                 value = max(88.0, min(108.0, s.centre_mhz + step))
@@ -1483,8 +1547,8 @@ class Engine(threading.Thread):
                     self._clear_video()
                 return True
             if cmd == "mode":
-                if args[0] in VOICE_MODES and not VOICE_MIN_MHZ <= s.centre_mhz <= VOICE_MAX_MHZ:
-                    raise HogError("AM/NFM audio tunes 29.05 to 1740 MHz; enter a frequency in LIVE first")
+                if voice_limits(args[0]) and not voice_tune_ok(args[0], s.centre_mhz):
+                    raise HogError("%s; enter a frequency in LIVE first" % _voice_tune_error(args[0]))
                 if s.mode != args[0]:
                     if s.mode == "ADSB":
                         self._cancel_airband_replay()
@@ -1595,8 +1659,8 @@ class Engine(threading.Thread):
                 if s.mode == "FM":
                     if not 88 <= float(args[0]) <= 108:
                         raise HogError("FM audio tunes 88 to 108 MHz")
-                if s.mode in VOICE_MODES and not VOICE_MIN_MHZ <= float(args[0]) <= VOICE_MAX_MHZ:
-                    raise HogError("AM/NFM audio tunes 29.05 to 1740 MHz")
+                if voice_limits(s.mode) and not voice_tune_ok(s.mode, float(args[0])):
+                    raise HogError(_voice_tune_error(s.mode))
                 mhz = tuned_mhz(args[0], s.profile)
                 if s.mode in AUDIO_MODES and mhz == s.centre_mhz and not s.fm_seeking:
                     # Tuning keys clamp at the band edges. A repeated edge
@@ -1995,6 +2059,7 @@ class Engine(threading.Thread):
                 s.pano_measurement = s.live_measurement = None
                 s.pano_rows = s.live_rows = 0
                 s.occupancy.update(None, (), time.monotonic())
+                s.span_occupancy.update(None, (), time.monotonic())
                 self._shapes.clear()
                 self._floor.clear()
             s.connected = False
@@ -2864,6 +2929,9 @@ class Engine(threading.Thread):
             self.state.audio_record_seconds = 0.0
         if recorder is None:
             return
+        if self.state.profile.key == "aiov2":
+            recorder.note = audiorec.position_text(
+                self._receiver_fix(), clock="host local time, used in the filename")
         try:
             path = recorder.close()
         except HogError as exc:
@@ -2962,8 +3030,8 @@ class Engine(threading.Thread):
             raise HogError("Audio needs an AIO v2 audio mode")
         if mode == "FM" and not 88 <= s.centre_mhz <= 108:
             raise HogError("FM audio needs AIO v2 tuned from 88 to 108 MHz")
-        if mode in VOICE_MODES and not VOICE_MIN_MHZ <= s.centre_mhz <= VOICE_MAX_MHZ:
-            raise HogError("AM/NFM audio tunes 29.05 to 1740 MHz")
+        if voice_limits(mode) and not voice_tune_ok(mode, s.centre_mhz):
+            raise HogError(_voice_tune_error(mode))
         key = (mode, s.centre_mhz, s.gain, aio_programmed_bandwidth(mode, s.bandwidth))
         lo = round(s.centre_mhz + fm.LO_OFFSET_MHZ, 6)
         starting = key != self._fm_key
@@ -2972,7 +3040,12 @@ class Engine(threading.Thread):
             if self._needs_sync:
                 raise HogTimeout("audio stream stop needs resync")
             self._rf_stream_start()
-            self.radio.set_freq(lo)
+            # The HF switch follows the dial. The offset LO can sit below
+            # 28.8 MHz while the channel is still on the tuner path.
+            if mode in SIDEBAND_MODES:
+                self.radio.set_freq(lo, path_mhz=s.centre_mhz)
+            else:
+                self.radio.set_freq(lo)
             self._ensure_aio_bandwidth()
             self.radio.sync()
             self._fm_key = key
@@ -3026,7 +3099,15 @@ class Engine(threading.Thread):
                                       afc=True, afc_hz=self._rf_afc_initial(lo)))
             if mode in VOICE_MODES:
                 audio = self._fm_demod.process(cap.iq, squelch_db=s.voice_squelch_db)
-                self._rf_frequency_update(self._fm_demod, s.centre_mhz, lo)
+                if mode in SIDEBAND_MODES:
+                    # A suppressed carrier and the CW pitch are not a frequency
+                    # vote. Keep a finite fixed offset for the status line only.
+                    offset = self._fm_demod.afc_hz
+                    with self.lock:
+                        s.rf_afc_hz = (float(offset) if isinstance(offset, (int, float))
+                                       and math.isfinite(offset) else None)
+                else:
+                    self._rf_frequency_update(self._fm_demod, s.centre_mhz, lo)
                 tone = last_tone = None
                 if mode == "NFM":
                     if self._voice_tone is None:
@@ -3218,6 +3299,8 @@ class Engine(threading.Thread):
             s.occupancy.update(key, [(c.number, c.power_db >= floor + measure.SNR_DB) for c in channels], acquired_at)
         else:
             s.occupancy.update_counts(key, measure.channel_busy_counts(rows, f0, f1, plan, floor), acquired_at)
+        if s.profile.key == "aiov2":
+            s.span_occupancy.update(key, measure.span_busy_counts(sample, floor), acquired_at)
         # A current spectrum confirms receiver recovery, including while FM
         # seek withholds playback. It says nothing about a failed capture save
         # or rejected control, which must keep their own visible error.
@@ -3968,8 +4051,12 @@ class Engine(threading.Thread):
             with data_file as f:
                 f.write(cap.iq)
             description = s.profile.capture_description
-            if s.profile.key == "aiov2" and s.freq_correction_ppm is not None:
-                description += " Frequency correction: %+d ppm (librtlsdr)." % s.freq_correction_ppm
+            fix = None
+            if s.profile.key == "aiov2":
+                if s.freq_correction_ppm is not None:
+                    description += " Frequency correction: %+d ppm (librtlsdr)." % s.freq_correction_ppm
+                fix = self._receiver_fix()
+                description += " " + audiorec.position_text(fix, clock="host UTC")
             if getattr(cap, "note", ""):
                 description += " " + cap.note
             meta = {"global": {"core:datatype": datatype, "core:sample_rate": cap.rate_hz, "core:version": "1.0.0",
@@ -3979,6 +4066,11 @@ class Engine(threading.Thread):
                     "captures": [{"core:sample_start": 0, "core:frequency": cap.mhz * 1e6,
                                   "core:datetime": captured_at.strftime("%Y-%m-%dT%H:%M:%S.%fZ")}],
                     "annotations": []}
+            if fix is not None:
+                meta["global"]["core:geolocation"] = {
+                    "type": "Point",
+                    "coordinates": [round(fix.lon, 6), round(fix.lat, 6)],
+                }
             with open(base + ".sigmf-meta", "x") as f:
                 created.append(base + ".sigmf-meta")
                 json.dump(meta, f, indent=1)
@@ -3998,3 +4090,14 @@ class Engine(threading.Thread):
         with self.lock:
             s.last_capture = base + extension
         self.log("captured %d samples to %s" % (cap.n, base + extension))
+
+    def _receiver_fix(self):
+        """The current gpsd fix, if the UI subscribed to one. Never starts gpsd."""
+        provider = self.gps_status
+        if provider is None:
+            return None
+        try:
+            return provider()
+        except Exception as exc:
+            self.log("GPS fix unavailable for this capture: %s" % exc)
+            return None

@@ -25,8 +25,8 @@ from .ac1200 import busy_summary, covered_channels
 from .bluetooth import quiet_seconds as bluetooth_quiet_seconds
 from .wifi_monitor import bad_checksum_text
 from .workspace_views import WorkspaceViews, age_text, bw_colours, fit_clauses, join_fit
-from .engine import (AUDIO_MODES, BLE_ADV, Engine, State, VOICE_MAX_MHZ, VOICE_MIN_MHZ, VOICE_MODES,
-                     WIFI24, continuous_params, rx_tunable)
+from .engine import (AUDIO_MODES, BLE_ADV, Engine, SIDEBAND_MODES, State, VOICE_MAX_MHZ, VOICE_MIN_MHZ,
+                     VOICE_MODES, WIFI24, continuous_params, rx_tunable)
 from .proto import clean_text
 from .radios import aio_filter_diagnostics, aio_programmed_bandwidth, bandwidth_text
 from .screen import Screen
@@ -109,6 +109,7 @@ class App(WorkspaceViews):
         self.state = State()
         self.lock = threading.Lock()
         self.engine = Engine(radio_factory, self.state, self.lock)
+        self.engine.gps_status = self._gps_fix
         self.scr = Screen(out=open(os.devnull, "w") if headless else None)
         self._owned_output = self.scr.out if headless else None
         if size:
@@ -1299,7 +1300,23 @@ class App(WorkspaceViews):
                 panel._styles.pop(index, None)
                 panel._actions = [action for action in panel._actions if action[0] != index]
 
+    def _span_occupancy_lines(self):
+        key = getattr(self.panel, "measurement_key", None)
+        with self.lock:
+            spectra, fraction, incomplete = self.state.span_occupancy.snapshot(key, time.monotonic())
+        title = "SPAN %d/%ds%s" % (spectra, int(measure.OCC_WINDOW_S), " incomplete" if incomplete else "")
+        if not key or len(key) < 2 or not (key[1] > key[0]):
+            lines = ["No span is on screen.", "", "Esc, then 3 for live spectrum."]
+        else:
+            occ = "--" if fraction is None else "%d%%" % round(100.0 * fraction)
+            lines = ["%s to %s" % (widgets.fmt_mhz(key[0], 6), widgets.fmt_mhz(key[1], 6)),
+                     "Bin-time at or above the noise floor + %g dB: %s" % (measure.SNR_DB, occ),
+                     "Levels stay uncalibrated dBFS."]
+        return title, wrap_lines(lines, max(8, self.overlay.width - 4))
+
     def _channel_lines(self):
+        if self.state.profile.key == "aiov2":
+            return self._span_occupancy_lines()
         chans = self.panel.items
         with self.lock:
             count, fractions, incomplete = self._occ.snapshot(
@@ -1554,15 +1571,30 @@ class App(WorkspaceViews):
             return self.state.aircraft_receiver, "MANUAL RX", None
         if self.gps_endpoint is None:
             return None, "GPS disabled", None
-        if self._gps_client is None and self._running and self.state.mode == "ADSB":
-            self._gps_client = gps.Client(self.gps_endpoint)
-            self._gps_client.start()
+        self._ensure_gps()
         if self._gps_client is not None:
             status = self._gps_client.snapshot(now)
             if status.fix is not None:
                 return status.fix.receiver, "GPS %dD LOCK" % status.fix.mode, status.fix.updated_at + gps.FIX_TTL
             return None, status.text, None
         return None, "Waiting for GPS lock", None
+
+    def _gps_fix(self):
+        """Latest fresh gpsd fix, or None. The engine reads this while saving."""
+        client = self._gps_client
+        if client is None:
+            return None
+        return client.snapshot().fix
+
+    def _ensure_gps(self):
+        """Subscribe to an already running gpsd once an AIO receiver is in the session."""
+        if self.gps_endpoint is None or self._gps_client is not None or not self._running:
+            return
+        profiles = self.state.receiver_profiles or (self.state.profile,)
+        if not any(getattr(profile, "key", None) == "aiov2" for profile in profiles):
+            return
+        self._gps_client = gps.Client(self.gps_endpoint)
+        self._gps_client.start()
 
     def _close_gps(self):
         self._running = False
@@ -2188,7 +2220,8 @@ class App(WorkspaceViews):
                      "WI-FI STATIONS" if self._wifi_view == "stations" and wifi_monitor else
                      "WI-FI NETWORKS" if wifi_monitor else "WI-FI SURVEY")
         if mode in VOICE_MODES:
-            title = "%s VOICE %s" % (mode, widgets.fmt_mhz(centre, profile.frequency_digits))
+            kind = "CW" if mode == "CW" else "%s VOICE" % mode
+            title = "%s %s" % (kind, widgets.fmt_mhz(centre, profile.frequency_digits))
         if mode == "FM" and fm_rds is not None and fm_rds.ps:
             title += "  " + clean_text(fm_rds.ps, 8)
         if mode == "ADSB" and aircraft_listen:
@@ -2227,7 +2260,8 @@ class App(WorkspaceViews):
         # first: the summary row repeats it.
         compact_title = {"PANO": "PANORAMA", "WIFI": "WI-FI" if list_view else "WI-FI SURVEY",
                          "BLE": "BLUETOOTH" if list_view else "BLE", "VTX": "ANALOG VIDEO", "ADSB": "ADS-B",
-                         "FM": "FM AUDIO", "NFM": "NFM VOICE", "AM": "AM VOICE"}.get(mode, mode)
+                         "FM": "FM AUDIO", "NFM": "NFM VOICE", "AM": "AM VOICE",
+                         "USB": "USB VOICE", "LSB": "LSB VOICE", "CW": "CW"}.get(mode, mode)
         state_badge = right.split("  ")[0] if list_view else right
         candidates = [("SPECTRUMHOG  " + title, right), (title, right), (title, state_badge),
                       (compact_title, right), (compact_title, state_badge)]
@@ -2287,7 +2321,12 @@ class App(WorkspaceViews):
                     elif fm_snr is not None:
                         status += " | estimated SNR %.1f dB" % fm_snr
                     if mode in VOICE_MODES and not paused:
-                        if rf_afc_hz is not None:
+                        if mode in SIDEBAND_MODES and centre < 28.8:
+                            status += " | HF direct"
+                        if mode in SIDEBAND_MODES:
+                            if rf_afc_hz:
+                                status += " | offset %+.2f kHz" % (rf_afc_hz / 1000)
+                        elif rf_afc_hz is not None:
                             status += " | AFC %+.2f kHz" % (rf_afc_hz / 1000)
                         status += " | NR %s" % ("on" if rf_denoise else "off")
                         if voice_tone is not None:
@@ -2796,6 +2835,7 @@ class App(WorkspaceViews):
     def run(self, frames: Optional[int] = None, dump: Optional[str] = None, fps: float = 12.0, survey: bool = False):
         with ExitStack() as cleanup:
             self._running = True
+            self._ensure_gps()
             cleanup.callback(self.badge.close)      # the radio goes back to what it was doing
             cleanup.callback(self.elrs_link.close)
             cleanup.callback(self._close_gps)

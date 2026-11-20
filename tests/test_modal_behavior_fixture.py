@@ -171,8 +171,9 @@ class ModalBehaviorFixtureTests(unittest.TestCase):
                             expected['view']['scroll'] = None
                         if scenario['kind'] == 'features' and scenario['variant'] == 'Session' and key == 'END':
                             # ELRS setup, About and the badge panel follow Quit.
-                            # Preserve every historical effect except this final row.
-                            expected['view'].update(selected=7, scroll=5, key='F5')
+                            # The longer AIO menu scrolls one row further to reach that last item.
+                            scroll = 6 if scenario['receiver'] == 'aiov2' else 5
+                            expected['view'].update(selected=7, scroll=scroll, key='F5')
                         self.assertEqual(observe(App, scenario, key), expected)
 
 

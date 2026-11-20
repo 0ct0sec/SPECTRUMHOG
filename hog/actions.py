@@ -11,6 +11,10 @@ from typing import Callable
 
 from . import theme
 
+_SIDEBAND = ("USB", "LSB", "CW")
+_VOICE = ("NFM", "AM", *_SIDEBAND)
+_LISTENING = ("FM", *_VOICE)
+
 
 @dataclass(frozen=True)
 class Snapshot:
@@ -89,11 +93,11 @@ class Snapshot:
 
     @property
     def spectrum(self):
-        return not self.list_view and self.mode in ("PANO", "LIVE", "WIFI", "FM", "NFM", "AM")
+        return not self.list_view and self.mode in ("PANO", "LIVE", "WIFI", *_LISTENING)
 
     @property
     def audio(self):
-        return self.mode in ("FM", "NFM", "AM")
+        return self.mode in _LISTENING
 
     @classmethod
     def from_state(cls, state, **options):
@@ -483,7 +487,7 @@ def _labels(app, key):
 
 def _style(app, key):
     app.spectrum_style = "isometric" if app.spectrum_style == "flat" else "flat"
-    if app.state.mode in ("PANO", "LIVE", "WIFI", "FM", "NFM", "AM"):
+    if app.state.mode in ("PANO", "LIVE", "WIFI", *_LISTENING):
         app.toast = ""
     else:
         app.say("spectrum view: %s; 3 opens live spectrum" % app.spectrum_style)
@@ -664,7 +668,8 @@ def _ordinary(c):
 
 
 def _tuning_label(c):
-    return "100kHz" if c.mode == "FM" else "6.25kHz" if c.mode in ("NFM", "AM") else "10kHz" if c.aio else "tune"
+    return ("1kHz" if c.mode in _SIDEBAND else "100kHz" if c.mode == "FM"
+            else "6.25kHz" if c.mode in ("NFM", "AM") else "10kHz" if c.aio else "tune")
 
 
 # Group order and intra-group order are presentation metadata, never precedence.
@@ -724,6 +729,21 @@ MAIN_ACTIONS = (
               eligible=lambda c: main(c) and "AM" in c.profile.modes,
               visible=lambda c: main(c) and c.aio, active=lambda c: c.mode == "AM", launch=True,
               notes="Voice tunes 29.05-1740 MHz."),
+    ActionDef("mode.usb", ("8",), "Audio", 2.1, "USB voice",
+              "Listen to upper sideband, 300-2700 Hz above the dial frequency; requires aplay.",
+              _mode("USB"), eligible=lambda c: main(c) and "USB" in c.profile.modes,
+              visible=lambda c: main(c) and c.aio, active=lambda c: c.mode == "USB", launch=True,
+              notes="Tunes 0.35-1740 MHz, except 28.8 up to 29.05 MHz. The 250 kHz LO offset stays on one HF path."),
+    ActionDef("mode.lsb", ("9",), "Audio", 2.2, "LSB voice",
+              "Listen to lower sideband, 300-2700 Hz below the dial frequency; requires aplay.",
+              _mode("LSB"), eligible=lambda c: main(c) and "LSB" in c.profile.modes,
+              visible=lambda c: main(c) and c.aio, active=lambda c: c.mode == "LSB", launch=True,
+              notes="Tunes 0.35-1740 MHz, except 28.8 up to 29.05 MHz. The 250 kHz LO offset stays on one HF path."),
+    ActionDef("mode.cw", ("0",), "Audio", 2.3, "CW",
+              "Listen to CW with the dial carrier as a 700 Hz tone in a 500 Hz filter; requires aplay.",
+              _mode("CW"), eligible=lambda c: main(c) and "CW" in c.profile.modes,
+              visible=lambda c: main(c) and c.aio, active=lambda c: c.mode == "CW", launch=True,
+              notes="Tunes 0.35-1740 MHz, except 28.8 up to 29.05 MHz. The 250 kHz LO offset stays on one HF path."),
     ActionDef("audio.volume_down", ("-",), "Audio", 3, "Volume down",
               "Lower audio playback volume by ten percent.", post("fm_volume", -0.1),
               eligible=_normal_audio, visible=lambda c: main(c) and c.audio,
@@ -763,21 +783,22 @@ MAIN_ACTIONS = (
     ActionDef("voice.squelch_down", (",",), "Audio", 11, "Lower voice squelch",
               "Lower squelch by 1 dB; zero opens the audio.", post("voice_squelch", -1),
               eligible=lambda c: c.owner == "airband" or (main(c) and "NFM" in c.profile.modes),
-              visible=lambda c: main(c) and c.mode in ("NFM", "AM"),
+              visible=lambda c: main(c) and c.mode in _VOICE,
               footer=(hint(",/.", "sql", lambda c: 15 if c.owner == "airband" else 1,
-                           lambda c: c.owner == "airband" or (main(c) and c.mode in ("NFM", "AM"))),),
+                           lambda c: c.owner == "airband" or (main(c) and c.mode in _VOICE)),),
               button="SQL -"),
     ActionDef("voice.squelch_up", (".",), "Audio", 12, "Raise voice squelch",
               "Raise squelch by 1 dB to reject weaker audio.", post("voice_squelch", 1),
               eligible=lambda c: c.owner == "airband" or (main(c) and "NFM" in c.profile.modes),
-              visible=lambda c: main(c) and c.mode in ("NFM", "AM"),
+              visible=lambda c: main(c) and c.mode in _VOICE,
               button="SQL +"),
     ActionDef("voice.denoise", ("e",), "Audio", 13, lambda c: "Noise reduction off" if c.denoise else "Noise reduction on",
-              "Spectral noise reduction of the voice audio; AFC and gain stay automatic.", post("rf_denoise"),
-              eligible=lambda c: c.owner == "airband" or (main(c) and c.mode in ("NFM", "AM")),
-              visible=lambda c: main(c) and c.mode in ("NFM", "AM"), active=lambda c: c.denoise,
+              "Spectral noise reduction of the voice audio. AM and NFM still track the carrier.",
+              post("rf_denoise"),
+              eligible=lambda c: c.owner == "airband" or (main(c) and c.mode in _VOICE),
+              visible=lambda c: main(c) and c.mode in _VOICE, active=lambda c: c.denoise,
               footer=(hint("e", "nr", lambda c: 16 if c.owner == "airband" else 4,
-                           lambda c: c.owner == "airband" or (main(c) and c.mode in ("NFM", "AM"))),),
+                           lambda c: c.owner == "airband" or (main(c) and c.mode in _VOICE)),),
               button=lambda c, key, wide, variant: "NR off" if c.denoise else "NR on",
               button_active=lambda c, key: c.denoise, pointer=pointer_toggle("rf_denoise", "denoise")),
     ActionDef("mode.aircraft", ("7",), "Aircraft", 0, "Aircraft / ADS-B",
@@ -919,10 +940,15 @@ MAIN_ACTIONS = (
               visible=_wifi_list,
               footer=(hint("W", lambda c: "wifi" if c.companion else "list", lambda c: 4 if c.mode == "WIFI" else 5,
                            lambda c: _wifi_list(c) and (c.wifi_enabled or (_spectrum(c) and not c.audio))),)),
+    ActionDef("span.occupancy", ("o",), "Spectrum", 3.5, "Span occupancy",
+              "Fraction of this span's bins at or above the noise floor + 8 dB, "
+              "over eight seconds. Levels stay uncalibrated dBFS.",
+              panel("channels"), eligible=lambda c: _ordinary(c) and c.aio,
+              visible=lambda c: _spectrum(c) and c.aio),
     ActionDef("channels", ("o",), "Wi-Fi", 3, "Channel occupancy",
-              lambda c: "Wi-Fi channel occupancy is unavailable on AIO v2." if c.aio else
-              "Compare channel power and eight-second occupancy.", panel("channels"), eligible=_ordinary,
-              visible=lambda c: _spectrum(c) and not c.aio,
+              "Compare channel power and eight-second occupancy.", panel("channels"),
+              eligible=lambda c: _ordinary(c) and not c.aio,
+              visible=lambda c: _spectrum(c) and not c.aio and not c.audio,
               footer=(hint("o", "ch", lambda c: 6 if c.mode == "WIFI" else 4,
                            lambda c: _spectrum(c) and not c.aio and not c.audio),)),
     ActionDef("mode.ble", ("4",), "Decoders", 0,
@@ -967,14 +993,14 @@ MAIN_ACTIONS = (
               eligible=_receiver, active=lambda c: c.gain is None,
               footer=(hint("a", lambda c: "auto" if c.aio else "agc", 31, _receiver),)),
     ActionDef("bandwidth", ("b",), "Receiver", 4, _if_filter_label, _if_filter_detail, control,
-              eligible=lambda c: main(c) and (not c.aio or c.mode in ("LIVE", "FM", "NFM", "AM", "ADSB")),
+              eligible=lambda c: main(c) and (not c.aio or c.mode in ("LIVE", "ADSB", *_LISTENING)),
               visible=lambda c: main(c) and ((not c.aio and c.mode in ("PANO", "LIVE", "WIFI"))
-                                             or (c.aio and c.mode in ("LIVE", "FM", "NFM", "AM"))),
+                                             or (c.aio and c.mode in ("LIVE", *_LISTENING))),
               # With the gain and rate hints. A later slot never paints: the
               # bar stops at the first hint that does not fit.
               footer=(hint("b", "bw", 32,
                            lambda c: (_spectrum(c) and not c.aio and not c.audio)
-                           or (c.aio and c.mode in ("LIVE", "FM", "NFM", "AM"))),)),
+                           or (c.aio and c.mode in ("LIVE", *_LISTENING))),)),
     ActionDef("sample_rate", ("r",), "Receiver", 5, "Sample rate",
               lambda c: "Ignored during ADS-B reception; the stream stays at 2.4 MS/s." if c.mode == "ADSB" else
               "Cycle the live spectrum sample rate.", control,
@@ -1012,12 +1038,14 @@ MAIN_ACTIONS = (
               footer=(hint("F3", "receiver", lambda c: 3.5 if c.list_view else 7, lambda c: main(c) and c.routed),)),
     ActionDef("tune.step", ("LEFT", "RIGHT"), "Receiver", 10, "Tune frequency",
               lambda c: "Ignored during ADS-B reception; the receiver stays at 1090 MHz." if c.mode == "ADSB" else
-              "Step the cursor or centre by " + ("100 kHz." if c.mode == "FM" else "6.25 kHz."
+              "Step the cursor or centre by " + ("1 kHz." if c.mode in _SIDEBAND else
+                          "100 kHz." if c.mode == "FM" else "6.25 kHz."
                           if c.mode in ("NFM", "AM") else "10 kHz." if c.aio else "1 MHz."),
               control, eligible=lambda c: main(c) and c.mode != "BLE", visible=never,
               footer=(hint("←→", _tuning_label, lambda c: 16 if c.audio else 0, _spectrum),)),
     ActionDef("tune.page", ("PGUP", "PGDN", "HOME", "END"), "Receiver", 11, "Tune page / band edges",
-              lambda c: "Page keys step 1 MHz; Home/End choose 29.05 / 1740 MHz." if c.mode in ("NFM", "AM") else
+              lambda c: "Page keys step 100 kHz and skip 28.8 up to 29.05 MHz; Home/End choose 0.35 / 1740 MHz." if c.mode in _SIDEBAND else
+              "Page keys step 1 MHz; Home/End choose 29.05 / 1740 MHz." if c.mode in ("NFM", "AM") else
               "Page keys step 1 MHz; Home/End choose 88 / 108 MHz." if c.mode == "FM" else
               "Page keys step 20 MHz; Home/End choose panorama band or receiver-window edges.",
               control, eligible=_ordinary, visible=never),

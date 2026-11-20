@@ -39,7 +39,7 @@ from . import (airband, aircraft, audio_buffer, audiorec, ble, ctcss, denoise, f
 from .ac1200 import covered_channels, credit_busy, credit_listen, monitor_hop_plan as stock_hop_plan
 from .mediatek import wifi_hop_plan
 from .proto import HogCancelled, HogError, HogProtocolError, HogTimeout, RATE_HZ, SURVEY_CHANNELS, clean_text
-from .radios import (C5_PROFILE, RadioProfile, ReceiverRegistry, aio_bandwidth_choices,
+from .radios import (C5_PROFILE, HF_SWITCH_MHZ, RadioProfile, ReceiverRegistry, aio_bandwidth_choices,
                     aio_programmed_bandwidth, bandwidth_text)
 
 # Compatibility aliases for C5 callers and existing integrations.
@@ -63,9 +63,8 @@ VOICE_MIN_MHZ, VOICE_MAX_MHZ = 29.05, 1740.0
 # USB, LSB and CW may enter the direct-sampling path. The dial stays high
 # enough that the -250 kHz listening offset remains inside 0.1-1740 MHz.
 SIDEBAND_MIN_MHZ = 0.35
-# Direct sampling starts below this frequency. A dial in the gap would park
+# Direct sampling starts below HF_SWITCH_MHZ. A dial in the gap would park
 # the listening offset on the other side of that switch.
-HF_SWITCH_MHZ = 28.8
 
 
 def voice_limits(mode):

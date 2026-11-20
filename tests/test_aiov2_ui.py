@@ -53,6 +53,42 @@ class AIOV2UITests(unittest.TestCase):
         self.assertIn("noise floor + 8 dB", text)
         self.assertIn("uncalibrated dBFS", text)
         self.assertNotIn("Wi-Fi channel", text)
+        self.assertIn("%.6f MHz" % f0, text)
+
+    def test_span_occupancy_follows_the_span_that_arrives_after_the_panel_opens(self):
+        app = self.app
+        app.state.mode = "LIVE"
+        app.state.connected = True
+        app.handle_key("o")
+        app.draw()
+        self.assertIn("No span is on screen", app.scr.dump_text())
+        nfft = app.state.nfft
+        fs = AIOV2_PROFILE.rates[app.state.rate] / 1e6
+        half = fs / (2 * nfft)
+
+        def show(centre):
+            f0 = centre - fs / 2 - half
+            f1 = centre + fs / 2 - half
+            db = np.full(nfft, -80.0)
+            db[0] = -40.0
+            app.state.centre_mhz = centre
+            app.state.live = db
+            app.state.live_f0, app.state.live_f1 = f0, f1
+            app.state.live_rows += 1
+            app.state.live_measurement = app.engine._measure_spectrum(
+                db, f0, f1, "snap", time.monotonic())
+            app.draw()
+            return f0
+
+        first = show(145.0)
+        text = app.scr.dump_text()
+        self.assertIn("1/8s", text)
+        self.assertIn("%.6f MHz" % first, text)
+        self.assertNotIn("No span is on screen", text)
+        second = show(433.0)
+        text = app.scr.dump_text()
+        self.assertIn("%.6f MHz" % second, text)
+        self.assertNotIn("%.6f MHz" % first, text)
 
     def test_decimal_entry_arrow_keys_and_capture_keep_the_frequency(self):
         self.press("f", *"125.125", "ENTER", "3", "RIGHT", "RIGHT", "LEFT")
@@ -252,6 +288,17 @@ class AIOV2UITests(unittest.TestCase):
         narrow = self.app.scr.dump_text().splitlines()[-2]
         self.assertIn("bw bypass", narrow)
         self.assertNotIn("350 kHz", narrow)
+        s.mode = "USB"
+        self.app.draw()
+        sideband = self.app.scr.dump_text().splitlines()[-2]
+        self.assertIn("bw bypass", sideband)
+        self.assertNotIn("350 kHz", sideband)
+        self.assertIn("HF direct", self.app.scr.dump_text())
+        s.centre_mhz = 145.0
+        self.app.draw()
+        tuned = self.app.scr.dump_text().splitlines()[-2]
+        self.assertIn("bw 1.2 MHz", tuned)
+        self.assertNotIn("bw bypass", tuned)
 
     def test_menu_names_the_filter_and_the_live_key_bar_shows_it(self):
         s = self.app.state
@@ -275,6 +322,16 @@ class AIOV2UITests(unittest.TestCase):
         bypassed = row("LIVE")
         self.assertEqual(bypassed.label, "IF filter: bypass")
         self.assertIn("Stored 350 kHz returns with the tuner", bypassed.detail)
+        sideband = row("USB")
+        self.assertEqual(sideband.label, "IF filter: bypass")
+        self.assertIn("Stored 350 kHz returns with the tuner", sideband.detail)
+        groups = dict(feature_groups(s))
+        gain = next(action for action in groups["Receiver"] if action.key == "a")
+        self.assertIn("Tuner gain is bypassed in HF direct sampling", gain.detail)
+        s.radio_caps = frozenset()
+        upconverter = row("USB")
+        self.assertEqual(upconverter.label, "IF filter: 1.2 MHz")
+        self.assertNotIn("bypassed", upconverter.detail)
         s.centre_mhz, s.radio_caps = 98.0, frozenset()
         s.mode = "LIVE"
         self.app.scr.resize((80, 24))
@@ -287,6 +344,17 @@ class AIOV2UITests(unittest.TestCase):
         self.app.draw()
         self.assertIn("IF filter: bypassed; 350 kHz returns with the tuner",
                       " ".join(self.app.overlay.lines))
+        s.mode = "LSB"
+        s.rf_gain_index = 4
+        s.gain_values = tuple(range(0, 500, 10))
+        s.rf_level_dbfs = -12.5
+        self.app.draw()
+        text = " ".join(self.app.overlay.lines)
+        self.assertIn("IF filter: bypassed; 350 kHz returns with the tuner", text)
+        self.assertIn("tuner bypassed in HF direct sampling", text)
+        self.assertIn("auto 4.0 dB returns with the tuner", text)
+        self.assertIn("ADC peak -12.5 dBFS", text)
+        self.assertNotIn("on the LSB stream", text)
 
     def test_bandwidth_key_cycles_live_steps_and_skips_audio_filters_it_would_widen(self):
         self.app.state.mode = "PANO"

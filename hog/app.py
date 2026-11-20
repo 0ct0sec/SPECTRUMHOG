@@ -28,7 +28,7 @@ from .workspace_views import WorkspaceViews, age_text, bw_colours, fit_clauses, 
 from .engine import (AUDIO_MODES, BLE_ADV, Engine, SIDEBAND_MODES, State, VOICE_MAX_MHZ, VOICE_MIN_MHZ,
                      VOICE_MODES, WIFI24, continuous_params, rx_tunable)
 from .proto import clean_text
-from .radios import aio_filter_diagnostics, aio_programmed_bandwidth, bandwidth_text
+from .radios import aio_direct_sampling, aio_filter_diagnostics, aio_programmed_bandwidth, bandwidth_text
 from .screen import Screen
 
 VERSION = "0.2.0"
@@ -759,7 +759,14 @@ class App(WorkspaceViews):
             return wrap_lines(lines, max(20, self._radio_overlay_width(profile) - 4))
         if profile.key == "aiov2":
             direct = not connected or "HF_DIRECT" in caps
-            if gain is None and auto_index is not None:
+            direct_path = connected and aio_direct_sampling(mode, centre, caps)
+            if direct_path:
+                remembered = ("hardware AGC" if gain is None and auto_index is None
+                              else gain_label(gain, gain_values, auto_index))
+                peak = "; ADC peak %.1f dBFS" % level if level is not None else ""
+                gain_line = ("Gain: tuner bypassed in HF direct sampling; %s returns with the tuner%s"
+                             % (remembered, peak))
+            elif gain is None and auto_index is not None:
                 gain_line = "Gain: %s on the %s stream, ADC peak %s" % (
                     gain_label(gain, gain_values, auto_index), "airband" if mode == "ADSB" else mode,
                     "%.1f dBFS" % level if level is not None else "--")
@@ -778,7 +785,7 @@ class App(WorkspaceViews):
             lines = [device if connected else "No radio connected", "Driver: %s" % (fw or "librtlsdr"),
                      "Receiver: 0.1-1740 MHz; " + ("HF direct sampling below 28.8 MHz" if direct else "HF through tuner/upconverter"),
                      "Sample rates: 2.4 / 2.048 / 1.024 MS/s",
-                     aio_filter_diagnostics(mode, bandwidth, bypass=connected and "HF_DIRECT" in caps and centre < 28.8),
+                     aio_filter_diagnostics(mode, bandwidth, bypass=direct_path),
                      "Frequency correction: %s" % ("%+d ppm" % ppm if connected and ppm is not None else "-- (receiver not ready)"),
                      error_line,
                      "Tuner gain: %d steps" % len(gain_values), gain_line]
@@ -932,7 +939,7 @@ class App(WorkspaceViews):
                                            labels=self.show_labels, map_mode=self._aircraft_map_mode,
                                            altitude_colours=self._aircraft_altitude_colours,
                                            coverage=self._aircraft_coverage)
-        hf_bypass = "HF_DIRECT" in s.radio_caps and s.mode == "LIVE" and s.centre_mhz < 28.8
+        hf_bypass = aio_direct_sampling(s.mode, s.centre_mhz, s.radio_caps)
         signature = (s.profile.key, s.mode, s.band, s.paused, s.muted, s.peak_hold, s.recording, s.denoise,
                      s.continuous, s.gain is None, s.bandwidth, hf_bypass, s.ble_hop, s.spectrum_style,
                      s.labels, s.map_mode, s.altitude_colours, s.coverage, s.wifi_enabled,
@@ -2237,7 +2244,7 @@ class App(WorkspaceViews):
             right = "PAUSED" if paused else "HOLD" if survey_channel else "HOPPING"
         elif list_view:
             right = "SCANNING" if survey_running else "IDLE" if connected else "OFFLINE"
-        if "HF_DIRECT" in radio_caps and mode == "LIVE" and centre < 28.8 and not paused:
+        if mode == "LIVE" and not paused and aio_direct_sampling(mode, centre, radio_caps):
             right = "HF direct"
         if mode == "VTX" and not paused:
             right = "line sync per capture" if profile.key == "mediatek" else (
@@ -2321,7 +2328,7 @@ class App(WorkspaceViews):
                     elif fm_snr is not None:
                         status += " | estimated SNR %.1f dB" % fm_snr
                     if mode in VOICE_MODES and not paused:
-                        if mode in SIDEBAND_MODES and centre < 28.8:
+                        if aio_direct_sampling(mode, centre, radio_caps):
                             status += " | HF direct"
                         if mode in SIDEBAND_MODES:
                             if rf_afc_hz:
@@ -2396,7 +2403,7 @@ class App(WorkspaceViews):
             rates = "survey"
             extra = ""
         if profile.key == "aiov2":
-            if "HF_DIRECT" in radio_caps and mode == "LIVE" and centre < 28.8:
+            if aio_direct_sampling(mode, centre, radio_caps):
                 bw = "bypass"
             else:
                 bw = bandwidth_text(profile, aio_programmed_bandwidth(mode, bandwidth))

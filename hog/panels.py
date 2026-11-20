@@ -607,9 +607,14 @@ class ChannelsPanel(ListPanel):
     def refresh(self):
         # Fresh measurements can update the fixed rows, but a different span
         # cannot replace the row the operator selected before pressing Enter.
-        current = {(item.number, item.mhz): item for item in self.app.channels}
-        if self.app._visible_meas_key == self.measurement_key:
-            self.items = tuple(current.get((item.number, item.mhz), item) for item in self.items)
+        # AIO has no channel rows. The fraction is the span on screen, including
+        # the first spectrum that arrives after the panel opens.
+        if self.app.state.profile.key == "aiov2":
+            self.measurement_key = self.app._visible_meas_key
+        else:
+            current = {(item.number, item.mhz): item for item in self.app.channels}
+            if self.app._visible_meas_key == self.measurement_key:
+                self.items = tuple(current.get((item.number, item.mhz), item) for item in self.items)
         super().refresh()
 
 

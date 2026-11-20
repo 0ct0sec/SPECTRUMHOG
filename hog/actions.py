@@ -313,8 +313,8 @@ def control(app, key):
 
 
 def _filter_bypass(context):
-    return (context.aio and context.mode == "LIVE" and context.centre_mhz < 28.8
-            and "HF_DIRECT" in context.radio_caps)
+    from .radios import aio_direct_sampling
+    return context.aio and aio_direct_sampling(context.mode, context.centre_mhz, context.radio_caps)
 
 
 def _if_filter_label(context):
@@ -988,7 +988,9 @@ MAIN_ACTIONS = (
               panel_footer=(panel_hint("g/G", "gain", 7, 5, lambda c: c.owner == "vtx" and c.width >= 80),)),
     ActionDef("gain.up", ("G",), "Receiver", 2, "Gain up", "Raise receiver gain by one step.", control, eligible=_receiver),
     ActionDef("gain.auto", ("a",), "Receiver", 3, "Automatic gain",
-              lambda c: "AIO: hog steps the tuner gain on audio and aircraft streams; hardware AGC elsewhere."
+              lambda c: "Tuner gain is bypassed in HF direct sampling. The selection returns with the tuner."
+              if _filter_bypass(c) else
+              "AIO: hog steps the tuner gain on audio and aircraft streams; hardware AGC elsewhere."
               if c.aio else "Enable the receiver's automatic gain control.", post("gain", None),
               eligible=_receiver, active=lambda c: c.gain is None,
               footer=(hint("a", lambda c: "auto" if c.aio else "agc", 31, _receiver),)),

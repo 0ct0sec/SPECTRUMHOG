@@ -109,6 +109,27 @@ AIO_IF_BANDWIDTHS = (0, 350_000, 700_000, 1_200_000, 1_700_000, 2_430_000)
 # which still clears that offset plus broadcast deviation and the tuner's
 # loose skirts. Narrower steps are for the live spectrum only.
 AIO_AUDIO_MIN_HZ = 1_200_000
+# The HF ADC replaces the tuner below this dial frequency. LIVE tunes that
+# centre. USB, LSB and CW tune the dial and park the LO 250 kHz below it,
+# so the switch follows the dial, not the offset centre.
+HF_SWITCH_MHZ = 28.8
+_DIRECT_DIAL_MODES = ("LIVE", "USB", "LSB", "CW")
+
+
+def aio_direct_sampling(mode, mhz, caps) -> bool:
+    """True when this tune is on the HF ADC.
+
+    Tuner gain and the IF filter are bypassed there. The selection is kept
+    and written again when the tuner path returns. A panorama cursor below
+    the switch is not itself a direct-sampling tune.
+    """
+    if caps is None or mode not in _DIRECT_DIAL_MODES or "HF_DIRECT" not in caps:
+        return False
+    try:
+        frequency = float(mhz)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(frequency) and frequency < HF_SWITCH_MHZ
 
 
 def aio_programmed_bandwidth(mode, selected):
@@ -161,7 +182,7 @@ def aio_filter_label(mode, selected, *, bypass=False):
 
 def aio_filter_diagnostics(mode, selected, *, bypass=False):
     """One diagnostics line for the filter the tuner is actually applying."""
-    if bypass and mode == "LIVE":
+    if bypass:
         # The receiver line already names HF direct sampling. Keep this one
         # inside a diagnostics row so it does not leave a single word over.
         if not selected:

@@ -12,6 +12,7 @@ from tests.help_assertions import logical_text, rendered_segments
 from hog.engine import configure_start
 from hog.proto import Capture, Spectrum
 from hog.radios import AIOV2_PROFILE, aio_programmed_bandwidth, bandwidth_text
+from hog.features import feature_groups
 
 
 class AIOV2UITests(unittest.TestCase):
@@ -208,6 +209,53 @@ class AIOV2UITests(unittest.TestCase):
         self.assertIn("bw auto", text)
         self.assertNotIn("bw 350 kHz", text)
         self.assertIn("1.2 MHz", " ".join(helptext.AIO_NOTES))
+        self.assertIn("start at 1.2 MHz", " ".join(helptext.AIO_NOTES))
+        # The FFT clause is the long field. A 60-column line keeps the filter
+        # and drops that clause; HF direct sampling is not a filter width.
+        self.app.scr.resize((60, 18))
+        s.mode, s.bandwidth = "LIVE", 350_000
+        self.app.draw()
+        self.assertIn("bw 350 kHz", self.app.scr.dump_text().splitlines()[-2])
+        s.centre_mhz, s.radio_caps = 7.1, frozenset({"HF_DIRECT"})
+        self.app.draw()
+        narrow = self.app.scr.dump_text().splitlines()[-2]
+        self.assertIn("bw bypass", narrow)
+        self.assertNotIn("350 kHz", narrow)
+
+    def test_menu_names_the_filter_and_the_live_key_bar_shows_it(self):
+        s = self.app.state
+        s.connected, s.device, s.fw = True, "Fixture receiver", "fixture-v1"
+        s.mode, s.bandwidth = "LIVE", 350_000
+
+        def row(mode):
+            s.mode = mode
+            groups = dict(feature_groups(s))
+            return next(action for action in groups["Receiver"] if action.key == "b")
+
+        live = row("LIVE")
+        self.assertEqual(live.label, "IF filter: 350 kHz")
+        self.assertIn("Next is 700 kHz", live.detail)
+        self.assertLessEqual(len(live.label), 26)
+        audio = row("FM")
+        self.assertEqual(audio.label, "IF filter: 1.2 MHz")
+        self.assertIn("350 kHz stays for live spectrum", audio.detail)
+        self.assertIn("next is 1.7 MHz", audio.detail)
+        s.centre_mhz, s.radio_caps = 7.1, frozenset({"HF_DIRECT"})
+        bypassed = row("LIVE")
+        self.assertEqual(bypassed.label, "IF filter: bypass")
+        self.assertIn("Stored 350 kHz returns with the tuner", bypassed.detail)
+        s.centre_mhz, s.radio_caps = 98.0, frozenset()
+        s.mode = "LIVE"
+        self.app.scr.resize((80, 24))
+        self.app.draw()
+        self.assertIn("b bw", self.app.scr.dump_text().splitlines()[-1])
+        self.app.open_overlay("radio")
+        self.app.draw()
+        self.assertIn("IF filter: 350 kHz, a nominal tuner step", " ".join(self.app.overlay.lines))
+        s.centre_mhz, s.radio_caps = 7.1, frozenset({"HF_DIRECT"})
+        self.app.draw()
+        self.assertIn("IF filter: bypassed; 350 kHz returns with the tuner",
+                      " ".join(self.app.overlay.lines))
 
     def test_bandwidth_key_cycles_live_steps_and_skips_audio_filters_it_would_widen(self):
         self.app.state.mode = "PANO"

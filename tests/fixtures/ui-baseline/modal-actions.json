@@ -238,7 +238,7 @@
     {"keys": ["r"], "effect": {"opening": [["radio_status", []]], "commands": [["radio_status", []]], "changed": {}, "panel": "radio", "view": {"selected": 0, "scroll": 0, "user_scrolled": false}, "restored": false, "statistics_reset": false, "pending": null}},
     {"keys": ["UP", "HOME", "PGUP"], "effect": {"opening": [["radio_status", []]], "commands": [], "changed": {}, "panel": "radio", "view": {"selected": 0, "scroll": 0, "user_scrolled": true}, "restored": false, "statistics_reset": false, "pending": null}},
     {"keys": ["DOWN"], "effect": {"opening": [["radio_status", []]], "commands": [], "changed": {}, "panel": "radio", "view": {"selected": 0, "scroll": 1, "user_scrolled": true}, "restored": false, "statistics_reset": false, "pending": null}},
-    {"keys": ["END"], "effect": {"opening": [["radio_status", []]], "commands": [], "changed": {}, "panel": "radio", "view": {"selected": 0, "scroll": 11, "user_scrolled": true}, "restored": false, "statistics_reset": false, "pending": null}},
+    {"keys": ["END"], "effect": {"opening": [["radio_status", []]], "commands": [], "changed": {}, "panel": "radio", "view": {"selected": 0, "scroll": 13, "user_scrolled": true}, "restored": false, "statistics_reset": false, "pending": null}},
     {"keys": ["PGDN"], "effect": {"opening": [["radio_status", []]], "commands": [], "changed": {}, "panel": "radio", "view": {"selected": 0, "scroll": 4, "user_scrolled": true}, "restored": false, "statistics_reset": false, "pending": null}},
     {"keys": ["F10", "CTRL-C"], "effect": {"opening": [["radio_status", []]], "commands": [], "changed": {"quit": true}, "panel": "radio", "view": {"selected": 0, "scroll": 0, "user_scrolled": false}, "restored": false, "statistics_reset": false, "pending": null}}
   ]},
@@ -331,7 +331,7 @@
     {"keys": ["r"], "effect": {"opening": [["radio_status", []]], "commands": [["radio_status", []]], "changed": {}, "panel": "radio", "view": {"selected": 0, "scroll": 0, "user_scrolled": false}, "restored": false, "statistics_reset": false, "pending": null}},
     {"keys": ["UP", "HOME", "PGUP"], "effect": {"opening": [["radio_status", []]], "commands": [], "changed": {}, "panel": "radio", "view": {"selected": 0, "scroll": 0, "user_scrolled": true}, "restored": false, "statistics_reset": false, "pending": null}},
     {"keys": ["DOWN"], "effect": {"opening": [["radio_status", []]], "commands": [], "changed": {}, "panel": "radio", "view": {"selected": 0, "scroll": 1, "user_scrolled": true}, "restored": false, "statistics_reset": false, "pending": null}},
-    {"keys": ["END"], "effect": {"opening": [["radio_status", []]], "commands": [], "changed": {}, "panel": "radio", "view": {"selected": 0, "scroll": 11, "user_scrolled": true}, "restored": false, "statistics_reset": false, "pending": null}},
+    {"keys": ["END"], "effect": {"opening": [["radio_status", []]], "commands": [], "changed": {}, "panel": "radio", "view": {"selected": 0, "scroll": 13, "user_scrolled": true}, "restored": false, "statistics_reset": false, "pending": null}},
     {"keys": ["PGDN"], "effect": {"opening": [["radio_status", []]], "commands": [], "changed": {}, "panel": "radio", "view": {"selected": 0, "scroll": 4, "user_scrolled": true}, "restored": false, "statistics_reset": false, "pending": null}},
     {"keys": ["F10", "CTRL-C"], "effect": {"opening": [["radio_status", []]], "commands": [], "changed": {"quit": true}, "panel": "radio", "view": {"selected": 0, "scroll": 0, "user_scrolled": false}, "restored": false, "statistics_reset": false, "pending": null}}
   ]},

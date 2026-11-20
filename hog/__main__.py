@@ -12,7 +12,7 @@ from .badge_proto import PORT as BADGE_PORT
 
 # Modes that can start from the command line; VTX is entered from
 # the running UI only, so a receiver's mode list is filtered by this.
-MODE_CHOICES = ("PANO", "LIVE", "BLE", "FM", "NFM", "AM", "ADSB", "WIFI")
+MODE_CHOICES = ("PANO", "LIVE", "BLE", "FM", "NFM", "AM", "USB", "LSB", "CW", "ADSB", "WIFI")
 
 
 def positive_int(text):
@@ -514,13 +514,17 @@ def main(argv=None):
             ap.error("--frequency must be 88-108 MHz with --mode FM")
         if a.frequency is None:
             a.frequency = 98.0
-    if mode in ("NFM", "AM"):
+    if mode in ("NFM", "AM", "USB", "LSB", "CW"):
         if a.frequency is None:
             ap.error("--mode %s requires --frequency for the channel to listen to" % mode)
-        if not 29.05 <= a.frequency <= 1740:
-            ap.error("--frequency must be 29.05-1740 MHz with --mode %s" % mode)
-    if a.squelch is not None and mode not in ("NFM", "AM", "ADSB"):
-        ap.error("--squelch requires --mode NFM, AM or ADSB")
+        low = 0.35 if mode in ("USB", "LSB", "CW") else 29.05
+        if not low <= a.frequency <= 1740:
+            ap.error("--frequency must be %.2f-1740 MHz with --mode %s" % (low, mode))
+        if mode in ("USB", "LSB", "CW") and 28.8 <= a.frequency < 29.05:
+            ap.error("--frequency from 28.8 up to 29.05 MHz is not used for %s; "
+                     "the LO offset would change the HF path" % mode)
+    if a.squelch is not None and mode not in ("NFM", "AM", "USB", "LSB", "CW", "ADSB"):
+        ap.error("--squelch requires --mode NFM, AM, USB, LSB, CW or ADSB")
     if a.airband is not None and not 29.05 <= a.airband <= 1740:
         ap.error("--airband must be 29.05-1740 MHz, the AM voice range")
     if a.frequency is not None:

@@ -732,6 +732,100 @@ class Occupancy:
                 del self._sample_counts[number]
 
 
+def span_busy_counts(db, floor_db: float, snr_db: float = SNR_DB) -> list:
+    """(busy bins, finite bins) for one spectrum, or one pair per row.
+
+    Busy means a finite bin at or above the noise floor plus the usual SNR
+    margin. The fraction of those bins over time is occupancy of the span,
+    not a channel plan and not a dBm measurement.
+    """
+    work = np.asarray(db, dtype=float)
+    if work.ndim == 1:
+        work = work[None, :]
+    elif work.ndim != 2 or not np.isfinite(floor_db):
+        return []
+    if not np.isfinite(floor_db):
+        return []
+    finite = np.isfinite(work)
+    threshold = floor_db + snr_db
+    busy = np.count_nonzero(finite & (work >= threshold), axis=1)
+    total = np.count_nonzero(finite, axis=1)
+    return [(int(one), int(count)) for one, count in zip(busy, total) if count]
+
+
+class SpanOccupancy:
+    """Fraction of bins at or above the floor across recent spectra of one span.
+
+    Each acquisition key keeps its own history. A panorama hop does not erase
+    another window, so a sweep can still fill the span that returns to the
+    screen. A new gain, bandwidth, FFT size or average starts a new key and
+    therefore a new fraction. ``update(None, ...)`` drops every window, as a
+    receiver change does. Dropping unexpired entries marks that key incomplete
+    until they age out, as channel occupancy does.
+    """
+
+    def __init__(self, window_s: float = OCC_WINDOW_S, max_entries: int = 8192):
+        if max_entries <= 0:
+            raise ValueError("max_entries must be positive")
+        self.window_s = window_s
+        self.max_entries = max_entries
+        self._hist = {}
+        self._busy = {}
+        self._total = {}
+        self._incomplete_until = {}
+
+    def update(self, key, counts, now: float):
+        """counts: (busy bins, finite bins) for each spectrum at time `now`."""
+        if key is None:
+            self._hist.clear()
+            self._busy.clear()
+            self._total.clear()
+            self._incomplete_until.clear()
+            return
+        self._prune(now)
+        hist = self._hist.setdefault(key, collections.deque())
+        for busy, total in counts:
+            busy, total = int(busy), int(total)
+            if total <= 0:
+                continue
+            if len(hist) >= self.max_entries:
+                dropped_at, dropped_busy, dropped_total = hist.popleft()
+                self._busy[key] -= dropped_busy
+                self._total[key] -= dropped_total
+                self._incomplete_until[key] = dropped_at + self.window_s
+            hist.append((now, busy, total))
+            self._busy[key] = self._busy.get(key, 0) + busy
+            self._total[key] = self._total.get(key, 0) + total
+
+    def snapshot(self, key, now: float):
+        """Spectra counted, bin-time fraction, and whether history was truncated."""
+        self._prune(now)
+        hist = None if key is None else self._hist.get(key)
+        if not hist:
+            return 0, None, False
+        incomplete = key in self._incomplete_until
+        total = self._total.get(key, 0)
+        if incomplete or total <= 0:
+            return len(hist), None, incomplete
+        return len(hist), self._busy[key] / total, False
+
+    def _prune(self, now: float):
+        cutoff = now - self.window_s
+        for key, until in list(self._incomplete_until.items()):
+            if now > until:
+                del self._incomplete_until[key]
+        for key, hist in list(self._hist.items()):
+            while hist and hist[0][0] < cutoff:
+                _, busy, total = hist.popleft()
+                self._busy[key] -= busy
+                self._total[key] -= total
+            if not hist:
+                del self._hist[key]
+                self._busy.pop(key, None)
+                self._total.pop(key, None)
+                self._incomplete_until.pop(key, None)
+
+
 def fmt_mhz_col(mhz: float) -> str:
     text = "%.0f" % mhz if abs(mhz - round(mhz)) < 0.05 else "%.1f" % mhz
     return "%8s" % text

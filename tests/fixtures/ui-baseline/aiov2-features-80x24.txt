@@ -2,12 +2,12 @@
 ╔══════════════════════════ SPECTRUMHOG  LIVE 98 MHz ═══════ AGC  peak  1 sig ═╗
 ║     │                                    ┆                                   ║
 ║ ╔════════════════════════════════ FEATURES ════════════════════════════════╗·║
-║ ║ WORKFLOWS        │ Spectrum  (* active)                              3/4 ║·║
-║ ║> Spectrum     4  │   FM panorama                                       1 ║·║
-║ ║  Audio        3  │   Next panorama preset                              2 ║·║
+║ ║ WORKFLOWS        │ Spectrum  (* active)                              3/5 ║·║
+║ ║> Spectrum     5  │   FM panorama                                       1 ║·║
+║ ║  Audio        6  │   Next panorama preset                              2 ║·║
 ║ ║  Aircraft     1  │>* Live spectrum                                     3 ║▔║
 ║ ║  Receiver     9  │   Signals                                           s ║▆║
-║ ║  Display     11  │                                                       ║─║
+║ ║  Display     11  │   Span occupancy                                    o ║─║
 ║ ║  Session      8  │                                                       ║ ║
 ╠═║                  │                                                       ║═╣
 ║ ║                  │                                                       ║▀║

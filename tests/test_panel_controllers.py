@@ -47,7 +47,7 @@ class PanelControllerTests(unittest.TestCase):
         app.signals = [Peak(98, -20, .15, 20, -40)]
         app.open_overlay("signals")
         original = app.panel
-        for kind in ("survey", "aps", "channels", "vtx", "rds", "airband", "aircraft"):
+        for kind in ("survey", "aps", "vtx", "rds", "airband", "aircraft"):
             with self.subTest(kind=kind):
                 app.open_overlay(kind)
                 self.assertIs(app.panel, original)

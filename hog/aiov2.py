@@ -242,16 +242,23 @@ class _RTLDevice:
         self._stream_active = False
         self._read_tail = b""
 
-    def set_freq(self, mhz):
+    def set_freq(self, mhz, path_mhz=None):
         if not math.isfinite(mhz) or not 0.1 <= mhz <= 1740:
             raise HogError("AIO v2 frequency must be 0.1 to 1740 MHz")
+        # Audio parks the LO 250 kHz below the dial. The HF switch follows
+        # the dial, so a tuner-path channel does not enter direct sampling
+        # just because that offset is below 28.8 MHz. Q-branch stays the
+        # direct-sampling choice; this only decides when it is used.
+        decision = mhz if path_mhz is None else path_mhz
+        if not math.isfinite(decision) or not 0.1 <= decision <= 1740:
+            raise HogError("AIO v2 path frequency must be 0.1 to 1740 MHz")
         hz = int(round(mhz * 1e6))
-        if hz == round(self.mhz * 1e6):
+        direct = 2 if int(round(decision * 1e6)) < 28_800_000 and not self.blog_v4 else 0
+        if hz == round(self.mhz * 1e6) and direct == self.direct:
             return
         self._stop_stream()
         # AIO's R860 HF path uses the Q ADC. Blog V4/V4L uses an upconverter,
         # which the Blog driver selects automatically from the USB identity.
-        direct = 2 if hz < 28_800_000 and not self.blog_v4 else 0
         if direct != self.direct:
             if direct == 0:
                 # The mode setter re-tunes the previous frequency. Stage the

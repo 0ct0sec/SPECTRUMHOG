@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """AIO controls, source metadata and decimal tuning agree on the screen."""
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -26,6 +27,32 @@ class AIOV2UITests(unittest.TestCase):
         for key in keys:
             self.app.handle_key(key)
         self.app.engine._drain_cmds()
+
+    def test_span_occupancy_panel_names_the_fraction_and_keeps_levels_in_dbfs(self):
+        app = self.app
+        app.state.mode = "LIVE"
+        app.state.connected = True
+        app.state.centre_mhz = 145.0
+        nfft = app.state.nfft
+        fs = AIOV2_PROFILE.rates[app.state.rate] / 1e6
+        half = fs / (2 * nfft)
+        f0, f1 = 145.0 - fs / 2 - half, 145.0 + fs / 2 - half
+        db = np.full(nfft, -80.0)
+        db[: nfft // 10] = -40.0
+        app.state.live = db
+        app.state.live_f0, app.state.live_f1 = f0, f1
+        app.state.live_rows = 1
+        app.state.live_measurement = app.engine._measure_spectrum(
+            db, f0, f1, "snap", time.monotonic())
+        app.draw()
+        app.handle_key("o")
+        app.draw()
+        text = app.scr.dump_text()
+        self.assertIn("SPAN", text)
+        self.assertIn("1/8s", text)
+        self.assertIn("noise floor + 8 dB", text)
+        self.assertIn("uncalibrated dBFS", text)
+        self.assertNotIn("Wi-Fi channel", text)
 
     def test_decimal_entry_arrow_keys_and_capture_keep_the_frequency(self):
         self.press("f", *"125.125", "ENTER", "3", "RIGHT", "RIGHT", "LEFT")
@@ -54,12 +81,16 @@ class AIOV2UITests(unittest.TestCase):
 
     def test_unavailable_modes_and_panels_keep_the_current_view(self):
         self.press("3")
-        for key in ("S", "W", "o"):
+        for key in ("S", "W"):
             with self.subTest(key=key):
                 self.press(key)
                 self.assertEqual(self.app.state.mode, "LIVE")
                 self.assertIsNone(self.app.overlay)
                 self.assertIn("unavailable", self.app.toast)
+        self.press("o")
+        self.assertEqual(self.app.overlay_kind, "channels")
+        self.app.handle_key("ESC")
+        self.assertIsNone(self.app.overlay)
         self.press("t")
         self.assertFalse(self.app.state.continuous)
         self.assertIn("does not support", self.app.state.error)

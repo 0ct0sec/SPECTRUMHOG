@@ -121,14 +121,14 @@ def aio_programmed_bandwidth(mode, selected):
     """
     if mode in ("PANO", "ADSB"):
         return 0
-    if mode in ("FM", "NFM", "AM") and selected and selected < AIO_AUDIO_MIN_HZ:
+    if mode in ("FM", "NFM", "AM", "USB", "LSB", "CW") and selected and selected < AIO_AUDIO_MIN_HZ:
         return AIO_AUDIO_MIN_HZ
     return selected
 
 
 def aio_bandwidth_choices(mode):
     """Steps the bandwidth key offers. Audio skips filters it would widen."""
-    if mode in ("FM", "NFM", "AM"):
+    if mode in ("FM", "NFM", "AM", "USB", "LSB", "CW"):
         return tuple(hz for hz in AIO_IF_BANDWIDTHS if hz == 0 or hz >= AIO_AUDIO_MIN_HZ)
     return AIO_IF_BANDWIDTHS
 
@@ -170,7 +170,7 @@ def aio_filter_diagnostics(mode, selected, *, bypass=False):
     programmed = aio_programmed_bandwidth(mode, selected)
     if mode in ("PANO", "ADSB"):
         return "IF filter: automatic; this mode uses the sample-rate width"
-    if mode in ("FM", "NFM", "AM") and selected and programmed != selected:
+    if mode in ("FM", "NFM", "AM", "USB", "LSB", "CW") and selected and programmed != selected:
         return "IF filter: %s; %s stays for live spectrum" % (
             bandwidth_text(AIOV2_PROFILE, programmed), bandwidth_text(AIOV2_PROFILE, selected))
     if not programmed:
@@ -193,7 +193,7 @@ def aio_filter_detail(mode, selected, *, bypass=False):
     choices = aio_bandwidth_choices(mode)
     current = programmed if programmed in choices else choices[0]
     nxt = _aio_filter_name(choices[(choices.index(current) + 1) % len(choices)])
-    if mode in ("FM", "NFM", "AM") and selected and programmed != selected:
+    if mode in ("FM", "NFM", "AM", "USB", "LSB", "CW") and selected and programmed != selected:
         kept = bandwidth_text(AIOV2_PROFILE, selected)
         return "%s in use. %s stays for live spectrum; next is %s." % (
             _aio_filter_name(programmed), kept, nxt)
@@ -211,7 +211,8 @@ AIOV2_PROFILE = RadioProfile(
            "ism": _rtl_band("ISM 868 MHz", 863, 870)},
     rates={0: 2_400_000, 1: 2_048_000, 2: 1_024_000},
     rx_windows=((0.1, 1740),), bandwidths=AIO_IF_BANDWIDTHS, default_band="fm",
-    tune_step=0.01, frequency_digits=6, modes=("PANO", "LIVE", "FM", "NFM", "AM", "ADSB"), continuous=False,
+    tune_step=0.01, frequency_digits=6,
+    modes=("PANO", "LIVE", "FM", "NFM", "AM", "USB", "LSB", "CW", "ADSB"), continuous=False,
     capture_description="SPECTRUMHOG capture from AIO v2 RTL-SDR (signed I/Q, standard orientation)",
     live_period_s=0.04,
     fft_bin_centres=True, level_reference="uncalibrated dBFS (CS8)",

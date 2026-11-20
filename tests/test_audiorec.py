@@ -51,6 +51,19 @@ class RecorderTests(unittest.TestCase):
         self.assertEqual(data[10], 0)
         self.assertTrue((data[4800:] == 0).all())
 
+    def test_a_note_is_an_info_comment_and_the_samples_stay_readable(self):
+        recorder = audiorec.Recorder(self.path())
+        recorder.note = audiorec.position_text(None, clock="host local time, used in the filename")
+        recorder.write(np.zeros(48, dtype=np.float32))
+        self.assertEqual(recorder.close(), self.path())
+        with open(self.path(), "rb") as handle:
+            blob = handle.read()
+        self.assertIn(b"ICMT", blob)
+        self.assertIn(b"GPS fix: unavailable.", blob)
+        self.assertIn(b"host local time", blob)
+        with wave.open(self.path(), "rb") as handle:
+            self.assertEqual(handle.getnframes(), 48)
+
     def test_voice_recorder_skips_closed_squelch_and_removes_an_empty_file(self):
         recorder = audiorec.Recorder(self.path(), skip_silence=True)
         recorder.write(np.zeros(4800, dtype=np.float32))

@@ -26,14 +26,15 @@ class FeatureCatalogueTests(unittest.TestCase):
                 self.assertNotIn("Aircraft", groups)
 
     def test_audio_controls_follow_the_active_demodulator(self):
-        for mode in ("PANO", "LIVE", "FM", "NFM", "AM", "ADSB"):
+        for mode in ("PANO", "LIVE", "FM", "NFM", "AM", "USB", "LSB", "CW", "ADSB"):
             with self.subTest(mode=mode):
                 _, groups = self.groups(AIOV2_PROFILE, mode)
                 keys = self.keys(groups["Audio"])
-                self.assertTrue({"4", "5", "6"}.issubset(keys))
-                self.assertEqual({"-", "+", "m"}.issubset(keys), mode in ("FM", "NFM", "AM"))
+                self.assertTrue({"4", "5", "6", "8", "9", "0"}.issubset(keys))
+                self.assertEqual({"-", "+", "m"}.issubset(keys), mode in ("FM", "NFM", "AM", "USB", "LSB", "CW"))
                 self.assertEqual({"j", "k", "ESC"}.issubset(keys), mode == "FM")
-                self.assertEqual({",", "."}.issubset(keys), mode in ("NFM", "AM"))
+                self.assertEqual({",", "."}.issubset(keys), mode in ("NFM", "AM", "USB", "LSB", "CW"))
+                self.assertEqual("o" in self.keys(groups["Spectrum"]), mode != "ADSB")
                 self.assertFalse(keys.intersection(self.keys(groups["Receiver"])))
                 self.assertNotIn("Wi-Fi", groups)
                 self.assertNotIn("Decoders", groups)

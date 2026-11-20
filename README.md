@@ -1435,16 +1435,26 @@ temperature/LED controls require the C5. Wi-Fi surveys use the AC1200
 companion. `b` steps the R820T/R860 IF filter. Live spectrum offers
 automatic (follows the sample rate), 350 kHz, 700 kHz, 1.2 MHz, 1.7 MHz and
 2.43 MHz. Those are the driver's nominal steps, not calibrated widths. FM,
-AM and NFM offer automatic and the steps from 1.2 MHz up: the LO sits 250 kHz
-off the channel, and a narrower filter would put the station on the skirt.
+AM, NFM, USB, LSB and CW offer automatic and the steps from 1.2 MHz up: the
+LO sits 250 kHz off the channel, and a narrower filter would put the station
+on the skirt. USB and LSB pass 300-2700 Hz on one side of the dial frequency.
+CW hears that carrier as a 700 Hz tone in a 500 Hz filter. Those three tune
+from 0.35 MHz, so the listening offset stays inside 0.1-1740 MHz, and they
+skip 28.8 up to 29.05 MHz so that offset does not cross the direct-sampling
+switch. The switch follows the dial. AM and NFM stay at 29.05-1740 MHz.
 A narrower choice is kept for the live spectrum. Panorama tiles, 1090 MHz
 decoding and the airband scan stay on the sample-rate filter. HF direct
 sampling bypasses the tuner filter and restores the selection above 28.8 MHz.
 This is not the C5's megahertz channel presets. The Blog driver maps offset
 tuning to the bias tee on this tuner, and hog does not call it.
-The receiver backend uses the RTL-SDR receiver and can read aircraft-mode
-GPS fixes from gpsd; it does not control LoRa, GPS power or the RTC, and
-does not enable the SDR bias tee.
+The receiver backend uses the RTL-SDR receiver and can read a gpsd fix for
+the aircraft map and for WAV and SigMF captures. It does not start gpsd,
+control LoRa, GPS power or the RTC, and does not enable the SDR bias tee.
+WAV filenames stay in host local time. SigMF `core:datetime` stays host UTC.
+Both files name that clock. A fresh fix is `core:geolocation` on the SigMF
+capture and an INFO comment on the WAV; without a fix the files say the
+position is unavailable. `o` on this receiver is the fraction of bins at or
+above the noise floor + 8 dB over eight seconds, still in uncalibrated dBFS.
 
 The examples use the system Python so Debian's `python3-numpy` and
 `python3-serial` packages are available even when a shell virtual environment
@@ -1869,69 +1879,74 @@ Shortcuts remain available when compact menus or footers hide their hints.
 
 | Context | Keys / aliases | Action | Meaning |
 | --- | --- | --- | --- |
-| PANO, LIVE, FM, NFM, AM, ADSB | `1` | FM panorama | Sweep the default band; restore its saved cursor. |
-| PANO, LIVE, FM, NFM, AM, ADSB | `2` | Next panorama preset | Switch band and start its panorama sweep. |
-| PANO, LIVE, FM, NFM, AM, ADSB | `3` | Live spectrum | Inspect the spectrum at the cursor frequency. |
-| PANO, LIVE, FM, NFM, AM | `ENTER` | Live spectrum | Inspect the spectrum at the cursor frequency. |
-| PANO, LIVE, FM, NFM, AM | `s` | Signals | Inspect carrier candidates; Enter tunes, i explains. |
-| PANO, LIVE, FM, NFM, AM, ADSB | `4` | FM broadcast audio | Listen to 88-108 MHz mono FM; requires aplay. |
-| PANO, LIVE, FM, NFM, AM, ADSB | `5` | NFM voice | Listen to analog narrowband FM; requires aplay. Voice tunes 29.05-1740 MHz. |
-| PANO, LIVE, FM, NFM, AM, ADSB | `6` | AM voice | Listen to analog AM voice; requires aplay. Voice tunes 29.05-1740 MHz. |
-| PANO, LIVE, FM, NFM, AM, airband | `-` | Volume down | Lower audio playback volume by ten percent. |
-| PANO, LIVE, FM, NFM, AM, airband | `+` / `=` | Volume up | Raise audio playback volume by ten percent. |
-| PANO, LIVE, FM, NFM, AM, airband | `m` | Mute audio | Toggle audio playback muting. |
-| PANO, LIVE, FM, NFM, AM, ADSB | `j` | Seek previous station | Search downward for an FM broadcast candidate. |
-| PANO, LIVE, FM, NFM, AM, ADSB | `k` | Seek next station | Search upward for an FM broadcast candidate. |
-| PANO, LIVE, FM, NFM, AM | `ESC` | Stop station seek | Stop the current FM broadcast search. |
-| PANO, LIVE, FM, NFM, AM, ADSB, airband | `,` | Lower voice squelch | Lower squelch by 1 dB; zero opens the audio. |
-| PANO, LIVE, FM, NFM, AM, ADSB, airband | `.` | Raise voice squelch | Raise squelch by 1 dB to reject weaker audio. |
-| PANO, LIVE, FM, NFM, AM, ADSB | `7` | Aircraft / ADS-B | Receive 1090 MHz aircraft reports; requires readsb. Selecting aircraft mode again retries a stopped decoder. |
-| PANO, LIVE, FM, NFM, AM | `S` | Wi-Fi survey settings | Wi-Fi survey is unavailable on AIO v2. |
-| PANO, LIVE, FM, NFM, AM, ADSB | `W` | Wi-Fi networks | Wi-Fi survey is unavailable on AIO v2. |
-| PANO, LIVE, FM, NFM, AM | `o` | Channel occupancy | Wi-Fi channel occupancy is unavailable on AIO v2. |
-| PANO, LIVE, FM, NFM, AM, airband | `f` | Enter frequency | Type a frequency in MHz; Enter tunes, Esc cancels. |
-| PANO, LIVE, FM, NFM, AM, ADSB, airband | `g` | Gain down | Lower receiver gain by one step. |
-| PANO, LIVE, FM, NFM, AM, ADSB, airband | `G` | Gain up | Raise receiver gain by one step. |
-| PANO, LIVE, FM, NFM, AM, ADSB, airband | `a` | Automatic gain | AIO: hog steps the tuner gain on audio and aircraft streams; hardware AGC elsewhere. |
-| PANO, LIVE, FM, NFM, AM | `r` | Sample rate | Cycle the live spectrum sample rate. |
-| PANO, LIVE, FM, NFM, AM | `n` | FFT size | Cycle the live spectrum FFT size. |
-| PANO, LIVE, FM, NFM, AM | `v` | Spectrum averages | Cycle the number of spectra averaged per result. |
-| PANO, LIVE, FM, NFM, AM | `t` | Use continuous acquisition | Continuous acquisition needs C5; AIO v2 uses snapshots. |
-| PANO, LIVE, FM, NFM, AM, ADSB | `i` | Radio diagnostics | Read receiver status; opening this briefly stops streams. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `1` | FM panorama | Sweep the default band; restore its saved cursor. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `2` | Next panorama preset | Switch band and start its panorama sweep. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `3` | Live spectrum | Inspect the spectrum at the cursor frequency. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW | `ENTER` | Live spectrum | Inspect the spectrum at the cursor frequency. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW | `s` | Signals | Inspect carrier candidates; Enter tunes, i explains. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `4` | FM broadcast audio | Listen to 88-108 MHz mono FM; requires aplay. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `5` | NFM voice | Listen to analog narrowband FM; requires aplay. Voice tunes 29.05-1740 MHz. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `6` | AM voice | Listen to analog AM voice; requires aplay. Voice tunes 29.05-1740 MHz. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `8` | USB voice | Listen to upper sideband, 300-2700 Hz above the dial frequency; requires aplay. Tunes 0.35-1740 MHz, except 28.8 up to 29.05 MHz. The 250 kHz LO offset stays on one HF path. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `9` | LSB voice | Listen to lower sideband, 300-2700 Hz below the dial frequency; requires aplay. Tunes 0.35-1740 MHz, except 28.8 up to 29.05 MHz. The 250 kHz LO offset stays on one HF path. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `0` | CW | Listen to CW with the dial carrier as a 700 Hz tone in a 500 Hz filter; requires aplay. Tunes 0.35-1740 MHz, except 28.8 up to 29.05 MHz. The 250 kHz LO offset stays on one HF path. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, airband | `-` | Volume down | Lower audio playback volume by ten percent. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, airband | `+` / `=` | Volume up | Raise audio playback volume by ten percent. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, airband | `m` | Mute audio | Toggle audio playback muting. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `j` | Seek previous station | Search downward for an FM broadcast candidate. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `k` | Seek next station | Search upward for an FM broadcast candidate. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW | `ESC` | Stop station seek | Stop the current FM broadcast search. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, airband | `,` | Lower voice squelch | Lower squelch by 1 dB; zero opens the audio. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, airband | `.` | Raise voice squelch | Raise squelch by 1 dB to reject weaker audio. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `7` | Aircraft / ADS-B | Receive 1090 MHz aircraft reports; requires readsb. Selecting aircraft mode again retries a stopped decoder. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW | `S` | Wi-Fi survey settings | Wi-Fi survey is unavailable on AIO v2. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `W` | Wi-Fi networks | Wi-Fi survey is unavailable on AIO v2. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW | `o` | Span occupancy | Fraction of this span's bins at or above the noise floor + 8 dB, over eight seconds. Levels stay uncalibrated dBFS. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, airband | `f` | Enter frequency | Type a frequency in MHz; Enter tunes, Esc cancels. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, airband | `g` | Gain down | Lower receiver gain by one step. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, airband | `G` | Gain up | Raise receiver gain by one step. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, airband | `a` | Automatic gain | AIO: hog steps the tuner gain on audio and aircraft streams; hardware AGC elsewhere. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW | `r` | Sample rate | Cycle the live spectrum sample rate. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW | `n` | FFT size | Cycle the live spectrum FFT size. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW | `v` | Spectrum averages | Cycle the number of spectra averaged per result. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW | `t` | Use continuous acquisition | Continuous acquisition needs C5; AIO v2 uses snapshots. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `i` | Radio diagnostics | Read receiver status; opening this briefly stops streams. |
 | PANO, LIVE | `LEFT` / `RIGHT` | Tune frequency | Step the cursor or centre by 10 kHz. |
 | PANO, LIVE | `PGUP` / `PGDN` / `HOME` / `END` | Tune page / band edges | Page keys step 20 MHz; Home/End choose panorama band or receiver-window edges. |
-| PANO, LIVE, FM, NFM, AM, ADSB | `V` | Show isometric history | Switch flat spectrum/waterfall and isometric history. Changing the spectrum style keeps the receiver mode. |
-| PANO, LIVE, FM, NFM, AM, ADSB | `p` | Enable peak hold | Toggle the peak trace for the displayed spectrum. |
-| PANO, LIVE, FM, NFM, AM | `w` | Hide labels | Toggle carrier candidates and surveyed network labels. |
-| PANO, LIVE, FM, NFM, AM, ADSB | `z` | Automatic dB range | Fit the displayed level range to the received spectrum. |
-| PANO, LIVE, FM, NFM, AM | `d` | Delta marker at cursor | Reference the cursor; the readout then shows offset and level difference. Setting the marker again at its current reference clears it. |
-| PANO, LIVE, FM, NFM, AM | `D` | Clear delta marker | Remove the delta reference from the spectrum. |
-| PANO, LIVE, FM, NFM, AM | `[` | Lower dB floor | Lower the display floor by 5 dB; disable auto range. |
-| PANO, LIVE, FM, NFM, AM | `]` | Raise dB floor | Raise the display floor by 5 dB; disable auto range. |
-| PANO, LIVE, FM, NFM, AM | `{` | Lower dB ceiling | Lower the display ceiling by 5 dB; disable auto range. |
-| PANO, LIVE, FM, NFM, AM | `}` | Raise dB ceiling | Raise the display ceiling by 5 dB; disable auto range. |
-| PANO, LIVE, FM, NFM, AM, ADSB | `x` | Clear spectrum history | Clear peak traces and the waterfall. |
-| PANO, LIVE, FM, NFM, AM, ADSB, airband | `SPACE` | Pause reception | Pause or resume receiver acquisition. |
-| PANO, LIVE, FM, NFM, AM, ADSB | `c` | Capture I/Q | Review then save one I/Q snapshot (SigMF); briefly stops streams. |
-| PANO, LIVE, FM, NFM, AM, ADSB | `l` | Event log | Inspect recent receiver events and errors. |
-| PANO, LIVE, FM, NFM, AM, ADSB, elrs (Pocket USB), features, signals, signal_info, log, radio, capture, elrs, about, badge, rds, aircraft, aircraft_stats | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
-| PANO, LIVE, FM, NFM, AM, ADSB | `q` | Quit | Close the application and release the receiver. |
-| PANO, LIVE, FM, NFM, AM, ADSB | `F8` | ELRS drone setup | Open Air65 II bench setup and telemetry for a CRSF module bridge or Pocket USB trainer. |
-| PANO, LIVE, FM, NFM, AM, ADSB | `F4` | About SPECTRUMHOG | Show the logo, the version, the session's receivers and the licence. |
-| PANO, LIVE, FM, NFM, AM, ADSB | `F5` | Badger 2040 W badge | Show the e-paper badge's link, battery and settings; start or stop the link. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `V` | Show isometric history | Switch flat spectrum/waterfall and isometric history. Changing the spectrum style keeps the receiver mode. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `p` | Enable peak hold | Toggle the peak trace for the displayed spectrum. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW | `w` | Hide labels | Toggle carrier candidates and surveyed network labels. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `z` | Automatic dB range | Fit the displayed level range to the received spectrum. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW | `d` | Delta marker at cursor | Reference the cursor; the readout then shows offset and level difference. Setting the marker again at its current reference clears it. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW | `D` | Clear delta marker | Remove the delta reference from the spectrum. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW | `[` | Lower dB floor | Lower the display floor by 5 dB; disable auto range. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW | `]` | Raise dB floor | Raise the display floor by 5 dB; disable auto range. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW | `{` | Lower dB ceiling | Lower the display ceiling by 5 dB; disable auto range. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW | `}` | Raise dB ceiling | Raise the display ceiling by 5 dB; disable auto range. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `x` | Clear spectrum history | Clear peak traces and the waterfall. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, airband | `SPACE` | Pause reception | Pause or resume receiver acquisition. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `c` | Capture I/Q | Review then save one I/Q snapshot (SigMF); briefly stops streams. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `l` | Event log | Inspect recent receiver events and errors. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, elrs (Pocket USB), features, signals, signal_info, log, radio, capture, elrs, about, badge, rds, aircraft, aircraft_stats | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `q` | Quit | Close the application and release the receiver. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `F8` | ELRS drone setup | Open Air65 II bench setup and telemetry for a CRSF module bridge or Pocket USB trainer. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `F4` | About SPECTRUMHOG | Show the logo, the version, the session's receivers and the licence. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `F5` | Badger 2040 W badge | Show the e-paper badge's link, battery and settings; start or stop the link. |
 | All contexts | `F10` / `CTRL-C` | Quit from any context | Close the application, including from panels and frequency entry. |
 | All contexts | `CTRL-L` | Redraw screen | Repaint the terminal from any view; keep reception, selection and pending input. |
 | All contexts | `F9` | Next colour theme | Switch to the next colour theme (DOS cyan, Neon); the choice is kept for later sessions. |
-| PANO, LIVE, FM, NFM, AM, ADSB | `/` / `F2` | Feature menu | Browse grouped controls for the active receiver. |
-| PANO, LIVE, FM, NFM, AM, ADSB | `TAB` | Next mode | Cycle panorama, live spectrum and BLE when supported. |
-| LIVE, FM, NFM, AM | `b` | IF filter | Auto follows the sample rate. Audio stays at 1.2 MHz or wider. |
-| FM, NFM, AM, airband | `C` | Record audio | Write the audio to captures/*.wav; voice modes skip closed squelch. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `/` / `F2` | Feature menu | Browse grouped controls for the active receiver. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `TAB` | Next mode | Cycle panorama, live spectrum and BLE when supported. |
+| LIVE, FM, NFM, AM, USB, LSB, CW | `b` | IF filter | Auto follows the sample rate. Audio stays at 1.2 MHz or wider. |
+| FM, NFM, AM, USB, LSB, CW, airband | `C` | Record audio | Write the audio to captures/*.wav; voice modes skip closed squelch. |
 | FM | `R` | RDS station data | Programme service, radiotext, type, clock and alternative frequencies. |
 | FM | `LEFT` / `RIGHT` | Tune frequency | Step the cursor or centre by 100 kHz. |
 | FM | `PGUP` / `PGDN` / `HOME` / `END` | Tune page / band edges | Page keys step 1 MHz; Home/End choose 88 / 108 MHz. |
-| NFM, AM, airband | `e` | Noise reduction on | Spectral noise reduction of the voice audio; AFC and gain stay automatic. |
+| NFM, AM, USB, LSB, CW, airband | `e` | Noise reduction on | Spectral noise reduction of the voice audio. AM and NFM still track the carrier. |
 | NFM, AM | `LEFT` / `RIGHT` | Tune frequency | Step the cursor or centre by 6.25 kHz. |
 | NFM, AM | `PGUP` / `PGDN` / `HOME` / `END` | Tune page / band edges | Page keys step 1 MHz; Home/End choose 29.05 / 1740 MHz. |
+| USB, LSB, CW | `LEFT` / `RIGHT` | Tune frequency | Step the cursor or centre by 1 kHz. |
+| USB, LSB, CW | `PGUP` / `PGDN` / `HOME` / `END` | Tune page / band edges | Page keys step 100 kHz and skip 28.8 up to 29.05 MHz; Home/End choose 0.35 / 1740 MHz. |
 | ADSB | `ENTER` | Aircraft telemetry | Inspect the selected aircraft's received telemetry. |
 | ADSB | `L` | Listen to airband | Listen to AM; pauses ADS-B until Esc returns. |
 | ADSB | `m` | Show aircraft map | Switch between the aircraft map and telemetry list. |
@@ -2051,6 +2066,8 @@ the trailing 8 seconds, independent of the UI frame rate. Every retained
 row in a continuous-spectrum block counts separately. The channel panel
 refreshes levels and percentages while preserving the selected channel;
 `--` means no recent applicable samples, or incomplete retained history.
+On AIO v2 the same window is the fraction of bins in the span on screen,
+still uncalibrated dBFS, and a panorama hop keeps each window's recent samples.
 Changing receiver settings while paused hides data from the old settings
 until acquisition resumes. Delayed drawing does not make a spectrum or
 waterfall row younger.

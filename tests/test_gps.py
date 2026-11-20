@@ -308,16 +308,14 @@ class GPSAppIntegrationTests(unittest.TestCase):
         self.addCleanup(self.app.scr.out.close)
         self.app.state.profile = AIOV2_PROFILE
 
-    def test_watcher_starts_once_only_during_running_aircraft_mode(self):
+    def test_watcher_starts_once_for_a_running_aio_session(self):
         self.app._running = True
         with mock.patch("hog.app.gps.Client") as make_client:
             client = make_client.return_value
             client.snapshot.return_value = gps.Status(gps.Fix(50, 20, 3, 100), True, "GPS 3D lock")
             self.app.state.mode = "LIVE"
-            self.assertIsNone(self.app._aircraft_receiver(100)[0])
-            make_client.assert_not_called()
-            self.app.state.mode = "ADSB"
             self.assertEqual(self.app._aircraft_receiver(100), ((50, 20), "GPS 3D LOCK"))
+            self.app.state.mode = "ADSB"
             self.assertEqual(self.app._aircraft_receiver(101)[0], (50, 20))
             make_client.assert_called_once_with(gps.DEFAULT_ENDPOINT)
             client.start.assert_called_once()

@@ -43,6 +43,22 @@ class VoiceLaunchTests(unittest.TestCase):
                 self.assertEqual(raised.exception.code, 2)
                 app.assert_not_called()
 
+    def test_sideband_accepts_hf_and_rejects_the_path_gap(self):
+        app = mock.Mock(state=State())
+        with mock.patch("hog.app.App", return_value=app):
+            self.assertEqual(main(["--frames", "1", "--radio", "aiov2", "--mode", "USB",
+                                   "--frequency", "7.1"]), 0)
+        self.assertEqual((app.state.mode, app.state.centre_mhz), ("USB", 7.1))
+        for value in ("28.8", "29.0", "29.049"):
+            with self.subTest(value=value), mock.patch("hog.app.App") as started, \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                with self.assertRaises(SystemExit) as raised:
+                    main(["--frames", "1", "--radio", "aiov2", "--mode", "LSB",
+                          "--frequency", value])
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn("28.8", err.getvalue())
+                started.assert_not_called()
+
     def test_invalid_squelch_is_rejected_before_open(self):
         for value in ("-1", "40.1", "nan", "inf", "loud"):
             with self.subTest(value=value), mock.patch("hog.app.App") as app, \

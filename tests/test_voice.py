@@ -12,6 +12,17 @@ def iq_bytes(signal):
     return np.column_stack((signal.real, signal.imag)).round().clip(-128, 127).astype(np.int8).tobytes()
 
 
+def tone_at(hz, n, offset=250_000, amplitude=40, t0=0):
+    t = (np.arange(n) + t0) / fm.SAMPLE_RATE
+    return amplitude * np.exp(2j * np.pi * (offset + hz) * t)
+
+
+def peak_near(audio, hz):
+    spectrum = np.abs(np.fft.rfft(audio))
+    frequencies = np.fft.rfftfreq(len(audio), 1 / fm.AUDIO_RATE)
+    return float(spectrum[np.argmin(np.abs(frequencies - hz))])
+
+
 def transmission(mode, n, tone=1_000, offset=250_000, amplitude=65, modulation=0.5, t0=0):
     t = (np.arange(n) + t0) / fm.SAMPLE_RATE
     if mode == "AM":
@@ -423,6 +434,68 @@ class FrequencyCorrectionTests(unittest.TestCase):
                 frequency = np.fft.rfftfreq(len(audio), 1 / fm.AUDIO_RATE)[np.abs(np.fft.rfft(audio)).argmax()]
                 self.assertAlmostEqual(frequency, 1000, delta=5)
                 self.assertGreater(float(np.std(audio)), 0.1)
+
+
+class SidebandTuningTests(unittest.TestCase):
+    def test_steps_jump_the_hf_path_gap(self):
+        from hog.engine import sideband_allowed, sideband_below_switch, sideband_move
+        self.assertTrue(sideband_allowed(7.1))
+        self.assertTrue(sideband_allowed(29.05))
+        self.assertFalse(sideband_allowed(28.9))
+        self.assertEqual(sideband_move(28.799, 0.001), 29.05)
+        self.assertEqual(sideband_move(29.05, -0.1), sideband_below_switch())
+
+
+class SidebandDemodulatorTests(unittest.TestCase):
+    def test_usb_lsb_and_cw_keep_their_passband(self):
+        n = fm.BLOCK_SAMPLES * 3
+        cases = (("USB", 1_000, 1_000), ("LSB", -1_000, 1_000), ("CW", 0, voice.CW_PITCH_HZ))
+        for mode, rf_hz, audio_hz in cases:
+            with self.subTest(mode=mode):
+                audio = voice.Demodulator(mode, squelch_db=0).process(iq_bytes(tone_at(rf_hz, n)))[4800:]
+                frequency = np.fft.rfftfreq(len(audio), 1 / fm.AUDIO_RATE)[np.abs(np.fft.rfft(audio)).argmax()]
+                self.assertAlmostEqual(frequency, audio_hz, delta=10)
+                self.assertGreater(float(np.std(audio)), 0.05)
+                self.assertLess(float(np.max(np.abs(audio))), 1.01)
+
+    def test_opposite_sideband_is_rejected(self):
+        n = fm.BLOCK_SAMPLES * 3
+        for mode, wanted, rejected in (("USB", 1_000, -1_000), ("LSB", -1_000, 1_000)):
+            with self.subTest(mode=mode):
+                kept = voice.Demodulator(mode, squelch_db=0).process(iq_bytes(tone_at(wanted, n)))[4800:]
+                lost = voice.Demodulator(mode, squelch_db=0).process(iq_bytes(tone_at(rejected, n)))[4800:]
+                self.assertGreater(peak_near(kept, 1000), peak_near(lost, 1000) * 20)
+
+    def test_sideband_squelch_opens_on_its_passband_and_stays_closed_otherwise(self):
+        n = fm.BLOCK_SAMPLES * 2
+        rng = np.random.default_rng(11)
+        noise = rng.normal(0, 12, n * 2).round().clip(-128, 127).astype(np.int8).tobytes()
+        for mode, hz in (("USB", 1_000), ("LSB", -1_000), ("CW", 0)):
+            with self.subTest(mode=mode):
+                decoder = voice.Demodulator(mode)
+                for _ in range(2):
+                    closed = decoder.process(noise)
+                self.assertFalse(decoder.squelch_open)
+                self.assertLess(decoder.snr_db, 3)
+                np.testing.assert_array_equal(closed, 0)
+                decoder.process(iq_bytes(tone_at(hz, n)))
+                self.assertTrue(decoder.squelch_open)
+                self.assertGreater(decoder.snr_db, 8)
+
+    def test_sideband_keeps_a_fixed_offset_and_does_not_invent_a_carrier(self):
+        decoder = voice.Demodulator("USB", afc=True, afc_hz=250)
+        decoder.process(iq_bytes(tone_at(1_000, fm.BLOCK_SAMPLES * 2)))
+        self.assertFalse(decoder.afc)
+        self.assertEqual(decoder.afc_hz, 250)
+        self.assertIsNone(decoder.carrier_hz)
+
+    def test_sideband_chunks_match_one_continuous_filter(self):
+        raw = iq_bytes(tone_at(1_000, fm.BLOCK_SAMPLES + 421))
+        whole = voice.Demodulator("USB", squelch_db=0).process(raw)
+        decoder = voice.Demodulator("USB", squelch_db=0)
+        boundaries = (0, 1, 113, 29001, 40000, 240017, len(raw) // 2)
+        pieces = [decoder.process(raw[2 * lo:2 * hi]) for lo, hi in zip(boundaries, boundaries[1:])]
+        np.testing.assert_allclose(np.concatenate(pieces), whole, atol=2e-5)
 
 
 if __name__ == "__main__":

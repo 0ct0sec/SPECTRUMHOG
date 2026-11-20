@@ -431,7 +431,7 @@ class TerminalTests(unittest.TestCase):
             self.assertEqual(row[at][1], theme.WARN)                       # a battery to change is marked
         # The badge takes room that is going spare and never a mode key's: the watts make way for it,
         # and where that is not enough the bar is as it is without a badge.
-        narrow = self.app(size=(100, 27))
+        narrow = self.app(size=(106, 27))
         plain = self.screen(narrow)[0]
         self.assertIn("7 Aircraft  h Help  q Quit", plain)
         self.assertIn("BAT 70% 5.2W", plain)

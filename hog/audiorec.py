@@ -12,6 +12,7 @@ volume and mute, so a muted radio still records.
 from __future__ import annotations
 
 import os
+import struct
 import time
 import wave
 
@@ -32,6 +33,39 @@ def file_name(mhz: float, label: str, when: float = None, directory: str = DIREC
     return os.path.join(directory, "hog_%sMHz_%s_%s.wav" % (format(mhz, ".9g"), label, stamp))
 
 
+def position_text(fix, *, clock: str) -> str:
+    """One sentence naming the timestamp clock and any fresh gpsd fix.
+
+    ``fix`` is None, or an object with lat, lon and mode. Latitude and
+    longitude are named so the order is not a GeoJSON assumption. SigMF
+    stores the same position separately as a GeoJSON point.
+    """
+    text = "Timestamp clock: %s." % clock
+    if fix is None:
+        return text + " GPS fix: unavailable."
+    return text + " GPS fix: latitude %.6f, longitude %.6f (%dD)." % (fix.lat, fix.lon, fix.mode)
+
+
+def _info_comment(text: str) -> bytes:
+    """A RIFF LIST/INFO/ICMT chunk. The size field excludes the pad byte."""
+    payload = text.encode("ascii", "replace") + b"\0"
+    stored = payload + (b"\0" if len(payload) % 2 else b"")
+    comment = b"ICMT" + struct.pack("<I", len(payload)) + stored
+    body = b"INFO" + comment
+    return b"LIST" + struct.pack("<I", len(body)) + body
+
+
+def append_comment(path: str, text: str) -> None:
+    """Append an INFO comment and correct the RIFF size. Audio samples stay put."""
+    chunk = _info_comment(text)
+    with open(path, "r+b") as handle:
+        handle.seek(0, os.SEEK_END)
+        handle.write(chunk)
+        end = handle.tell()
+        handle.seek(4)
+        handle.write(struct.pack("<I", end - 8))
+
+
 def duration_text(seconds: float) -> str:
     seconds = max(0, int(seconds))
     if seconds >= 3600:
@@ -46,6 +80,7 @@ class Recorder:
         self.path = path
         self.rate_hz = int(rate_hz)
         self.skip_silence = bool(skip_silence)
+        self.note = ""
         self._file = None
         self._handle = None
         self.frames = 0
@@ -119,6 +154,11 @@ class Recorder:
             raise HogError("cannot finish audio recording: %s" % exc) from exc
         finally:
             self._discard()
+        if self.frames and self.note:
+            try:
+                append_comment(self.path, self.note)
+            except OSError as exc:
+                raise HogError("cannot write the capture note on %s: %s" % (self.path, exc)) from exc
         if not self.frames:
             try:
                 os.unlink(self.path)

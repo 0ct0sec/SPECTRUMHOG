@@ -6,7 +6,7 @@ room to advertise; hiding a hint never removes its keyboard binding.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, field, fields, replace
 from typing import Callable
 
 from . import theme
@@ -24,6 +24,11 @@ class Snapshot:
     denoise: bool = False
     peak_hold: bool = False
     gain: object = None
+    # None means the control itself, as in a keyboard reference. A session
+    # snapshot carries the selected step so the menu can name it.
+    bandwidth: object = None
+    centre_mhz: float = 0.0
+    radio_caps: frozenset = field(default_factory=frozenset)
     continuous: bool = False
     ble_hop: bool = True
     spectrum_style: str = "flat"
@@ -301,6 +306,25 @@ def post(command, *args):
 
 def control(app, key):
     app.engine.post("control", key)
+
+
+def _filter_bypass(context):
+    return (context.aio and context.mode == "LIVE" and context.centre_mhz < 28.8
+            and "HF_DIRECT" in context.radio_caps)
+
+
+def _if_filter_label(context):
+    if not context.aio:
+        return "Analog bandwidth"
+    from .radios import aio_filter_label
+    return aio_filter_label(context.mode, context.bandwidth, bypass=_filter_bypass(context))
+
+
+def _if_filter_detail(context):
+    if not context.aio:
+        return "Cycle analog bandwidth; zero selects the widest."
+    from .radios import aio_filter_detail
+    return aio_filter_detail(context.mode, context.bandwidth, bypass=_filter_bypass(context))
 
 
 def panel(kind):
@@ -942,16 +966,13 @@ MAIN_ACTIONS = (
               if c.aio else "Enable the receiver's automatic gain control.", post("gain", None),
               eligible=_receiver, active=lambda c: c.gain is None,
               footer=(hint("a", lambda c: "auto" if c.aio else "agc", 31, _receiver),)),
-    ActionDef("bandwidth", ("b",), "Receiver", 4, "Analog bandwidth",
-              lambda c: ("Ignored during ADS-B. Decoding and the airband scan stay on the sample-rate filter."
-                         if c.mode == "ADSB" else
-                         "Cycle the tuner IF filter. Zero follows the sample rate; audio stays at least 1.2 MHz."
-                         if c.aio else
-                         "Cycle analog bandwidth; zero selects the widest."), control,
+    ActionDef("bandwidth", ("b",), "Receiver", 4, _if_filter_label, _if_filter_detail, control,
               eligible=lambda c: main(c) and (not c.aio or c.mode in ("LIVE", "FM", "NFM", "AM", "ADSB")),
               visible=lambda c: main(c) and ((not c.aio and c.mode in ("PANO", "LIVE", "WIFI"))
                                              or (c.aio and c.mode in ("LIVE", "FM", "NFM", "AM"))),
-              footer=(hint("b", "bw", lambda c: 46 if c.aio else 32,
+              # With the gain and rate hints. A later slot never paints: the
+              # bar stops at the first hint that does not fit.
+              footer=(hint("b", "bw", 32,
                            lambda c: (_spectrum(c) and not c.aio and not c.audio)
                            or (c.aio and c.mode in ("LIVE", "FM", "NFM", "AM"))),)),
     ActionDef("sample_rate", ("r",), "Receiver", 5, "Sample rate",

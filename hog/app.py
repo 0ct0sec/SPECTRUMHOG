@@ -28,7 +28,7 @@ from .workspace_views import WorkspaceViews, age_text, bw_colours, fit_clauses, 
 from .engine import (AUDIO_MODES, BLE_ADV, Engine, State, VOICE_MAX_MHZ, VOICE_MIN_MHZ, VOICE_MODES,
                      WIFI24, continuous_params, rx_tunable)
 from .proto import clean_text
-from .radios import aio_programmed_bandwidth, bandwidth_text
+from .radios import aio_filter_diagnostics, aio_programmed_bandwidth, bandwidth_text
 from .screen import Screen
 
 VERSION = "0.2.0"
@@ -683,6 +683,7 @@ class App(WorkspaceViews):
             ppm = s.freq_correction_ppm
             gain, auto_index, level = s.gain, s.rf_gain_index, s.rf_level_dbfs
             estimate, voters, mode = s.rf_ppm_estimate, s.rf_ppm_channels, s.mode
+            bandwidth, centre = s.bandwidth, s.centre_mhz
             wifi_enabled, wifi_device, wifi_error = s.wifi_enabled, s.wifi_device, s.wifi_error
             wifi_status = dict(s.wifi_status)
             receiver_status = s.receiver_status
@@ -776,6 +777,7 @@ class App(WorkspaceViews):
             lines = [device if connected else "No radio connected", "Driver: %s" % (fw or "librtlsdr"),
                      "Receiver: 0.1-1740 MHz; " + ("HF direct sampling below 28.8 MHz" if direct else "HF through tuner/upconverter"),
                      "Sample rates: 2.4 / 2.048 / 1.024 MS/s",
+                     aio_filter_diagnostics(mode, bandwidth, bypass=connected and "HF_DIRECT" in caps and centre < 28.8),
                      "Frequency correction: %s" % ("%+d ppm" % ppm if connected and ppm is not None else "-- (receiver not ready)"),
                      error_line,
                      "Tuner gain: %d steps" % len(gain_values), gain_line]
@@ -929,9 +931,11 @@ class App(WorkspaceViews):
                                            labels=self.show_labels, map_mode=self._aircraft_map_mode,
                                            altitude_colours=self._aircraft_altitude_colours,
                                            coverage=self._aircraft_coverage)
+        hf_bypass = "HF_DIRECT" in s.radio_caps and s.mode == "LIVE" and s.centre_mhz < 28.8
         signature = (s.profile.key, s.mode, s.band, s.paused, s.muted, s.peak_hold, s.recording, s.denoise,
-                     s.continuous, s.gain is None, s.ble_hop, s.spectrum_style, s.labels,
-                     s.map_mode, s.altitude_colours, s.coverage, s.wifi_enabled, bool(s.survey_channel))
+                     s.continuous, s.gain is None, s.bandwidth, hf_bypass, s.ble_hop, s.spectrum_style,
+                     s.labels, s.map_mode, s.altitude_colours, s.coverage, s.wifi_enabled,
+                     bool(s.survey_channel))
         if signature != self._feature_signature:
             self._feature_catalogue = navigation.feature_groups(
                 s, spectrum_style=s.spectrum_style, labels=s.labels, map_mode=s.map_mode,
@@ -2353,7 +2357,14 @@ class App(WorkspaceViews):
             rates = "survey"
             extra = ""
         if profile.key == "aiov2":
-            extra += " │ bw " + bandwidth_text(profile, aio_programmed_bandwidth(mode, bandwidth))
+            if "HF_DIRECT" in radio_caps and mode == "LIVE" and centre < 28.8:
+                bw = "bypass"
+            else:
+                bw = bandwidth_text(profile, aio_programmed_bandwidth(mode, bandwidth))
+            # Ahead of the long FFT clause, so a narrow line keeps the filter
+            # after it has dropped the sample rate.
+            bw = " │ bw " + bw
+            extra = bw + extra if mode in ("LIVE", *AUDIO_MODES) else extra + bw
         else:
             extra += " │ bw %s" % ("wide" if mode == "VTX" or not bandwidth else "%d MHz" % bandwidth)
         rightbar = "%s%s │ %.0f kB/s │ %s │ ui %.0f fps" % (rates, extra, bytes_per_s / 1000.0,

@@ -549,6 +549,10 @@ class NativeBindingTests(unittest.TestCase):
         for value in (float("nan"), float("inf"), 0, 1740.001):
             with self.subTest(value=value), self.assertRaises(HogError):
                 radio.set_freq(value)
+        for path in (float("nan"), float("inf"), 0.05, 1740.001):
+            with self.subTest(path=path), self.assertRaisesRegex(HogError, "path frequency"):
+                radio.set_freq(100.0, path_mhz=path)
+        self.assertEqual(radio.mhz, 98.0)
         for args in ((0, 0), (262145, 0), (1, 10)):
             with self.subTest(args=args), self.assertRaises(HogError):
                 radio.capture(*args)
@@ -682,6 +686,27 @@ class WorkerTransportTests(unittest.TestCase):
         self.assertEqual([call.args[0] for call in connection.send.call_args_list],
                          [("read_stream", (129, 0)), ("read_stream", (129, 0))])
         self.assertEqual(radio._stream_pending, (129, 0))
+
+    def test_set_freq_forwards_the_dial_when_the_lo_is_offset(self):
+        radio = self.radio()
+        radio._connection.poll.return_value = True
+        radio._connection.recv.return_value = ("ok", None, 0)
+        radio.set_freq(6.75, path_mhz=7.0)
+        radio._connection.send.assert_called_once_with(("set_freq", (6.75, 7.0)))
+        self.assertEqual(radio.mhz, 6.75)
+        radio._connection.send.reset_mock()
+        radio.set_freq(98.0)
+        radio._connection.send.assert_called_once_with(("set_freq", (98.0,)))
+        self.assertEqual(radio.mhz, 98.0)
+
+    def test_set_freq_rejects_a_path_outside_the_span_before_the_worker(self):
+        radio = self.radio()
+        radio.mhz = 100.0
+        for path in (float("nan"), float("inf"), 0.0, 1740.001):
+            with self.subTest(path=path), self.assertRaisesRegex(HogError, "path frequency"):
+                radio.set_freq(100.0, path_mhz=path)
+        radio._connection.send.assert_not_called()
+        self.assertEqual(radio.mhz, 100.0)
 
     def test_prefetched_audio_reply_is_drained_before_control_or_snapshot(self):
         for operation in ("set_freq", "capture", "sync", "stop_stream"):

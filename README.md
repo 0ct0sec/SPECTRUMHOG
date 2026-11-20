@@ -1432,10 +1432,19 @@ I/Q in standard orientation.
 
 BLE decoding, analog VTX video, the C5 continuous engine, and its
 temperature/LED controls require the C5. Wi-Fi surveys use the AC1200
-companion. AIO mode keeps automatic tuner
-bandwidth; it does not provide the C5 bandwidth presets. The receiver backend
-uses the RTL-SDR receiver and can read aircraft-mode GPS fixes from gpsd;
-it does not control LoRa, GPS power or the RTC, and does not enable the SDR bias tee.
+companion. `b` cycles the R820T/R860 IF filter in live spectrum and audio:
+automatic (follows the sample rate), 350 kHz, 700 kHz, 1.2 MHz, 1.7 MHz and
+2.43 MHz. Those are the driver's nominal steps, not calibrated channel
+widths. FM, AM and NFM keep at least 1.2 MHz because the LO sits 250 kHz off
+the channel; a narrower filter would put the station on the analog skirt.
+Panorama tiles, 1090 MHz decoding and the airband scan stay on the
+sample-rate filter, since each of those looks across about 1-2 MHz. HF
+direct sampling bypasses the tuner filter and restores the selection above
+28.8 MHz. This is not the C5's megahertz channel presets. The Blog driver
+maps offset tuning to the bias tee on this tuner, and hog does not call it.
+The receiver backend uses the RTL-SDR receiver and can read aircraft-mode
+GPS fixes from gpsd; it does not control LoRa, GPS power or the RTC, and
+does not enable the SDR bias tee.
 
 The examples use the system Python so Debian's `python3-numpy` and
 `python3-serial` packages are available even when a shell virtual environment
@@ -1884,7 +1893,6 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, FM, NFM, AM, ADSB, airband | `g` | Gain down | Lower receiver gain by one step. |
 | PANO, LIVE, FM, NFM, AM, ADSB, airband | `G` | Gain up | Raise receiver gain by one step. |
 | PANO, LIVE, FM, NFM, AM, ADSB, airband | `a` | Automatic gain | AIO: hog steps the tuner gain on audio and aircraft streams; hardware AGC elsewhere. |
-| PANO, LIVE, FM, NFM, AM | `b` | Analog bandwidth | AIO v2 has no selectable analog bandwidth. |
 | PANO, LIVE, FM, NFM, AM | `r` | Sample rate | Cycle the live spectrum sample rate. |
 | PANO, LIVE, FM, NFM, AM | `n` | FFT size | Cycle the live spectrum FFT size. |
 | PANO, LIVE, FM, NFM, AM | `v` | Spectrum averages | Cycle the number of spectra averaged per result. |
@@ -1916,6 +1924,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | All contexts | `F9` | Next colour theme | Switch to the next colour theme (DOS cyan, Neon); the choice is kept for later sessions. |
 | PANO, LIVE, FM, NFM, AM, ADSB | `/` / `F2` | Feature menu | Browse grouped controls for the active receiver. |
 | PANO, LIVE, FM, NFM, AM, ADSB | `TAB` | Next mode | Cycle panorama, live spectrum and BLE when supported. |
+| LIVE, FM, NFM, AM | `b` | Analog bandwidth | Cycle the tuner IF filter. Zero follows the sample rate; audio stays at least 1.2 MHz. |
 | FM, NFM, AM, airband | `C` | Record audio | Write the audio to captures/*.wav; voice modes skip closed squelch. |
 | FM | `R` | RDS station data | Programme service, radiotext, type, clock and alternative frequencies. |
 | FM | `LEFT` / `RIGHT` | Tune frequency | Step the cursor or centre by 100 kHz. |
@@ -1942,7 +1951,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | ADSB | `\` | Return to live | Leave history replay and show the latest reports. |
 | ADSB | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select aircraft | Move through the aircraft list; Page keys move a screen, Home/End choose the ends. |
 | ADSB | `ESC` | Return to live spectrum | Leave aircraft reception and return to live spectrum. |
-| ADSB | `b` | Analog bandwidth | Ignored during ADS-B reception. |
+| ADSB | `b` | Analog bandwidth | Ignored during ADS-B. Decoding and the airband scan stay on the sample-rate filter. |
 | ADSB | `r` | Sample rate | Ignored during ADS-B reception; the stream stays at 2.4 MS/s. |
 | ADSB | `n` | FFT size | Ignored during ADS-B reception. |
 | ADSB | `v` | Spectrum averages | Ignored during ADS-B reception. |

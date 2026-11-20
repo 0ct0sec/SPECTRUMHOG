@@ -10,7 +10,9 @@ SDR applications write the tuner gain while asynchronous reads run, since
 librtlsdr's control transfers are independent of the bulk stream, and
 automatic gain steps the gain on a playing stream without a gap.
 Native driver messages stay out of the terminal UI. No GPIO power rails or
-bias tee are enabled here.
+bias tee are enabled here. The Blog driver turns offset tuning into the bias
+tee on R820T/R828D, so this backend never calls it. Tuner IF bandwidth is a
+separate control and does not enable that rail.
 """
 from __future__ import annotations
 
@@ -27,7 +29,7 @@ import time
 import numpy as np
 
 from .proto import Capture, DeviceInfo, HogCancelled, HogError, Spectrum, clean_text
-from .radios import AIOV2_PROFILE
+from .radios import AIO_IF_BANDWIDTHS, AIOV2_PROFILE
 
 MAX_SAMPLES = 262144
 STREAM_BUFFER_BYTES = 32768
@@ -136,6 +138,8 @@ class _RTLDevice:
         self.blog_v4 = False
         self.gains = ()
         self.gain = None
+        self.bw_hz = 0
+        self._bw_applied = False
         self.settle = True
         self._stream_active = False
         self._read_tail = b""
@@ -258,7 +262,11 @@ class _RTLDevice:
             self.direct = direct
             if direct == 0:
                 self._apply_gain()
-                self.bandwidth(0)
+                # The tuner was reinitialized. Rewrite the selected filter;
+                # direct sampling had been bypassing it.
+                self._commit_bandwidth()
+            else:
+                self._bw_applied = False
         self._call("set_center_freq", hz)
         self.mhz = hz / 1e6
         self.settle = True
@@ -301,14 +309,39 @@ class _RTLDevice:
         self.settle = True
 
     def bandwidth(self, value):
-        if value != 0:
-            raise HogError("AIO v2 bandwidth follows its sample rate; use bandwidth 0")
+        """Select an R820T/R860 IF filter. Zero follows the sample rate.
+
+        An unchanged filter that is already written does not stop the stream.
+        HF direct sampling remembers the selection and applies it when the
+        tuner path returns. A librtlsdr build without the bandwidth call can
+        stay on automatic; it cannot pretend to honor a narrower filter.
+        """
+        if type(value) is not int or value not in AIO_IF_BANDWIDTHS:
+            names = ", ".join("auto" if hz == 0 else "%g MHz" % (hz / 1e6) if hz >= 1_000_000
+                              else "%d kHz" % (hz // 1000) for hz in AIO_IF_BANDWIDTHS)
+            raise HogError("AIO v2 IF bandwidth must be one of: %s" % names)
+        if value and not hasattr(self.lib, "rtlsdr_set_tuner_bandwidth"):
+            raise HogError("this librtlsdr has no tuner-bandwidth control; AIO v2 bandwidth stays automatic")
+        if value == self.bw_hz and self._bw_applied:
+            return
+        self.bw_hz = value
+        self._commit_bandwidth()
+
+    def _commit_bandwidth(self):
         self._stop_stream()
-        # Older ABI-compatible librtlsdr builds choose bandwidth during the
-        # sample-rate call and have no explicit tuner-bandwidth function.
-        if self.direct == 0 and hasattr(self.lib, "rtlsdr_set_tuner_bandwidth"):
-            self._call("set_tuner_bandwidth", 0)
+        if self.direct != 0:
+            self._bw_applied = False
+            return
+        if not hasattr(self.lib, "rtlsdr_set_tuner_bandwidth"):
+            if self.bw_hz:
+                self._bw_applied = False
+                raise HogError("this librtlsdr has no tuner-bandwidth control; AIO v2 bandwidth stays automatic")
+            self._bw_applied = True
             self.settle = True
+            return
+        self._call("set_tuner_bandwidth", self.bw_hz)
+        self._bw_applied = True
+        self.settle = True
 
     def _set_rate(self, rate):
         if type(rate) is not int or rate not in AIOV2_PROFILE.rates:

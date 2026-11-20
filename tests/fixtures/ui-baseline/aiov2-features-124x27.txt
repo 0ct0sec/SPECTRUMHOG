@@ -8,7 +8,7 @@
 ║ -50 │·······║> Spectrum     4  │   FM panorama                                                           1 ║·············║
 ║ -60 │▔▔▔▔▔▔▔║  Audio        3  │   Next panorama preset                                                  2 ║▔▔▔▔▔▔▔▔▔▔▔▔▔║
 ║ -70 │▇▇▇▇▇▇▇║  Aircraft     1  │>* Live spectrum                                                         3 ║▇▇▇▇▇▇▇▇▇▇▇▇▇║
-║      ───────║  Receiver     8  │   Signals                                                               s ║──┼──────────║
+║      ───────║  Receiver     9  │   Signals                                                               s ║──┼──────────║
 ║MHz          ║  Display     11  │                                                                           ║ 99          ║
 ╠══ WATERFALL ║  Session      8  │                                                                           ║5 dB  pk -62═╣
 ║now   ▀▀▀▀▀▀▀║                  │                                                                           ║▀▀▀▀▀▀▀▀▀▀▀▀▀║
@@ -23,5 +23,5 @@
 ║                                                                                                                          ║
 ║                                                                                                                          ║
 ╚══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╝
- Fixture receiver │ fixture-v1                         25 fps │ 2.4 MS/s 1024-pt x4 │ bw wide │ 12 kB/s │ 41.5°C │ ui 0 fps
+ Fixture receiver │ fixture-v1                         25 fps │ 2.4 MS/s 1024-pt x4 │ bw auto │ 12 kB/s │ 41.5°C │ ui 0 fps
 

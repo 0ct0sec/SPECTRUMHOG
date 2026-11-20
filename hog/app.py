@@ -28,6 +28,7 @@ from .workspace_views import WorkspaceViews, age_text, bw_colours, fit_clauses, 
 from .engine import (AUDIO_MODES, BLE_ADV, Engine, State, VOICE_MAX_MHZ, VOICE_MIN_MHZ, VOICE_MODES,
                      WIFI24, continuous_params, rx_tunable)
 from .proto import clean_text
+from .radios import aio_programmed_bandwidth, bandwidth_text
 from .screen import Screen
 
 VERSION = "0.2.0"
@@ -2351,7 +2352,10 @@ class App(WorkspaceViews):
         else:
             rates = "survey"
             extra = ""
-        extra += " │ bw %s" % ("wide" if mode == "VTX" or not bandwidth else "%d MHz" % bandwidth)
+        if profile.key == "aiov2":
+            extra += " │ bw " + bandwidth_text(profile, aio_programmed_bandwidth(mode, bandwidth))
+        else:
+            extra += " │ bw %s" % ("wide" if mode == "VTX" or not bandwidth else "%d MHz" % bandwidth)
         rightbar = "%s%s │ %.0f kB/s │ %s │ ui %.0f fps" % (rates, extra, bytes_per_s / 1000.0,
                                                            "%.1f°C" % temperature if temperature is not None else "--°C", self.fps)
         if profile.key == "ac1200":

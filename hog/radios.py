@@ -99,6 +99,53 @@ def _rtl_band(name, low, high):
             "rate": 0, "nfft": 512, "navg": 4}
 
 
+# Nominal R820T/R860 IF widths in the rtl-sdr-blog driver. Each request is
+# one distinct filter step: the driver selects the narrowest step that is
+# still at least the request, and the comparison is strict. Zero asks
+# librtlsdr to follow the sample rate. These are analog filter names, not
+# calibrated occupied bandwidth.
+AIO_IF_BANDWIDTHS = (0, 350_000, 700_000, 1_200_000, 1_700_000, 2_430_000)
+# Audio parks the LO 250 kHz below the channel. Half of 1.2 MHz is 600 kHz,
+# which still clears that offset plus broadcast deviation and the tuner's
+# loose skirts. Narrower steps are for the live spectrum only.
+AIO_AUDIO_MIN_HZ = 1_200_000
+
+
+def aio_programmed_bandwidth(mode, selected):
+    """Hz to write to the tuner for this mode. Zero follows the sample rate.
+
+    Panorama keeps the middle 1 MHz of each 2.4 MS/s step. Aircraft decoding
+    and the airband scan need that same wide capture, including the speech
+    scan's digital offset inside one window. FM, AM and NFM widen a narrower
+    selection so the offset channel is not sitting on the analog skirt.
+    """
+    if mode in ("PANO", "ADSB"):
+        return 0
+    if mode in ("FM", "NFM", "AM") and selected and selected < AIO_AUDIO_MIN_HZ:
+        return AIO_AUDIO_MIN_HZ
+    return selected
+
+
+def aio_bandwidth_choices(mode):
+    """Steps the bandwidth key offers. Audio skips filters it would widen."""
+    if mode in ("FM", "NFM", "AM"):
+        return tuple(hz for hz in AIO_IF_BANDWIDTHS if hz == 0 or hz >= AIO_AUDIO_MIN_HZ)
+    return AIO_IF_BANDWIDTHS
+
+
+def bandwidth_text(profile, bandwidth):
+    """Status-bar label for the bandwidth the receiver is actually using."""
+    if getattr(profile, "key", None) == "aiov2":
+        if not bandwidth:
+            return "auto"
+        if bandwidth >= 1_000_000:
+            return "%g MHz" % (bandwidth / 1_000_000)
+        return "%d kHz" % (bandwidth // 1000)
+    if not bandwidth:
+        return "wide"
+    return "%d MHz" % bandwidth
+
+
 AIOV2_PROFILE = RadioProfile(
     key="aiov2",
     bands={"fm": _rtl_band("FM broadcast", 88, 108),
@@ -107,7 +154,7 @@ AIOV2_PROFILE = RadioProfile(
            "70cm": _rtl_band("70 cm", 430, 440),
            "ism": _rtl_band("ISM 868 MHz", 863, 870)},
     rates={0: 2_400_000, 1: 2_048_000, 2: 1_024_000},
-    rx_windows=((0.1, 1740),), bandwidths=(0,), default_band="fm",
+    rx_windows=((0.1, 1740),), bandwidths=AIO_IF_BANDWIDTHS, default_band="fm",
     tune_step=0.01, frequency_digits=6, modes=("PANO", "LIVE", "FM", "NFM", "AM", "ADSB"), continuous=False,
     capture_description="SPECTRUMHOG capture from AIO v2 RTL-SDR (signed I/Q, standard orientation)",
     live_period_s=0.04,

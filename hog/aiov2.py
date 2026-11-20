@@ -718,10 +718,15 @@ class AIOV2Radio:
     def temperature(self):
         return None
 
-    def set_freq(self, mhz):
+    def set_freq(self, mhz, path_mhz=None):
+        # path_mhz is the dial. mhz is the centre written, which audio offsets
+        # by 250 kHz. The worker uses the dial to choose direct sampling.
         if not math.isfinite(mhz) or not 0.1 <= mhz <= 1740:
             raise HogError("AIO v2 frequency must be 0.1 to 1740 MHz")
-        self._request("set_freq", float(mhz))
+        if path_mhz is not None and (not math.isfinite(path_mhz) or not 0.1 <= path_mhz <= 1740):
+            raise HogError("AIO v2 path frequency must be 0.1 to 1740 MHz")
+        args = (float(mhz),) if path_mhz is None else (float(mhz), float(path_mhz))
+        self._request("set_freq", *args)
         self.mhz = round(mhz * 1e6) / 1e6
 
     def gain_hardware(self):

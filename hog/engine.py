@@ -39,7 +39,8 @@ from . import (airband, aircraft, audio_buffer, audiorec, ble, ctcss, denoise, f
 from .ac1200 import covered_channels, credit_busy, credit_listen, monitor_hop_plan as stock_hop_plan
 from .mediatek import wifi_hop_plan
 from .proto import HogCancelled, HogError, HogProtocolError, HogTimeout, RATE_HZ, SURVEY_CHANNELS, clean_text
-from .radios import C5_PROFILE, RadioProfile, ReceiverRegistry
+from .radios import (C5_PROFILE, RadioProfile, ReceiverRegistry, aio_bandwidth_choices,
+                    aio_programmed_bandwidth, bandwidth_text)
 
 # Compatibility aliases for C5 callers and existing integrations.
 BANDS = C5_PROFILE.bands
@@ -419,6 +420,9 @@ class Engine(threading.Thread):
         # stream has ended and are sent from the serve loop.
         self._streaming = False
         self._rx_dirty = False
+        # Last IF width written to the open AIO. Zero is the driver's automatic
+        # default, so a session that never narrows the filter sends nothing.
+        self._aio_bandwidth_hz = 0
         self._capture_pending = collections.deque()
         self._status_pending = False
         self._led_pending: Optional[bool] = None
@@ -1018,6 +1022,12 @@ class Engine(threading.Thread):
             step = s.gain_range[2]
             delta = step if s.gain_values else max(1, 2 // step) * step
             return "gain", _clamp_gain(gain + (-delta if key == "g" else delta), s.gain_range)
+        if key == "b" and s.profile.key == "aiov2":
+            values = aio_bandwidth_choices(s.mode)
+            current = s.bandwidth if s.bandwidth in values else aio_programmed_bandwidth(s.mode, s.bandwidth)
+            if current not in values:
+                current = values[0]
+            return "bandwidth", values[(values.index(current) + 1) % len(values)]
         cycles = {
             "TAB": ("mode", tuple(mode for mode in ("PANO", "LIVE", "BLE") if mode in s.profile.modes), "PANO"),
             "b": ("bandwidth", s.profile.bandwidths, 0),
@@ -1639,19 +1649,40 @@ class Engine(threading.Thread):
                 self.log("gain %s" % ("AGC" if args[0] is None else args[0]))
                 return False
             if cmd == "bandwidth":
-                if s.mode in (*AUDIO_MODES, "ADSB") and int(args[0]) == s.bandwidth:
+                value = int(args[0])
+                if s.profile.key == "aiov2":
+                    if value == s.bandwidth:
+                        return False
+                    previous = aio_programmed_bandwidth(s.mode, s.bandwidth)
+                    nxt = aio_programmed_bandwidth(s.mode, value)
+                    with self.lock:
+                        s.bandwidth = value
+                        if nxt != previous and s.mode in ("LIVE", *AUDIO_MODES):
+                            s.wf_acc = None
+                            s.live_peak = None
+                    if nxt == previous:
+                        # The audio floor already covers this narrower step.
+                        return False
+                    self._stop_streams()
+                    if self._streaming or self._needs_sync:
+                        self._rx_dirty = True
+                        self._aio_bandwidth_hz = None
+                        return True
+                    self._ensure_aio_bandwidth()
+                    return False
+                if s.mode in (*AUDIO_MODES, "ADSB") and value == s.bandwidth:
                     return False
                 self._stop_streams()
                 with self.lock:
-                    if s.bandwidth != int(args[0]):
+                    if s.bandwidth != value:
                         s.wf_acc = None
                         s.live_peak = s.pano_peak = None
-                    s.bandwidth = int(args[0])
+                    s.bandwidth = value
                 if self._streaming or self._needs_sync:
                     self._rx_dirty = True
                     return True
                 if r:
-                    r.bandwidth(int(args[0]))
+                    r.bandwidth(value)
                 return False
             if cmd in ("rate", "nfft", "navg", "continuous", "peak_hold", "paused"):
                 if s.mode in (*AUDIO_MODES, "ADSB") and cmd in ("rate", "nfft", "navg", "continuous"):
@@ -1804,12 +1835,34 @@ class Engine(threading.Thread):
             self.log("gain not restored: %s" % e)
         try:
             if self.state.profile.bandwidths:
-                self.radio.bandwidth(int(bandwidth))
+                value = int(bandwidth)
+                if self.state.profile.key == "aiov2":
+                    value = aio_programmed_bandwidth(self.state.mode, value)
+                self.radio.bandwidth(value)
+                if self.state.profile.key == "aiov2":
+                    self._aio_bandwidth_hz = value
         except (HogTimeout, HogProtocolError, OSError):
             self._rx_dirty = True
+            if self.state.profile.key == "aiov2":
+                self._aio_bandwidth_hz = None
             raise
         except HogError as e:
             self.log("bandwidth not restored: %s" % e)
+
+    def _ensure_aio_bandwidth(self):
+        """Write the IF filter this mode actually uses, once per change.
+
+        The open device starts on automatic bandwidth. Repeating that zero
+        would stop a stream that has not asked for a filter.
+        """
+        s = self.state
+        if s.profile.key != "aiov2" or self.radio is None:
+            return
+        value = aio_programmed_bandwidth(s.mode, s.bandwidth)
+        if value == self._aio_bandwidth_hz:
+            return
+        self.radio.bandwidth(int(value))
+        self._aio_bandwidth_hz = int(value)
 
     def _apply_deferred(self):
         """Send what arrived while a stream was running. Errors go to the
@@ -1839,7 +1892,10 @@ class Engine(threading.Thread):
             with self.lock:
                 gain, bandwidth = self.state.gain, self.state.bandwidth
             self._restore_receiver(gain, bandwidth)
-            self.log("gain %s, bw %s" % ("AGC" if gain is None else gain, bandwidth or "auto"))
+            shown = (aio_programmed_bandwidth(self.state.mode, bandwidth)
+                     if self.state.profile.key == "aiov2" else bandwidth)
+            label = bandwidth_text(self.state.profile, shown) if self.state.profile.key == "aiov2" else shown or "auto"
+            self.log("gain %s, bw %s" % ("AGC" if gain is None else gain, label))
         while self._capture_pending and not self.stop_flag:
             self._capture(*self._capture_pending.popleft())
         if self._led_pending is not None:
@@ -2372,6 +2428,7 @@ class Engine(threading.Thread):
             # tuning first so its latency does not age every decoded message.
             self._rf_stream_start()
             self.radio.set_freq(aircraft.FREQUENCY_MHZ)
+            self._ensure_aio_bandwidth()
             self.radio.sync()
             decoder = aircraft.Decoder(cancelled=lambda: self.stop_flag)
             try:
@@ -2458,6 +2515,7 @@ class Engine(threading.Thread):
                 raise HogTimeout("audio stream stop needs resync")
             self._rf_stream_start()
             self.radio.set_freq(lo)
+            self._ensure_aio_bandwidth()
             self.radio.sync()
             self._fm_key = key
         pending = self._airband_pending_audio
@@ -2604,6 +2662,7 @@ class Engine(threading.Thread):
         settings = (self._airband_scan_generation, s.gain, s.bandwidth, s.voice_squelch_db)
         previous_error = self._aircraft_acquisition_error
         self.radio.set_freq(centre)
+        self._ensure_aio_bandwidth()
         cap = self.radio.capture(airband.SCAN_SAMPLES, 0)
         acquired_at = time.monotonic()
         if (cap.rate_hz != fm.SAMPLE_RATE or not math.isfinite(cap.mhz) or
@@ -2669,6 +2728,7 @@ class Engine(threading.Thread):
         settings = (self._airband_scan_generation, s.gain, s.bandwidth, s.voice_squelch_db)
         previous_error = self._aircraft_acquisition_error
         self.radio.set_freq(centre)
+        self._ensure_aio_bandwidth()
         # Own the stream before the first read, including failed reads, so
         # every cancellation/error path can stop the worker and drop its tail.
         self._fm_key = ("AIRBAND_PROBE", centre, s.gain, s.bandwidth)
@@ -2904,7 +2964,7 @@ class Engine(threading.Thread):
             raise HogError("FM audio needs AIO v2 tuned from 88 to 108 MHz")
         if mode in VOICE_MODES and not VOICE_MIN_MHZ <= s.centre_mhz <= VOICE_MAX_MHZ:
             raise HogError("AM/NFM audio tunes 29.05 to 1740 MHz")
-        key = (mode, s.centre_mhz, s.gain, s.bandwidth)
+        key = (mode, s.centre_mhz, s.gain, aio_programmed_bandwidth(mode, s.bandwidth))
         lo = round(s.centre_mhz + fm.LO_OFFSET_MHZ, 6)
         starting = key != self._fm_key
         if starting:
@@ -2913,6 +2973,7 @@ class Engine(threading.Thread):
                 raise HogTimeout("audio stream stop needs resync")
             self._rf_stream_start()
             self.radio.set_freq(lo)
+            self._ensure_aio_bandwidth()
             self.radio.sync()
             self._fm_key = key
         started = time.monotonic()
@@ -3035,6 +3096,7 @@ class Engine(threading.Thread):
         nfft, rate = plan["nfft"], plan["rate"]
         fs = s.profile.rates[rate] / 1e6
         keep = int(round(nfft * step / fs))          # bins inside +-step/2 of each centre
+        self._ensure_aio_bandwidth()
         t = time.monotonic()
         if profile.key == "mediatek":
             self._snapshot_ring(s.band == "2.4")
@@ -3095,6 +3157,7 @@ class Engine(threading.Thread):
     def _live_once(self):
         s = self.state
         token = (s.acquisition_generation, self.radio, s.profile, s.centre_mhz, s.rate, s.nfft, s.navg)
+        self._ensure_aio_bandwidth()
         if s.profile.key == "mediatek":
             self._snapshot_ring(s.centre_mhz < 3000)
         self.radio.set_freq(tuned_mhz(s.centre_mhz, s.profile))

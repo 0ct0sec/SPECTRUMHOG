@@ -943,11 +943,17 @@ MAIN_ACTIONS = (
               eligible=_receiver, active=lambda c: c.gain is None,
               footer=(hint("a", lambda c: "auto" if c.aio else "agc", 31, _receiver),)),
     ActionDef("bandwidth", ("b",), "Receiver", 4, "Analog bandwidth",
-              lambda c: "Ignored during ADS-B reception." if c.mode == "ADSB" else
-              "AIO v2 has no selectable analog bandwidth." if c.aio else
-              "Cycle analog bandwidth; zero selects the widest.", control,
-              visible=lambda c: main(c) and not c.aio and c.mode in ("PANO", "LIVE", "WIFI"),
-              footer=(hint("b", "bw", 32, lambda c: _spectrum(c) and not c.aio and not c.audio),)),
+              lambda c: ("Ignored during ADS-B. Decoding and the airband scan stay on the sample-rate filter."
+                         if c.mode == "ADSB" else
+                         "Cycle the tuner IF filter. Zero follows the sample rate; audio stays at least 1.2 MHz."
+                         if c.aio else
+                         "Cycle analog bandwidth; zero selects the widest."), control,
+              eligible=lambda c: main(c) and (not c.aio or c.mode in ("LIVE", "FM", "NFM", "AM", "ADSB")),
+              visible=lambda c: main(c) and ((not c.aio and c.mode in ("PANO", "LIVE", "WIFI"))
+                                             or (c.aio and c.mode in ("LIVE", "FM", "NFM", "AM"))),
+              footer=(hint("b", "bw", lambda c: 46 if c.aio else 32,
+                           lambda c: (_spectrum(c) and not c.aio and not c.audio)
+                           or (c.aio and c.mode in ("LIVE", "FM", "NFM", "AM"))),)),
     ActionDef("sample_rate", ("r",), "Receiver", 5, "Sample rate",
               lambda c: "Ignored during ADS-B reception; the stream stays at 2.4 MS/s." if c.mode == "ADSB" else
               "Cycle the live spectrum sample rate.", control,

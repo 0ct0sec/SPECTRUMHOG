@@ -227,7 +227,7 @@
   "aiov2": {
     "PANO": [
       {"keys": ["a"], "effect": {"commands": [["gain", [null]]], "changed": {}, "panel": "", "pending": null}},
-      {"keys": ["b"], "effect": {"commands": [["control", ["b"]]], "changed": {}, "panel": "", "pending": null}},
+      {"keys": ["b"], "effect": {"commands": [], "changed": {}, "panel": "", "pending": null}},
       {"keys": ["c"], "effect": {"commands": [], "changed": {}, "panel": "capture", "pending": null}},
       {"keys": ["d"], "effect": {"commands": [], "changed": {"_reference_mhz": 98.0}, "panel": "", "pending": null}},
       {"keys": ["e", "o", "u", "y", "z", "A", "B", "C", "D", "E", "F", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "W", "X", "Y", "Z", "0", "8", "9", "\\", "UP", "DOWN", "BACKSPACE"], "effect": {"commands": [], "changed": {}, "panel": "", "pending": null}},

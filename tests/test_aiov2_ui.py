@@ -11,7 +11,7 @@ from hog import actions, helptext
 from tests.help_assertions import logical_text, rendered_segments
 from hog.engine import configure_start
 from hog.proto import Capture, Spectrum
-from hog.radios import AIOV2_PROFILE
+from hog.radios import AIOV2_PROFILE, aio_programmed_bandwidth, bandwidth_text
 
 
 class AIOV2UITests(unittest.TestCase):
@@ -188,6 +188,38 @@ class AIOV2UITests(unittest.TestCase):
         s.connected, s.freq_correction_ppm = True, None
         self.app.open_overlay("radio")
         self.assertIn("Frequency correction: -- (receiver not ready)", self.app.overlay.lines)
+
+    def test_status_shows_the_filter_the_mode_actually_uses(self):
+        s = self.app.state
+        s.connected, s.device, s.fw = True, "Fixture receiver", "fixture-v1"
+        s.mode = "LIVE"
+        self.app.draw()
+        self.assertIn("bw auto", self.app.scr.dump_text())
+        s.bandwidth = 350_000
+        self.app.draw()
+        self.assertIn("bw 350 kHz", self.app.scr.dump_text())
+        s.mode = "FM"
+        self.app.draw()
+        self.assertIn("bw 1.2 MHz", self.app.scr.dump_text())
+        self.assertEqual(bandwidth_text(AIOV2_PROFILE, aio_programmed_bandwidth("FM", 350_000)), "1.2 MHz")
+        s.mode = "ADSB"
+        self.app.draw()
+        text = self.app.scr.dump_text()
+        self.assertIn("bw auto", text)
+        self.assertNotIn("bw 350 kHz", text)
+        self.assertIn("1.2 MHz", " ".join(helptext.AIO_NOTES))
+
+    def test_bandwidth_key_cycles_live_steps_and_skips_audio_filters_it_would_widen(self):
+        self.app.state.mode = "PANO"
+        self.press("b")
+        self.assertEqual(self.app.state.bandwidth, 0)
+        self.app.state.mode = "LIVE"
+        self.press("b", "b")
+        self.assertEqual(self.app.state.bandwidth, 700_000)
+        self.app.state.mode = "NFM"
+        self.press("b")
+        # 700 kHz is widened to 1.2 MHz, so the key advances to the next real step.
+        self.assertEqual(self.app.state.bandwidth, 1_700_000)
 
 
 if __name__ == "__main__":

@@ -23,5 +23,5 @@
 ║                                                                                                                          ║
 ║                                                                                                                          ║
 ╚══════════════════════════════════════════════════════════════════════════════════════════════════════════════════════════╝
- Fixture receiver │ fixture-v1                         25 fps │ 2.4 MS/s 1024-pt x4 │ bw wide │ 12 kB/s │ 41.5°C │ ui 0 fps
+ Fixture receiver │ fixture-v1                         25 fps │ 2.4 MS/s 1024-pt x4 │ bw auto │ 12 kB/s │ 41.5°C │ ui 0 fps
  ←→ 10kHz  f MHz  Space pause  s sig  g/G gain  a auto  r rate  n fft  v avg  V iso  p peak  w labels  z auto  d delta

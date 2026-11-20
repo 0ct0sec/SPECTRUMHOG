@@ -240,8 +240,7 @@ class FMEngineTests(unittest.TestCase):
     def test_unchanged_receiver_controls_preserve_audio_stream(self):
         for gain, command, args in ((None, "gain", (None,)),
                                     (0, "control", ("g",)),
-                                    (127, "control", ("G",)),
-                                    (None, "control", ("b",))):
+                                    (127, "control", ("G",))):
             with self.subTest(command=command, args=args, gain=gain):
                 e = self.engine(gain=gain)
                 e._fm_once()
@@ -453,6 +452,38 @@ class FMEngineTests(unittest.TestCase):
         self.assertTrue(e._serve())
         self.output.close.assert_called_once()
         self.assertFalse(e.state.connected)
+
+    def test_if_filter_is_applied_live_and_widened_for_offset_audio(self):
+        e = self.engine(mode="LIVE")
+        self.assertEqual(e._resolve_control("b"), ("bandwidth", 350_000))
+        self.assertFalse(e._apply("bandwidth", (350_000,)))
+        e.radio.bandwidth.assert_called_once_with(350_000)
+        e._apply("mode", ("FM",))
+        e.radio.bandwidth.reset_mock()
+        e.radio.stop_stream.reset_mock()
+        e._fm_once()
+        e.radio.bandwidth.assert_called_once_with(1_200_000)
+        e.radio.set_freq.assert_called_with(97.75)
+        # A narrower stored step programs the same audio floor and keeps the stream.
+        e.radio.reset_mock()
+        self.assertFalse(e._apply("bandwidth", (700_000,)))
+        e._fm_once()
+        e.radio.bandwidth.assert_not_called()
+        e.radio.stop_stream.assert_not_called()
+        self.assertEqual(e.state.bandwidth, 700_000)
+        # The next audio step is a real filter change.
+        self.assertEqual(e._resolve_control("b"), ("bandwidth", 1_700_000))
+        e._apply("control", ("b",))
+        # Panorama and aircraft force the sample-rate filter; live restores the selection.
+        e.state.mode = "PANO"
+        e._ensure_aio_bandwidth()
+        e._aio_bandwidth_hz = 350_000
+        e.state.mode = "ADSB"
+        e._ensure_aio_bandwidth()
+        e.state.mode = "LIVE"
+        e._ensure_aio_bandwidth()
+        self.assertEqual([call.args for call in e.radio.bandwidth.call_args_list],
+                         [(1_700_000,), (0,), (0,), (1_700_000,)])
 
     def test_seek_and_mode_commands_resolve_in_queue_order(self):
         e = self.engine(mode="PANO", centre_mhz=98)

@@ -540,6 +540,49 @@ class NativeBindingTests(unittest.TestCase):
             radio.bandwidth(20)
         self.assertEqual(lib.calls, [])
 
+    def test_if_filter_steps_are_written_and_a_repeat_does_not_stop_the_stream(self):
+        radio, lib = self.driver()
+        radio.bandwidth(350_000)
+        self.assertIn(("set_tuner_bandwidth", 350_000), lib.calls)
+        radio.read_stream(129, 0)
+        lib.calls.clear()
+        radio.bandwidth(350_000)
+        self.assertEqual(lib.calls, [])
+        radio.bandwidth(1_200_000)
+        self.assertEqual([call[0] for call in lib.calls if call[0] in ("cancel_async", "set_tuner_bandwidth")],
+                         ["cancel_async", "set_tuner_bandwidth"])
+        self.assertIn(("set_tuner_bandwidth", 1_200_000), lib.calls)
+
+    def test_hf_direct_sampling_defers_the_filter_and_restores_it_with_the_tuner(self):
+        radio, lib = self.driver()
+        radio.bandwidth(700_000)
+        lib.calls.clear()
+        radio.set_freq(7.1)
+        self.assertNotIn("set_tuner_bandwidth", [call[0] for call in lib.calls])
+        lib.calls.clear()
+        radio.set_freq(100.1)
+        self.assertIn(("set_tuner_bandwidth", 700_000), lib.calls)
+
+    def test_missing_tuner_bandwidth_symbol_rejects_a_manual_filter(self):
+        class HiddenBandwidth:
+            def __init__(self, lib):
+                self._lib = lib
+
+            def __getattr__(self, name):
+                if name == "rtlsdr_set_tuner_bandwidth":
+                    raise AttributeError(name)
+                return getattr(self._lib, name)
+
+        radio = _RTLDevice(lib=HiddenBandwidth(FakeRTL()))
+        try:
+            radio.open()
+            radio.bandwidth(0)
+            with self.assertRaisesRegex(HogError, "no tuner-bandwidth control"):
+                radio.bandwidth(350_000)
+            self.assertEqual(radio.bw_hz, 0)
+        finally:
+            radio.close()
+
 
 class SpectrumTests(unittest.TestCase):
     def test_positive_iq_tone_is_above_centre_at_expected_level(self):

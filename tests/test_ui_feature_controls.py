@@ -34,7 +34,7 @@ class FeatureControlsTests(unittest.TestCase):
                 keys = dict(context_keys(profile, "LIVE"))
                 for active in ("r", "n", "v"):
                     self.assertIn(active, keys)
-                self.assertEqual("b" in keys, profile == "c5")
+                self.assertIn("b", keys)
                 self.assertEqual("t" in keys, profile == "c5")
                 for c5_only in ("S", "W", "o"):
                     self.assertEqual(c5_only in keys, profile == "c5")

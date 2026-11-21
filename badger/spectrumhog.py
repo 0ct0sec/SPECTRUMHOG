@@ -48,7 +48,7 @@ try:
 except ImportError:
     from ubinascii import unhexlify
 
-VERSION = "1.5.2"
+VERSION = "1.5.3"
 PROTO = 1
 PORT = 47873
 WIDTH, HEIGHT = 296, 128
@@ -333,7 +333,7 @@ class Badge:
         if self.host is not None:
             host, self.host = self.host, None       # tried once; a failure searches again
             return host
-        return self.hal.discover(PORT)
+        return self.hal.discover(port)
 
     def join(self):
         """Be on a network hog can be on, and say which: "own" or "shared".

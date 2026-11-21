@@ -248,6 +248,33 @@ class InstallTests(unittest.TestCase):
         self.assertIn(b'PSK = "secret"', port.files["/WIFI_CONFIG.py"])
         self.assertIn("WIFI_CONFIG.py has no COUNTRY", out)
 
+    def test_a_custom_link_port_is_installed_preserved_reported_and_reset(self):
+        port = FakeBadgePort({"/WIFI_CONFIG.py": CONFIG.encode()})
+        code, out, err = run(port, "--link-port", "47874")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.config(port)["HOG_PORT"], 47874)
+        self.assertIn("start hog with --badge 47874", out)
+        config = port.files["/WIFI_CONFIG.py"]
+        code, out, err = run(port)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(port.files["/WIFI_CONFIG.py"], config)
+        self.assertNotIn("Wrote", out)
+        code, out, err = run(port, "--info")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("Link port:  47874 (TCP and UDP; hog --badge 47874)", out)
+        self.assertEqual(port.files["/WIFI_CONFIG.py"], config)
+        code, out, err = run(port, "--link-port", str(tool.badge_proto.PORT))
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.config(port)["HOG_PORT"], tool.badge_proto.PORT)
+
+    def test_a_default_install_leaves_the_apps_default_link_port_in_use(self):
+        port = FakeBadgePort({"/WIFI_CONFIG.py": CONFIG.encode()})
+        self.assertEqual(run(port)[0], 0)
+        self.assertNotIn("HOG_PORT", self.config(port))
+        code, out, err = run(port, "--info")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("Link port:  47873 (TCP and UDP; hog --badge 47873)", out)
+
     def test_run_starts_the_app_as_the_launcher_would(self):
         port = FakeBadgePort({"/WIFI_CONFIG.py": b'SSID = "home"\nPSK = "x"\nCOUNTRY = "PL"\n',
                               "/state/launcher.json": b'{"page": 1, "running": "launcher"}'})
@@ -337,7 +364,9 @@ class InstallTests(unittest.TestCase):
     def test_options_that_make_no_sense_are_refused(self):
         for arguments in (("--country", "Poland"), ("--remove", "--run"), ("--remove", "--wifi", "x"),
                           ("--remove", "--new-network"), ("--forget-wifi", "--wifi", "x"),
-                          ("--info", "--new-network")):
+                          ("--info", "--new-network"), ("--link-port", "0"),
+                          ("--link-port", "65536"), ("--link-port", "wifi"),
+                          ("--info", "--link-port", "47874"), ("--remove", "--link-port", "47874")):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 tool.main(list(arguments), port=FakeBadgePort())
 

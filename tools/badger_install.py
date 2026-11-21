@@ -24,6 +24,7 @@ while hog's own network is not on the air:
                                                 write that network into WIFI_CONFIG.py; the
                                                 password is asked for and not echoed
     tools/badger_install.py --host 192.168.1.20 name hog's address there instead of searching
+    tools/badger_install.py --link-port 47874  match hog --badge 47874 on either network
     tools/badger_install.py --forget-wifi       take that network off the badge again
 
 Options combine: --wifi NAME --country PL --run installs, pairs, configures and starts.
@@ -40,7 +41,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from hog import badge_net  # noqa: E402
+from hog import badge_net, badge_proto  # noqa: E402
 APP = ROOT / "badger" / "spectrumhog.py"
 ICON = ROOT / "badger" / "icon-spectrumhog.png"
 APP_PATH = "/examples/spectrumhog.py"
@@ -191,6 +192,7 @@ def info(repl):
         "password": bool(config_value(config, "PSK")),
         "country": config_value(config, "COUNTRY"),
         "host": config_value(config, "HOG_HOST"),
+        "link_port": config_value(config, "HOG_PORT") or str(badge_proto.PORT),
         "installed": installed,
         "current": digest(repl, APP_PATH) == hashlib.sha256(APP.read_bytes()).hexdigest(),
         "ours": ours,
@@ -213,6 +215,7 @@ def report(facts):
             "at " + facts["host"] if facts["host"] else "found by broadcast"))
     else:
         print("Shared:     no network of anyone else's (--wifi NAME --country CODE adds one)")
+    print("Link port:  %s (TCP and UDP; hog --badge %s)" % (facts["link_port"], facts["link_port"]))
     if not facts["installed"]:
         print("App:        not installed")
     else:
@@ -233,9 +236,16 @@ def main(argv=None, port=None):
     parser.add_argument("--country", metavar="CODE", help="two-letter country code for the Wi-Fi radio, e.g. PL")
     parser.add_argument("--host", metavar="ADDRESS", help="hog's address on the shared network, for one without "
                                                            "broadcasts (an empty value searches again)")
+    parser.add_argument("--link-port", type=int, metavar="PORT",
+                        help="TCP and UDP port for hog on either network; match hog --badge PORT "
+                             "(default: keep the badge's setting, or %d)" % badge_proto.PORT)
     parser.add_argument("--run", action="store_true", help="start the app after installing")
     parser.add_argument("--remove", action="store_true", help="delete the app and its icon")
     args = parser.parse_args(argv)
+    if args.link_port is not None and not 1 <= args.link_port <= 65535:
+        parser.error("--link-port must be from 1 to 65535")
+    if args.link_port is not None and (args.info or args.remove):
+        parser.error("--link-port cannot be combined with --info or --remove")
     if args.country is not None and not re.fullmatch(r"[A-Za-z]{2}", args.country):
         parser.error("--country is a two-letter code such as PL, DE or US")
     if args.remove and (args.run or args.wifi is not None or args.new_network or args.forget_wifi):
@@ -284,6 +294,8 @@ def main(argv=None, port=None):
                 values["COUNTRY"] = args.country.upper()
             if args.host is not None:
                 values["HOG_HOST"] = args.host
+            if args.link_port is not None:
+                values["HOG_PORT"] = args.link_port
             if values:
                 put(repl, CONFIG_PATH, set_config(before, values).encode("utf-8"))
                 print("Wrote %s to WIFI_CONFIG.py." % ", ".join(sorted(values)))
@@ -291,6 +303,9 @@ def main(argv=None, port=None):
                 "Paired the badge" if any(name in values for name in paired) else "The badge is paired",
                 network.ssid, ", made now" if made else "", network.badge, network.host))
             facts = info(repl)
+            if facts["link_port"] != str(badge_proto.PORT):
+                print("Badge link uses TCP and UDP port %s; start hog with --badge %s." % (
+                    facts["link_port"], facts["link_port"]))
             if facts["ssid"] and not facts["country"]:
                 print("WIFI_CONFIG.py has no COUNTRY for the shared network: run this again with --country CODE.")
             if args.run:

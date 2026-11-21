@@ -86,7 +86,9 @@ _FOCUS = {"spectrum": ("tune", "jump", "gain"),
           "audio": ("tune", "jump", "volume", "squelch"),
           "airband": ("channel", "fine", "volume", "squelch")}
 _MODE_TITLES = {"PANO": "PANORAMA", "LIVE": "LIVE", "FM": "FM AUDIO", "NFM": "NFM VOICE", "AM": "AM VOICE",
+                "USB": "USB AUDIO", "LSB": "LSB AUDIO", "CW": "CW AUDIO",
                 "ADSB": "ADS-B", "WIFI": "WI-FI", "BLE": "BLUETOOTH", "VTX": "ANALOG VIDEO"}
+_RECEIVER_TITLES = {"aiov2": "AIO v2", "c5": "C5", "ac1200": "AC1200 Wi-Fi", "mediatek": "AC1200 RAW80"}
 _BANDS = {2: "2.4 GHz", 5: "5 GHz", 6: "6 GHz"}
 
 
@@ -319,6 +321,24 @@ class BadgeHead:
         return "%d min" % self.sleep_min if self.sleep_min else "off"
 
     # ---------------------------------------------------------------- data
+    def control_state(self) -> tuple:
+        """User-controlled state whose changes should reach the other screen promptly.
+
+        Scan progress, automatic gain and received data keep their ordinary
+        picture interval; otherwise a seek or hopping receiver would redraw
+        the e-paper on every sample.
+        """
+        with self.lock:
+            state = self.state
+            centre = (state.centre_mhz if state.mode in ("PANO", "LIVE", "FM", "NFM", "AM", "USB", "LSB", "CW")
+                      and not state.fm_seeking else None)
+            airband = state.aircraft_comms_mhz if state.aircraft_listen and not state.aircraft_scan else None
+            ble_channel = state.ble_channel if not state.ble_hop else None
+            return (state.profile.key, state.mode, state.band, state.gain, state.paused, state.peak_hold,
+                    state.fm_volume, state.fm_muted, state.voice_squelch_db, state.rf_denoise, state.aircraft_listen,
+                    state.aircraft_scan, state.survey_band, state.survey_channel, state.ble_hop,
+                    centre, airband, ble_channel)
+
     def _row(self, row, acquired_at):
         """Engine thread, state lock held: keep the strongest level of every column."""
         reduced = widgets.resample_max(row, PLOT_W)
@@ -607,12 +627,17 @@ class BadgeHead:
         kind = self.kind(snap)
         items = [(label, ("mode", mode), snap.mode == mode and self.page is None)
                  for label, mode in (("Spectrum", "LIVE"), ("Panorama", "PANO"), ("FM radio", "FM"),
-                                     ("AM voice", "AM"), ("NFM voice", "NFM"), ("Aircraft", "ADSB"))
+                                     ("AM voice", "AM"), ("NFM voice", "NFM"), ("USB audio", "USB"),
+                                     ("LSB audio", "LSB"), ("CW audio", "CW"), ("Aircraft", "ADSB"))
                  if mode in available]
         if snap.wifi_enabled or "WIFI" in available:
             items.append(("Wi-Fi networks", ("wifi",), kind == "wifi"))
         if "BLE" in available:
             items.append(("Bluetooth", ("mode", "BLE"), snap.mode == "BLE" and self.page is None))
+        if len(snap.receiver_profiles) > 1:
+            items.extend(("Receiver: " + _RECEIVER_TITLES.get(profile.key, profile.key),
+                          ("receiver", profile.key), snap.profile.key == profile.key)
+                         for profile in snap.receiver_profiles)
         if snap.mode == "ADSB":
             items.append(("Airband listening", ("listen",), bool(snap.aircraft_listen)))
             items.append(("Map range %d NM" % RANGES_NM[self.range_index], ("range",), None))
@@ -646,6 +671,11 @@ class BadgeHead:
         if name == "mode":
             self.page = None
             self._post("mode", action[1])
+            self.menu = None
+        elif name == "receiver":
+            self.page = self.overlay = None
+            self.overlay_scroll = 0
+            self._post("receiver", action[1])
             self.menu = None
         elif name == "wifi":
             self.menu = None
@@ -926,7 +956,7 @@ class BadgeHead:
                 lines.insert(0, "Seeking...")
         else:
             name = "OPEN" if snap.voice_squelch_open else "closed"
-            tone = snap.voice_tone_hz or snap.voice_tone_last_hz
+            tone = (snap.voice_tone_hz or snap.voice_tone_last_hz) if snap.mode == "NFM" else None
             lines.append("squelch %.0f dB%s%s" % (snap.voice_squelch_db, "  tone %.1f Hz" % tone if tone else "",
                                                   "  denoise" if snap.rf_denoise else ""))
         self._audio_panel(c, snap, mhz_text(snap.centre_mhz), name, lines, now)

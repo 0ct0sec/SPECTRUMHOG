@@ -2024,6 +2024,9 @@ class LinkTests(unittest.TestCase):
         return sock
 
     def test_a_stranger_is_dropped_and_the_badge_still_served(self):
+        hal, _ = self.badge()
+        self.assertTrue(self.wait(lambda: self.head.link.get("shown") == 1))
+        active = self.server._badge
         hello = {"proto": bp.VERSION, "app": "9", "uid": "x", "w": bc.WIDTH, "h": bc.HEIGHT, "format": bc.FORMAT}
         for first in (b"GET / HTTP/1.1\r\n\r\n", bp.key_message(bp.BUTTON_A),
                       bp.json_message(bp.HELLO, dict(hello, proto=2)),
@@ -2033,9 +2036,55 @@ class LinkTests(unittest.TestCase):
             sock.sendall(first)
             sock.settimeout(3.0)
             self.assertEqual(sock.recv(64), b"", first[:12])               # closed, nothing said
+            self.assertIs(self.server._badge, active)
         self.assertEqual(self.engine.posted, [])
-        hal, badge = self.badge()
-        self.assertTrue(self.wait(lambda: hal.shown))
+        self.press(hal, app.BUTTON_UP)
+        self.assertTrue(self.wait(lambda: ("control", "RIGHT") in self.engine.posted))
+        self.assertEqual(len(self.server.notices), 1)                      # just the original connection
+
+    def test_an_incomplete_greeting_expires_while_the_badge_receives_updates(self):
+        hal, _ = self.badge()
+        self.assertTrue(self.wait(lambda: self.head.link.get("shown") == 1))
+        active = self.server._badge
+        with mock.patch.object(badge_server, "HELLO_TIMEOUT_S", 0.3):
+            pending = self.client()
+            pending.sendall(b"HG")
+            self.assertTrue(self.wait(lambda: self.server._pending is not None))
+            self.state.centre_mhz = 98.3
+            pending.settimeout(2.0)
+            self.assertEqual(pending.recv(64), b"")
+        self.assertTrue(self.wait(lambda: len(hal.shown) >= 2))
+        self.assertEqual(title(bc.unpack(hal.shown[-1][0])), "LIVE 98.300 MHz")
+        self.assertIs(self.server._badge, active)
+
+    def test_a_completed_greeting_takes_over_and_keeps_the_acknowledged_picture(self):
+        self.head.interval_s = 60
+        hal = FakeBadge(self.server.port)
+        original = app.Badge(hal)
+        self.addCleanup(original.close)
+        original.connect()
+        deadline = time.monotonic() + 3
+        while not hal.shown and time.monotonic() < deadline:
+            for kind, payload in original.receive(100):
+                original.handle(kind, payload)
+        self.assertTrue(self.wait(lambda: self.head.link.get("shown") == 1))
+        active = self.server._badge
+        greeting = bp.json_message(bp.HELLO, dict(active.hello, keeps=1))
+        replacement = self.client()
+        replacement.sendall(greeting[:-1])
+        self.assertTrue(self.wait(lambda: self.server._pending is not None))
+        self.assertIs(self.server._badge, active)
+        replacement.sendall(greeting[-1:])
+        reader, messages = bp.Reader(), []
+        while len(messages) < 2:
+            data = replacement.recv(4096)
+            self.assertTrue(data)
+            messages.extend(reader.feed(data))
+        self.assertEqual([kind for kind, _, _ in messages[:2]], [bp.WELCOME, bp.FRAME])
+        self.assertIsNone(bp.parse_frame(messages[1][2])[-1])
+        while original.sock.recv(64):                                      # drain a keep-alive sent before takeover
+            pass
+        self.assertNotIn(active, (self.server._badge, self.server._pending))
 
     def test_discovery_names_the_port(self):
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The badge discovers a server on the port its configuration actually names."""
+import json
 import socket
 import struct
 import time
@@ -39,9 +40,10 @@ class DiscoveryTests(unittest.TestCase):
         self.server.start()
         self.addCleanup(self.server.close)
 
-    def show_picture(self, hal):
-        badge = app.Badge(hal)
-        self.addCleanup(badge.close)
+    def show_picture(self, hal, badge=None):
+        if badge is None:
+            badge = app.Badge(hal)
+            self.addCleanup(badge.close)
         badge.connect()
         deadline = time.monotonic() + 3.0
         while not hal.shown and time.monotonic() < deadline:
@@ -54,7 +56,9 @@ class DiscoveryTests(unittest.TestCase):
 
     def test_a_shared_network_discovers_and_receives_on_the_configured_port(self):
         hal = ConfiguredBadge(types.SimpleNamespace(HOG_PORT=self.server.port))
-        self.show_picture(hal)
+        badge = self.show_picture(hal)
+        self.assertEqual(hal.searched, [self.server.port])
+        self.assertEqual(badge.find(), ("127.0.0.1", self.server.port))
         self.assertEqual(hal.searched, [self.server.port])
 
     def test_hogs_own_network_uses_the_same_configured_port_without_discovery(self):
@@ -70,6 +74,49 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(badge.find(), ("192.0.2.1", self.server.port))
         self.assertEqual(badge.find(), ("127.0.0.1", self.server.port))
         self.assertEqual(hal.searched, [self.server.port])
+
+    def test_an_old_address_that_accepts_tcp_but_cannot_welcome_is_rediscovered(self):
+        hal = ConfiguredBadge(types.SimpleNamespace(HOG_PORT=self.server.port))
+        badge = app.Badge(hal)
+        self.addCleanup(badge.close)
+        with socket.socket() as old_host:
+            old_host.bind(("127.0.0.1", 0))
+            old_host.listen(1)
+            badge.host = old_host.getsockname()
+            badge.connect()
+            with old_host.accept()[0] as peer:
+                peer.settimeout(1)
+                reader, messages = bp.Reader(), []
+                while not messages:
+                    data = peer.recv(4096)
+                    self.assertTrue(data)
+                    messages = reader.feed(data)
+                self.assertEqual(messages[0][0], bp.HELLO)
+                hal.held = {app.BUTTON_UP}
+                badge.keys()
+                peer.sendall(bp.json_message(bp.WELCOME, {"proto": bp.VERSION + 1}))
+                with self.assertRaisesRegex(app.LinkError, "protocol"):
+                    for kind, payload in badge.receive(1000):
+                        badge.handle(kind, payload)
+                self.assertFalse(badge.welcomed)
+                badge.close()
+                self.assertEqual(peer.recv(64), b"")   # no button reached the old service
+        self.assertEqual(hal.searched, [])
+        self.show_picture(hal, badge)
+        self.assertEqual(hal.searched, [self.server.port])
+        self.assertEqual(badge.host, ("127.0.0.1", self.server.port))
+
+    def test_only_a_valid_welcome_can_set_the_badges_sleep_or_cache_the_host(self):
+        hal = FakeBadge(self.server.port, state={"sleep": 5})
+        badge = app.Badge(hal)
+        badge.net, badge.target = "shared", ("127.0.0.1", self.server.port)
+        for kind, fields in ((bp.CONFIG, {"sleep": 0}), (bp.WELCOME, {"proto": 1, "sleep": -1}),
+                             (bp.WELCOME, {"proto": 1, "idle": "later"})):
+            with self.subTest(kind=kind, fields=fields), self.assertRaises(app.LinkError):
+                badge.handle(kind, json.dumps(fields).encode())
+            self.assertFalse(badge.welcomed)
+            self.assertIsNone(badge.host)
+            self.assertEqual((badge.policy["sleep"], hal.saves), (5, 0))
 
 
 if __name__ == "__main__":

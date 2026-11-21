@@ -23,6 +23,7 @@ from . import badge_canvas, badge_proto as bp
 from .badge_views import SLEEPS
 
 IDLE_PING_S = 5.0                   # say something this often, so the badge knows the link is up
+HELLO_TIMEOUT_S = 8.0               # time from accepting a socket to receiving a complete greeting
 SILENCE_S = 30.0                    # a badge that says nothing for this long is gone
 SHOWN_TIMEOUT_S = 40.0              # ... and so is one that never reports a picture shown
 KEY_SETTLE_S = 0.3                  # after the engine applied a button's command: time for new data
@@ -73,6 +74,7 @@ class _Badge:
         self.control_at = None              # host-side changes wait for a short settling period
         self.settle_at = None               # when to redraw a quick picture without its ghosts
         self.last_rx = self.last_tx = time.monotonic()
+        self.hello_deadline = self.last_rx + HELLO_TIMEOUT_S
         self.policy = None                  # the sleep policy the badge was last told
         self.refused = False                # whether it has said of a picture that it cannot show it
 
@@ -84,6 +86,7 @@ class BadgeServer(threading.Thread):
         self.log = log or (lambda message: None)
         self._stop_event = threading.Event()
         self._badge = None
+        self._pending = None                # one incoming connection still to greet us
         self._remembered = {}               # badge id -> (the picture it was left showing, fast updates since a full one)
         self._greeted = False               # whether a badge has connected to this session yet
         # For the terminal: how the link is doing, and what is worth a notice
@@ -116,7 +119,8 @@ class BadgeServer(threading.Thread):
         self._stop_event.set()
         if self.is_alive():
             self.join(timeout=2.0)
-        self._drop("server closed")
+        self._drop(self._pending, "server closed")
+        self._drop(self._badge, "server closed")
         for sock in (self._listen, self._udp):
             try:
                 sock.close()
@@ -130,7 +134,7 @@ class BadgeServer(threading.Thread):
                 self._step()
             except Exception as exc:  # noqa: BLE001 - a badge fault must not end the session's server
                 self.log("Badge: %s" % exc)
-                self._drop("")
+                self._drop(self._badge, "")
                 time.sleep(0.2)
 
     @property
@@ -168,16 +172,18 @@ class BadgeServer(threading.Thread):
 
     # ----------------------------------------------------------------- loop
     def _step(self):
-        badge = self._badge
-        watched = [self._listen, self._udp] + ([badge.sock] if badge is not None else [])
+        clients = [client for client in (self._badge, self._pending) if client is not None]
+        watched = [self._listen, self._udp] + [client.sock for client in clients]
         readable, _, _ = select.select(watched, [], [], 0.05)
         if self._udp in readable:
             self._discovery()
+        for client in clients:
+            if client is self._pending and time.monotonic() >= client.hello_deadline:
+                self._drop(client, "greeting timed out")
+            elif client.sock in readable:
+                self._receive(client)
         if self._listen in readable:
             self._accept()
-            badge = self._badge
-        if badge is not None and badge.sock in readable:
-            self._receive(badge)
         badge = self._badge
         if badge is not None and badge.hello is not None:
             self._serve(badge, time.monotonic())
@@ -205,18 +211,28 @@ class BadgeServer(threading.Thread):
             sock, peer = self._listen.accept()
         except OSError:
             return
-        # One badge: a new connection is the same badge back after a reset,
-        # a sleep or a lost link, and the old socket is dead weight.
-        self._drop("")
-        sock.setblocking(False)
-        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        self._badge = _Badge(sock, peer)
+        try:
+            sock.setblocking(False)
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            sock.close()
+            return
+        # A badge coming back can greet us while the old link still serves
+        # pictures and buttons. A TCP connection alone cannot replace it.
+        self._drop(self._pending, "")
+        self._pending = _Badge(sock, peer)
 
-    def _drop(self, reason, sleep=None):
+    def _drop(self, badge, reason, sleep=None):
         """End the connection. `sleep` is the minutes a badge said it will be away."""
-        badge, self._badge = self._badge, None
         if badge is None:
             return
+        if badge is self._pending:
+            self._pending = None
+            badge.sock.close()
+            return
+        if badge is not self._badge:
+            return
+        self._badge = None
         if self._state == "connected":
             lasted = time.monotonic() - self._since
             if sleep is not None:
@@ -251,15 +267,15 @@ class BadgeServer(threading.Thread):
                 sent = badge.sock.send(view)
             except (BlockingIOError, InterruptedError):
                 if time.monotonic() > deadline:
-                    self._drop("link too slow")
+                    self._drop(badge, "link too slow")
                     return False
                 select.select([], [badge.sock], [], 0.1)
                 continue
             except OSError as exc:
-                self._drop("connection lost (%s)" % (exc.strerror or exc))
+                self._drop(badge, "connection lost (%s)" % (exc.strerror or exc))
                 return False
             if not sent:
-                self._drop("disconnected")
+                self._drop(badge, "disconnected")
                 return False
             view = view[sent:]
         badge.last_tx = time.monotonic()
@@ -272,10 +288,10 @@ class BadgeServer(threading.Thread):
         except (BlockingIOError, InterruptedError):
             return
         except OSError as exc:
-            self._drop("connection lost (%s)" % (exc.strerror or exc))
+            self._drop(badge, "connection lost (%s)" % (exc.strerror or exc))
             return
         if not data:
-            self._drop("disconnected")
+            self._drop(badge, "disconnected")
             return
         badge.last_rx = time.monotonic()
         try:
@@ -284,19 +300,32 @@ class BadgeServer(threading.Thread):
                 if self._badge is not badge:
                     return
         except bp.ProtocolError as exc:
-            self._drop("protocol error: %s" % exc)
+            self._drop(badge, "protocol error: %s" % exc)
+        except Exception as exc:  # noqa: BLE001 - isolate a client's message handling to its own connection
+            self.log("Badge: %s" % exc)
+            self._drop(badge, "")
 
     def _message(self, badge, kind, payload):
         now = time.monotonic()
         if kind == bp.HELLO:
             hello = bp.json_payload(payload)
             if hello.get("proto") != bp.VERSION or hello.get("format") != badge_canvas.FORMAT:
-                self._drop("speaks protocol %r, picture format %r" % (hello.get("proto"), hello.get("format")))
-                return
+                raise bp.ProtocolError("speaks protocol %r, picture format %r"
+                                       % (hello.get("proto"), hello.get("format")))
             if (hello.get("w"), hello.get("h")) != (badge_canvas.WIDTH, badge_canvas.HEIGHT):
-                self._drop("has a %sx%s screen" % (hello.get("w"), hello.get("h")))
-                return
+                raise bp.ProtocolError("has a %sx%s screen" % (hello.get("w"), hello.get("h")))
             first = badge.hello is None
+            badge.policy = self._policy()
+            kept_sleep = hello.get("sleep")
+            if (not self._greeted and not self.head.sleep_min
+                    and type(kept_sleep) is int and kept_sleep in SLEEPS):
+                badge.policy["sleep"] = kept_sleep
+            welcome = dict(badge.policy, proto=bp.VERSION, name=socket.gethostname()[:32])
+            if not self._send(badge, bp.json_message(bp.WELCOME, welcome)):
+                return
+            if first:
+                self._drop(self._badge, "")
+                self._badge, self._pending = badge, None
             badge.hello = hello
             badge.uid = str(hello.get("uid", ""))[:64]
             badge.compress = bool(hello.get("z"))
@@ -319,12 +348,8 @@ class BadgeServer(threading.Thread):
                 # keeps it: a session that has not been told otherwise takes it
                 # over, instead of switching a battery-powered badge's sleep off.
                 self._greeted = True
-                kept_sleep = hello.get("sleep")
-                if not self.head.sleep_min and type(kept_sleep) is int and kept_sleep in SLEEPS:
-                    self.head.sleep_min = kept_sleep
-            badge.policy = self._policy()
-            if self._send(badge, bp.json_message(bp.WELCOME, dict(badge.policy, proto=bp.VERSION,
-                                                                  name=socket.gethostname()[:32]))) and first:
+                self.head.sleep_min = badge.policy["sleep"]
+            if first:
                 self.log("Badge %s connected (app %s)" % (badge.peer[0], self.head.link["app"]))
                 # A badge back from the sleep it announced is no news; one
                 # that is new, was lost or was given up on is.
@@ -359,7 +384,7 @@ class BadgeServer(threading.Thread):
         elif kind == bp.BYE:
             fields = bp.json_payload(payload)
             minutes = fields.get("sleep")
-            self._drop("asleep for %s min" % fields.get("sleep", "?"),
+            self._drop(badge, "asleep for %s min" % fields.get("sleep", "?"),
                        sleep=minutes if type(minutes) is int and 0 < minutes <= 24 * 60 else 0)
         elif kind == bp.PONG:
             if len(payload) == 1:                   # what feeds the badge, while its picture stays up
@@ -372,7 +397,7 @@ class BadgeServer(threading.Thread):
 
     def _serve(self, badge, now):
         if now - badge.last_rx > SILENCE_S:
-            self._drop("silent")
+            self._drop(badge, "silent")
             return
         policy = self._policy()
         if policy != badge.policy:
@@ -387,7 +412,7 @@ class BadgeServer(threading.Thread):
             badge.control_at = None
         if badge.awaiting is not None:
             if now - badge.awaiting[2] > SHOWN_TIMEOUT_S:
-                self._drop("did not show a picture")
+                self._drop(badge, "did not show a picture")
             return
         urgent = False
         if badge.key_at is not None:

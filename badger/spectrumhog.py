@@ -48,7 +48,7 @@ try:
 except ImportError:
     from ubinascii import unhexlify
 
-VERSION = "1.5.3"
+VERSION = "1.5.4"
 PROTO = 1
 PORT = 47873
 WIDTH, HEIGHT = 296, 128
@@ -268,7 +268,8 @@ class Badge:
         # that found no hog.
         self.picture = self.woke_by_rtc and not self.lost       # hog's picture is up
         self.screen = "lost" if self.woke_by_rtc and self.lost else ""     # the app's own words, or ""
-        self.host = None
+        self.host = None                # last shared address that spoke hog's protocol
+        self.target = None              # address awaiting a WELCOME on this connection
         self.net = ""                   # the network the link runs on: "own" (hog's) or "shared"
 
     # ------------------------------------------------------------- status
@@ -318,7 +319,8 @@ class Badge:
                 self.sock.close()
             except OSError:
                 pass
-        self.sock = self.reader = self.poller = None
+        self.sock = self.reader = self.poller = self.target = None
+        self.welcomed = False
 
     def send(self, data):
         try:
@@ -395,8 +397,7 @@ class Badge:
             self.sock = hal.open(target)
         except OSError as exc:
             raise LinkError("hog at %s does not answer (%s)" % (target[0], exc))
-        if self.net == "shared":
-            self.host = target
+        self.target = target
         self.reader = Reader()
         self.poller = select.poll()
         self.poller.register(self.sock, select.POLLIN)
@@ -460,16 +461,27 @@ class Badge:
         gc.collect()
 
     def handle(self, kind, payload):
+        if not self.welcomed and kind != WELCOME:
+            raise LinkError("expected hog's welcome")
         if kind == FRAME:
             self.frame(payload)
         elif kind == PING:
             self.send(message(PONG, bytes((self.hal.battery(),))))  # a picture that stays up reports nothing else
         elif kind in (CONFIG, WELCOME):
             fields = json.loads(payload)
-            if isinstance(fields, dict):
-                self.policy.update(fields)
-            self.welcomed = True
-            sleep = int(self.policy.get("sleep") or 0)
+            if not isinstance(fields, dict):
+                raise LinkError("invalid link settings")
+            sleep = fields.get("sleep", self.policy["sleep"])
+            idle = fields.get("idle", self.policy["idle"])
+            if type(sleep) is not int or not 0 <= sleep <= 1440 or type(idle) is not int or idle < 0:
+                raise LinkError("invalid sleep settings")
+            if kind == WELCOME:
+                if fields.get("proto") != PROTO:
+                    raise LinkError("incompatible hog protocol")
+                self.welcomed = True
+                if self.net == "shared":
+                    self.host = self.target
+            self.policy.update(fields)
             self.remember(sleep=sleep)
             if not sleep:
                 # Sleeping was switched off while this badge slept: it woke
@@ -483,7 +495,7 @@ class Badge:
             self.last_key = now
             self.woke_by_rtc = False            # someone is here: stay awake for a while
             self.hal.blink()
-            if self.sock is not None:
+            if self.sock is not None and self.welcomed:
                 self.send(message(KEY, bytes((button, kind, 1))))
 
     def sleepy(self):

@@ -134,10 +134,8 @@ class SpectrumMeasurement:
 
 def fft_size(count: int, minimum: int = 8192) -> int:
     """A power-of-two transform length of at least `minimum` that holds `count` samples."""
-    size = max(1, int(minimum))
-    while size < count:
-        size *= 2
-    return size
+    required = max(1, int(minimum), int(count))
+    return 1 << (required - 1).bit_length()
 
 
 def peak_offset(left: float, centre: float, right: float) -> float:
@@ -146,6 +144,8 @@ def peak_offset(left: float, centre: float, right: float) -> float:
     Parabolic interpolation; a flat or rising neighbourhood (no concave
     maximum) returns zero rather than extrapolating outside the bin.
     """
+    if centre < left or centre < right:
+        return 0.0
     denominator = left - 2 * centre + right
     return 0.5 * (left - right) / denominator if denominator < 0 else 0.0
 

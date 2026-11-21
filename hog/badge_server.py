@@ -3,10 +3,10 @@
 
 One thread beside the engine. It answers the badge's broadcast, accepts its
 TCP connection, and sends the picture badge_views draws: when the picture
-changed and the interval has passed, or at once after a button. A picture
-is sent only after the previous one was reported shown, so a slow display
-or a weak link delays the badge's picture and nothing else: the engine and
-the terminal never wait for a badge.
+changed and the interval has passed, or promptly after a button or a
+control change at the terminal. A picture is sent only after the previous
+one was reported shown, so a slow display or a weak link delays the badge's
+picture and nothing else: the engine and the terminal never wait for a badge.
 """
 from __future__ import annotations
 
@@ -69,6 +69,8 @@ class _Badge:
         self.last_full = 0.0
         self.since_full = 0
         self.key_at = None                  # a button waits for its picture since then
+        self.controls = None                # session controls represented by the last picture
+        self.control_at = None              # host-side changes wait for a short settling period
         self.settle_at = None               # when to redraw a quick picture without its ghosts
         self.last_rx = self.last_tx = time.monotonic()
         self.policy = None                  # the sleep policy the badge was last told
@@ -374,6 +376,12 @@ class BadgeServer(threading.Thread):
             badge.policy = policy
             if not self._send(badge, bp.json_message(bp.CONFIG, policy)):
                 return
+        controls = self.head.control_state()
+        if badge.controls is not None and controls != badge.controls:
+            if badge.control_at is None:
+                badge.control_at = now
+        else:
+            badge.control_at = None
         if badge.awaiting is not None:
             if now - badge.awaiting[2] > SHOWN_TIMEOUT_S:
                 self._drop("did not show a picture")
@@ -386,13 +394,18 @@ class BadgeServer(threading.Thread):
                 urgent = True
         first = badge.last_frame == 0.0
         settle = badge.settle_at is not None and now >= badge.settle_at
-        if not (urgent or first or settle or self.head.full_refresh
+        changed = badge.control_at is not None and now - badge.control_at >= KEY_SETTLE_S
+        if not (urgent or changed or first or settle or self.head.full_refresh
                 or now - badge.last_frame >= self.head.interval_s):
             if now - badge.last_tx > IDLE_PING_S:
                 self._send(badge, bp.message(bp.PING))
             return
         if urgent:
             badge.key_at = None
+        # A change made at the terminal reaches the other head without
+        # waiting for its next timed picture. While the display is busy,
+        # changes collapse into the newest state, just like button input.
+        badge.controls, badge.control_at = controls, None
         picture = self.head.frame(now)
         badge.last_frame = now
         # Ghosts come from fast updates: a picture that has not changed since

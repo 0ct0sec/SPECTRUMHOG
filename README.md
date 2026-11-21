@@ -1616,10 +1616,12 @@ badge shows what hog draws for its 296x128 e-paper (the spectrum with a
 slow waterfall, the audio channel, the aircraft list and map, the Wi-Fi
 networks, the Bluetooth devices, a menu) and its five buttons tune, select
 and switch views; the terminal and the badge follow each other, because
-both drive the same session. A picture goes out every two seconds by
-default and at once after a button. Its top row shows the badge's battery
-and the uConsole's beside the clock. The badge has no speaker: sound stays
-on the uConsole.
+both drive the same session. The menu also selects a receiver directly
+and offers USB, LSB and CW audio when the session has an AIO receiver.
+A picture goes out every two seconds by default, at once after a badge
+button, and promptly after control changes at the uConsole. Its top row
+shows the badge's battery and the uConsole's beside the clock. The badge
+has no speaker: sound stays on the uConsole.
 
 The terminal has the badge's side of it. `F5` opens the badge panel: whether
 the badge is connected, asleep and when it is due back, or lost; its

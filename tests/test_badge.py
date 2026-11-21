@@ -837,7 +837,7 @@ class WifiViewTests(unittest.TestCase):
     def test_another_receivers_tables_are_reached_by_their_mode(self):
         state, engine, head = session()
         state.receiver_profiles = (AIOV2_PROFILE, AC1200_MONITOR_PROFILE)
-        self.assertEqual(self.labels(head)[6:8], ["Wi-Fi networks", "Bluetooth"])
+        self.assertEqual(self.labels(head)[9:11], ["Wi-Fi networks", "Bluetooth"])
         self.choose(head, "Wi-Fi networks")
         self.choose(head, "Bluetooth")
         self.assertEqual(engine.take(), [("mode", "WIFI"), ("mode", "BLE")])
@@ -977,11 +977,12 @@ class MenuTests(unittest.TestCase):
         state, engine, head = session()
         head.key(bp.BUTTON_C)
         picture = head.frame()
-        self.assertGreaterEqual(find(picture, "MENU 1/15", 10), 0)
+        self.assertGreaterEqual(find(picture, "MENU 1/18", 10), 0)
         self.assertEqual(read(picture, 46, 18, 12, inverse=True), ">* Spectrum ")
         self.assertEqual(read(picture, 46, bv.MENU_Y + 6 + bv.LIST_PITCH, 11), "   Panorama")
         self.assertEqual(keys(picture), ("choose", "back", "close"))
-        self.assertEqual(self.labels(head)[:6], ["Spectrum", "Panorama", "FM radio", "AM voice", "NFM voice", "Aircraft"])
+        self.assertEqual(self.labels(head)[:9], ["Spectrum", "Panorama", "FM radio", "AM voice", "NFM voice",
+                                                "USB audio", "LSB audio", "CW audio", "Aircraft"])
         state.profile = C5_PROFILE                                         # no audio or aircraft modes there
         self.assertEqual(self.labels(head)[:5], ["Spectrum", "Panorama", "Wi-Fi networks", "Bluetooth", "Peak hold"])
         self.assertNotIn("Mute the uConsole", self.labels(head))
@@ -1508,7 +1509,7 @@ class LinkTests(unittest.TestCase):
         self.assertTrue(self.wait(lambda: len(hal.shown) >= 2))
         data, mode = hal.shown[1]
         self.assertEqual(mode, bp.TURBO)                                   # a button's picture is the quick kind
-        self.assertGreaterEqual(find(bc.unpack(data), "MENU 1/15", 10), 0)
+        self.assertGreaterEqual(find(bc.unpack(data), "MENU 1/18", 10), 0)
         # ... and when the buttons rest it is drawn again without the ghosts a quick update leaves.
         self.assertTrue(self.wait(lambda: len(hal.shown) >= 3))
         self.assertEqual(hal.shown[2], (data, bp.FAST))

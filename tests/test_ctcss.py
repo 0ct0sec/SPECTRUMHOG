@@ -36,6 +36,10 @@ def run(detector, audio, open_=True, block=RATE // 10):
 
 
 class MeasureTests(unittest.TestCase):
+    def test_an_unresolvable_nyquist_peak_is_ignored(self):
+        samples = (-1.) ** np.arange(1000)
+        self.assertIsNone(ctcss.measure(samples, rate_hz=500))
+
     def test_standard_tone_matching(self):
         self.assertEqual(ctcss.standard_tone(88.4), 88.5)
         self.assertEqual(ctcss.standard_tone(67.9), 67.0)
@@ -64,6 +68,15 @@ class MeasureTests(unittest.TestCase):
 
 
 class DetectorTests(unittest.TestCase):
+    def test_only_new_samples_advance_tone_confirmation(self):
+        audio = with_tone(np.zeros(2 * RATE), 100.)
+        detector = ctcss.Detector()
+        self.assertIsNone(detector.process(audio[:RATE], True))
+        for _ in range(ctcss.AGREEMENTS):
+            self.assertIsNone(detector.process([], True))
+        self.assertEqual(detector.process(audio[RATE:], True), 100.)
+        self.assertEqual(ctcss.Detector().process(audio, True), 100.)
+
     def test_tones_under_speech_are_found_within_two_seconds(self):
         for tone in (67.0, 88.5, 103.5, 179.9, 254.1):
             with self.subTest(tone=tone):

@@ -11,7 +11,7 @@ from hog.app import App
 from tests.help_assertions import logical_text, rendered_segments
 from hog.measure import (
     WIDE_PEAK_MHZ, WIDE_SMOOTH_MHZ, WIFI_24, WIFI_5, NoiseFloor, Occupancy, Peak, RowHistory,
-    band_channels, bin_mhz, channel_powers, find_peaks, merge_wide_peaks, peak_activity, peak_shape,
+    band_channels, bin_mhz, channel_powers, fft_size, find_peaks, merge_wide_peaks, peak_activity, peak_offset, peak_shape,
     span_busy_counts, wide_peak_threshold, SpanOccupancy,
 )
 from hog.screen import Screen
@@ -31,6 +31,15 @@ def tone(n, f0, f1, centre, half_width, level, floor=-60.0, rng=None):
 
 
 class PeakTests(unittest.TestCase):
+    def test_fft_size_rounds_both_bounds_up_to_a_power_of_two(self):
+        self.assertEqual(fft_size(128, 300), 512)
+        self.assertEqual(fft_size(900, 300), 1024)
+
+    def test_interpolation_stays_on_the_bin_for_a_sloping_neighbourhood(self):
+        self.assertEqual(peak_offset(0, 4, 7), 0.0)
+        self.assertEqual(peak_offset(7, 4, 0), 0.0)
+        self.assertAlmostEqual(peak_offset(0, 4, 3), 0.3)
+
     def test_bin_centres_cover_the_span(self):
         freqs = bin_mhz(4, 0.0, 4.0)
         self.assertTrue(np.allclose(freqs, [0.5, 1.5, 2.5, 3.5]))

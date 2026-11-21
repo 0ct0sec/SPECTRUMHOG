@@ -78,7 +78,7 @@ def measure(samples, rate_hz: int = RATE) -> Optional[Line]:
     """
     samples = np.asarray(samples, dtype=np.float64)
     count = len(samples)
-    if count < 8:
+    if count < 8 or not math.isfinite(rate_hz) or rate_hz <= 0:
         return None
     windowed = samples * np.hanning(count)
     nfft = fft_size(count, _NFFT)
@@ -90,6 +90,8 @@ def measure(samples, rate_hz: int = RATE) -> Optional[Line]:
     band_power = power[band]
     median = max(float(np.median(band_power)), 1e-30)
     peak = band[int(np.argmax(band_power))]
+    if peak == len(power) - 1:
+        return None  # A peak at Nyquist has no upper neighbour to measure.
     left, centre, right = power[peak - 1], power[peak], power[peak + 1]
     if centre <= 0:
         return None
@@ -106,7 +108,8 @@ def measure(samples, rate_hz: int = RATE) -> Optional[Line]:
     double = 2 * line_hz
     if double + DISTINCT_HZ < rate_hz / 2:
         region = (frequencies >= double - DISTINCT_HZ / 2) & (frequencies <= double + DISTINCT_HZ / 2)
-        harmonic_db = 10 * math.log10(max(float(power[region].max()), 1e-30) / float(centre))
+        if np.any(region):
+            harmonic_db = 10 * math.log10(max(float(power[region].max()), 1e-30) / float(centre))
     return Line(line_hz, 10 * math.log10(float(centre) / median), 10 * math.log10(float(centre) / second),
                 (high - low + 1) * rate_hz / nfft, harmonic_db, count / rate_hz)
 
@@ -126,16 +129,13 @@ class Detector:
         # 600 Hz: the second harmonic of every tone stays measurable.
         self._stage1 = fm._Decimator(fm._lowpass(97, 1_000, rate_hz), 6, np.float32)
         self._stage2 = fm._Decimator(fm._lowpass(241, 700, rate_hz / 6), 4, np.float32)
-        self._buffer = np.empty(0, dtype=np.float32)
         self._closed = 0
-        self._agreed = None
-        self._agreements = 0
-        self.tone = None
         self.last_tone = None
-        self.line_hz = None
+        self._reset()
 
     def _reset(self):
         self._buffer = np.empty(0, dtype=np.float32)
+        self._until_measure = int(MIN_WINDOW_S * RATE)
         self._agreed = None
         self._agreements = 0
         self.tone = None
@@ -151,9 +151,17 @@ class Detector:
             return self.tone
         self._closed = 0
         keep = int(WINDOW_S * RATE)
-        self._buffer = np.concatenate((self._buffer, low))[-keep:]
-        if len(self._buffer) < MIN_WINDOW_S * RATE:
-            return self.tone
+        while len(low):
+            count = min(len(low), self._until_measure)
+            self._buffer = np.concatenate((self._buffer, low[:count]))[-keep:]
+            low = low[count:]
+            self._until_measure -= count
+            if self._until_measure == 0:
+                self._evaluate()
+                self._until_measure = RATE // 10
+        return self.tone
+
+    def _evaluate(self):
         line = measure(self._buffer)
         tone = standard_tone(line.hz) if line is not None and line.tone_like() else None
         if (tone is not None and self._agreed is not None and tone == self._agreed[0]
@@ -167,4 +175,3 @@ class Detector:
             self.last_tone = tone
         else:
             self.tone, self.line_hz = None, None
-        return self.tone

@@ -209,6 +209,20 @@ class WidgetTests(unittest.TestCase):
         np.testing.assert_equal(waterfall.rows, rows)
         np.testing.assert_equal(waterfall.times, times)
 
+    def test_compact_spectrum_grid_labels_each_row_once_and_stays_within_scale(self):
+        scr = self.screen(40, 6)
+        with patch.object(scr, "put", wraps=scr.put) as put:
+            draw_spectrum(scr, 0, 0, 40, 6, np.full(34, np.nan), -78, -0.5, 2400, 2520)
+        rows = []
+        levels = []
+        for call in put.call_args_list:
+            _, row, text, *_ = call.args
+            if text.endswith("┤"):
+                rows.append(row)
+                levels.append(int(text[:-1]))
+        self.assertEqual(len(set(rows)), len(rows))
+        self.assertEqual(max(levels), -10)
+
     def test_spectrum_grid_and_peak_use_the_live_bar_level_geometry(self):
         for height in (6, 8, 13, 21):
             with self.subTest(height=height):

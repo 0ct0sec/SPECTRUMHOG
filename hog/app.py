@@ -1354,11 +1354,12 @@ class App(WorkspaceViews):
         self.overlay.width = min(self.scr.w - 4, 48)
         self.overlay.title, self.overlay.lines = self._channel_lines()
 
-    def _measurement_applies(self, measurement, mode, band, centre, gain, bandwidth, rate, nfft, navg, continuous):
+    @staticmethod
+    def _measurement_applies(measurement, profile, mode, band, centre, gain, bandwidth, rate, nfft, navg, continuous):
         if measurement is None:
             return True  # A supplied spectrum without source metadata has no occupancy history.
         if mode in ("PANO", "WIFI"):
-            plan = self.state.profile.bands[band]
+            plan = profile.bands[band]
             return measurement.key[:5] == (float(plan["f0"]), float(plan["f1"]), "pano", gain, bandwidth)
         if mode in ("LIVE", *AUDIO_MODES):
             kind = mode.lower() if mode in AUDIO_MODES else "cont" if continuous else "snap"
@@ -1366,8 +1367,8 @@ class App(WorkspaceViews):
                 rate, centre = 0, round(centre - 0.25, 6)
             elif continuous:
                 rate, nfft, navg = continuous_params(rate, nfft)
-            fs = self.state.profile.rates[rate] / 1e6
-            half_bin = fs / (2 * nfft) if self.state.profile.fft_bin_centres else 0.0
+            fs = profile.rates[rate] / 1e6
+            half_bin = fs / (2 * nfft) if profile.fft_bin_centres else 0.0
             return measurement.key == (centre - fs / 2 - half_bin, centre + fs / 2 - half_bin,
                                        kind, gain, bandwidth, nfft, navg)
         return False
@@ -2174,7 +2175,7 @@ class App(WorkspaceViews):
             spec = None
         waiting = ""
         if spec is not None and not self._measurement_applies(
-                measurement, mode, band, centre, gain, bandwidth, rate, nfft, navg, continuous):
+                measurement, profile, mode, band, centre, gain, bandwidth, rate, nfft, navg, continuous):
             spec = None
             if mode in ("PANO", "WIFI"):
                 pano = pano_peak = None
@@ -2184,7 +2185,7 @@ class App(WorkspaceViews):
             waiting = "settings changed; Space resumes acquisition" if paused else "waiting for a spectrum with the new settings..."
         if spec is not None:
             kind = "pano" if mode in ("PANO", "WIFI") else mode.lower() if mode in AUDIO_MODES else ("cont" if continuous else "snap")
-            self._update_measure(spec, sf0, sf1, aps, gen, kind, measurement)
+            self._update_measure(spec, sf0, sf1, aps, gen, kind, measurement, profile)
         else:
             self.signals = []
             self.channels = []
@@ -2377,7 +2378,7 @@ class App(WorkspaceViews):
                 for offset, line in enumerate(status_lines):
                     scr.put(ix + 1, iy + offset, line, theme.YELLOW if fm_seeking else theme.CYAN, maxw=iw - 2)
                 iy, ih = iy + len(status_lines), ih - len(status_lines)
-            self._draw_spectrum_area(ix, iy, iw, ih, mode, band, pano, pano_peak, live, live_peak,
+            self._draw_spectrum_area(ix, iy, iw, ih, profile, mode, band, pano, pano_peak, live, live_peak,
                                      pano_f0, pano_f1, live_f0, live_f1, wf_row, aps,
                                      centre, peak_hold, connected, err, acquisition, wf_acquired_at, waiting,
                                      row_current=(spec is not None and measurement is not None and
@@ -2513,7 +2514,7 @@ class App(WorkspaceViews):
             self._wifi_selected = identities[0] if identities else None
             self._wifi_scroll = 0
 
-    def _draw_spectrum_area(self, x, y, w, h, mode, band, pano, pano_peak, live, live_peak,
+    def _draw_spectrum_area(self, x, y, w, h, profile, mode, band, pano, pano_peak, live, live_peak,
                             pano_f0, pano_f1, live_f0, live_f1, wf_row, aps,
                             centre, peak_hold, connected, err, acquisition, acquired_at=None, waiting="",
                             row_current=False, visible=True):
@@ -2612,14 +2613,14 @@ class App(WorkspaceViews):
                     scr, x, y + 1, w, h - 1, data, self.wf, lo, hi, f0, f1,
                     cursor_mhz=cursor, peak=pk, markers=[*carrier_markers, *markers],
                     marks=[p.mhz for p in self.signals[:measure.AXIS_MARKS]],
-                    frequency_digits=self.state.profile.frequency_digits, now=now,
+                    frequency_digits=profile.frequency_digits, now=now,
                     reference_mhz=reference)
             else:
                 cols = widgets.resample_max(data, plot_w)
                 peak_cols = widgets.resample_max(pk, plot_w) if pk is not None else None
                 widgets.draw_spectrum(scr, x, y, w, spec_h, cols, lo, hi, f0, f1, peak_cols, cursor, markers,
                                       marks=[p.mhz for p in self.signals[:measure.AXIS_MARKS]],
-                                      frequency_digits=self.state.profile.frequency_digits,
+                                      frequency_digits=profile.frequency_digits,
                                       priority_markers=carrier_markers, reference_mhz=reference)
             if f1 > f0 and len(data) and f0 <= cursor <= f1:
                 # The displayed bars max-hold whole frequency intervals. The
@@ -2627,7 +2628,7 @@ class App(WorkspaceViews):
                 # that happens to share its screen column.
                 i = spectrum_view.source_bin(len(data), (cursor - f0) / (f1 - f0))
                 if np.isfinite(data[i]):
-                    readout = "%s %+.0f dB" % (widgets.fmt_mhz(cursor, max(1, self.state.profile.frequency_digits)), data[i])
+                    readout = "%s %+.0f dB" % (widgets.fmt_mhz(cursor, max(1, profile.frequency_digits)), data[i])
                     if pk is not None and i < len(pk) and np.isfinite(pk[i]):
                         readout += "  pk %+.0f" % pk[i]
                     if reference is not None and f0 <= reference <= f1:
@@ -2636,7 +2637,7 @@ class App(WorkspaceViews):
                         if np.isfinite(data[j]):
                             readout += "  Δ %s %+.0f dB" % (widgets.fmt_delta(cursor - reference), data[i] - data[j])
             elif f1 > f0 and not (f0 <= cursor <= f1):
-                readout = "%s outside" % widgets.fmt_mhz(cursor, max(1, self.state.profile.frequency_digits))
+                readout = "%s outside" % widgets.fmt_mhz(cursor, max(1, profile.frequency_digits))
             if isometric and f1 > f0 and f0 <= cursor <= f1:
                 # The strongest level the displayed history holds at the
                 # cursor's source bin, and how long ago it was acquired.
@@ -2660,7 +2661,7 @@ class App(WorkspaceViews):
         scr.put(x + 2, wf_y - 1, label, theme.TITLE, None, True, maxw=w - 2)
         if readout and x + 2 + len(label) + 2 < x + w - len(readout) - 1:
             scr.put(x + w - len(readout) - 1, wf_y - 1, readout, theme.VALUE, None, True)
-        self._draw_bw_key(x, wf_y - 1, w, label, readout)
+        self._draw_bw_key(x, wf_y - 1, w, label, readout, profile)
         if wf_h > 0:
             self.wf.draw(scr, x + 6, wf_y, plot_w, wf_h, lo, hi)
             # Ages are the rows on screen. An empty waterfall does not claim
@@ -2698,7 +2699,7 @@ class App(WorkspaceViews):
             return ""
         return clean_text(best, 16)
 
-    def _update_measure(self, db, f0, f1, aps, generation, kind, measurement):
+    def _update_measure(self, db, f0, f1, aps, generation, kind, measurement, profile):
         """Detect visible peaks once; acquisition owns floor and occupancy."""
         self._visible_meas_key = measurement.key if measurement is not None else None
         if db is None or len(db) < 5 or not (f1 > f0):
@@ -2726,7 +2727,7 @@ class App(WorkspaceViews):
         floor = measurement.floor_db if measurement is not None else measure.noise_floor_db(sample)
         now = time.monotonic()
         history = self._spectrum_history(key, n, now)
-        labelled = carriers.label_peaks(db, f0, f1, floor, rtl=self.state.profile.key == "aiov2",
+        labelled = carriers.label_peaks(db, f0, f1, floor, rtl=profile.key == "aiov2",
                                         history=history, now=now)
         self.signals = [replace(item.peak, near=self._near_ap(item.peak.mhz, aps), hint=item.hint)
                         for item in labelled]
@@ -2750,9 +2751,9 @@ class App(WorkspaceViews):
         history = measure.RowHistory(rows, times, now, measure.ACTIVITY_WINDOW_S)
         return history if history.finite is not None else None
 
-    def _draw_bw_key(self, x, y, w, label, readout):
+    def _draw_bw_key(self, x, y, w, label, readout, profile):
         """20/40/80/160 colour key, centred in whatever the separator has spare."""
-        if not self.show_labels or self.state.profile.key == "aiov2":
+        if not self.show_labels or profile.key == "aiov2":
             return
         parts = (("20", theme.LIME), ("40", theme.YELLOW), ("80", theme.ORANGE), ("160", theme.PINK))
         prefix = "bw "
@@ -2853,7 +2854,6 @@ class App(WorkspaceViews):
     def run(self, frames: Optional[int] = None, dump: Optional[str] = None, fps: float = 12.0, survey: bool = False):
         with ExitStack() as cleanup:
             self._running = True
-            self._ensure_gps()
             cleanup.callback(self.badge.close)      # the radio goes back to what it was doing
             cleanup.callback(self.elrs_link.close)
             cleanup.callback(self._close_gps)
@@ -2862,6 +2862,7 @@ class App(WorkspaceViews):
                 cleanup.callback(self.aircraft_log.close)
             if self._owned_output is not None:
                 cleanup.callback(self._owned_output.close)
+            self._ensure_gps()
             if self.video_port is not None:
                 from .video_bridge import VideoBridge
 
@@ -2950,10 +2951,11 @@ class App(WorkspaceViews):
                     if frames is not None and self.frame >= frames:
                         break
             finally:
-                if self.panel is not None:
-                    self.panel.close("shutdown")
-                self._aircraft_audio.cancel()
-                self.engine.post("quit")
+                with ExitStack() as shutdown:
+                    shutdown.callback(self.engine.post, "quit")
+                    shutdown.callback(self._aircraft_audio.cancel)
+                    if self.panel is not None:
+                        self.panel.close("shutdown")
                 if dump:
                     with open(dump, "w") as f:
                         f.write(self.scr.dump_text())

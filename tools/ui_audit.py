@@ -53,7 +53,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from hog import screen, theme  # noqa: E402
 from hog.aircraft import Snapshot as AircraftSnapshot  # noqa: E402
 from hog.app import App  # noqa: E402
-from hog.engine import configure_start  # noqa: E402
+from hog.engine import AUDIO_MODES, SIDEBAND_MODES, VOICE_MODES, configure_start  # noqa: E402
 from hog.measure import SpectrumMeasurement  # noqa: E402
 from hog.mediatek import MEDIATEK_PROFILE  # noqa: E402
 from hog.power import BatteryStatus  # noqa: E402
@@ -70,7 +70,8 @@ SAMPLES = 14             # distinct samples kept per call site in the report
 PROFILES = {"c5": C5_PROFILE, "c5w": C5_PROFILE, "aio": AIOV2_PROFILE, "aiow": AIOV2_PROFILE,
             "ac": AC1200_PROFILE, "acm": AC1200_MONITOR_PROFILE, "mt": MEDIATEK_PROFILE}
 MAIN = ("c5/PANO", "c5/LIVE", "c5/BLE", "c5/WIFI", "c5w/LIVE",
-        "aio/PANO", "aio/LIVE", "aio/FM", "aio/NFM", "aio/AM", "aio/ADSB", "aio/ADSB/rx", "aiow/LIVE", "aiow/ADSB",
+        "aio/PANO", "aio/LIVE", *("aio/" + mode for mode in AUDIO_MODES),
+        "aio/ADSB", "aio/ADSB/rx", "aiow/LIVE", "aiow/ADSB",
         "ac/WIFI", "ac/BLE", "acm/WIFI", "acm/WIFI/stations", "acm/WIFI/handshakes", "acm/BLE",
         "mt/PANO", "mt/LIVE", "mt/WIFI", "mt/BLE")
 PANELS = {
@@ -86,7 +87,7 @@ PANELS = {
 PANEL_MODE = {"c5": "LIVE", "c5w": "LIVE", "aio": "LIVE", "aiow": "LIVE", "ac": "WIFI", "acm": "WIFI", "mt": "LIVE"}
 SWEEP_PANELS = (("aiow", "aps"), ("acm", "radio"), ("mt", "radio"), ("c5", "features"), ("aio", "help"),
                 ("c5", "vtx"), ("aio", "radio"), ("ac", "survey"))
-SPECTRUM_MODES = ("PANO", "LIVE", "FM", "NFM", "AM")
+SPECTRUM_MODES = ("PANO", "LIVE", *AUDIO_MODES)
 WORKSPACES = ("acm/WIFI", "acm/WIFI/stations", "acm/WIFI/handshakes", "acm/BLE", "ac/WIFI", "ac/BLE", "mt/WIFI")
 NOTICE = "A fairly long notice that explains what just happened and why it matters to the operator right now"
 ALERT = "EMERGENCY ABC103: squawk 7700 (emergency)"
@@ -375,7 +376,7 @@ def _spectrum(state, with_aps):
         s.pano_measurement = SpectrumMeasurement((s.pano_f0, s.pano_f1, "pano", s.gain, s.bandwidth), now, -78.0, ())
         s.wf_acc, s.wf_acquired_at = data.copy(), now
     else:
-        audio = s.mode in ("FM", "NFM", "AM")
+        audio = s.mode in AUDIO_MODES
         span = s.profile.rates[0 if audio else s.rate] / 1e6
         half_bin = span / (2 * s.nfft) if s.profile.fft_bin_centres else 0.0
         centre = round(s.centre_mhz - 0.25, 6) if audio else s.centre_mhz
@@ -401,6 +402,8 @@ def make(kind, size):
     s = app.state
     s.profile = profile
     configure_start(s, profile.default_band, mode)
+    if mode in SIDEBAND_MODES:
+        s.centre_mhz = 7.1
     s.connected, s.device, s.fw = True, "Fixture receiver on /dev/ttyACM0", "fixture-firmware-v1.2.3"
     s.frames_per_s, s.bytes_per_s, s.temperature, s.sweeps_per_s = 25, 123456, 41.5, 3.2
     app._battery.snapshot = lambda: BatteryStatus(73, 4.2, "Discharging", True)
@@ -440,9 +443,11 @@ def make(kind, size):
         _spectrum(s, with_aps=prof in ("c5", "mt") and mode in ("PANO", "WIFI", "LIVE"))
     if mode == "FM":
         s.fm_status, s.fm_snr_db = "Playing 48 kHz mono", 31.2
-    if mode in ("NFM", "AM"):
+    if mode in VOICE_MODES:
         s.fm_status, s.fm_snr_db, s.voice_squelch_open = "Squelch open - playing", 18.4, True
-        s.rf_afc_hz, s.voice_tone_hz = -420.0, 88.5
+        s.rf_afc_hz = -420.0
+    if mode == "NFM":
+        s.voice_tone_hz = 88.5
     if mode == "BLE" and prof in ("c5", "c5w"):
         now = time.time()
         s.ble_devices = {i: {"addr": "c0:ff:ee:00:00:%02x" % i, "type": "ADV_NONCONN_IND", "rssi": -30.0 - 2 * i,

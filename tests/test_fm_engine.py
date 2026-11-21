@@ -522,6 +522,21 @@ class FMEngineTests(unittest.TestCase):
         self.assertEqual([call.args for call in e.radio.bandwidth.call_args_list],
                          [(1_700_000,), (0,), (0,), (1_700_000,)])
 
+    def test_rejected_manual_filter_allows_acquisition_to_resume_on_auto(self):
+        for deferred in (False, True):
+            with self.subTest(deferred=deferred):
+                e = self.engine()
+                e.radio.bandwidth.side_effect = [HogError("unsupported manual filter"), None]
+                e._needs_sync = deferred
+                e._apply("control", ("b",))
+                if deferred:
+                    e._needs_sync = False
+                    e._apply_deferred()
+                self.assertEqual(e.state.bandwidth, 0)
+                e._fm_once()
+                self.assertEqual(e.radio.bandwidth.call_args_list[-1].args, (0,))
+                self.output.write.assert_called_once()
+
     def test_seek_and_mode_commands_resolve_in_queue_order(self):
         e = self.engine(mode="PANO", centre_mhz=98)
         e.post("mode", "FM")

@@ -69,9 +69,11 @@ class Client:
         self._device_at = None
 
     def start(self):
-        if self._thread is None and not self._stop.is_set():
-            self._thread = threading.Thread(target=self._run, name="hog-gpsd", daemon=True)
-            self._thread.start()
+        with self._lock:
+            if self._thread is None and not self._stop.is_set():
+                thread = threading.Thread(target=self._run, name="hog-gpsd", daemon=True)
+                thread.start()
+                self._thread = thread
 
     def close(self):
         self._stop.set()

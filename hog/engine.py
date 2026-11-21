@@ -1732,7 +1732,8 @@ class Engine(threading.Thread):
                         self._rx_dirty = True
                         self._aio_bandwidth_hz = None
                         return True
-                    self._ensure_aio_bandwidth()
+                    if r is not None:
+                        self._ensure_aio_bandwidth()
                     return False
                 if s.mode in (*AUDIO_MODES, "ADSB") and value == s.bandwidth:
                     return False
@@ -1902,9 +1903,9 @@ class Engine(threading.Thread):
                 value = int(bandwidth)
                 if self.state.profile.key == "aiov2":
                     value = aio_programmed_bandwidth(self.state.mode, value)
-                self.radio.bandwidth(value)
-                if self.state.profile.key == "aiov2":
-                    self._aio_bandwidth_hz = value
+                    self._write_aio_bandwidth(value)
+                else:
+                    self.radio.bandwidth(value)
         except (HogTimeout, HogProtocolError, OSError):
             self._rx_dirty = True
             if self.state.profile.key == "aiov2":
@@ -1925,8 +1926,22 @@ class Engine(threading.Thread):
         value = aio_programmed_bandwidth(s.mode, s.bandwidth)
         if value == self._aio_bandwidth_hz:
             return
-        self.radio.bandwidth(int(value))
-        self._aio_bandwidth_hz = int(value)
+        self._write_aio_bandwidth(value)
+
+    def _write_aio_bandwidth(self, value):
+        try:
+            self.radio.bandwidth(value)
+        except (HogTimeout, HogProtocolError):
+            raise  # Preserve the requested setting for resynchronization.
+        except HogError:
+            if value:
+                # Some librtlsdr builds support only the automatic filter.
+                # Do not retry a rejected manual filter on every acquisition.
+                with self.lock:
+                    self.state.bandwidth = 0
+                self._aio_bandwidth_hz = None
+            raise
+        self._aio_bandwidth_hz = value
 
     def _apply_deferred(self):
         """Send what arrived while a stream was running. Errors go to the
@@ -1956,7 +1971,7 @@ class Engine(threading.Thread):
             with self.lock:
                 gain, bandwidth = self.state.gain, self.state.bandwidth
             self._restore_receiver(gain, bandwidth)
-            shown = (aio_programmed_bandwidth(self.state.mode, bandwidth)
+            shown = (aio_programmed_bandwidth(self.state.mode, self.state.bandwidth)
                      if self.state.profile.key == "aiov2" else bandwidth)
             label = bandwidth_text(self.state.profile, shown) if self.state.profile.key == "aiov2" else shown or "auto"
             self.log("gain %s, bw %s" % ("AGC" if gain is None else gain, label))

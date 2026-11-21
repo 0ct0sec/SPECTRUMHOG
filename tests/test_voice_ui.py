@@ -45,6 +45,13 @@ class VoiceUITests(unittest.TestCase):
         self.assertEqual(s.mode, "FM")
         self.assertTrue(s.fm_seeking)
 
+    def test_seek_leaves_pending_keyboard_input_in_sideband_mode(self):
+        for mode in ("USB", "LSB", "CW"):
+            self.app.state.mode = mode
+            self.app.handle_key("j")
+            self.assertEqual(self.app._input_mode(), mode)
+            self.app.engine._drain_cmds()
+
     def test_nfm_status_shows_the_ctcss_tone_and_then_the_last_one(self):
         s = self.app.state
         s.connected, s.mode = True, "NFM"

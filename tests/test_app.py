@@ -131,6 +131,29 @@ class AppTests(unittest.TestCase):
             app.run(frames=1)
         self.assert_stopped(app)
 
+    def test_failed_panel_cleanup_still_stops_the_engine(self):
+        app = self.app()
+        app.engine = Mock()
+        app.draw = Mock()
+        app.panel = Mock()
+        app.panel.close.side_effect = OSError("panel cleanup")
+        with self.assertRaisesRegex(OSError, "panel cleanup"):
+            app.run(frames=1)
+        app.engine.post.assert_called_once_with("quit")
+        app.engine.join.assert_called_once_with(timeout=3.0)
+
+    def test_failed_gps_worker_start_releases_session_resources(self):
+        app = self.app()
+        app.state.profile = AIOV2_PROFILE
+        app.gps_endpoint = ("localhost", 2947)
+        app.engine = Mock()
+        with patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            with self.assertRaisesRegex(RuntimeError, "can't start new thread"):
+                app.run(frames=1)
+        self.assertFalse(app._running)
+        self.assertTrue(app.scr.out.closed)
+        app.engine.start.assert_not_called()
+
     def test_headless_run_closes_its_owned_output(self):
         app = self.app()
         app.engine = Mock()

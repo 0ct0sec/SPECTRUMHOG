@@ -30,9 +30,11 @@ while hog's own network is not on the air:
 Options combine: --wifi NAME --country PL --run installs, pairs, configures and starts.
 """
 import argparse
+import ast
 import base64
 import getpass
 import hashlib
+import json
 import os
 import re
 import sys
@@ -63,15 +65,15 @@ class Repl:
         self.port = port
 
     def _read_until(self, ending, timeout):
-        data = b""
+        data = bytearray()
         deadline = time.monotonic() + timeout
         while not data.endswith(ending):
+            if time.monotonic() >= deadline:
+                raise BadgeError("the badge did not answer before the timeout")
             chunk = self.port.read(1)
             if chunk:
-                data += chunk
-            elif time.monotonic() > deadline:
-                raise BadgeError("the badge did not answer (%r so far)" % data[-60:])
-        return data
+                data.extend(chunk)
+        return bytes(data)
 
     def _write(self, data):
         try:
@@ -118,13 +120,16 @@ def find_port():
 
 
 def put(repl, path, data):
-    """Write a file in small pieces and compare its hash with ours."""
-    repl.run("import binascii\nf=open(%r,'wb')" % path)
+    """Replace the installed file only after the staged copy verifies."""
+    staged = path + ".new"
+    repl.run("import binascii,os\nf=open(%r,'wb')" % staged)
     for start in range(0, len(data), CHUNK):
         repl.run("f.write(binascii.a2b_base64(%r))" % base64.b64encode(data[start:start + CHUNK]).decode("ascii"))
     repl.run("f.close()")
-    if digest(repl, path) != hashlib.sha256(data).hexdigest():
+    if digest(repl, staged) != hashlib.sha256(data).hexdigest():
+        repl.run("os.remove(%r)" % staged)
         raise BadgeError("%s on the badge differs from what was sent" % path)
+    repl.run("os.rename(%r,%r)" % (staged, path))
 
 
 def digest(repl, path):
@@ -136,19 +141,19 @@ def digest(repl, path):
 
 
 def read_text(repl, path):
-    text = repl.run("try:\n print(open(%r).read(),end='')\nexcept OSError:\n pass" % path)
+    text = repl.run("try:\n f=open(%r)\nexcept OSError as e:\n if e.args[0]!=2: raise\n"
+                    "else:\n try:\n  print(f.read(),end='')\n finally:\n  f.close()" % path)
     return text.replace("\r\n", "\n")
 
 
 def set_config(text, values):
     """WIFI_CONFIG.py with the given NAME = "value" lines set; other lines stay."""
-    lines = text.splitlines()
+    lines = text.removesuffix("\n").split("\n") if text else []
     for name, value in values.items():
-        line = "%s = %s" % (name, value if isinstance(value, int) else '"%s"' % str(value).replace("\\", "\\\\")
-                            .replace('"', '\\"'))
-        pattern = re.compile(r"^\s*%s\s*=" % re.escape(name))
-        for index, existing in enumerate(lines):
-            if pattern.match(existing):
+        line = "%s = %s" % (name, json.dumps(value, ensure_ascii=False))
+        pattern = re.compile(r"^%s\s*=(?!=)" % re.escape(name))
+        for index in reversed(range(len(lines))):
+            if pattern.match(lines[index]):
                 lines[index] = line
                 break
         else:
@@ -157,8 +162,16 @@ def set_config(text, values):
 
 
 def config_value(text, name):
-    match = re.search(r'^\s*%s\s*=\s*["\']?([^"\'\n#]*)' % re.escape(name), text, re.MULTILINE)
-    return match.group(1).strip() if match else ""
+    pattern = re.compile(r"^%s\s*=(?!=)(.*)$" % re.escape(name))
+    for line in reversed(text.split("\n")):
+        match = pattern.match(line)
+        if match:
+            try:
+                value = ast.literal_eval(match[1].strip())
+            except (ValueError, SyntaxError):
+                return ""
+            return str(value) if type(value) in (str, int) else ""
+    return ""
 
 
 def pairing(network):

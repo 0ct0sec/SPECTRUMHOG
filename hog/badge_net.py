@@ -15,13 +15,14 @@ from __future__ import annotations
 
 import ipaddress
 import json
-import os
 import re
 import secrets
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
+
+from . import badge_config
 
 NAME = "hog-badge"                  # the connection's name in NetworkManager
 HOST, BADGE, PREFIX = "10.72.79.1", "10.72.79.2", 24
@@ -61,9 +62,7 @@ class Network:
 
 def config_path() -> Path:
     """The per-user file; relative XDG_CONFIG_HOME values are not valid."""
-    configured = os.environ.get("XDG_CONFIG_HOME", "")
-    base = Path(configured) if configured and Path(configured).is_absolute() else Path.home() / ".config"
-    return base / "spectrumhog" / "badge-network.json"
+    return badge_config.config_path("badge-network.json")
 
 
 def _checked(fields) -> Network:
@@ -93,38 +92,40 @@ def load(path=None) -> Network | None:
     """The network a badge was paired with, or None when none was."""
     path = Path(path or config_path())
     try:
-        text = path.read_text(encoding="utf-8")
+        return _checked(json.loads(path.read_text(encoding="utf-8")))
     except FileNotFoundError:
         return None
     except OSError as exc:
         raise NetworkError("%s: %s" % (path, exc.strerror or exc)) from None
-    try:
-        return _checked(json.loads(text))
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise NetworkError("%s: %s" % (path, exc)) from None
 
 
 def create(path=None) -> Network:
     """A new network with a name and a password of its own, kept for the owner alone."""
-    path = Path(path or config_path())
+    return _create(Path(path or config_path()), replace=True)
+
+
+def _create(path, *, replace):
     network = Network("hog-" + secrets.token_hex(2),
                       "".join(secrets.choice(_PASSWORD_LETTERS) for _ in range(20)))
-    text = json.dumps({"ssid": network.ssid, "psk": network.psk, "host": network.host,
-                       "badge": network.badge, "prefix": network.prefix}, indent=2) + "\n"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_name(path.name + ".new")
-    descriptor = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-        file.write(text)
-    os.chmod(partial, 0o600)                                # also when the file was there before
-    os.replace(partial, path)
+    badge_config.write_json(path, vars(network), replace=replace)
     return network
 
 
 def ensure(path=None) -> tuple[Network, bool]:
     """The network, made now if there was none; and whether it was made now."""
+    path = Path(path or config_path())
     network = load(path)
-    return (network, False) if network is not None else (create(path), True)
+    if network is not None:
+        return network, False
+    try:
+        return _create(path, replace=False), True
+    except FileExistsError:
+        network = load(path)
+        if network is None:
+            raise NetworkError("%s: pairing file unavailable" % path) from None
+        return network, False
 
 
 def interface_argument(text: str) -> str:

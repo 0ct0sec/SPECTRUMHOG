@@ -258,6 +258,9 @@ class BadgeServer(threading.Thread):
             except OSError as exc:
                 self._drop("connection lost (%s)" % (exc.strerror or exc))
                 return False
+            if not sent:
+                self._drop("disconnected")
+                return False
             view = view[sent:]
         badge.last_tx = time.monotonic()
         return True

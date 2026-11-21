@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """python3 -m hog [--radio auto|aiov2|ac1200|mediatek|c5] [--frequency MHz] [--demo]"""
 import argparse
+from contextlib import ExitStack
 import ipaddress
 import math
 import os
@@ -165,6 +166,11 @@ def survey_dwell(text):
 
 
 def main(argv=None):
+    with ExitStack() as startup:
+        return _main(argv, startup)
+
+
+def _main(argv, startup):
     argv = list(sys.argv[1:] if argv is None else argv)
     ap = argparse.ArgumentParser(prog="hog", description="SPECTRUMHOG: AIO v2, C5 and AC1200 receiver workspace for uConsole")
     ap.add_argument("--keys", choices=("c5", "aiov2", "aiov2-wifi", "ac1200", "mediatek"),
@@ -605,6 +611,8 @@ def main(argv=None):
     if a.theme or not headless:
         theme.apply(a.theme or theme.read_saved() or theme.DEFAULT)
     app = App(factory, demo=a.demo, size=a.size, headless=headless)
+    if headless:
+        startup.callback(app.scr.out.close)
     if not headless:
         app.theme_path = theme.saved_path()
     if a.elrs_port or a.elrs_transport is not None:
@@ -621,6 +629,7 @@ def main(argv=None):
             app.aircraft_log = SightingLog(a.aircraft_log).open()
         except HogError as exc:
             ap.error("--aircraft-log: %s" % clean_text(str(exc), 1000))
+        startup.callback(app.aircraft_log.close)
     if listening_channels is not None:
         app.listen_channels = listening_channels
         app.listen_channels_path = listening_channels.path if a.airband_channels is not None else None
@@ -736,10 +745,12 @@ def main(argv=None):
         from .badge_link import settings_path as badge_settings_path
         app.badge.settings_path = badge_settings_path()
     if a.badge is not None:
+        startup.callback(app.badge.close)
         try:
             app.badge.start()
         except OSError as exc:
             ap.error("--badge: cannot listen on port %d: %s" % (a.badge, exc.strerror or exc))
+    startup.pop_all()  # App.run owns these resources once startup succeeds.
     try:
         app.run(frames=a.frames, dump=a.dump, fps=a.fps, survey=a.survey)
     except OSError as exc:

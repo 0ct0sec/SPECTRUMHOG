@@ -5,12 +5,14 @@ Nothing here touches a radio: the network's file lives in a temporary
 directory and NetworkManager is an object that records what it is asked.
 """
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 import os
 import socket
 import stat
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -99,6 +101,19 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
         self.assertEqual(sorted(os.listdir(self.path.parent)), ["badge-network.json"])
 
+    def test_simultaneous_pairings_read_the_same_network(self):
+        make_name = bn.secrets.token_hex
+        ready = threading.Barrier(2)
+
+        def concurrent_name(size):
+            ready.wait(timeout=3)
+            return make_name(size)
+
+        with mock.patch.object(bn.secrets, "token_hex", concurrent_name), ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(bn.ensure, (self.path, self.path)))
+        self.assertEqual(sorted(created for _, created in results), [False, True])
+        self.assertEqual({network for network, _ in results}, {bn.load(self.path)})
+
     def test_the_file_is_found_under_the_users_configuration(self):
         with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": "/somewhere/else"}):
             self.assertEqual(bn.config_path(), Path("/somewhere/else/spectrumhog/badge-network.json"))
@@ -126,6 +141,9 @@ class ConfigTests(unittest.TestCase):
             self.assertIn(reason, str(raised.exception), change)
             self.assertIn("badge-network.json", str(raised.exception))
         self.path.write_text("[1, 2")
+        with self.assertRaises(bn.NetworkError):
+            bn.load(self.path)
+        self.path.write_bytes(b"\xff")
         with self.assertRaises(bn.NetworkError):
             bn.load(self.path)
 

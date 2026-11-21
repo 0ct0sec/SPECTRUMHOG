@@ -1344,6 +1344,33 @@ class FakeBadge:
 class LinkTests(unittest.TestCase):
     """The app on the badge against the server, over the loopback interface."""
 
+    def test_badge_recovers_from_damaged_sleep_state(self):
+        badge = app.Badge(FakeBadge(0, state={"sleep": "invalid"}))
+        self.assertEqual((badge.saved["sleep"], badge.policy["sleep"]), (0, 0))
+
+    def test_badge_finishes_short_socket_writes_and_detects_a_closed_link(self):
+        badge = app.Badge(FakeBadge(0))
+        chunks = []
+
+        def write(view):
+            chunks.append(bytes(view[:2]))
+            return len(chunks[-1])
+
+        badge.sock = mock.Mock(write=write)
+        badge.send(b"hello")
+        self.assertEqual(b"".join(chunks), b"hello")
+        badge.sock.write = lambda view: 0
+        with self.assertRaises(app.LinkError):
+            badge.send(b"hello")
+
+    def test_server_drops_a_link_that_returns_a_zero_length_write(self):
+        badge = mock.Mock()
+        badge.sock.send.side_effect = [0, 5]
+        with mock.patch.object(self.server, "_drop") as drop:
+            self.assertFalse(self.server._send(badge, b"hello"))
+        badge.sock.send.assert_called_once()
+        drop.assert_called_once()
+
     def setUp(self):
         self.patches = [(badge_server, "KEY_SETTLE_S", 0.05), (badge_server, "IDLE_PING_S", 0.3)]
         for owner, name, value in self.patches:
@@ -2650,15 +2677,20 @@ class CommandLineTests(unittest.TestCase):
         self.assertTrue(title(bc.unpack(hal.shown[0][0])).startswith("PANORAMA 2437.000 MHz"))
 
     def test_a_port_in_use_is_reported_before_the_session_starts(self):
+        from hog.app import App
+        host = App(lambda: None, headless=True)
+        self.addCleanup(host.scr.out.close)
         with socket.socket() as sock:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.bind(("", 0))
             sock.listen(1)
             error = io.StringIO()
-            with contextlib.redirect_stderr(error), self.assertRaises(SystemExit) as raised:
+            with mock.patch("hog.app.App", return_value=host), contextlib.redirect_stderr(error), \
+                    self.assertRaises(SystemExit) as raised:
                 main(["--demo", "--frames", "2", "--size", "80x24", "--badge", str(sock.getsockname()[1])])
         self.assertEqual(raised.exception.code, 2)
         self.assertIn("--badge: cannot listen on port", error.getvalue())
+        self.assertTrue(host.scr.out.closed)
         for bad in ("0", "65536", "wifi"):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 main(["--demo", "--frames", "2", "--badge", bad])

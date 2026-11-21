@@ -253,7 +253,8 @@ class Badge:
             self.saved.update(hal.load_state())
         except Exception:  # noqa: BLE001 - a damaged note is the same as none
             pass
-        self.policy["sleep"] = int(self.saved.get("sleep") or 0)
+        minutes = self.saved.get("sleep")
+        self.policy["sleep"] = self.saved["sleep"] = minutes if type(minutes) is int and 0 <= minutes <= 1440 else 0
         self.lost = bool(self.saved.get("lost"))
         self.last_rx = 0
         self.last_key = hal.now()
@@ -321,7 +322,15 @@ class Badge:
 
     def send(self, data):
         try:
-            self.sock.write(data) if hasattr(self.sock, "write") else self.sock.sendall(data)
+            if hasattr(self.sock, "write"):
+                view = memoryview(data)
+                while view:
+                    sent = self.sock.write(view)
+                    if not sent:
+                        raise LinkError("connection closed during send")
+                    view = view[sent:]
+            else:
+                self.sock.sendall(data)
         except OSError as exc:
             raise LinkError("send failed: %s" % exc)
 

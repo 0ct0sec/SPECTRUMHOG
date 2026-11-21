@@ -34,7 +34,7 @@ class RFEngineTests(unittest.TestCase):
         self.blocks = []
         self.reads = []
         tuned = [0.0]
-        engine.radio.set_freq.side_effect = lambda mhz: tuned.__setitem__(0, mhz)
+        engine.radio.set_freq.side_effect = lambda mhz, **kwargs: tuned.__setitem__(0, mhz)
 
         def read(n, rate, **kwargs):
             self.reads.append(kwargs.get("gain"))
@@ -83,6 +83,43 @@ class RFEngineTests(unittest.TestCase):
         e.radio.set_freq.assert_called_once()
         e.radio.sync.assert_called_once()
         self.assertEqual(self.output.write.call_count, 7)
+
+    def test_hf_direct_audio_preserves_tuner_gain_until_the_tuner_returns(self):
+        for mode in ("USB", "LSB", "CW"):
+            with self.subTest(mode=mode):
+                e = self.engine(mode=mode, radio_caps=frozenset({"HF_DIRECT"}))
+                e._fm_once()
+                controller = e._rf_gain
+                original_index = controller.index
+                e._apply("centre", (7.1,))
+                self.blocks = [iq(16)] * 8 + [iq(127, clipped=1000)] * 4
+                for _ in range(12):
+                    e._fm_once()
+                self.assertIs(e._rf_gain, controller)
+                self.assertEqual(controller.index, original_index)
+                self.assertEqual(e.state.rf_gain_index, original_index)
+                self.assertIsNone(e._rf_gain_pending)
+                self.assertEqual(self.reads, [None] * 13)
+                self.assertAlmostEqual(e.state.rf_level_dbfs, 20 * np.log10(127 / 128))
+                e.radio.gain_manual.assert_called_once_with(original_index)
+                # A tuner-path stream resumes the same controller and can
+                # lower its gain when that tuner's samples really clip.
+                e._apply("centre", (145.0,))
+                self.blocks = [iq(127, clipped=1000), iq(60)]
+                e._fm_once()
+                self.assertLess(e.state.rf_gain_index, original_index)
+                pending = e._rf_gain_pending
+                e._fm_once()
+                self.assertEqual(self.reads[-1], pending)
+
+    def test_hf_upconverter_audio_still_adjusts_tuner_gain(self):
+        e = self.engine(mode="USB", centre_mhz=7.1)
+        self.blocks = [iq(127, clipped=1000), iq(60)]
+        e._fm_once()
+        self.assertLess(e.state.rf_gain_index, 16)
+        pending = e._rf_gain_pending
+        e._fm_once()
+        self.assertEqual(self.reads[-1], pending)
 
     def test_clipping_lowers_the_gain_and_manual_steps_start_from_the_automatic_index(self):
         e = self.engine()

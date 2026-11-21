@@ -183,6 +183,11 @@ class VoiceEngineTests(unittest.TestCase):
         e._apply("tune", (28.9,))
         self.assertEqual(e.state.centre_mhz, 7.0)
         self.assertIn("28.8", e.state.error)
+        # The hardware's 1 Hz rounding must not turn an accepted dial into
+        # a path-gap frequency after validation.
+        e._apply("tune", (28.7999999,))
+        self.assertEqual(e.state.centre_mhz, 7.0)
+        self.assertIn("28.8", e.state.error)
         e._apply("centre", (28.799999,))
         self.assertEqual(e.state.centre_mhz, 28.799999)
         e._apply("control", ("RIGHT",))

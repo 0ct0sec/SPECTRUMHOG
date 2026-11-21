@@ -26,7 +26,7 @@ from .bluetooth import quiet_seconds as bluetooth_quiet_seconds
 from .wifi_monitor import bad_checksum_text
 from .workspace_views import WorkspaceViews, age_text, bw_colours, fit_clauses, join_fit
 from .engine import (AUDIO_MODES, BLE_ADV, Engine, SIDEBAND_MODES, State, VOICE_MAX_MHZ, VOICE_MIN_MHZ,
-                     VOICE_MODES, WIFI24, continuous_params, rx_tunable)
+                     VOICE_MODES, WIFI24, continuous_params, rx_tunable, voice_tune_error, voice_tune_ok)
 from .proto import clean_text
 from .radios import aio_direct_sampling, aio_filter_diagnostics, aio_programmed_bandwidth, bandwidth_text
 from .screen import Screen
@@ -1399,6 +1399,17 @@ class App(WorkspaceViews):
         if not supports(profile, mhz):
             self.say("%s is outside the receiver" % widgets.fmt_mhz(mhz, profile.frequency_digits))
             return False
+        # Listening keeps its mode on this receiver. Reject its narrower
+        # range while the entry is still editable, including a rounded dial
+        # that lands in the HF path gap. A different receiver opens LIVE.
+        mode = self._input_mode()
+        if destination.key == source_key:
+            if mode == "FM" and not 88 <= mhz <= 108:
+                self.say("FM audio tunes 88 to 108 MHz")
+                return False
+            if mode in VOICE_MODES and not voice_tune_ok(mode, mhz):
+                self.say(voice_tune_error(mode))
+                return False
         # Resolve the mode and band after earlier input queued this frame.
         done = self.engine.post("tune", mhz)
         if destination.key != source_key:

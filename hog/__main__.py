@@ -228,8 +228,10 @@ def main(argv=None):
                     help="receiver longitude for aircraft range/bearing; requires --receiver-lat (AIO v2 only)")
     gps = ap.add_mutually_exclusive_group()
     gps.add_argument("--gpsd", type=gpsd_endpoint, metavar="HOST:PORT",
-                     help="aircraft GPS service (AIO v2; default: 127.0.0.1:2947; manual coordinates take precedence)")
-    gps.add_argument("--no-gps", action="store_true", help="disable the aircraft gpsd watcher (AIO v2)")
+                     help="GPS service for aircraft views and capture positions (AIO v2; default: 127.0.0.1:2947; "
+                          "manual coordinates override aircraft views only)")
+    gps.add_argument("--no-gps", action="store_true",
+                     help="disable gpsd for aircraft views and capture positions (AIO v2)")
     ap.add_argument("--demo", action="store_true", help="synthetic radio, no hardware")
     ap.add_argument("--frames", type=positive_int, metavar="N", help="draw N frames without a terminal, then exit (N > 0)")
     ap.add_argument("--dump", type=path_argument, help="write the last frame as text")
@@ -238,9 +240,11 @@ def main(argv=None):
     ap.add_argument("--theme", choices=theme.NAMES,
                     help="colour theme for this run (default: the theme last chosen with F9, else %s)" % theme.DEFAULT)
     ap.add_argument("--mode", choices=list(MODE_CHOICES),
-                    help="initial mode; WIFI selects AC1200; AIO v2: FM, NFM/AM, ADSB (needs readsb); default: PANO, LIVE with --frequency, or WIFI on AC1200")
+                    help="initial mode; WIFI selects AC1200; AIO v2: FM, NFM/AM, USB/LSB/CW, ADSB (needs readsb); "
+                         "default: PANO, LIVE with --frequency, or WIFI on AC1200")
     ap.add_argument("--squelch", type=squelch_db, metavar="DB",
-                    help="AM/NFM and aircraft airband squelch threshold, 0-40 dB; 0 opens audio (default: 8)")
+                    help="AM/NFM, USB/LSB/CW and aircraft airband squelch threshold, 0-40 dB; "
+                         "0 opens audio (default: 8)")
     ap.add_argument("--airband", type=frequency_mhz, metavar="MHz",
                     help="aircraft-mode listening channel, AM voice 29.05-1740 MHz, opened with L "
                          "(AIO v2 only; default: 121.5)")
@@ -520,7 +524,7 @@ def main(argv=None):
         low = 0.35 if mode in ("USB", "LSB", "CW") else 29.05
         if not low <= a.frequency <= 1740:
             ap.error("--frequency must be %.2f-1740 MHz with --mode %s" % (low, mode))
-        if mode in ("USB", "LSB", "CW") and 28.8 <= a.frequency < 29.05:
+        if mode in ("USB", "LSB", "CW") and 28.8 <= round(a.frequency, profile.frequency_digits) < 29.05:
             ap.error("--frequency from 28.8 up to 29.05 MHz is not used for %s; "
                      "the LO offset would change the HF path" % mode)
     if a.squelch is not None and mode not in ("NFM", "AM", "USB", "LSB", "CW", "ADSB"):

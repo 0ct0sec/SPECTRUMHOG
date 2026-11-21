@@ -46,11 +46,12 @@ class FMUITests(unittest.TestCase):
 
     def test_fm_tuning_rejects_other_bands_and_accepts_decimal_mhz(self):
         self.app.state.mode = "FM"
-        self.app._tune_mhz(145.5)
-        self.app.engine._drain_cmds()
+        self.assertFalse(self.app._tune_mhz(145.5))
+        self.assertTrue(self.app.engine.cmds.empty())
         self.assertEqual(self.app.state.centre_mhz, 98.0)
-        self.assertIn("88 to 108 MHz", self.app.state.error)
-        self.app._tune_mhz(99.7)
+        self.app.draw()
+        self.assertIn("88 to 108 MHz", self.app.scr.dump_text())
+        self.assertTrue(self.app._tune_mhz(99.7))
         self.assertEqual(self.app.engine.cmds.get_nowait(), ("tune", (99.7,)))
 
     def test_buffered_leave_fm_then_type_another_band_uses_the_queued_mode(self):

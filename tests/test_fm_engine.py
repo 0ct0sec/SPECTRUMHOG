@@ -1,13 +1,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """FM station seek and audio lifecycle without USB or a sound device."""
+import contextlib
 from dataclasses import replace
+from pathlib import Path
+import tempfile
 import threading
 import unittest
 from unittest.mock import Mock, patch
+import wave
 
 import numpy as np
 
-from hog import fm
+from hog import fm, gps
 from hog.engine import Engine, State
 from hog.proto import Capture, HogError, HogTimeout
 from hog.radios import AIOV2_PROFILE
@@ -133,6 +137,39 @@ class FMEngineTests(unittest.TestCase):
         e._apply("tune", (125.5,))
         self.assertEqual((e.state.mode, e.state.centre_mhz), ("FM", 101.7))
         self.assertIn("88 to 108", e.state.error)
+
+    def test_wav_note_uses_the_fix_at_close_and_gps_failure_preserves_audio(self):
+        fix = gps.Fix(52.2296756, 21.0122287, 3, 100.0)
+        for label, position, failure in (("fresh", fix, None), ("missing", None, None),
+                                         ("failed", None, RuntimeError("gpsd disconnected"))):
+            with self.subTest(position=label):
+                e = self.engine(audio_record=True)
+                e.gps_status = Mock(return_value=None)
+                with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory):
+                    e._fm_once()
+                    e.gps_status.assert_not_called()
+                    e.gps_status.return_value = position
+                    e.gps_status.side_effect = failure
+                    e._apply("audio_record", (False,))
+                    path = Path(e.state.last_capture)
+                    blob = path.read_bytes()
+                    with wave.open(str(path), "rb") as recorded:
+                        self.assertEqual(recorded.getnframes(), 4800)
+                        self.assertEqual(recorded.readframes(4800), bytes(4800 * 2))
+                    e._fm_once()
+                e.gps_status.assert_called_once_with()
+                self.assertIn(b"ICMT", blob)
+                self.assertIn(b"Timestamp clock: host local time, used in the filename.", blob)
+                if position is not None:
+                    self.assertIn(b"latitude 52.229676, longitude 21.012229 (3D)", blob)
+                else:
+                    self.assertIn(b"GPS fix: unavailable.", blob)
+                self.assertEqual(e.state.error, "")
+                self.assertEqual(self.output.write.call_count, 2)
+                self.assertIsNone(e._recorder)
+                if failure is not None:
+                    self.assertIn("GPS fix unavailable for this capture: gpsd disconnected",
+                                  "\n".join(e.state.log))
 
     def test_c5_rejects_audio_and_seek_without_radio_commands(self):
         e = Engine(lambda: None, State(), threading.Lock())

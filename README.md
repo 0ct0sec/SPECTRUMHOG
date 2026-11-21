@@ -59,7 +59,7 @@ USB devices; each tuned receiver opens only when selected:
 | --- | --- |
 | AC1200 Wi-Fi survey | `sudo apt install iw`; working `mt7921u` driver and scan privileges ([setup below](#ac1200-wi-fi-survey)) |
 | AIO v2 spectra and I/Q capture | `sudo apt install librtlsdr0` |
-| FM, AM/NFM or aircraft cue playback | `sudo apt install alsa-utils` for `aplay` |
+| FM, AM/NFM, USB/LSB/CW or aircraft cue playback | `sudo apt install alsa-utils` for `aplay` |
 | Airband speech-follow scan | Optional `webrtcvad-wheels` in the Python environment running hog; [setup below](#airband-speech-follow) |
 | Aircraft decoding | [wiedehopf/readsb on `PATH`](#aircraft-and-airband) |
 | Aircraft GPS position | A working [gpsd service and receiver fix](#aircraft-map-and-rewind); manual coordinates also work |
@@ -145,6 +145,8 @@ aircraft and airband modes described below:
   data channel.
 * **AM and NFM voice** with squelch, automatic frequency correction, noise
   reduction and CTCSS tone detection.
+* **USB, LSB and CW audio**, including HF direct sampling, with squelch and
+  noise reduction. These modes keep a fixed frequency offset.
 * **Audio recording** of any listening mode to WAV files.
 
 With the C5 receiver:
@@ -662,9 +664,10 @@ Serials are quoted so surrounding spaces remain visible; use `--device N`
 for serials displayed with escaped characters.
 
 `--ppm N` applies a whole-number frequency correction from -1000 to 1000 ppm
-through `librtlsdr` (default: 0). The audio modes measure the residual error
-themselves from the carriers they receive and correct each voice channel
-digitally (see [automatic RF](#automatic-rf-gain-frequency-and-noise)); the
+through `librtlsdr` (default: 0). FM, AM and NFM measure the residual error
+from received carriers; AM and NFM correct each channel digitally
+(see [automatic RF](#automatic-rf-gain-frequency-and-noise)). USB, LSB and CW
+use the learned correction without tracking a carrier. The
 `i` diagnostics panel reports that estimate and the `--ppm` value that would
 centre the receiver. For example, after substituting your serial and the
 reported correction:
@@ -681,10 +684,11 @@ frequencies; the driver applies the correction to the receiver clocks.
 ### Automatic RF: gain, frequency and noise
 
 With the gain left on `a` (automatic, the default), hog runs its own gain
-loop on every continuous AIO stream: broadcast FM, AM/NFM voice, airband
-listening and 1090 MHz aircraft decoding. Each 100 ms block's peak and
-clipped sample count set the tuner gain so the 8-bit ADC keeps a few dB of
-headroom: the gain rises by about 2 dB after half a second with more than
+loop on continuous AIO tuner streams: broadcast FM, AM/NFM, USB/LSB/CW,
+airband listening and 1090 MHz aircraft decoding. HF direct sampling
+bypasses the tuner and leaves its remembered gain unchanged. Each 100 ms
+block's peak and clipped sample count set the tuner gain so the 8-bit ADC
+keeps a few dB of headroom: the gain rises by about 2 dB after half a second with more than
 12 dB unused, falls by 3 dB (6 or 12 dB as more samples clip) as soon as
 samples clip, and a level that clipped stays off limits for ten seconds so
 speech bursts do not pump the gain between transmissions. The new gain is written
@@ -712,9 +716,9 @@ receiver; broadcast FM itself is not corrected, since its 100 kHz channel
 filter tolerates the offset. A transmitter's own frequency error enters its
 vote, so an estimate from one channel is only as good as that transmitter.
 
-AM and NFM playback passes through spectral noise reduction (`e` toggles it;
-the status line and listening panel show `NR on` or `NR off`). It tracks the
-broadband noise floor in each 10 ms frame's spectrum with minimum statistics
+AM, NFM, USB, LSB and CW playback passes through spectral noise reduction
+(`e` toggles it; the status line and listening panel show `NR on` or `NR off`).
+It tracks the broadband noise floor in each 10 ms frame's spectrum with minimum statistics
 and attenuates bins that are mostly noise by up to 12 dB, so residual hiss
 is reduced without a tonal "musical" residue. Frames of closed squelch are
 left alone and keep the estimate for the next transmission. The output lags
@@ -870,10 +874,31 @@ reported. Digital coded
 squelch (DCS) is not decoded, and the tone identifies a squelch setting, not
 a user or an agency.
 
+### USB, LSB and CW audio
+
+Press `8` for USB, `9` for LSB or `0` for CW at the current frequency.
+These modes tune 0.35-1740 MHz, skipping 28.8 up to 29.05 MHz so the
+250 kHz listening offset stays on the same receiver path as the dial.
+Enter a valid frequency in live spectrum before selecting the mode, or
+start directly:
+
+```sh
+/usr/bin/python3 -m hog --radio aiov2 --mode USB --frequency 14.2
+/usr/bin/python3 -m hog --radio aiov2 --mode CW --frequency 7.03 --squelch 0
+```
+
+USB and LSB pass 300-2700 Hz on their respective side of the dial; CW
+plays the dial carrier as a 700 Hz tone through a 500 Hz filter. They keep
+a fixed offset and do not track or vote on a carrier. Left/Right and the
+wheel step 1 kHz; PgUp/PgDn step 100 kHz. Both skip the path gap.
+Volume, mute, squelch, noise reduction and recording use the same controls
+as AM/NFM. HF direct sampling bypasses tuner gain and the tuner IF filter.
+
 ### Audio recording
 
-Press `C` in FM, NFM or AM audio and in the airband listening panel to
-record what is being demodulated to `captures/hog_<MHz>MHz_<mode>_<time>.wav`
+Press `C` in FM, NFM, AM, USB, LSB or CW audio and in the airband listening
+panel to record what is being demodulated to
+`captures/hog_<MHz>MHz_<mode>_<time>.wav`
 (16-bit mono, 48 kHz); press it again to stop. The title shows `REC` and the
 recorded length while a file is open. Recording takes the audio before volume
 and mute, after noise reduction, so a muted radio still records. Each
@@ -887,6 +912,12 @@ minute). A file that received no audio is removed. A storage failure ends
 the recording, finishes the file with what it holds, reports the reason and
 leaves the audio playing. Finished files are announced like I/Q captures
 and listed in the log.
+
+The filename uses host local time. When the file closes, an INFO comment
+names that clock and the fresh gpsd position, or says the fix is unavailable.
+That position describes the receiver at close; it does not trace its route
+during the recording. `--no-gps` disables capture positions as well as the
+aircraft GPS view.
 
 In the aircraft `L` listening panel, `C` also enables automatic saving across
 channel changes and scan hits. It starts off; once enabled, each received

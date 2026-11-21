@@ -324,7 +324,7 @@ class AIOV2UITests(unittest.TestCase):
         self.assertIn("Stored 350 kHz returns with the tuner", bypassed.detail)
         sideband = row("USB")
         self.assertEqual(sideband.label, "IF filter: bypass")
-        self.assertIn("Stored 350 kHz returns with the tuner", sideband.detail)
+        self.assertIn("1.2 MHz returns with the tuner; 350 kHz stays for live spectrum", sideband.detail)
         groups = dict(feature_groups(s))
         gain = next(action for action in groups["Receiver"] if action.key == "a")
         self.assertIn("Tuner gain is bypassed in HF direct sampling", gain.detail)
@@ -350,7 +350,7 @@ class AIOV2UITests(unittest.TestCase):
         s.rf_level_dbfs = -12.5
         self.app.draw()
         text = " ".join(self.app.overlay.lines)
-        self.assertIn("IF filter: bypassed; 350 kHz returns with the tuner", text)
+        self.assertIn("IF filter: bypassed; 1.2 MHz returns with the tuner", text)
         self.assertIn("tuner bypassed in HF direct sampling", text)
         self.assertIn("auto 4.0 dB returns with the tuner", text)
         self.assertIn("ADC peak -12.5 dBFS", text)

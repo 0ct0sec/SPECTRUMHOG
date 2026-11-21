@@ -24,7 +24,8 @@ RATE = 48_000
 DIRECTORY = "captures"
 # The RIFF chunk length includes 36 header bytes before the mono int16 data.
 # Refuse the next block before wave writes an unrepresentable 32-bit length.
-_MAX_FRAMES = (0xFFFFFFFF - 36) // 2
+_MAX_RIFF_SIZE = 0xFFFFFFFF
+_MAX_FRAMES = (_MAX_RIFF_SIZE - 36) // 2
 
 
 def file_name(mhz: float, label: str, when: float = None, directory: str = DIRECTORY) -> str:
@@ -60,10 +61,14 @@ def append_comment(path: str, text: str) -> None:
     chunk = _info_comment(text)
     with open(path, "r+b") as handle:
         handle.seek(0, os.SEEK_END)
+        riff_size = handle.tell() + len(chunk) - 8
+        # The note arrives at close, after audio may have filled the RIFF.
+        # Check before appending so a full, readable WAV stays intact.
+        if riff_size > _MAX_RIFF_SIZE:
+            raise HogError("capture note exceeds the WAV size limit")
         handle.write(chunk)
-        end = handle.tell()
         handle.seek(4)
-        handle.write(struct.pack("<I", end - 8))
+        handle.write(struct.pack("<I", riff_size))
 
 
 def duration_text(seconds: float) -> str:
@@ -157,7 +162,7 @@ class Recorder:
         if self.frames and self.note:
             try:
                 append_comment(self.path, self.note)
-            except OSError as exc:
+            except (OSError, HogError) as exc:
                 raise HogError("cannot write the capture note on %s: %s" % (self.path, exc)) from exc
         if not self.frames:
             try:

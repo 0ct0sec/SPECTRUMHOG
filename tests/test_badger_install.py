@@ -112,6 +112,7 @@ class FakeBadgePort:
         def fake_import(name, *args):
             if name == "os":
                 return types.SimpleNamespace(
+                    rename=lambda source, dest: files.__setitem__(dest, files.pop(source)),
                     remove=lambda path: files.pop(path) if path in files else (_ for _ in ()).throw(OSError(2)),
                     mkdir=lambda path: None,
                     statvfs=lambda path: (4096, 4096, 207, 120, 120, 0, 0, 0, 0, 255),
@@ -323,11 +324,12 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(run(FakeBadgePort(), "--remove")[0], 0)           # nothing there: nothing to do
 
     def test_a_file_that_arrived_damaged_is_an_error(self):
-        port = FakeBadgePort()
+        port = FakeBadgePort({tool.APP_PATH: b"previous working version"})
         port.drop_writes = True
         code, out, err = run(port)
         self.assertEqual(code, 1)
         self.assertIn("differs from what was sent", err)
+        self.assertEqual(port.files, {tool.APP_PATH: b"previous working version"})
         self.assertEqual(port.resets, 1)                                   # the badge is still put back
 
     def test_a_badge_that_does_not_answer_is_an_error_not_a_hang(self):
@@ -337,6 +339,22 @@ class InstallTests(unittest.TestCase):
             code, out, err = run(port)
         self.assertEqual(code, 1)
         self.assertIn("the badge did not answer", err)
+
+    def test_unrelated_serial_output_cannot_extend_the_prompt_deadline(self):
+        port = mock.Mock()
+        port.read.side_effect = [b"x"] * 6 + [b">"]
+        with mock.patch.object(tool.time, "monotonic", side_effect=range(10)):
+            with self.assertRaises(tool.BadgeError):
+                tool.Repl(port)._read_until(b">", 3)
+
+    def test_punctuated_config_values_round_trip_and_last_assignment_wins(self):
+        value = ' guest #1\'s "wifi"\\floor\n2\u2028📡 '
+        text = tool.set_config('SSID = "first"\nSSID = "last"\n', {"SSID": value})
+        text = tool.set_config(text, {"HOG_PORT": 47873})
+        scope = {}
+        exec(text, scope)
+        self.assertEqual(scope["SSID"], value)
+        self.assertEqual(tool.config_value(text, "SSID"), value)
 
     def test_a_badge_that_takes_no_input_is_an_error_not_a_hang(self):
         # On USB, and its firmware stands still: the serial port's write runs into its time limit.

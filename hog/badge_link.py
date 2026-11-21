@@ -11,12 +11,12 @@ those settings from one session to the next.
 from __future__ import annotations
 
 import json
-import os
 import textwrap
+import threading
 import time
 from pathlib import Path
 
-from . import badge_proto as bp, theme
+from . import badge_config, badge_proto as bp, theme
 from .badge_views import badge_supply
 
 LABEL_W = 10                        # the panel's label column, as in About
@@ -64,9 +64,7 @@ def radios_in_use(engine, interface) -> frozenset:
 
 def settings_path() -> Path:
     """The per-user file; relative XDG_CONFIG_HOME values are not valid."""
-    configured = os.environ.get("XDG_CONFIG_HOME", "")
-    base = Path(configured) if configured and Path(configured).is_absolute() else Path.home() / ".config"
-    return base / "spectrumhog" / "badge.json"
+    return badge_config.config_path("badge.json")
 
 
 class BadgeLink:
@@ -81,6 +79,7 @@ class BadgeLink:
         self.settings_path = None           # where the badge's settings are kept; None keeps them for the session only
         self.head = self.server = self.network = None
         self._kept = {}                     # the settings a link started later begins with
+        self._save_lock = threading.Lock()
         self._unsaved = ""                  # why the last change was not written
         self._network_note = ""             # why hog's own network was not asked for
 
@@ -146,7 +145,7 @@ class BadgeLink:
         if self.settings_path is not None:
             try:
                 kept = json.loads(Path(self.settings_path).read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+            except (OSError, ValueError, RecursionError):
                 kept = None
             if isinstance(kept, dict):
                 self._kept = kept
@@ -154,20 +153,16 @@ class BadgeLink:
 
     def _save(self):
         """Keep the head's settings; called from whichever thread changed one."""
-        head = self.head
-        if head is None:
-            return
-        self._kept, self._unsaved = head.settings(), ""
-        if self.settings_path is None:
-            return
-        path = Path(self.settings_path)
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            partial = path.with_name(path.name + ".new")
-            partial.write_text(json.dumps(self._kept, indent=2) + "\n", encoding="utf-8")
-            os.replace(partial, path)
-        except OSError as exc:
-            self._unsaved = " (not saved: %s)" % (exc.strerror or exc)
+        with self._save_lock:
+            head = self.head
+            if head is None:
+                return
+            self._kept, self._unsaved = head.settings(), ""
+            if self.settings_path is not None:
+                try:
+                    badge_config.write_json(Path(self.settings_path), self._kept)
+                except OSError as exc:
+                    self._unsaved = " (not saved: %s)" % (exc.strerror or exc)
 
     def next_interval(self) -> str:
         """Each of these changes one setting and returns what to say about it."""

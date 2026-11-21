@@ -9,6 +9,7 @@ from hog.app import App
 from hog.engine import BANDS
 from hog.measure import Occupancy, WIFI_24, channel_busy_counts, channel_powers
 from hog.proto import CspecBlock, Spectrum
+from hog.radios import AIOV2_PROFILE
 
 
 class AcquisitionMeasurementsTests(unittest.TestCase):
@@ -111,6 +112,26 @@ class AcquisitionMeasurementsTests(unittest.TestCase):
             app.draw()
             app.open_overlay("channels")
         self.assertIn("0/8s spectra", app.overlay.title)
+
+    def test_receiver_handoff_during_panorama_draw_keeps_the_captured_profile(self):
+        app = self.app()
+        s = app.state
+        s.mode = "PANO"
+        plan = s.profile.bands[s.band]
+        s.pano_f0, s.pano_f1 = plan["f0"], plan["f1"]
+        s.pano = np.full(256, -60.0)
+        s.pano_measurement = app.engine._measure_spectrum(s.pano, s.pano_f0, s.pano_f1, "pano", 100)
+        key = s.pano_measurement.key
+
+        def switch_receiver():
+            with app.lock:
+                s.profile, s.band = AIOV2_PROFILE, AIOV2_PROFILE.default_band
+                s.pano = s.pano_measurement = None
+
+        with patch.object(app, "_validate_panel", side_effect=switch_receiver):
+            app.draw()
+        self.assertEqual(app._visible_meas_key, key)
+        self.assertIn(plan["name"] + " PANORAMA", app.scr.dump_text())
 
     def test_paused_setting_changes_hide_measurements_from_previous_settings(self):
         changes = (("gain", 60), ("bandwidth", 16), ("rate", 3), ("nfft", 512),

@@ -108,12 +108,15 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
         eighths = int(round(level * plot_h * 8))
         return y + plot_h - 1 - (eighths - 1) // 8 if eighths else y + plot_h - 1
 
-    # grid: horizontal lines every 10 dB where they land on whole rows
-    for db in range(int(math.ceil(lo_db / 10.0)) * 10, int(hi_db) + 1, 10):
+    # At compact heights several 10 dB ticks can land on the same row.
+    # Keep the highest in-range tick on each row.
+    previous_row = None
+    for db in range(math.floor(hi_db / 10) * 10, math.ceil(lo_db / 10) * 10 - 1, -10):
         row = level_row(db)
-        if y <= row < y + plot_h:
+        if row != previous_row:
             scr.put(x, row, "%4d ┤" % db, theme.DIM, maxw=axis_w)
             scr.hline(plot_x, row, plot_w, "·", theme.GRID)
+            previous_row = row
     scr.vline(x + axis_w - 1, y, plot_h, "│", theme.GRID)
     # peak hold first so the live bars draw over it
     if peak is not None:

@@ -254,9 +254,10 @@ class ReceiverBluetoothTests(unittest.TestCase):
         for devices in (app.state.ble_devices, app.state.bt_devices):
             devices[IDENTITY]["last"] = time.time() - 180
         with patch("hog.bluetooth.oui.preload"), \
-                patch("hog.bluetooth.time.monotonic", side_effect=(0.0, 5.0, 5.0)), \
+                patch("hog.bluetooth.time", wraps=time) as clock, \
                 patch("hog.bluetooth.select.select", return_value=([123], [], [])), \
                 patch("hog.bluetooth.os.read", side_effect=(b"\x00", b"")):
+            clock.monotonic.side_effect = (0.0, 5.0, 5.0)
             worker.run()
         self.assertEqual(app.state.bt_devices, {})
         self.assertIn(IDENTITY, app.state.ble_devices)

@@ -531,7 +531,7 @@ def _range(app, key):
 def _seek(app, key):
     mode = app._input_mode()
     direction = -1 if key == "j" else 1
-    if mode in ("NFM", "AM"):
+    if mode in _VOICE:
         app.engine.post("fm_seek", direction)
     else:
         app._post_mode_commands("FM", (("fm_seek", (direction,)),))

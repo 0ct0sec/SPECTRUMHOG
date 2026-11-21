@@ -49,7 +49,7 @@ class VoiceLaunchTests(unittest.TestCase):
             self.assertEqual(main(["--frames", "1", "--radio", "aiov2", "--mode", "USB",
                                    "--frequency", "7.1"]), 0)
         self.assertEqual((app.state.mode, app.state.centre_mhz), ("USB", 7.1))
-        for value in ("28.8", "29.0", "29.049"):
+        for value in ("28.7999999", "28.8", "29.0", "29.049"):
             with self.subTest(value=value), mock.patch("hog.app.App") as started, \
                     contextlib.redirect_stderr(io.StringIO()) as err:
                 with self.assertRaises(SystemExit) as raised:

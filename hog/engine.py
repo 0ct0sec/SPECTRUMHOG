@@ -39,8 +39,8 @@ from . import (airband, aircraft, audio_buffer, audiorec, ble, ctcss, denoise, f
 from .ac1200 import covered_channels, credit_busy, credit_listen, monitor_hop_plan as stock_hop_plan
 from .mediatek import wifi_hop_plan
 from .proto import HogCancelled, HogError, HogProtocolError, HogTimeout, RATE_HZ, SURVEY_CHANNELS, clean_text
-from .radios import (C5_PROFILE, HF_SWITCH_MHZ, RadioProfile, ReceiverRegistry, aio_bandwidth_choices,
-                    aio_programmed_bandwidth, bandwidth_text)
+from .radios import (C5_PROFILE, HF_SWITCH_MHZ, RadioProfile, ReceiverRegistry,
+                    aio_bandwidth_choices, aio_direct_sampling, aio_programmed_bandwidth, bandwidth_text)
 
 # Compatibility aliases for C5 callers and existing integrations.
 BANDS = C5_PROFILE.bands
@@ -106,7 +106,8 @@ def voice_tune_ok(mode, mhz):
     return limits is None or limits[0] <= mhz <= limits[1]
 
 
-def _voice_tune_error(mode):
+def voice_tune_error(mode):
+    """Explain the dial limits shared by the engine and frequency entry."""
     low, high = voice_limits(mode)
     if mode in SIDEBAND_MODES:
         return ("USB/LSB/CW audio tunes %.2f to %.0f MHz, except %.1f up to %.2f MHz"
@@ -1547,7 +1548,7 @@ class Engine(threading.Thread):
                 return True
             if cmd == "mode":
                 if voice_limits(args[0]) and not voice_tune_ok(args[0], s.centre_mhz):
-                    raise HogError("%s; enter a frequency in LIVE first" % _voice_tune_error(args[0]))
+                    raise HogError("%s; enter a frequency in LIVE first" % voice_tune_error(args[0]))
                 if s.mode != args[0]:
                     if s.mode == "ADSB":
                         self._cancel_airband_replay()
@@ -1658,9 +1659,9 @@ class Engine(threading.Thread):
                 if s.mode == "FM":
                     if not 88 <= float(args[0]) <= 108:
                         raise HogError("FM audio tunes 88 to 108 MHz")
-                if voice_limits(s.mode) and not voice_tune_ok(s.mode, float(args[0])):
-                    raise HogError(_voice_tune_error(s.mode))
                 mhz = tuned_mhz(args[0], s.profile)
+                if voice_limits(s.mode) and not voice_tune_ok(s.mode, mhz):
+                    raise HogError(voice_tune_error(s.mode))
                 if s.mode in AUDIO_MODES and mhz == s.centre_mhz and not s.fm_seeking:
                     # Tuning keys clamp at the band edges. A repeated edge
                     # must not interrupt sound or discard the DSP history.
@@ -2414,9 +2415,14 @@ class Engine(threading.Thread):
         if controller is None or s.gain is not None:
             return
         report = rfauto.levels(cap.iq)
-        index = controller.update(report, cap.n / cap.rate_hz if cap.rate_hz else 0.0)
         with self.lock:
             s.rf_level_dbfs = report.peak_dbfs
+        # HF bypasses the tuner. Its ADC level cannot choose a tuner gain;
+        # retain the controller's history for the next tuner-path stream.
+        if aio_direct_sampling(s.mode, s.centre_mhz, s.radio_caps):
+            return
+        index = controller.update(report, cap.n / cap.rate_hz if cap.rate_hz else 0.0)
+        with self.lock:
             if index is not None:
                 s.rf_gain_index = index
         if index is not None:
@@ -3030,7 +3036,7 @@ class Engine(threading.Thread):
         if mode == "FM" and not 88 <= s.centre_mhz <= 108:
             raise HogError("FM audio needs AIO v2 tuned from 88 to 108 MHz")
         if voice_limits(mode) and not voice_tune_ok(mode, s.centre_mhz):
-            raise HogError(_voice_tune_error(mode))
+            raise HogError(voice_tune_error(mode))
         key = (mode, s.centre_mhz, s.gain, aio_programmed_bandwidth(mode, s.bandwidth))
         lo = round(s.centre_mhz + fm.LO_OFFSET_MHZ, 6)
         starting = key != self._fm_key

@@ -552,6 +552,46 @@ class CaptureFileTests(unittest.TestCase):
                 self.assertEqual(meta["global"]["core:dataset"], path.name)
                 self.assertEqual(meta["captures"][0]["core:datetime"], "2026-10-26T12:34:56.123456Z")
 
+    def test_aio_capture_position_preserves_utc_and_survives_a_failed_provider(self):
+        from hog.gps import Fix
+        from hog.radios import AIOV2_PROFILE
+
+        when = datetime(2026, 10, 26, 12, 34, 56, 123456, tzinfo=timezone.utc)
+        fix = Fix(52.2296756, 21.0122287, 3, 100.0)
+        for label, position, failure in (("fresh", fix, None), ("missing", None, None),
+                                         ("failed", None, RuntimeError("gpsd disconnected"))):
+            with self.subTest(position=label):
+                eng = self.engine()
+                eng.state.profile = AIOV2_PROFILE
+                eng.state.mode = "LIVE"
+                eng.state.centre_mhz = 7.1
+                eng.radio.capture = Mock(return_value=Capture(2, 2_400_000, 7.1, b"\x00\x01\x02\x03"))
+                eng.gps_status = Mock(return_value=position, side_effect=failure)
+                with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory), \
+                        patch("hog.engine.datetime") as clock:
+                    clock.now.return_value = when
+                    eng._capture(2, 7.1, 0)
+                    path = Path(eng.state.last_capture)
+                    self.assertEqual(path.read_bytes(), b"\x00\x01\x02\x03")
+                    meta = json.loads(path.with_suffix(".sigmf-meta").read_text())
+                clock.now.assert_called_once_with(timezone.utc)
+                eng.gps_status.assert_called_once_with()
+                self.assertEqual(meta["captures"][0]["core:datetime"], "2026-10-26T12:34:56.123456Z")
+                description = meta["global"]["core:description"]
+                self.assertIn("Timestamp clock: host UTC.", description)
+                if position is not None:
+                    self.assertEqual(meta["global"]["core:geolocation"],
+                                     {"type": "Point", "coordinates": [21.012229, 52.229676]})
+                    self.assertIn("latitude 52.229676, longitude 21.012229 (3D)", description)
+                else:
+                    self.assertNotIn("core:geolocation", meta["global"])
+                    self.assertIn("GPS fix: unavailable.", description)
+                self.assertEqual(eng.state.error, "")
+                self.assertTrue(eng.state.connected)
+                if failure is not None:
+                    self.assertIn("GPS fix unavailable for this capture: gpsd disconnected",
+                                  "\n".join(eng.state.log))
+
     def test_sixteen_bit_snapshot_saves_cs16_with_its_datatype_and_note(self):
         from hog.mediatek import PROFILE as MEDIATEK
         eng = self.engine()

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """WAV audio recording: file layout, silence skipping and failure reporting."""
 import os
+import struct
 import tempfile
 import time
 import unittest
@@ -63,6 +64,33 @@ class RecorderTests(unittest.TestCase):
         self.assertIn(b"host local time", blob)
         with wave.open(self.path(), "rb") as handle:
             self.assertEqual(handle.getnframes(), 48)
+
+    def test_note_size_limit_preserves_the_finished_audio(self):
+        recorder = audiorec.Recorder(self.path())
+        samples = np.full(4, 0.25, dtype=np.float32)
+        recorder.write(samples)
+        recorder._handle.flush()
+        with open(self.path(), "rb") as handle:
+            original = handle.read()
+        recorder.note = "GPS fix: unavailable."
+        full_size = len(original) - 8 + len(audiorec._info_comment(recorder.note))
+        with patch("hog.audiorec._MAX_RIFF_SIZE", full_size - 1):
+            with self.assertRaisesRegex(HogError, "capture note.*WAV size limit"):
+                recorder.close()
+        self.assertIsNone(recorder.close())
+        with open(self.path(), "rb") as handle:
+            self.assertEqual(handle.read(), original)
+        with wave.open(self.path(), "rb") as handle:
+            self.assertEqual(handle.getnframes(), 4)
+            np.testing.assert_array_equal(
+                np.frombuffer(handle.readframes(4), dtype="<i2"), [8191] * 4)
+        # A chunk that fits exactly still updates the RIFF length correctly.
+        with patch("hog.audiorec._MAX_RIFF_SIZE", full_size):
+            audiorec.append_comment(self.path(), recorder.note)
+        with open(self.path(), "rb") as handle:
+            blob = handle.read()
+        self.assertEqual(struct.unpack("<I", blob[4:8])[0], full_size)
+        self.assertEqual(len(blob), full_size + 8)
 
     def test_voice_recorder_skips_closed_squelch_and_removes_an_empty_file(self):
         recorder = audiorec.Recorder(self.path(), skip_silence=True)

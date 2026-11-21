@@ -137,7 +137,7 @@ def aio_programmed_bandwidth(mode, selected):
 
     Panorama keeps the middle 1 MHz of each 2.4 MS/s step. Aircraft decoding
     and the airband scan need that same wide capture, including the speech
-    scan's digital offset inside one window. FM, AM and NFM widen a narrower
+    scan's digital offset inside one window. Audio modes widen a narrower
     selection so the offset channel is not sitting on the analog skirt.
     """
     if mode in ("PANO", "ADSB"):
@@ -182,13 +182,13 @@ def aio_filter_label(mode, selected, *, bypass=False):
 
 def aio_filter_diagnostics(mode, selected, *, bypass=False):
     """One diagnostics line for the filter the tuner is actually applying."""
+    programmed = aio_programmed_bandwidth(mode, selected)
     if bypass:
         # The receiver line already names HF direct sampling. Keep this one
         # inside a diagnostics row so it does not leave a single word over.
-        if not selected:
+        if not programmed:
             return "IF filter: bypassed until the tuner path returns"
-        return "IF filter: bypassed; %s returns with the tuner" % bandwidth_text(AIOV2_PROFILE, selected)
-    programmed = aio_programmed_bandwidth(mode, selected)
+        return "IF filter: bypassed; %s returns with the tuner" % bandwidth_text(AIOV2_PROFILE, programmed)
     if mode in ("PANO", "ADSB"):
         return "IF filter: automatic; this mode uses the sample-rate width"
     if mode in ("FM", "NFM", "AM", "USB", "LSB", "CW") and selected and programmed != selected:
@@ -203,14 +203,17 @@ def aio_filter_detail(mode, selected, *, bypass=False):
     """What b will do. The reference has no selected step, so it states the rule."""
     if mode == "ADSB":
         return "Ignored during ADS-B. Decoding and the airband scan stay on the sample-rate filter."
+    programmed = aio_programmed_bandwidth(mode, selected)
     if bypass:
         if not selected:
             return "Bypassed in HF direct sampling. Automatic returns with the tuner."
+        if programmed != selected:
+            return "Bypassed in HF direct sampling. %s returns with the tuner; %s stays for live spectrum." % (
+                bandwidth_text(AIOV2_PROFILE, programmed), bandwidth_text(AIOV2_PROFILE, selected))
         return "Bypassed in HF direct sampling. Stored %s returns with the tuner." % bandwidth_text(
             AIOV2_PROFILE, selected)
     if selected is None:
         return "Auto follows the sample rate. Audio stays at 1.2 MHz or wider."
-    programmed = aio_programmed_bandwidth(mode, selected)
     choices = aio_bandwidth_choices(mode)
     current = programmed if programmed in choices else choices[0]
     nxt = _aio_filter_name(choices[(choices.index(current) + 1) % len(choices)])

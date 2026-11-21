@@ -77,6 +77,59 @@ class FrequencyEntryTests(unittest.TestCase):
                     self.assertEqual(app.tune_entry, "")
                     self.assertFalse(app.tune_error)
 
+    def test_audio_limits_keep_rejected_dials_editable(self):
+        for mode, invalid, valid in (
+            ("FM", "145", "98.5"),
+            ("AM", "7.1", "121.5"),
+            ("NFM", "28.9", "145.5"),
+            ("USB", "0.1", "7.1"),
+            ("USB", "28.7999999", "28.799999"),
+            ("LSB", "28.8", "29.05"),
+            ("CW", "29.049999", "7.1"),
+        ):
+            with self.subTest(mode=mode, invalid=invalid):
+                app = self.app()
+                app.state.mode = mode
+                app.tune_entry = invalid
+                app.handle_key("ENTER")
+                self.assertEqual(app.tune_entry, invalid)
+                self.assertTrue(app.tune_error)
+                self.assertTrue(app.engine.cmds.empty())
+                app.handle_key("CTRL-U")
+                for key in valid:
+                    app.handle_key(key)
+                app.handle_key("ENTER")
+                self.assertIsNone(app.tune_entry)
+                self.assertFalse(app.tune_error)
+                self.assertEqual(list(app.engine.cmds.queue), [("tune", (float(valid),))])
+
+    def test_audio_validation_follows_queued_mode_changes(self):
+        for current, requested, value, accepted in (
+            ("LIVE", "USB", "28.8", False),
+            ("USB", "LIVE", "28.8", True),
+        ):
+            with self.subTest(current=current, requested=requested):
+                app = self.app()
+                app.state.mode = current
+                app._post_mode(requested)
+                app.tune_entry = value
+                app.handle_key("ENTER")
+                self.assertEqual(app.tune_entry, None if accepted else value)
+                expected = [("mode", (requested,))]
+                if accepted:
+                    expected.append(("tune", (float(value),)))
+                self.assertEqual(list(app.engine.cmds.queue), expected)
+
+    def test_audio_validation_allows_tuning_another_receiver(self):
+        app = self.app()
+        app.state.mode = "USB"
+        app.state.receiver_profiles = (AIOV2_PROFILE, C5_PROFILE)
+        app.tune_entry = "2437"
+        app.handle_key("ENTER")
+        self.assertIsNone(app.tune_entry)
+        self.assertFalse(app.tune_error)
+        self.assertEqual(list(app.engine.cmds.queue), [("tune", (2437.0,))])
+
     def test_validation_and_input_remain_visible_after_toast_expires(self):
         for owner, value, error, prompt in (
             (None, "9999", "9999 MHz is outside the receiver", "9999_ MHz"),

@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The badge discovers a server on the port its configuration actually names."""
+"""Find the paired uConsole on the configured port, including after its address moves."""
 import json
 import socket
 import struct
 import time
 import types
 import unittest
+from unittest import mock
 
 from hog import badge_proto as bp, badge_server
 from tests.test_badge import FakeBadge, app, session
@@ -22,21 +23,16 @@ class ConfiguredBadge(FakeBadge):
     configured_host = app.Hardware.configured_host
     own_host = app.Hardware.own_host
 
-    def discover(self, port):
+    def discover(self, port, paired_name):
         self.searched.append(port)
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-            sock.settimeout(1.0)
-            sock.sendto(bp.DISCOVER, ("127.0.0.1", port))
-            data, peer = sock.recvfrom(16)
-        if data[:4] != bp.ANNOUNCE:
-            return None
-        return peer[0], struct.unpack("<H", data[4:6])[0]
+        return super().discover(port, paired_name)
 
 
 class DiscoveryTests(unittest.TestCase):
     def setUp(self):
         self.state, self.engine, self.head = session()
         self.server = badge_server.BadgeServer(self.head, port=0, host="127.0.0.1")
+        self.server.paired_name = "hog-a123"
         self.server.start()
         self.addCleanup(self.server.close)
 
@@ -51,7 +47,6 @@ class DiscoveryTests(unittest.TestCase):
                 badge.handle(kind, payload)
         self.assertTrue(badge.welcomed)
         self.assertTrue(hal.shown)
-        self.assertTrue(self.server.connected)
         return badge
 
     def test_a_shared_network_discovers_and_receives_on_the_configured_port(self):
@@ -74,6 +69,61 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(badge.find(), ("192.0.2.1", self.server.port))
         self.assertEqual(badge.find(), ("127.0.0.1", self.server.port))
         self.assertEqual(hal.searched, [self.server.port])
+
+    def test_two_uconsoles_on_the_same_port_after_a_cached_address_changes_owner(self):
+        port = self.server.port
+        _, other_engine, other_head = session()
+        other = badge_server.BadgeServer(other_head, port=port, host="127.0.0.2")
+        other.paired_name = "hog-b456"
+        other.start()
+        self.addCleanup(other.close)
+        # The second console already has someone using it.
+        resident = self.show_picture(FakeBadge(port, host="127.0.0.2"))
+
+        hal = ConfiguredBadge(types.SimpleNamespace(HOG_PORT=port))
+        hal.own = self.server.paired_name
+        hal._broadcasts = lambda: ["127.0.0.2", "127.0.0.1"]
+        badge = app.Badge(hal)
+        self.addCleanup(badge.close)
+        badge.host = ("127.0.0.2", port)
+        badge.connect()
+        with self.assertRaisesRegex(app.LinkError, "closed"):
+            badge.receive(2000)
+        self.assertFalse(badge.welcomed)
+        badge.close()
+        self.assertEqual(hal.searched, [])
+
+        self.show_picture(hal, badge)
+        self.assertEqual(hal.searched, [port])
+        self.assertEqual(badge.host, ("127.0.0.1", port))
+        for connected in (resident, badge):
+            connected.hal.held = {app.BUTTON_UP}
+            connected.keys()
+        deadline = time.monotonic() + 2
+        while not (self.head.link.get("keys") and other_head.link.get("keys")) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        for engine in (self.engine, other_engine):
+            self.assertEqual(engine.take(), [("control", "RIGHT")])
+
+    def test_discovery_ignores_unrelated_replies_while_waiting_for_its_pair(self):
+        hal = FakeBadge(self.server.port)
+        name = "hog-ł" + "x" * 26   # a full 32-byte SSID
+        port = struct.pack("<H", self.server.port)
+        packets = [bp.ANNOUNCE + port, bp.PAIRED_ANNOUNCE + port + b"other",
+                   bp.PAIRED_ANNOUNCE + b"\x00\x00" + name.encode(), bp.PAIRED_ANNOUNCE + port + name.encode()]
+        sock = mock.Mock()
+        sock.recvfrom.side_effect = [(data, ("127.0.0.1", 9876)) for data in packets]
+        with mock.patch.object(app.socket, "socket", return_value=sock):
+            self.assertEqual(hal.discover(self.server.port, name), ("127.0.0.1", self.server.port))
+        sock.sendto.assert_called_once_with(bp.PAIRED_DISCOVER + name.encode(), ("127.0.0.1", self.server.port))
+        sock.close.assert_called_once_with()
+
+    def test_an_explicit_shared_host_can_welcome_without_a_pair_name(self):
+        hal = ConfiguredBadge(types.SimpleNamespace(HOG_PORT=self.server.port, HOG_HOST="127.0.0.1"))
+        hal.own = "paired-elsewhere"
+        badge = self.show_picture(hal)
+        self.assertEqual(hal.searched, [])
+        self.assertNotIn("pair", badge.policy)
 
     def test_an_old_address_that_accepts_tcp_but_cannot_welcome_is_rediscovered(self):
         hal = ConfiguredBadge(types.SimpleNamespace(HOG_PORT=self.server.port))
@@ -110,8 +160,11 @@ class DiscoveryTests(unittest.TestCase):
         hal = FakeBadge(self.server.port, state={"sleep": 5})
         badge = app.Badge(hal)
         badge.net, badge.target = "shared", ("127.0.0.1", self.server.port)
+        badge.pair = self.server.paired_name
         for kind, fields in ((bp.CONFIG, {"sleep": 0}), (bp.WELCOME, {"proto": 1, "sleep": -1}),
-                             (bp.WELCOME, {"proto": 1, "idle": "later"})):
+                             (bp.WELCOME, {"proto": 1, "idle": "later"}),
+                             (bp.WELCOME, {"proto": 1, "sleep": 0}),
+                             (bp.WELCOME, {"proto": 1, "pair": "another hog", "sleep": 0})):
             with self.subTest(kind=kind, fields=fields), self.assertRaises(app.LinkError):
                 badge.handle(kind, json.dumps(fields).encode())
             self.assertFalse(badge.welcomed)

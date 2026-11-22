@@ -105,12 +105,14 @@ def main(argv=None):
     if args.sleep == 0:
         server.sleep_is_set()               # do not take the badge's kept setting over: it is being switched off
     network = None
+    try:
+        paired = badge_net.load()
+    except badge_net.NetworkError as exc:
+        paired = None
+        say("Badge network: %s" % exc)
+    if paired is not None:
+        server.paired_name = paired.ssid
     if args.ap != "off":
-        try:
-            paired = badge_net.load()
-        except badge_net.NetworkError as exc:
-            paired = None
-            say("Badge network: %s" % exc)
         if paired is None:
             say("Badge network not started: no badge is paired (tools/badger_install.py)")
         else:

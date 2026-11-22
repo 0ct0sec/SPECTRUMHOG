@@ -88,7 +88,7 @@ class LinkTests(unittest.TestCase):
         self.assertEqual((link.readout(), link.notices(), link.engine.row_taps), (None, [], []))
         with mock.patch.object(badge_net, "config_path", return_value=Path("/nonexistent/badge-network.json")):
             self.assertEqual(link.status(), {"running": False, "port": 0, "paired": False})
-        link.start()
+            link.start()
         link.start()                                                       # already running: the same link
         port = link.server.port
         self.assertTrue(link.running and link.server.is_alive())
@@ -148,6 +148,17 @@ class LinkTests(unittest.TestCase):
             link.start()
         self.assertEqual(link.status()["network"], {"state": "none", "reason": "badge-network.json: not JSON"})
         self.assertIn("Badge network: badge-network.json: not JSON", link.engine.events)
+
+    def test_shared_only_link_answers_discovery_for_its_pair_with_the_ap_off(self):
+        link = self.link(access_point="off")
+        with mock.patch.object(badge_net, "load", return_value=NETWORK), \
+                mock.patch.object(badge_net, "BadgeNetwork") as network:
+            link.start()
+        network.assert_not_called()
+        hal = FakeBadge(link.server.port)
+        self.assertEqual(hal.discover(link.server.port, NETWORK.ssid), ("127.0.0.1", link.server.port))
+        panel = " ".join(text_of(badge_link.lines(link.status(), 60)))
+        self.assertIn("paired name " + NETWORK.ssid, panel)
 
     def test_the_badges_settings_are_kept_from_one_session_to_the_next(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -352,13 +363,14 @@ class TerminalTests(unittest.TestCase):
         self.assertIn("The badge link is off.", text)
         self.assertIn("b start  Esc close", text)
         self.assertNotIn("BADGE", self.screen(app)[0].replace("BADGER", ""))   # no link: nothing in the header
-        app.handle_key("b")
+        with mock.patch.object(badge_net, "load", return_value=NETWORK):
+            app.handle_key("b")
         self.assertTrue(app.badge.running)
         port = app.badge.server.port
         self.assertEqual(app.toast, "Badge link started on port %d" % port)
         text = self.panel_text(app)
         self.assertIn("Link      waiting for the badge on port %d" % port, text)
-        self.assertIn("Network   none of hog's own (--badge-ap off)", text)
+        self.assertIn("Network   shared Wi-Fi, paired name %s (--badge-ap off)" % NETWORK.ssid, text)
         self.assertIn("Picture   every 2 s (p)", text)
         self.assertIn("p interval  s sleep  w white  r redraw  b stop  Esc close", text)
         self.assertEqual(app.overlay_kind, "badge")                        # the panel stays to show the link

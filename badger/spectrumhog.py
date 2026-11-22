@@ -48,7 +48,7 @@ try:
 except ImportError:
     from ubinascii import unhexlify
 
-VERSION = "1.5.4"
+VERSION = "1.6.0"
 PROTO = 1
 PORT = 47873
 WIDTH, HEIGHT = 296, 128
@@ -270,6 +270,7 @@ class Badge:
         self.screen = "lost" if self.woke_by_rtc and self.lost else ""     # the app's own words, or ""
         self.host = None                # last shared address that spoke hog's protocol
         self.target = None              # address awaiting a WELCOME on this connection
+        self.pair = ""                  # network name the uConsole must confirm after automatic discovery
         self.net = ""                   # the network the link runs on: "own" (hog's) or "shared"
 
     # ------------------------------------------------------------- status
@@ -321,6 +322,7 @@ class Badge:
                 pass
         self.sock = self.reader = self.poller = self.target = None
         self.welcomed = False
+        self.pair = ""
 
     def send(self, data):
         try:
@@ -339,12 +341,13 @@ class Badge:
     def find(self):
         """hog's address: the one configured, the one that worked last, or a broadcast's answer."""
         host, port = self.hal.configured_host()
+        self.pair = "" if host else self.hal.own_network()
         if host:
             return host, port
         if self.host is not None:
             host, self.host = self.host, None       # tried once; a failure searches again
             return host
-        return self.hal.discover(port)
+        return self.hal.discover(port, self.pair)
 
     def join(self):
         """Be on a network hog can be on, and say which: "own" or "shared".
@@ -392,6 +395,8 @@ class Badge:
         else:
             target = self.find()
             if target is None:
+                if self.pair:
+                    raise LinkError("paired hog %s not found on this network" % self.pair)
                 raise LinkError("no hog found on this network (start it with --badge)")
         try:
             self.sock = hal.open(target)
@@ -412,6 +417,8 @@ class Badge:
                          "button" if hal.woke_by_button() else "power",
                  # After a short loss of the link the last picture is still on the display.
                  "keeps": 1 if self.picture else 0}
+        if self.pair:
+            hello["pair"] = self.pair
         self.send(message(HELLO, json.dumps(hello).encode()))
         self.last_rx = self.connected_at = hal.now()
         self.shown = 0
@@ -478,6 +485,8 @@ class Badge:
             if kind == WELCOME:
                 if fields.get("proto") != PROTO:
                     raise LinkError("incompatible hog protocol")
+                if self.pair and fields.get("pair") != self.pair:
+                    raise LinkError("expected the uConsole paired as %s" % self.pair)
                 self.welcomed = True
                 if self.net == "shared":
                     self.host = self.target
@@ -1015,8 +1024,7 @@ class Hardware:
     def configured_host(self):
         return getattr(self.config, "HOG_HOST", ""), int(getattr(self.config, "HOG_PORT", PORT))
 
-    def discover(self, port):
-        """Ask the network where hog is; (address, TCP port) or None."""
+    def _broadcasts(self):
         targets = ["255.255.255.255"]
         try:
             address, mask = self.wlan.ifconfig()[:2]
@@ -1024,25 +1032,40 @@ class Hardware:
             targets.append(".".join(str(part) for part in parts))   # this network's own broadcast address
         except Exception:  # noqa: BLE001
             pass
+        return targets
+
+    def discover(self, port, paired_name):
+        """Ask the network where hog is; (address, TCP port) or None."""
+        name = paired_name.encode()
+        query = b"HGP?" + name if name else b"HOG?"
+        answer = b"HGP!" if name else b"HOG!"
+        targets = self._broadcasts()
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             try:
                 sock.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_BROADCAST", 0x20), 1)
             except Exception:  # noqa: BLE001
                 pass
-            sock.settimeout(1.0)
             for _ in range(3):
+                sock.settimeout(1.0)
                 for target in targets:
                     try:
-                        sock.sendto(b"HOG?", (target, port))
+                        sock.sendto(query, (target, port))
                     except OSError:
                         continue
-                try:
-                    data, peer = sock.recvfrom(16)
-                except OSError:
-                    continue
-                if data[:4] == b"HOG!" and len(data) >= 6:
-                    return peer[0], struct.unpack("<H", data[4:6])[0]
+                started = self.now()
+                remaining = 1000
+                while remaining > 0:
+                    sock.settimeout(remaining / 1000)
+                    try:
+                        data, peer = sock.recvfrom(64)
+                    except OSError:
+                        break
+                    if len(data) == 6 + len(name) and data[:4] == answer and data[6:] == name:
+                        tcp_port = struct.unpack("<H", data[4:6])[0]
+                        if tcp_port:
+                            return peer[0], tcp_port
+                    remaining = 1000 - time_diff(self.now(), started)
         finally:
             sock.close()
         return None

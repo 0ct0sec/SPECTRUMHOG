@@ -20,6 +20,8 @@ PORT = 47873                        # TCP for the link, UDP for finding it
 MAGIC = b"HG"
 DISCOVER = b"HOG?"                  # the badge's broadcast ...
 ANNOUNCE = b"HOG!"                  # ... and the answer, followed by the TCP port (16 bits)
+PAIRED_DISCOVER = b"HGP?"           # followed by the paired access point's UTF-8 SSID
+PAIRED_ANNOUNCE = b"HGP!"           # followed by the TCP port and the same SSID
 MAX_PAYLOAD = 64 * 1024
 
 HELLO = 0x01                        # badge -> host, JSON

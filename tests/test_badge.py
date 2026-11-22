@@ -1315,17 +1315,10 @@ class FakeBadge:
     def configured_host(self):
         return self.host, self.port
 
-    def discover(self, port):
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock.settimeout(1.0)
-        try:
-            sock.sendto(bp.DISCOVER, ("127.0.0.1", self.port))
-            data, peer = sock.recvfrom(16)
-        except OSError:
-            return None
-        finally:
-            sock.close()
-        return peer[0], struct.unpack("<H", data[4:6])[0]
+    def _broadcasts(self):
+        return ["127.0.0.1"]
+
+    discover = app.Hardware.discover
 
     def open(self, target):
         return socket.create_connection(target, 5)
@@ -1380,6 +1373,7 @@ class LinkTests(unittest.TestCase):
         self.head.interval_s = 0.2
         self.log = []
         self.server = badge_server.BadgeServer(self.head, port=0, host="127.0.0.1", log=self.log.append)
+        self.server.paired_name = "hog-1a2b"
         self.server.start()
         self.addCleanup(self.server.close)
         self.badges = []
@@ -1906,7 +1900,7 @@ class LinkTests(unittest.TestCase):
         options.setdefault("shared", "")
         hal = FakeBadge(self.server.port, own="hog-1a2b", on="", **options)
         hal.air = {"hog-1a2b"}
-        hal.discover = lambda port: self.fail("searched for hog on hog's own network")
+        hal.discover = lambda *_: self.fail("searched for hog on hog's own network")
         return hal
 
     def test_hogs_own_network_is_joined_and_hog_is_not_searched_for(self):
@@ -1961,7 +1955,7 @@ class LinkTests(unittest.TestCase):
         self.assertEqual((badge.net, hal.joins, hal.on), ("shared", [], "testnet"))     # looked, and stayed
         badge.close()
         hal.air = {"testnet", "hog-1a2b"}
-        hal.discover = lambda port: self.fail("searched for hog on hog's own network")
+        hal.discover = lambda *_: self.fail("searched for hog on hog's own network")
         badge.connect()
         self.assertEqual((badge.net, hal.joins, hal.on), ("own", ["hog-1a2b"], "hog-1a2b"))
         badge.close()
@@ -2004,7 +1998,7 @@ class LinkTests(unittest.TestCase):
 
     def test_a_configured_address_skips_the_search(self):
         hal, badge = self.badge(host="127.0.0.1")
-        hal.discover = lambda port: self.fail("searched although an address was configured")
+        hal.discover = lambda *_: self.fail("searched although an address was configured")
         self.assertTrue(self.wait(lambda: hal.shown))
 
     def test_a_picture_for_another_display_is_reported_not_shown(self):

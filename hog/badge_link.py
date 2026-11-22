@@ -103,20 +103,22 @@ class BadgeLink:
             raise
         head.on_change = self._save
         self.head, self.server = head, server
-        server.start()
         self.engine.log("Badge server listening on port %d" % server.port)
         self._start_network()
+        server.start()
 
     def _start_network(self):
         self._network_note = ""
-        if self.access_point == "off":
-            return
         from . import badge_net
         try:
             paired = badge_net.load()
         except badge_net.NetworkError as exc:
             self._network_note = str(exc)
             self.engine.log("Badge network: %s" % exc)
+            return
+        if paired is not None:
+            self.server.paired_name = paired.ssid
+        if self.access_point == "off":
             return
         if paired is None:
             self._network_note = "no badge is paired (tools/badger_install.py)"
@@ -205,6 +207,8 @@ class BadgeLink:
             net = dict(network.status)
         elif self.access_point == "off":
             net = {"state": "off"}
+            if server.paired_name:
+                net["ssid"] = server.paired_name
         else:
             net = {"state": "none", "reason": self._network_note}
         result = server.status()
@@ -293,6 +297,8 @@ def network_text(net) -> str:
     if state == "up":
         return "%s on %s, channel %s" % (net.get("ssid", "?"), net.get("interface", "?"), net.get("channel", "?"))
     if state == "off":
+        if net.get("ssid"):
+            return "shared Wi-Fi, paired name %s (--badge-ap off)" % net["ssid"]
         return "none of hog's own (--badge-ap off): the badge comes over a shared network"
     if state == "none":
         return "not started: %s" % (net.get("reason") or "unknown")

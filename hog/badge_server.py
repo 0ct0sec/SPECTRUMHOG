@@ -84,6 +84,7 @@ class BadgeServer(threading.Thread):
         super().__init__(daemon=True, name="hog-badge")
         self.head = head
         self.log = log or (lambda message: None)
+        self.paired_name = ""               # the public SSID from USB pairing, also used on shared Wi-Fi
         self._stop_event = threading.Event()
         self._badge = None
         self._pending = None                # one incoming connection still to greet us
@@ -200,11 +201,18 @@ class BadgeServer(threading.Thread):
             data, peer = self._udp.recvfrom(64)
         except OSError:
             return
-        if data.startswith(bp.DISCOVER):
-            try:
-                self._udp.sendto(bp.ANNOUNCE + struct.pack("<H", self.port), peer)
-            except OSError:
-                pass
+        port = struct.pack("<H", self.port)
+        name = self.paired_name.encode()
+        if name and data == bp.PAIRED_DISCOVER + name:
+            reply = bp.PAIRED_ANNOUNCE + port + name
+        elif data.startswith(bp.DISCOVER):
+            reply = bp.ANNOUNCE + port
+        else:
+            return
+        try:
+            self._udp.sendto(reply, peer)
+        except OSError:
+            pass
 
     def _accept(self):
         try:
@@ -314,6 +322,8 @@ class BadgeServer(threading.Thread):
                                        % (hello.get("proto"), hello.get("format")))
             if (hello.get("w"), hello.get("h")) != (badge_canvas.WIDTH, badge_canvas.HEIGHT):
                 raise bp.ProtocolError("has a %sx%s screen" % (hello.get("w"), hello.get("h")))
+            if "pair" in hello and (not self.paired_name or hello["pair"] != self.paired_name):
+                raise bp.ProtocolError("greeting for a different uConsole")
             first = badge.hello is None
             badge.policy = self._policy()
             kept_sleep = hello.get("sleep")
@@ -321,6 +331,8 @@ class BadgeServer(threading.Thread):
                     and type(kept_sleep) is int and kept_sleep in SLEEPS):
                 badge.policy["sleep"] = kept_sleep
             welcome = dict(badge.policy, proto=bp.VERSION, name=socket.gethostname()[:32])
+            if "pair" in hello:
+                welcome["pair"] = self.paired_name
             if not self._send(badge, bp.json_message(bp.WELCOME, welcome)):
                 return
             if first:

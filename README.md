@@ -21,19 +21,22 @@ sudo apt install python3-numpy python3-serial
 /usr/bin/python3 -m hog --demo
 ```
 
-1. Press `2` for the 5 GHz panorama, then `s` for the list of peaks. Select
-   one and press `i` to inspect the evidence. A label like `Wi-Fi?` is a
-   guess. That question mark is our senior RF engineer.
+1. Press `2` for the 5 GHz panorama. Once peaks appear, press `s` to freeze
+   the list. Choose a row with Up/Down and press `i` to see what
+   earned it a label. `Wi-Fi?` is a guess. That question mark is our senior
+   RF engineer.
 2. Press Esc twice to get back to the panorama. Press `f`, type `5880`,
    press Enter, then `6`. The video overlay shows a moving test picture.
    Enjoy the production values. Real scanlines have to get here by USB.
 3. Esc gets you back, `h` shows the controls for the current view, and F10
    gets you out of the entire business from anywhere.
 
-Got hardware? Run `/usr/bin/python3 -m hog`. Hog tries the AIO v2 first,
-then the C5, then the AC1200. With nothing plugged in it waits for the AIO
-with the quiet conviction of a dog watching an empty plate. From the main
-view, F3 switches between detected receivers and recalls each one's settings.
+Got hardware? Plug in your receivers and run `/usr/bin/python3 -m hog`.
+At startup, hog prefers the AIO v2, followed by the C5 and the AC1200.
+With nothing plugged in it waits for the AIO. From the main view, F3
+cycles through the receivers it found and recalls each one's settings.
+For setup, saved channels, captures and offline checks, see the
+[operator manual](docs/operator-manual.md).
 
 ## The radios on the bench
 
@@ -68,17 +71,19 @@ experimental driver and firmware. [MediaTek snapshot notes](docs/mediatek-snapsh
 
 ### Put the FM radio on
 
-Pick a local FM frequency in place of 98.0.
+Pick a local FM frequency in place of 98.0. To survey Wi-Fi while you
+listen, plug in the AC1200 before starting hog.
 
 ```sh
 /usr/bin/python3 -m hog --radio aiov2 --mode FM --frequency 98.0
 ```
 
 If reception holds and the station sends RDS, its name and radiotext appear.
-Plug in an AC1200 as well and press `W` for its network list, then `r` to
-scan. The AIO keeps playing throughout. If the mattress sale ends Sunday,
-by God you're going to hear when the mattress sale ends. For live monitoring,
-select the AC1200 itself with F3. Leaving it restores managed mode.
+With the AC1200 attached, press `W` for its network list, then `r` to scan.
+The AIO keeps playing. If the mattress sale ends Sunday, you're going to
+hear about it. For live monitoring, let the scan finish, close the list
+with Esc and press F3 until the AC1200 is selected. That stops FM.
+Switch away from the card to restore managed mode.
 [Wi-Fi companion controls](docs/operator-manual.md#independent-wi-fi-companion)
 
 ### Aircraft and airband on one tuner
@@ -87,10 +92,11 @@ select the AC1200 itself with F3. Leaving it restores managed mode.
 /usr/bin/python3 -m hog --radio aiov2 --mode ADSB
 ```
 
-Give hog a GPS fix or manual receiver coordinates to put the aircraft on the
-map. In the aircraft view, press `L` to listen to airband AM. Esc retunes the
-stick to 1090 MHz and resumes decoding. Later, in rewind, you'll see a gap
-exactly where you stopped taking aircraft reports to listen to the radio.
+With a GPS fix or manual receiver coordinates, the map can plot aircraft
+that report a position. In the aircraft view, press `L` to listen to
+airband AM. Esc retunes the stick to 1090 MHz and resumes decoding.
+Press `[` to step back ten seconds in the aircraft history. The gap marks
+the time you spent listening. Press `\` to return to live reports.
 We tried opening a second terminal. Still one tuner.
 [Aircraft, listening channels and rewind](docs/operator-manual.md#aircraft-and-airband)
 
@@ -119,13 +125,15 @@ As a unit of measurement it leaves a little to be desired.
     luminance samples per line                           256
     observations with NTSC sync                     94 of 97
     native rows fresh within 0.6 s (median)            66.7%
+    preview rows fresh within 0.6 s (median)           90.4%
 ```
 
-When USB backs up, the firmware keeps tracking sync and sends however many
-rows fit. The native raster leaves holes black. In this run the median share
-of native rows with a fresh sample in the last 0.6 seconds was 66.7%.
-The preview filled holes with neighbouring rows and got to 90.4% median
-coverage. Some of those scanlines went round again in a false moustache.
+When USB backs up, the firmware keeps tracking sync and sends the rows that
+fit. The native NTSC raster counts 480 rows and leaves missing ones black.
+The preview merges the two fields into 240 rows, so a fresh sample from
+either field counts toward its coverage. Once hog has counted the rows,
+it fills the gaps on screen with neighbours. Some of those scanlines went
+round again in a false moustache.
 
 PAL still needs a hardware check. Bench record · [Video controls](docs/operator-manual.md#analog-vtx-video)
 
@@ -134,7 +142,7 @@ PAL still needs a hardware check. Bench record · [Video controls](docs/operator
 | Complaint from the bench | First thing to check |
 | --- | --- |
 | “The AIO has been thinking about starting.” | Run `/usr/bin/python3 -m hog --list-devices`. Empty list? Check the SDR power rail. Busy receiver? Close the other SDR client. |
-| “Wi-Fi hasn't changed since lunch. How peaceful.” | Read the scan timestamp. The table remembers the last successful scan. Press `r` in the list for a fresh one. If it fails, open the event log with `l` from the main view. `--list-wifi` identifies the interface. |
+| “Wi-Fi hasn't changed since lunch. How peaceful.” | The AC1200 scan list shows the age of the last successful scan. Press `r` there to scan again. In the C5's own network list, press Esc and then `5`. Check the event log (`l` from the main view) if the scan fails. |
 | “Enormous peak. My film appears to be about darkness.” | The peak establishes RF energy. Check the overlay for fresh sync rows, check the channel and antenna, then compare with the bench run above. |
 | “My script would like to see the screen. It hasn't got a terminal.” | Render twelve synthetic frames and dump the result with `/usr/bin/python3 -m hog --demo --frames 12 --size 124x27 --dump /tmp/hog-frame.txt`. |
 
@@ -143,7 +151,6 @@ PAL still needs a hardware check. Bench record · [Video controls](docs/operator
 - **Badger 2040 W.** Put the session on e-paper. Five buttons control the same receiver as the terminal. Audio stays on the uConsole. You can hold the badge to your ear if you need a moment alone. [Badge setup and controls](badger/README.md)
 - **Waybar.** The optional desktop button switches the AIO's power rails and remembers which radios to restore. Finally, somebody on this bench remembers what they switched off. [Desktop power controls](docs/operator-manual.md#aio-v2-desktop-power-controls)
 - **ELRS.** Take the props off for bench setup. F8 opens the panel. Binding and telemetry need an external transmitter and a compatible bridge. [ELRS bench guide](docs/elrs.md)
-- **Operator manual.** Saved listening channels, capture formats, receiver options, troubleshooting and the offline test commands are all in there. This is what happens when somebody actually writes things down. [Operator manual](docs/operator-manual.md)
 
 ## Keyboard reference
 

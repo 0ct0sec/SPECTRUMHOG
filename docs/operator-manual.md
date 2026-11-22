@@ -6,12 +6,13 @@ The [project README](../README.md) has a first session and the
 
 | Find a procedure | Go to |
 | --- | --- |
-| Set up a receiver | [Dependencies](#quick-start) · [Switch radios](#switching-aio-c5-and-ac1200) · [Troubleshooting](#troubleshooting) |
+| Set up a receiver | [Dependencies](#quick-start) · [Switch radios](#switching-aio-c5-and-ac1200) · [AIO v2 setup](#aio-v2-rtl-sdr) |
 | Survey Wi-Fi | [Companion scans](#independent-wi-fi-companion) · [Standalone card](#standalone-wi-fi-view) · [Experimental snapshots](#ac1200-workspace) |
 | Listen on the AIO | [FM and RDS](#fm-broadcast-audio) · [Voice](#analog-amnfm-voice) · [Sideband and CW](#usb-lsb-and-cw-audio) · [Record audio](#audio-recording) |
 | Watch aircraft | [ADS-B and airband](#aircraft-and-airband) · [Map and rewind](#aircraft-map-and-rewind) · [Sighting log](#sighting-log) |
-| Run the C5 | [Receiver limits](#c5-receiver-limits) · [Firmware](#building-the-firmware) · [Analog video](#analog-vtx-video) |
+| Run the C5 | [Receiver limits](#c5-receiver-limits) · [Firmware](#building-the-firmware) · [Controls](#running-the-ui) · [Analog video](#analog-vtx-video) |
 | Set up the rest of the bench | [Badger](#badger-2040-w-remote-head) · [Desktop power controls](#aio-v2-desktop-power-controls) · [ELRS bench setup](#elrs-drone-setup-and-telemetry) |
+| Check a setup | [Troubleshooting](#troubleshooting) · [Tests and receiver checks](#checks) |
 
 ## Quick start
 
@@ -81,16 +82,6 @@ to 200 entries. It retains the full text of brief interface notices, marked
 `UI:`, so messages remain readable after they disappear or another replaces them.
 Scrolling freezes the displayed history so new events cannot move the text
 under the cursor. End loads the latest events and resumes following.
-
-Jump to [AC1200 Wi-Fi survey](#ac1200-wi-fi-survey),
-[AIO receiver selection](#aio-v2-rtl-sdr),
-[FM audio](#fm-broadcast-audio), [analog voice](#analog-amnfm-voice),
-[audio recording](#audio-recording),
-[aircraft and airband](#aircraft-and-airband),
-[map and rewind](#aircraft-map-and-rewind),
-[C5 controls](#running-the-ui), the [Badger 2040 W head](#badger-2040-w-remote-head),
-[troubleshooting](#troubleshooting), [checks](#checks), or
-[firmware build](../firmware/README.md).
 
 ## What it does
 
@@ -297,12 +288,13 @@ statistics in ADS-B and `5` still selects NFM. The AIO keeps its mode,
 frequency and stream while scans and Wi-Fi panels run; nothing in the list
 retunes it.
 
-`F3` selects the AC1200 itself: the companion releases the interface, the
-card enters monitor mode, and the same tables fill live with networks and
-stations across 2.4, 5 and 6 GHz (`t` holds a channel, `Tab` shows
-stations). Leaving that receiver, or quitting, restores managed mode and
-NetworkManager state. A scan still in flight has to finish before the
-switch; the status bar says so. Spectrum and video remain the snapshot
+To switch from a companion scan to live monitoring, let the scan finish
+and press Esc to close the network list. From the main view, press `F3`
+until the AC1200 is selected. The AIO stream stops, the companion releases
+the interface and the card enters monitor mode. The tables now fill with
+networks and stations across 2.4, 5 and 6 GHz (`t` holds a channel,
+`Tab` shows stations). Leaving that receiver, or quitting, restores
+managed mode and NetworkManager state. Spectrum and video remain the snapshot
 session's job. `--monitor` is only for a standalone AC1200 run that stays
 in monitor mode for the whole session.
 
@@ -1659,9 +1651,8 @@ unauthenticated beyond the network's password.
 ## Building the firmware
 
 Only the C5 needs this firmware; the AC1200 uses its Linux driver.
-The firmware is pinned to ESP-IDF master commit
-`25fe69f946311abdaf9ad56591f25fedbc20ac98` (the same commit ESP-SDR and
-ESPsoup pin for the C5). See `firmware/README.md`.
+The [firmware guide](../firmware/README.md#toolchain) gives the pinned ESP-IDF
+revision, build commands and uConsole flashing procedure.
 
 ## Running the UI
 
@@ -2009,10 +2000,11 @@ field-height image; missing rows are filled from nearby received rows for
 display. A separate native raster retains both field parities at 256×576
 (PAL) or 256×480 (NTSC) at the default width, with missing rows black and
 per-row freshness retained. This is sparse reception, not a complete frame.
-The telemetry reports actual fresh
-row coverage, fresh measured sync rows (at least eight distinct rows are
-needed for detection), line rate, observed field pairs per second, serial
-sequence gaps, input samples lost, and sync-tip/back-porch frequency offsets.
+Preview coverage counts rows with a fresh sample from either field before
+the display fills any gaps. The telemetry also reports fresh measured sync
+rows (at least eight distinct rows are needed for detection), line rate,
+observed field pairs per second, serial sequence gaps, input samples lost,
+and sync-tip/back-porch frequency offsets.
 Partial sync progress is visible before detection. It is a
 sparse grayscale preview with no audio; it is not a full-resolution video
 recording. Picture and detection expire after 0.6 seconds without enough
@@ -2047,15 +2039,14 @@ C5, 2026-10-22: firmware flashed and verified on the XIAO ESP32-C5 (8 MB
 flash). Measured on the uConsole over USB: 2.4 GHz panorama 26 sweeps/s, 5 GHz panorama (19 steps)
 2.8 sweeps/s, live 1024-point spectra 44 fps, continuous spectra 418 lines/s,
 BLE catcher 50 packets/s with valid CRC on one channel, Wi-Fi survey of 22
-networks in 1.5 s. See `the operator manual` for the USB quirk of the CM5
-host and the flashing procedure.
+networks in 1.5 s. The bench record describes the USB stall seen on the
+CM5 host and how the flash wrapper handles it. USB bench notes
 
 AIO v2 RTL-SDR, measured 2026-10-30 on the same uConsole: FM panorama (20
 steps of 1 MHz) 0.9 sweeps/s, live 1024-point snapshots paced to 25 fps,
-ADS-B streams at 2.4 MS/s through readsb. The per-step timing is in
-`the operator manual`.
+ADS-B streams at 2.4 MS/s through readsb. Per-step timing
 
 ## Licence
 
-GPL-3.0. The firmware is a derivative of GPL-3.0 work by ESPARGOS and ESPsoup;
-see `NOTICE` and `firmware/NOTICE`.
+SPECTRUMHOG is GPL-3.0. The firmware derives from GPL-3.0 work by ESPARGOS
+and ESPsoup. [Licence](../LICENSE) · [Project credits](../NOTICE) · [Firmware lineage](../firmware/NOTICE)

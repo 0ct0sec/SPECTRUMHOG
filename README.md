@@ -6,8 +6,9 @@ SPECTRUMHOG turns a ClockworkPi uConsole into a spectrum analyser, radio receive
 and Wi-Fi survey terminal. Pick a peak on the waterfall. Listen to an FM station.
 Leave it playing while a second radio checks which Wi-Fi networks are on the air.
 
-The hog on the boot screen has three peaks on its back. We know exactly what
-made those. For everything coming in through the antenna, we show our work.
+The hog on the boot screen has three peaks on its back. We can positively
+identify all three. We drew the fuckers. Anything that comes in through the
+antenna gets a little more scrutiny.
 
 ## Quick start
 
@@ -18,16 +19,16 @@ sudo apt install python3-numpy python3-serial
 /usr/bin/python3 -m hog --demo
 ```
 
-The demo gives you a synthetic ESP32-C5. Try this before spending the evening
-finding the good USB cable.
+The demo gives you a synthetic ESP32-C5. Leave the drawer shut. The USB cable
+marked GOOD in your own handwriting can keep its filthy secret for one more day.
 
 1. Press `2` for the 5 GHz panorama. Press `s` to list peaks, select one and
-   press `i` to see what earned it a label. The question mark in `Wi-Fi?`
-   is doing actual work.
+   press `i` to see what earned it a label. Read `Wi-Fi?` as a guess.
+   That question mark is our senior RF engineer.
 2. Press Esc twice to return to the panorama. Press `f`, type `5880`,
    press Enter, then `6`.
    The video overlay draws a moving test picture. On a real C5 those rows
-   have to come in over USB. We'll get to the bill for that.
+   have to come in over USB. The bench log below takes attendance.
 3. Press Esc to return, `h` for the controls in the current view, or F10 to
    quit from anywhere.
 
@@ -60,8 +61,9 @@ experimental driver and firmware. [MediaTek snapshot notes](docs/mediatek-snapsh
 
 RDS adds the station name and radiotext when the station sends them and
 reception holds. With the AC1200 attached, press `W` for its network list and
-`r` to scan. The music keeps playing. F3 selects the card itself for live
-monitoring. Leaving that receiver restores managed mode. [Wi-Fi companion controls](docs/operator-manual.md#independent-wi-fi-companion)
+`r` to scan. The broadcast keeps playing. If it's the mattress sale, you get
+the whole mattress sale. F3 selects the card itself for live monitoring.
+Leaving that receiver restores managed mode. [Wi-Fi companion controls](docs/operator-manual.md#independent-wi-fi-companion)
 
 **Aircraft on the AIO.** Start the decoder with this command.
 
@@ -71,8 +73,8 @@ monitoring. Leaving that receiver restores managed mode. [Wi-Fi companion contro
 
 Open the map with a GPS fix or manual receiver coordinates. From the aircraft
 view, `L` retunes the same stick to airband AM. Esc brings it back to 1090 MHz.
-Rewind shows a gap for the time you spent listening. The software department
-has once again been refused a second tuner. [Aircraft, listening channels and rewind](docs/operator-manual.md#aircraft-and-airband)
+Rewind shows a gap for the time you spent listening. We tried opening a second
+terminal. Still one tuner. [Aircraft, listening channels and rewind](docs/operator-manual.md#aircraft-and-airband)
 
 **5 GHz on the C5.** Start wide, then press Enter to inspect the spectrum
 around the cursor.
@@ -83,8 +85,8 @@ around the cursor.
 
 Press `d` at a peak to set a reference, then move the cursor to compare
 frequency and level. Levels are relative. The C5 gain setting is a PHY table
-index, and adding “dBm” to the axis would be a remarkably cheap way to
-calibrate a receiver. [C5 receiver limits](docs/operator-manual.md#c5-receiver-limits)
+index. Turning “dB” into “dBm” in a text editor would cost us one keystroke
+and most of our credibility. [C5 receiver limits](docs/operator-manual.md#c5-receiver-limits)
 
 ## Bench log / where the missing rows went
 
@@ -100,8 +102,10 @@ the on-screen display. Here's what came through the cable that day.
 ```
 
 When USB falls behind, firmware keeps tracking sync and sends the rows that
-fit. The terminal borrows neighbouring rows for the preview. The native raster
-leaves missing rows black. PAL still needs a hardware check. Bench record · [Video controls](docs/operator-manual.md#analog-vtx-video)
+fit. The terminal preview borrows neighbouring rows to fill the holes. Count
+what arrived in the native raster, where missing rows stay black. If we took
+attendance from the preview, the same scanline could get counted twice by
+putting on a hat. PAL still needs a hardware check. Bench record · [Video controls](docs/operator-manual.md#analog-vtx-video)
 
 ## When the screen is a little too quiet
 
@@ -407,6 +411,9 @@ The waterfalls here owe both projects a beer. SPECTRUMHOG is GPL-3.0.
 For the other end of the workbench and the editorial supervision this manual
 probably needed, see [M5PORKCHOP](https://github.com/0ct0sec/M5PORKCHOP) and
 [KEY-HORSE](https://github.com/0ct0s3c/m5khorse-flasher).
+
+P.S. Found the cable marked GOOD. It charges a phone beautifully. We've
+amended the label to GOOD AT THAT.
 
 ## Carrier rules
 

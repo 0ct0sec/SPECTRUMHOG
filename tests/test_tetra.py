@@ -52,7 +52,7 @@ class SnapshotTests(unittest.TestCase):
         self.assertIsNone(result.encrypted)
         self.assertIn("encrypted slot observed", result.status)
         unknown = tetra.normalize_snapshot(document(slot=None, slot_encryption=[None] * 4))
-        self.assertIn("waiting for confirmed clear", unknown.status)
+        self.assertIn("waiting for clear speech", unknown.status)
 
     def test_rejects_malformed_decoder_fields(self):
         for fields in (dict(version=True), dict(sync=1), dict(frames=True), dict(frames=-1),

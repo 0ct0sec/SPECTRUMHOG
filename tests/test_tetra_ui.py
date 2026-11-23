@@ -34,13 +34,13 @@ class TetraUITests(unittest.TestCase):
         self.app.engine._drain_cmds()
         self.app.state.tetra_snapshot = tetra.Snapshot(
             sync=True, mcc=260, mnc=1, colour_code=7, frequency_error_hz=-4312,
-            sysinfo_downlink_hz=420012500, frames=42, crc_errors=1, sync_bursts=15,
-            sysinfo_pdus=5, allocation_pdus=3, input_clipped_percent=4.25,
+            sysinfo_downlink_hz=420062500, frames=42, crc_errors=1, sync_bursts=1234567,
+            sysinfo_pdus=2345678, allocation_pdus=3456789, input_clipped_percent=4.25,
             received_at=time.monotonic(),
         )
         self.app.draw()
         frame = self.app.scr.dump_text()
-        for reading in ("MCC 260", "MNC 1", "Colour 7", "420.01250 MHz", "-4312 Hz",
+        for reading in ("MCC 260", "MNC 1", "Colour 7", "420.06250 MHz", "-4312 Hz",
                         "Voice frames 42", "CRC errors 1", "4.25%", "g lowers gain",
-                        "Sync bursts 15", "SYSINFO 5", "Alloc 3"):
+                        "Sync 1234567", "SYSINFO 2345678", "Alloc 3456789"):
             self.assertIn(reading, frame)

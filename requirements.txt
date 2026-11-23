@@ -1,0 +1,9 @@
+# Python runtime for all hog features. The Debian setup in docs/operator-manual.md
+# supplies the native bindings through the venv's system site-packages.
+numpy
+pyserial
+Pillow>=9.1
+dbus-python
+webrtcvad-wheels
+meshtastic>=2.7.11,<3
+Pypubsub

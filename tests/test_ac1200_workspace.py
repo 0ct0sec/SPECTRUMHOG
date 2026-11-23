@@ -441,6 +441,15 @@ class BluetoothTests(unittest.TestCase):
             self.assertIn("not bound", reason)
             self.assertIsNone(bluetooth.find_controller(wifi, "hci7", sys_root=root / "bt")[0])
 
+    def test_venv_launch_uses_base_python_for_sudo_relay(self):
+        worker = bluetooth.BluetoothWorker(State(), threading.Lock(), "hci1")
+        with patch.object(bluetooth, "sys", executable="/checkout/.venv/bin/python",
+                          _base_executable="/usr/bin/python3"), \
+                patch.object(bluetooth.os, "geteuid", return_value=1000), \
+                patch.object(bluetooth.shutil, "which", return_value="/usr/bin/sudo"):
+            self.assertEqual(worker.command(), ["/usr/bin/sudo", "-n", "/usr/bin/python3",
+                                               "-I", str(bluetooth.HELPER), "hci1"])
+
     def test_worker_reads_relay_records_and_reports_its_end(self):
         info = json.dumps({"controller": "hci9", "scan": "extended", "phys": 5, "address": "00:11:22:33:44:55"})
         packet = legacy_report(data=ad(0x09, b"Probe"))

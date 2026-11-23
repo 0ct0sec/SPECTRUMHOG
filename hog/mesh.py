@@ -2,7 +2,7 @@
 """Meshtastic messaging through the TCP client API of a separate LoRa node."""
 from __future__ import annotations
 
-from collections import deque
+from collections import OrderedDict, deque
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from queue import Queue
@@ -17,6 +17,7 @@ from .mesh_nodes import MeshNode, NodeDirectory, node_id, timestamp
 DEFAULT_ENDPOINT = ("127.0.0.1", 4403)
 BROADCAST = "^all"
 ACK_WAIT_SECONDS = 120
+HISTORY_LIMIT = 100
 FIELDS = {"region": "Region", "modem_preset": "Modem preset", "hop_limit": "Hop limit",
           "tx_enabled": "Transmit", "tx_power": "TX power"}
 TELEMETRY_TYPES = ("device_metrics", "environment_metrics", "air_quality_metrics", "power_metrics",
@@ -173,6 +174,11 @@ class MeshMessage:
     def reply_target(self):
         return self.sender if self.target == "DM" else self.target
 
+    def latest(self, outbox):
+        if self.sender is None and self.packet_id:
+            return outbox.get((self.session, self.packet_id), self)
+        return self
+
 
 @dataclass(frozen=True)
 class MeshState:
@@ -182,13 +188,10 @@ class MeshState:
     messages: tuple[MeshMessage, ...]
     session: int
     nodes: tuple[MeshNode, ...]
+    outbox: dict[tuple[int, int], MeshMessage]
 
     def current_message(self, msg):
-        if msg.sender is None and msg.packet_id:
-            return next((entry for entry in reversed(self.messages)
-                         if entry.sender is None and entry.session == msg.session
-                         and entry.packet_id == msg.packet_id), msg)
-        return msg
+        return msg.latest(self.outbox)
 
     @property
     def history(self):
@@ -213,7 +216,10 @@ class MeshLink:
         self._stop = threading.Event()
         self._radio = None
         self._phase = "demo" if demo else "disconnected"
-        self._history = deque(maxlen=100)
+        self._history = deque(maxlen=HISTORY_LIMIT)
+        # Incoming traffic can evict a sent message while its reader is still open.
+        self._outbox = OrderedDict()
+        self._early_receipts = None
         self._nodes = NodeDirectory()
         self._received_ids = deque(maxlen=256)
         self._session = 0
@@ -223,11 +229,12 @@ class MeshLink:
     def snapshot(self):
         with self._lock:
             now = time.monotonic()
-            for i, msg in enumerate(self._history):
+            for key, msg in self._outbox.items():
                 if msg.ack_deadline and (now >= msg.ack_deadline or self._stop.is_set() or msg.session != self._session):
-                    self._history[i] = replace(msg, delivery="Unconfirmed", ack_deadline=0)
-            return MeshState(self._status, self._radio, self._phase, tuple(self._history), self._session,
-                             tuple(self._nodes.values()))
+                    self._outbox[key] = replace(msg, delivery="Unconfirmed", ack_deadline=0)
+            messages = tuple(msg.latest(self._outbox) for msg in self._history)
+            return MeshState(self._status, self._radio, self._phase, messages, self._session,
+                             tuple(self._nodes.values()), dict(self._outbox))
 
     def connect(self):
         with self._lock:
@@ -300,8 +307,13 @@ class MeshLink:
             name = dict(radio.channels).get(int(target[1:]))
         clock = time.strftime("%H:%M:%S", time.localtime(received_at))
         deadline = time.monotonic() + ACK_WAIT_SECONDS if sender is None and packet_id else 0
-        self._history.append(MeshMessage(clock, sender, target, clean_text(message, 512), self._session,
-                                         radio.node, name, packet_id, ack_deadline=deadline))
+        msg = MeshMessage(clock, sender, target, clean_text(message, 512), self._session,
+                          radio.node, name, packet_id, ack_deadline=deadline)
+        self._history.append(msg)
+        if sender is None and packet_id:
+            self._outbox[self._session, packet_id] = msg
+            if len(self._outbox) > HISTORY_LIMIT:
+                self._outbox.popitem(last=False)
 
     def _node_update(self, stop, node):
         with self._lock:
@@ -325,10 +337,7 @@ class MeshLink:
         self._nodes.packet(sender, packet, now)
         recipient = node_id(packet.get("to")) or node_id(packet.get("toId"))
         if "routing" in decoded and decoded.get("requestId") and recipient == self._radio.node:
-            receipt = (sender, decoded["requestId"], decoded["routing"])
-            if not self._receipt(*receipt) and self._phase == "busy":
-                # A fast local NAK can arrive before sendText returns its packet ID.
-                self._jobs.put(("receipt", *receipt))
+            self._receipt(sender, decoded["requestId"], decoded["routing"])
         message = decoded.get("text")
         if decoded.get("portnum", "TEXT_MESSAGE_APP") != "TEXT_MESSAGE_APP" or not isinstance(message, str):
             return
@@ -347,23 +356,25 @@ class MeshLink:
     def _receipt(self, sender, request_id, routing):
         if not sender or "routeRequest" in routing or "routeReply" in routing:
             return
+        key = (self._session, request_id)
+        msg = self._outbox.get(key)
+        if msg is None:
+            if self._early_receipts is not None:
+                # sendText can publish a receipt before it returns the packet ID.
+                self._early_receipts.append((sender, request_id, routing))
+            return
+        if msg.delivery == "Delivered" or msg.delivery.startswith("Failed"):
+            return
         reason = routing.get("errorReason", "NONE")
-        for i in reversed(range(len(self._history))):
-            msg = self._history[i]
-            if msg.session != self._session or msg.sender is not None or msg.packet_id != request_id:
-                continue
-            if msg.delivery == "Delivered" or msg.delivery.startswith("Failed"):
-                return True
-            if reason != "NONE":
-                status = "Failed · " + clean_text(reason, 48)
-            elif sender == self._radio.node:
-                status = "Relayed"
-            elif sender == msg.target.lower():
-                status = "Delivered"
-            else:
-                return
-            self._history[i] = replace(msg, delivery=status, ack_deadline=0)
-            return True
+        if reason != "NONE":
+            status = "Failed · " + clean_text(reason, 48)
+        elif sender == msg.local_node:
+            status = "Relayed"
+        elif sender == msg.target.lower():
+            status = "Delivered"
+        else:
+            return
+        self._outbox[key] = replace(msg, delivery=status, ack_deadline=0)
 
     def _lost(self, stop):
         with self._lock:
@@ -405,9 +416,8 @@ class MeshLink:
                         if job[0] == "packet":
                             self._packet(job[1])
                             continue
-                        if job[0] == "receipt":
-                            self._receipt(*job[1:])
-                            continue
+                        if job[0] == "send":
+                            early_receipts = self._early_receipts = []
                     if job[0] == "configure":
                         write_radio(interface, radio, job[1])
                         self._pending_readbacks[radio.node] = {**radio.settings, **job[1]}
@@ -423,6 +433,9 @@ class MeshLink:
                     packet = interface.sendText(message, destinationId=dest, channelIndex=channel, wantAck=True)
                     with self._lock:
                         self._record(radio, None, target, message, packet_id=packet.id)
+                        self._early_receipts = None
+                        for receipt in early_receipts:
+                            self._receipt(*receipt)
                         if not stop.is_set():
                             self._phase = "connected"
         except (Exception, SystemExit) as exc:
@@ -430,6 +443,7 @@ class MeshLink:
         finally:
             with self._lock:
                 stop.set()
+                self._early_receipts = None
                 if self._phase == "disconnecting":
                     status = "Disconnected. Press c to connect."
                 self._status = status

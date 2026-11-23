@@ -1626,8 +1626,10 @@ the daemon and the endpoint, then press **c** again.
   **Failed** carries the routing error in the reader. For
   `PKI_UNKNOWN_PUBKEY`, the peer needs your public node information before
   it can decrypt the DM. **Unconfirmed** means the link closed or two minutes
-  passed without a receipt. A later receipt can still update the entry in
-  the same session. [Meshtastic routing](https://meshtastic.org/docs/overview/mesh-algo/)
+  passed without a receipt. A late receipt can still update the status
+  until you disconnect. Hog tracks your last 100 outgoing messages, even
+  if incoming traffic pushes the DM you're reading out of the inbox.
+  [Meshtastic routing](https://meshtastic.org/docs/overview/mesh-algo/)
 - **r** opens the radio settings. Use **Up/Down** to choose region, modem
   preset, hop limit, transmit switch or TX power. Use **Left/Right** to
   change the value. Automatic power lets the node select its output.

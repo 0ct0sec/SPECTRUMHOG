@@ -21,6 +21,14 @@ def wait_for(check, timeout=3):
     raise AssertionError("Mesh operation timed out")
 
 
+def routing_receipt(sender, request_id, reason="NONE", to=0x1234):
+    return {
+        "from": sender,
+        "to": to,
+        "decoded": {"portnum": "ROUTING_APP", "requestId": request_id, "routing": {"errorReason": reason}},
+    }
+
+
 class MeshPanelTests(unittest.TestCase):
     def setUp(self):
         self.radio = mesh.Radio("!00001234", ((0, "Primary"), (2, "Bench")),
@@ -429,12 +437,9 @@ class MeshPanelTests(unittest.TestCase):
     def test_delivery_receipts_correlate_to_packet_destination_and_session(self):
         self.connect()
         link = self.app.mesh
-        def receipt(sender, request_id, reason, to=0x1234):
-            self.receive({"from": sender, "to": to, "decoded": {"requestId": request_id,
-                          "routing": {"errorReason": reason}, "portnum": "ROUTING_APP"}})
 
         def send_with_relay(*args, **kwargs):
-            receipt(0x1234, 99, "NONE")  # the SDK hasn't returned the ID yet
+            self.receive(routing_receipt(0x1234, 99))  # the SDK hasn't returned the ID yet
             return Mock(id=99)
 
         self.client.sendText.side_effect = send_with_relay
@@ -443,10 +448,10 @@ class MeshPanelTests(unittest.TestCase):
         self.frame()
         self.key("ENTER")
         self.assertIn("Relayed", self.frame())
-        receipt(0xabcdef12, 99, "NONE", to=0x5678)
-        receipt(0xabcdef12, 123, "NO_ROUTE")
-        receipt(0x7777, 99, "NONE")
-        receipt(0xabcdef12, 99, "NONE")
+        self.receive(routing_receipt(0xabcdef12, 99, to=0x5678))
+        self.receive(routing_receipt(0xabcdef12, 123, "NO_ROUTE"))
+        self.receive(routing_receipt(0x7777, 99))
+        self.receive(routing_receipt(0xabcdef12, 99))
         wait_for(lambda: link.snapshot().messages[-1].delivery == "Delivered")
         self.assertIn("Delivered", self.frame())
         self.key("ESC")
@@ -458,9 +463,59 @@ class MeshPanelTests(unittest.TestCase):
         with patch.object(mesh, "ACK_WAIT_SECONDS", 0):
             link.send(self.radio, "#0", "roll call")
             wait_for(lambda: link.snapshot().messages[-1].delivery == "Unconfirmed")
-        receipt(0x1234, 100, "MAX_RETRANSMIT")
+        self.receive(routing_receipt(0x1234, 100, "MAX_RETRANSMIT"))
         wait_for(lambda: link.snapshot().messages[-1].delivery == "Failed · MAX_RETRANSMIT")
         self.assertEqual(len(link.snapshot().messages), 2)
+
+    def test_receipt_before_send_returns_survives_link_loss(self):
+        self.connect()
+        link = self.app.mesh
+
+        def send_then_lose_link(*args, **kwargs):
+            self.receive(routing_receipt(42, 99))
+            self.lost()
+            return Mock(id=99)
+
+        self.client.sendText.side_effect = send_then_lose_link
+        link.send(self.radio, "!0000002a", "last message")
+        wait_for(lambda: link.snapshot().phase == "disconnected")
+        self.assertEqual(link.snapshot().messages[-1].delivery, "Delivered")
+
+        # A new connection can reuse the ID without inheriting the old receipt.
+        self.client.sendText.side_effect = None
+        self.client.sendText.return_value = Mock(id=99)
+        self.key("c")
+        wait_for(lambda: link.snapshot().radio)
+        link.send(self.radio, "!0000002a", "new session")
+        wait_for(lambda: not link.snapshot().busy)
+        self.assertEqual([m.delivery for m in link.snapshot().messages], ["Delivered", "Queued"])
+
+    def test_reader_and_frozen_inbox_keep_receipts_after_incoming_traffic(self):
+        self.connect()
+        link = self.app.mesh
+        link.send(self.radio, "!0000002a", "still reading")
+        wait_for(lambda: not link.snapshot().busy)
+        before = link.snapshot()
+        message = before.messages[-1]
+        self.frame()
+        self.key("ENTER")
+        self.assertIn("Queued", self.frame())
+        self.receive(routing_receipt(0x1234, message.packet_id))
+        self.assertIn("Relayed", self.frame())
+        for i in range(100):
+            self.receive({"from": 43, "to": 0xffffffff, "decoded": {"text": str(i)}})
+        self.assertTrue(all(m.sender is not None for m in link.snapshot().messages))
+        self.assertIn("Relayed", self.frame())
+
+        self.receive(routing_receipt(42, message.packet_id))
+        self.assertIn("Delivered", self.frame())
+        self.assertEqual(before.current_message(message).delivery, "Queued")
+        self.key("ESC")
+        self.assertIn("Delivered", self.frame())
+        self.assertIn("New mail", self.frame())
+        self.key("HOME")
+        self.assertNotIn("still reading", self.frame())
+        self.assertEqual(len(link.snapshot().messages), 100)
 
     def test_incoming_text_only_once_and_addressed_to_this_client(self):
         self.connect()

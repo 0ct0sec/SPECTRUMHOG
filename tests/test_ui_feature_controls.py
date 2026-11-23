@@ -130,10 +130,10 @@ class FeatureControlsTests(unittest.TestCase):
         profiles = {
             "c5": ({("1/2/3", "Spectrum"), ("5", "Wi-Fi"), ("4/6", "Decoders")},
                    {"PANO": "1/2/3", "LIVE": "1/2/3", "WIFI": "5", "BLE": "4/6", "VTX": "4/6"}),
-            "aiov2": ({("1/2/3", "Spectrum"), ("4/5/6/8/9/0", "Audio"), ("7", "Aircraft")},
+            "aiov2": ({("1/2/3", "Spectrum"), ("4/5/6/8/9/0", "Audio"), ("7", "Aircraft"), ("T", "TETRA")},
                       {"PANO": "1/2/3", "LIVE": "1/2/3", "FM": "4/5/6/8/9/0", "NFM": "4/5/6/8/9/0",
                        "AM": "4/5/6/8/9/0", "USB": "4/5/6/8/9/0", "LSB": "4/5/6/8/9/0",
-                       "CW": "4/5/6/8/9/0", "ADSB": "7"}),
+                       "CW": "4/5/6/8/9/0", "ADSB": "7", "TETRA": "T"}),
         }
         for profile, (expected_groups, modes) in profiles.items():
             for mode, expected_active in modes.items():
@@ -143,13 +143,13 @@ class FeatureControlsTests(unittest.TestCase):
                     self.assertEqual(active, expected_active)
                     self.assertEqual(items[1][0], expected_active)
                     self.assertEqual(set(items[1:]), expected_groups)
-                    self.assertEqual(len(items), 4)
+                    self.assertEqual(len(items), 1 + len(expected_groups))
 
     def test_mode_bar_preserves_default_order_for_spectrum_work(self):
         self.assertEqual(mode_keys("c5", "LIVE")[0],
                          [("/", "Menu"), ("1/2/3", "Spectrum"), ("5", "Wi-Fi"), ("4/6", "Decoders")])
         self.assertEqual(mode_keys("aiov2", "PANO")[0],
-                         [("/", "Menu"), ("1/2/3", "Spectrum"), ("4/5/6/8/9/0", "Audio"), ("7", "Aircraft")])
+                         [("/", "Menu"), ("1/2/3", "Spectrum"), ("4/5/6/8/9/0", "Audio"), ("7", "Aircraft"), ("T", "TETRA")])
 
     def test_pause_hint_names_next_action_for_every_workflow(self):
         for profile, modes in (("c5", ("PANO", "LIVE", "WIFI", "BLE", "VTX")),

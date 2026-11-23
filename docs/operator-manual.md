@@ -919,6 +919,53 @@ channel changes and scan hits. It starts off; once enabled, each received
 transmission is saved without another key press. This WAV setting is separate
 from the rolling playback buffer below.
 
+### TETRA downlink
+
+On the AIO v2, press `f` to tune a downlink in MHz, then uppercase `T`.
+From the `s` signal list, `T` starts the decoder at the highlighted peak.
+A `TETRA?` label gets you a frequency to try. The first CRC-valid sync burst
+gives you the mobile country code (MCC), network code (MNC) and cell colour
+code. When the cell broadcasts SYSINFO, the screen also shows its advertised
+main downlink. The tuner stays where you put it.
+
+To open the decoder directly, substitute your channel frequency in MHz.
+
+```sh
+.venv/bin/python -m hog --radio aiov2 --mode TETRA --frequency 420.0125
+```
+
+The AIO streams at 2.4 MS/s with the local oscillator 250 kHz below the dial.
+If the decoder goes a second without lock, it estimates the carrier offset and
+can move its digital filter by up to 5 kHz. The displayed offset includes that
+shift. Left/Right moves your dial by 6.25 kHz. If the ADC clipping figure
+climbs, `g` lowers gain. Press `3` to return to the spectrum.
+
+A cell can send sync and SYSINFO all evening with the voice counter still at
+zero. Speech plays when the decoder confirms a clear speech call on this
+carrier. Encrypted and unclassified calls stay silent. Use `m` to mute and
+`-` / `+` for volume. If the audio output fails, cell decoding continues
+and `T` retries playback. Retuning, pausing or reconnecting starts a fresh decode.
+
+The optional helper lives at `~/.local/bin/hog-tetra-rx`. To build or update
+it, run the following from the checkout. The build uses Git, CMake, a C/C++
+compiler, patch and the VOLK development library. It fetches the pinned
+decoder sources and the checksum-verified ETSI speech codec. Press `T` to
+retry after installing it.
+
+```sh
+.venv/bin/python tools/build_tetra.py
+```
+
+For a repeatable reception check without a transmitter, run the two commands
+below. The native check fetches a public speech fixture on first use and
+compares the decoded samples with the reference. It also checks cell lock on
+mistuned I/Q, loss and reacquisition, and rejection of adjacent channels.
+
+```sh
+.venv/bin/python -m unittest discover -s tests -p 'test_tetra*.py'
+.venv/bin/python tools/tetra_smoke.py
+```
+
 ### Aircraft and airband
 
 For **aircraft transponders**, press `7` or start with

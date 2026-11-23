@@ -10789,7 +10789,6 @@
           "Q",
           "R",
           "S",
-          "T",
           "U",
           "V",
           "W",
@@ -10833,6 +10832,40 @@
           "restored": false,
           "statistics_reset": false,
           "pending": null
+        }
+      },
+      {
+        "keys": [
+          "T"
+        ],
+        "effect": {
+          "opening": [],
+          "commands": [
+            [
+              "mode",
+              [
+                "LIVE"
+              ]
+            ],
+            [
+              "centre",
+              [
+                98.375
+              ]
+            ],
+            [
+              "mode",
+              [
+                "TETRA"
+              ]
+            ]
+          ],
+          "changed": {},
+          "panel": "",
+          "view": null,
+          "restored": false,
+          "statistics_reset": false,
+          "pending": "TETRA"
         }
       },
       {
@@ -11176,7 +11209,6 @@
           "Q",
           "R",
           "S",
-          "T",
           "U",
           "V",
           "W",
@@ -11220,6 +11252,40 @@
           "restored": false,
           "statistics_reset": false,
           "pending": null
+        }
+      },
+      {
+        "keys": [
+          "T"
+        ],
+        "effect": {
+          "opening": [],
+          "commands": [
+            [
+              "mode",
+              [
+                "LIVE"
+              ]
+            ],
+            [
+              "centre",
+              [
+                98.375
+              ]
+            ],
+            [
+              "mode",
+              [
+                "TETRA"
+              ]
+            ]
+          ],
+          "changed": {},
+          "panel": "",
+          "view": null,
+          "restored": false,
+          "statistics_reset": false,
+          "pending": "TETRA"
         }
       },
       {
@@ -24966,8 +25032,8 @@
             "selected": 0,
             "scroll": 0,
             "user_scrolled": false,
-            "group": "Receiver",
-            "key": "f"
+            "group": "Decoders",
+            "key": "T"
           },
           "restored": false,
           "statistics_reset": false,
@@ -25050,8 +25116,8 @@
             "selected": 0,
             "scroll": 0,
             "user_scrolled": false,
-            "group": "Receiver",
-            "key": "f"
+            "group": "Decoders",
+            "key": "T"
           },
           "restored": false,
           "statistics_reset": false,
@@ -25489,8 +25555,8 @@
             "selected": 0,
             "scroll": 0,
             "user_scrolled": false,
-            "group": "Aircraft",
-            "key": "7"
+            "group": "Decoders",
+            "key": "T"
           },
           "restored": false,
           "statistics_reset": false,
@@ -27668,8 +27734,8 @@
             "selected": 0,
             "scroll": 0,
             "user_scrolled": false,
-            "group": "Receiver",
-            "key": "g"
+            "group": "Decoders",
+            "key": "T"
           },
           "restored": false,
           "statistics_reset": false,
@@ -27851,8 +27917,8 @@
             "selected": 0,
             "scroll": 0,
             "user_scrolled": false,
-            "group": "Receiver",
-            "key": "g"
+            "group": "Decoders",
+            "key": "T"
           },
           "restored": false,
           "statistics_reset": false,

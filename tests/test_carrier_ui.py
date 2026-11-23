@@ -145,7 +145,7 @@ class CarrierUITests(unittest.TestCase):
                 self.assertNotIn("LoRa/ELRS?", app.scr.dump_text())
                 self.assertIn("new settings", app.scr.dump_text())
 
-    def test_removed_decoder_shortcut_is_inactive_on_both_radios(self):
+    def test_tetra_uses_selected_aio_signal_and_preserves_usb_shortcut(self):
         for profile in (AIOV2_PROFILE, C5_PROFILE):
             with self.subTest(profile=profile.key):
                 app = self.app(profile)
@@ -158,14 +158,23 @@ class CarrierUITests(unittest.TestCase):
                 else:
                     self.assertTrue(app.engine.cmds.empty())
                 app.draw()
-                self.assertNotIn("TETRA", app.scr.dump_text())
-                self.assertNotIn("TETRA", str(help_lines(124, profile.key == "aiov2")))
+                self.assertEqual("TETRA" in str(help_lines(124, profile.key == "aiov2")), profile.key == "aiov2")
                 app.handle_key("s")
                 app.handle_key("8")
                 self.assertEqual(app.overlay_kind, "signals")
                 self.assertIsNotNone(app.overlay)
-                self.assertNotIn("TETRA", app.overlay.footer)
                 self.assertTrue(app.engine.cmds.empty())
+                selected = app.panel.selected_item.mhz
+                app.handle_key("T")
+                app.engine._drain_cmds()
+                if profile.key == "aiov2":
+                    self.assertIsNone(app.overlay)
+                    self.assertEqual((app.state.mode, app.state.centre_mhz), ("TETRA", round(selected, 6)))
+                    app.draw()
+                    self.assertIn("TETRA", app.scr.dump_text())
+                else:
+                    self.assertEqual(app.overlay_kind, "signals")
+                    self.assertEqual(app.state.mode, "LIVE")
 
     def test_peak_hold_does_not_keep_a_vanished_signal_label(self):
         app = self.app(C5_PROFILE)

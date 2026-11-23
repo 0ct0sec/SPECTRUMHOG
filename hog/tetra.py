@@ -134,14 +134,16 @@ def display_lines(snapshot, status, paused, connected, error):
     if snapshot.input_clipped_percent is not None:
         lines.append("ADC clipping %.2f%%%s" % (snapshot.input_clipped_percent,
                      "   g lowers gain" if snapshot.input_clipped_percent >= 1 else ""))
-    if snapshot.sync:
-        if snapshot.sysinfo_downlink_hz is not None:
-            lines.append("Main downlink %.5f MHz" % (snapshot.sysinfo_downlink_hz / 1e6))
-        if snapshot.frequency_error_hz is not None:
-            lines.append("Carrier offset %+.0f Hz" % snapshot.frequency_error_hz)
-    counters = []
+    if snapshot.sync and snapshot.sysinfo_downlink_hz is not None:
+        lines.append("Main downlink %.5f MHz" % (snapshot.sysinfo_downlink_hz / 1e6))
+    acquisition = []
+    if snapshot.sync and snapshot.frequency_error_hz is not None:
+        acquisition.append("Offset %+.0f Hz" % snapshot.frequency_error_hz)
     if snapshot.sync_bursts is not None:
-        counters.append("Sync bursts %d" % snapshot.sync_bursts)
+        acquisition.append("Sync %d" % snapshot.sync_bursts)
+    if acquisition:
+        lines.append("  ".join(acquisition))
+    counters = []
     if snapshot.sysinfo_pdus is not None:
         counters.append("SYSINFO %d" % snapshot.sysinfo_pdus)
     if snapshot.allocation_pdus is not None:

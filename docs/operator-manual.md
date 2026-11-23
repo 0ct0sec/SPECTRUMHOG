@@ -928,16 +928,18 @@ gives you the mobile country code (MCC), network code (MNC) and cell colour
 code. When the cell broadcasts SYSINFO, the screen also shows its advertised
 main downlink. The tuner stays where you put it.
 
-To open the decoder directly, substitute your channel frequency in MHz.
+To open the decoder directly, use your channel frequency in MHz. This one
+advertised itself as the main downlink on our AIO v2 bench.
 
 ```sh
-.venv/bin/python -m hog --radio aiov2 --mode TETRA --frequency 420.0125
+.venv/bin/python -m hog --radio aiov2 --mode TETRA --frequency 420.0625
 ```
 
 The AIO streams at 2.4 MS/s with the local oscillator 250 kHz below the dial.
 If the decoder goes a second without lock, it estimates the carrier offset and
 can move its digital filter by up to 5 kHz. The displayed offset includes that
-shift. Left/Right moves your dial by 6.25 kHz. If the ADC clipping figure
+shift. The Sync count beside it tracks CRC-valid sync bursts.
+Left/Right moves your dial by 6.25 kHz. If the ADC clipping figure
 climbs, `g` lowers gain. Press `3` to return to the spectrum.
 
 A cell can send sync and SYSINFO all evening with the voice counter still at

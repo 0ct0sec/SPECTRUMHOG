@@ -240,6 +240,171 @@ class HelpPanel(Panel):
             self.parent.close("invalid" if reason == "user" else reason)
 
 
+class MeshPanel(Panel):
+    kind = "mesh"
+    title = "MESHTASTIC"
+
+    def valid(self):
+        return True
+
+    def refresh(self):
+        link = self.app.mesh
+        state = link.snapshot()
+        host, port = link.endpoint
+        self.view.width = min(self.app.scr.w - 4, 92)
+        width = self.view.width - 4
+        endpoint = "[%s]:%d" % (host, port) if ":" in host else "%s:%d" % (host, port)
+        lines = [endpoint, state.status]
+        if state.radio:
+            settings = state.radio.settings
+            lines.append("%s / %s / TX %s" % (settings["region"], settings["modem_preset"],
+                                               "on" if settings["tx_enabled"] else "off"))
+            lines.append("Channels  " + "   ".join("#%d %s" % channel for channel in state.radio.channels))
+        if state.busy:
+            lines.append("Request in progress")
+        lines.extend(("", *reversed(state.history)) if state.history else ("", "No messages this session."))
+        self.view.lines = [row for line in lines for row in (textwrap.wrap(line, width) or [""])]
+        self.refresh_footer()
+
+    def edit(self, key):
+        editor = MeshMessagePanel if key == "m" else MeshRadioPanel
+        state = self.app.mesh.snapshot()
+        if not state.radio or state.busy:
+            self.app.say("Wait for the request." if state.busy else "Press c to connect to the node first.")
+            return
+        child = editor(self.app, radio=state.radio, parent=self)
+        self.app.panel = child
+        child.open()
+
+
+class MeshEditor(Panel):
+    def __init__(self, app, *, radio, parent):
+        super().__init__(app, parent=parent)
+        self.radio = radio
+
+    def valid(self):
+        return True
+
+    def on_close(self, reason):
+        if reason == "user":
+            self.app.panel = self.parent
+        else:
+            self.parent.close(reason)
+
+
+class MeshMessagePanel(MeshEditor):
+    kind = "mesh_message"
+    title = "MESHTASTIC / WRITE"
+
+    def on_open(self):
+        self.target = "#0"
+        self.message = ""
+        self.field = "message"
+
+    def refresh(self):
+        self.view.width = min(self.app.scr.w - 4, 92)
+        width = self.view.width - 4
+        targets = "   ".join("#%d %s" % item for item in self.radio.channels)
+        self.view.lines = [
+            *textwrap.wrap(targets, width),
+            "To   " + self.target + ("_" if self.field == "target" else ""),
+            "Text   %d/%d bytes" % (len(self.message.encode("utf-8")), self.radio.max_bytes),
+            *textwrap.wrap(self.message + ("_" if self.field == "message" else ""), width),
+        ]
+        self.refresh_footer()
+        self.view.scroll = (len(self.view.lines) if self.field == "message" else 0)
+
+    def paste(self, payload):
+        try:
+            if payload is None:
+                raise ValueError
+            self.insert(payload.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            self.app.say("Paste one line of UTF-8 text within the field limit.")
+
+    def insert(self, text):
+        limit = self.radio.max_bytes if self.field == "message" else 9
+        value = getattr(self, self.field) + text
+        if not text.isprintable() or len(value.encode("utf-8")) > limit:
+            raise ValueError("Field accepts one line, up to %d UTF-8 bytes." % limit)
+        setattr(self, self.field, value)
+
+    def handle_key(self, key):
+        if key in ("BACKSPACE", "CTRL-U"):
+            value = getattr(self, self.field)[:-1] if key == "BACKSPACE" else ""
+            setattr(self, self.field, value)
+        elif key == "SPACE" or len(key) == 1 and key.isprintable():
+            try:
+                self.insert(" " if key == "SPACE" else key)
+            except ValueError as exc:
+                self.app.say(str(exc))
+        else:
+            super().handle_key(key)
+
+    def change_field(self):
+        self.field = "target" if self.field == "message" else "message"
+
+    def submit(self):
+        try:
+            if self.field == "target":
+                self.radio.address(self.target)
+                self.change_field()
+                return
+            self.app.mesh.send(self.radio, self.target, self.message)
+        except ValueError as exc:
+            self.app.say(str(exc))
+            return
+        self.close("user")
+
+
+class MeshRadioPanel(MeshEditor):
+    kind = "mesh_radio"
+    title = "LORA RADIO"
+
+    def on_open(self):
+        self.values = dict(self.radio.settings)
+        self.view.selectable = True
+
+    def refresh(self):
+        from .mesh import FIELDS, setting_text
+        self.view.width = min(self.app.scr.w - 4, 66)
+        self.view.lines = []
+        for field, label in FIELDS.items():
+            value = self.values[field]
+            changed = value != self.radio.settings[field]
+            self.view.lines.append("%-13s %s%s" % (label, setting_text(field, value), " *" if changed else ""))
+        self.refresh_footer()
+
+    def handle_mouse(self, btn, col, row, down):
+        if down and btn & ~0b11100 == 0:
+            self.view.select_at(col, row, self.app.scr)
+        else:
+            super().handle_mouse(btn, col, row, down)
+
+    def change(self, key):
+        from .mesh import FIELDS
+        field = tuple(FIELDS)[self.view.selected]
+        options = self.radio.choices[field]
+        original = self.radio.settings[field]
+        if original not in options:
+            options = (original, *options)
+        index = options.index(self.values[field]) + (1 if key == "RIGHT" else -1)
+        self.values[field] = options[index % len(options)]
+        if (field in ("region", "tx_enabled") and self.radio.settings["region"] == "UNSET"
+                and self.values["region"] != "UNSET" and not self.values["tx_enabled"]):
+            self.app.say("The first region write can enable TX. Reconnect to check it.", log=False)
+
+    def submit(self):
+        changes = {key: value for key, value in self.values.items() if value != self.radio.settings[key]}
+        if changes:
+            try:
+                self.app.mesh.configure(self.radio, changes)
+            except ValueError as exc:
+                self.app.say(str(exc))
+                return
+        self.close("user")
+
+
 class ElrsPanel(Panel):
     kind = "elrs"
     title = "AIR65 II / ELRS BENCH"
@@ -824,7 +989,7 @@ class AirbandPanel(Panel):
 PANEL_TYPES = {cls.kind: cls for cls in (
     FeaturePanel, HelpPanel, LogPanel, RadioPanel, SurveyPanel, CapturePanel,
     RDSPanel, NetworksPanel, SignalsPanel, ChannelsPanel, AircraftPanel,
-    AircraftStatsPanel, VideoPanel, AirbandPanel, ElrsPanel, AboutPanel, BadgePanel,
+    AircraftStatsPanel, VideoPanel, AirbandPanel, MeshPanel, ElrsPanel, AboutPanel, BadgePanel,
 )}
 
 

@@ -297,11 +297,11 @@ def owners(*names):
 
 
 ORDINARY_PANELS = ("help", "log", "radio", "survey", "capture", "rds", "aps", "signals",
-                  "channels", "signal_info", "aircraft", "aircraft_stats", "details", "elrs", "about", "badge")
+                  "channels", "signal_info", "aircraft", "aircraft_stats", "details", "elrs", "about", "badge", "mesh")
 
 
 def contextual_help(context):
-    return context.owner in ("main", "features", "vtx", *ORDINARY_PANELS[1:])
+    return context.owner in ("main", "features", "vtx", "mesh_radio", *ORDINARY_PANELS[1:])
 
 
 def post(command, *args):
@@ -1100,9 +1100,11 @@ MAIN_ACTIONS = (
               panel_footer=(panel_hint("q", "Quit", 1, when=main, surface="header"),)),
     ActionDef("elrs", ("F8",), "Session", 6, "ELRS drone setup",
               "Open Air65 II bench setup and telemetry for a CRSF module bridge or Pocket USB trainer.", panel("elrs")),
-    ActionDef("about", ("F4",), "Session", 7, "About SPECTRUMHOG",
+    ActionDef("mesh", ("F6",), "Session", 7, "Meshtastic messages",
+              "Read and send mesh text or configure the LoRa node.", panel("mesh")),
+    ActionDef("about", ("F4",), "Session", 8, "About SPECTRUMHOG",
               "Show the logo, the version, the session's receivers and the licence.", panel("about")),
-    ActionDef("badge", ("F5",), "Session", 8, "Badger 2040 W badge",
+    ActionDef("badge", ("F5",), "Session", 9, "Badger 2040 W badge",
               "Show the e-paper badge's link, battery and settings; start or stop the link.", panel("badge")),
     *GLOBAL_ACTIONS,
     ActionDef("menu", ("/", "F2"), "Navigation", 0, "Feature menu",
@@ -1259,7 +1261,7 @@ def _panel_actions():
                   eligible=owners(*ordinary), visible=never,
               panel_footer=(
                   panel_hint("Esc", "close", 99, when=owners("help", "log", "radio", "rds", "aircraft", "aircraft_stats", "survey", "aps", "channels", "details", "about", "badge")),
-                  panel_hint("Esc", lambda c: "close" if c.width >= 60 else "", 99, when=owners("elrs")),
+                  panel_hint("Esc", lambda c: "close" if c.width >= 60 else "", 99, when=owners("elrs", "mesh")),
                   panel_hint("Esc", "cancel", 99, when=owners("capture")),
                   panel_hint("Esc", "", 2, when=owners("signals")),
                   panel_hint("Esc", "signals", 99, when=owners("signal_info")),
@@ -1276,6 +1278,48 @@ def _panel_actions():
                   panel_hint("Up/Down", "scroll", 0, when=owners("signal_info", "aircraft_stats", "details")),
                   panel_hint("Up/Down", "scroll", 1, 1, owners("aircraft")),
               )),
+        ActionDef("mesh.connect", ("c",), "Session", 0, "Connect to the mesh node",
+                  "Connect to the configured TCP endpoint and read the local node.",
+                  lambda app, key: app.mesh.connect(), eligible=owners("mesh"), visible=never,
+                  panel_footer=(panel_hint("c", "connect", 0, when=owners("mesh")),)),
+        ActionDef("mesh.disconnect", ("d",), "Session", 1, "Disconnect the mesh node",
+                  "Release the TCP connection and keep this session's messages.",
+                  lambda app, key: app.mesh.disconnect(), eligible=owners("mesh"), visible=never,
+                  panel_footer=(panel_hint("d", "stop", 3, when=owners("mesh")),)),
+        ActionDef("mesh.compose", ("m",), "Session", 2, "Write a mesh message",
+                  "Compose a channel broadcast or a direct message to a node ID.",
+                  lambda app, key: app.panel.edit(key), eligible=owners("mesh"), visible=never,
+                  panel_footer=(panel_hint("m", "write", 1, when=owners("mesh")),)),
+        ActionDef("mesh.settings", ("r",), "Session", 3, "LoRa radio settings",
+                  "Review or edit the connected node's region, modem preset, hop limit, transmit switch and power.",
+                  lambda app, key: app.panel.edit(key), eligible=owners("mesh"), visible=never,
+                  panel_footer=(panel_hint("r", "LoRa", 2, when=owners("mesh")),)),
+        ActionDef("mesh.cancel", ("ESC",), "Navigation", 0, "Discard edits",
+                  "Return to messages.", lambda app, key: app.panel.close("user"),
+                  eligible=owners("mesh_message", "mesh_radio"), visible=never,
+                  panel_footer=(panel_hint("Esc", "cancel", 3, when=owners("mesh_message", "mesh_radio")),
+                                panel_hint("Esc", "Back", 0, when=owners("mesh_message", "mesh_radio"),
+                                           surface="header_navigation"),)),
+        ActionDef("mesh.recipient", ("TAB",), "Session", 0, "Switch message field",
+                  "Switch between the text and recipient. Use #0 to #7 for an active channel or !1234abcd for a node.",
+                  lambda app, key: app.panel.change_field(), eligible=owners("mesh_message"), visible=never,
+                  panel_footer=(panel_hint("Tab", "field", 0, when=owners("mesh_message")),)),
+        ActionDef("mesh.send", ("ENTER",), "Session", 1, "Send mesh text",
+                  "In the recipient field, accept the address. In the text field, submit the message to the node.",
+                  lambda app, key: app.panel.submit(), eligible=owners("mesh_message"), visible=never,
+                  panel_footer=(panel_hint("Enter", "accept/send", 1, when=owners("mesh_message")),)),
+        ActionDef("mesh.field", PANEL_SCROLL_KEYS, "Session", 0, "Select LoRa setting",
+                  "Select the radio setting to edit.", lambda app, key: app.panel.navigate(key),
+                  eligible=owners("mesh_radio"), visible=never,
+                  panel_footer=(panel_hint("↑↓", "field", 0, when=owners("mesh_radio")),)),
+        ActionDef("mesh.change", ("LEFT", "RIGHT"), "Session", 1, "Change LoRa value",
+                  "Stage the previous or next value for the selected setting.", lambda app, key: app.panel.change(key),
+                  eligible=owners("mesh_radio"), visible=never,
+                  panel_footer=(panel_hint("←→", "edit", 1, when=owners("mesh_radio")),)),
+        ActionDef("mesh.save", ("ENTER",), "Session", 2, "Save LoRa settings",
+                  "Write the edited settings to the local node. Reconnect to check the values after a restart.",
+                  lambda app, key: app.panel.submit(), eligible=owners("mesh_radio"), visible=never,
+                  panel_footer=(panel_hint("Enter", "save", 2, when=owners("mesh_radio")),)),
         ActionDef("elrs.connect", ("c",), "Session", 0,
                   lambda c: "Connect Pocket USB trainer" if c.elrs_transport == "pocket-usb" else "Connect ELRS bridge",
                   lambda c: "Props off; verify trainer mapping and physical ARM ownership. Open Pocket USB and request fixed minimum-throttle bench channels."
@@ -1433,6 +1477,8 @@ def available(action, context):
         return True
     identity = action.identity
     profile = context.profile
+    if identity == "mesh" or identity.startswith("mesh."):
+        return True
     if identity == "elrs.bind" and not context.elrs_bind:
         return False
     if identity.startswith("panorama.") and "PANO" not in profile.modes and not context.routed:

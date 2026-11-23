@@ -118,6 +118,8 @@ class App(WorkspaceViews):
         self.demo = demo
         from .elrs import ElrsLink
         self.elrs_link = ElrsLink()
+        from .mesh import MeshLink
+        self.mesh = MeshLink(demo=demo)
         # The Badger 2040 W link: off until --badge or the badge panel starts it.
         self.badge = badge_link.BadgeLink(self.engine, self.state, self.lock)
         self._battery = power.BatteryMonitor()
@@ -304,8 +306,28 @@ class App(WorkspaceViews):
         if buf[:1] == b"\x1b":
             self._keybuf = buf[1:]
             return "ESC"
+        if buf[0] >= 128:
+            # A printable key can span several UTF-8 bytes and terminal reads.
+            size = 4 if buf[0] >= 0xf0 else 3 if buf[0] >= 0xe0 else 2
+            try:
+                ch = buf[:size].decode("utf-8")
+            except UnicodeDecodeError as exc:
+                if exc.reason == "unexpected end of data":
+                    fd = getattr(self, "fd", None)
+                    if fd is not None and select.select([fd], [], [], wait)[0]:
+                        chunk = os.read(fd, 64)
+                        if not chunk:
+                            self._keybuf = b""
+                            return "CTRL-C"
+                        self._keybuf += chunk
+                        return self._pop_key(0)
+                    return None
+                self._keybuf = buf[max(1, exc.end):]
+                return None
+            self._keybuf = buf[size:]
+            return ch
         self._keybuf = buf[1:]
-        ch = bytes([buf[0]]).decode("latin1")
+        ch = chr(buf[0])
         return KEYMAP.get(ch, ch)
 
     def _pop_paste(self):
@@ -1540,7 +1562,10 @@ class App(WorkspaceViews):
             return
         self._flush_pointer_tune()
         if isinstance(key, tuple) and key[0] == "paste":
-            self._paste_frequency(key[1])
+            if self.overlay_kind == "mesh_message":
+                self.panel.paste(key[1])
+            else:
+                self._paste_frequency(key[1])
             return
         if self.tune_entry is not None and (self.overlay is None or self.overlay_kind in ("vtx", "airband")):
             actions.dispatch(self, key, owner="frequency")
@@ -2856,6 +2881,7 @@ class App(WorkspaceViews):
             self._running = True
             cleanup.callback(self.badge.close)      # the radio goes back to what it was doing
             cleanup.callback(self.elrs_link.close)
+            cleanup.callback(self.mesh.close)
             cleanup.callback(self._close_gps)
             cleanup.callback(self._aircraft_audio.close)
             if self.aircraft_log is not None:

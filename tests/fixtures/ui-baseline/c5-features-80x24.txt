@@ -8,7 +8,7 @@
 ║ ║  Decoders     2  │>* Live spectrum                                     3 ║▔║
 ║ ║  Receiver    10  │   Signals                                           s ║▆║
 ║ ║  Display     11  │                                                       ║─║
-║ ║  Session      8  │                                                       ║ ║
+║ ║  Session      9  │                                                       ║ ║
 ╠═║                  │                                                       ║═╣
 ║ ║                  │                                                       ║▀║
 ║ ║                  │                                                       ║ ║

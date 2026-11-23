@@ -8,7 +8,7 @@
 ║ ║  Aircraft     1  │>* Live spectrum                                     3 ║▔║
 ║ ║  Receiver     9  │   Signals                                           s ║▆║
 ║ ║  Display     11  │   Span occupancy                                    o ║─║
-║ ║  Session      8  │                                                       ║ ║
+║ ║  Session      9  │                                                       ║ ║
 ╠═║                  │                                                       ║═╣
 ║ ║                  │                                                       ║▀║
 ║ ║                  │                                                       ║ ║

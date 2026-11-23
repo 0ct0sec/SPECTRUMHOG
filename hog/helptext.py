@@ -305,6 +305,11 @@ def context_lines(context):
         lines += ["Missing telemetry remains not received. Each received field carries its own age; STALE means the value is retained without fresh evidence.",
                   "The stock Air65 II has no supported automatic takeoff or landing here. ELRS telemetry alone provides no measured height or position control.",
                   "Esc closes this panel and keeps the link running. d disconnects; exiting the application also closes the link."]
+    elif context.owner in ('mesh', 'mesh_radio', 'mesh_message'):
+        lines += ["F6 opens the Meshtastic TCP client. Press c to connect. Esc returns to the receiver while the inbox keeps listening.",
+                  "Messages stay in memory. Queued means hog submitted the text to the node. The recipient may still be out of earshot.",
+                  "Use Tab to edit the recipient and Ctrl-U to clear its field. A #channel broadcasts to everyone on it. A !node ID addresses one node.",
+                  "In LoRa settings, arrows stage changes, Enter writes them and Esc discards them. Reconnect to read the node's settings after a write."]
     elif context.owner == 'badge':
         lines += list(BADGE_NOTES)
     elif context.wifi_enabled and context.owner in ('survey', 'aps'):
@@ -354,6 +359,9 @@ def _reference_contexts(profile, wifi_enabled):
         if mode == 'VTX':
             continue  # The video controller owns its input.
         yield mode, Snapshot(profile=profile, mode=mode, band=profile.default_band, wifi_enabled=wifi_enabled)
+    for owner in ('mesh', 'mesh_message', 'mesh_radio'):
+        yield owner, Snapshot(profile=profile, mode='WIFI' if profile.key == 'ac1200' else 'LIVE',
+                              owner=owner, band=profile.default_band, wifi_enabled=wifi_enabled)
     yield 'elrs (Pocket USB)', Snapshot(
         profile=profile, mode='WIFI' if profile.key == 'ac1200' else 'LIVE', owner='elrs',
         band=profile.default_band, wifi_enabled=wifi_enabled, elrs_transport='pocket-usb', elrs_bind=False)

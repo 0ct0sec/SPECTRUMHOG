@@ -1542,6 +1542,52 @@ in both hog and the installed `rtl_sdr` utility. Cycling the SDR rail with
 `aiov2_ctl SDR off`, then `aiov2_ctl SDR on`, restored changing I/Q samples.
 If that symptom recurs, close SDR clients before cycling the SDR rail.
 
+## Meshtastic messages and LoRa settings
+
+F6 opens the Meshtastic inbox over any receiver. On the AIO v2, fit the
+LoRa antenna, turn on the LoRa rail and run `meshtasticd` with the
+vendor's SX1262 configuration. The daemon owns the SPI radio. Hog connects
+to its TCP client API at `127.0.0.1:4403`. The RTL-SDR can keep sweeping
+or playing audio throughout. [AIO board setup](https://hackergadgets.com/pages/hackergadgets-uconsole-rtl-sdr-lora-gps-rtc-usb-hub-all-in-one-extension-board-setup-guide)
+
+Install the optional Meshtastic client in the Python environment that runs
+hog. From the repository root on Debian, with the quick-start packages and
+`python3-venv` installed, run these commands.
+
+```sh
+/usr/bin/python3 -m venv --system-site-packages .venv
+.venv/bin/python -m pip install 'meshtastic>=2.7.11,<3'
+.venv/bin/python -m hog --mesh
+```
+
+For a different TCP node, add `--mesh-endpoint HOST:PORT`. Press **c**
+to connect. The panel shows the node ID, enabled channels, region, modem
+preset and transmit switch. If the connection fails, check the LoRa rail,
+the daemon and the endpoint, then press **c** again.
+
+- **m** opens a message addressed to channel `#0`. To choose another
+  recipient, press **Tab**, **Ctrl-U**, type an active channel such as `#1`
+  or a node ID such as `!1234abcd`, then **Enter**. In the text field,
+  **Enter** sends. The byte counter includes the full UTF-8 encoding.
+  **Esc** discards the draft.
+- Incoming messages show the sender and channel or DM. An outgoing
+  **Queued** entry records submission to the local client. Delivery to the
+  recipient still needs confirmation from the other end.
+- **r** opens the radio settings. Use **Up/Down** to choose region, modem
+  preset, hop limit, transmit switch or TX power. Use **Left/Right** to
+  change the value. Automatic power lets the node select its output.
+  Choose the region for your location and a modem preset shared by your
+  mesh. A star marks each edit. **Esc** discards edits. **Enter** submits
+  them in one write to the connected node. The node may restart. Press
+  **c** to reconnect. Hog compares the readback with the settings you
+  requested and displays any differences. On our simulated `meshtasticd`
+  2.7.26 node, the first region write enabled transmit even when we
+  requested Off. Check the transmit switch after initial setup.
+  [Meshtastic LoRa settings](https://meshtastic.org/docs/configuration/radio/lora/)
+- **Esc** from the inbox returns to the receiver. The link keeps listening
+  and F6 shows the latest 100 entries, newest first. **d** disconnects.
+  Exiting hog closes the client and clears the in-memory history.
+
 ## AIO v2 desktop power controls
 
 The optional Waybar button opens global module power controls independently of

@@ -10,7 +10,7 @@
 ║ -70 │▇▇▇▇▇▇▇║  Aircraft     1  │>* Live spectrum                                                         3 ║▇▇▇▇▇▇▇▇▇▇▇▇▇║
 ║      ───────║  Receiver     9  │   Signals                                                               s ║──┼──────────║
 ║MHz          ║  Display     11  │   Span occupancy                                                        o ║ 99          ║
-╠══ WATERFALL ║  Session      8  │                                                                           ║5 dB  pk -62═╣
+╠══ WATERFALL ║  Session      9  │                                                                           ║5 dB  pk -62═╣
 ║now   ▀▀▀▀▀▀▀║                  │                                                                           ║▀▀▀▀▀▀▀▀▀▀▀▀▀║
 ║             ║                  │                                                                           ║             ║
 ║             ║                  │                                                                           ║             ║

@@ -103,7 +103,7 @@ def receiver_longitude(text):
     return receiver_coordinate(text, "longitude", 180)
 
 
-def gpsd_endpoint(text):
+def tcp_endpoint(text):
     """A host and port, with brackets around IPv6 literals."""
     try:
         host, port = text.rsplit(":", 1)
@@ -122,7 +122,7 @@ def gpsd_endpoint(text):
         if not 1 <= port <= 65535:
             raise ValueError
     except ValueError:
-        raise argparse.ArgumentTypeError("use HOST:PORT, for example 127.0.0.1:2947 or [::1]:2947") from None
+        raise argparse.ArgumentTypeError("use HOST:PORT with brackets around an IPv6 address") from None
     return host, port
 
 
@@ -181,7 +181,12 @@ def _main(argv, startup):
                          "mediatek: explicitly enable the experimental AC1200 snapshot driver)")
     ap.add_argument("--port", type=path_argument,
                     help="C5 serial port; selects C5 with --radio auto, or adds it beside aiov2/mediatek")
-    ap.add_argument("--elrs", action="store_true",
+    startup_panel = ap.add_mutually_exclusive_group()
+    startup_panel.add_argument("--mesh", action="store_true",
+                               help="open Meshtastic messages and LoRa settings (F6)")
+    ap.add_argument("--mesh-endpoint", type=tcp_endpoint, metavar="HOST:PORT",
+                    help="Meshtastic node TCP API (default 127.0.0.1:4403). Press c in F6 to connect.")
+    startup_panel.add_argument("--elrs", action="store_true",
                     help="open Air65 II ELRS setup and bench telemetry (F8); does not connect or transmit")
     ap.add_argument("--elrs-transport", choices=("module-bridge", "pocket-usb"),
                     help="ELRS connection (default: module-bridge); pocket-usb needs custom EdgeTX USB trainer firmware")
@@ -233,7 +238,7 @@ def _main(argv, startup):
     ap.add_argument("--receiver-lon", type=receiver_longitude, metavar="DEG",
                     help="receiver longitude for aircraft range/bearing; requires --receiver-lat (AIO v2 only)")
     gps = ap.add_mutually_exclusive_group()
-    gps.add_argument("--gpsd", type=gpsd_endpoint, metavar="HOST:PORT",
+    gps.add_argument("--gpsd", type=tcp_endpoint, metavar="HOST:PORT",
                      help="GPS service for aircraft views and capture positions (AIO v2; default: 127.0.0.1:2947; "
                           "manual coordinates override aircraft views only)")
     gps.add_argument("--no-gps", action="store_true",
@@ -290,6 +295,8 @@ def _main(argv, startup):
     if a.elrs_baud is not None and a.elrs_baud not in elrs_bauds:
         ap.error("--elrs-baud for %s must be %s" % (
             elrs_transport, " or ".join(str(value) for value in elrs_bauds)))
+    if a.demo and a.mesh_endpoint:
+        ap.error("--mesh-endpoint selects a real node and cannot be used with --demo")
     if a.demo and a.elrs_port:
         ap.error("--elrs-port selects real hardware; it cannot be used with --demo (use --demo --elrs for setup)")
     if a.elrs_port and a.port and os.path.realpath(a.elrs_port) == os.path.realpath(a.port):
@@ -299,6 +306,7 @@ def _main(argv, startup):
         conflicts = (("--radio", a.radio not in ("auto", "ac1200" if a.list_wifi else "aiov2")),
                      ("--video-port", a.video_port is not None), ("--vtx-width", a.vtx_width != 256),
                      ("--badge", a.badge is not None), ("--badge-ap", a.badge_ap is not None),
+                     ("--mesh", a.mesh), ("--mesh-endpoint", a.mesh_endpoint is not None),
                      ("--elrs", a.elrs), ("--elrs-port", a.elrs_port is not None),
                      ("--elrs-transport", a.elrs_transport is not None),
                      ("--elrs-baud", a.elrs_baud is not None),
@@ -710,6 +718,10 @@ def _main(argv, startup):
     app.state.survey_dwell_ms = a.survey_dwell
     app.state.survey_band = survey_band
     app.state.survey_channel = a.survey_channel
+    if a.mesh_endpoint:
+        app.mesh.endpoint = a.mesh_endpoint
+    if a.mesh:
+        app.open_overlay("mesh")
     if a.elrs:
         app.open_overlay("elrs")
     # The Badger 2040 W link. --badge starts it with the session; the badge

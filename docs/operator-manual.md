@@ -1575,11 +1575,20 @@ checkout, run the same Python as the menu entry.
 ```
 
 For a different TCP node, add `--mesh-endpoint HOST:PORT`. Press **c**
-to connect. The panel shows the node ID, enabled channels, region, modem
+to connect. **Tab** switches between the inbox and link details, where
+you can check the TCP endpoint, node ID, enabled channels, region, modem
 preset and transmit switch. If the connection fails, check the LoRa rail,
 the daemon and the endpoint, then press **c** again.
 
-- **m** opens a message addressed to channel `#0` when it is enabled.
+- The inbox follows the newest message. Use **Up/Down**, **PgUp/PgDn** or
+  click a row to browse. Your selection stays put as packets arrive. **Home**
+  shows the latest arrivals. **Enter** opens the full text with its timestamp and address.
+  **Esc** returns to the same row.
+- In the message reader, **m** starts a reply to the original channel or
+  direct-message peer. Check the recipient at the top of the draft. After
+  reconnecting, channel replies are available when the same node reports
+  the same channel number and name.
+- From the inbox, **m** opens a message addressed to channel `#0` when it is enabled.
   **Tab** opens the recipient field and lists the node's active channels.
   If `#0` is disabled, you start in this field with a blank address.
   **Ctrl-U** clears the field. Type a channel such as `#1` or a node ID
@@ -1600,8 +1609,8 @@ the daemon and the endpoint, then press **c** again.
   mesh. A star marks each edit. **Esc** discards edits. **Enter** submits
   them in one write to the connected node. The node may restart. Press
   **c** to reconnect. Hog compares the readback with the settings you
-  requested and displays any differences. If you connect to another node
-  first, the inbox lists which nodes still need a readback. On our simulated
+  requested. Open the link details with **Tab** to read all differences
+  and see which nodes still need a readback. On our simulated
   `meshtasticd` 2.7.26 node, the first region write enabled transmit even when we
   requested Off. Check the transmit switch after initial setup.
   [Meshtastic LoRa settings](https://meshtastic.org/docs/configuration/radio/lora/)

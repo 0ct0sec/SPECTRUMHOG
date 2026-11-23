@@ -134,11 +134,33 @@ def open_radio(endpoint, receive, lost, stop):
 
 
 @dataclass(frozen=True)
+class MeshMessage:
+    time: str
+    sender: str | None   # None for a submission to the local client
+    target: str          # #channel, DM for received direct text, or a node ID
+    text: str
+    session: int
+    local_node: str | None
+    channel_name: str | None
+
+    @property
+    def reply_target(self):
+        return self.sender if self.target == "DM" else self.target
+
+
+@dataclass(frozen=True)
 class MeshState:
     status: str
     radio: Radio | None
     phase: str
-    history: tuple
+    messages: tuple[MeshMessage, ...]
+    session: int
+
+    @property
+    def history(self):
+        """Timestamped log lines for callers that consume the session transcript."""
+        return tuple("%s  %s %s  %s" % (msg.time, msg.sender or "Queued to", msg.target, msg.text)
+                     for msg in self.messages)
 
     @property
     def busy(self):
@@ -158,12 +180,13 @@ class MeshLink:
         self._radio = None
         self._phase = "demo" if demo else "disconnected"
         self._history = deque(maxlen=100)
+        self._session = 0
         self._pending_readbacks = {}
         self._status = "Offline in demo mode." if demo else "Disconnected. Press c to connect."
 
     def snapshot(self):
         with self._lock:
-            return MeshState(self._status, self._radio, self._phase, tuple(self._history))
+            return MeshState(self._status, self._radio, self._phase, tuple(self._history), self._session)
 
     def connect(self):
         with self._lock:
@@ -172,6 +195,7 @@ class MeshLink:
             # SDK notifications can outlive their connection. A retired session's
             # callbacks must keep seeing its own, permanently set stop event.
             self._stop = threading.Event()
+            self._session += 1
             self._phase = "connecting"
             self._status = "Connecting..."
             self._jobs = Queue()
@@ -220,18 +244,23 @@ class MeshLink:
         with self._lock:
             self._enqueue(radio, ("configure", dict(changes)))
 
-    def _record(self, line):
-        self._history.append("%s  %s" % (time.strftime("%H:%M:%S"), line))
+    def _record(self, radio, sender, target, message):
+        name = None
+        if radio and re.fullmatch(r"#[0-7]", target):
+            name = dict(radio.channels).get(int(target[1:]))
+        self._history.append(MeshMessage(time.strftime("%H:%M:%S"), sender, target,
+                                         clean_text(message, 512), self._session, radio.node if radio else None, name))
 
     def _receive(self, stop, packet):
         message = packet.get("decoded", {}).get("text")
         if not isinstance(message, str):
             return
-        sender = clean_text(packet.get("fromId") or "!%08x" % packet.get("from", 0), 32)
-        target = "#%d" % packet.get("channel", 0) if packet.get("to") == 0xffffffff else "DM"
+        sender = clean_text(packet.get("fromId") or "!%08x" % packet.get("from", 0), 32) or "Unknown"
+        broadcast = packet["to"] == 0xffffffff if "to" in packet else packet.get("toId") == BROADCAST
+        target = "#%d" % packet.get("channel", 0) if broadcast else "DM"
         with self._lock:
             if not stop.is_set():
-                self._record("%s %s  %s" % (sender, target, clean_text(message, 512)))
+                self._record(self._radio, sender, target, message)
 
     def _lost(self, stop):
         with self._lock:
@@ -277,7 +306,7 @@ class MeshLink:
                     _, dest, channel, message, target = job
                     interface.sendText(message, destinationId=dest, channelIndex=channel, wantAck=dest != BROADCAST)
                     with self._lock:
-                        self._record("Queued to %s  %s" % (target, clean_text(message, 512)))
+                        self._record(radio, None, target, message)
                         if not stop.is_set():
                             self._phase = "connected"
         except (Exception, SystemExit) as exc:

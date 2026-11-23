@@ -242,7 +242,18 @@ class HelpPanel(Panel):
 
 class MeshPanel(Panel):
     kind = "mesh"
-    title = "MESHTASTIC"
+
+    def on_open(self):
+        self.link_details = False
+        self.browsing = False
+        self.items = ()
+        self.view.selected = self.view.select_min = 1
+
+    @property
+    def selected_item(self):
+        index = self.view.selected - 1
+        if not self.link_details and 0 <= index < len(self.items):
+            return self.items[index]
 
     def valid(self):
         return True
@@ -251,22 +262,112 @@ class MeshPanel(Panel):
         link = self.app.mesh
         state = link.snapshot()
         self.phase = state.phase
-        host, port = link.endpoint
         self.view.width = min(self.app.scr.w - 4, 92)
         width = max(1, self.view.width - 4)
-        endpoint = "[%s]:%d" % (host, port) if ":" in host else "%s:%d" % (host, port)
-        lines = [endpoint, state.status]
+        host, port = link.endpoint
+        address = "[%s]:%d" % (host, port) if ":" in host else "%s:%d" % (host, port)
+        if self.link_details:
+            self.show_link(state, address, width)
+        else:
+            self.show_inbox(state, address, width)
+        self.view.height = min(self.app.scr.h - 4, max(9, len(self.view.lines) + 4), 22)
+        self.refresh_footer()
+
+    def show_link(self, state, address, width):
+        self.view.title = "MESHTASTIC / LINK"
+        lines = [(state.status, theme.OVERLAY_TITLE), ("TCP  " + address, theme.MENU_FG)]
+        if state.busy:
+            lines.append(("Request in progress", theme.WARN))
         if state.radio:
             settings = state.radio.settings
-            lines.append("%s / %s / TX %s" % (settings["region"], settings["modem_preset"],
-                                               "on" if settings["tx_enabled"] else "off"))
-            channels = "   ".join("#%d %s" % channel for channel in state.radio.channels)
-            lines.append("Channels  " + (channels or "None enabled"))
+            lines.append(("%s / %s / TX %s" % (settings["region"], settings["modem_preset"],
+                                                "on" if settings["tx_enabled"] else "off"), theme.OVERLAY_FG))
+            lines.append(("Active channels", theme.LABEL))
+            lines.extend(("#%d  %s" % ch, theme.OVERLAY_FG) for ch in state.radio.channels)
+            if not state.radio.channels:
+                lines.append(("None enabled", theme.MENU_FG))
+        self.view.lines = [(row, colour) for line, colour in lines for row in textwrap.wrap(line, width)]
+
+    def show_inbox(self, state, address, width):
+        if not self.browsing:
+            self.items = state.messages[::-1]
+            self.view.selected = 1
+        self.view.title = "MESHTASTIC / INBOX (%d)" % len(self.items)
+        self.view.selectable = bool(self.items)
+        if not self.items:
+            status = "Request in progress" if state.busy else state.status
+            self.view.lines = [(row, theme.OVERLAY_TITLE) for row in textwrap.wrap(status, width)]
+            if state.radio is None:
+                self.view.lines.extend((row, theme.MENU_FG) for row in textwrap.wrap("TCP  " + address, width))
+            self.view.lines.extend(["", "No messages this session."])
+            return
+        summary = state.status.rstrip(".")
+        if state.radio:
+            summary = summary.removeprefix("Connected to %s. " % state.radio.node)
         if state.busy:
-            lines.append("Request in progress")
-        lines.extend(("", *reversed(state.history)) if state.history else ("", "No messages this session."))
-        self.view.lines = [row for line in lines for row in (textwrap.wrap(line, width) or [""])]
-        self.refresh_footer()
+            summary = "Request in progress"
+        if self.browsing:
+            arrived = state.messages and state.messages[-1] is not self.items[0]
+            summary = ("New mail · Home latest" if arrived else "Home latest") + "  ·  " + summary
+        if len(summary) > width:
+            summary = summary[:width - 1] + "…"
+        self.view.lines = [summary, *(self.preview(msg, width) for msg in self.items)]
+
+    @staticmethod
+    def preview(msg, width):
+        sender = msg.sender or "Queued"
+        if len(sender) > 9:
+            sender = sender[:8] + "…"
+        if width >= 54:
+            route = msg.target
+            if msg.channel_name:
+                route += " " + msg.channel_name
+            route = route if len(route) <= 14 else route[:13] + "…"
+            meta = [(msg.time + "  ", theme.MENU_FG), (route.ljust(14) + "  ", theme.LABEL),
+                    (sender.ljust(9) + "  ", theme.VALUE if msg.sender is None else theme.MENU_FG)]
+        elif msg.sender is None:
+            meta = [("Queued  " + msg.target + "  ", theme.VALUE)]
+        else:
+            meta = [(msg.target + "  ", theme.LABEL), (sender + "  ", theme.MENU_FG)]
+        room = width - sum(len(part) for part, _ in meta)
+        body = msg.text if len(msg.text) <= room else msg.text[:max(0, room - 1)] + "…"
+        return [*meta, (body, theme.OVERLAY_FG)]
+
+    def switch_tab(self):
+        self.link_details = not self.link_details
+        self.view.selectable = False
+        self.view.scroll = 0
+        self.view.invalidate_pointer()
+        self.refresh()
+
+    def follow_latest(self):
+        self.link_details = False
+        self.browsing = False
+        self.view.invalidate_pointer()
+        self.refresh()
+
+    def navigate(self, key):
+        if self.link_details:
+            return super().navigate(key)
+        # Work from the rows the operator saw, even if a packet arrived between keys.
+        if key == "HOME":
+            self.follow_latest()
+        else:
+            self.browsing = bool(self.items)
+            self._navigate_view(key)
+
+    def handle_mouse(self, btn, col, row, down):
+        if down and btn & ~0b11100 == 0 and self.view.selectable:
+            if self.view.select_at(col, row, self.app.scr) is not None:
+                self.browsing = True
+        else:
+            super().handle_mouse(btn, col, row, down)
+
+    def read(self):
+        if self.selected_item is not None:
+            self.browsing = True
+            self.app.panel = MeshReadPanel(self.app, parent=self, message=self.selected_item)
+            self.app.panel.open()
 
     def edit(self, key):
         editor = MeshMessagePanel if key == "m" else MeshRadioPanel
@@ -279,11 +380,7 @@ class MeshPanel(Panel):
         child.open()
 
 
-class MeshEditor(Panel):
-    def __init__(self, app, *, radio, parent):
-        super().__init__(app, parent=parent)
-        self.radio = radio
-
+class MeshChild(Panel):
     def valid(self):
         return True
 
@@ -294,13 +391,78 @@ class MeshEditor(Panel):
             self.parent.close(reason)
 
 
+class MeshReadPanel(MeshChild):
+    kind = "mesh_read"
+    title = "MESHTASTIC / MESSAGE"
+
+    def __init__(self, app, *, parent, message):
+        super().__init__(app, parent=parent)
+        self.message = message
+
+    def can_reply(self, state):
+        msg = self.message
+        if state.phase != "connected":
+            return False
+        if msg.target == "DM" and not msg.sender.startswith("!"):
+            return False
+        try:
+            _, channel = state.radio.address(msg.reply_target)
+        except ValueError:
+            return False
+        if msg.target.startswith("#") and state.session != msg.session:
+            return (state.radio.node == msg.local_node
+                    and msg.channel_name == dict(state.radio.channels)[channel])
+        return True
+
+    def refresh(self):
+        state = self.app.mesh.snapshot()
+        self.reply_available = self.can_reply(state)
+        self.view.width = min(self.app.scr.w - 4, 92)
+        width = max(1, self.view.width - 4)
+        msg = self.message
+        direction = "Received" if msg.sender is not None else "Queued"
+        route = "Direct message" if msg.target == "DM" else msg.target
+        if msg.channel_name:
+            route += "  " + msg.channel_name
+        route = "%s → %s" % (msg.sender, route) if msg.sender is not None else "To  " + route
+        self.view.lines = [(direction + "  " + msg.time, theme.MENU_FG),
+                           *((part, theme.LABEL) for part in textwrap.wrap(route, width)),
+                           *(textwrap.wrap(msg.text, width, drop_whitespace=False) or [""])]
+        if not self.reply_available:
+            hint = ("Reply address unavailable on this node." if state.phase == "connected"
+                    else "Wait for the current request." if state.busy else "Connect from the inbox to reply.")
+            self.view.lines.extend((part, theme.MENU_FG) for part in textwrap.wrap(hint, width))
+        self.refresh_footer()
+
+    def reply(self):
+        state = self.app.mesh.snapshot()
+        if not self.can_reply(state):
+            self.refresh()
+            return
+        self.app.panel = MeshMessagePanel(self.app, parent=self, radio=state.radio, target=self.message.reply_target)
+        self.app.panel.open()
+
+
+class MeshEditor(MeshChild):
+    def __init__(self, app, *, radio, parent):
+        super().__init__(app, parent=parent)
+        self.radio = radio
+
+
 class MeshMessagePanel(MeshEditor):
     kind = "mesh_message"
     title = "MESHTASTIC / WRITE"
 
+    def __init__(self, app, *, radio, parent, target=None):
+        super().__init__(app, radio=radio, parent=parent)
+        self.target = target
+
     def on_open(self):
         self.channels = {"#%d" % index: name for index, name in self.radio.channels}
-        self.target = "#0" if "#0" in self.channels else ""
+        if self.target is None:
+            self.target = "#0" if "#0" in self.channels else ""
+        else:
+            self.view.title = "MESHTASTIC / REPLY"
         self.message = ""
         self.field = "message" if self.target else "target"
         self.cursors = {"target": len(self.target), "message": 0}
@@ -401,6 +563,9 @@ class MeshMessagePanel(MeshEditor):
             self.app.say(str(exc))
             return
         self.close("user")
+        if isinstance(self.parent, MeshReadPanel):
+            self.parent.close("user")
+        self.app.panel.follow_latest()
 
 
 class MeshRadioPanel(MeshEditor):

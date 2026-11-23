@@ -498,7 +498,7 @@ class Overlay:
         for x, y, width, index in self._row_targets:
             if row == y and x <= col < x + width and self.select_min <= index < len(self.lines):
                 self.selected = index
-                return
+                return index
 
     def page_rows(self, scr: Screen) -> int:
         """Visible content rows at the current size, even before the next draw."""

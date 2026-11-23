@@ -320,16 +320,6 @@ class MeshLink:
             if not stop.is_set():
                 self._nodes.node_info(node, time.time())
 
-    def _receive(self, stop, packet):
-        with self._lock:
-            if stop.is_set():
-                return
-            if self._radio is None:
-                # The SDK can publish packets before the handshake returns.
-                self._jobs.put(("packet", packet))
-            else:
-                self._packet(packet)
-
     def _packet(self, packet):
         decoded = packet.get("decoded", {})
         sender = node_id(packet.get("from")) or node_id(packet.get("fromId"))
@@ -399,23 +389,36 @@ class MeshLink:
 
     def _run(self, stop):
         status = "Link lost. Press c to reconnect."
+        handshake_packets = []
+
+        def receive(packet):
+            with self._lock:
+                if stop.is_set():
+                    return
+                if self._radio is None:
+                    handshake_packets.append(packet)
+                else:
+                    self._packet(packet)
+
         try:
-            with self._opener(self.endpoint, lambda packet: self._receive(stop, packet),
-                              lambda: self._lost(stop), stop, lambda node: self._node_update(stop, node)) as (interface, radio):
+            with self._opener(self.endpoint, receive, lambda: self._lost(stop),
+                              stop, lambda node: self._node_update(stop, node)) as (interface, radio):
                 with self._lock:
                     if stop.is_set():
                         return
                     self._radio = radio
                     self._nodes.setdefault(radio.node, MeshNode(radio.node))
+                    # Apply the handshake backlog before later callbacks or the
+                    # first connected inbox snapshot can observe the radio.
+                    for packet in handshake_packets:
+                        self._packet(packet)
+                    handshake_packets.clear()
                     self._phase = "connected"
                     self._status = self._connected_status(radio)
                 while (job := self._jobs.get()) is not None:
                     with self._lock:
                         if self._radio is None:
                             break
-                        if job[0] == "packet":
-                            self._packet(job[1])
-                            continue
                         if job[0] == "send":
                             early_receipts = self._early_receipts = []
                     if job[0] == "configure":

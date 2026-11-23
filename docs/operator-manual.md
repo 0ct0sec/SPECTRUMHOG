@@ -1698,6 +1698,8 @@ the daemon and the endpoint, then press **c** again.
 To repeat the software check, run
 `.venv/bin/python -m unittest discover -s tests -p test_mesh.py` in the checkout.
 It exercises the F6 controls and a local TCP peer using real Meshtastic frames.
+It also checks that texts received during the connection handshake appear in
+the inbox before later arrivals.
 For an over-the-air check, select a second radio in the directory, send it a
 DM and check for **Delivered**. Reply from that radio and open the incoming
 DM on the uConsole.

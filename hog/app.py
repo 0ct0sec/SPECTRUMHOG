@@ -2250,7 +2250,7 @@ class App(WorkspaceViews):
             hint_width = sum(len(key) + len(label) + 1 for key, label in essential)
             hint_width += (1 if scr.w < 60 else 2) * max(0, len(essential) - 1)
             if hint_width + len(cursor_txt) + 3 > scr.w:
-                tail_items = [item for item in tail_items if item[0] != "h"]
+                tail_items = [item for item in tail_items if item[0] not in ("h", "F1")]
         readouts, spare_readouts = self._header_readouts(cursor_txt)
         widgets.draw_menu_bar(scr, 0, mode_items, right=cursor_txt, right_fg=theme.VALUE,
                               tail_items=tail_items, gap=1 if scr.w < 60 else 2,

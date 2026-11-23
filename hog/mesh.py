@@ -137,8 +137,12 @@ def open_radio(endpoint, receive, lost, stop):
 class MeshState:
     status: str
     radio: Radio | None
-    busy: bool
+    phase: str
     history: tuple
+
+    @property
+    def busy(self):
+        return self.phase == "busy"
 
 
 class MeshLink:
@@ -146,32 +150,32 @@ class MeshLink:
 
     def __init__(self, endpoint=DEFAULT_ENDPOINT, *, demo=False, opener=open_radio):
         self.endpoint = endpoint
-        self.demo = demo
         self._opener = opener
         self._lock = threading.Lock()
         self._thread = None
         self._jobs = Queue()
         self._stop = threading.Event()
-        self._disconnect_requested = False
         self._radio = None
-        self._busy = False
+        self._phase = "demo" if demo else "disconnected"
         self._history = deque(maxlen=100)
         self._expected = None
         self._status = "Offline in demo mode." if demo else "Disconnected. Press c to connect."
 
     def snapshot(self):
         with self._lock:
-            return MeshState(self._status, self._radio, self._busy, tuple(self._history))
+            return MeshState(self._status, self._radio, self._phase, tuple(self._history))
 
     def connect(self):
         with self._lock:
-            if self.demo or self._thread is not None:
+            if self._phase != "disconnected":
                 return
-            self._stop.clear()
-            self._disconnect_requested = False
+            # SDK notifications can outlive their connection. A retired session's
+            # callbacks must keep seeing its own, permanently set stop event.
+            self._stop = threading.Event()
+            self._phase = "connecting"
             self._status = "Connecting..."
             self._jobs = Queue()
-            self._thread = threading.Thread(target=self._run, daemon=True, name="hog-meshtastic")
+            self._thread = threading.Thread(target=self._run, args=(self._stop,), daemon=True, name="hog-meshtastic")
             self._thread.start()
 
     def disconnect(self):
@@ -179,7 +183,7 @@ class MeshLink:
             if self._thread is None or self._stop.is_set():
                 return
             self._stop.set()
-            self._disconnect_requested = True
+            self._phase = "disconnecting"
             self._radio = None
             self._status = "Disconnecting..."
             self._jobs.put(None)
@@ -194,9 +198,9 @@ class MeshLink:
     def _enqueue(self, radio, job):
         if radio is None or radio is not self._radio or self._stop.is_set():
             raise ValueError("Connect and read the node first.")
-        if self._busy:
+        if self._phase == "busy":
             raise ValueError("Wait for the current request.")
-        self._busy = True
+        self._phase = "busy"
         self._jobs.put(job)
 
     def send(self, radio, target, message):
@@ -219,21 +223,23 @@ class MeshLink:
     def _record(self, line):
         self._history.append("%s  %s" % (time.strftime("%H:%M:%S"), line))
 
-    def _receive(self, packet):
+    def _receive(self, stop, packet):
         message = packet.get("decoded", {}).get("text")
         if not isinstance(message, str):
             return
         sender = clean_text(packet.get("fromId") or "!%08x" % packet.get("from", 0), 32)
         target = "#%d" % packet.get("channel", 0) if packet.get("to") == 0xffffffff else "DM"
         with self._lock:
-            if not self._stop.is_set():
+            if not stop.is_set():
                 self._record("%s %s  %s" % (sender, target, clean_text(message, 512)))
 
-    def _lost(self):
+    def _lost(self, stop):
         with self._lock:
-            if not self._stop.is_set():
+            if not stop.is_set():
                 self._radio = None
-                self._stop.set()
+                self._phase = "lost"
+                self._status = "Link lost. Closing the connection."
+                stop.set()
                 self._jobs.put(None)
 
     def _connected_status(self, radio):
@@ -241,9 +247,9 @@ class MeshLink:
         if self._expected is None:
             return status
         node, expected = self._expected
-        self._expected = None
         if radio.node != node:
             return status + ". Previous write targeted %s. Review this node's settings." % node
+        self._expected = None
         differences = ["%s requested %s, read %s" % (FIELDS[key], setting_text(key, value),
                                                      setting_text(key, radio.settings[key]))
                        for key, value in expected.items() if radio.settings[key] != value]
@@ -251,14 +257,16 @@ class MeshLink:
             return status + ". Readback differs. " + ". ".join(differences)
         return status + ". LoRa settings verified."
 
-    def _run(self):
+    def _run(self, stop):
         status = "Link lost. Press c to reconnect."
         try:
-            with self._opener(self.endpoint, self._receive, self._lost, self._stop) as (interface, radio):
+            with self._opener(self.endpoint, lambda packet: self._receive(stop, packet),
+                              lambda: self._lost(stop), stop) as (interface, radio):
                 with self._lock:
-                    if self._stop.is_set():
+                    if stop.is_set():
                         return
                     self._radio = radio
+                    self._phase = "connected"
                     self._status = self._connected_status(radio)
                 while (job := self._jobs.get()) is not None:
                     with self._lock:
@@ -273,14 +281,16 @@ class MeshLink:
                     interface.sendText(message, destinationId=dest, channelIndex=channel, wantAck=dest != BROADCAST)
                     with self._lock:
                         self._record("Queued to %s  %s" % (target, clean_text(message, 512)))
-                        self._busy = False
+                        if not stop.is_set():
+                            self._phase = "connected"
         except (Exception, SystemExit) as exc:
             status = "Mesh error: " + clean_text(str(exc), 180)
         finally:
             with self._lock:
-                if self._disconnect_requested:
+                stop.set()
+                if self._phase == "disconnecting":
                     status = "Disconnected. Press c to connect."
                 self._status = status
                 self._radio = None
-                self._busy = False
+                self._phase = "disconnected"
                 self._thread = None

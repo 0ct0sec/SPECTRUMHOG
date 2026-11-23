@@ -250,16 +250,18 @@ class MeshPanel(Panel):
     def refresh(self):
         link = self.app.mesh
         state = link.snapshot()
+        self.phase = state.phase
         host, port = link.endpoint
         self.view.width = min(self.app.scr.w - 4, 92)
-        width = self.view.width - 4
+        width = max(1, self.view.width - 4)
         endpoint = "[%s]:%d" % (host, port) if ":" in host else "%s:%d" % (host, port)
         lines = [endpoint, state.status]
         if state.radio:
             settings = state.radio.settings
             lines.append("%s / %s / TX %s" % (settings["region"], settings["modem_preset"],
                                                "on" if settings["tx_enabled"] else "off"))
-            lines.append("Channels  " + "   ".join("#%d %s" % channel for channel in state.radio.channels))
+            channels = "   ".join("#%d %s" % channel for channel in state.radio.channels)
+            lines.append("Channels  " + (channels or "None enabled"))
         if state.busy:
             lines.append("Request in progress")
         lines.extend(("", *reversed(state.history)) if state.history else ("", "No messages this session."))
@@ -269,8 +271,8 @@ class MeshPanel(Panel):
     def edit(self, key):
         editor = MeshMessagePanel if key == "m" else MeshRadioPanel
         state = self.app.mesh.snapshot()
-        if not state.radio or state.busy:
-            self.app.say("Wait for the request." if state.busy else "Press c to connect to the node first.")
+        if state.phase != "connected":
+            self.app.say("Wait for the current request." if state.busy else state.status)
             return
         child = editor(self.app, radio=state.radio, parent=self)
         self.app.panel = child
@@ -297,22 +299,28 @@ class MeshMessagePanel(MeshEditor):
     title = "MESHTASTIC / WRITE"
 
     def on_open(self):
-        self.target = "#0"
+        self.channels = {"#%d" % index: name for index, name in self.radio.channels}
+        self.target = "#0" if "#0" in self.channels else ""
         self.message = ""
-        self.field = "message"
+        self.field = "message" if self.target else "target"
 
     def refresh(self):
         self.view.width = min(self.app.scr.w - 4, 92)
-        width = self.view.width - 4
-        targets = "   ".join("#%d %s" % item for item in self.radio.channels)
-        self.view.lines = [
-            *textwrap.wrap(targets, width),
-            "To   " + self.target + ("_" if self.field == "target" else ""),
-            "Text   %d/%d bytes" % (len(self.message.encode("utf-8")), self.radio.max_bytes),
-            *textwrap.wrap(self.message + ("_" if self.field == "message" else ""), width),
-        ]
+        width = max(1, self.view.width - 4)
+        editing_target = self.field == "target"
+        recipient = self.target + ("_" if editing_target else "")
+        if self.target in self.channels:
+            recipient += "  " + self.channels[self.target]
+        lines = ["To   " + recipient]
+        if editing_target:
+            lines.extend("   ".join(item) for item in self.channels.items())
+            lines.append("DM format  !1234abcd")
+        lines.extend(("Text   %d/%d bytes" % (len(self.message.encode("utf-8")), self.radio.max_bytes),
+                      self.message + ("" if editing_target else "_")))
+        self.view.lines = [row for line in lines for row in (textwrap.wrap(line, width) or [""])]
         self.refresh_footer()
-        self.view.scroll = (len(self.view.lines) if self.field == "message" else 0)
+        if not self.view.user_scrolled:
+            self.view.scroll = 0 if editing_target else len(self.view.lines)
 
     def paste(self, payload):
         try:
@@ -328,11 +336,13 @@ class MeshMessagePanel(MeshEditor):
         if not text.isprintable() or len(value.encode("utf-8")) > limit:
             raise ValueError("Field accepts one line, up to %d UTF-8 bytes." % limit)
         setattr(self, self.field, value)
+        self.view.user_scrolled = False
 
     def handle_key(self, key):
         if key in ("BACKSPACE", "CTRL-U"):
             value = getattr(self, self.field)[:-1] if key == "BACKSPACE" else ""
             setattr(self, self.field, value)
+            self.view.user_scrolled = False
         elif key == "SPACE" or len(key) == 1 and key.isprintable():
             try:
                 self.insert(" " if key == "SPACE" else key)
@@ -343,6 +353,7 @@ class MeshMessagePanel(MeshEditor):
 
     def change_field(self):
         self.field = "target" if self.field == "message" else "message"
+        self.view.user_scrolled = False
 
     def submit(self):
         try:

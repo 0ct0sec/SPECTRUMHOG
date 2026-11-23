@@ -244,6 +244,8 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | mesh_message, mesh_radio | `ESC` | Discard edits | Return to messages. |
 | mesh_message | `F1` | Message help | Show message controls and keep the current draft. |
 | mesh_message | `TAB` | Switch message field | Switch between the text and recipient. Use #0 to #7 for an active channel or !1234abcd for a node. |
+| mesh_message | `LEFT` / `RIGHT` | Move text cursor | Move one character within the active field. Typing and pasting insert at the cursor. |
+| mesh_message | `BACKSPACE` / `DELETE` / `CTRL-U` | Erase text | Backspace removes the character before the cursor. Delete removes the next one. Ctrl-U clears the field. |
 | mesh_message | `ENTER` | Send mesh text | In the recipient field, accept the address. In the text field, submit the message to the node. |
 | mesh_radio | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select LoRa setting | Select the radio setting to edit. |
 | mesh_radio | `LEFT` / `RIGHT` | Change LoRa value | Stage the previous or next value for the selected setting. |
@@ -407,6 +409,8 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | mesh_message, mesh_radio | `ESC` | Discard edits | Return to messages. |
 | mesh_message | `F1` | Message help | Show message controls and keep the current draft. |
 | mesh_message | `TAB` | Switch message field | Switch between the text and recipient. Use #0 to #7 for an active channel or !1234abcd for a node. |
+| mesh_message | `LEFT` / `RIGHT` | Move text cursor | Move one character within the active field. Typing and pasting insert at the cursor. |
+| mesh_message | `BACKSPACE` / `DELETE` / `CTRL-U` | Erase text | Backspace removes the character before the cursor. Delete removes the next one. Ctrl-U clears the field. |
 | mesh_message | `ENTER` | Send mesh text | In the recipient field, accept the address. In the text field, submit the message to the node. |
 | mesh_radio | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select LoRa setting | Select the radio setting to edit. |
 | mesh_radio | `LEFT` / `RIGHT` | Change LoRa value | Stage the previous or next value for the selected setting. |

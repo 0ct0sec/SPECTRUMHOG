@@ -158,7 +158,7 @@ class MeshLink:
         self._radio = None
         self._phase = "demo" if demo else "disconnected"
         self._history = deque(maxlen=100)
-        self._expected = None
+        self._pending_readbacks = {}
         self._status = "Offline in demo mode." if demo else "Disconnected. Press c to connect."
 
     def snapshot(self):
@@ -243,19 +243,16 @@ class MeshLink:
                 self._jobs.put(None)
 
     def _connected_status(self, radio):
-        status = "Connected to " + radio.node
-        if self._expected is None:
-            return status
-        node, expected = self._expected
-        if radio.node != node:
-            return status + ". Previous write targeted %s. Review this node's settings." % node
-        self._expected = None
-        differences = ["%s requested %s, read %s" % (FIELDS[key], setting_text(key, value),
-                                                     setting_text(key, radio.settings[key]))
-                       for key, value in expected.items() if radio.settings[key] != value]
-        if differences:
-            return status + ". Readback differs. " + ". ".join(differences)
-        return status + ". LoRa settings verified."
+        status = ["Connected to " + radio.node]
+        expected = self._pending_readbacks.pop(radio.node, None)
+        if expected is not None:
+            differences = ["%s requested %s, read %s" % (FIELDS[key], setting_text(key, value),
+                                                         setting_text(key, radio.settings[key]))
+                           for key, value in expected.items() if radio.settings[key] != value]
+            status.extend(["Readback differs", *differences] if differences else ["LoRa settings verified"])
+        if self._pending_readbacks:
+            status.append("Readback pending for " + ", ".join(self._pending_readbacks))
+        return ". ".join(status) + "."
 
     def _run(self, stop):
         status = "Link lost. Press c to reconnect."
@@ -274,7 +271,7 @@ class MeshLink:
                             break
                     if job[0] == "configure":
                         write_radio(interface, radio, job[1])
-                        self._expected = radio.node, {**radio.settings, **job[1]}
+                        self._pending_readbacks[radio.node] = {**radio.settings, **job[1]}
                         status = "LoRa write requested. Press c to reconnect and verify."
                         break
                     _, dest, channel, message, target = job

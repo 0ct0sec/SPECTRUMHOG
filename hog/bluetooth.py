@@ -542,7 +542,9 @@ class BluetoothWorker(threading.Thread):
     def command(self):
         if self._command is not None:
             return list(self._command)
-        python = sys.executable or "/usr/bin/python3"
+        # The privileged relay uses only the standard library. Keep the
+        # desktop app's venv and its site-packages out of the sudo process.
+        python = getattr(sys, "_base_executable", None) or sys.executable or "/usr/bin/python3"
         base = [python, "-I", str(HELPER), self.controller]
         if os.geteuid() == 0:
             return base

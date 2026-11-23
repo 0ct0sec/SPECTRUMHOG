@@ -40,12 +40,31 @@ USB devices; each tuned receiver opens only when selected:
 /usr/bin/python3 -m hog --list-wifi      # identify the onboard Wi-Fi interface
 ```
 
+### Python environment for the application menu
+
+From the checkout root, install the Python dependencies for every receiver
+and panel into one environment. The venv can use Debian's NumPy, serial,
+Pillow and D-Bus packages directly.
+
+```sh
+sudo apt install python3-venv python3-numpy python3-serial python3-pil python3-dbus
+/usr/bin/python3 -m venv --system-site-packages .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m pip check
+```
+
+In the **SPECTRUMHOG** desktop entry, set `Path` to the checkout and use
+the absolute path to `.venv/bin/python` before `-m hog` on the `Exec` line.
+From a terminal in the checkout, run `.venv/bin/python -m hog` to use the
+same environment.
+
 | Optional function | Additional dependency |
 | --- | --- |
 | AC1200 Wi-Fi survey | `sudo apt install iw`; working `mt7921u` driver and scan privileges ([setup below](#ac1200-wi-fi-survey)) |
 | AIO v2 spectra and I/Q capture | `sudo apt install librtlsdr0` |
 | FM, AM/NFM, USB/LSB/CW or aircraft cue playback | `sudo apt install alsa-utils` for `aplay` |
 | Airband speech-follow scan | Optional `webrtcvad-wheels` in the Python environment running hog; [setup below](#airband-speech-follow) |
+| Meshtastic messages and settings | Meshtastic Python client and a node with a reachable TCP API. [LoRa setup](#meshtastic-messages-and-lora-settings) |
 | Aircraft decoding | [wiedehopf/readsb on `PATH`](#aircraft-and-airband) |
 | Aircraft GPS position | A working [gpsd service and receiver fix](#aircraft-map-and-rewind); manual coordinates also work |
 | Aircraft sighting log | None; `--aircraft-log FILE` writes [JSON lines](#sighting-log) |
@@ -1115,14 +1134,11 @@ apply to both modes. Recent hits survive stopping and restarting the same
 scan mode; switching between activity and speech clears the displayed hits.
 Lockouts remain until cleared or the listening panel closes.
 
-Speech follow needs the optional
-[`webrtcvad-wheels`](https://github.com/daanzu/py-webrtcvad-wheels) package.
-From this checkout, after installing the base dependencies above:
+Speech follow uses [`webrtcvad-wheels`](https://github.com/daanzu/py-webrtcvad-wheels),
+included in the [application menu environment](#python-environment-for-the-application-menu).
+From the checkout, start in aircraft mode with that interpreter.
 
 ```sh
-sudo apt install python3-venv
-/usr/bin/python3 -m venv --system-site-packages .venv
-.venv/bin/python -m pip install webrtcvad-wheels
 .venv/bin/python -m hog --radio aiov2 --mode ADSB
 ```
 
@@ -1550,13 +1566,11 @@ vendor's SX1262 configuration. The daemon owns the SPI radio. Hog connects
 to its TCP client API at `127.0.0.1:4403`. The RTL-SDR can keep sweeping
 or playing audio throughout. [AIO board setup](https://hackergadgets.com/pages/hackergadgets-uconsole-rtl-sdr-lora-gps-rtc-usb-hub-all-in-one-extension-board-setup-guide)
 
-Install the optional Meshtastic client in the Python environment that runs
-hog. From the repository root on Debian, with the quick-start packages and
-`python3-venv` installed, run these commands.
+The [application menu environment](#python-environment-for-the-application-menu)
+includes the Meshtastic TCP client. To open the panel directly from the
+checkout, run the same Python as the menu entry.
 
 ```sh
-/usr/bin/python3 -m venv --system-site-packages .venv
-.venv/bin/python -m pip install 'meshtastic>=2.7.11,<3'
 .venv/bin/python -m hog --mesh
 ```
 

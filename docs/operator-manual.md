@@ -1565,11 +1565,14 @@ to connect. The panel shows the node ID, enabled channels, region, modem
 preset and transmit switch. If the connection fails, check the LoRa rail,
 the daemon and the endpoint, then press **c** again.
 
-- **m** opens a message addressed to channel `#0`. To choose another
-  recipient, press **Tab**, **Ctrl-U**, type an active channel such as `#1`
-  or a node ID such as `!1234abcd`, then **Enter**. In the text field,
-  **Enter** sends. The byte counter includes the full UTF-8 encoding.
-  **Esc** discards the draft.
+- **m** opens a message addressed to channel `#0` when it is enabled.
+  **Tab** opens the recipient field and lists the node's active channels.
+  If `#0` is disabled, you start in this field with a blank address.
+  **Ctrl-U** clears the field. Type a channel such as `#1` or a node ID
+  such as `!1234abcd`, then press **Enter** to accept it. In the text
+  field, **Enter** sends. The counter shows UTF-8 bytes. Use **Up/Down**
+  to read a long draft or channel list. **F1** opens help and **Esc**
+  brings you back to the draft. **Esc** in the editor discards it.
 - Incoming messages show the sender and channel or DM. An outgoing
   **Queued** entry records submission to the local client. Delivery to the
   recipient still needs confirmation from the other end.

@@ -56,6 +56,8 @@ class Snapshot:
     wifi_view: str = "networks"
     survey_channel: int = 0
     badge_running: bool = False
+    mesh_phase: str = "disconnected"
+    mesh_field: str = "message"
 
     @property
     def routed(self):
@@ -146,7 +148,9 @@ def snapshot(app, *, owner="main"):
             has_selection=has_selection, elrs_transport=transport,
             elrs_bind=link.get("capabilities", {}).get("bind", transport == "module-bridge"),
             wifi_view=getattr(app, "_wifi_view", "networks"),
-            badge_running=owner == "badge" and app.badge.running)
+            badge_running=owner == "badge" and app.badge.running,
+            mesh_phase=panel.phase if owner == "mesh" and panel is not None else "disconnected",
+            mesh_field=panel.field if owner == "mesh_message" and panel is not None else "message")
 
 
 def value(resolver, context):
@@ -1254,6 +1258,10 @@ def _panel_actions():
     """Controls owned by the ordinary panel controllers."""
     ordinary = ORDINARY_PANELS
     closable = ("help", "log", "radio", "rds", "aircraft", "aircraft_stats", "details", "about", "badge")
+
+    def mesh_phases(*phases):
+        return lambda c: c.owner == "mesh" and c.mesh_phase in phases
+
     return (
         ActionDef("panel.close", ("ESC", "q"), "Navigation", 0, "Close panel",
                   lambda c: "Restore the retained parent panel, or return to the main view. Help keys do not nest help."
@@ -1273,7 +1281,7 @@ def _panel_actions():
         ActionDef("panel.scroll", PANEL_SCROLL_KEYS, "Navigation", 2, "Select / scroll",
                   lambda c: "Up/Down and Page Up/Down browse a frozen event log; Home goes to its start. End loads the latest events and resumes following."
                   if c.owner == "log" else "Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row.",
-                  lambda app, key: app.panel.navigate(key), eligible=owners(*ordinary), visible=never,
+                  lambda app, key: app.panel.navigate(key), eligible=owners(*ordinary, "mesh_message"), visible=never,
               panel_footer=(
                   panel_hint("Up/Down", "scroll", 0, when=owners("signal_info", "aircraft_stats", "details")),
                   panel_hint("Up/Down", "scroll", 1, 1, owners("aircraft")),
@@ -1281,33 +1289,39 @@ def _panel_actions():
         ActionDef("mesh.connect", ("c",), "Session", 0, "Connect to the mesh node",
                   "Connect to the configured TCP endpoint and read the local node.",
                   lambda app, key: app.mesh.connect(), eligible=owners("mesh"), visible=never,
-                  panel_footer=(panel_hint("c", "connect", 0, when=owners("mesh")),)),
+                  panel_footer=(panel_hint("c", "connect", 0, when=mesh_phases("disconnected")),)),
         ActionDef("mesh.disconnect", ("d",), "Session", 1, "Disconnect the mesh node",
                   "Release the TCP connection and keep this session's messages.",
                   lambda app, key: app.mesh.disconnect(), eligible=owners("mesh"), visible=never,
-                  panel_footer=(panel_hint("d", "stop", 3, when=owners("mesh")),)),
+                  panel_footer=(panel_hint("d", "stop", 3, when=mesh_phases("connecting", "connected", "busy")),)),
         ActionDef("mesh.compose", ("m",), "Session", 2, "Write a mesh message",
                   "Compose a channel broadcast or a direct message to a node ID.",
                   lambda app, key: app.panel.edit(key), eligible=owners("mesh"), visible=never,
-                  panel_footer=(panel_hint("m", "write", 1, when=owners("mesh")),)),
+                  panel_footer=(panel_hint("m", "write", 1, when=mesh_phases("connected")),)),
         ActionDef("mesh.settings", ("r",), "Session", 3, "LoRa radio settings",
                   "Review or edit the connected node's region, modem preset, hop limit, transmit switch and power.",
                   lambda app, key: app.panel.edit(key), eligible=owners("mesh"), visible=never,
-                  panel_footer=(panel_hint("r", "LoRa", 2, when=owners("mesh")),)),
+                  panel_footer=(panel_hint("r", "LoRa", 2, when=mesh_phases("connected")),)),
         ActionDef("mesh.cancel", ("ESC",), "Navigation", 0, "Discard edits",
                   "Return to messages.", lambda app, key: app.panel.close("user"),
                   eligible=owners("mesh_message", "mesh_radio"), visible=never,
                   panel_footer=(panel_hint("Esc", "cancel", 3, when=owners("mesh_message", "mesh_radio")),
                                 panel_hint("Esc", "Back", 0, when=owners("mesh_message", "mesh_radio"),
                                            surface="header_navigation"),)),
+        ActionDef("mesh.help", ("F1",), "Navigation", 1, "Message help",
+                  "Show message controls and keep the current draft.", panel("help"),
+                  eligible=owners("mesh_message"), visible=never,
+                  panel_footer=(panel_hint("F1", "Help", 0, when=owners("mesh_message"), surface="header"),)),
         ActionDef("mesh.recipient", ("TAB",), "Session", 0, "Switch message field",
                   "Switch between the text and recipient. Use #0 to #7 for an active channel or !1234abcd for a node.",
                   lambda app, key: app.panel.change_field(), eligible=owners("mesh_message"), visible=never,
-                  panel_footer=(panel_hint("Tab", "field", 0, when=owners("mesh_message")),)),
+                  panel_footer=(panel_hint("Tab", lambda c: "to" if c.mesh_field == "message" else "text",
+                                           0, when=owners("mesh_message")),)),
         ActionDef("mesh.send", ("ENTER",), "Session", 1, "Send mesh text",
                   "In the recipient field, accept the address. In the text field, submit the message to the node.",
                   lambda app, key: app.panel.submit(), eligible=owners("mesh_message"), visible=never,
-                  panel_footer=(panel_hint("Enter", "accept/send", 1, when=owners("mesh_message")),)),
+                  panel_footer=(panel_hint("Enter", lambda c: "send" if c.mesh_field == "message" else "set",
+                                           1, when=owners("mesh_message")),)),
         ActionDef("mesh.field", PANEL_SCROLL_KEYS, "Session", 0, "Select LoRa setting",
                   "Select the radio setting to edit.", lambda app, key: app.panel.navigate(key),
                   eligible=owners("mesh_radio"), visible=never,

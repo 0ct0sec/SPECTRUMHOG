@@ -306,9 +306,9 @@ def context_lines(context):
                   "The stock Air65 II has no supported automatic takeoff or landing here. ELRS telemetry alone provides no measured height or position control.",
                   "Esc closes this panel and keeps the link running. d disconnects; exiting the application also closes the link."]
     elif context.owner in ('mesh', 'mesh_radio', 'mesh_message'):
-        lines += ["F6 opens the Meshtastic TCP client. Press c to connect. Esc returns to the receiver while the inbox keeps listening.",
-                  "Messages stay in memory. Queued means hog submitted the text to the node. The recipient may still be out of earshot.",
-                  "Use Tab to edit the recipient and Ctrl-U to clear its field. A #channel broadcasts to everyone on it. A !node ID addresses one node.",
+        lines += ["In the F6 inbox, c connects to the node. Esc returns to the receiver while the inbox keeps listening.",
+                  "Messages stay in memory. Queued means the local client accepted the text. The recipient may still be out of earshot.",
+                  "Tab switches between text and recipient. Ctrl-U clears the active field. Choose a listed channel to broadcast, or enter a node ID such as !1234abcd for a direct message.",
                   "In LoRa settings, arrows stage changes, Enter writes them and Esc discards them. Reconnect to read the node's settings after a write."]
     elif context.owner == 'badge':
         lines += list(BADGE_NOTES)

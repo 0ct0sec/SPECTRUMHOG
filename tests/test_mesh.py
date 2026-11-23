@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The mesh is a companion to the active receiver. All writes here use a fake node."""
 from contextlib import contextmanager
+from dataclasses import replace
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -43,6 +44,57 @@ class MeshPanelTests(unittest.TestCase):
         self.assertIsNone(self.app.mesh.snapshot().radio)
         self.key("c")
         wait_for(lambda: self.app.mesh.snapshot().radio)
+
+    def frame(self):
+        self.app.draw()
+        return self.app.scr.dump_text()
+
+    def test_compact_inbox_and_recipient_field_show_available_controls(self):
+        self.app.scr.resize((40, 12))
+        self.radio = replace(self.radio, channels=tuple((i, "Bench channel %d" % i) for i in range(1, 8)))
+        self.key("F6")
+        self.assertIn("c connect", self.frame())
+        self.assertNotIn("m write", self.app.overlay.footer)
+        self.key("c")
+        wait_for(lambda: self.app.mesh.snapshot().radio)
+        self.assertIn("m write  r LoRa  d stop", self.frame())
+        self.key("m")
+        frame = self.frame()
+        self.assertIn("To   _", frame)
+        self.assertIn("Tab text  Enter set  Esc cancel", frame)
+        self.key("PGDN")
+        self.assertIn("#7   Bench channel 7", self.frame())
+        self.key(("paste", b"#7"))
+        self.assertIn("To   #7_  Bench channel 7", self.frame())
+        self.key("ENTER")
+        self.assertIn("Tab to  Enter send  Esc cancel", self.frame())
+        self.key(("paste", b"start " + b"ab " * 60 + b"end"))
+        self.assertIn("end_", self.frame())
+        self.key("HOME")
+        self.assertIn("start ab", self.frame())
+        self.key("h")
+        self.key("?")
+        self.key("F1")
+        self.assertEqual(self.app.overlay_kind, "help")
+        self.key("ESC")
+        self.assertIn("endh?_", self.frame())
+        self.client.sendText.assert_not_called()
+
+    def test_callbacks_from_a_closed_session_cannot_change_the_new_session(self):
+        self.connect()
+        old_receive, old_lost = self.receive, self.lost
+        self.key("d")
+        wait_for(lambda: self.app.mesh.snapshot().phase == "disconnected")
+        self.key("c")
+        wait_for(lambda: self.app.mesh.snapshot().radio)
+        packet = {"fromId": "!11223344", "decoded": {"text": "hello"}}
+        old_receive(packet)
+        old_lost()
+        self.receive(packet)
+        state = self.app.mesh.snapshot()
+        self.assertEqual(state.phase, "connected")
+        self.assertEqual(len(state.history), 1)
+        self.assertIn("!11223344 DM  hello", state.history[0])
 
     def test_chat_keeps_receiving_behind_receiver_and_routes_broadcast_and_dm(self):
         self.connect()
@@ -117,6 +169,14 @@ class MeshPanelTests(unittest.TestCase):
             wait_for(lambda: "verify" in self.app.mesh.snapshot().status)
             write.assert_called_once_with(self.client, self.radio, {"modem_preset": "SHORT_FAST", "hop_limit": 2})
             self.assertIsNone(self.app.mesh.snapshot().radio)
+            original = self.radio
+            self.radio = replace(original, node="!76543210")
+            self.key("c")
+            wait_for(lambda: self.app.mesh.snapshot().radio)
+            self.assertIn("Previous write targeted " + original.node, self.app.mesh.snapshot().status)
+            self.key("d")
+            wait_for(lambda: self.app.mesh.snapshot().phase == "disconnected")
+            self.radio = original
             self.key("c")
             wait_for(lambda: self.app.mesh.snapshot().radio)
             self.assertIn("Hop limit requested 2, read 3", self.app.mesh.snapshot().status)
@@ -130,6 +190,9 @@ class MeshPanelTests(unittest.TestCase):
         self.client.sendText.side_effect = lambda *a, **kw: release.wait(2)
         self.connect()
         self.app.mesh.send(self.radio, "#0", "first")
+        self.frame()
+        self.assertIn("d stop", self.app.overlay.footer)
+        self.assertNotIn("m write", self.app.overlay.footer)
         with self.assertRaisesRegex(ValueError, "current request"):
             self.app.mesh.send(self.radio, "#0", "second")
         release.set()
@@ -156,6 +219,8 @@ class MeshPanelTests(unittest.TestCase):
         opener = Mock()
         self.app.mesh = mesh.MeshLink(demo=True, opener=opener)
         self.key("c")
+        self.assertIn("Offline in demo mode.", self.frame())
+        self.assertEqual(self.app.overlay.footer, "Esc")
         opener.assert_not_called()
 
 

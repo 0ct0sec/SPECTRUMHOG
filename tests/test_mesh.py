@@ -2,6 +2,7 @@
 """The mesh is a companion to the active receiver. All writes here use a fake node."""
 from contextlib import contextmanager
 from dataclasses import replace
+import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -108,6 +109,33 @@ class MeshPanelTests(unittest.TestCase):
         self.assertEqual(state.phase, "connected")
         self.assertEqual(len(state.history), 1)
         self.assertIn("!11223344 DM  hello", state.history[0])
+
+    def test_live_packet_cannot_overtake_handshake_mail(self):
+        link = self.app.mesh
+        worker_ready = threading.Event()
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        @contextmanager
+        def opener(endpoint, receive, lost, stop, node_update):
+            self.receive = receive
+            receive({"from": 42, "decoded": {"text": "during handshake"}})
+            get = link._jobs.get
+
+            def wait_for_job():
+                worker_ready.set()
+                release.wait(3)
+                return get()
+
+            with patch.object(link._jobs, "get", wait_for_job):
+                yield self.client, self.radio
+
+        link._opener = opener
+        self.connect()
+        self.assertTrue(worker_ready.wait(3))
+        self.receive({"from": 42, "decoded": {"text": "after handshake"}})
+        self.assertEqual([msg.text for msg in link.snapshot().messages],
+                         ["during handshake", "after handshake"])
 
     def test_browse_keeps_the_painted_message_through_arrivals_eviction_and_resize(self):
         self.app.scr.resize((40, 12))
@@ -341,7 +369,6 @@ class MeshPanelTests(unittest.TestCase):
         self.assertNotIn("pending", status)
 
     def test_busy_request_disconnect_and_send_failure(self):
-        import threading
         release = threading.Event()
         self.addCleanup(release.set)
         self.client.sendText.side_effect = lambda *a, **kw: release.wait(2) and Mock(id=22)

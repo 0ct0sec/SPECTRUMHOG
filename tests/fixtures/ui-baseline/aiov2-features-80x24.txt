@@ -6,10 +6,10 @@
 ║ ║> Spectrum     5  │   FM panorama                                       1 ║·║
 ║ ║  Audio        6  │   Next panorama preset                              2 ║·║
 ║ ║  Aircraft     1  │>* Live spectrum                                     3 ║▔║
-║ ║  Receiver     9  │   Signals                                           s ║▆║
-║ ║  Display     11  │   Span occupancy                                    o ║─║
-║ ║  Session      9  │                                                       ║ ║
-╠═║                  │                                                       ║═╣
+║ ║  Decoders     1  │   Signals                                           s ║▆║
+║ ║  Receiver     9  │   Span occupancy                                    o ║─║
+║ ║  Display     11  │                                                       ║ ║
+╠═║  Session      9  │                                                       ║═╣
 ║ ║                  │                                                       ║▀║
 ║ ║                  │                                                       ║ ║
 ║ ║                  │                                                       ║ ║

@@ -4009,7 +4009,6 @@
           "Q",
           "R",
           "S",
-          "T",
           "U"
         ],
         "effect": {
@@ -4017,6 +4016,24 @@
           "changed": {},
           "panel": "",
           "pending": null
+        }
+      },
+      {
+        "keys": [
+          "T"
+        ],
+        "effect": {
+          "commands": [
+            [
+              "mode",
+              [
+                "TETRA"
+              ]
+            ]
+          ],
+          "changed": {},
+          "panel": "",
+          "pending": "TETRA"
         }
       },
       {
@@ -5044,7 +5061,6 @@
           "Q",
           "R",
           "S",
-          "T",
           "U"
         ],
         "effect": {
@@ -5052,6 +5068,24 @@
           "changed": {},
           "panel": "",
           "pending": null
+        }
+      },
+      {
+        "keys": [
+          "T"
+        ],
+        "effect": {
+          "commands": [
+            [
+              "mode",
+              [
+                "TETRA"
+              ]
+            ]
+          ],
+          "changed": {},
+          "panel": "",
+          "pending": "TETRA"
         }
       },
       {
@@ -6124,7 +6158,6 @@
       {
         "keys": [
           "S",
-          "T",
           "U"
         ],
         "effect": {
@@ -6132,6 +6165,24 @@
           "changed": {},
           "panel": "",
           "pending": null
+        }
+      },
+      {
+        "keys": [
+          "T"
+        ],
+        "effect": {
+          "commands": [
+            [
+              "mode",
+              [
+                "TETRA"
+              ]
+            ]
+          ],
+          "changed": {},
+          "panel": "",
+          "pending": "TETRA"
         }
       },
       {
@@ -7189,7 +7240,6 @@
           "Q",
           "R",
           "S",
-          "T",
           "U"
         ],
         "effect": {
@@ -7197,6 +7247,24 @@
           "changed": {},
           "panel": "",
           "pending": null
+        }
+      },
+      {
+        "keys": [
+          "T"
+        ],
+        "effect": {
+          "commands": [
+            [
+              "mode",
+              [
+                "TETRA"
+              ]
+            ]
+          ],
+          "changed": {},
+          "panel": "",
+          "pending": "TETRA"
         }
       },
       {
@@ -8254,7 +8322,6 @@
           "Q",
           "R",
           "S",
-          "T",
           "U"
         ],
         "effect": {
@@ -8262,6 +8329,24 @@
           "changed": {},
           "panel": "",
           "pending": null
+        }
+      },
+      {
+        "keys": [
+          "T"
+        ],
+        "effect": {
+          "commands": [
+            [
+              "mode",
+              [
+                "TETRA"
+              ]
+            ]
+          ],
+          "changed": {},
+          "panel": "",
+          "pending": "TETRA"
         }
       },
       {
@@ -9319,7 +9404,6 @@
           "Q",
           "R",
           "S",
-          "T",
           "U"
         ],
         "effect": {
@@ -9327,6 +9411,24 @@
           "changed": {},
           "panel": "",
           "pending": null
+        }
+      },
+      {
+        "keys": [
+          "T"
+        ],
+        "effect": {
+          "commands": [
+            [
+              "mode",
+              [
+                "TETRA"
+              ]
+            ]
+          ],
+          "changed": {},
+          "panel": "",
+          "pending": "TETRA"
         }
       },
       {
@@ -10384,7 +10486,6 @@
           "Q",
           "R",
           "S",
-          "T",
           "U"
         ],
         "effect": {
@@ -10392,6 +10493,24 @@
           "changed": {},
           "panel": "",
           "pending": null
+        }
+      },
+      {
+        "keys": [
+          "T"
+        ],
+        "effect": {
+          "commands": [
+            [
+              "mode",
+              [
+                "TETRA"
+              ]
+            ]
+          ],
+          "changed": {},
+          "panel": "",
+          "pending": "TETRA"
         }
       },
       {
@@ -11449,7 +11568,6 @@
           "Q",
           "R",
           "S",
-          "T",
           "U"
         ],
         "effect": {
@@ -11457,6 +11575,24 @@
           "changed": {},
           "panel": "",
           "pending": null
+        }
+      },
+      {
+        "keys": [
+          "T"
+        ],
+        "effect": {
+          "commands": [
+            [
+              "mode",
+              [
+                "TETRA"
+              ]
+            ]
+          ],
+          "changed": {},
+          "panel": "",
+          "pending": "TETRA"
         }
       },
       {
@@ -12557,7 +12693,6 @@
       },
       {
         "keys": [
-          "T",
           "U"
         ],
         "effect": {
@@ -12565,6 +12700,24 @@
           "changed": {},
           "panel": "",
           "pending": null
+        }
+      },
+      {
+        "keys": [
+          "T"
+        ],
+        "effect": {
+          "commands": [
+            [
+              "mode",
+              [
+                "TETRA"
+              ]
+            ]
+          ],
+          "changed": {},
+          "panel": "",
+          "pending": "TETRA"
         }
       },
       {

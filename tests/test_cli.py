@@ -310,6 +310,13 @@ class RadioSelectionTests(unittest.TestCase):
         self.assertEqual([route.profile.key for route in app.engine.configure_receivers.call_args.args[0]],
                          ["c5", "aiov2"])
 
+    def test_tetra_starts_on_exact_carrier_with_aio_beside_c5(self):
+        app, _, _, c5, *_ = self.launch(["--mode", "TETRA", "--frequency", "420.0125"],
+                                         port="/dev/ttyACM0")
+        self.assertEqual((app.state.profile.key, app.state.mode, app.state.centre_mhz),
+                         ("aiov2", "TETRA", 420.0125))
+        c5.assert_not_called()
+
     def test_explicit_aio_preserves_device_and_fractional_frequency(self):
         app, radio, aio, c5, find_port, devices = self.launch(
             ["--radio", "aiov2", "--device", "2", "--frequency", "145.525"])
@@ -399,6 +406,8 @@ class RadioSelectionTests(unittest.TestCase):
             (["--radio", "aiov2", "--band", "5"], "--band"),
             (["--radio", "c5", "--band", "fm"], "--band"),
             (["--radio", "aiov2", "--mode", "BLE"], "--mode"),
+            (["--radio", "aiov2", "--mode", "TETRA"], "--frequency"),
+            (["--radio", "aiov2", "--mode", "TETRA", "--frequency", "28.9"], "--frequency"),
             (["--radio", "aiov2", "--survey", "--no-wifi"], "--survey"),
             (["--radio", "aiov2", "--frequency", "2400"], "--frequency"),
             (["--radio", "aiov2", "--frequency", "0.099"], "--frequency"),

@@ -101,7 +101,7 @@ class Snapshot:
 
     @property
     def audio(self):
-        return self.mode in _LISTENING
+        return self.mode in (*_LISTENING, "TETRA")
 
     @classmethod
     def from_state(cls, state, **options):
@@ -678,7 +678,7 @@ def _ordinary(c):
 
 def _tuning_label(c):
     return ("1kHz" if c.mode in _SIDEBAND else "100kHz" if c.mode == "FM"
-            else "6.25kHz" if c.mode in ("NFM", "AM") else "10kHz" if c.aio else "tune")
+            else "6.25kHz" if c.mode in ("NFM", "AM", "TETRA") else "10kHz" if c.aio else "tune")
 
 
 # Group order and intra-group order are presentation metadata, never precedence.
@@ -769,8 +769,10 @@ MAIN_ACTIONS = (
               button=lambda c, key, wide, variant: "Unmute" if c.muted else "Mute", button_active=lambda c, key: c.muted, pointer=pointer_toggle("fm_mute", "muted")),
     ActionDef("audio.record", ("C",), "Audio", 6, lambda c: "Stop audio recording" if c.recording else "Record audio",
               "Write the audio to captures/*.wav; voice modes skip closed squelch.", post("audio_record"),
-              eligible=_audio, visible=lambda c: main(c) and c.audio, active=lambda c: c.recording,
-              footer=(hint("C", lambda c: "stop rec" if c.recording else "rec", lambda c: 14 if c.owner == "airband" else 3, _audio),),
+              eligible=lambda c: _audio(c) and c.mode != "TETRA",
+              visible=lambda c: main(c) and c.mode in _LISTENING, active=lambda c: c.recording,
+              footer=(hint("C", lambda c: "stop rec" if c.recording else "rec", lambda c: 14 if c.owner == "airband" else 3,
+                           lambda c: _audio(c) and c.mode != "TETRA"),),
               button=lambda c, key, wide, variant: "Stop rec" if c.recording else "Record", button_active=lambda c, key: c.recording, pointer=pointer_toggle("audio_record", "recording")),
     ActionDef("fm.seek_previous", ("j",), "Audio", 7, "Seek previous station",
               "Search downward for an FM broadcast candidate.", _seek,
@@ -960,6 +962,11 @@ MAIN_ACTIONS = (
               visible=lambda c: _spectrum(c) and not c.aio and not c.audio,
               footer=(hint("o", "ch", lambda c: 6 if c.mode == "WIFI" else 4,
                            lambda c: _spectrum(c) and not c.aio and not c.audio),)),
+    ActionDef("mode.tetra", ("T",), "Decoders", 0, "TETRA downlink",
+              "Decode one TETRA downlink and play confirmed clear speech.",
+              _mode("TETRA"), eligible=lambda c: main(c) and "TETRA" in c.profile.modes,
+              visible=lambda c: main(c) and c.aio, active=lambda c: c.mode == "TETRA", launch=True,
+              notes="T retries after a decoder or playback error."),
     ActionDef("mode.ble", ("4",), "Decoders", 0,
               lambda c: "Bluetooth LE devices" if c.workspace else "BLE advertising",
               lambda c: "List advertisers heard by the card's own Bluetooth controller; a passive scan."
@@ -989,7 +996,7 @@ MAIN_ACTIONS = (
               eligible=lambda c: c.owner in ("vtx", "airband") or _ordinary(c), visible=_spectrum,
               footer=(hint("f", lambda c: "tune" if c.owner == "vtx" else "MHz" if c.aio or c.audio else "mhz",
                            lambda c: 5 if c.owner == "vtx" else 11 if c.owner == "airband" else 17 if c.audio else 1,
-                           lambda c: c.owner in ("vtx", "airband") or _spectrum(c)),),
+                           lambda c: c.owner in ("vtx", "airband") or _spectrum(c) or (main(c) and c.mode == "TETRA")),),
               button=lambda c, key, wide, variant: "Tune MHz" if wide else "Tune", button_active=lambda c, key: not c.scan and not c.saved, panel_footer=(panel_hint("f", "tune", 6, 3, owners("vtx")), panel_hint("f", "tune MHz", 2, when=owners("airband"), surface="empty"),)),
     ActionDef("gain.down", ("g",), "Receiver", 1, "Gain down", "Lower receiver gain by one step.",
               control, eligible=_receiver,
@@ -1051,12 +1058,13 @@ MAIN_ACTIONS = (
               lambda c: "Ignored during ADS-B reception; the receiver stays at 1090 MHz." if c.mode == "ADSB" else
               "Step the cursor or centre by " + ("1 kHz." if c.mode in _SIDEBAND else
                           "100 kHz." if c.mode == "FM" else "6.25 kHz."
-                          if c.mode in ("NFM", "AM") else "10 kHz." if c.aio else "1 MHz."),
+                          if c.mode in ("NFM", "AM", "TETRA") else "10 kHz." if c.aio else "1 MHz."),
               control, eligible=lambda c: main(c) and c.mode != "BLE", visible=never,
-              footer=(hint("←→", _tuning_label, lambda c: 16 if c.audio else 0, _spectrum),)),
+              footer=(hint("←→", _tuning_label, lambda c: 16 if c.audio else 0,
+                           lambda c: _spectrum(c) or (main(c) and c.mode == "TETRA")),)),
     ActionDef("tune.page", ("PGUP", "PGDN", "HOME", "END"), "Receiver", 11, "Tune page / band edges",
               lambda c: "Page keys step 100 kHz and skip 28.8 up to 29.05 MHz; Home/End choose 0.35 / 1740 MHz." if c.mode in _SIDEBAND else
-              "Page keys step 1 MHz; Home/End choose 29.05 / 1740 MHz." if c.mode in ("NFM", "AM") else
+              "Page keys step 1 MHz; Home/End choose 29.05 / 1740 MHz." if c.mode in ("NFM", "AM", "TETRA") else
               "Page keys step 1 MHz; Home/End choose 88 / 108 MHz." if c.mode == "FM" else
               "Page keys step 20 MHz; Home/End choose panorama band or receiver-window edges.",
               control, eligible=_ordinary, visible=never),
@@ -1462,6 +1470,11 @@ def _panel_actions():
                   "Inspect the selected signal's measured evidence; return to the same list.",
                   lambda app, key: app.panel.details(), eligible=lambda c: c.owner == "signals" and c.has_selection, visible=never,
               panel_footer=(panel_hint("i", "info", 0, when=lambda c: c.owner == "signals" and c.has_selection),)),
+        ActionDef("signal.tetra", ("T",), "Decoders", 1, "Decode selected TETRA carrier",
+                  "Tune the selected signal and start the TETRA decoder.",
+                  lambda app, key: app.panel.tetra(), eligible=lambda c: c.owner == "signals" and c.aio and c.has_selection,
+                  visible=never, panel_footer=(panel_hint("T", "TETRA", 3, 2,
+                      lambda c: c.owner == "signals" and c.aio and c.has_selection),)),
         ActionDef("signal.video", ("6",), "Decoders", 1, "Video at selected signal",
                   "Open video at the selected signal's frequency; requires C5.",
                   lambda app, key: app.panel.video(), eligible=lambda c: c.owner == "signals" and c.has_selection, visible=never,
@@ -1667,7 +1680,10 @@ def mode_keys(profile_key, mode, *, wifi_enabled=False, receiver_profiles=(), pr
             groups.append(("/".join(keys), group))
     workflow = active_workflow(profile_key, mode, profile)
     active = next(item for item in groups if item[1] == workflow)
-    return [("/", "Menu"), active, *(item for item in groups if item != active)], active[0]
+    ordered = [active, *(item for item in groups if item != active)]
+    # A single decoder can name itself and leave room for the badge battery.
+    items = [(keys, "TETRA" if keys == "T" else group) for keys, group in ordered]
+    return [("/", "Menu"), *items], active[0]
 
 
 def context_keys(profile_key, mode, *, spectrum_style="flat", show_spectrum=True,

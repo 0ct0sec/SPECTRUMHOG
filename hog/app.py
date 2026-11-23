@@ -20,7 +20,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import actions, activity, aircraft, aircraft_alerts, aircraft_audio, aircraft_history, aircraft_map, aircraft_map_data, aircraft_stats, aircraft_view, audiorec, badge_link, carriers, gps, helptext, listen_channels, logo, measure, navigation, power, panels, spectrum_view, theme, ui_controls, video, widgets
+from . import actions, activity, aircraft, aircraft_alerts, aircraft_audio, aircraft_history, aircraft_map, aircraft_map_data, aircraft_stats, aircraft_view, audiorec, badge_link, carriers, gps, helptext, listen_channels, logo, measure, navigation, power, panels, spectrum_view, tetra, theme, ui_controls, video, widgets
 from .ac1200 import busy_summary, covered_channels
 from .bluetooth import quiet_seconds as bluetooth_quiet_seconds
 from .wifi_monitor import bad_checksum_text
@@ -896,7 +896,7 @@ class App(WorkspaceViews):
     def _capture_lines(self):
         with self.lock:
             profile = self.state.profile
-            rate = 0 if self.state.mode in (*AUDIO_MODES, "ADSB") else self.state.rate
+            rate = 0 if self.state.mode in (*AUDIO_MODES, "ADSB", "TETRA") else self.state.rate
             self._capture_settings = (round(self.state.centre_mhz, profile.frequency_digits), rate)
         centre, rate = self._capture_settings
         lines = ["Snapshot at %s, rate %g MS/s" % (widgets.fmt_mhz(centre, profile.frequency_digits), profile.rates[rate] / 1_000_000),
@@ -1430,7 +1430,7 @@ class App(WorkspaceViews):
             if mode == "FM" and not 88 <= mhz <= 108:
                 self.say("FM audio tunes 88 to 108 MHz")
                 return False
-            if mode in VOICE_MODES and not voice_tune_ok(mode, mhz):
+            if not voice_tune_ok(mode, mhz):
                 self.say(voice_tune_error(mode))
                 return False
         # Resolve the mode and band after earlier input queued this frame.
@@ -2168,6 +2168,8 @@ class App(WorkspaceViews):
             squelch_db, squelch_open = s.voice_squelch_db, s.voice_squelch_open
             voice_tone, voice_tone_last = s.voice_tone_hz, s.voice_tone_last_hz
             recording, record_seconds = s.audio_record, s.audio_record_seconds
+            tetra_snapshot, tetra_status = s.tetra_snapshot, s.tetra_status
+            tetra_audio_error = s.tetra_audio_error
             aircraft_snapshot, aircraft_status = s.aircraft_snapshot, s.aircraft_status
             aircraft_error = s.aircraft_error
             aircraft_receiver = s.aircraft_receiver
@@ -2266,6 +2268,8 @@ class App(WorkspaceViews):
         if mode in VOICE_MODES:
             kind = "CW" if mode == "CW" else "%s VOICE" % mode
             title = "%s %s" % (kind, widgets.fmt_mhz(centre, profile.frequency_digits))
+        if mode == "TETRA":
+            title = "TETRA %s" % widgets.fmt_mhz(centre, profile.frequency_digits)
         if mode == "FM" and fm_rds is not None and fm_rds.ps:
             title += "  " + clean_text(fm_rds.ps, 8)
         if mode == "ADSB" and aircraft_listen:
@@ -2286,11 +2290,11 @@ class App(WorkspaceViews):
         if mode == "VTX" and not paused:
             right = "line sync per capture" if profile.key == "mediatek" else (
                 "video gain %s" % ("--" if vtx_gain is None else vtx_gain))
-        if (mode in AUDIO_MODES or mode == "ADSB" and aircraft_listen) and not paused:
+        if (mode in (*AUDIO_MODES, "TETRA") or mode == "ADSB" and aircraft_listen) and not paused:
             right = "MUTED" if fm_muted else "volume %d%%" % round(fm_volume * 100)
-            if recording:
+            if recording and mode != "TETRA":
                 right += "  REC " + audiorec.duration_text(record_seconds)
-        if peak_hold and not paused and not list_view and mode not in ("VTX", "ADSB", "BLE", *AUDIO_MODES):
+        if peak_hold and not paused and not list_view and mode not in ("VTX", "ADSB", "TETRA", "BLE", *AUDIO_MODES):
             right += "  peak"   # the packet catcher draws no trace to hold
         if self.signals and mode in ("PANO", "LIVE", "WIFI") and not list_view:
             right += "  %d sig" % len(self.signals)
@@ -2333,6 +2337,13 @@ class App(WorkspaceViews):
             self._wf_pending = None
             self._wf_pending_time = None
             self._draw_ble(ix, iy, iw, ih, devices, ble_channel, ble_packets, ble_hop, gain)
+        elif mode == "TETRA":
+            self._wf_pending = self._wf_pending_time = None
+            lines = tetra.display_lines(tetra_snapshot, tetra_status, paused, connected, err)
+            if tetra_audio_error:
+                lines.insert(0, tetra_audio_error)
+            for row, line in enumerate(wrap_lines(lines, iw - 2)[:ih]):
+                self.scr.put(ix + 1, iy + row, line, theme.VALUE if row == 0 else theme.DIM, maxw=iw - 2)
         elif mode == "ADSB":
             self._wf_pending = None
             self._wf_pending_time = None
@@ -2436,6 +2447,8 @@ class App(WorkspaceViews):
             extra = " │ 2.4 MS/s readsb"
             if aircraft_listen:
                 rates, extra = "airband AM", " │ 2.4 MS/s 48 kHz mono"
+        elif mode == "TETRA":
+            rates, extra = "TETRA downlink", " │ 2.4 MS/s"
         else:
             rates = "survey"
             extra = ""

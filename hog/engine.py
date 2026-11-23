@@ -12,6 +12,7 @@ Modes
   NFM/AM AIO v2 analog voice audio with adjustable squelch
   ADSB   AIO v2 1090 MHz aircraft transponders and received telemetry; an
          airband AM listen retunes the single tuner and pauses decoding
+  TETRA  AIO v2 single-carrier downlink signalling and clear speech
   WIFI   AC1200 passive scan observations retained until the next requested scan;
          legacy C5 surveys return to the previous spectrum mode
 
@@ -35,7 +36,7 @@ from typing import Optional
 import numpy as np
 
 from . import (airband, aircraft, audio_buffer, audiorec, ble, ctcss, denoise, fm, lora, measure, rds, rfauto, speech,
-               video, voice, vtxsnap)
+               tetra, video, voice, vtxsnap)
 from .ac1200 import covered_channels, credit_busy, credit_listen, monitor_hop_plan as stock_hop_plan
 from .mediatek import wifi_hop_plan
 from .proto import HogCancelled, HogError, HogProtocolError, HogTimeout, RATE_HZ, SURVEY_CHANNELS, clean_text
@@ -57,7 +58,7 @@ SIDEBAND_MODES = voice.SIDEBAND_MODES
 AUDIO_MODES = ("FM", "NFM", "AM", *SIDEBAND_MODES)
 VOICE_MODES = ("NFM", "AM", *SIDEBAND_MODES)
 # Modes that read a continuous AIO I/Q stream, where automatic gain acts.
-STREAM_MODES = (*AUDIO_MODES, "ADSB")
+STREAM_MODES = (*AUDIO_MODES, "ADSB", "TETRA")
 # Keep the offset local oscillator in the RTL-SDR tuner path, above HF.
 VOICE_MIN_MHZ, VOICE_MAX_MHZ = 29.05, 1740.0
 # USB, LSB and CW may enter the direct-sampling path. The dial stays high
@@ -68,10 +69,10 @@ SIDEBAND_MIN_MHZ = 0.35
 
 
 def voice_limits(mode):
-    """Inclusive MHz span for one analog voice mode, or None for other modes."""
+    """Inclusive MHz span for one offset-tuned listening mode, or None for other modes."""
     if mode in SIDEBAND_MODES:
         return SIDEBAND_MIN_MHZ, VOICE_MAX_MHZ
-    if mode in ("NFM", "AM"):
+    if mode in ("NFM", "AM", "TETRA"):
         return VOICE_MIN_MHZ, VOICE_MAX_MHZ
     return None
 
@@ -112,6 +113,8 @@ def voice_tune_error(mode):
     if mode in SIDEBAND_MODES:
         return ("USB/LSB/CW audio tunes %.2f to %.0f MHz, except %.1f up to %.2f MHz"
                 % (low, high, HF_SWITCH_MHZ, VOICE_MIN_MHZ))
+    if mode == "TETRA":
+        return "TETRA tunes %.2f to %.0f MHz" % (low, high)
     return "AM/NFM audio tunes %.2f to %.0f MHz" % (low, high)
 
 
@@ -420,6 +423,10 @@ class State:
     aircraft_scan_total: int = 0
     aircraft_scan_hits: tuple = ()
     aircraft_scan_skipped: tuple = ()   # channels locked out with n until the panel closes
+    tetra_snapshot: Optional[tetra.Snapshot] = None
+    tetra_status: str = ""
+    tetra_error: str = ""
+    tetra_audio_error: str = ""
     # misc
     temperature: Optional[float] = None
     bytes_per_s: float = 0.0
@@ -500,6 +507,10 @@ class Engine(threading.Thread):
         self._fm_scan_plan = collections.deque()
         self._fm_seek_origin = None
         self._fm_candidate = False
+        self._tetra_decoder = None
+        self._tetra_streaming = False
+        self._tetra_output = None
+        self._tetra_playback = None
         self._aircraft_decoder = None
         self._aircraft_streaming = False
         self._aircraft_acquisition_error = ""  # receiver failure a fresh block/window can clear
@@ -621,6 +632,8 @@ class Engine(threading.Thread):
             s.fm_status = ""
             s.fm_snr_db = None
             s.voice_squelch_open = False
+            s.tetra_snapshot = None
+            s.tetra_status = s.tetra_error = ""
             s.aircraft_snapshot = None
             s.aircraft_listen = False
             s.radio_caps = frozenset()
@@ -1203,7 +1216,7 @@ class Engine(threading.Thread):
                     name = next((name for name, band in s.profile.bands.items()
                                  if band["f0"] <= mhz <= band["f1"]), None)
                     changed = self._apply("band", (name,)) if name else self._apply("mode", ("LIVE",))
-            elif s.mode not in ("LIVE", "VTX") + AUDIO_MODES:
+            elif s.mode not in ("LIVE", "VTX", "TETRA") + AUDIO_MODES:
                 changed = self._apply("mode", ("LIVE",))
             return self._apply("centre", (mhz,)) or changed
         # A radio that is still being opened, or has stopped answering, takes
@@ -1224,6 +1237,8 @@ class Engine(threading.Thread):
             if cmd == "voice_squelch":
                 if not all(mode in s.profile.modes for mode in VOICE_MODES):
                     raise HogError("Voice audio needs the AIO v2 RTL-SDR")
+                if s.mode == "TETRA":
+                    return False
                 delta = float(args[0])
                 if not math.isfinite(delta):
                     raise HogError("Squelch change must be finite")
@@ -1388,7 +1403,7 @@ class Engine(threading.Thread):
                         s.aircraft_status = airband_listening_status(mhz)
                 return s.aircraft_listen
             if cmd == "fm_seek":
-                if s.mode in VOICE_MODES:
+                if s.mode in (*VOICE_MODES, "TETRA"):
                     return False
                 if s.mode != "FM":
                     self._apply("mode", ("FM",))
@@ -1560,6 +1575,14 @@ class Engine(threading.Thread):
                         if s.profile.key == "ac1200" and s.mode == "WIFI" and not s.profile.monitor_hop:
                             s.survey_requested = True
                             return True
+                        if s.mode == "TETRA" and (s.tetra_error or s.tetra_audio_error):
+                            if s.tetra_error:
+                                if s.error == s.tetra_error:
+                                    s.error = ""
+                                s.tetra_error = ""
+                                s.tetra_status = "Starting TETRA decoder"
+                            s.tetra_audio_error = ""
+                            return True
                         if s.mode == "ADSB" and s.aircraft_error:
                             if s.error == s.aircraft_error:
                                 s.error = ""
@@ -1580,6 +1603,13 @@ class Engine(threading.Thread):
                         self._clear_video()
                     self._prev_mode = s.mode if s.mode != "WIFI" else self._prev_mode
                     s.mode = args[0]
+                    if s.tetra_error and s.error == s.tetra_error:
+                        s.error = ""
+                    s.tetra_error = ""
+                    if s.mode == "TETRA":
+                        s.tetra_status = "Starting TETRA decoder"
+                        s.error = ""
+                        s.live = s.live_peak = s.live_measurement = None
                     if s.mode == "WIFI" and s.profile.monitor_hop:
                         s.error = ""
                         self._wifi_hop_key = None
@@ -1626,7 +1656,7 @@ class Engine(threading.Thread):
                 # band (audio, aircraft, the tables and the video view) give
                 # way to the panorama; with several receivers the band key
                 # sends nothing else.
-                if s.mode in (*AUDIO_MODES, "ADSB") or (
+                if s.mode in STREAM_MODES or (
                         s.mode in ("WIFI", "BLE", "VTX") and "PANO" in s.profile.modes):
                     mode_changed = self._apply("mode", ("PANO",))
                 with self.lock:
@@ -1662,17 +1692,20 @@ class Engine(threading.Thread):
                 mhz = tuned_mhz(args[0], s.profile)
                 if voice_limits(s.mode) and not voice_tune_ok(s.mode, mhz):
                     raise HogError(voice_tune_error(s.mode))
-                if s.mode in AUDIO_MODES and mhz == s.centre_mhz and not s.fm_seeking:
+                if s.mode in (*AUDIO_MODES, "TETRA") and mhz == s.centre_mhz and not s.fm_seeking:
                     # Tuning keys clamp at the band edges. A repeated edge
                     # must not interrupt sound or discard the DSP history.
                     # Selecting a seek candidate still cancels the seek below.
                     return False
-                if s.mode in AUDIO_MODES:
+                if s.mode in (*AUDIO_MODES, "TETRA"):
                     self._stop_streams()
                 with self.lock:
                     if s.centre_mhz != float(args[0]) and s.mode in ("LIVE",) + AUDIO_MODES:
                         s.wf_acc = None
                     s.centre_mhz = mhz
+                    if s.mode == "TETRA":
+                        s.tetra_status = "Tuning TETRA downlink"
+                        s.tetra_error = s.error = ""
                     if s.mode == "VTX":
                         self._reset_video_scan()
                         self._clear_video()
@@ -1684,12 +1717,12 @@ class Engine(threading.Thread):
                     s.live_peak = None
                     if s.band in s.profile.bands and s.profile.bands[s.band]["f0"] <= s.centre_mhz <= s.profile.bands[s.band]["f1"]:
                         s.band_mhz[s.band] = float(s.centre_mhz)
-                return s.mode in ("LIVE", "VTX") + AUDIO_MODES
+                return s.mode in ("LIVE", "VTX", "TETRA") + AUDIO_MODES
             if cmd == "gain":
                 value = args[0]
                 if value is not None and (type(value) is not int or _clamp_gain(value, s.gain_range) != value):
                     raise HogError("gain must be %d to %d in steps of %d" % s.gain_range)
-                if s.mode in (*AUDIO_MODES, "ADSB") and value == s.gain:
+                if s.mode in STREAM_MODES and value == s.gain:
                     # Repeated AGC or a step at the gain limit must not drop
                     # audio or erase the aircraft decoder's tracked messages.
                     return False
@@ -1735,7 +1768,7 @@ class Engine(threading.Thread):
                     if r is not None:
                         self._ensure_aio_bandwidth()
                     return False
-                if s.mode in (*AUDIO_MODES, "ADSB") and value == s.bandwidth:
+                if s.mode in STREAM_MODES and value == s.bandwidth:
                     return False
                 self._stop_streams()
                 with self.lock:
@@ -1750,7 +1783,7 @@ class Engine(threading.Thread):
                     r.bandwidth(value)
                 return False
             if cmd in ("rate", "nfft", "navg", "continuous", "peak_hold", "paused"):
-                if s.mode in (*AUDIO_MODES, "ADSB") and cmd in ("rate", "nfft", "navg", "continuous"):
+                if s.mode in STREAM_MODES and cmd in ("rate", "nfft", "navg", "continuous"):
                     return False
                 if cmd == "paused":
                     if s.paused == args[0]:
@@ -1833,7 +1866,7 @@ class Engine(threading.Thread):
                 n = int(args[0]) if args else s.profile.capture_samples
                 with self.lock:
                     centre = tuned_mhz(args[1] if len(args) > 1 else s.centre_mhz, s.profile)
-                    rate = int(args[2]) if len(args) > 2 else 0 if s.mode == "ADSB" else s.rate
+                    rate = int(args[2]) if len(args) > 2 else 0 if s.mode in ("ADSB", "TETRA") else s.rate
                 if self._streaming or (s.connected and self._needs_sync):
                     self._capture_pending.append((n, centre, rate))
                     return True
@@ -2079,7 +2112,7 @@ class Engine(threading.Thread):
                 self._floor.clear()
             s.connected = False
             s.error = ""
-            s.aircraft_error = ""
+            s.aircraft_error = s.tetra_error = ""
             self._spectrum_acquisition_error = ""
             s.device = "%s on %s" % (info.family, getattr(self.radio, "port_name", "demo"))
             s.fw = " ".join((info.hog or info.fwopt or "esp-sdr").replace("FWOPT ", "").replace("HOG ", "hog ").split()[:3])
@@ -2257,6 +2290,8 @@ class Engine(threading.Thread):
                 elif mode in AUDIO_MODES:
                     spectrum_acquisition = True
                     self._fm_once()
+                elif mode == "TETRA":
+                    self._tetra_once()
                 elif mode == "ADSB":
                     aircraft_acquisition = True
                     if s.aircraft_listen:
@@ -2386,6 +2421,7 @@ class Engine(threading.Thread):
         self._rf_gain_pending = None
         self._stop_fm()
         self._stop_aircraft()
+        self._stop_tetra()
 
     # ------------------------------------------------------------ automatic RF
     def _rf_stream_start(self):
@@ -2473,6 +2509,117 @@ class Engine(threading.Thread):
         if self._rf_denoiser is None:
             self._rf_denoiser = denoise.NoiseReducer(voice.AUDIO_RATE)
         return self._rf_denoiser.process(audio)
+
+    def _stop_tetra(self):
+        """Discard decoder and sound buffers at every acquisition gap."""
+        decoder, self._tetra_decoder = self._tetra_decoder, None
+        output, self._tetra_output = self._tetra_output, None
+        self._tetra_playback = None
+        active, self._tetra_streaming = self._tetra_streaming, False
+        if output is not None:
+            output.close()
+        if decoder is not None:
+            decoder.close()
+        if active or decoder is not None:
+            with self.lock:
+                self.state.tetra_snapshot = None
+                self.state.tetra_status = "Reception stopped"
+                self.state.tetra_audio_error = ""
+        if active and self.radio is not None:
+            try:
+                self.radio.stop_stream()
+            except HogCancelled:
+                pass
+            except (HogError, OSError) as exc:
+                self._needs_sync = True
+                self.log("TETRA stream stop failed: %s" % exc)
+
+    def _tetra_failed(self, exc):
+        self._stop_tetra()
+        with self.lock:
+            self.state.tetra_error = str(exc)
+            self.state.tetra_status = "%s. Press T to retry." % exc
+            self.state.error = str(exc)
+        self.log("TETRA decoder: %s" % exc)
+
+    def _tetra_once(self):
+        """Keep radio ownership here; the decoder receives only this I/Q stream."""
+        s = self.state
+        if s.mode != "TETRA" or "TETRA" not in s.profile.modes:
+            raise HogError("TETRA reception needs the AIO v2 RTL-SDR")
+        if not VOICE_MIN_MHZ <= s.centre_mhz <= VOICE_MAX_MHZ:
+            raise HogError("TETRA tunes 29.05 to 1740 MHz")
+        if s.tetra_error:
+            self._drain_cmds(0.1)
+            return
+        lo = round(s.centre_mhz + tetra.LO_OFFSET_MHZ, 6)
+        starting = self._tetra_decoder is None
+        previous_error = s.error
+        if starting:
+            decoder = tetra.Decoder(cancelled=lambda: self.stop_flag)
+            try:
+                decoder.start(s.centre_mhz)
+            except HogCancelled:
+                decoder.close()
+                raise
+            except (HogError, OSError) as exc:
+                decoder.close()
+                self._tetra_failed(exc)
+                return
+            self._tetra_decoder = decoder
+            self._rf_stream_start()
+            self.radio.set_freq(lo)
+            self._ensure_aio_bandwidth()
+            self.radio.sync()
+            with self.lock:
+                s.tetra_snapshot = None
+                s.tetra_status = "Waiting for TETRA downlink"
+        decoder = self._tetra_decoder
+        self._tetra_streaming = True
+        cap = self._rf_read_stream(tetra.BLOCK_SAMPLES)
+        if (cap.rate_hz != tetra.SAMPLE_RATE or not math.isfinite(cap.mhz) or
+                abs(cap.mhz - lo) > 1e-6 or cap.n != tetra.BLOCK_SAMPLES or
+                not isinstance(cap.iq, bytes) or len(cap.iq) != 2 * cap.n):
+            raise HogError("TETRA stream returned unexpected frequency, sample rate or sample count")
+        self._drain_cmds()
+        if self.stop_flag or s.mode != "TETRA" or s.paused or self._tetra_decoder is not decoder:
+            return
+        self._rf_gain_update(cap)
+        try:
+            decoder.feed(cap.iq)
+            snapshot = decoder.snapshot()
+            samples = decoder.read_audio()
+        except HogCancelled:
+            raise
+        except (HogError, OSError) as exc:
+            self._tetra_failed(exc)
+            return
+        if not s.tetra_audio_error:
+            # Keep consuming decoder output even if the speaker goes away.
+            # Retrying playback must not cost a cell lock or replay old PCM.
+            try:
+                if self._tetra_playback is None:
+                    self._tetra_playback = tetra.PlaybackBuffer()
+                audio = self._tetra_playback.render(samples, cap.n)
+                if len(audio):
+                    if self._tetra_output is None:
+                        self._tetra_output = fm.AudioOutput()
+                        self._tetra_output.start()
+                    self._tetra_output.write(audio, s.fm_volume, s.fm_muted)
+            except (HogError, OSError) as exc:
+                if self._tetra_output is not None:
+                    self._tetra_output.close()
+                self._tetra_output = self._tetra_playback = None
+                with self.lock:
+                    s.tetra_audio_error = "Audio unavailable. %s. Press T to retry." % exc
+                self.log(s.tetra_audio_error)
+        with self.lock:
+            s.tetra_snapshot = snapshot
+            s.tetra_status = snapshot.status
+            if starting and s.error == previous_error:
+                # Clear a recovered stream fault only after a successful feed;
+                # commands drained during the read can report a newer error.
+                s.error = ""
 
     def _stop_aircraft(self):
         """End decoding at an I/Q discontinuity; never join unrelated frames."""

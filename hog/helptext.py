@@ -322,6 +322,10 @@ def context_lines(context):
         lines += list(AIRBAND_NOTES)
     elif context.mode == 'ADSB' or context.owner in ('aircraft', 'aircraft_stats'):
         lines += list(AIRCRAFT_NOTES)
+    elif context.mode == 'TETRA':
+        lines += ["A CRC-valid sync burst supplies the network codes. SYSINFO can supply the main downlink.",
+                  "Tune one downlink with f. Only confirmed clear speech on this carrier reaches the speaker.",
+                  "Use g/G for gain, T to retry the helper and 3 to return to live spectrum."]
     elif context.profile.key == 'ac1200' and context.profile.monitor_hop:
         lines += list(AC1200_ROUTE_NOTES if context.routed else AC1200_MONITOR_NOTES)
     elif context.profile.key == 'ac1200':

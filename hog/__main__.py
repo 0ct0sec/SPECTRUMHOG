@@ -13,7 +13,7 @@ from .badge_proto import PORT as BADGE_PORT
 
 # Modes that can start from the command line; VTX is entered from
 # the running UI only, so a receiver's mode list is filtered by this.
-MODE_CHOICES = ("PANO", "LIVE", "BLE", "FM", "NFM", "AM", "USB", "LSB", "CW", "ADSB", "WIFI")
+MODE_CHOICES = ("PANO", "LIVE", "BLE", "FM", "NFM", "AM", "USB", "LSB", "CW", "ADSB", "TETRA", "WIFI")
 
 
 def positive_int(text):
@@ -251,7 +251,7 @@ def _main(argv, startup):
     ap.add_argument("--theme", choices=theme.NAMES,
                     help="colour theme for this run (default: the theme last chosen with F9, else %s)" % theme.DEFAULT)
     ap.add_argument("--mode", choices=list(MODE_CHOICES),
-                    help="initial mode; WIFI selects AC1200; AIO v2: FM, NFM/AM, USB/LSB/CW, ADSB (needs readsb); "
+                    help="initial mode; WIFI selects AC1200; AIO v2: FM, NFM/AM, USB/LSB/CW, ADSB (readsb), TETRA (hog-tetra-rx); "
                          "default: PANO, LIVE with --frequency, or WIFI on AC1200")
     ap.add_argument("--squelch", type=squelch_db, metavar="DB",
                     help="AM/NFM, USB/LSB/CW and aircraft airband squelch threshold, 0-40 dB; "
@@ -532,7 +532,7 @@ def _main(argv, startup):
             ap.error("--frequency must be 88-108 MHz with --mode FM")
         if a.frequency is None:
             a.frequency = 98.0
-    if mode in ("NFM", "AM", "USB", "LSB", "CW"):
+    if mode in ("NFM", "AM", "USB", "LSB", "CW", "TETRA"):
         if a.frequency is None:
             ap.error("--mode %s requires --frequency for the channel to listen to" % mode)
         low = 0.35 if mode in ("USB", "LSB", "CW") else 29.05

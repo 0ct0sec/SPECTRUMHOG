@@ -1085,6 +1085,17 @@ class SignalsPanel(ListPanel):
         if self.selected_item is not None:
             self.app.open_overlay("vtx", self.selected_item.mhz)
 
+    def tetra(self):
+        from .engine import voice_tune_error, voice_tune_ok
+        item = self.selected_item
+        if item is None:
+            return
+        if not voice_tune_ok("TETRA", item.mhz):
+            self.app.say(voice_tune_error("TETRA"))
+            return
+        self.close("action")
+        self.app._post_mode_commands("TETRA", (("mode", ("LIVE",)), ("centre", (item.mhz,)), ("mode", ("TETRA",))))
+
 
 class ChannelsPanel(ListPanel):
     kind = "channels"

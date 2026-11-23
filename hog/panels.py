@@ -7,8 +7,10 @@ commands still pass through the application's helpers and the action catalogue.
 from __future__ import annotations
 
 import textwrap
+import time
 
 from . import actions, airband_view, helptext, navigation, theme, ui_controls, widgets
+from .mesh_nodes import age_text, field_label, field_value
 
 
 class Panel:
@@ -280,6 +282,7 @@ class MeshPanel(Panel):
             lines.append(("Request in progress", theme.WARN))
         if state.radio:
             settings = state.radio.settings
+            lines.append(("n nodes  ·  %d in directory" % len(state.nodes), theme.LABEL))
             lines.append(("%s / %s / TX %s" % (settings["region"], settings["modem_preset"],
                                                 "on" if settings["tx_enabled"] else "off"), theme.OVERLAY_FG))
             lines.append(("Active channels", theme.LABEL))
@@ -292,6 +295,8 @@ class MeshPanel(Panel):
         if not self.browsing:
             self.items = state.messages[::-1]
             self.view.selected = 1
+        else:
+            self.items = tuple(state.current_message(msg) for msg in self.items)
         self.view.title = "MESHTASTIC / INBOX (%d)" % len(self.items)
         self.view.selectable = bool(self.items)
         if not self.items:
@@ -300,6 +305,8 @@ class MeshPanel(Panel):
             if state.radio is None:
                 self.view.lines.extend((row, theme.MENU_FG) for row in textwrap.wrap("TCP  " + address, width))
             self.view.lines.extend(["", "No messages this session."])
+            if state.radio:
+                self.view.lines.append("n nodes  ·  %d in directory" % len(state.nodes))
             return
         summary = state.status.rstrip(".")
         if state.radio:
@@ -315,7 +322,7 @@ class MeshPanel(Panel):
 
     @staticmethod
     def preview(msg, width):
-        sender = msg.sender or "Queued"
+        sender = msg.sender or msg.delivery.split(" · ")[0]
         if len(sender) > 9:
             sender = sender[:8] + "…"
         if width >= 54:
@@ -326,7 +333,7 @@ class MeshPanel(Panel):
             meta = [(msg.time + "  ", theme.MENU_FG), (route.ljust(14) + "  ", theme.LABEL),
                     (sender.ljust(9) + "  ", theme.VALUE if msg.sender is None else theme.MENU_FG)]
         elif msg.sender is None:
-            meta = [("Queued  " + msg.target + "  ", theme.VALUE)]
+            meta = [(sender + "  " + msg.target + "  ", theme.VALUE)]
         else:
             meta = [(msg.target + "  ", theme.LABEL), (sender + "  ", theme.MENU_FG)]
         room = width - sum(len(part) for part, _ in meta)
@@ -369,6 +376,10 @@ class MeshPanel(Panel):
             self.app.panel = MeshReadPanel(self.app, parent=self, message=self.selected_item)
             self.app.panel.open()
 
+    def nodes(self):
+        self.app.panel = MeshNodesPanel(self.app, parent=self)
+        self.app.panel.open()
+
     def edit(self, key):
         editor = MeshMessagePanel if key == "m" else MeshRadioPanel
         state = self.app.mesh.snapshot()
@@ -384,11 +395,133 @@ class MeshChild(Panel):
     def valid(self):
         return True
 
+    def handle_mouse(self, btn, col, row, down):
+        if down and btn & ~0b11100 == 0:
+            self.view.select_at(col, row, self.app.scr)
+        else:
+            super().handle_mouse(btn, col, row, down)
+
     def on_close(self, reason):
         if reason == "user":
             self.app.panel = self.parent
         else:
             self.parent.close(reason)
+
+
+class MeshNodesPanel(MeshChild):
+    kind = "mesh_nodes"
+
+    def on_open(self):
+        self.items = ()
+        self.view.select_min = self.view.selected = 1
+
+    @property
+    def selected_item(self):
+        index = self.view.selected - 1
+        if 0 <= index < len(self.items):
+            return self.items[index]
+
+    def refresh(self):
+        state = self.app.mesh.snapshot()
+        selected = self.selected_item
+        local = state.radio.node if state.radio else None
+        self.items = sorted(state.nodes, key=lambda n: (n.address != local, -n.last_heard, n.address))
+        self.view.width = min(self.app.scr.w - 4, 92)
+        self.view.selectable = bool(self.items)
+        self.view.title = "MESHTASTIC / NODES (%d)" % len(self.items)
+        now = time.time()
+        lines = [("Status     Last heard   Node", theme.LABEL)]
+        for index, node in enumerate(self.items, 1):
+            if selected and selected.address == node.address:
+                self.view.selected = index
+            heard = age_text(now - node.last_heard) if node.last_heard else "unknown"
+            _, short = node.groups.get("user", {}).get("shortName", (0, ""))
+            name = "%s  %s" % (short, node.name) if short and short != node.name else node.name
+            lines.append("%-10s %-12s %s" % (node.presence(now, state.radio), heard, name))
+        self.view.lines = lines if self.items else [state.status, "Waiting for node records."]
+        self.refresh_footer()
+
+    def navigate(self, key):
+        self._navigate_view(key)
+
+    def inspect(self):
+        if self.selected_item:
+            self.app.panel = MeshNodePanel(self.app, parent=self, address=self.selected_item.address)
+            self.app.panel.open()
+
+
+class MeshNodePanel(MeshChild):
+    kind = "mesh_node"
+
+    def __init__(self, app, *, parent, address):
+        super().__init__(app, parent=parent)
+        self.address = address
+
+    def refresh(self):
+        state = self.app.mesh.snapshot()
+        node = next((n for n in state.nodes if n.address == self.address), None)
+        self.reply_available = bool(node and state.phase == "connected" and state.radio.node != self.address)
+        self.view.width = min(self.app.scr.w - 4, 92)
+        self.view.title = "NODE / " + self.address
+        now = time.time()
+        lines = []
+        if node:
+            heard = age_text(now - node.last_heard) if node.last_heard else "unknown"
+            lines.append(("%s  ·  %s" % (node.name, node.presence(now, state.radio)), theme.OVERLAY_TITLE))
+            lines.append(("Last heard  " + heard, theme.MENU_FG))
+            for group in sorted(node.groups, key=lambda group: (group in ("user", "position"), group)):
+                fields = node.groups[group]
+                lines.append((field_label(group), theme.LABEL))
+                for key, (stamp, value) in fields.items():
+                    age = "  ·  " + age_text(now - stamp) if stamp and group != "user" else ""
+                    lines.append(("  %s  %s%s" % (field_label(key), field_value(key, value), age), theme.OVERLAY_FG))
+            if not any(group not in ("link", "user", "position") for group in node.groups):
+                lines.append(("Awaiting telemetry.", theme.MENU_FG))
+        else:
+            lines.append(("Node unavailable on this link.", theme.MENU_FG))
+        self.view.lines = [(row, colour) for line, colour in lines
+                           for row in textwrap.wrap(line, max(1, self.view.width - 4))]
+        self.refresh_footer()
+
+    def compose(self):
+        state = self.app.mesh.snapshot()
+        if state.phase == "connected" and self.address != state.radio.node and any(
+                n.address == self.address for n in state.nodes):
+            self.app.panel = MeshMessagePanel(self.app, parent=self, radio=state.radio, target=self.address)
+            self.app.panel.open()
+
+    def choose_report(self):
+        state = self.app.mesh.snapshot()
+        if state.phase == "connected" and self.address != state.radio.node:
+            self.app.panel = MeshReportPanel(self.app, parent=self, radio=state.radio)
+            self.app.panel.open()
+
+
+class MeshReportPanel(MeshChild):
+    kind = "mesh_report"
+    title = "REQUEST TELEMETRY"
+
+    def __init__(self, app, *, parent, radio):
+        super().__init__(app, parent=parent)
+        self.radio = radio
+
+    def on_open(self):
+        from .mesh import TELEMETRY_TYPES
+        self.types = TELEMETRY_TYPES
+        self.view.selectable = True
+        self.view.selected = self.view.select_min = 1
+        self.view.lines = ["From  " + self.parent.address,
+                           *(kind.replace("_", " ").capitalize() for kind in self.types)]
+
+    def submit(self):
+        kind = self.types[self.view.selected - 1]
+        try:
+            self.app.mesh.request_telemetry(self.radio, self.parent.address, kind)
+        except ValueError as exc:
+            self.app.say(str(exc))
+            return
+        self.close("user")
+        self.app.say("%s request queued for %s." % (kind.replace("_", " ").capitalize(), self.parent.address))
 
 
 class MeshReadPanel(MeshChild):
@@ -419,13 +552,13 @@ class MeshReadPanel(MeshChild):
         self.reply_available = self.can_reply(state)
         self.view.width = min(self.app.scr.w - 4, 92)
         width = max(1, self.view.width - 4)
-        msg = self.message
-        direction = "Received" if msg.sender is not None else "Queued"
+        msg = state.current_message(self.message)
+        direction = "Received" if msg.sender is not None else msg.delivery
         route = "Direct message" if msg.target == "DM" else msg.target
         if msg.channel_name:
             route += "  " + msg.channel_name
         route = "%s → %s" % (msg.sender, route) if msg.sender is not None else "To  " + route
-        self.view.lines = [(direction + "  " + msg.time, theme.MENU_FG),
+        self.view.lines = [*((part, theme.MENU_FG) for part in textwrap.wrap(direction + "  " + msg.time, width)),
                            *((part, theme.LABEL) for part in textwrap.wrap(route, width)),
                            *(textwrap.wrap(msg.text, width, drop_whitespace=False) or [""])]
         if not self.reply_available:
@@ -461,7 +594,7 @@ class MeshMessagePanel(MeshEditor):
         self.channels = {"#%d" % index: name for index, name in self.radio.channels}
         if self.target is None:
             self.target = "#0" if "#0" in self.channels else ""
-        else:
+        elif isinstance(self.parent, MeshReadPanel):
             self.view.title = "MESHTASTIC / REPLY"
         self.message = ""
         self.field = "message" if self.target else "target"
@@ -563,8 +696,8 @@ class MeshMessagePanel(MeshEditor):
             self.app.say(str(exc))
             return
         self.close("user")
-        if isinstance(self.parent, MeshReadPanel):
-            self.parent.close("user")
+        while not isinstance(self.app.panel, MeshPanel):
+            self.app.panel.close("user")
         self.app.panel.follow_latest()
 
 
@@ -585,12 +718,6 @@ class MeshRadioPanel(MeshEditor):
             changed = value != self.radio.settings[field]
             self.view.lines.append("%-13s %s%s" % (label, setting_text(field, value), " *" if changed else ""))
         self.refresh_footer()
-
-    def handle_mouse(self, btn, col, row, down):
-        if down and btn & ~0b11100 == 0:
-            self.view.select_at(col, row, self.app.scr)
-        else:
-            super().handle_mouse(btn, col, row, down)
 
     def change(self, key):
         from .mesh import FIELDS

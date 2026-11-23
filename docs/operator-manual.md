@@ -1580,6 +1580,26 @@ you can check the TCP endpoint, node ID, enabled channels, region, modem
 preset and transmit switch. If the connection fails, check the LoRa rail,
 the daemon and the endpoint, then press **c** again.
 
+- Press **n** for the radio's node directory. It loads stored names and
+  readings at connect and adds senders as packets arrive. **Local** is
+  the connected radio. **Online** means heard within the last two hours,
+  **Offline** means the last packet is older and **Unknown** means the radio
+  supplied no usable time. **Link down** means hog has lost its view of the mesh.
+  A quiet node can still be listening. [Meshtastic node database](https://github.com/meshtastic/firmware/blob/develop/src/mesh/NodeDB.cpp)
+- Select a node and press **Enter** for its ID, last-heard time, position,
+  signal, hops and reported telemetry. Device, environment, air quality,
+  power, local statistics, health, host and traffic-management reports
+  appear as they arrive. A reading's age uses the receiving radio's clock.
+  Stored readings use the node record's last-heard time. **Sensor time**
+  shows the source timestamp when the report includes one.
+  In a peer's details, **t** opens the report list.
+  Choose a type and press **Enter** to request it. The peer needs the
+  corresponding firmware feature or sensor to answer. **m** starts a DM
+  to the selected node, even if all you knew was its short name. Under
+  **Identity**, **Public key  Present** means the node record contains a key.
+  Meshtastic advertises its name and public key in NodeInfo packets. Each
+  radio uses the peer's public key and its own private key for encrypted DMs.
+  [Meshtastic encryption](https://meshtastic.org/docs/overview/encryption/)
 - The inbox follows the newest message. Use **Up/Down**, **PgUp/PgDn** or
   click a row to browse. Your selection stays put as packets arrive. **Home**
   shows the latest arrivals. **Enter** opens the full text with its timestamp and address.
@@ -1599,9 +1619,15 @@ the daemon and the endpoint, then press **c** again.
   to scroll a long draft or channel list. **F1** opens help and **Esc**
   brings you back to the draft. The counter shows UTF-8 bytes. In the text
   field, **Enter** sends the message and **Esc** discards it.
-- Incoming messages show the sender and channel or DM. An outgoing
-  **Queued** entry records submission to the local client. Delivery to the
-  recipient still needs confirmation from the other end.
+- Incoming messages show the sender and channel or DM. **Queued** records
+  an outgoing submission. **Relayed** means the local radio reported a mesh
+  acknowledgment. **Delivered** on a DM means the addressed node acknowledged
+  the packet. A channel broadcast has no receipt from every listener.
+  **Failed** carries the routing error in the reader. For
+  `PKI_UNKNOWN_PUBKEY`, the peer needs your public node information before
+  it can decrypt the DM. **Unconfirmed** means the link closed or two minutes
+  passed without a receipt. A later receipt can still update the entry in
+  the same session. [Meshtastic routing](https://meshtastic.org/docs/overview/mesh-algo/)
 - **r** opens the radio settings. Use **Up/Down** to choose region, modem
   preset, hop limit, transmit switch or TX power. Use **Left/Right** to
   change the value. Automatic power lets the node select its output.
@@ -1617,6 +1643,13 @@ the daemon and the endpoint, then press **c** again.
 - **Esc** from the inbox returns to the receiver. The link keeps listening
   and F6 shows the latest 100 entries, newest first. **d** disconnects.
   Exiting hog closes the client and clears the in-memory history.
+
+To repeat the software check, run
+`.venv/bin/python -m unittest discover -s tests -p test_mesh.py` in the checkout.
+It exercises the F6 controls and a local TCP peer using real Meshtastic frames.
+For an over-the-air check, select a second radio in the directory, send it a
+DM and check for **Delivered**. Reply from that radio and open the incoming
+DM on the uConsole.
 
 ## AIO v2 desktop power controls
 

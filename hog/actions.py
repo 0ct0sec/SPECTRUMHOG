@@ -137,7 +137,7 @@ def snapshot(app, *, owner="main"):
     while panel is not None and panel.kind != owner:
         panel = panel.parent
     has_selection = (panel.selected_item is not None
-                     if panel is not None and owner in ("signals", "aps", "channels", "mesh") else True)
+                     if panel is not None and owner in ("signals", "aps", "channels", "mesh", "mesh_nodes") else True)
     link = app.elrs_link.snapshot() if owner == "elrs" else {}
     transport = link.get("transport", "module-bridge")
     with app.lock:
@@ -153,7 +153,7 @@ def snapshot(app, *, owner="main"):
             badge_running=owner == "badge" and app.badge.running,
             mesh_phase=panel.phase if owner == "mesh" and panel is not None else "disconnected",
             mesh_link_details=owner == "mesh" and panel is not None and panel.link_details,
-            mesh_reply_available=owner == "mesh_read" and panel is not None and panel.reply_available,
+            mesh_reply_available=owner in ("mesh_read", "mesh_node") and panel is not None and panel.reply_available,
             mesh_field=panel.field if owner == "mesh_message" and panel is not None else "message")
 
 
@@ -305,7 +305,8 @@ def owners(*names):
 
 
 ORDINARY_PANELS = ("help", "log", "radio", "survey", "capture", "rds", "aps", "signals",
-                  "channels", "signal_info", "aircraft", "aircraft_stats", "details", "elrs", "about", "badge", "mesh", "mesh_read")
+                  "channels", "signal_info", "aircraft", "aircraft_stats", "details", "elrs", "about", "badge",
+                  "mesh", "mesh_read", "mesh_nodes", "mesh_node", "mesh_report")
 
 
 def contextual_help(context):
@@ -1275,7 +1276,9 @@ def _panel_actions():
                   panel_hint("Esc", "close", 99, when=owners("help", "log", "radio", "rds", "aircraft", "aircraft_stats", "survey", "aps", "channels", "details", "about", "badge")),
                   panel_hint("Esc", lambda c: "close" if c.width >= 60 else "", 99, when=owners("elrs")),
                   panel_hint("Esc", lambda c: "close" if c.width >= 60 else "", 99, 3, owners("mesh")),
-                  panel_hint("Esc", "inbox", 99, when=owners("mesh_read")),
+                  panel_hint("Esc", "inbox", 99, when=owners("mesh_read", "mesh_nodes")),
+                  panel_hint("Esc", "nodes", 99, when=owners("mesh_node")),
+                  panel_hint("Esc", "back", 99, when=owners("mesh_report")),
                   panel_hint("Esc", "cancel", 99, when=owners("capture")),
                   panel_hint("Esc", "", 2, when=owners("signals")),
                   panel_hint("Esc", "signals", 99, when=owners("signal_info")),
@@ -1302,6 +1305,27 @@ def _panel_actions():
                   "Open the full message and its addressing details.", lambda app, key: app.panel.read(),
                   eligible=lambda c: c.owner == "mesh" and c.has_selection, visible=never,
                   panel_footer=(panel_hint("Enter", "read", 0, when=lambda c: c.owner == "mesh" and c.has_selection),)),
+        ActionDef("mesh.nodes", ("n",), "Session", 0, "Browse mesh nodes",
+                  "Show discovered nodes, their last-heard times and online status.",
+                  lambda app, key: app.panel.nodes(), eligible=owners("mesh"), visible=never,
+                  panel_footer=(panel_hint("n", "nodes", 2, when=lambda c: c.owner == "mesh" and not c.mesh_link_details
+                                           and c.mesh_phase == "connected"),)),
+        ActionDef("mesh.node_detail", ("ENTER",), "Session", 0, "Inspect node",
+                  "Read the selected node's reported telemetry and link data.", lambda app, key: app.panel.inspect(),
+                  eligible=lambda c: c.owner == "mesh_nodes" and c.has_selection, visible=never,
+                  panel_footer=(panel_hint("Enter", "details", 0, when=lambda c: c.owner == "mesh_nodes" and c.has_selection),)),
+        ActionDef("mesh.node_message", ("m",), "Session", 0, "Message node",
+                  "Open a direct message addressed to this node.", lambda app, key: app.panel.compose(),
+                  eligible=lambda c: c.owner == "mesh_node" and c.mesh_reply_available, visible=never,
+                  panel_footer=(panel_hint("m", "write", 0, when=lambda c: c.owner == "mesh_node" and c.mesh_reply_available),)),
+        ActionDef("mesh.telemetry", ("t",), "Session", 0, "Choose telemetry report",
+                  "Select a telemetry report to request from this node.", lambda app, key: app.panel.choose_report(),
+                  eligible=lambda c: c.owner == "mesh_node" and c.mesh_reply_available, visible=never,
+                  panel_footer=(panel_hint("t", "telemetry", 1, when=lambda c: c.owner == "mesh_node" and c.mesh_reply_available),)),
+        ActionDef("mesh.request", ("ENTER",), "Session", 0, "Request telemetry",
+                  "Ask this peer for the selected report. Its reply appears in node details.",
+                  lambda app, key: app.panel.submit(), eligible=owners("mesh_report"), visible=never,
+                  panel_footer=(panel_hint("Enter", "request", 0, when=owners("mesh_report")),)),
         ActionDef("mesh.reply", ("m",), "Session", 0, "Reply to message",
                   "Open a draft addressed to the same channel or direct-message peer.", lambda app, key: app.panel.reply(),
                   eligible=lambda c: c.owner == "mesh_read" and c.mesh_reply_available, visible=never,

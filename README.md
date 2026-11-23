@@ -92,7 +92,9 @@ The AIO v2 has an SX1262 with its own antenna. Power the LoRa rail, start
 the board's configured `meshtasticd` and open **F6**. Press `c` to connect,
 `m` to write to a channel or node, and `r` for LoRa settings. When a text
 comes in, select its row and press **Enter** to read it. Press `m` there
-to reply. **Esc** from the inbox takes you back to the tuner. The FM
+to reply. **n** lists the nodes your radio knows. Pick one and press
+**Enter** for its last-heard time, signal and sensor readings. **m** there
+addresses a DM to that node. **Esc** from the inbox takes you back to the tuner. The FM
 station keeps playing and incoming texts wait for your next **F6**.
 [Meshtastic setup and controls](docs/operator-manual.md#meshtastic-messages-and-lora-settings)
 
@@ -220,7 +222,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, BLE, vtx | `SPACE` | Pause reception | Pause or resume receiver acquisition. |
 | PANO, LIVE, BLE, WIFI | `c` | Capture I/Q | Review then save one I/Q snapshot (SigMF); briefly stops streams. |
 | PANO, LIVE, BLE, WIFI | `l` | Event log | Inspect recent receiver events and errors. |
-| PANO, LIVE, BLE, WIFI, mesh, mesh_read, mesh_radio, elrs (Pocket USB), features, signals, signal_info, log, radio, capture, elrs, about, badge, survey, aps, channels, vtx | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
+| PANO, LIVE, BLE, WIFI, mesh, mesh_read, mesh_radio, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), features, signals, signal_info, log, radio, capture, elrs, about, badge, survey, aps, channels, vtx | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
 | PANO, LIVE, BLE, WIFI | `q` | Quit | Close the application and release the receiver. |
 | PANO, LIVE, BLE, WIFI | `F8` | ELRS drone setup | Open Air65 II bench setup and telemetry for a CRSF module bridge or Pocket USB trainer. |
 | PANO, LIVE, BLE, WIFI | `F6` | Meshtastic messages | Read and send mesh text or configure the LoRa node. |
@@ -236,15 +238,16 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | BLE | `RIGHT` | Next BLE channel | Lock to the next advertising channel. |
 | BLE | `t` | Stop channel hopping | Toggle hopping across advertising channels 37-39. |
 | WIFI | `SPACE` | Pause reception | Pause/resume the returning view; the survey still finishes. |
-| mesh, mesh_read, elrs (Pocket USB), signals, signal_info, log, radio, capture, elrs, about, badge, survey, aps, channels | `ESC` / `q` | Close panel | Return to the underlying view. |
+| mesh, mesh_read, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), signals, signal_info, log, radio, capture, elrs, about, badge, survey, aps, channels | `ESC` / `q` | Close panel | Return to the underlying view. |
 | mesh | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Browse messages with the arrows or page keys. Home follows the latest arrival. |
 | mesh | `TAB` | Switch inbox and link details | View the TCP endpoint, node status and active channels. Tab returns to the inbox. |
 | mesh | `ENTER` | Read selected message | Open the full message and its addressing details. |
+| mesh | `n` | Browse mesh nodes | Show discovered nodes, their last-heard times and online status. |
 | mesh | `c` | Connect to the mesh node | Connect to the configured TCP endpoint and read the local node. |
 | mesh | `d` | Disconnect the mesh node | Release the TCP connection and keep this session's messages. |
 | mesh | `m` | Write a mesh message | Compose a channel broadcast or a direct message to a node ID. |
 | mesh | `r` | LoRa radio settings | Review or edit the connected node's region, modem preset, hop limit, transmit switch and power. |
-| mesh_read, mesh_message, elrs (Pocket USB), signals, signal_info, radio, capture, elrs, about, badge, help, survey, aps, channels | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row. |
+| mesh_read, mesh_message, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), signals, signal_info, radio, capture, elrs, about, badge, help, survey, aps, channels | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row. |
 | mesh_read | `m` | Reply to message | Open a draft addressed to the same channel or direct-message peer. |
 | mesh_message, mesh_radio | `ESC` | Discard edits | Return to messages. |
 | mesh_message | `F1` | Message help | Show message controls and keep the current draft. |
@@ -255,6 +258,10 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | mesh_radio | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select LoRa setting | Select the radio setting to edit. |
 | mesh_radio | `LEFT` / `RIGHT` | Change LoRa value | Stage the previous or next value for the selected setting. |
 | mesh_radio | `ENTER` | Save LoRa settings | Write the edited settings to the local node. Reconnect to check the values after a restart. |
+| mesh_nodes | `ENTER` | Inspect node | Read the selected node's reported telemetry and link data. |
+| mesh_node | `m` | Message node | Open a direct message addressed to this node. |
+| mesh_node | `t` | Choose telemetry report | Select a telemetry report to request from this node. |
+| mesh_report | `ENTER` | Request telemetry | Ask this peer for the selected report. Its reply appears in node details. |
 | elrs (Pocket USB) | `c` | Connect Pocket USB trainer | Props off; verify trainer mapping and physical ARM ownership. Open Pocket USB and request fixed minimum-throttle bench channels. |
 | elrs (Pocket USB), elrs | `d` | Disconnect ELRS transport | Stop outgoing channels and close the serial port; this sends no landing command. |
 | features | `ESC` / `q` / `/` / `F2` | Close feature menu | Return to the view without running the selected action. |
@@ -359,7 +366,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, airband | `SPACE` | Pause reception | Pause or resume receiver acquisition. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `c` | Capture I/Q | Review then save one I/Q snapshot (SigMF); briefly stops streams. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `l` | Event log | Inspect recent receiver events and errors. |
-| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, mesh, mesh_read, mesh_radio, elrs (Pocket USB), features, signals, signal_info, log, radio, capture, elrs, about, badge, rds, aircraft, aircraft_stats | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, mesh, mesh_read, mesh_radio, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), features, signals, signal_info, log, radio, capture, elrs, about, badge, rds, aircraft, aircraft_stats | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `q` | Quit | Close the application and release the receiver. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `F8` | ELRS drone setup | Open Air65 II bench setup and telemetry for a CRSF module bridge or Pocket USB trainer. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB | `F6` | Meshtastic messages | Read and send mesh text or configure the LoRa node. |
@@ -405,15 +412,16 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | ADSB | `v` | Spectrum averages | Ignored during ADS-B reception. |
 | ADSB | `t` | Use continuous acquisition | Ignored during ADS-B reception. |
 | ADSB | `LEFT` / `RIGHT` | Tune frequency | Ignored during ADS-B reception; the receiver stays at 1090 MHz. |
-| mesh, mesh_read, elrs (Pocket USB), signals, signal_info, log, radio, capture, elrs, about, badge, rds, aircraft, aircraft_stats | `ESC` / `q` | Close panel | Return to the underlying view. |
+| mesh, mesh_read, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), signals, signal_info, log, radio, capture, elrs, about, badge, rds, aircraft, aircraft_stats | `ESC` / `q` | Close panel | Return to the underlying view. |
 | mesh | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Browse messages with the arrows or page keys. Home follows the latest arrival. |
 | mesh | `TAB` | Switch inbox and link details | View the TCP endpoint, node status and active channels. Tab returns to the inbox. |
 | mesh | `ENTER` | Read selected message | Open the full message and its addressing details. |
+| mesh | `n` | Browse mesh nodes | Show discovered nodes, their last-heard times and online status. |
 | mesh | `c` | Connect to the mesh node | Connect to the configured TCP endpoint and read the local node. |
 | mesh | `d` | Disconnect the mesh node | Release the TCP connection and keep this session's messages. |
 | mesh | `m` | Write a mesh message | Compose a channel broadcast or a direct message to a node ID. |
 | mesh | `r` | LoRa radio settings | Review or edit the connected node's region, modem preset, hop limit, transmit switch and power. |
-| mesh_read, mesh_message, elrs (Pocket USB), signals, signal_info, radio, capture, elrs, about, badge, help, rds, aircraft, aircraft_stats | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row. |
+| mesh_read, mesh_message, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), signals, signal_info, radio, capture, elrs, about, badge, help, rds, aircraft, aircraft_stats | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row. |
 | mesh_read | `m` | Reply to message | Open a draft addressed to the same channel or direct-message peer. |
 | mesh_message, mesh_radio | `ESC` | Discard edits | Return to messages. |
 | mesh_message | `F1` | Message help | Show message controls and keep the current draft. |
@@ -424,6 +432,10 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | mesh_radio | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select LoRa setting | Select the radio setting to edit. |
 | mesh_radio | `LEFT` / `RIGHT` | Change LoRa value | Stage the previous or next value for the selected setting. |
 | mesh_radio | `ENTER` | Save LoRa settings | Write the edited settings to the local node. Reconnect to check the values after a restart. |
+| mesh_nodes | `ENTER` | Inspect node | Read the selected node's reported telemetry and link data. |
+| mesh_node | `m` | Message node | Open a direct message addressed to this node. |
+| mesh_node | `t` | Choose telemetry report | Select a telemetry report to request from this node. |
+| mesh_report | `ENTER` | Request telemetry | Ask this peer for the selected report. Its reply appears in node details. |
 | elrs (Pocket USB) | `c` | Connect Pocket USB trainer | Props off; verify trainer mapping and physical ARM ownership. Open Pocket USB and request fixed minimum-throttle bench channels. |
 | elrs (Pocket USB), elrs | `d` | Disconnect ELRS transport | Stop outgoing channels and close the serial port; this sends no landing command. |
 | features | `ESC` / `q` / `/` / `F2` | Close feature menu | Return to the view without running the selected action. |

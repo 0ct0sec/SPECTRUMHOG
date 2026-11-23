@@ -28,6 +28,7 @@ class MeshPanelTests(unittest.TestCase):
                                 dict(region=("UNSET", "EU_868"), modem_preset=("LONG_FAST", "SHORT_FAST"),
                                      hop_limit=tuple(range(1, 8)), tx_enabled=(False, True), tx_power=tuple(range(31))), 233)
         self.client = Mock()
+        self.client.sendText.side_effect = (Mock(id=n) for n in range(1, 1000))
         self.app = App(DemoRadio, headless=True, size=(60, 18))
         self.addCleanup(self.app.scr.out.close)
         self.app.mesh = mesh.MeshLink(opener=self.open_radio)
@@ -35,8 +36,8 @@ class MeshPanelTests(unittest.TestCase):
         self.key = self.app.handle_key
 
     @contextmanager
-    def open_radio(self, endpoint, receive, lost, stop):
-        self.receive, self.lost = receive, lost
+    def open_radio(self, endpoint, receive, lost, stop, node_update):
+        self.receive, self.lost, self.node_update = receive, lost, node_update
         yield self.client, self.radio
 
     def connect(self):
@@ -57,7 +58,7 @@ class MeshPanelTests(unittest.TestCase):
         self.assertNotIn("m write", self.app.overlay.footer)
         self.key("c")
         wait_for(lambda: self.app.mesh.snapshot().radio)
-        self.assertIn("m write  r LoRa  Tab link", self.frame())
+        self.assertIn("m write  n nodes  Tab link", self.frame())
         self.key("TAB")
         self.assertIn("d stop", self.frame())
         self.assertIn("Tab inbox", self.app.overlay.footer)
@@ -152,7 +153,7 @@ class MeshPanelTests(unittest.TestCase):
                 self.assertEqual(self.app.overlay_kind, "mesh")
                 self.assertIn("Queued  " + target, self.frame())
                 self.client.sendText.assert_called_once_with("reply", destinationId=dest, channelIndex=index,
-                                                            wantAck=dest != "^all")
+                                                            wantAck=True)
                 self.client.sendText.reset_mock()
 
     def test_retained_broadcast_readable_offline_and_reply_checked_against_reconnected_node(self):
@@ -209,7 +210,7 @@ class MeshPanelTests(unittest.TestCase):
         self.assertIn("8/8 bytes", self.frame())
         self.key("ENTER")
         wait_for(lambda: self.app.mesh.snapshot().history)
-        self.client.sendText.assert_called_once_with("café 18", destinationId="^all", channelIndex=2, wantAck=False)
+        self.client.sendText.assert_called_once_with("café 18", destinationId="^all", channelIndex=2, wantAck=True)
 
     def test_cursor_stays_visible_across_wrapped_rows(self):
         self.app.scr.resize((40, 12))
@@ -249,7 +250,7 @@ class MeshPanelTests(unittest.TestCase):
                 self.key("ENTER")
                 wait_for(lambda: not self.app.mesh.snapshot().busy)
                 self.client.sendText.assert_called_with("ż hiq", destinationId=dest, channelIndex=channel,
-                                                        wantAck=dest != "^all")
+                                                        wantAck=True)
                 self.assertEqual(self.app.overlay_kind, "mesh")
                 self.assertIn("Queued to " + target, self.app.mesh.snapshot().history[-1])
         self.key("d")
@@ -335,7 +336,7 @@ class MeshPanelTests(unittest.TestCase):
         import threading
         release = threading.Event()
         self.addCleanup(release.set)
-        self.client.sendText.side_effect = lambda *a, **kw: release.wait(2)
+        self.client.sendText.side_effect = lambda *a, **kw: release.wait(2) and Mock(id=22)
         self.connect()
         self.app.mesh.send(self.radio, "#0", "first")
         self.frame()
@@ -371,6 +372,125 @@ class MeshPanelTests(unittest.TestCase):
         self.assertEqual(self.app.overlay.footer, "Tab link  Esc")
         opener.assert_not_called()
 
+    def test_node_directory_at_startup_live_telemetry_and_dm_from_detail(self):
+        self.connect()
+        now = int(time.time())
+        self.node_update({"num": 11, "user": {"longName": "Porch", "shortName": "PRCH", "publicKey": "example"},
+                          "lastHeard": now - 7201, "deviceMetrics": {"batteryLevel": 101}})
+        self.node_update({"num": 22, "user": {"longName": "Shed"}})
+        self.key("n")
+        screen = self.frame()
+        for label in ("Local", "Unknown", "Offline", "Porch", "Shed"):
+            self.assertIn(label, screen)
+        self.key("DOWN")
+        snapshot = self.app.mesh.snapshot()
+        self.receive({"from": 22, "rxTime": now, "decoded": {}})  # reorders rows under the cursor
+        self.receive({"from": 11, "rxSnr": 0, "rxRssi": -84, "decoded": {"telemetry": {
+            "time": now, "healthMetrics": {"heartBpm": 73}, "raw": object()}}})
+        self.receive({"from": 11, "decoded": {"telemetry": {
+            "environmentMetrics": {"relativeHumidity": 0, "oneWireTemperature": [1.5, -2]}}}})
+        self.frame()
+        self.assertEqual(self.app.panel.selected_item.address, "!0000000b")
+        self.assertFalse(snapshot.messages)
+        self.assertFalse(self.app.mesh.snapshot().messages)
+        self.assertEqual(next(n for n in snapshot.nodes if n.address == "!0000000b").presence(now, self.radio), "Offline")
+        self.key("ENTER")
+        self.frame()
+        lines = "\n".join(line for line, _ in self.app.panel.view.lines)
+        for label in ("Online", "Heart rate  73 bpm", "Relative humidity  0%", "1.5, -2 °C", "External power",
+                      "RSSI  -84 dBm", "SNR  0 dB", "Short name  PRCH", "Public key  Present"):
+            self.assertIn(label, lines)
+        self.assertNotIn("raw", lines)
+        with patch.object(mesh, "request_report") as request:
+            self.key("t")
+            self.key("DOWN")
+            self.key("ENTER")
+            wait_for(lambda: not self.app.mesh.snapshot().busy)
+            request.assert_called_once_with(self.client, "!0000000b", 0, "environment_metrics")
+            self.frame()
+        self.key("m")
+        self.assertEqual(self.app.panel.target, "!0000000b")
+        self.key(("paste", b"hello Porch"))
+        self.key("ENTER")
+        wait_for(lambda: self.app.mesh.snapshot().messages)
+        self.client.sendText.assert_called_once_with("hello Porch", destinationId="!0000000b", channelIndex=0, wantAck=True)
+        self.assertEqual(self.app.panel.kind, "mesh")
+        old_update = self.node_update
+        self.key("d")
+        wait_for(lambda: self.app.mesh.snapshot().phase == "disconnected")
+        self.key("n")
+        self.assertIn("Link down", self.frame())
+        self.key("ESC")
+        self.key("c")
+        wait_for(lambda: self.app.mesh.snapshot().radio)
+        old_update({"num": 11, "lastHeard": now})
+        self.assertEqual([n.address for n in self.app.mesh.snapshot().nodes], [self.radio.node])
+
+    def test_delivery_receipts_correlate_to_packet_destination_and_session(self):
+        self.connect()
+        link = self.app.mesh
+        def receipt(sender, request_id, reason, to=0x1234):
+            self.receive({"from": sender, "to": to, "decoded": {"requestId": request_id,
+                          "routing": {"errorReason": reason}, "portnum": "ROUTING_APP"}})
+
+        def send_with_relay(*args, **kwargs):
+            receipt(0x1234, 99, "NONE")  # the SDK hasn't returned the ID yet
+            return Mock(id=99)
+
+        self.client.sendText.side_effect = send_with_relay
+        link.send(self.radio, "!ABCDEF12", "ping")
+        wait_for(lambda: link.snapshot().messages and link.snapshot().messages[-1].delivery == "Relayed")
+        self.frame()
+        self.key("ENTER")
+        self.assertIn("Relayed", self.frame())
+        receipt(0xabcdef12, 99, "NONE", to=0x5678)
+        receipt(0xabcdef12, 123, "NO_ROUTE")
+        receipt(0x7777, 99, "NONE")
+        receipt(0xabcdef12, 99, "NONE")
+        wait_for(lambda: link.snapshot().messages[-1].delivery == "Delivered")
+        self.assertIn("Delivered", self.frame())
+        self.key("ESC")
+        self.assertIn("Delivered", self.frame())
+        self.assertNotIn("New mail", self.frame())
+
+        self.client.sendText.side_effect = None
+        self.client.sendText.return_value = Mock(id=100)
+        with patch.object(mesh, "ACK_WAIT_SECONDS", 0):
+            link.send(self.radio, "#0", "roll call")
+            wait_for(lambda: link.snapshot().messages[-1].delivery == "Unconfirmed")
+        receipt(0x1234, 100, "MAX_RETRANSMIT")
+        wait_for(lambda: link.snapshot().messages[-1].delivery == "Failed · MAX_RETRANSMIT")
+        self.assertEqual(len(link.snapshot().messages), 2)
+
+    def test_incoming_text_only_once_and_addressed_to_this_client(self):
+        self.connect()
+        packet = {"from": 42, "id": 7, "to": 0x1234, "decoded": {"text": "ping"}}
+        self.receive(packet)
+        self.receive(packet)
+        self.receive({**packet, "from": 43})  # same ID from another sender
+        self.receive({**packet, "from": 0x1234, "to": 42})
+        self.receive({**packet, "from": 44, "to": 42})
+        self.receive({**packet, "from": 45, "decoded": {"portnum": "RANGE_TEST_APP", "text": "seq 1"}})
+        self.assertEqual([m.sender for m in self.app.mesh.snapshot().messages], ["!0000002a", "!0000002b"])
+
+    def test_node_age_and_metrics_follow_receiver_clock_across_partial_reports(self):
+        self.connect()
+        now = int(time.time())
+        self.node_update({"num": 42, "lastHeard": now - 300, "deviceMetrics": {"batteryLevel": 84, "voltage": 4.1}})
+        for received, charge in ((now - 30, 0), (now - 90, 82)):
+            self.receive({"from": 42, "rxTime": received, "decoded": {"telemetry": {
+                "time": 12, "deviceMetrics": {"batteryLevel": charge}}}})
+        peer = next(n for n in self.app.mesh.snapshot().nodes if n.address == "!0000002a")
+        self.assertEqual(peer.groups["deviceMetrics"], {"batteryLevel": (now - 30, 0), "voltage": (now - 300, 4.1),
+                                                       "sampleTime": (now - 30, 12)})
+        self.assertEqual(peer.presence(now + 7169, self.radio), "Online")
+        self.assertEqual(peer.presence(now + 7170, self.radio), "Offline")
+        self.receive({"from": 43, "rxTime": 100, "decoded": {"telemetry": {"time": 100, "localStats": {"noiseFloor": -75}}}})
+        peer = next(n for n in self.app.mesh.snapshot().nodes if n.address == "!0000002b")
+        self.assertEqual(peer.presence(time.time(), self.radio), "Online")
+        from hog.mesh_nodes import field_value
+        self.assertEqual(field_value("sampleTime", peer.groups["localStats"]["sampleTime"][1]), "Unsynced (100 s)")
+
 
 class MeshWireTests(unittest.TestCase):
     """Exercise the optional SDK against a TCP peer with no RF hardware."""
@@ -379,7 +499,7 @@ class MeshWireTests(unittest.TestCase):
         import socket
         from contextlib import ExitStack
         try:
-            from meshtastic.protobuf import admin_pb2, mesh_pb2, portnums_pb2
+            from meshtastic.protobuf import admin_pb2, mesh_pb2, portnums_pb2, telemetry_pb2
         except ImportError:
             self.skipTest("optional meshtastic SDK is not installed")
 
@@ -413,6 +533,8 @@ class MeshWireTests(unittest.TestCase):
             me = 0x1234abcd
             send(FromRadio(my_info={"my_node_num": me}))
             send(FromRadio(node_info={"num": me, "user": {"id": "!1234abcd"}}))
+            send(FromRadio(node_info={"num": 53, "last_heard": int(time.time()) - 86400,
+                                      "user": {"long_name": "Old bench"}}))
             send(FromRadio(channel={"role": "PRIMARY", "settings": {"name": "Bench"}}))
             send(FromRadio(config={"lora": {"region": "EU_868", "tx_enabled": True,
                                             "use_preset": False, "spread_factor": 9, "hop_limit": 3,
@@ -426,13 +548,33 @@ class MeshWireTests(unittest.TestCase):
             send(FromRadio(packet={"from": 0xfedcba98, "to": 0xffffffff, "id": 456,
                                    "decoded": {"portnum": "TEXT_MESSAGE_APP", "payload": b"hello"}}))
             self.assertIn("!fedcba98 #0  hello", wait_for(lambda: link.snapshot().history)[0])
+            send(FromRadio(packet={"from": 0xfedcba98, "to": me, "rx_rssi": -76, "decoded": {
+                "portnum": "TELEMETRY_APP", "payload": telemetry_pb2.Telemetry(
+                    host_metrics={"user_string": "on the bench"}).SerializeToString()}}))
+            peer_node = wait_for(lambda: next((n for n in link.snapshot().nodes if "hostMetrics" in n.groups), None))
+            self.assertEqual(peer_node.groups["hostMetrics"]["userString"][1], "on the bench")
+            self.assertEqual(peer_node.groups["link"]["rssi"][1], -76)
+            self.assertEqual(peer_node.presence(time.time(), radio), "Online")
+            old = next(n for n in link.snapshot().nodes if n.name == "Old bench")
+            self.assertEqual(old.presence(time.time(), radio), "Offline")
+            link.request_telemetry(radio, peer_node.address, "health_metrics")
+            packet = read().packet
+            self.assertEqual((packet.to, packet.decoded.portnum, packet.decoded.want_response),
+                             (0xfedcba98, portnums_pb2.TELEMETRY_APP, True))
+            self.assertEqual(telemetry_pb2.Telemetry.FromString(packet.decoded.payload).WhichOneof("variant"),
+                             "health_metrics")
+            send(FromRadio(queueStatus={"mesh_packet_id": packet.id, "free": 4, "maxlen": 4}))
+            wait_for(lambda: not link.snapshot().busy)
 
             link.send(radio, "!fedcba98", "ping")
             packet = read().packet
             self.assertEqual((packet.to, packet.want_ack, packet.decoded.portnum, packet.decoded.payload),
                              (0xfedcba98, True, portnums_pb2.TEXT_MESSAGE_APP, b"ping"))
             send(FromRadio(queueStatus={"mesh_packet_id": packet.id, "free": 4, "maxlen": 4}))
-            wait_for(lambda: not link.snapshot().busy)
+            send(FromRadio(packet={"from": 0xfedcba98, "to": me, "id": 457, "decoded": {
+                "request_id": packet.id, "portnum": "ROUTING_APP",
+                "payload": mesh_pb2.Routing(error_reason="NONE").SerializeToString()}}))
+            wait_for(lambda: link.snapshot().messages[-1].delivery == "Delivered")
             link.configure(radio, {"modem_preset": "SHORT_FAST", "hop_limit": 2})
             packet = read().packet
             self.assertEqual((packet.to, packet.decoded.portnum), (me, portnums_pb2.ADMIN_APP))

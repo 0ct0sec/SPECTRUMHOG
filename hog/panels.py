@@ -303,24 +303,43 @@ class MeshMessagePanel(MeshEditor):
         self.target = "#0" if "#0" in self.channels else ""
         self.message = ""
         self.field = "message" if self.target else "target"
+        self.cursors = {"target": len(self.target), "message": 0}
 
     def refresh(self):
         self.view.width = min(self.app.scr.w - 4, 92)
         width = max(1, self.view.width - 4)
         editing_target = self.field == "target"
-        recipient = self.target + ("_" if editing_target else "")
+        cursor = self.cursors[self.field]
+        value = getattr(self, self.field)
+        entry = value[:cursor] + "_" + value[cursor:]
+        recipient = entry if editing_target else self.target
         if self.target in self.channels:
             recipient += "  " + self.channels[self.target]
         lines = ["To   " + recipient]
         if editing_target:
             lines.extend("   ".join(item) for item in self.channels.items())
             lines.append("DM format  !1234abcd")
-        lines.extend(("Text   %d/%d bytes" % (len(self.message.encode("utf-8")), self.radio.max_bytes),
-                      self.message + ("" if editing_target else "_")))
+        lines.append("Text   %d/%d bytes" % (len(self.message.encode("utf-8")), self.radio.max_bytes))
         self.view.lines = [row for line in lines for row in (textwrap.wrap(line, width) or [""])]
+        draft = self.message if editing_target else entry
+        # Keep spaces at wrap boundaries so each displayed character has a draft offset.
+        draft_rows = textwrap.wrap(draft, width, drop_whitespace=False) or [""]
+        first_row = len(self.view.lines)
+        self.view.lines.extend(draft_rows)
         self.refresh_footer()
-        if not self.view.user_scrolled:
-            self.view.scroll = 0 if editing_target else len(self.view.lines)
+        if self.view.user_scrolled:
+            return
+        if editing_target:
+            self.view.scroll = 0
+            return
+        row = first_row
+        for part in draft_rows:
+            if cursor < len(part):
+                break
+            cursor -= len(part)
+            row += 1
+        page = self.view.page_rows(self.app.scr)
+        self.view.scroll = max(row - page + 1, min(row, self.view.scroll))
 
     def paste(self, payload):
         try:
@@ -330,20 +349,36 @@ class MeshMessagePanel(MeshEditor):
         except (UnicodeDecodeError, ValueError):
             self.app.say("Paste one line of UTF-8 text within the field limit.")
 
-    def insert(self, text):
+    def replace_text(self, start, end, text):
         limit = self.radio.max_bytes if self.field == "message" else 9
-        value = getattr(self, self.field) + text
+        previous = getattr(self, self.field)
+        value = previous[:start] + text + previous[end:]
         if not text.isprintable() or len(value.encode("utf-8")) > limit:
             raise ValueError("Field accepts one line, up to %d UTF-8 bytes." % limit)
         setattr(self, self.field, value)
+        self.cursors[self.field] = start + len(text)
         self.view.user_scrolled = False
 
+    def insert(self, text):
+        cursor = self.cursors[self.field]
+        self.replace_text(cursor, cursor, text)
+
+    def move_cursor(self, key):
+        step = -1 if key == "LEFT" else 1
+        self.cursors[self.field] = max(0, min(len(getattr(self, self.field)), self.cursors[self.field] + step))
+        self.view.user_scrolled = False
+
+    def erase(self, key):
+        cursor = self.cursors[self.field]
+        if key == "CTRL-U":
+            self.replace_text(0, len(getattr(self, self.field)), "")
+        elif key == "BACKSPACE":
+            self.replace_text(max(0, cursor - 1), cursor, "")
+        else:
+            self.replace_text(cursor, cursor + 1, "")
+
     def handle_key(self, key):
-        if key in ("BACKSPACE", "CTRL-U"):
-            value = getattr(self, self.field)[:-1] if key == "BACKSPACE" else ""
-            setattr(self, self.field, value)
-            self.view.user_scrolled = False
-        elif key == "SPACE" or len(key) == 1 and key.isprintable():
+        if key == "SPACE" or len(key) == 1 and key.isprintable():
             try:
                 self.insert(" " if key == "SPACE" else key)
             except ValueError as exc:

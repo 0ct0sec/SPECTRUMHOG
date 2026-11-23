@@ -96,6 +96,50 @@ class MeshPanelTests(unittest.TestCase):
         self.assertEqual(len(state.history), 1)
         self.assertIn("!11223344 DM  hello", state.history[0])
 
+    def test_edit_message_and_recipient_in_place(self):
+        self.radio = replace(self.radio, max_bytes=8)
+        self.connect()
+        self.key("m")
+        self.key(("paste", b"cafxx 17"))
+        for _ in range(4):
+            self.key("LEFT")
+        self.key("DELETE")
+        self.key("BACKSPACE")
+        self.key(("paste", "é".encode()))
+        self.assertIn("café_ 17", self.frame())
+        self.key(("paste", "é".encode()))  # would exceed eight bytes
+        self.key("TAB")
+        self.key("LEFT")
+        self.key("DELETE")
+        self.key("2")
+        self.assertIn("To   #2_  Bench", self.frame())
+        self.key("ENTER")
+        self.assertIn("café_ 17", self.frame())
+        self.key("F1")
+        self.key("ESC")
+        self.key("RIGHT")
+        self.key("RIGHT")
+        self.key("DELETE")
+        self.key("8")
+        self.assertIn("8/8 bytes", self.frame())
+        self.key("ENTER")
+        wait_for(lambda: self.app.mesh.snapshot().history)
+        self.client.sendText.assert_called_once_with("café 18", destinationId="^all", channelIndex=2, wantAck=False)
+
+    def test_cursor_stays_visible_across_wrapped_rows(self):
+        self.app.scr.resize((40, 12))
+        self.connect()
+        self.key("m")
+        suffix = b" " * 32 + b"end " * 31 + b"done"
+        self.key(("paste", b"_" * 40 + b"here" + suffix))
+        self.assertIn("done_", self.frame())
+        for _ in suffix:
+            self.key("LEFT")
+        self.assertIn("here_", self.frame())
+        self.key("HOME")
+        self.key("BACKSPACE")
+        self.assertIn("her_", self.frame())
+
     def test_chat_keeps_receiving_behind_receiver_and_routes_broadcast_and_dm(self):
         self.connect()
         self.key("ESC")
@@ -169,19 +213,38 @@ class MeshPanelTests(unittest.TestCase):
             wait_for(lambda: "verify" in self.app.mesh.snapshot().status)
             write.assert_called_once_with(self.client, self.radio, {"modem_preset": "SHORT_FAST", "hop_limit": 2})
             self.assertIsNone(self.app.mesh.snapshot().radio)
-            original = self.radio
-            self.radio = replace(original, node="!76543210")
-            self.key("c")
-            wait_for(lambda: self.app.mesh.snapshot().radio)
-            self.assertIn("Previous write targeted " + original.node, self.app.mesh.snapshot().status)
-            self.key("d")
-            wait_for(lambda: self.app.mesh.snapshot().phase == "disconnected")
-            self.radio = original
             self.key("c")
             wait_for(lambda: self.app.mesh.snapshot().radio)
             self.assertIn("Hop limit requested 2, read 3", self.app.mesh.snapshot().status)
             self.key("r")
             self.assertEqual(self.app.panel.values["hop_limit"], 3)  # newly read from the provider
+
+    def test_interleaved_writes_verify_each_node_on_its_own_reconnect(self):
+        link = self.app.mesh
+        first = self.radio
+        second = replace(first, node="!76543210")
+
+        def reconnect(radio):
+            self.radio = radio
+            self.key("c")
+            wait_for(lambda: link.snapshot().radio)
+            return link.snapshot().status
+
+        self.connect()
+        with patch.object(mesh, "write_radio"):
+            link.configure(first, {"hop_limit": 2})
+            wait_for(lambda: link.snapshot().phase == "disconnected")
+            self.assertIn("Readback pending for " + first.node, reconnect(second))
+            link.configure(second, {"tx_power": 1})
+            wait_for(lambda: link.snapshot().phase == "disconnected")
+        status = reconnect(first)
+        self.assertIn("Hop limit requested 2, read 3", status)
+        self.assertIn("Readback pending for " + second.node, status)
+        self.key("d")
+        wait_for(lambda: link.snapshot().phase == "disconnected")
+        status = reconnect(replace(second, settings={**second.settings, "tx_power": 1}))
+        self.assertIn("LoRa settings verified", status)
+        self.assertNotIn("pending", status)
 
     def test_busy_request_disconnect_and_send_failure(self):
         import threading

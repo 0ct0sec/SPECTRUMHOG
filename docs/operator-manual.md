@@ -1569,10 +1569,13 @@ the daemon and the endpoint, then press **c** again.
   **Tab** opens the recipient field and lists the node's active channels.
   If `#0` is disabled, you start in this field with a blank address.
   **Ctrl-U** clears the field. Type a channel such as `#1` or a node ID
-  such as `!1234abcd`, then press **Enter** to accept it. In the text
-  field, **Enter** sends. The counter shows UTF-8 bytes. Use **Up/Down**
-  to read a long draft or channel list. **F1** opens help and **Esc**
-  brings you back to the draft. **Esc** in the editor discards it.
+  such as `!1234abcd`, then press **Enter** to accept it.
+- Use **Left/Right** to move the cursor in either field. Type or paste
+  at the cursor. **Backspace** erases to its left and **Delete** erases
+  to its right. **Tab** remembers your place in each field. Use **Up/Down**
+  to scroll a long draft or channel list. **F1** opens help and **Esc**
+  brings you back to the draft. The counter shows UTF-8 bytes. In the text
+  field, **Enter** sends the message and **Esc** discards it.
 - Incoming messages show the sender and channel or DM. An outgoing
   **Queued** entry records submission to the local client. Delivery to the
   recipient still needs confirmation from the other end.
@@ -1583,8 +1586,9 @@ the daemon and the endpoint, then press **c** again.
   mesh. A star marks each edit. **Esc** discards edits. **Enter** submits
   them in one write to the connected node. The node may restart. Press
   **c** to reconnect. Hog compares the readback with the settings you
-  requested and displays any differences. On our simulated `meshtasticd`
-  2.7.26 node, the first region write enabled transmit even when we
+  requested and displays any differences. If you connect to another node
+  first, the inbox lists which nodes still need a readback. On our simulated
+  `meshtasticd` 2.7.26 node, the first region write enabled transmit even when we
   requested Off. Check the transmit switch after initial setup.
   [Meshtastic LoRa settings](https://meshtastic.org/docs/configuration/radio/lora/)
 - **Esc** from the inbox returns to the receiver. The link keeps listening

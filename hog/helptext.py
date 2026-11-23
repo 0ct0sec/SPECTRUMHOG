@@ -305,8 +305,10 @@ def context_lines(context):
         lines += ["Missing telemetry remains not received. Each received field carries its own age; STALE means the value is retained without fresh evidence.",
                   "The stock Air65 II has no supported automatic takeoff or landing here. ELRS telemetry alone provides no measured height or position control.",
                   "Esc closes this panel and keeps the link running. d disconnects; exiting the application also closes the link."]
-    elif context.owner in ('mesh', 'mesh_radio', 'mesh_message'):
-        lines += ["In the F6 inbox, c connects to the node. Esc returns to the receiver while the inbox keeps listening.",
+    elif context.owner in ('mesh', 'mesh_read', 'mesh_radio', 'mesh_message'):
+        lines += ["In the F6 inbox, c connects to the node. Tab shows its endpoint, channels and LoRa readback.",
+                  "Enter reads the selected message. In the reader, m opens a draft to its channel or direct-message peer.",
+                  "Home follows the newest inbox row. Esc returns to the receiver while the inbox keeps listening.",
                   "Messages stay in memory. Queued means the local client accepted the text. The recipient may still be out of earshot.",
                   "Tab switches between text and recipient. Ctrl-U clears the active field. Choose a listed channel to broadcast, or enter a node ID such as !1234abcd for a direct message.",
                   "In LoRa settings, arrows stage changes, Enter writes them and Esc discards them. Reconnect to read the node's settings after a write."]
@@ -359,9 +361,10 @@ def _reference_contexts(profile, wifi_enabled):
         if mode == 'VTX':
             continue  # The video controller owns its input.
         yield mode, Snapshot(profile=profile, mode=mode, band=profile.default_band, wifi_enabled=wifi_enabled)
-    for owner in ('mesh', 'mesh_message', 'mesh_radio'):
+    for owner in ('mesh', 'mesh_read', 'mesh_message', 'mesh_radio'):
         yield owner, Snapshot(profile=profile, mode='WIFI' if profile.key == 'ac1200' else 'LIVE',
-                              owner=owner, band=profile.default_band, wifi_enabled=wifi_enabled)
+                              owner=owner, band=profile.default_band, wifi_enabled=wifi_enabled,
+                              mesh_reply_available=owner == 'mesh_read')
     yield 'elrs (Pocket USB)', Snapshot(
         profile=profile, mode='WIFI' if profile.key == 'ac1200' else 'LIVE', owner='elrs',
         band=profile.default_band, wifi_enabled=wifi_enabled, elrs_transport='pocket-usb', elrs_bind=False)

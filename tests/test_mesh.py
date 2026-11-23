@@ -57,7 +57,11 @@ class MeshPanelTests(unittest.TestCase):
         self.assertNotIn("m write", self.app.overlay.footer)
         self.key("c")
         wait_for(lambda: self.app.mesh.snapshot().radio)
-        self.assertIn("m write  r LoRa  d stop", self.frame())
+        self.assertIn("m write  r LoRa  Tab link", self.frame())
+        self.key("TAB")
+        self.assertIn("d stop", self.frame())
+        self.assertIn("Tab inbox", self.app.overlay.footer)
+        self.key("TAB")
         self.key("m")
         frame = self.frame()
         self.assertIn("To   _", frame)
@@ -95,6 +99,87 @@ class MeshPanelTests(unittest.TestCase):
         self.assertEqual(state.phase, "connected")
         self.assertEqual(len(state.history), 1)
         self.assertIn("!11223344 DM  hello", state.history[0])
+
+    def test_browse_keeps_the_painted_message_through_arrivals_eviction_and_resize(self):
+        self.app.scr.resize((40, 12))
+        self.connect()
+
+        def incoming(text):
+            self.receive({"fromId": "!11223344", "to": 0xffffffff, "channel": 2, "decoded": {"text": text}})
+
+        incoming("first")
+        incoming("second")
+        self.assertIn("second", self.frame())
+        incoming("third")
+        self.key("DOWN")  # The second row on the painted screen still says "first".
+        for n in range(101):
+            incoming("new %d" % n)
+        self.assertIn("New mail", self.frame())
+        self.key("TAB")
+        self.key("END")
+        self.assertIn("#2  Bench", self.frame())
+        self.key("TAB")
+        self.app.scr.resize((80, 24))
+        self.key("ENTER")
+        self.assertIn("first", self.frame())
+        self.assertIn("!11223344 → #2  Bench", self.frame())
+        self.key("ESC")
+        self.key("HOME")
+        self.key("ENTER")
+        self.assertIn("new 100", self.frame())
+
+    def test_read_full_message_and_reply_to_channel_or_direct_peer(self):
+        self.connect()
+        self.app.scr.resize((40, 12))
+        for fields, target, dest, index in [({"toId": "^all", "channel": 2}, "#2", "^all", 2),
+                                             ({"to": 0x1234}, "!11223344", "!11223344", 0)]:
+            with self.subTest(target=target):
+                self.receive({**fields, "fromId": "!11223344", "decoded": {"text": "long " * 36 + "tail"}})
+                self.assertIn("long", self.frame())
+                x, y, _w, _index = self.app.overlay._row_targets[0]
+                self.app._handle_mouse(0, x + 1, y + 1, True)
+                self.key("ENTER")
+                self.key("END")
+                self.assertIn("tail", self.frame())
+                self.key("m")
+                self.assertIn("To   " + target, self.frame())
+                self.key("ESC")
+                self.assertEqual(self.app.overlay_kind, "mesh_read")
+                self.key("m")
+                self.key(("paste", b"reply"))
+                self.key("ENTER")
+                wait_for(lambda: not self.app.mesh.snapshot().busy)
+                self.assertEqual(self.app.overlay_kind, "mesh")
+                self.assertIn("Queued  " + target, self.frame())
+                self.client.sendText.assert_called_once_with("reply", destinationId=dest, channelIndex=index,
+                                                            wantAck=dest != "^all")
+                self.client.sendText.reset_mock()
+
+    def test_retained_broadcast_readable_offline_and_reply_checked_against_reconnected_node(self):
+        self.connect()
+        original = self.radio
+        self.receive({"fromId": "!11223344", "to": 0xffffffff, "channel": 2, "decoded": {"text": "bench"}})
+        for radio, can_reply in [(replace(original, node="!87654321"), False),
+                                 (replace(original, channels=((2, "Other"),)), False), (original, True)]:
+            self.key("d")
+            wait_for(lambda: self.app.mesh.snapshot().phase == "disconnected")
+            self.frame()
+            self.key("ENTER")
+            self.assertIn("bench", self.frame())
+            self.assertNotIn("m reply", self.app.overlay.footer)
+            self.key("ESC")
+            self.radio = radio
+            self.key("c")
+            wait_for(lambda: self.app.mesh.snapshot().radio)
+            self.key("ENTER")
+            self.frame()
+            self.assertEqual("m reply" in self.app.overlay.footer, can_reply)
+            self.key("m")
+            self.assertEqual(self.app.overlay_kind, "mesh_message" if can_reply else "mesh_read")
+            if can_reply:
+                self.key("ESC")
+            self.key("ESC")
+        self.client.sendText.assert_not_called()
 
     def test_edit_message_and_recipient_in_place(self):
         self.radio = replace(self.radio, max_bytes=8)
@@ -283,7 +368,7 @@ class MeshPanelTests(unittest.TestCase):
         self.app.mesh = mesh.MeshLink(demo=True, opener=opener)
         self.key("c")
         self.assertIn("Offline in demo mode.", self.frame())
-        self.assertEqual(self.app.overlay.footer, "Esc")
+        self.assertEqual(self.app.overlay.footer, "Tab link  Esc")
         opener.assert_not_called()
 
 

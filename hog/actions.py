@@ -58,6 +58,8 @@ class Snapshot:
     badge_running: bool = False
     mesh_phase: str = "disconnected"
     mesh_field: str = "message"
+    mesh_link_details: bool = False
+    mesh_reply_available: bool = False
 
     @property
     def routed(self):
@@ -135,7 +137,7 @@ def snapshot(app, *, owner="main"):
     while panel is not None and panel.kind != owner:
         panel = panel.parent
     has_selection = (panel.selected_item is not None
-                     if panel is not None and owner in ("signals", "aps", "channels") else True)
+                     if panel is not None and owner in ("signals", "aps", "channels", "mesh") else True)
     link = app.elrs_link.snapshot() if owner == "elrs" else {}
     transport = link.get("transport", "module-bridge")
     with app.lock:
@@ -150,6 +152,8 @@ def snapshot(app, *, owner="main"):
             wifi_view=getattr(app, "_wifi_view", "networks"),
             badge_running=owner == "badge" and app.badge.running,
             mesh_phase=panel.phase if owner == "mesh" and panel is not None else "disconnected",
+            mesh_link_details=owner == "mesh" and panel is not None and panel.link_details,
+            mesh_reply_available=owner == "mesh_read" and panel is not None and panel.reply_available,
             mesh_field=panel.field if owner == "mesh_message" and panel is not None else "message")
 
 
@@ -301,7 +305,7 @@ def owners(*names):
 
 
 ORDINARY_PANELS = ("help", "log", "radio", "survey", "capture", "rds", "aps", "signals",
-                  "channels", "signal_info", "aircraft", "aircraft_stats", "details", "elrs", "about", "badge", "mesh")
+                  "channels", "signal_info", "aircraft", "aircraft_stats", "details", "elrs", "about", "badge", "mesh", "mesh_read")
 
 
 def contextual_help(context):
@@ -1269,7 +1273,9 @@ def _panel_actions():
                   eligible=owners(*ordinary), visible=never,
               panel_footer=(
                   panel_hint("Esc", "close", 99, when=owners("help", "log", "radio", "rds", "aircraft", "aircraft_stats", "survey", "aps", "channels", "details", "about", "badge")),
-                  panel_hint("Esc", lambda c: "close" if c.width >= 60 else "", 99, when=owners("elrs", "mesh")),
+                  panel_hint("Esc", lambda c: "close" if c.width >= 60 else "", 99, when=owners("elrs")),
+                  panel_hint("Esc", lambda c: "close" if c.width >= 60 else "", 99, 3, owners("mesh")),
+                  panel_hint("Esc", "inbox", 99, when=owners("mesh_read")),
                   panel_hint("Esc", "cancel", 99, when=owners("capture")),
                   panel_hint("Esc", "", 2, when=owners("signals")),
                   panel_hint("Esc", "signals", 99, when=owners("signal_info")),
@@ -1280,12 +1286,26 @@ def _panel_actions():
                   eligible=owners(*closable), visible=never),
         ActionDef("panel.scroll", PANEL_SCROLL_KEYS, "Navigation", 2, "Select / scroll",
                   lambda c: "Up/Down and Page Up/Down browse a frozen event log; Home goes to its start. End loads the latest events and resumes following."
-                  if c.owner == "log" else "Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row.",
+                  if c.owner == "log" else "Browse messages with the arrows or page keys. Home follows the latest arrival."
+                  if c.owner == "mesh" else "Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row.",
                   lambda app, key: app.panel.navigate(key), eligible=owners(*ordinary, "mesh_message"), visible=never,
               panel_footer=(
                   panel_hint("Up/Down", "scroll", 0, when=owners("signal_info", "aircraft_stats", "details")),
                   panel_hint("Up/Down", "scroll", 1, 1, owners("aircraft")),
               )),
+        ActionDef("mesh.tab", ("TAB",), "Navigation", 0, "Switch inbox and link details",
+                  "View the TCP endpoint, node status and active channels. Tab returns to the inbox.",
+                  lambda app, key: app.panel.switch_tab(), eligible=owners("mesh"), visible=never,
+                  panel_footer=(panel_hint("Tab", lambda c: "inbox" if c.mesh_link_details else "link", 4,
+                                           when=owners("mesh")),)),
+        ActionDef("mesh.read", ("ENTER",), "Session", 0, "Read selected message",
+                  "Open the full message and its addressing details.", lambda app, key: app.panel.read(),
+                  eligible=lambda c: c.owner == "mesh" and c.has_selection, visible=never,
+                  panel_footer=(panel_hint("Enter", "read", 0, when=lambda c: c.owner == "mesh" and c.has_selection),)),
+        ActionDef("mesh.reply", ("m",), "Session", 0, "Reply to message",
+                  "Open a draft addressed to the same channel or direct-message peer.", lambda app, key: app.panel.reply(),
+                  eligible=lambda c: c.owner == "mesh_read" and c.mesh_reply_available, visible=never,
+                  panel_footer=(panel_hint("m", "reply", 0, when=lambda c: c.owner == "mesh_read" and c.mesh_reply_available),)),
         ActionDef("mesh.connect", ("c",), "Session", 0, "Connect to the mesh node",
                   "Connect to the configured TCP endpoint and read the local node.",
                   lambda app, key: app.mesh.connect(), eligible=owners("mesh"), visible=never,
@@ -1293,15 +1313,16 @@ def _panel_actions():
         ActionDef("mesh.disconnect", ("d",), "Session", 1, "Disconnect the mesh node",
                   "Release the TCP connection and keep this session's messages.",
                   lambda app, key: app.mesh.disconnect(), eligible=owners("mesh"), visible=never,
-                  panel_footer=(panel_hint("d", "stop", 3, when=mesh_phases("connecting", "connected", "busy")),)),
+                  panel_footer=(panel_hint("d", "stop", 3, 2, mesh_phases("connecting", "connected", "busy")),)),
         ActionDef("mesh.compose", ("m",), "Session", 2, "Write a mesh message",
                   "Compose a channel broadcast or a direct message to a node ID.",
                   lambda app, key: app.panel.edit(key), eligible=owners("mesh"), visible=never,
-                  panel_footer=(panel_hint("m", "write", 1, when=mesh_phases("connected")),)),
+                  panel_footer=(panel_hint("m", "write", 1, when=lambda c: c.owner == "mesh" and c.mesh_phase == "connected"
+                                           and (not c.mesh_link_details or c.width >= 60)),)),
         ActionDef("mesh.settings", ("r",), "Session", 3, "LoRa radio settings",
                   "Review or edit the connected node's region, modem preset, hop limit, transmit switch and power.",
                   lambda app, key: app.panel.edit(key), eligible=owners("mesh"), visible=never,
-                  panel_footer=(panel_hint("r", "LoRa", 2, when=mesh_phases("connected")),)),
+                  panel_footer=(panel_hint("r", "LoRa", 2, 1, mesh_phases("connected")),)),
         ActionDef("mesh.cancel", ("ESC",), "Navigation", 0, "Discard edits",
                   "Return to messages.", lambda app, key: app.panel.close("user"),
                   eligible=owners("mesh_message", "mesh_radio"), visible=never,

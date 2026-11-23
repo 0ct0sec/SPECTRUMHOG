@@ -957,9 +957,11 @@ retry after installing it.
 ```
 
 For a repeatable reception check without a transmitter, run the two commands
-below. The native check fetches a public speech fixture on first use and
-compares the decoded samples with the reference. It also checks cell lock on
-mistuned I/Q, loss and reacquisition, and rejection of adjacent channels.
+below. The Python tests cover keyboard tuning, the clipping and voice readouts
+at 40×12, and stream resets after an interruption. The native check fetches
+a public speech fixture on first use and compares the decoded samples with
+the reference. It also checks cell lock on mistuned I/Q, loss and
+reacquisition, and rejection of adjacent channels.
 
 ```sh
 .venv/bin/python -m unittest discover -s tests -p 'test_tetra*.py'

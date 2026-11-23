@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""TETRA keyboard input and diagnostics on the desktop's smallest screen."""
+import time
+import unittest
+
+from hog import tetra
+from hog.app import App
+from hog.engine import configure_start
+from hog.radios import AIOV2_PROFILE
+
+
+class TetraUITests(unittest.TestCase):
+    def setUp(self):
+        self.app = App(lambda: None, headless=True, size=(40, 12))
+        self.addCleanup(self.app.scr.out.close)
+        state = self.app.state
+        state.profile = AIOV2_PROFILE
+        configure_start(state, "fm", "LIVE")
+        state.connected = True
+        state.centre_mhz = 420.0
+        self.app.handle_key("T")
+
+    def test_seek_keys_keep_buffered_frequency_entry_in_tetra(self):
+        for key in ("j", "k"):
+            with self.subTest(key=key):
+                for stroke in (key, "f", *"420.0125", "ENTER", "RIGHT"):
+                    self.app.handle_key(stroke)
+                self.app.engine._drain_cmds()
+                self.assertIsNone(self.app.tune_entry)
+                self.assertEqual((self.app.state.mode, self.app.state.centre_mhz), ("TETRA", 420.01875))
+                self.assertFalse(self.app.state.fm_seeking)
+
+    def test_compact_frame_shows_voice_clipping_and_cell_diagnostics(self):
+        self.app.engine._drain_cmds()
+        self.app.state.tetra_snapshot = tetra.Snapshot(
+            sync=True, mcc=260, mnc=1, colour_code=7, frequency_error_hz=-4312,
+            sysinfo_downlink_hz=420012500, frames=42, crc_errors=1, sync_bursts=15,
+            sysinfo_pdus=5, allocation_pdus=3, input_clipped_percent=4.25,
+            received_at=time.monotonic(),
+        )
+        self.app.draw()
+        frame = self.app.scr.dump_text()
+        for reading in ("MCC 260", "MNC 1", "Colour 7", "420.01250 MHz", "-4312 Hz",
+                        "Voice frames 42", "CRC errors 1", "4.25%", "g lowers gain",
+                        "Sync bursts 15", "SYSINFO 5", "Alloc 3"):
+            self.assertIn(reading, frame)

@@ -62,10 +62,10 @@ class Snapshot:
         if not self.sync:
             return "Waiting for CRC-valid TETRA sync"
         if self.slot is not None and self.encrypted is False:
-            return "Listening - clear TETRA speech on slot %d" % self.slot
+            return "Synced · clear speech on slot %d" % self.slot
         if any(value is True for value in self.slot_encryption):
-            return "TETRA synced - encrypted slot observed; waiting for clear speech"
-        return "TETRA synced - waiting for confirmed clear speech"
+            return "Synced · encrypted slot observed"
+        return "Synced · waiting for clear speech"
 
 
 def normalize_snapshot(data, now=None):
@@ -130,19 +130,24 @@ def display_lines(snapshot, status, paused, connected, error):
     if snapshot.sync:
         cell = (snapshot.mcc, snapshot.mnc, snapshot.colour_code)
         lines.append("MCC %s   MNC %s   Colour %s" % tuple("--" if v is None else v for v in cell))
-        if snapshot.sysinfo_downlink_hz is not None:
-            lines.append("Main downlink %.5f MHz" % (snapshot.sysinfo_downlink_hz / 1e6))
-        if snapshot.frequency_error_hz is not None:
-            lines.append("Carrier offset %+.0f Hz" % snapshot.frequency_error_hz)
-    if snapshot.sync_bursts is not None:
-        lines.append("Valid sync bursts %d" % snapshot.sync_bursts)
-    if snapshot.sysinfo_pdus is not None:
-        lines.append("SYSINFO %d   Allocations %s" % (snapshot.sysinfo_pdus,
-                     "--" if snapshot.allocation_pdus is None else snapshot.allocation_pdus))
     lines.append("CRC errors %d   Voice frames %d" % (snapshot.crc_errors, snapshot.frames))
     if snapshot.input_clipped_percent is not None:
         lines.append("ADC clipping %.2f%%%s" % (snapshot.input_clipped_percent,
                      "   g lowers gain" if snapshot.input_clipped_percent >= 1 else ""))
+    if snapshot.sync:
+        if snapshot.sysinfo_downlink_hz is not None:
+            lines.append("Main downlink %.5f MHz" % (snapshot.sysinfo_downlink_hz / 1e6))
+        if snapshot.frequency_error_hz is not None:
+            lines.append("Carrier offset %+.0f Hz" % snapshot.frequency_error_hz)
+    counters = []
+    if snapshot.sync_bursts is not None:
+        counters.append("Sync bursts %d" % snapshot.sync_bursts)
+    if snapshot.sysinfo_pdus is not None:
+        counters.append("SYSINFO %d" % snapshot.sysinfo_pdus)
+    if snapshot.allocation_pdus is not None:
+        counters.append("Alloc %d" % snapshot.allocation_pdus)
+    if counters:
+        lines.append("  ".join(counters))
     return lines
 
 

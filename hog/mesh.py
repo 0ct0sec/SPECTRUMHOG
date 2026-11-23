@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from queue import Queue
 import re
 import socket
@@ -12,11 +12,25 @@ import threading
 import time
 
 from .proto import clean_text
+from .mesh_nodes import MeshNode, NodeDirectory, node_id, timestamp
 
 DEFAULT_ENDPOINT = ("127.0.0.1", 4403)
 BROADCAST = "^all"
+ACK_WAIT_SECONDS = 120
 FIELDS = {"region": "Region", "modem_preset": "Modem preset", "hop_limit": "Hop limit",
           "tx_enabled": "Transmit", "tx_power": "TX power"}
+TELEMETRY_TYPES = ("device_metrics", "environment_metrics", "air_quality_metrics", "power_metrics",
+                   "local_stats", "health_metrics", "host_metrics", "traffic_management_stats")
+
+
+def request_report(interface, dest, channel, kind):
+    from meshtastic.protobuf import portnums_pb2, telemetry_pb2
+    report = telemetry_pb2.Telemetry()
+    getattr(report, kind).SetInParent()
+    # The SDK's CLI helper blocks waiting for a reply and prints to the terminal.
+    # Responses arrive on the same subscription as unsolicited telemetry.
+    interface.sendData(report, destinationId=dest, channelIndex=channel,
+                       portNum=portnums_pb2.TELEMETRY_APP, wantResponse=True)
 
 
 def setting_text(field, value):
@@ -34,6 +48,10 @@ class Radio:
     settings: dict
     choices: dict
     max_bytes: int
+
+    def check_transmit(self):
+        if self.settings["region"] == "UNSET" or not self.settings["tx_enabled"]:
+            raise ValueError("Set the node's region and enable transmit under LoRa settings.")
 
     def address(self, target):
         if re.fullmatch(r"![0-9a-fA-F]{8}", target) and target.lower() not in ("!ffffffff", "!00000000"):
@@ -81,7 +99,7 @@ def write_radio(interface, baseline, changes):
 
 
 @contextmanager
-def open_radio(endpoint, receive, lost, stop):
+def open_radio(endpoint, receive, lost, stop, node_update):
     try:
         from meshtastic.protobuf import mesh_pb2
         from meshtastic.tcp_interface import TCPInterface
@@ -116,9 +134,13 @@ def open_radio(endpoint, receive, lost, stop):
 
     link = SessionTCP(endpoint[0], portNumber=endpoint[1], connectNow=False, timeout=10)
 
-    def on_text(packet, interface):
+    def on_packet(packet, interface):
         if interface is link:
             receive(packet)
+
+    def on_node(node, interface):
+        if interface is link:
+            node_update(node)
 
     def on_lost(interface):
         if interface is link:
@@ -126,7 +148,8 @@ def open_radio(endpoint, receive, lost, stop):
 
     with ExitStack() as cleanup:
         cleanup.callback(link.close)
-        for listener, topic in ((on_text, "meshtastic.receive.text"), (on_lost, "meshtastic.connection.lost")):
+        for listener, topic in ((on_packet, "meshtastic.receive"), (on_node, "meshtastic.node.updated"),
+                                (on_lost, "meshtastic.connection.lost")):
             pub.subscribe(listener, topic)
             cleanup.callback(pub.unsubscribe, listener, topic)
         link.connect()
@@ -142,6 +165,9 @@ class MeshMessage:
     session: int
     local_node: str | None
     channel_name: str | None
+    packet_id: int | None = None
+    delivery: str = "Queued"
+    ack_deadline: float = 0
 
     @property
     def reply_target(self):
@@ -155,11 +181,19 @@ class MeshState:
     phase: str
     messages: tuple[MeshMessage, ...]
     session: int
+    nodes: tuple[MeshNode, ...]
+
+    def current_message(self, msg):
+        if msg.sender is None and msg.packet_id:
+            return next((entry for entry in reversed(self.messages)
+                         if entry.sender is None and entry.session == msg.session
+                         and entry.packet_id == msg.packet_id), msg)
+        return msg
 
     @property
     def history(self):
         """Timestamped log lines for callers that consume the session transcript."""
-        return tuple("%s  %s %s  %s" % (msg.time, msg.sender or "Queued to", msg.target, msg.text)
+        return tuple("%s  %s %s  %s" % (msg.time, msg.sender or msg.delivery + " to", msg.target, msg.text)
                      for msg in self.messages)
 
     @property
@@ -180,13 +214,20 @@ class MeshLink:
         self._radio = None
         self._phase = "demo" if demo else "disconnected"
         self._history = deque(maxlen=100)
+        self._nodes = NodeDirectory()
+        self._received_ids = deque(maxlen=256)
         self._session = 0
         self._pending_readbacks = {}
         self._status = "Offline in demo mode." if demo else "Disconnected. Press c to connect."
 
     def snapshot(self):
         with self._lock:
-            return MeshState(self._status, self._radio, self._phase, tuple(self._history), self._session)
+            now = time.monotonic()
+            for i, msg in enumerate(self._history):
+                if msg.ack_deadline and (now >= msg.ack_deadline or self._stop.is_set() or msg.session != self._session):
+                    self._history[i] = replace(msg, delivery="Unconfirmed", ack_deadline=0)
+            return MeshState(self._status, self._radio, self._phase, tuple(self._history), self._session,
+                             tuple(self._nodes.values()))
 
     def connect(self):
         with self._lock:
@@ -196,6 +237,8 @@ class MeshLink:
             # callbacks must keep seeing its own, permanently set stop event.
             self._stop = threading.Event()
             self._session += 1
+            self._received_ids.clear()
+            self._nodes.clear()
             self._phase = "connecting"
             self._status = "Connecting..."
             self._jobs = Queue()
@@ -236,31 +279,91 @@ class MeshLink:
                 raise ValueError("Enter a single line of message text.")
             if len(message.encode("utf-8")) > radio.max_bytes:
                 raise ValueError("The message exceeds %d UTF-8 bytes." % radio.max_bytes)
-            if radio.settings["region"] == "UNSET" or not radio.settings["tx_enabled"]:
-                raise ValueError("Set the node's region and enable transmit under LoRa settings.")
+            radio.check_transmit()
             self._enqueue(radio, ("send", dest, channel, message, target))
+
+    def request_telemetry(self, radio, address, kind):
+        with self._lock:
+            if radio is None or address not in self._nodes or address == radio.node or kind not in TELEMETRY_TYPES:
+                raise ValueError("Choose a peer and a telemetry report.")
+            radio.check_transmit()
+            _, channel = self._nodes[address].groups.get("link", {}).get("channel", (0, 0))
+            self._enqueue(radio, ("telemetry", address, channel if channel in dict(radio.channels) else 0, kind))
 
     def configure(self, radio, changes):
         with self._lock:
             self._enqueue(radio, ("configure", dict(changes)))
 
-    def _record(self, radio, sender, target, message):
+    def _record(self, radio, sender, target, message, *, packet_id=None, received_at=None):
         name = None
-        if radio and re.fullmatch(r"#[0-7]", target):
+        if re.fullmatch(r"#[0-7]", target):
             name = dict(radio.channels).get(int(target[1:]))
-        self._history.append(MeshMessage(time.strftime("%H:%M:%S"), sender, target,
-                                         clean_text(message, 512), self._session, radio.node if radio else None, name))
+        clock = time.strftime("%H:%M:%S", time.localtime(received_at))
+        deadline = time.monotonic() + ACK_WAIT_SECONDS if sender is None and packet_id else 0
+        self._history.append(MeshMessage(clock, sender, target, clean_text(message, 512), self._session,
+                                         radio.node, name, packet_id, ack_deadline=deadline))
 
-    def _receive(self, stop, packet):
-        message = packet.get("decoded", {}).get("text")
-        if not isinstance(message, str):
-            return
-        sender = clean_text(packet.get("fromId") or "!%08x" % packet.get("from", 0), 32) or "Unknown"
-        broadcast = packet["to"] == 0xffffffff if "to" in packet else packet.get("toId") == BROADCAST
-        target = "#%d" % packet.get("channel", 0) if broadcast else "DM"
+    def _node_update(self, stop, node):
         with self._lock:
             if not stop.is_set():
-                self._record(self._radio, sender, target, message)
+                self._nodes.node_info(node, time.time())
+
+    def _receive(self, stop, packet):
+        with self._lock:
+            if stop.is_set():
+                return
+            if self._radio is None:
+                # The SDK can publish packets before the handshake returns.
+                self._jobs.put(("packet", packet))
+            else:
+                self._packet(packet)
+
+    def _packet(self, packet):
+        decoded = packet.get("decoded", {})
+        sender = node_id(packet.get("from")) or node_id(packet.get("fromId"))
+        now = time.time()
+        self._nodes.packet(sender, packet, now)
+        recipient = node_id(packet.get("to")) or node_id(packet.get("toId"))
+        if "routing" in decoded and decoded.get("requestId") and recipient == self._radio.node:
+            receipt = (sender, decoded["requestId"], decoded["routing"])
+            if not self._receipt(*receipt) and self._phase == "busy":
+                # A fast local NAK can arrive before sendText returns its packet ID.
+                self._jobs.put(("receipt", *receipt))
+        message = decoded.get("text")
+        if decoded.get("portnum", "TEXT_MESSAGE_APP") != "TEXT_MESSAGE_APP" or not isinstance(message, str):
+            return
+        if sender == self._radio.node or (recipient and recipient != self._radio.node):
+            return
+        packet_id = packet.get("id")
+        if packet_id:
+            if (sender, packet_id) in self._received_ids:
+                return
+            self._received_ids.append((sender, packet_id))
+        broadcast = packet["to"] == 0xffffffff if "to" in packet else packet.get("toId") == BROADCAST
+        target = "#%d" % packet.get("channel", 0) if broadcast else "DM"
+        self._record(self._radio, sender or "Unknown", target, message,
+                     received_at=timestamp(packet.get("rxTime"), now) or now)
+
+    def _receipt(self, sender, request_id, routing):
+        if not sender or "routeRequest" in routing or "routeReply" in routing:
+            return
+        reason = routing.get("errorReason", "NONE")
+        for i in reversed(range(len(self._history))):
+            msg = self._history[i]
+            if msg.session != self._session or msg.sender is not None or msg.packet_id != request_id:
+                continue
+            if msg.delivery == "Delivered" or msg.delivery.startswith("Failed"):
+                return True
+            if reason != "NONE":
+                status = "Failed · " + clean_text(reason, 48)
+            elif sender == self._radio.node:
+                status = "Relayed"
+            elif sender == msg.target.lower():
+                status = "Delivered"
+            else:
+                return
+            self._history[i] = replace(msg, delivery=status, ack_deadline=0)
+            return True
 
     def _lost(self, stop):
         with self._lock:
@@ -287,26 +390,39 @@ class MeshLink:
         status = "Link lost. Press c to reconnect."
         try:
             with self._opener(self.endpoint, lambda packet: self._receive(stop, packet),
-                              lambda: self._lost(stop), stop) as (interface, radio):
+                              lambda: self._lost(stop), stop, lambda node: self._node_update(stop, node)) as (interface, radio):
                 with self._lock:
                     if stop.is_set():
                         return
                     self._radio = radio
+                    self._nodes.setdefault(radio.node, MeshNode(radio.node))
                     self._phase = "connected"
                     self._status = self._connected_status(radio)
                 while (job := self._jobs.get()) is not None:
                     with self._lock:
                         if self._radio is None:
                             break
+                        if job[0] == "packet":
+                            self._packet(job[1])
+                            continue
+                        if job[0] == "receipt":
+                            self._receipt(*job[1:])
+                            continue
                     if job[0] == "configure":
                         write_radio(interface, radio, job[1])
                         self._pending_readbacks[radio.node] = {**radio.settings, **job[1]}
                         status = "LoRa write requested. Press c to reconnect and verify."
                         break
+                    if job[0] == "telemetry":
+                        request_report(interface, *job[1:])
+                        with self._lock:
+                            if not stop.is_set():
+                                self._phase = "connected"
+                        continue
                     _, dest, channel, message, target = job
-                    interface.sendText(message, destinationId=dest, channelIndex=channel, wantAck=dest != BROADCAST)
+                    packet = interface.sendText(message, destinationId=dest, channelIndex=channel, wantAck=True)
                     with self._lock:
-                        self._record(radio, None, target, message)
+                        self._record(radio, None, target, message, packet_id=packet.id)
                         if not stop.is_set():
                             self._phase = "connected"
         except (Exception, SystemExit) as exc:

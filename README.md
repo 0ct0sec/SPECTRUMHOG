@@ -38,6 +38,23 @@ cycles through the receivers it found and recalls each one's settings.
 For setup, saved channels, captures and offline checks, see the
 [operator manual](docs/operator-manual.md).
 
+### Install the Debian package
+
+From a Git checkout on Debian 12 or later, build the host app and install
+the resulting file with APT. You can also copy the `.deb` to another
+uConsole and run the install command there with its local path.
+
+```sh
+./tools/build_deb.sh
+sudo apt install ./dist/spectrumhog_0.1.0-1_all.deb
+spectrumhog --demo
+```
+
+Run `spectrumhog` to use your receivers, or open **SPECTRUMHOG** from the
+application menu. An existing per-user launcher takes precedence over the
+packaged menu entry. The [operator manual](docs/operator-manual.md#debian-package)
+covers the optional mesh and speech dependencies.
+
 ## The radios on the bench
 
 **HackerGadgets AIO v2 RTL-SDR.** This one delivers I/Q samples. Sweep a

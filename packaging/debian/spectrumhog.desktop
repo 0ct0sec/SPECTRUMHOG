@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=SPECTRUMHOG
+GenericName=Spectrum Analyser
+Comment=View radio spectra and waterfalls and listen to a receiver
+Exec=spectrumhog
+TryExec=spectrumhog
+Icon=spectrumhog
+Terminal=true
+Categories=AudioVideo;Audio;HamRadio;
+Keywords=SDR;radio;waterfall;RTL-SDR;

@@ -9,6 +9,8 @@ __pycache__/
 *.pyc
 .venv/
 *.egg-info/
+# Debian package builds
+/dist/
 # captures and logs
 captures/
 *.log

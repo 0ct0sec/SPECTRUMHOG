@@ -40,6 +40,33 @@ USB devices; each tuned receiver opens only when selected:
 /usr/bin/python3 -m hog --list-wifi      # identify the onboard Wi-Fi interface
 ```
 
+### Debian package
+
+After installing the `.deb`, run `spectrumhog` from any working directory.
+It accepts the same arguments as `python3 -m hog` in the checkout. Start
+in a writable directory to save recordings under `captures/`. To check
+the installed display with both radios still in the drawer, run
+`spectrumhog --demo --frames 12 --size 124x27 --dump /tmp/hog-frame.txt`.
+The installed copy of this manual lives at
+`/usr/share/doc/spectrumhog/docs/operator-manual.md`.
+
+For F6 Meshtastic messages and airband speech detection, install the
+optional Python dependencies once as your usual desktop user. Both the
+packaged menu entry and the terminal command use this environment on the
+next launch.
+
+```sh
+sudo apt install python3-venv python3-pil python3-dbus
+hog_venv="${XDG_DATA_HOME:-$HOME/.local/share}/spectrumhog/venv"
+/usr/bin/python3 -m venv --system-site-packages "$hog_venv"
+"$hog_venv/bin/python" -m pip install -r /usr/share/spectrumhog/requirements.txt
+"$hog_venv/bin/python" -m pip check
+```
+
+The package contains the host application. Use the checkout for C5 firmware,
+Badger provisioning and the optional TETRA decoder build. The receiver setup
+table below lists the hardware-specific dependencies.
+
 ### Python environment for the application menu
 
 From the checkout root, install the Python dependencies for every receiver

@@ -963,9 +963,12 @@ advertised itself as the main downlink on our AIO v2 bench.
 ```
 
 The AIO streams at 2.4 MS/s with the local oscillator 250 kHz below the dial.
-If the decoder goes a second without lock, it estimates the carrier offset and
-can move its digital filter by up to 5 kHz. The displayed offset includes that
-shift. The Sync count beside it tracks CRC-valid sync bursts.
+If three consecutive I/Q blocks put the carrier at least 5 kHz to the same
+side of the dial, the decoder shifts its digital filter by 5 kHz and starts
+the frequency-tracking loop near the estimated carrier. That first correction
+takes about 41 ms of I/Q. If lock still eludes it, the decoder checks the
+offset again after a second. The displayed offset includes the filter shift.
+The Sync count beside it tracks CRC-valid sync bursts.
 Left/Right moves your dial by 6.25 kHz. If the ADC clipping figure
 climbs, `g` lowers gain. Press `3` to return to the spectrum.
 
@@ -989,8 +992,9 @@ For a repeatable reception check without a transmitter, run the two commands
 below. The Python tests cover keyboard tuning, the clipping and voice readouts
 at 40×12, and stream resets after an interruption. The native check fetches
 a public speech fixture on first use and compares the decoded samples with
-the reference. It also checks cell lock on mistuned I/Q, loss and
-reacquisition, and rejection of adjacent channels.
+the reference. A 680 ms fixture checks that you get the cell identity and
+advertised downlink at both −8 and +8 kHz of mistuning. Longer fixtures
+check clear speech, reacquisition after a gap, and adjacent-channel rejection.
 
 ```sh
 .venv/bin/python -m unittest discover -s tests -p 'test_tetra*.py'

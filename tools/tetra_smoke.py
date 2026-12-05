@@ -509,10 +509,22 @@ def main(argv=None):
             "FLL diagnostic does not represent the injected frequency error",
         )
         print("PASS: %+d Hz mistuning -> bit-exact reference speech" % error)
-    # Give the receiver an active downlink to acquire before the call starts.
-    # With fine tracking alone neither of these offsets produced a valid BSCH.
-    acquisition_bits = np.concatenate((diagnostic_frames(count=45), clear_bits))
+    # Twelve TDMA frames give the helper only 680 ms of I/Q. Waiting a full
+    # second before coarse acquisition missed every sync at these offsets.
+    short_downlink = diagnostic_frames(count=12)
+    acquisition_bits = np.concatenate((short_downlink, clear_bits))
     for error in (-8000, 8000):
+        short_iq = b"".join(iq(short_downlink, offset=250000 + error, noise=10))
+        # Exclude the pulse-shaping filter tail from the acquisition deadline.
+        states, pcm = decode(helper, [short_iq[:2 * 2_400_000 * 680 // 1000]])
+        last = states[-1]
+        require(not pcm and last["sync"] and last["sync_bursts"] >= 2
+                and (last["mcc"], last["mnc"], last["colour_code"]) == (262, 42, 7)
+                and last["sysinfo_downlink_hz"] == 145500000
+                and last["frequency_error_hz"] is not None
+                and abs(last["frequency_error_hz"] - error) < 800,
+                "%+d Hz short downlink did not acquire the expected cell and SYSINFO" % error)
+        print("PASS: %+d Hz mistuning -> cell identity and SYSINFO within 680 ms of I/Q" % error)
         states, pcm = decode(helper, iq(acquisition_bits, offset=250000 + error, noise=10))
         last = states[-1]
         require(last["sync"] and last["sysinfo_pdus"] > 0 and last["frames"] == 30

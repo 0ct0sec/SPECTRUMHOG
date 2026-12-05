@@ -29,11 +29,14 @@ namespace {
 constexpr double RATE = 2400000;
 constexpr int BLOCK = 32768;
 constexpr double SYNC_AGE = 3.0;
-// SQ5BPF's receiver uses pi/100 for band-edge acquisition. Keeping that
-// bandwidth after lock introduces symbol jitter in this DSP chain, so narrow
-// it after CRC-valid synchronization, and reopen it on loss of that evidence.
+// The wide loop pulls in an unknown offset. A coarse estimate from the
+// filtered channel still has some bias, so give it more bandwidth to settle
+// than a CRC-locked carrier, while reducing symbol jitter during acquisition.
 constexpr double ACQUIRE_FLL_BW = M_PI / 100;
+constexpr double SEEDED_FLL_BW = 0.014;
 constexpr double TRACK_FLL_BW = 0.006;
+constexpr double MAX_COARSE_HZ = 5000;
+constexpr double MAX_RESIDUAL_SEED_HZ = 4000;
 
 // At two samples/symbol a mistuned, pulse-shaped carrier rotates the
 // one-sample autocorrelation. Use this only to seed acquisition. Only the
@@ -49,8 +52,7 @@ double coarse_offset(const dsp::complex_t* channel, int count, double current) {
         power += b.re * b.re + b.im * b.im;
     }
     if (power == 0 || std::hypot(re, im) < 0.45 * power) return 0;
-    double estimate = current + std::atan2(im, re) * VFO_RATE / (2 * M_PI);
-    return std::abs(estimate) < 3000 ? 0 : std::clamp(estimate, -5000.0, 5000.0);
+    return current + std::atan2(im, re) * VFO_RATE / (2 * M_PI);
 }
 
 // Read protected state through pointers to its real base-class members. The
@@ -62,6 +64,9 @@ struct FllStateAccess : dsp::loop::FLL {
     }
 };
 struct DemodStateAccess : dsp::demod::PI4DQPSK {
+    static void seed_error_hz(dsp::demod::PI4DQPSK& demod, double residual) {
+        (demod.*&DemodStateAccess::fll).force_set_freq(residual * (2 * M_PI) / VFO_RATE);
+    }
     static double error_hz(const dsp::demod::PI4DQPSK& demod) {
         return FllStateAccess::frequency(demod.*&DemodStateAccess::fll) * VFO_RATE / (2 * M_PI);
     }
@@ -457,13 +462,21 @@ int main(int argc, char** argv) {
         bool tracking = false;
         double last_locked = 0, last_dsp_reset = 0;
         double coarse_hz = 0;
-        auto reset_dsp = [&](double new_coarse_hz) {
+        int edge_blocks = 0;
+        auto reset_dsp = [&](double estimate) {
             clear_classification();
-            coarse_hz = new_coarse_hz;
+            coarse_hz = std::abs(estimate) < 3000 ? 0 :
+                std::clamp(estimate, -MAX_COARSE_HZ, MAX_COARSE_HZ);
+            edge_blocks = 0;
             vfo.setOffset(offset + coarse_hz);
             vfo.reset();
             chain.demod.reset();
-            chain.demod.setFllBandwidth(ACQUIRE_FLL_BW);
+            if (coarse_hz) {
+                double residual = std::clamp(estimate - coarse_hz,
+                    -MAX_RESIDUAL_SEED_HZ, MAX_RESIDUAL_SEED_HZ);
+                DemodStateAccess::seed_error_hz(chain.demod, residual);
+            }
+            chain.demod.setFllBandwidth(coarse_hz ? SEEDED_FLL_BW : ACQUIRE_FLL_BW);
             tracking = false;
             monitor.rx = {};
             monitor.rx.burst_cb_priv = &monitor.mac;
@@ -507,17 +520,29 @@ int main(int argc, char** argv) {
             }
             for (int i = 0; i < n; ++i) in[i] = {raw[2 * i] / 128.0f, raw[2 * i + 1] / 128.0f};
             int count = vfo.process(n, in, channel);
-            if (!synced() && monitor.seconds - std::max(last_locked, last_dsp_reset) > 1.0) {
-                reset_dsp(coarse_offset(channel, count, coarse_hz));
-                // These samples came through the previous VFO and filters.
-                continue;
+            bool retry = monitor.seconds - std::max(last_locked, last_dsp_reset) > 1.0;
+            if (!synced() && (coarse_hz == 0 || retry)) {
+                double estimate = coarse_offset(channel, count, coarse_hz);
+                // Three consecutive blocks requesting the full VFO correction in
+                // one direction justify shifting early (~41 ms at 2.4 MS/s).
+                // Otherwise give the fine loop its normal acquisition time.
+                if (estimate >= MAX_COARSE_HZ) edge_blocks = std::max(0, edge_blocks) + 1;
+                else if (estimate <= -MAX_COARSE_HZ) edge_blocks = std::min(0, edge_blocks) - 1;
+                else edge_blocks = 0;
+                if (retry || std::abs(edge_blocks) >= 3) {
+                    reset_dsp(estimate);
+                    continue; // This block came through the previous filters.
+                }
             }
             int nb = chain.process(count, channel, syms, dibits, bits);
             for (int off = 0; off < nb; off += 510) {
                 tetra_burst_sync_in(&monitor.rx, bits + off, std::min(510, nb - off));
                 if (monitor.classified && !synced()) clear_classification();
             }
-            if (synced()) last_locked = monitor.seconds;
+            if (synced()) {
+                last_locked = monitor.seconds;
+                edge_blocks = 0;
+            }
             monitor.frequency_error_hz = coarse_hz + DemodStateAccess::error_hz(chain.demod);
             if (synced() != tracking) {
                 tracking = synced();

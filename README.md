@@ -303,6 +303,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | badge | `r` | Redraw the badge's display | Clear the e-paper's ghosts with one slow, clean redraw. |
 | help | `ESC` / `q` | Close panel | Restore the retained parent panel, or return to the main view. Help keys do not nest help. |
 | help | `ENTER` | Close panel | Restore the retained parent panel, or return to the main view. |
+| help | `TAB` / `SHIFT-TAB` | Jump between help sections | Tab jumps to the next heading. Shift-Tab goes back. Both wrap around. |
 | survey | `b` / `d` / `LEFT` / `RIGHT` | Survey settings | b cycles bands; Left/Right choose a channel; d cycles dwell time. |
 | survey | `ENTER` | Start survey | Start a passive Wi-Fi scan using the selected settings. |
 | vtx | `s` | Scan / stop video | Scan 5.8 GHz presets, or stop the scan. |
@@ -477,6 +478,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | badge | `r` | Redraw the badge's display | Clear the e-paper's ghosts with one slow, clean redraw. |
 | help | `ESC` / `q` | Close panel | Restore the retained parent panel, or return to the main view. Help keys do not nest help. |
 | help | `ENTER` | Close panel | Restore the retained parent panel, or return to the main view. |
+| help | `TAB` / `SHIFT-TAB` | Jump between help sections | Tab jumps to the next heading. Shift-Tab goes back. Both wrap around. |
 | aircraft | `[` / `]` / `{` / `}` / `\` | Replay aircraft history | [ / ] move -/+10 seconds; { / } move -/+60 seconds; \ returns to live aircraft reports. |
 | aircraft | `SPACE` | Pause / resume reception | Pause or resume acquisition while inspecting this aircraft. |
 | aircraft | `LEFT` / `RIGHT` | Previous / next aircraft | Inspect the previous or next aircraft in the current ordering. |

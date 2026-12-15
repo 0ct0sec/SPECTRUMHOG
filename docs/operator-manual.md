@@ -1956,9 +1956,14 @@ acquisition hint appears only on the C5.
 Use the feature menu for actions that do not fit the bottom bar.
 
 Outside frequency entry, `h`, `?` and F1 open help for the current panel.
-Esc, `q` or Enter returns to that same panel and selection. Airband keeps its
-inline help: Tab pages it, and Esc/`q`/`L` ends listening. Tab still cycles modes
-in the main view.
+At 40×12 we give you four lines of help at a time. Press Shift-Tab from the
+first section to get straight to the notes. Tab jumps to the next section,
+Shift-Tab to the previous one. The top line tracks the section and, on wide
+screens, the column to read. PgUp and PgDn still move by a page.
+
+Esc, `q` or Enter returns to the same panel and selection. Airband keeps its
+inline help. Tab pages it, and Esc/`q`/`L` ends listening. Tab still cycles
+modes in the main view.
 
 The waterfall separator shows the level at the cursor, on the same relative
 dB scale as the axis, and the left edge of the waterfall is how far back the

@@ -251,7 +251,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, BLE, WIFI | `F5` | Badger 2040 W badge | Show the e-paper badge's link, battery and settings; start or stop the link. |
 | All contexts | `F10` / `CTRL-C` | Quit from any context | Close the application, including from panels and frequency entry. |
 | All contexts | `CTRL-L` | Redraw screen | Repaint the terminal from any view; keep reception, selection and pending input. |
-| All contexts | `F9` | Next colour theme | Switch to the next colour theme (DOS cyan, Neon); the choice is kept for later sessions. |
+| All contexts | `F9` | Next colour theme | Switch to the next colour theme (DOS cyan, Neon, Grayscale); the choice is kept for later sessions. |
 | PANO, LIVE, BLE, WIFI | `/` / `F2` | Feature menu | Browse grouped controls for the active receiver. |
 | PANO, LIVE, BLE, WIFI | `TAB` | Next mode | Cycle panorama, live spectrum and BLE when supported. |
 | PANO, LIVE, BLE, WIFI | `7` | Aircraft unavailable | Aircraft reception needs AIO v2 RTL-SDR. |
@@ -407,7 +407,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA | `F5` | Badger 2040 W badge | Show the e-paper badge's link, battery and settings; start or stop the link. |
 | All contexts | `F10` / `CTRL-C` | Quit from any context | Close the application, including from panels and frequency entry. |
 | All contexts | `CTRL-L` | Redraw screen | Repaint the terminal from any view; keep reception, selection and pending input. |
-| All contexts | `F9` | Next colour theme | Switch to the next colour theme (DOS cyan, Neon); the choice is kept for later sessions. |
+| All contexts | `F9` | Next colour theme | Switch to the next colour theme (DOS cyan, Neon, Grayscale); the choice is kept for later sessions. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA | `/` / `F2` | Feature menu | Browse grouped controls for the active receiver. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA | `TAB` | Next mode | Cycle panorama, live spectrum and BLE when supported. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, features | `F7` | Find an action | Search the current receiver's menu by name, group, shortcut or description. |

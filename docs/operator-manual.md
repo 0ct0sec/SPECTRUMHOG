@@ -823,7 +823,11 @@ and age labels continue to advance while paused without adding samples.
 Resizing preserves the original history bins and acquisition times, including
 while a compact audio layout hides the plot. The cursor's level readout uses
 its source bin; the displayed bars retain the strongest signal in each screen
-column. Traces and the receding grid use solid, anti-aliased
+column. Each filled cell of a flat-spectrum bar takes the colour of its level
+on that theme's waterfall scale, from near the floor at the bottom of the
+column to the crest at the top. The history underneath uses the same scale.
+Peak hold stays a separate mark above the live bar. Isometric ridges stay
+level-coloured lines. Traces and the receding grid use solid, anti-aliased
 Sixel lines on supported terminals, through the same graphics path as the
 aircraft icons. Other terminals use solid sextant blocks. Click or drag the
 front frequency axis to tune; the wheel and keyboard tuning still work.
@@ -1938,17 +1942,20 @@ the badge's copies.
 
 | Theme | Look |
 | --- | --- |
-| DOS cyan (`dos-cyan`, the default) | The EGA cyan of DOS menus on a dark teal screen: black-on-cyan status bar and selection, cyan frames and spectrum, and dimmed accents that are easier on the eyes in a long session |
+| DOS cyan (`dos-cyan`, the default) | The EGA cyan of DOS menus on a dark teal screen: black-on-cyan status bar and selection, cyan frames, and dimmed accents that are easier on the eyes in a long session |
 | Neon (`neon`) | Saturated cyan, magenta, lime and yellow on near-black |
+| Grayscale (`grayscale`) | No hue. Near-black ground, light grey text, and black on light grey for the status bar, selection and cursor. Alerts are white and warnings the step under them. Altitude bands and map features stay separate greys; the legend still names the bands |
 
 F9 switches to the next theme from any view, panel or frequency entry, and
 repaints at once; reception is not interrupted. Like Ctrl-L and F10 it is
 listed in the keyboard help, not in the feature menu. A terminal session saves the choice in
 `~/.config/spectrumhog/theme` (under `$XDG_CONFIG_HOME` when that is set to
 an absolute path) and the next session starts with it. `--theme NAME` selects
-a theme for one run and leaves the saved choice alone. Both themes keep the
+a theme for one run and leaves the saved choice alone. DOS cyan and Neon keep the
 meaning of every colour: warnings stay orange, alerts red, the cursor and
-selected aircraft yellow, and the altitude bands keep their hues.
+selected aircraft yellow, and the altitude bands keep their hues. Grayscale
+keeps those roles and drops the hues. Flat spectrum columns use the theme's
+waterfall scale as a heatmap, as described under spectrum views.
 
 ### Feature menu and search
 

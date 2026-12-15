@@ -138,7 +138,16 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
             row = level_row(v)
             if y <= row < y + plot_h:
                 scr.cell(plot_x + i, row, "▔", theme.PEAK)
-    lut = theme.TRACE_LUT
+    # The column is a heatmap of this theme's waterfall scale: each filled
+    # cell takes the colour of the level it represents, the floor at the
+    # bottom and the crest at the top. The history under the plot uses the
+    # same table, so a colour means the same level in both.
+    lut = theme.WATERFALL
+    last = len(lut) - 1
+
+    def heat(level):
+        return lut[int(min(1.0, max(0.0, level)) * last)]
+
     for i in range(plot_w):
         v = values[i]
         if not np.isfinite(v):
@@ -146,11 +155,10 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
         lvl = min(1.0, max(0.0, (v - lo_db) / span))
         eighths = int(round(lvl * plot_h * 8))
         full, part = divmod(eighths, 8)
-        color = lut[int(lvl * (len(lut) - 1))]
         for k in range(full):
-            scr.cell(plot_x + i, y + plot_h - 1 - k, "█", color, theme.BG)
+            scr.cell(plot_x + i, y + plot_h - 1 - k, "█", heat(min(lvl, (k + 1) / plot_h)), theme.BG)
         if part:
-            scr.cell(plot_x + i, y + plot_h - 1 - full, theme.EIGHTHS[part], color, theme.BG)
+            scr.cell(plot_x + i, y + plot_h - 1 - full, theme.EIGHTHS[part], heat(lvl), theme.BG)
     valid_span = math.isfinite(f0) and math.isfinite(f1) and f1 > f0
     # delta reference, drawn before the cursor so the cursor wins a shared column
     reference_x = None

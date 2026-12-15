@@ -223,6 +223,30 @@ class WidgetTests(unittest.TestCase):
         self.assertEqual(len(set(rows)), len(rows))
         self.assertEqual(max(levels), -10)
 
+    def test_flat_spectrum_is_a_waterfall_heatmap_in_every_theme(self):
+        self.addCleanup(theme.apply, theme.DEFAULT)
+        for name in theme.NAMES:
+            with self.subTest(theme=name):
+                theme.apply(name)
+                lut = theme.WATERFALL
+                last = len(lut) - 1
+                full = self.screen(40, 14)
+                draw_spectrum(full, 0, 0, 40, 14, np.full(34, 0.0), -70, 0, 2400, 2520)
+                column = [full.cells[row][6] for row in range(12)]
+                expected = [lut[int((12 - row) / 12 * last)] for row in range(12)]
+                self.assertTrue(all(cell[0] == "█" for cell in column))
+                self.assertEqual([cell[1] for cell in column], expected)
+                self.assertEqual(expected[0], lut[-1])
+                self.assertNotEqual(expected[0], expected[-1])
+                half = self.screen(40, 14)
+                draw_spectrum(half, 0, 0, 40, 14, np.full(34, -35.0), -70, 0, 2400, 2520)
+                self.assertEqual(half.cells[6][6][:2], ("█", lut[int(0.5 * last)]))
+                self.assertNotEqual(half.cells[6][6][1], lut[-1])
+                self.assertTrue(all(cell[0] not in theme.EIGHTHS[1:] for cell in half.cells[0]))
+                floor = self.screen(40, 14)
+                draw_spectrum(floor, 0, 0, 40, 14, np.full(34, -70.0), -70, 0, 2400, 2520)
+                self.assertTrue(all(cell[0] not in theme.EIGHTHS[1:] for row in floor.cells[:12] for cell in row))
+
     def test_spectrum_grid_and_peak_use_the_live_bar_level_geometry(self):
         for height in (6, 8, 13, 21):
             with self.subTest(height=height):

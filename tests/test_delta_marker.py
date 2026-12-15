@@ -129,6 +129,16 @@ class DeltaMarkerTests(unittest.TestCase):
             self.app.spectrum_style = style
             self.assertIn("-106dB Δ+12.5kHz -26dB", self.text())
 
+    def test_sub_db_differences_round_consistently_in_both_headings(self):
+        self.seed_panorama("fm", {100.0: -105.8, 100.1125: -106})
+        self.app.handle_key("d")
+        self.app.state.centre_mhz = 100.1125
+        for size, reading in (((40, 12), "Δ+112.5kHz +0dB"), ((124, 27), "Δ +112.5 kHz +0 dB")):
+            self.app.scr.resize(size)
+            for style in ("flat", "isometric"):
+                self.app.spectrum_style = style
+                self.assertIn(reading, self.text())
+
     def test_isometric_view_and_compact_screens_draw_the_marker(self):
         s = self.app.state
         self.app.handle_key("d")

@@ -110,6 +110,19 @@ class FlatSpectrumTests(unittest.TestCase):
         self.assertIn("△", refused.dump_text())
         self.assertIn("▲", refused.dump_text())
 
+    def test_reference_keeps_its_axis_cell_beside_the_cursor_and_on_a_signal(self):
+        for native in (True, False):
+            for cursor, reference in ((100.5, 101.5), (84.5, 85.5), (117.5, 116.5)):
+                with self.subTest(native=native, cursor=cursor):
+                    scr = self.screen(native)
+                    draw_spectrum(scr, 0, 0, 40, 14, np.full(34, -60.), -80, 0, 84.5, 117.5,
+                                  cursor_mhz=cursor, reference_mhz=reference, frequency_digits=1,
+                                  marks=[reference], outline=True)
+                    axis = scr.dump_text().splitlines()[-2]
+                    self.assertEqual(axis[6 + int(cursor - 84.5)], "▲")
+                    self.assertEqual(axis[6 + int(reference - 84.5)], "△")
+                    self.assertIn(str(cursor), axis)
+
 
 if __name__ == "__main__":
     unittest.main()

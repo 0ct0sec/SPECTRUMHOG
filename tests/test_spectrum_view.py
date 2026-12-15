@@ -463,6 +463,20 @@ class SpectrumViewTests(unittest.TestCase):
         self.assertIn("LoRa/ELRS?", axis)
         self.assertEqual(screen.cells[target[1]][axis.index("◆")][1], theme.ORANGE)
 
+    def test_adjacent_delta_marker_keeps_its_axis_cell_and_native_colour(self):
+        self.addCleanup(theme.apply, theme.current)
+        for name in theme.NAMES:
+            with self.subTest(theme=name):
+                theme.apply(name)
+                screen = self.screen()
+                screen.sixel, screen.cell_px = True, (8, 16)
+                # The 90-column view has 63 front columns, one MHz apart here.
+                target = draw_isometric(screen, 1, 1, 90, 20, np.full(128, -50), Waterfall(128),
+                                        -70, 0, 99, 161, cursor_mhz=130, reference_mhz=131)
+                axis = screen.dump_text().splitlines()[target[1]]
+                self.assertEqual(axis[target[0] + 31:target[0] + 33], "▲△")
+                self.assertIn(theme.REFERENCE, _Pixels(12, 12, screen.cell_px).raster.palette)
+
     def test_mid_db_label_appears_only_when_rows_allow(self):
         tall, short = self.screen(), self.screen(38, 6)
         draw_isometric(tall, 0, 0, 100, 24, np.full(32, -50), Waterfall(32), -70, -20, 99, 101, now=100)

@@ -1904,6 +1904,8 @@ a theme for one run and leaves the saved choice alone. Both themes keep the
 meaning of every colour: warnings stay orange, alerts red, the cursor and
 selected aircraft yellow, and the altitude bands keep their hues.
 
+### Feature menu and search
+
 Press `/` or F2 to open the feature menu. The first visit starts on the
 current workflow. Left/Right and Tab/Shift-Tab change groups. You can also
 click a group in the left column or, on a small screen, use the arrows
@@ -1918,8 +1920,9 @@ For example, `q` closes the menu. To quit from the menu, select Quit and
 press Enter, or use F10.
 
 Press F7 in the main view or menu to find an action across all available
-groups. Try `gain`, `log` or `F6`. Search matches names, descriptions and
-groups without regard to case. A one-letter shortcut keeps its case, so
+groups. Try `gain`, `log` or `F6`. Search matches the beginnings of words
+in action names, descriptions and groups. You can type `freq` for frequency.
+Words ignore case. A one-letter shortcut keeps its case, so
 `g` and `G` put different gain controls first. Up/Down selects a result.
 Enter runs it. While searching, `q` and `h` are letters. Use F1 for help,
 Backspace to correct a letter, Ctrl-U to clear the query and Esc to return.
@@ -1927,21 +1930,23 @@ You can also paste one line of up to 64 ASCII characters.
 
 | Group | Features |
 | --- | --- |
-| Spectrum | Panoramas, live spectrum and signal candidates |
+| Spectrum | Panoramas, live spectrum, signal candidates and AIO v2 span occupancy |
 | Wi-Fi | AC1200: run/configure a passive survey and inspect networks; with `--monitor`, listen continuously and inspect stations. C5: also compare FFT-derived channel occupancy |
-| Decoders (C5) | BLE advertisements and channel hopping; analog VTX video |
-| Audio (AIO) | FM/AM/NFM listening, volume, mute, station seek and voice squelch |
+| Decoders | BLE and analog video on supported receivers, TETRA on AIO v2 |
+| Audio (AIO) | FM, AM, NFM, USB, LSB and CW listening, volume, mute, station seek and voice squelch |
 | Aircraft (AIO) | ADS-B, airband listening, telemetry, sorting/filtering, map and history |
 | Receiver | Frequency, gain, acquisition settings for the current mode, and radio diagnostics |
 | Display | Spectrum style, peak hold, labels and dB range |
 | Session | Pause or resume, capture I/Q, read the event log, About (F4), Badger badge (F5), Meshtastic messages (F6), ELRS bench setup (F8), help and quit |
 
-Only controls that apply to the current radio and view appear in each group;
-empty groups are omitted. Mode launchers stay available in their task group.
-Browsing the menu sends no receiver commands. All existing direct shortcuts
-remain available; the top bar uses the same task groups, puts the active
-workflow first and highlights it when space allows. In the main view, menu,
-help, quit and the cursor frequency stay visible at every supported size.
+You see the groups and actions available for the current receiver and view.
+Browsing the menu sends no receiver commands.
+
+### Reading the header and status bars
+
+The top bar puts the active workflow first and highlights it when space
+allows. The main view keeps the menu, help, quit and cursor frequency
+visible at every supported size.
 The upper bar also shows the host battery percentage, instantaneous battery
 power in watts and a local 24-hour clock. `CHG` marks power flowing into the
 battery; discharging watts measure battery draw, not the receiver alone. `FULL`
@@ -1961,7 +1966,13 @@ the next action. Rate, FFT and averaging hints appear only in live mode.
 C5 continuous acquisition fixes FFT size and averaging, so those two controls
 appear only for snapshots; its sample rate remains adjustable. The continuous
 acquisition hint appears only on the C5.
-Use the feature menu for actions that do not fit the bottom bar.
+On a short screen without an audio plot, look just above the bottom border
+for any pause and tuning keys missing from the bar. On a narrow screen the
+receiver's current measurement takes priority over its firmware version.
+The mode and operating state keep their places in the title as extra details
+drop away.
+
+### Moving around help
 
 Use `h`, `?` or F1 for help in the current view. In search and the message
 editor use F1. Finish or cancel frequency entry before opening help.
@@ -1973,6 +1984,8 @@ screens, the column to read. PgUp and PgDn still move by a page.
 Esc, `q` or Enter returns to the same panel and selection. Airband keeps its
 inline help. Tab pages it, and Esc/`q`/`L` ends listening. Tab still cycles
 modes in the main view.
+
+### Reading the spectrum and waterfall
 
 The waterfall separator shows the level at the cursor, on the same relative
 dB scale as the axis, and the left edge of the waterfall is how far back the
@@ -2051,8 +2064,9 @@ The selected LED state is preserved across surveys and resets at board boot.
 
 ## Checks
 
-The UI usability audit records the compact-layout
-findings, implementation plan and offline validation.
+The terminal UI checks cover menu
+search, compact layouts and help navigation. The UI usability audit
+records the earlier findings and offline validation.
 
 The AC1200 integration record includes its
 interface and passive-scan checks.

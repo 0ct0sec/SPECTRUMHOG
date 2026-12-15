@@ -4,6 +4,8 @@ import math
 import time
 import unittest
 
+import numpy as np
+
 from hog import actions
 from hog.app import App
 from hog.radios import AC1200_PROFILE, AIOV2_PROFILE, C5_PROFILE
@@ -77,6 +79,27 @@ class LiveTriggerUiTests(unittest.TestCase):
         app.state.mode = "PANO"
         app.draw()
         self.assertIsNone(app.panel)
+
+    def test_wire_limits_bound_initial_level_home_edits_and_engine_commands(self):
+        for continuous, peak, low, high in ((False, 327.67, -327, 327), (True, 127.5, 0, 127)):
+            with self.subTest(continuous=continuous):
+                app = self.app()
+                s = app.state
+                s.continuous = continuous
+                shape = (2, 256) if continuous else (s.nfft,)
+                span = 10 if continuous else 80
+                with app.lock:
+                    app.engine._publish_live(np.full(shape, peak), 2437 - span / 2, 2437 + span / 2, time.monotonic())
+                self.send(app, "!")
+                self.assertEqual(app.panel.level, high)
+                self.send(app, *(["PGDN"] * 70))
+                self.assertEqual(app.panel.level, low)
+                self.send(app, "HOME", "PGUP", "ENTER")
+                self.assertEqual(s.trigger_db, high)
+                for bad in (low - 1, high + 1):
+                    app.engine._apply("trigger", (bad, s.live_measurement.key))
+                    self.assertIn("Trigger level must be", s.error)
+                    self.assertEqual(s.trigger_db, high)
 
     def test_live_only_and_isolated_from_entry_search_and_other_panels(self):
         for profile in (AC1200_PROFILE, C5_PROFILE, AIOV2_PROFILE):

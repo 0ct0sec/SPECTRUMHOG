@@ -163,7 +163,7 @@ def noise_floor_db(db) -> float:
     finite = finite[np.isfinite(finite)]
     if finite.size == 0:
         return float("nan")
-    return float(np.percentile(finite, FLOOR_PERCENTILE))
+    return float(np.percentile(finite, FLOOR_PERCENTILE, overwrite_input=True))
 
 
 class NoiseFloor:
@@ -190,7 +190,9 @@ class NoiseFloor:
         finite = finite[np.isfinite(finite)]
         if finite.size == 0 or not (f1 > f0):
             return float("nan")
-        p20 = float(np.percentile(finite, FLOOR_PERCENTILE))
+        # Boolean indexing above owns a private array. Partition it in
+        # place without reordering any acquired spectrum or retained row.
+        p20 = float(np.percentile(finite, FLOOR_PERCENTILE, overwrite_input=True))
         peak = float(finite.max())
         band = "2.4" if (f0 + f1) / 2.0 < 4000 else "5"
         key = (band, kind)
@@ -586,6 +588,8 @@ def _channel_slices(n, f0, f1, channels):
     bin_w = (f1 - f0) / n
     slices = []
     for number, centre, width in channels:
+        if centre + width / 2.0 < f0 or centre - width / 2.0 > f1:
+            continue
         a = int(np.searchsorted(freqs, centre - width / 2.0, side="left"))
         b = int(np.searchsorted(freqs, centre + width / 2.0, side="right"))
         minimum = max(3, 0.5 * width / bin_w)
@@ -606,16 +610,20 @@ def channel_powers(db, f0: float, f1: float, channels: Sequence, floor_db: Optio
     if not slices:
         return []
     finite = np.isfinite(work)
+    complete = finite.all()
     linear = 10.0 ** (np.clip(work, -300.0, 100.0) / 10.0)
     out = []
     for number, centre, width, a, b, minimum in slices:
-        valid = finite[a:b]
-        seg = work[a:b][valid]
-        # Missing bins are not measured bandwidth. A handful of surviving
-        # bins cannot stand in for a whole channel, even inside a wide span.
-        if seg.size < minimum:
-            continue
-        lin = float(np.mean(linear[a:b][valid]))
+        seg, powers = work[a:b], linear[a:b]
+        if not complete:
+            valid = finite[a:b]
+            seg = seg[valid]
+            # Missing bins are not measured bandwidth. A handful of surviving
+            # bins cannot stand in for a whole channel, even inside a wide span.
+            if seg.size < minimum:
+                continue
+            powers = powers[valid]
+        lin = float(powers.sum() / seg.size)
         power = float(np.log10(lin) * 10.0) if lin > 0 else float("nan")
         out.append(ChannelPower(
             number=int(number), mhz=float(centre), width_mhz=float(width),
@@ -633,7 +641,18 @@ def channel_busy_counts(rows, f0: float, f1: float, channels: Sequence, floor_db
     if not slices:
         return []
     finite = np.isfinite(work)
-    linear = np.where(finite, 10.0 ** (np.clip(work, -300.0, 100.0) / 10.0), 0.0)
+    linear = 10.0 ** (np.clip(work, -300.0, 100.0) / 10.0)
+    if finite.all() and len(work):
+        # Several channels can cover exactly the same 10 MHz receiver
+        # window. Reduce each distinct interval once, retaining the original
+        # row weights and the channel order from the plan.
+        busy = {}
+        for _, _, _, a, b, _ in slices:
+            if (a, b) not in busy:
+                powers = 10.0 * np.log10(linear[:, a:b].sum(axis=1) / (b - a))
+                busy[a, b] = int(np.count_nonzero(powers >= floor_db + SNR_DB))
+        return [(int(number), busy[a, b], len(work)) for number, _, _, a, b, _ in slices]
+    linear[~finite] = 0.0
     out = []
     for number, _, _, a, b, minimum in slices:
         counts = finite[:, a:b].sum(axis=1)

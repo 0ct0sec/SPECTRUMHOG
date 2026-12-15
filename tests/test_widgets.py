@@ -247,6 +247,24 @@ class WidgetTests(unittest.TestCase):
                 draw_spectrum(floor, 0, 0, 40, 14, np.full(34, -70.0), -70, 0, 2400, 2520)
                 self.assertTrue(all(cell[0] not in theme.EIGHTHS[1:] for row in floor.cells[:12] for cell in row))
 
+    def test_trace_outline_uses_native_pixels_or_a_cap_without_bridging_holes(self):
+        screen = self.screen(40, 14)
+        values = np.full(34, -35.)
+        values[10:20] = np.nan
+        screen.cell_px = (8, 16)
+        args = (screen, 0, 0, 40, 14, values, -70, 0, 2400, 2520)
+        draw_spectrum(*args, outline=True)
+        self.assertEqual(screen.cells[6][6][:3], ("▔", theme.TRACE, theme.WATERFALL[(len(theme.WATERFALL) - 1) // 2]))
+        self.assertNotEqual(screen.cells[6][21][1], theme.TRACE)
+        screen.sixel = True
+        draw_spectrum(*args, outline=True)
+        self.assertEqual(len(screen.images), 1)
+        # Mask both finite stretches. No part of the trace should remain.
+        screen.fill(6, 0, 10, 12, "X")
+        screen.fill(26, 0, 14, 12, "X")
+        screen.flush()
+        self.assertFalse(screen._shown)
+
     def test_spectrum_grid_and_peak_use_the_live_bar_level_geometry(self):
         for height in (6, 8, 13, 21):
             with self.subTest(height=height):

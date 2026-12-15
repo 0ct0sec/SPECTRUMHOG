@@ -12,7 +12,7 @@ from typing import Iterable, Optional, Sequence
 
 import numpy as np
 
-from . import logo, sixel, theme
+from . import graphics, logo, sixel, theme
 from .screen import Screen
 
 
@@ -84,23 +84,54 @@ def _resample_rows(clean, width):
     return out
 
 
+def _trace_line(scr, x, y, height, levels, guides):
+    """Outline the heatmap. A missing column breaks the line on both sides."""
+    if scr.sixel and scr.cell_px:
+        cw, ch = scr.cell_px
+        raster = graphics.Raster(len(levels) * cw, height * ch, graphics.shades([theme.TRACE]))
+        segments = []
+        previous = None
+        for i, level in enumerate(levels):
+            if level is None:
+                previous = None
+                continue
+            point = ((i + .5) * cw, .5 + (1 - level) * (height * ch - 1))
+            segments.append((*(previous or point), *point, theme.TRACE))
+            previous = point
+        raster.lines(segments, width=max(1.5, cw * .16))
+        if raster.draw(scr, x, y, scr.cell_px):
+            return
+    # A terminal can give a partial block only one ink. Keep its exact
+    # eighth-cell height. A full block can carry a hairline over its fill.
+    for i, level in enumerate(levels):
+        if level is None or x + i in guides:
+            continue
+        full, part = divmod(round(level * height * 8), 8)
+        if part:
+            scr.cell(x + i, y + height - full - 1, theme.EIGHTHS[part], theme.TRACE)
+        elif full:
+            row = y + height - full
+            if 0 <= row < scr.h and 0 <= x + i < scr.w:
+                scr.cell(x + i, row, "▔", theme.TRACE, scr.cells[row][x + i][1])
+
+
 def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarray,
                   lo_db: float, hi_db: float, f0: float, f1: float,
                   peak: Optional[np.ndarray] = None, cursor_mhz: Optional[float] = None,
                   markers: Iterable = (), label_fg=None, marks: Iterable = (), frequency_digits: int = 0,
                   priority_markers: Iterable = (), reference_mhz: Optional[float] = None,
-                  trigger_db: Optional[int] = None):
+                  trigger_db: Optional[int] = None, *, history_height=0, outline=False):
     """Bar spectrum inside the rectangle; values are per-column dB (len == w - 6).
 
-    Layout: 5-column dB axis on the left, one row of frequency labels at the
-    bottom, markers (text, mhz, colour) as flags above the trace. `marks` are
+    Leave history_height rows for a waterfall above the two-row frequency
+    axis. Markers (text, mhz, colour) sit above the trace. `marks` are
     detected-signal frequencies, drawn as diamonds on the axis. Priority
     markers reserve label space before channel-plan and survey flags. The
     delta reference, when inside the span, is a dotted line and an axis
     triangle; the cursor keeps the cell when both share a column."""
     axis_w = 6
     plot_x, plot_w = x + axis_w, w - axis_w
-    plot_h = h - 2
+    plot_h = h - 2 - history_height
     if plot_w < 8 or plot_h < 3:
         return
     if label_fg is None:
@@ -108,6 +139,10 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
     if not (math.isfinite(lo_db) and math.isfinite(hi_db) and hi_db > lo_db):
         lo_db, hi_db = -70.0, 0.0
     span = hi_db - lo_db
+    scr.fill(plot_x, y, plot_w, plot_h, bg=theme.PANEL_BG)
+    if plot_h >= 6:
+        for quarter in (1, 2, 3):
+            scr.vline(plot_x + round((plot_w - 1) * quarter / 4), y, plot_h, "·", theme.GRID)
 
     def level_row(value):
         level = min(1.0, max(0.0, (value - lo_db) / span))
@@ -145,30 +180,39 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
     lut = theme.WATERFALL
     last = len(lut) - 1
 
-    def heat(level):
-        return lut[int(min(1.0, max(0.0, level)) * last)]
-
+    heat = [lut[int((k + 1) / plot_h * last)] for k in range(plot_h)]
+    levels = []
     for i in range(plot_w):
         v = values[i]
         if not np.isfinite(v):
+            levels.append(None)
             continue
         lvl = min(1.0, max(0.0, (v - lo_db) / span))
+        levels.append(lvl)
         eighths = int(round(lvl * plot_h * 8))
         full, part = divmod(eighths, 8)
         for k in range(full):
-            scr.cell(plot_x + i, y + plot_h - 1 - k, "█", heat(min(lvl, (k + 1) / plot_h)), theme.BG)
+            ink = heat[k] if k + 1 < full or part else lut[int(lvl * last)]
+            scr.cell(plot_x + i, y + plot_h - 1 - k, "█", ink, theme.PANEL_BG)
         if part:
-            scr.cell(plot_x + i, y + plot_h - 1 - full, theme.EIGHTHS[part], heat(lvl), theme.BG)
+            scr.cell(plot_x + i, y + plot_h - 1 - full, theme.EIGHTHS[part], lut[int(lvl * last)], theme.PANEL_BG)
     valid_span = math.isfinite(f0) and math.isfinite(f1) and f1 > f0
+
+    def guide(column, glyph, ink):
+        if 0 <= column < scr.w:
+            for row in range(max(0, y), min(scr.h, y + plot_h)):
+                ch, fg, bg, _ = scr.cells[row][column]
+                if ch == "█":
+                    ch, bg = "│", fg  # keep the heat beneath a thin cursor
+                scr.cell(column, row, glyph if ch in " ·" else ch, ink, bg, True)
+
     # delta reference, drawn before the cursor so the cursor wins a shared column
     reference_x = None
     if (reference_mhz is not None and math.isfinite(reference_mhz) and valid_span
             and f0 <= reference_mhz <= f1):
         rx = plot_x + round((reference_mhz - f0) / (f1 - f0) * (plot_w - 1))
         if plot_x <= rx < plot_x + plot_w and 0 <= rx < scr.w:
-            for row in range(max(0, y), min(scr.h, y + plot_h)):
-                ch = scr.cells[row][rx][0]
-                scr.cell(rx, row, "┊" if ch in " ·" else ch, theme.REFERENCE, None, True)
+            guide(rx, "┊", theme.REFERENCE)
             reference_x = rx
     # cursor
     cursor_x = None
@@ -176,11 +220,10 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
     if valid_cursor and valid_span and f0 <= cursor_mhz <= f1:
         cx = plot_x + round((cursor_mhz - f0) / (f1 - f0) * (plot_w - 1))
         if plot_x <= cx < plot_x + plot_w:
-            if 0 <= cx < scr.w:
-                for row in range(max(0, y), min(scr.h, y + plot_h)):
-                    ch = scr.cells[row][cx][0]
-                    scr.cell(cx, row, "┆" if ch in " ·" else ch, theme.CURSOR, None, True)
+            guide(cx, "┆", theme.CURSOR)
             cursor_x = cx
+    if outline:
+        _trace_line(scr, plot_x, y, plot_h, levels, (cursor_x, reference_x))
     # Flags sit above the trace. A short plot keeps two rows of them; a flag
     # that would still collide is dropped rather than drawn over another one.
     nmark = 1 if plot_h < 8 else 2 if plot_h < 12 else 3
@@ -205,7 +248,7 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
     for lx, row, label, color, _ in flags:
         scr.put(lx, row, label, theme.BLACK, color, True, maxw=plot_x + plot_w - lx)
     # frequency axis
-    axis_y = y + plot_h
+    axis_y = y + h - 2
     scr.hline(plot_x, axis_y, plot_w, "─", theme.GRID)
     if valid_span:
         # Ticks sit on round frequencies and share the cursor's and markers'
@@ -371,9 +414,31 @@ class Waterfall:
             row[x + left:x + right] = [("▀", lut[a], lut[b], False) for a, b in zip(top, bottom)]
 
 
+def draw_receiver_frame(scr, title, state, activity="", highlight=False):
+    """Keep mode, running activity and receiver state in separate fields."""
+    scr.fill(0, 1, scr.w, 1, bg=theme.MENU_BG)
+    scr.cell(0, 1, "▐", theme.MENU_HOT)
+    scr.put(2, 1, title, theme.TITLE, bold=True)
+    x = len(title) + 4
+    right = scr.w - len(state) - 2
+    if activity and x + len(activity) + 3 <= right:
+        scr.cell(x, 1, "▶", theme.MENU_FG)
+        scr.put(x + 2, 1, activity, theme.MENU_FG)
+    if highlight:
+        scr.put(right - 1, 1, " " + state + " ", theme.SELECT_FG, theme.SELECT_BG, True)
+    else:
+        scr.put(right, 1, state, theme.VALUE, bold=True)
+    for column in (0, scr.w - 1):
+        scr.vline(column, 2, scr.h - 5, "║", theme.BORDER)
+    scr.hline(1, scr.h - 3, scr.w - 2, "═", theme.BORDER)
+    scr.cell(0, scr.h - 3, "╚", theme.BORDER)
+    scr.cell(scr.w - 1, scr.h - 3, "╝", theme.BORDER)
+
+
 def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=None, fg=None, hot=None,
                   right: str = "", right_fg=None, tail_items: Sequence[tuple] = (), gap: int = 2,
-                  active_key=None, right_options: Sequence = (), spare_options: Sequence = ()):
+                  active_key=None, right_options: Sequence = (), spare_options: Sequence = (),
+                  active_keys=()):
     """Paint (hotkey, label) pairs and return the set of keys that fit.
 
     `right` keeps a readout on the spare end of a wide bar. Items stop before
@@ -437,9 +502,12 @@ def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=None, fg=None,
             break
     right_width = sum(len(text) for text, _ in segments)
     for x, key, label in shown:
-        active = key == active_key
+        active = key == active_key or key in active_keys
         item_bg = theme.SELECT_BG if active else bg
         item_fg = theme.SELECT_FG if active else fg
+        if active and gap >= 2:
+            scr.cell(x - 1, y, " ", item_fg, item_bg)
+            scr.cell(x + len(key) + 1 + len(label), y, " ", item_fg, item_bg)
         scr.put(x, y, key, item_fg if active else hot, item_bg, True)
         scr.put(x + len(key), y, " " + label, item_fg, item_bg, active)
     x = scr.w - right_width - 1

@@ -10,6 +10,14 @@ survey terminal. Pick a peak on the waterfall and see what earned it a label.
 Listen to FM while a second radio finds the networks on the air. We have
 positively identified all three peaks on the hog's back. We drew the fuckers.
 
+| 2.4 GHz panorama | LIVE isometric history |
+| --- | --- |
+| ![Spectrum trace above the waterfall, with the strongest bin below](docs/warhog-sweep.png) | ![Live trace in front of seven seconds of history](docs/warhog-isometric.png) |
+
+Both screens show the C5 demo in the default WarHog theme. Press `V` to
+switch views. [Reading the spectrum](docs/operator-manual.md#flat-and-isometric-views)
+explains the cursor, peak and noise floor.
+
 ## Quick start
 
 On Debian, open a terminal at the repository root with Python 3.11 or later.
@@ -251,13 +259,13 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, BLE, WIFI | `F5` | Badger 2040 W badge | Show the e-paper badge's link, battery and settings; start or stop the link. |
 | All contexts | `F10` / `CTRL-C` | Quit from any context | Close the application, including from panels and frequency entry. |
 | All contexts | `CTRL-L` | Redraw screen | Repaint the terminal from any view; keep reception, selection and pending input. |
-| All contexts | `F9` | Next colour theme | Switch to the next colour theme (DOS cyan, Neon, Grayscale); the choice is kept for later sessions. |
+| All contexts | `F9` | Next colour theme | Switch to the next colour theme (WarHog, DOS cyan, Neon, Grayscale); the choice is kept for later sessions. |
 | PANO, LIVE, BLE, WIFI | `/` / `F2` | Feature menu | Browse grouped controls for the active receiver. |
 | PANO, LIVE, BLE, WIFI | `TAB` | Next mode | Cycle panorama, live spectrum and BLE when supported. |
 | PANO, LIVE, BLE, WIFI | `7` | Aircraft unavailable | Aircraft reception needs AIO v2 RTL-SDR. |
 | PANO, LIVE, BLE, WIFI, features | `F7` | Find an action | Search the current receiver's menu by name, group, shortcut or description. |
 | LIVE | `!` | Single-shot trigger | Freeze on the first new peak at or above a chosen dB level. Space disarms and toggles pause. The trigger checks source bins before peak hold. It saves no I/Q. Gaps between snapshots can hide short bursts. |
-| LIVE | `UP` / `DOWN` / `BACKSPACE` | Review paused traces | While paused, Up goes older, Down newer and Backspace returns to the latest trace. Click a peak on the bottom border to jump straight to it. |
+| LIVE | `UP` / `DOWN` / `BACKSPACE` | Review paused traces | While paused, Up goes older, Down newer and Backspace returns to the latest trace. Click a bar in the peak strip to jump to that trace. |
 | BLE | `LEFT` | Previous BLE channel | Lock to the previous advertising channel. |
 | BLE | `RIGHT` | Next BLE channel | Lock to the next advertising channel. |
 | BLE | `t` | Stop channel hopping | Toggle hopping across advertising channels 37-39. |
@@ -407,12 +415,12 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA | `F5` | Badger 2040 W badge | Show the e-paper badge's link, battery and settings; start or stop the link. |
 | All contexts | `F10` / `CTRL-C` | Quit from any context | Close the application, including from panels and frequency entry. |
 | All contexts | `CTRL-L` | Redraw screen | Repaint the terminal from any view; keep reception, selection and pending input. |
-| All contexts | `F9` | Next colour theme | Switch to the next colour theme (DOS cyan, Neon, Grayscale); the choice is kept for later sessions. |
+| All contexts | `F9` | Next colour theme | Switch to the next colour theme (WarHog, DOS cyan, Neon, Grayscale); the choice is kept for later sessions. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA | `/` / `F2` | Feature menu | Browse grouped controls for the active receiver. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA | `TAB` | Next mode | Cycle panorama, live spectrum and BLE when supported. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, features | `F7` | Find an action | Search the current receiver's menu by name, group, shortcut or description. |
 | LIVE | `!` | Single-shot trigger | Freeze on the first new peak at or above a chosen dB level. Space disarms and toggles pause. The trigger checks source bins before peak hold. It saves no I/Q. Gaps between snapshots can hide short bursts. |
-| LIVE | `UP` / `DOWN` / `BACKSPACE` | Review paused traces | While paused, Up goes older, Down newer and Backspace returns to the latest trace. Click a peak on the bottom border to jump straight to it. |
+| LIVE | `UP` / `DOWN` / `BACKSPACE` | Review paused traces | While paused, Up goes older, Down newer and Backspace returns to the latest trace. Click a bar in the peak strip to jump to that trace. |
 | LIVE, FM, NFM, AM, USB, LSB, CW | `b` | IF filter | Auto follows the sample rate. Audio stays at 1.2 MHz or wider. |
 | FM, NFM, AM, USB, LSB, CW, airband | `C` | Record audio | Write the audio to captures/*.wav; voice modes skip closed squelch. |
 | FM | `R` | RDS station data | Programme service, radiotext, type, clock and alternative frequencies. |

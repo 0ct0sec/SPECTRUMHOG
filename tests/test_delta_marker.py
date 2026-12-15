@@ -49,10 +49,13 @@ class DeltaMarkerTests(unittest.TestCase):
 
     def test_marker_follows_d_and_the_readout_shows_offset_and_level_difference(self):
         s = self.app.state
+        # Put the -20 dB reference at the ceiling regardless of plot height.
+        self.app.auto_range, self.app.hi_db = False, -20.0
         self.assertNotIn("Δ", self.text())
         self.app.handle_key("d")
         self.assertEqual(self.app._reference_mhz, 100.0)
         self.assertIn("delta marker at 100 MHz", self.app.toast)
+        self.app.toast = ""
         text = self.text()
         self.assertIn("100 MHz -20 dB  Δ +0 kHz +0 dB", text)
         self.assertNotIn("△", text)     # the cursor keeps a shared column

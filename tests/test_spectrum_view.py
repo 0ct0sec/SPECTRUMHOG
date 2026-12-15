@@ -139,6 +139,22 @@ class SpectrumViewTests(unittest.TestCase):
         screen.flush()
         self.assertEqual(screen._shown, [])
 
+    def test_front_fill_preserves_gaps_and_follows_the_waterfall(self):
+        for cell_px in (None, (8, 16)):
+            with self.subTest(cell_px=cell_px):
+                pixels = _Pixels(12, 12, cell_px)
+                values = np.array([-10.] * 4 + [np.nan] * 4 + [-10.] * 4)
+                _trace(pixels, values, 0, 11, 12, 11, -80, 80, color=theme.TRACE, fill=True)
+                if cell_px:
+                    levels = pixels.raster.levels
+                    self.assertFalse(levels[:, 20:28].any())
+                    self.assertEqual(pixels.raster.palette[levels[-4, 8] - 1], theme.WATERFALL[0])
+                    self.assertGreater(levels[22, 8], levels[-4, 8])
+                else:
+                    self.assertIsNone(pixels.rows[10][6])
+                    self.assertEqual(pixels.rows[11][2], theme.WATERFALL[0])
+                    self.assertIn(pixels.rows[5][2], theme.WATERFALL[1:])
+
     def test_native_lines_connect_between_samples_without_bridging_missing_bins(self):
         pixels = _Pixels(12, 12, (10, 22))
         _trace(pixels, [-60, -50, -40, -30, np.nan, np.nan, np.nan,

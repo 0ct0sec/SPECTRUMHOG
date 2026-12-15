@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 0ct0 <0ct0sec@users.noreply.github.com>
-"""Colour themes and DOS-style glyphs for the SPECTRUMHOG UI.
+"""Colour themes and terminal glyphs for the SPECTRUMHOG UI.
 
 The module attributes are the active palette: ``apply`` rebinds them, and
 ``theme.NAME`` read while drawing follows the selected theme. Nothing may
@@ -110,6 +110,38 @@ GRADIENTS = ("WATERFALL_STOPS", "TRACE_STOPS")
 
 NEON = {name: globals()[name] for name in COLOURS + GRADIENTS}
 
+# 0ct0sec/SGTWARHOG, Spectrum. The instrument uses the same dark glass,
+# warm ink and coral selection on every page. Keep the extra radio and
+# map roles distinct, including where a flag has black text on its ink.
+_GLASS = (16, 40, 41)
+_INK = (246, 242, 222)
+_CORAL = (255, 149, 115)
+_STEEL = (98, 133, 139)
+_ICE = (189, 214, 213)
+_HEAT = (
+    _GLASS, (16, 52, 57), (16, 68, 82), (24, 80, 98),
+    (24, 97, 123), (32, 113, 148), (74, 113, 148), (115, 117, 139),
+    (156, 117, 139), (197, 121, 131), (238, 125, 123), (238, 145, 123),
+    (238, 170, 131), (246, 190, 131), (246, 214, 139), (255, 238, 148),
+)
+WARHOG = dict(
+    BG=(0, 0, 0), PANEL_BG=(8, 20, 16), TEXT=_ICE, DIM=(157, 181, 181), GRID=(57, 80, 82),
+    CYAN=(131, 203, 208), MAGENTA=(215, 153, 182), PINK=(242, 130, 130),
+    LIME=(156, 211, 176), YELLOW=_HEAT[-1], ORANGE=_CORAL, BLUE=(128, 178, 210),
+    PURPLE=(178, 166, 204), WHITE=_INK, BLACK=(0, 0, 0), SHADOW=(38, 63, 65),
+    BORDER=_STEEL, TITLE=_INK, TRACE=_INK, PEAK=(172, 190, 189), CURSOR=_HEAT[-1],
+    REFERENCE=(245, 156, 179), LABEL=_ICE, VALUE=_INK, WARN=_CORAL, ALERT=(255, 94, 98),
+    GROUND=(135, 153, 155),
+    MENU_BG=_GLASS, MENU_FG=_ICE, MENU_HOT=_CORAL, STATUS_BG=(8, 20, 16), STATUS_FG=_ICE,
+    OVERLAY_BG=(8, 24, 25), OVERLAY_FG=_ICE, OVERLAY_BORDER=_STEEL, OVERLAY_TITLE=_INK,
+    SELECT_BG=_CORAL, SELECT_FG=(35, 18, 12),
+    MAP_BORDER=(49, 66, 68), MAP_RIVER=(34, 79, 99), MAP_LAKE=(39, 101, 126),
+    MAP_COAST=(76, 134, 152), MAP_WATER_LABEL=(104, 170, 189), MAP_TRAIL=(71, 102, 91),
+    MAP_COVERAGE=(64, 139, 120),
+    WATERFALL_STOPS=[(i / (len(_HEAT) - 1), colour) for i, colour in enumerate(_HEAT)],
+    TRACE_STOPS=[(0.0, _STEEL), (0.50, _ICE), (1.0, _INK)],
+)
+
 # The EGA cyan of DOS menus and dialogs on a dark teal screen. Bars and the
 # selection are black on cyan; every accent keeps its hue at a lower
 # saturation and brightness, so a long session is easy on the eyes.
@@ -185,8 +217,9 @@ GRAYSCALE = dict(
 )
 
 # The default comes first: F9 walks the themes in this order.
-DEFAULT = "dos-cyan"
-THEMES = {"dos-cyan": ("DOS cyan", DOS_CYAN), "neon": ("Neon", NEON), "grayscale": ("Grayscale", GRAYSCALE)}
+DEFAULT = "warhog"
+THEMES = {"warhog": ("WarHog", WARHOG), "dos-cyan": ("DOS cyan", DOS_CYAN),
+          "neon": ("Neon", NEON), "grayscale": ("Grayscale", GRAYSCALE)}
 NAMES = tuple(THEMES)
 current = DEFAULT
 _listeners = []

@@ -535,6 +535,18 @@ class AppTests(unittest.TestCase):
         self.assertEqual(app._read_key(0.1), ("mouse", 0, 10, 5, True))
         self.assertEqual(app._read_key(0), "q")
 
+    def test_busy_frames_can_finish_escape_and_split_arrows(self):
+        app = self.app()
+        read_fd, write_fd = os.pipe()
+        self.addCleanup(os.close, read_fd)
+        self.addCleanup(os.close, write_fd)
+        app.fd = read_fd
+        for suffix, key in ((b"", "ESC"), (b"[A", "UP")):
+            os.write(write_fd, b"\x1b")
+            self.assertIsNone(app._read_key(0))
+            os.write(write_fd, suffix)
+            self.assertEqual(app._read_key(0), key)
+
     def test_input_eof_requests_quit_even_during_an_escape_sequence(self):
         for pending in (b"", b"\x1b[", b"\x1b[<0;10;"):
             with self.subTest(pending=pending):

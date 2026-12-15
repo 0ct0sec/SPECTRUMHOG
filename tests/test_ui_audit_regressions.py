@@ -249,23 +249,23 @@ class TitleTests(AuditCase):
                     app._wifi_view = view
                     title = self.rows(app)[1]
                     self.assertIn(" %s " % name, title)
-                    self.assertIn(" HOPPING ", title)
+                    self.assertTrue(title.endswith(" HOPPING"), title)
                     self.assertNotIn("%s  HOPPING" % name, title)
         wide_app = self.app(size=(124, 27), many=False)
         wide = self.rows(wide_app)
         # However much room there is, the counts are said once, on the table's first row.
-        self.assertTrue(wide[1].rstrip("╗").rstrip().endswith("═ HOPPING ═"), wide[1])
+        self.assertTrue(wide[1].endswith(" HOPPING"), wide[1])
         self.assertNotIn("networks", wide[1])
         self.assertIn("Networks 3  Stations 3  Handshakes 2", wide[2])
         wide_app.state.survey_channel = 100
-        self.assertTrue(self.rows(wide_app)[1].rstrip("╗").rstrip().endswith("═ HOLD ═"))
+        self.assertTrue(self.rows(wide_app)[1].endswith(" HOLD"))
         scan = self.app(AC1200_PROFILE, size=(124, 27), many=False)
-        self.assertTrue(self.rows(scan)[1].rstrip("╗").rstrip().endswith("═ IDLE ═"))
+        self.assertTrue(self.rows(scan)[1].endswith(" IDLE"))
         self.assertIn("3 networks | scanned", self.rows(scan)[2])
         scan.state.survey_running = True
-        self.assertTrue(self.rows(scan)[1].rstrip("╗").rstrip().endswith("═ SCANNING ═"))
+        self.assertTrue(self.rows(scan)[1].endswith(" SCANNING"))
         scan.state.survey_running, scan.state.connected = False, False
-        self.assertTrue(self.rows(scan)[1].rstrip("╗").rstrip().endswith("═ OFFLINE ═"))
+        self.assertTrue(self.rows(scan)[1].endswith(" OFFLINE"))
 
     def test_a_border_cell_separates_title_and_badge(self):
         for width in range(24, 70):
@@ -288,7 +288,7 @@ class TitleTests(AuditCase):
         app.state.connected, app.state.gain_values, app.state.rf_gain_index = True, tuple(range(0, 500, 17)), 12
         app.gps_endpoint = None
         title = self.rows(app)[1]
-        self.assertRegex(title, r"ADS-B 1090 MHz ═+ auto 20\.4 dB ═╗")
+        self.assertRegex(title, r"ADS-B 1090 MHz  +auto 20\.4 dB$")
 
 
 class StatusRowTests(AuditCase):
@@ -397,7 +397,7 @@ class StatusRowTests(AuditCase):
     def test_title_preserves_panorama_and_gain_ahead_of_signal_count(self):
         app = ui_audit.make("aio/PANO", (40, 12))
         self.addCleanup(app.scr.out.close)
-        self.assertRegex(self.rows(app)[1], r"PANORAMA ═+ auto 20\.4 dB  peak ═╗")
+        self.assertRegex(self.rows(app)[1], r"PANORAMA  +auto 20\.4 dB  peak$")
         app.scr.resize((80, 24))
         self.assertIn("auto 20.4 dB  peak  2 sig", self.rows(app)[1])
 

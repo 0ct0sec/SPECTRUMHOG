@@ -795,7 +795,9 @@ the cursor reading shows the maximum held at that cursor frequency.
 
 After a hit or a manual pause with Space, the peak strip shows one bar
 per retained trace, oldest on the left. The height compares its peak with
-the other peaks in the strip. The diamond marks your selection. Press Up
+the other peaks in the strip. A dot marks a trace with no usable bins.
+You can still select it, and its peak reads `—`.
+The diamond marks your selection. Press Up
 for an older trace, Down for a newer one, or click or drag along the strip.
 Backspace jumps to the latest trace. Space resumes reception.
 
@@ -819,13 +821,18 @@ The title shows the band or tuned frequency. On a wide screen `SWEEP` or
 axis below them. The `HI` to `LO` strip, when it fits, shows the colour
 scale. Click or drag inside the plot to tune.
 
-`PEAK` gives the centre and level of the strongest bin in the displayed
+`PEAK` gives the centre and level of the strongest finite bin in the displayed
 trace. In PANORAMA, move the cursor off that peak. The reading beside
 `WATERFALL` follows you. `PEAK` still reports the loudest bin in the
 sweep. On wider screens `FLOOR` gives the estimated noise
 floor and `BIN` the width of one source bin. The last figure gives the
 peak's height above that floor. AIO v2 and MediaTek levels use uncalibrated
 dBFS. The C5 reports relative dB. A dash means no usable peak.
+
+On a narrow screen, both views keep the cursor level or the word
+`outside`. The top bar shows the frequency. An active delta reading
+takes priority over the held peak and the repeated frequency. Widen
+the terminal to see the span and additional readings together.
 
 Press uppercase `V` to switch between the flat spectrum/waterfall and an
 isometric spectrum history. The display names the active view and receiver

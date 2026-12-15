@@ -158,6 +158,20 @@ def bin_mhz(n: int, f0: float, f1: float) -> np.ndarray:
     return f0 + (np.arange(n) + 0.5) * step
 
 
+def source_peak(db, f0: float, f1: float) -> tuple[float, float] | None:
+    """Centre MHz and level of the strongest finite bin, first on ties."""
+    if db is None or not len(db) or not math.isfinite(f1 - f0) or f1 <= f0:
+        return None
+    index = int(np.argmax(db))
+    if not math.isfinite(db[index]):
+        # Only allocate a masked copy when a gap won the fast reduction.
+        index = int(np.argmax(np.where(np.isfinite(db), db, -np.inf)))
+        if not math.isfinite(db[index]):
+            return None
+    step = (f1 - f0) / len(db)
+    return f0 + (index + 0.5) * step, float(db[index])
+
+
 def noise_floor_db(db) -> float:
     finite = np.asarray(db, dtype=float)
     finite = finite[np.isfinite(finite)]

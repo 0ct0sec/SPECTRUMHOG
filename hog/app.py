@@ -2090,7 +2090,7 @@ class App(WorkspaceViews):
         # No clause boundary to return to: only a word cut in two goes.
         return left if text.endswith(" ") else left - len(text.rsplit(" ", 1)[-1])
 
-    def _draw_notice(self):
+    def _draw_notice(self, top=2):
         """Keep feedback visible without painting over a panel's controls."""
         if self.tune_entry is not None or not self.toast or time.monotonic() >= self.toast_until:
             return
@@ -2113,7 +2113,7 @@ class App(WorkspaceViews):
             return
         if len(wrapped) > len(lines):
             lines[-1] = lines[-1][:width - 3].rstrip() + "..."
-        for row, line in enumerate(lines, 2):
+        for row, line in enumerate(lines, top):
             text = " " + line + " "
             # Clear whole rows for wrapped feedback, so old plot/status text
             # cannot appear to be part of the message between its lines.
@@ -2123,7 +2123,7 @@ class App(WorkspaceViews):
             cut = self._notice_cut(row, left, len(text)) if len(lines) == 1 else left
             scr.fill(cut, row, left - cut, 1)
             scr.put(left, row, text, theme.BLACK, theme.YELLOW, True, maxw=scr.w - 4)
-        self._notice_bounds = (scr.cells, max(2, scr.w - 2 - len(text)), 2, len(text), len(lines))
+        self._notice_bounds = (scr.cells, max(2, scr.w - 2 - len(text)), top, len(text), len(lines))
 
     def draw(self):
         self._apply_resize()
@@ -2563,8 +2563,8 @@ class App(WorkspaceViews):
                 if peak_width < 40:
                     peak_width = 0
                     if connected and not err:
-                        mhz, level = review.peaks[review.index]
-                        left = "Peak %.6f MHz %+.2f %s" % (mhz, level, unit)
+                        peak = review.peaks[review.index]
+                        left = "Peak —" if peak is None else "Peak %.6f MHz %+.2f %s" % (*peak, unit)
                 self._review_target = review.draw(scr, peak_width)
             if peak_width:
                 spectrum_view.draw_peak(scr, spec, sf0, sf1, measurement, unit, peak_width)
@@ -2619,7 +2619,9 @@ class App(WorkspaceViews):
             self._refresh_overlay()
             if self.panel is not None:
                 self.panel.draw()
-        self._draw_notice()
+        # Leave the isometric cursor reading and history ages visible
+        # while confirming a marker change over the plot.
+        self._draw_notice(iy + 2 if self._plot is not None and self.spectrum_style == "isometric" else 2)
         if list_view and self.panel is None and self.tune_entry is None:
             self._workspace_pointer = (scr.cells, profile.key, mode, self._wifi_view)
         scr.flush()
@@ -2711,7 +2713,8 @@ class App(WorkspaceViews):
         history = self._review.history if self._review is not None and self._review.history is not None else self.wf
         if not isometric and data is not None:
             self._plot = (x + 6, y, plot_w, h, f0, f1)
-        readout = history_readout = ""
+        pk = peak if peak_hold else None
+        reference = self._reference_mhz
         if data is None:
             msg = waiting or ("waiting for the radio..." if connected else (err or "connecting to the radio..."))
             message_y, message_h = (y + 1, h - 1) if isometric else (y, spec_h)
@@ -2721,7 +2724,6 @@ class App(WorkspaceViews):
                 scr.put(x + max(1, (w - len(line)) // 2), top + offset, line, theme.DIM, maxw=w - 2)
             lo, hi = self.lo_db, self.hi_db
         else:
-            pk = peak if peak is not None and peak_hold else None
             lo, hi = self._range(data, pk)
             markers = []
             carrier_markers = []
@@ -2737,7 +2739,6 @@ class App(WorkspaceViews):
                     rssi = "%d" % a[2]
                     name = a[4][:max(0, 12 - len(rssi) - 1)]
                     markers.append(("%s %s" % (name, rssi) if name else rssi, a[1], bw_colour.get(a[3], theme.LIME)))
-            reference = self._reference_mhz
             if isometric:
                 self._plot = spectrum_view.draw_isometric(
                     scr, x, y + 1, w, h - 1, data, history, lo, hi, f0, f1,
@@ -2753,44 +2754,18 @@ class App(WorkspaceViews):
                                       frequency_digits=profile.frequency_digits,
                                       priority_markers=carrier_markers, reference_mhz=reference, trigger_db=trigger_db,
                                       history_height=wf_h + 1, outline=True)
-            if f1 > f0 and len(data) and f0 <= cursor <= f1:
-                # The displayed bars max-hold whole frequency intervals. The
-                # readout is the source bin at the cursor, not a nearby peak
-                # that happens to share its screen column.
-                i = spectrum_view.source_bin(len(data), (cursor - f0) / (f1 - f0))
-                if np.isfinite(data[i]):
-                    readout = "%s %+.0f dB" % (widgets.fmt_mhz(cursor, max(1, profile.frequency_digits)), data[i])
-                    if pk is not None and i < len(pk) and np.isfinite(pk[i]):
-                        readout += "  pk %+.0f" % pk[i]
-                    if reference is not None and f0 <= reference <= f1:
-                        # Cursor minus reference, both from live source bins.
-                        j = spectrum_view.source_bin(len(data), (reference - f0) / (f1 - f0))
-                        if np.isfinite(data[j]):
-                            readout += "  Δ %s %+.0f dB" % (widgets.fmt_delta(cursor - reference), data[i] - data[j])
-            elif f1 > f0 and not (f0 <= cursor <= f1):
-                readout = "%s outside" % widgets.fmt_mhz(cursor, max(1, profile.frequency_digits))
-            if isometric and f1 > f0 and f0 <= cursor <= f1:
-                # The strongest level the displayed history holds at the
-                # cursor's source bin, and how long ago it was acquired.
-                held = spectrum_view.cursor_history(history, (cursor - f0) / (f1 - f0), now)
-                if held is not None:
-                    history_readout = "history max %+.0f dB %s ago" % (held[0], spectrum_view.age_text(held[1]))
+        label, readout = spectrum_view.heading(
+            inner_width, mode, data, f0, f1, cursor, profile.frequency_digits, peak=pk,
+            reference=reference, history=history if isometric else None, now=now)
+        heading_y = y if isometric else wf_y - 1
+        if not isometric:
+            scr.fill(x, heading_y, inner_width, 1, bg=theme.MENU_BG)
+        scr.put(x, heading_y, label, theme.TITLE if isometric else theme.MENU_FG, bold=True, maxw=inner_width)
+        if readout:
+            scr.put(x + inner_width - len(readout) - 1, heading_y, readout, theme.VALUE, bold=not isometric)
         if isometric:
-            label = " ISOMETRIC | %s | V flat " % mode
-            scr.put(x, y, label, theme.TITLE, bold=True, maxw=w)
-            # The history readout is the first to go when the header is short.
-            for text in ("  ".join(part for part in (readout, history_readout) if part), readout):
-                if text and len(label) + len(text) + 2 <= w:
-                    scr.put(x + w - len(text) - 1, y, text, theme.VALUE)
-                    break
             return
-        # waterfall separator: span on the left, level at the cursor on the right
-        scr.fill(x, wf_y - 1, inner_width, 1, bg=theme.MENU_BG)
-        label = " WATERFALL  %s " % ("%g-%g MHz" % (f0, f1) if data is not None else "")
-        scr.put(x, wf_y - 1, label, theme.MENU_FG, bold=True, maxw=inner_width)
-        if readout and len(label) + len(readout) + 2 <= inner_width:
-            scr.put(x + inner_width - len(readout) - 1, wf_y - 1, readout, theme.VALUE, bold=True)
-        self._draw_bw_key(x, wf_y - 1, inner_width, label, readout, profile)
+        self._draw_bw_key(x, heading_y, inner_width, label, readout, profile)
         if wf_h > 0:
             history.draw(scr, x + 6, wf_y, plot_w, wf_h, lo, hi)
             if margin == 4:

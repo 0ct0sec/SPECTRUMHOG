@@ -80,6 +80,27 @@ class TraceReviewTests(unittest.TestCase):
         self.assertEqual(app._review.index, 1)
         self.assertTrue(app.engine.cmds.empty())
 
+    def test_missing_bins_keep_their_timeline_positions_and_never_report_a_false_peak(self):
+        app = self.app(trigger=False)
+        history = app.state.live_history
+        history[0].db[:3] = np.nan, np.inf, -np.inf
+        history[1].db[:] = np.nan
+        app._review = None
+        app.draw()
+        _, left, y = app._review_target
+        self.assertEqual(app.scr.cells[y][left + 1][0], "·")
+        for size in ((40, 12), (124, 27)):
+            app.scr.resize(size)
+            app.handle_key("BACKSPACE")
+            app.handle_key("UP")
+            app.draw()
+            self.assertIn("peak —", " ".join(app.scr.dump_text().lower().split()))
+            self.assertIn("◆", app.scr.dump_text().splitlines()[-3])
+            app.handle_key("UP")
+            app.draw()
+            self.assertIn("-48.00 dBFS", app.scr.dump_text())
+            self.assertFalse(np.isfinite(history[0].db[:3]).any())
+
     def test_review_ends_on_resume_retune_or_clear(self):
         for key in ("SPACE", "RIGHT", "x"):
             with self.subTest(key=key):

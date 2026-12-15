@@ -93,6 +93,42 @@ class DeltaMarkerTests(unittest.TestCase):
         self.assertNotIn("△", text)
         self.assertEqual(self.app._reference_mhz, 100.0)
 
+    def test_short_headings_fit_the_delta_before_the_held_peak(self):
+        s = self.app.state
+        s.pano_peak = np.full_like(s.pano, -10)
+        self.app.handle_key("d")
+        s.centre_mhz = 100.6
+        for size in ((40, 12), (60, 16), (80, 24)):
+            self.app.scr.resize(size)
+            for style, title in (("flat", "WATERFALL"), ("isometric", "ISOMETRIC")):
+                with self.subTest(size=size, style=style):
+                    self.app.spectrum_style = style
+                    text = self.text()
+                    self.assertIn("delta marker at 100 MHz", text)
+                    heading = next(line for line in text.splitlines() if title in line)
+                    self.assertIn("-35 dB", heading)
+                    self.assertIn("Δ +600 kHz -15 dB", heading)
+                    if size[0] >= 80:
+                        self.assertIn("100.6 MHz -35 dB  pk -10", heading)
+
+    def test_outside_span_is_visible_at_minimum_width(self):
+        self.app.scr.resize((40, 12))
+        self.app.state.centre_mhz = 125.0
+        for style in ("flat", "isometric"):
+            self.app.spectrum_style = style
+            text = self.text()
+            self.assertIn("outside", text)
+            self.assertIn("▶", text)
+
+    def test_fractional_delta_fits_beside_a_weak_signal(self):
+        self.seed_panorama("fm", {100.0: -80, 100.0125: -106})
+        self.app.scr.resize((40, 12))
+        self.app.handle_key("d")
+        self.app.state.centre_mhz = 100.0125
+        for style in ("flat", "isometric"):
+            self.app.spectrum_style = style
+            self.assertIn("-106dB Δ+12.5kHz -26dB", self.text())
+
     def test_isometric_view_and_compact_screens_draw_the_marker(self):
         s = self.app.state
         self.app.handle_key("d")

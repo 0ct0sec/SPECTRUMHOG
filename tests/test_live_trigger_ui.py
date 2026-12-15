@@ -101,6 +101,20 @@ class LiveTriggerUiTests(unittest.TestCase):
                     self.assertIn("Trigger level must be", s.error)
                     self.assertEqual(s.trigger_db, high)
 
+    def test_trigger_waits_for_a_finite_peak_and_home_ignores_gaps(self):
+        app = self.app()
+        db = app.state.live_history[-1].db
+        db[:] = np.nan
+        self.assertIn("Waiting for a LIVE spectrum", self.send(app, "!"))
+        self.send(app, "HOME", "ENTER")
+        self.assertIsNone(app.state.trigger_db)
+        db[24] = -32
+        self.assertIn("Peak -32.0 dB", self.send(app))
+        self.assertEqual(app.panel.level, -29)
+        db[24] = np.inf
+        self.send(app, "HOME")
+        self.assertIsNone(app.state.trigger_db)
+
     def test_live_only_and_isolated_from_entry_search_and_other_panels(self):
         for profile in (AC1200_PROFILE, C5_PROFILE, AIOV2_PROFILE):
             for mode in profile.modes:

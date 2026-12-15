@@ -7,8 +7,8 @@ import time
 
 import numpy as np
 
-from . import graphics, theme
-from .widgets import Waterfall, axis_ticks, fmt_mhz, resample_max
+from . import graphics, measure, theme
+from .widgets import Waterfall, axis_ticks, fmt_delta, fmt_mhz, resample_max
 
 _SUBCOLS, _SUBROWS = 2, 3
 _HISTORY_ROWS = 64
@@ -22,18 +22,13 @@ def draw_peak(scr, data, f0, f1, measurement, unit, width):
     y = scr.h - 3
     scr.fill(0, y, width, 1, bg=theme.MENU_BG)
     scr.put(1, y, "PEAK", theme.MENU_HOT, bold=True)
-    if data is None or not len(data) or not math.isfinite(f1 - f0) or f1 <= f0:
+    peak = measure.source_peak(data, f0, f1)
+    if peak is None:
         scr.put(7, y, "—", theme.MENU_FG)
         return
-    index = int(np.argmax(data))
-    if not math.isfinite(data[index]):
-        index = int(np.argmax(np.where(np.isfinite(data), data, -np.inf)))
-        if not math.isfinite(data[index]):
-            scr.put(7, y, "—", theme.MENU_FG)
-            return
+    mhz, level = peak
     step = (f1 - f0) / len(data)
-    level = float(data[index])
-    fields = [("%.6f MHz" % (f0 + (index + 0.5) * step), True), ("%+.2f %s" % (level, unit), True)]
+    fields = [("%.6f MHz" % mhz, True), ("%+.2f %s" % (level, unit), True)]
     if measurement is not None and math.isfinite(measurement.floor_db):
         fields.append(("FLOOR %+.1f %s" % (measurement.floor_db, unit), False))
     fields.append(("BIN %.4g kHz" % (step * 1000), False))
@@ -99,19 +94,21 @@ class TraceReview:
     def draw(self, scr, start=0):
         """One clickable cell per trace beside the peak readout, oldest first."""
         y = scr.h - 3
-        levels = [peak[1] for peak in self.peaks]
-        high, low = max(levels), min(levels)
-        width = len(levels)
+        levels = [peak[1] for peak in self.peaks if peak is not None]
+        high, low = max(levels, default=0), min(levels, default=0)
+        width = len(self.peaks)
         label = " PEAKS " if scr.w - start >= width + 8 else " "
         left = start + (scr.w - start - width - len(label) - 1) // 2
         scr.fill(start, y, scr.w - start, 1, bg=theme.MENU_BG)
         scr.put(left, y, label, theme.MENU_FG, bold=True)
         left += len(label)
-        for i, level in enumerate(levels):
-            step = round(7 * (level - low) / max(1.0, high - low))
+        for i, peak in enumerate(self.peaks):
             if i == self.index:
                 scr.cell(left + i, y, "◆", theme.SELECT_FG, theme.SELECT_BG, True)
+            elif peak is None:
+                scr.cell(left + i, y, "·", theme.DIM, theme.BG)
             else:
+                step = round(7 * (peak[1] - low) / max(1.0, high - low))
                 scr.cell(left + i, y, "▁▂▃▄▅▆▇█"[step], theme.CYAN, theme.BG)
         return scr.cells, left, y
 
@@ -316,6 +313,59 @@ def cursor_history(history, fraction, now=None, rows=_HISTORY_ROWS):
         return None
     best = int(np.argmax(np.where(finite, column, -np.inf)))
     return float(column[best]), history.age_at(best, now)
+
+
+def heading(width, mode, data, f0, f1, cursor, digits, *, peak=None, reference=None, history=None, now=None):
+    """Fit whole cursor readings beside the waterfall or isometric title."""
+    isometric = history is not None
+    title = " ISOMETRIC | %s | V flat " % mode if isometric else " WATERFALL "
+    if data is None or not len(data) or not (math.isfinite(f1 - f0) and f1 > f0):
+        return title, ""
+
+    frequency = fmt_mhz(cursor, max(1, digits))
+    level = "outside"
+    hold = delta = compact = past = ""
+    if f0 <= cursor <= f1:
+        # A screen column can include a stronger neighbour. Read both
+        # markers from the source bins even when they share that column.
+        fraction = (cursor - f0) / (f1 - f0)
+        i = source_bin(len(data), fraction)
+        level = "—"
+        if math.isfinite(data[i]):
+            level = "%+.0f dB" % data[i]
+            if peak is not None and i < len(peak) and math.isfinite(peak[i]):
+                hold = "  pk %+.0f" % peak[i]
+            if reference is not None and f0 <= reference <= f1:
+                j = source_bin(len(data), (reference - f0) / (f1 - f0))
+                if math.isfinite(data[j]):
+                    offset = fmt_delta(cursor - reference)
+                    change = data[i] - data[j]
+                    delta = "  Δ %s %+.0f dB" % (offset, change)
+                    # Preserve fractional kHz even beside three-digit levels.
+                    compact = "%+.0fdB Δ%s %+.0fdB" % (data[i], offset.replace(" ", ""), change)
+        if isometric:
+            held = cursor_history(history, fraction, now)
+            if held is not None:
+                past = "  history max %+.0f dB %s ago" % (held[0], age_text(held[1]))
+
+    # The frequency already appears on the main bar. Preserve the level
+    # and an active delta before repeating it or showing optional maxima.
+    reading = frequency + " " + level
+    full = reading + hold + delta
+    if isometric:
+        titles = (title, " ISOMETRIC | %s " % mode, " ISOMETRIC ") if delta else (title,)
+    else:
+        titles = (" WATERFALL  %g-%g MHz " % (f0, f1), title)
+    if past and len(title) + len(full) + len(past) + 2 <= width:
+        return title, full + past
+    for text in (full, reading + delta, level + delta, compact, reading, level):
+        if not text:
+            continue
+        for label in titles:
+            # Each label already ends with a space. Keep the final cell free.
+            if len(label) + len(text) + 1 <= width:
+                return label, text
+    return title, ""
 
 
 def _levels(values, lo_db, span):

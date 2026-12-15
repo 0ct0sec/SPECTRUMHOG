@@ -872,12 +872,15 @@ Press `d` to set a **delta marker** at the cursor. The readout then reports
 the cursor's offset from the marker and the level difference between the two
 source bins, both live, so a modulation sideband, a channel spacing or the
 drop into an adjacent channel can be read directly: `Δ +600 kHz -15 dB`.
-The flat view draws the marker as a dotted line with `△` on the axis; the
-isometric view draws it on the front plane. `d` on the marker, or `D`
-anywhere, clears it; `d` elsewhere moves it. The marker stays through band
-and mode changes and is simply not reported while it lies outside the
-displayed span. It is available in both spectrum views, in the panorama and
-live modes, and on the spectrum shown beneath the audio modes.
+The flat view draws the marker as a dotted line. The isometric view
+draws it on the front plane. Both show `△` on the axis, even beside the
+cursor or at a detected peak. When both markers share a character cell,
+the cursor `▲` takes priority.
+
+Press `d` on the marker or `D` anywhere to clear it. Press `d` elsewhere
+to move it. The marker stays through band and mode changes. Its reading
+returns when the frequency comes back into view. You can use it in
+panorama, LIVE and the spectrum beneath the audio modes.
 
 ### FM broadcast audio
 

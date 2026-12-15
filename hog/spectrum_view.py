@@ -124,9 +124,10 @@ class _Pixels:
         if cell_px:
             self.sx, self.sy = cell_px[0] / _SUBCOLS, cell_px[1] / _SUBROWS
             self.stroke = max(1.5, cell_px[0] * .15)
-            # 28 inks at eight coverage steps leave space for the front
+            # 29 inks at eight coverage steps leave space for the front
             # trace's 16 fill bands in an indexed (255-colour) image.
-            strokes = graphics.shades((*theme.TRACE_LUT, theme.TRACE, theme.PEAK, theme.GRID, theme.CURSOR), steps=8)
+            strokes = graphics.shades((*theme.TRACE_LUT, theme.TRACE, theme.PEAK,
+                                       theme.GRID, theme.CURSOR, theme.REFERENCE), steps=8)
             palette = strokes + tuple(theme.WATERFALL[round(i * (len(theme.WATERFALL) - 1) / 15)]
                                       for i in range(16))
             self.fill_start = len(strokes) + 1
@@ -339,10 +340,12 @@ def heading(width, mode, data, f0, f1, cursor, digits, *, peak=None, reference=N
                 j = source_bin(len(data), (reference - f0) / (f1 - f0))
                 if math.isfinite(data[j]):
                     offset = fmt_delta(cursor - reference)
-                    change = data[i] - data[j]
-                    delta = "  Δ %s %+.0f dB" % (offset, change)
+                    # Round once to a signed integer so a slight drop
+                    # within the displayed resolution never reads "-0 dB".
+                    change = round(float(data[i]) - float(data[j]))
+                    delta = "  Δ %s %+d dB" % (offset, change)
                     # Preserve fractional kHz even beside three-digit levels.
-                    compact = "%+.0fdB Δ%s %+.0fdB" % (data[i], offset.replace(" ", ""), change)
+                    compact = "%+.0fdB Δ%s %+ddB" % (data[i], offset.replace(" ", ""), change)
         if isometric:
             held = cursor_history(history, fraction, now)
             if held is not None:
@@ -591,7 +594,9 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
             occupied.append((front + offset, front + offset + 1))
         if reference is not None:
             pos = front + round(reference * (columns - 1))
-            if all(pos + 1 < start or pos > stop for start, stop in occupied):
+            # Single-cell markers can sit side by side. Only a shared
+            # column gives the cursor priority over the reference.
+            if not occupied or pos != occupied[0][0]:
                 label(pos, h - 2, "△", theme.REFERENCE, True)
                 occupied.append((pos, pos + 1))
         for text, frequency, color in markers:

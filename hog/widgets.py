@@ -357,28 +357,37 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
                 scr.put(lx, axis_y + 1, lbl, label_fg, maxw=plot_x + plot_w - lx)
                 occupied_labels.append((lx, end))
     scr.put(x, axis_y + 1, "MHz", theme.DIM)
-    if reference_x is not None:
-        scr.cell(reference_x, axis_y, "△", theme.REFERENCE, None, True)
-    # Diamonds before the cursor label, so the cursor text keeps the axis cell.
+    # The operator's two markers take precedence over detected signals.
     if valid_span:
         for mhz in marks:
             if math.isfinite(mhz) and f0 <= mhz <= f1:
                 mx = plot_x + round((mhz - f0) / (f1 - f0) * (plot_w - 1))
                 scr.cell(mx, axis_y, "◆", theme.ORANGE, None, True)
+    if reference_x is not None:
+        scr.cell(reference_x, axis_y, "△", theme.REFERENCE, None, True)
     if cursor_x is not None:
         cx = cursor_x
-        left_room, right_room = cx - plot_x, plot_x + plot_w - 1 - cx
+        # Try beside the cursor first. Near an edge the only space for
+        # a full reading may be just beyond the reference triangle.
+        end = plot_x + plot_w
+        gaps = [(cx + 1, end), (plot_x, cx)]
+        if reference_x is not None and reference_x > cx:
+            gaps[0] = (cx + 1, reference_x)
+            gaps.append((reference_x + 1, end))
+        elif reference_x is not None and reference_x < cx:
+            gaps[1] = (reference_x + 1, cx)
+            gaps.append((plot_x, reference_x))
+        room = max(right - left for left, right in gaps)
         digits = frequency_digits
         text = fmt_mhz(cursor_mhz, digits).removesuffix(" MHz")
-        while len(text) > max(left_room, right_room) and digits:
+        while len(text) > room and digits:
             digits -= 1
             text = fmt_mhz(cursor_mhz, digits).removesuffix(" MHz")
-        # Keep the arrow on its frequency even when the readout must move to
-        # its left. A compact plot may omit a label that cannot fit either side.
-        if len(text) <= right_room:
-            scr.put(cx + 1, axis_y, text, theme.BLACK, theme.CURSOR, True)
-        elif len(text) <= left_room:
-            scr.put(cx - len(text), axis_y, text, theme.BLACK, theme.CURSOR, True)
+        for left, right in gaps:
+            if len(text) <= right - left:
+                start = left if left > cx else right - len(text)
+                scr.put(start, axis_y, text, theme.BLACK, theme.CURSOR, True)
+                break
         scr.cell(cx, axis_y, "▲", theme.BLACK, theme.CURSOR, True)
     elif valid_span and cursor_mhz is not None and math.isfinite(cursor_mhz):
         # Off this span: mark the edge the cursor is past. The level at that

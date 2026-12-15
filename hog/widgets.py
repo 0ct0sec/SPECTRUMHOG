@@ -354,7 +354,7 @@ class Waterfall:
 def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=None, fg=None, hot=None,
                   right: str = "", right_fg=None, tail_items: Sequence[tuple] = (), gap: int = 2,
                   active_key=None, right_options: Sequence = (), spare_options: Sequence = ()):
-    """DOS-style key bar: (hotkey, label) pairs, hotkeys highlighted.
+    """Paint (hotkey, label) pairs and return the set of keys that fit.
 
     `right` keeps a readout on the spare end of a wide bar. Items stop before
     they would run into it. `tail_items` reserve room for essential shortcuts
@@ -426,6 +426,7 @@ def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=None, fg=None,
     for text, colour in segments:
         scr.put(x, y, text, colour, bg, True, maxw=len(text))
         x += len(text)
+    return {key for _, key, _ in shown}
 
 
 def draw_status_bar(scr: Screen, y: int, left: str, right: str = "", bg=None, fg=None):

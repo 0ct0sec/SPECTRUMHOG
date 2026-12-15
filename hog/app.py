@@ -2523,7 +2523,20 @@ class App(WorkspaceViews):
                 muted=fm_muted, ble_hop=ble_hop, continuous=continuous, recording=recording,
                 wifi_enabled=wifi_enabled, receiver_profiles=receiver_profiles, profile=profile,
                 wifi_view=self._wifi_view, survey_channel=survey_channel)
-        widgets.draw_menu_bar(scr, scr.h - 1, keys, theme.MENU_BG, theme.MENU_FG, theme.CYAN)
+        shown = widgets.draw_menu_bar(scr, scr.h - 1, keys, theme.MENU_BG, theme.MENU_FG, theme.CYAN)
+        if mode in AUDIO_MODES and not show_spectrum and self.panel is None and self.tune_entry is None:
+            # Compact audio leaves two rows below the status. Keep one blank
+            # and continue the footer with missing pause and tuning controls.
+            x, y = 2, scr.h - 4
+            for key, label in keys:
+                if key not in ("Space", "←→", "f") or key in shown:
+                    continue
+                end = x + len(key) + 1 + len(label)
+                if end > scr.w - 2:
+                    break
+                scr.put(x, y, key, theme.CYAN, bold=True)
+                scr.put(x + len(key) + 1, y, label, theme.TEXT)
+                x = end + 2
         if self.tune_entry is not None:
             t = " tune %s MHz " % widgets.frequency_entry(self.tune_entry, self.tune_cursor)
             scr.put(max(2, scr.w - 2 - len(t)), 2, t, theme.BLACK, theme.YELLOW, True, maxw=scr.w - 4)

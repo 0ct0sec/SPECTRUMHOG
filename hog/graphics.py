@@ -33,6 +33,30 @@ def shades(colors, steps=_STEPS):
         for color in colors for level in range(1, steps + 1)))
 
 
+@lru_cache(maxsize=2)
+def _palette_lookup(palette, background):
+    """Reuse coverage ramps across frames without retaining any canvases."""
+    inks = np.asarray(palette, dtype=float)
+
+    @lru_cache(maxsize=512)
+    def lookup(color):
+        targets = np.asarray([
+            [bg + (channel - bg) * level / _STEPS
+             for bg, channel in zip(background, color)]
+            for level in range(1, _STEPS + 1)])
+        indices = np.argmin(((targets[:, None] - inks) ** 2).sum(axis=2), axis=1) + 1
+        ramp = np.concatenate(([0], indices)).astype(np.uint8)
+        # Preserve stronger coverage where two pieces of the same line
+        # meet; drawing the next rounded cap must not dim the old one.
+        ranks = np.zeros(256, dtype=np.uint8)
+        for level, index in enumerate(ramp[1:], 1):
+            ranks[index] = level
+        ramp.flags.writeable = ranks.flags.writeable = False
+        return ramp, ranks
+
+    return lookup
+
+
 class Raster:
     """Transparent indexed canvas; coordinates locate native pixel edges.
 
@@ -47,25 +71,10 @@ class Raster:
         if width < 0 or height < 0:
             raise ValueError("Raster dimensions cannot be negative")
         self.levels = np.zeros((height, width), dtype=np.uint8)
-        self._palette = np.asarray(self.palette, dtype=float)
-        self._ramps = {}
+        self._lookup = _palette_lookup(self.palette, theme.BG)
 
     def _ramp(self, color):
-        color = tuple(color)
-        if color not in self._ramps:
-            targets = np.asarray([
-                [bg + (channel - bg) * level / _STEPS
-                 for bg, channel in zip(theme.BG, color)]
-                for level in range(1, _STEPS + 1)])
-            indices = np.argmin(((targets[:, None] - self._palette) ** 2).sum(axis=2), axis=1) + 1
-            ramp = np.concatenate(([0], indices)).astype(np.uint8)
-            # Preserve stronger coverage where two pieces of the same line
-            # meet; drawing the next rounded cap must not dim the old one.
-            ranks = np.zeros(256, dtype=np.uint8)
-            for level, index in enumerate(ramp[1:], 1):
-                ranks[index] = level
-            self._ramps[color] = ramp, ranks
-        return self._ramps[color]
+        return self._lookup(tuple(color))
 
     def line(self, x0, y0, x1, y1, color, width=1.5):
         if width <= 0 or not all(math.isfinite(value) for value in (x0, y0, x1, y1, width)):

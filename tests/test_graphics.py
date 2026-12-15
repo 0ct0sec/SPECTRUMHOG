@@ -32,6 +32,20 @@ class RasterTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             graphics.Raster(1, 1, [])
 
+    def test_half_coverage_follows_background_and_palette_across_frames(self):
+        palette = [(100, 0, 0), (150, 0, 0), (200, 0, 0)]
+
+        def half_pixel(background, colors):
+            with patch.object(theme, "BG", background):
+                frame = graphics.Raster(1, 1, colors)
+                frame.dot(0, .5, (200, 0, 0), width=1)
+                return int(frame.levels[0, 0])
+
+        self.assertEqual(half_pixel((0, 0, 0), palette), 1)
+        self.assertEqual(half_pixel((0, 0, 0), palette), 1)
+        self.assertEqual(half_pixel((100, 0, 0), palette), 2)
+        self.assertEqual(half_pixel((100, 0, 0), palette[1:]), 1)
+
     def test_clipped_lines_are_continuous_and_have_antialiased_edges(self):
         for endpoints in ((-10000.25, 3.5, 10000.25, 26.5),
                           (2.5, -10000.25, 37.5, 10000.25),

@@ -33,6 +33,21 @@ class SampleConversionTests(unittest.TestCase):
 
 
 class MixerTests(unittest.TestCase):
+    def test_strided_blocks_and_repeated_retunes_preserve_phase(self):
+        mixer = fm._Mixer(fm.SAMPLE_RATE, 250_000)
+        phase = 0.0
+        for i, (offset, count) in enumerate(((250_000, 13), (250_000, 484), (-600.75, 512),
+                                             (32.125, 513), (0, 2048), (250_000, 1025))):
+            if i >= 2:
+                mixer.retune(offset)
+            samples = np.ones(2 * count, dtype=np.complex64)
+            mixer.process(samples[::2])
+            step = -2 * np.pi * offset / fm.SAMPLE_RATE
+            expected = np.exp(1j * (phase + step * np.arange(count)))
+            np.testing.assert_allclose(samples[::2], expected, atol=1e-7)
+            np.testing.assert_equal(samples[1::2], 1)
+            phase += count * step
+
     def test_translation_matches_phase_rotation_across_uneven_chunks(self):
         rng = np.random.default_rng(91)
         samples = (rng.normal(size=fm.BLOCK_SAMPLES + 421)

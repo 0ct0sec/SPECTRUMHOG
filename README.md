@@ -358,7 +358,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA | `0` | CW | Listen to CW with the dial carrier as a 700 Hz tone in a 500 Hz filter; requires aplay. Tunes 0.35-1740 MHz, except 28.8 up to 29.05 MHz. The 250 kHz LO offset stays on one HF path. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, TETRA, airband | `-` | Volume down | Lower audio playback volume by ten percent. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, TETRA, airband | `+` / `=` | Volume up | Raise audio playback volume by ten percent. |
-| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, TETRA, airband | `m` | Mute audio | Toggle audio playback muting. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, TETRA, airband | `m` | Mute audio | Mute or unmute audio playback. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA | `j` | Seek previous station | Search downward for an FM broadcast candidate. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA | `k` | Seek next station | Search upward for an FM broadcast candidate. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, TETRA | `ESC` | Stop station seek | Stop the current FM broadcast search. |

@@ -1842,7 +1842,9 @@ class LinkTests(unittest.TestCase):
         hal, badge = self.badge()
         hal.supply = round(3.92 / bp.SUPPLY_STEP_V)
         self.assertTrue(self.wait(lambda: self.head.link.get("supply") == 196))    # with a picture or a ping's answer
-        self.assertTrue(self.wait(lambda: find(bc.unpack(hal.shown[-1][0]), "badge 78%  hog 70%  12:34", 1, True, bc.BITMAP6) >= 0))
+        # The greeting can deliver the supply before the first picture.
+        self.assertTrue(self.wait(lambda: hal.shown and find(
+            bc.unpack(hal.shown[-1][0]), "badge 78%  hog 70%  12:34", 1, True, bc.BITMAP6) >= 0))
         # The reading wanders; the level only falls while a battery feeds the badge ...
         shown = len(hal.shown)
         hal.supply = 198

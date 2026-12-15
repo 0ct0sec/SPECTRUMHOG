@@ -20,6 +20,7 @@ from hog.radios import AC1200_MONITOR_PROFILE, AC1200_PROFILE, AIOV2_PROFILE, C5
 from hog.screen import Screen
 from hog.workspace_views import fit_clauses, fit_text, fit_variants, label_rows
 import tests.test_ac1200_workspace_ui as workspace
+from tools import ui_audit
 
 LONG = ("02:aa:bb:cc:00:03", 2412, -44.0, 40, "Extremely Long Guest Network Name 5G!")
 
@@ -357,13 +358,57 @@ class StatusRowTests(AuditCase):
                          ["one clause", "that is far", "too long"])
         self.assertEqual(widgets.pack_clauses("", 10), [""])
 
+    def test_title_preserves_panorama_and_gain_ahead_of_signal_count(self):
+        app = ui_audit.make("aio/PANO", (40, 12))
+        self.addCleanup(app.scr.out.close)
+        self.assertRegex(self.rows(app)[1], r"PANORAMA ═+ auto 20\.4 dB  peak ═╗")
+        app.scr.resize((80, 24))
+        self.assertIn("auto 20.4 dB  peak  2 sig", self.rows(app)[1])
+
+    def test_chirp_summary_yields_to_the_mode_and_state(self):
+        app = ui_audit.make("mt/PANO", (40, 12))
+        self.addCleanup(app.scr.out.close)
+        app.state.lora = dict(chirps=12, channels=10, sf=7, hopping=True, last=time.time())
+        for width in (40, 60, 80, 124):
+            app.scr.resize((width, 12))
+            title = self.rows(app)[1]
+            self.assertIn("PANORAMA", title)
+            self.assertIn("SNAPSHOT", title)
+            self.assertEqual("LoRa" in title, width == 124)
+            self.assertNotIn("..", title)
+
+    def test_long_recording_keeps_its_timer_and_mode_while_paused(self):
+        app = self.voice((40, 12))
+        s = app.state
+        s.fm_volume, s.audio_record, s.audio_record_seconds = 1.0, True, 36601
+        for paused, state in ((False, "volume 100%"), (True, "PAUSED")):
+            s.paused = paused
+            title = self.rows(app)[1]
+            self.assertIn("NFM", title)
+            self.assertIn(state + "  REC 10:10:01", title)
+            self.assertNotIn("..", title)
+
     def test_status_bar_drops_the_firmware_field_whole(self):
         app = App(lambda: None, headless=True, size=(40, 12))
         self.addCleanup(app.scr.out.close)
         app.state.connected, app.state.device, app.state.fw = True, "ESP32-C5 on /dev/ttyACM0", "hog 0.2.0 xiao-esp32c5"
-        self.assertEqual(self.rows(app)[-2].strip(), "ESP32-C5 on /dev/ttyACM0")
+        app.state.sweeps_per_s = 3.2
+        self.assertEqual(self.rows(app)[-2].strip(), "ESP32-C5 on /dev/ttyACM0  3.2 sweeps/s")
         app.scr.resize((124, 27))
         self.assertIn("ESP32-C5 on /dev/ttyACM0 │ hog 0.2.0 xiao-esp32c5", self.rows(app)[-2])
+
+    def test_short_status_keeps_source_and_measurement_without_hiding_errors_or_handoffs(self):
+        app = ui_audit.make("c5/LIVE", (40, 12))
+        self.addCleanup(app.scr.out.close)
+        s = app.state
+        self.assertRegex(self.rows(app)[-2], r"Fixture receiver +25 fps$")
+        s.device, s.fw = "DEMO on demo", "hog demo xiao-esp32c5"
+        self.assertRegex(self.rows(app)[-2], r"DEMO on demo +25 fps$")
+        s.connected, s.error = False, "Device unavailable, reconnecting now"
+        self.assertEqual(self.rows(app)[-2].strip(), s.error)
+        s.receiver_profiles = (C5_PROFILE, AIOV2_PROFILE)
+        s.receiver_status = "switching to aiov2"
+        self.assertIn(s.receiver_status, self.rows(app)[-2])
 
 
 class AircraftRowTests(AuditCase):

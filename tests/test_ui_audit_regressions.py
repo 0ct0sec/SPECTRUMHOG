@@ -352,6 +352,42 @@ class StatusRowTests(AuditCase):
         self.assertEqual(rows, ["SQL 8 dB OPEN | Listening", "estimated SNR 18.4 dB",
                                 "AFC -0.42 kHz | NR on", "CTCSS 88.5 Hz"])
 
+    def test_compact_audio_shows_tuning_and_pause_once_across_footer_breakpoints(self):
+        for mode, step in (("FM", "100kHz"), ("AM", "6.25kHz"), ("NFM", "6.25kHz"),
+                           ("USB", "1kHz"), ("LSB", "1kHz"), ("CW", "1kHz")):
+            app = ui_audit.make("aio/" + mode, (40, 12))
+            self.addCleanup(app.scr.out.close)
+            for width in (40, 54, 64, 80):
+                app.scr.resize((width, 12))
+                for paused in (False, True):
+                    with self.subTest(mode=mode, width=width, paused=paused):
+                        app.state.paused = app.state.audio_record = app.state.fm_muted = paused
+                        rows = self.rows(app)
+                        hints = rows[-4] + rows[-1]
+                        for hint in ("Space resume" if paused else "Space pause", "←→ " + step, "f MHz"):
+                            self.assertEqual(hints.count(hint), 1, hints)
+                        self.assertEqual((rows[-4][0], rows[-4][-1]), ("║", "║"))
+                        if width == 40:
+                            self.assertIn("f MHz", rows[-4])
+                        if width == 80:
+                            self.assertFalse(rows[-4].strip("║ "))
+
+    def test_compact_hints_yield_to_the_editor_panel_and_restored_plot(self):
+        app = self.voice((40, 12))
+        self.open_squelch(app)
+        self.assertIn("Space pause", self.footer(app))
+        app.handle_key("f")
+        self.assertIn("Enter tune", self.rows(app)[-1])
+        self.assertNotIn("Space pause", self.footer(app))
+        app.handle_key("ESC")
+        app.open_overlay("log")
+        self.assertNotIn("Space pause", "\n".join(self.rows(app)))
+        app.handle_key("ESC")
+        self.assertIn("Space pause", self.footer(app))
+        app.scr.resize((40, 24))
+        self.assertNotIn("Space pause", self.footer(app))
+        self.assertIsNotNone(app._plot)
+
     def test_pack_clauses(self):
         self.assertEqual(widgets.pack_clauses("a | bb | ccc", 6), ["a | bb", "ccc"])
         self.assertEqual(widgets.pack_clauses("one clause that is far too long", 12),

@@ -76,7 +76,8 @@ class TraceReview:
 class _Pixels:
     def __init__(self, width, height, cell_px=None):
         self.width, self.height = width, height
-        self.rows = [[None] * width for _ in range(height)]
+        self.rows = None if cell_px else [[None] * width for _ in range(height)]
+        self._fallback = []
         self.priority = set()   # annotation pixels that keep their cell's ink
         self.cell_px = cell_px
         self.raster = None
@@ -93,6 +94,8 @@ class _Pixels:
     def dot(self, x, y, color, priority=False):
         if self.raster is not None:
             self.raster.dot(*self._native(x, y), color, width=self.stroke)
+            self._fallback.append((_Pixels.dot, (x, y, color, priority)))
+            return
         self._dot(x, y, color, priority)
 
     def _dot(self, x, y, color, priority=False):
@@ -108,6 +111,8 @@ class _Pixels:
         """Draw a segment; `priority` ink wins its glyph cell over brighter traces."""
         if self.raster is not None:
             self.raster.line(*self._native(x0, y0), *self._native(x1, y1), color, width=self.stroke)
+            self._fallback.append((_Pixels.line, (x0, y0, x1, y1, color, priority)))
+            return
         self._line(x0, y0, x1, y1, color, priority)
 
     def _line(self, x0, y0, x1, y1, color, priority=False):
@@ -116,40 +121,70 @@ class _Pixels:
             fraction = step / steps
             self._dot(x0 + (x1 - x0) * fraction, y0 + (y1 - y0) * fraction, color, priority)
 
-    def trace(self, points, colors, priority=False):
+    def trace(self, points, colors, priority=False, baseline=None):
+        # A hole breaks the stroke. The first point after a hole paints
+        # a dot, including when it is the only sample in a ridge.
         segments = []
         previous = None
         for point, color in zip(points, colors):
             if point is not None:
-                if previous is None:
-                    self._dot(*point, color, priority)
-                else:
-                    self._line(*previous, *point, color, priority)
-                if self.raster is not None:
-                    segments.append((*self._native(*(previous or point)), *self._native(*point), color))
+                segments.append((*(previous or point), *point, color))
             previous = point
-        if segments:
-            self.raster.lines(segments, width=self.stroke)
+        self._segments(segments, priority, baseline)
+
+    def _segments(self, segments, priority, baseline):
+        if not segments:
+            return
+        if self.raster is not None:
+            self._fallback.append((_Pixels._segments, (segments, priority, baseline)))
+            native = [(*self._native(x0, y0), *self._native(x1, y1), color)
+                      for x0, y0, x1, y1, color in segments]
+            if baseline is not None:
+                self._clear_ridge(native, baseline)
+            self.raster.lines(native, width=self.stroke)
+            return
+        if baseline is not None:
+            for x0, y0, x1, y1, _ in segments:
+                self.clear_under(x0, y0, x1, y1, baseline)
+        for segment in segments:
+            self._line(*segment, priority)
+
+    def _clear_ridge(self, segments, baseline):
+        """Clear native columns under the whole ridge before painting its ink."""
+        levels = self.raster.levels
+        ax, ay, bx, by = np.asarray([s[:4] for s in segments]).T
+        # A lone sample conceals one full sample width. Connected segments
+        # cover the pixel centres between their two endpoints.
+        dots = ax == bx
+        ax[dots] -= self.sx / 2
+        bx[dots] += self.sx / 2
+        left = np.maximum(0, np.ceil(ax - .5).astype(int))
+        right = np.minimum(levels.shape[1], np.floor(bx - .5).astype(int) + 1)
+        widths = np.maximum(0, right - left)
+        owner = np.repeat(np.arange(len(widths)), widths)
+        columns = np.arange(len(owner)) + np.repeat(left - (widths.cumsum() - widths), widths)
+        fraction = (columns + .5 - ax[owner]) / (bx - ax)[owner]
+        tops = np.floor(ay[owner] + fraction * (by - ay)[owner] - .5).astype(int) + 1
+        bottom = min(len(levels), math.ceil(self._native(0, baseline)[1]) + 1)
+        if bottom <= 0:
+            return
+        # Shared columns are cleared down from the higher of the two edges.
+        edge = np.full(levels.shape[1], bottom)
+        np.minimum.at(edge, columns, tops)
+        np.copyto(levels[:bottom], 0, where=np.arange(bottom)[:, None] >= edge)
 
     def clear_under(self, x0, y0, x1, y1, baseline):
         """Hide older ridges beneath this segment, preserving missing bins."""
+        if self.raster is not None:
+            self._fallback.append((_Pixels.clear_under, (x0, y0, x1, y1, baseline)))
+            self._clear_ridge([(*self._native(x0, y0), *self._native(x1, y1))], baseline)
+            return
         for xx in range(max(0, round(x0)), min(self.width, round(x1) + 1)):
             fraction = (xx - x0) / (x1 - x0) if x1 != x0 else 0
             top = round(y0 + fraction * (y1 - y0)) + 1
             for yy in range(max(0, top), min(self.height, round(baseline) + 1)):
                 self.rows[yy][xx] = None
                 self.priority.discard((xx, yy))
-        if self.raster is not None:
-            ax, ay = self._native(x0, y0)
-            bx, by = self._native(x1, y1)
-            if x0 == x1:
-                ax -= self.sx / 2
-                bx += self.sx / 2
-            bottom = math.ceil(self._native(0, baseline)[1]) + 1
-            for xx in range(max(0, math.ceil(ax - .5)), min(self.raster.levels.shape[1], math.floor(bx - .5) + 1)):
-                fraction = (xx + .5 - ax) / (bx - ax) if bx != ax else 0
-                top = max(0, math.floor(ay + fraction * (by - ay) - .5) + 1)
-                self.raster.levels[top:bottom, xx] = 0
 
     def draw(self, scr, x, y, hidden=()):
         hidden = set(hidden)
@@ -161,6 +196,12 @@ class _Pixels:
                         scr.cell(x + col, y + row, " ", theme.BG, theme.BG, False)
             if self.raster.draw(scr, x, y, self.cell_px, hidden):
                 return
+            # A sixel touching the scrolling row is refused. Only then
+            # spend the time to rasterise the same geometry into glyphs.
+            fallback = _Pixels(self.width, self.height)
+            for draw, args in self._fallback:
+                draw(fallback, *args)
+            return fallback.draw(scr, x, y, hidden)
         # Convert the coarse pixels to glyphs only when they will be shown.
         for top in range(0, self.height, _SUBROWS):
             for left in range(0, self.width, _SUBCOLS):
@@ -237,20 +278,11 @@ def _trace(pixels, values, left, baseline, width, lift, lo_db, span, *, fade=1.0
     levels = _levels(values, lo_db, span).tolist()
     points = [(left + index, baseline - level * lift) if math.isfinite(level) else None
               for index, level in enumerate(levels)]
-    if occlude:
-        previous = None
-        for point in points:
-            if point is not None:
-                pixels.clear_under(*(previous or point), *point, baseline)
-            previous = point
-    colors = []
-    for level in levels:
-        if not math.isfinite(level):
-            colors.append(None)
-            continue
-        ink = color or theme.TRACE_LUT[round(level * (len(theme.TRACE_LUT) - 1))]
-        colors.append(tuple(round(channel * fade) for channel in ink))
-    pixels.trace(points, colors)
+    inks = (color,) if color else theme.TRACE_LUT
+    shades = [tuple(round(channel * fade) for channel in ink) for ink in inks]
+    colors = [shades[round(level * (len(shades) - 1))] if math.isfinite(level) else None
+              for level in levels]
+    pixels.trace(points, colors, baseline=baseline if occlude else None)
 
 
 def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,

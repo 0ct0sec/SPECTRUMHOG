@@ -110,8 +110,8 @@ class Raster:
             return
         height, columns = self.levels.shape
         reach = width / 2 + .5
-        for start in range(0, len(segments), 32):
-            batch = segments[start:start + 32]
+        for start in range(0, len(segments), 96):
+            batch = segments[start:start + 96]
             geometry = np.asarray([segment[:4] for segment in batch], dtype=float)
             x0, y0, x1, y1 = geometry.T
             if not np.isfinite(geometry).all():
@@ -136,8 +136,9 @@ class Raster:
             ends = sizes.cumsum()
             owner = np.repeat(np.arange(len(batch)), sizes)
             offset = np.arange(total) - np.repeat(ends - sizes, sizes)
-            xx = left[owner] + offset % widths[owner] + .5
-            yy = top[owner] + offset // widths[owner] + .5
+            col = left[owner] + offset % widths[owner]
+            row = top[owner] + offset // widths[owner]
+            xx, yy = col + .5, row + .5
             dx, dy = (x1 - x0)[owner], (y1 - y0)[owner]
             ax, ay = x0[owner], y0[owner]
             length = dx * dx + dy * dy
@@ -150,14 +151,31 @@ class Raster:
             np.maximum(coverage, 0, out=coverage)
             np.minimum(coverage, 1, out=coverage)
             coverage = np.rint(coverage * _STEPS).astype(np.uint8)
-            for index, segment in enumerate(batch):
-                if not sizes[index]:
-                    continue
-                level = coverage[ends[index] - sizes[index]:ends[index]].reshape(heights[index], widths[index])
-                target = self.levels[top[index]:bottom[index], left[index]:right[index]]
-                ramp, ranks = self._ramp(segment[4])
-                paint = (level > 0) & (level >= ranks[target])
-                target[paint] = ramp[level[paint]]
+            self._composite(batch, owner, row, col, coverage)
+
+    def _composite(self, batch, owner, row, col, coverage):
+        """Group strokes by pixel, preserving draw order at crossings and joins."""
+        hits = np.flatnonzero(coverage)
+        if not len(hits):
+            return
+        positions = row[hits] * self.levels.shape[1] + col[hits]
+        order = positions.argsort(kind="stable")
+        positions, hits = positions[order], hits[order]
+        ramps, ranks = zip(*(self._ramp(segment[4]) for segment in batch))
+        ramps, ranks = np.asarray(ramps), np.asarray(ranks)
+        canvas = self.levels.ravel()
+        # Paint each pixel's first stroke together, then only pixels with
+        # a second stroke, and so on. Each pass sees the previous ink.
+        same = positions[1:] == positions[:-1]
+        active = np.flatnonzero(np.r_[True, ~same])
+        more = np.r_[same, False]
+        while len(active):
+            pixels = positions[active]
+            stroke = hits[active]
+            ink, level = owner[stroke], coverage[stroke]
+            old = canvas[pixels]
+            canvas[pixels] = np.where(level >= ranks[ink, old], ramps[ink, level], old)
+            active = active[more[active]] + 1
 
     def clear(self, x0, y0, x1, y1):
         """Clear an integer rectangle with exclusive right and bottom edges."""

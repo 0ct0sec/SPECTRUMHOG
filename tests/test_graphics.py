@@ -112,6 +112,14 @@ class RasterTests(unittest.TestCase):
             actual.lines(segments, width=width)
         np.testing.assert_array_equal(actual.levels, before)
 
+    def test_many_strokes_at_one_pixel_keep_their_order_across_batches(self):
+        actual, expected = self.canvas(), self.canvas()
+        segments = [(8, 8, 9 + i % 4, 8, theme.LIME if i % 3 else theme.PINK) for i in range(205)]
+        for segment in segments:
+            expected.line(*segment)
+        actual.lines(segments)
+        np.testing.assert_array_equal(actual.levels, expected.levels)
+
     def test_dot_and_clear_clip_without_wrapping_negative_slices(self):
         raster = self.canvas()
         raster.dot(.5, .5, theme.PINK)

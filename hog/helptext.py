@@ -407,6 +407,8 @@ def _reference_contexts(profile, wifi_enabled):
             yield owner, Snapshot(profile=profile, mode='WIFI', owner=owner, band=profile.default_band,
                                   badge_running=owner == 'badge')
         return
+    yield 'trigger', Snapshot(profile=profile, mode='LIVE', owner='trigger', band=profile.default_band,
+                              wifi_enabled=wifi_enabled)
     if profile.key == 'mediatek':
         for owner in ('features', 'feature_search', 'signals', 'signal_info', 'log', 'radio', 'capture', 'survey', 'aps',
                       'details', 'elrs', 'about', 'badge', 'help', 'frequency'):

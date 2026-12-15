@@ -2,13 +2,13 @@
 ╔══════════════════════════ SPECTRUMHOG  LIVE 98 MHz ═══════ AGC  peak  1 sig ═╗
 ║     │                                    ┆                                   ║
 ╔═ F7 Find ════════════════════════ FEATURES ══════════════════════════════════╗
-║ WORKFLOWS        │ Spectrum                                 * active     3/5 ║
-║> Spectrum     5  │   FM panorama                                           1 ║
+║ WORKFLOWS        │ Spectrum                                 * active     3/6 ║
+║> Spectrum     6  │   FM panorama                                           1 ║
 ║  Audio        6  │   Next panorama preset                                  2 ║
 ║  Aircraft     1  │>* Live spectrum                                         3 ║
 ║  Decoders     1  │   Signals                                               s ║
 ║  Receiver     9  │   Span occupancy                                        o ║
-║  Display     11  │                                                           ║
+║  Display     11  │   Single-shot trigger                                   ! ║
 ║  Session      9  │                                                           ║
 ║ Inspect the spectrum at the cursor frequency.                                ║
 ║ Left/Right or Tab: group  PgUp/PgDn page  Home/End first/last                ║

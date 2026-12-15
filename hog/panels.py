@@ -6,6 +6,7 @@ commands still pass through the application's helpers and the action catalogue.
 """
 from __future__ import annotations
 
+import math
 import textwrap
 import time
 
@@ -1011,6 +1012,59 @@ class SurveyPanel(Panel):
         self.close("action")
 
 
+class TriggerPanel(Panel):
+    """Keep edits local until Enter. Reception and the existing trigger stay live."""
+    kind = "trigger"
+    title = "SINGLE-SHOT TRIGGER"
+    invalidates_on_change = True
+
+    def valid(self):
+        return super().valid() and self.app._input_mode() == "LIVE"
+
+    def on_open(self):
+        self.level = self.key = None
+
+    def refresh(self):
+        with self.app.lock:
+            s = self.app.state
+            latest = s.live_history[-1] if s.live_history else None
+            threshold, paused = s.trigger_db, s.paused
+        self.view.width = min(44, self.app.scr.w - 4)
+        if latest is None:
+            self.level = self.key = None
+            self.view.lines = ["Waiting for a LIVE spectrum.",
+                               "Esc then Space to resume." if paused else "The first trace sets the scale."]
+        else:
+            _, peak = latest.peak()
+            if self.key != latest.measurement.key:
+                self.key = latest.measurement.key
+                self.level = threshold if threshold is not None else math.ceil(peak + 3)
+            status = "OFF" if threshold is None else ("%s %+d dB" % ("HIT" if paused else "ARMED", threshold))
+            self.view.lines = [
+                "Peak %+.1f dB   %s" % (peak, status),
+                ("Freeze when peak ≥ %+d dB" % self.level, theme.OVERLAY_TITLE),
+                "↑↓ 1 dB   PgUp/PgDn 10 dB",
+                "Home  last peak + 3 dB",
+            ]
+        self.refresh_footer()
+
+    def adjust(self, key):
+        if key == "HOME":
+            with self.app.lock:
+                history = self.app.state.live_history
+                if history and history[-1].measurement.key == self.key:
+                    self.level = math.ceil(history[-1].peak()[1] + 3)
+        elif self.level is not None:
+            step = {"UP": 1, "DOWN": -1, "PGUP": 10, "PGDN": -10}[key]
+            # SPEC is signed 16-bit hundredths of a dB. CSPEC fits inside it.
+            self.level = max(-328, min(328, self.level + step))
+
+    def apply(self, arm):
+        if self.key is not None:
+            self.app.engine.post("trigger", self.level if arm else None, self.key)
+            self.close("action")
+
+
 class CapturePanel(Panel):
     kind = "capture"
     title = "CAPTURE I/Q"
@@ -1427,7 +1481,7 @@ class AirbandPanel(Panel):
 
 
 PANEL_TYPES = {cls.kind: cls for cls in (
-    FeaturePanel, FeatureSearchPanel, HelpPanel, LogPanel, RadioPanel, SurveyPanel, CapturePanel,
+    FeaturePanel, FeatureSearchPanel, HelpPanel, LogPanel, RadioPanel, SurveyPanel, CapturePanel, TriggerPanel,
     RDSPanel, NetworksPanel, SignalsPanel, ChannelsPanel, AircraftPanel,
     AircraftStatsPanel, VideoPanel, AirbandPanel, MeshPanel, ElrsPanel, AboutPanel, BadgePanel,
 )}

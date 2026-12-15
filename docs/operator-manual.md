@@ -759,6 +759,29 @@ and the wheel step 0.01 MHz; PgUp/PgDn step 20 MHz. Press `f` to enter a
 frequency directly. Returning to a panorama restores its saved cursor when
 the current frequency is outside that preset.
 
+#### Catch a burst in LIVE
+
+The spike always waits for us to look away. We borrowed the single-shot
+trigger and trace history idea from [SGT. WARHOG](https://github.com/0ct0sec/SGTWARHOG).
+Press `3` for LIVE, then `!` or use F7 and search for `trigger`.
+
+1. Check the latest peak. The starting threshold sits 3 dB above it, rounded
+   up to a whole dB. Up/Down move 1 dB, PgUp/PgDn move 10 dB, and Home
+   measures that starting point again. Esc discards your edits.
+2. Enter arms the trigger and resumes reception. Look for `ARMED` and the
+   threshold in the title. In the flat view a dashed line marks that level
+   whenever it's on the scale. Press `!` then `x` to disarm.
+3. The first new spectrum with a bin at or above the threshold freezes the
+   trace. `TRIGGERED` stays in the title. The status bar and event log show
+   the strongest bin's centre and level. Space resumes without rearming.
+   To wait for another hit at the same level, press `!` then Enter.
+
+Use the dB scale of the current receiver and settings. The trigger checks
+the bins after the centre spur correction, before peak hold. On C5 continuous
+it checks every spectrum in the block and stops at the first hit. A snapshot
+can miss a burst between reads. No I/Q file is written. Changing the receiver,
+mode, tuning, gain, filter or acquisition settings clears the trigger.
+
 Press uppercase `V` to switch between the flat spectrum/waterfall and an
 isometric spectrum history. The display names the active view and receiver
 mode; switching views keeps tuning, acquisition and audio running. Frequency

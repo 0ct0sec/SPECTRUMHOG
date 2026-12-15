@@ -965,7 +965,7 @@ class App(WorkspaceViews):
         signature = (s.profile.key, s.mode, s.band, s.paused, s.muted, s.peak_hold, s.recording, s.denoise,
                      s.continuous, s.gain is None, s.bandwidth, hf_bypass, s.ble_hop, s.spectrum_style,
                      s.labels, s.map_mode, s.altitude_colours, s.coverage, s.wifi_enabled,
-                     bool(s.survey_channel))
+                     bool(s.survey_channel), s.trigger_db is not None)
         if signature != self._feature_signature:
             self._feature_catalogue = navigation.feature_groups(
                 s, spectrum_style=s.spectrum_style, labels=s.labels, map_mode=s.map_mode,
@@ -2160,6 +2160,8 @@ class App(WorkspaceViews):
             last_capture = s.last_capture
             ble_channel, ble_hop = s.ble_channel, s.ble_hop
             centre, paused, gain = s.centre_mhz, s.paused, s.gain
+            trigger_db = s.trigger_db if mode == "LIVE" else None
+            trigger_frame = s.live_history[-1] if trigger_db is not None and s.live_history else None
             vtx_gain = s.vtx_gain
             rf_gain_index, rf_afc_hz, rf_denoise = s.rf_gain_index, s.rf_afc_hz, s.rf_denoise
             fm_status, fm_seeking, fm_rds = s.fm_status, s.fm_seeking, s.fm_rds
@@ -2287,6 +2289,8 @@ class App(WorkspaceViews):
             right = "SCANNING" if survey_running else "IDLE" if connected else "OFFLINE"
         if mode == "LIVE" and not paused and aio_direct_sampling(mode, centre, radio_caps):
             right = "HF direct"
+        if trigger_db is not None:
+            right = "%s %+d dB" % ("TRIGGERED" if paused else "ARMED", trigger_db)
         if mode == "VTX" and not paused:
             right = "line sync per capture" if profile.key == "mediatek" else (
                 "video gain %s" % ("--" if vtx_gain is None else vtx_gain))
@@ -2417,7 +2421,7 @@ class App(WorkspaceViews):
                                      centre, peak_hold, connected, err, acquisition, wf_acquired_at, waiting,
                                      row_current=(spec is not None and measurement is not None and
                                                   wf_acquired_at == measurement.acquired_at),
-                                     visible=(mode not in AUDIO_MODES or ih >= 9))
+                                     visible=(mode not in AUDIO_MODES or ih >= 9), trigger_db=trigger_db)
         # status + key bars. Trailing fields are dropped by the bar when the line is short.
         # Each mode reports the measurement it is actually taking. A survey is
         # not a packet count, and the catcher is not the live FFT.
@@ -2506,6 +2510,9 @@ class App(WorkspaceViews):
                     rightbar = "410 us captures | line sync and sampled lines, no picture"
             if not connected and err:
                 rightbar = clean_text(err, 200)
+        if trigger_frame is not None and connected and not err:
+            mhz, level = trigger_frame.peak()
+            left = "Peak %.6f MHz %+.2f dB" % (mhz, level)
         widgets.draw_status_bar(scr, scr.h - 2, left, rightbar)
         show_spectrum = mode in ("PANO", "LIVE", "WIFI") or (mode in AUDIO_MODES and ih >= 9)
         if self.tune_entry is not None:
@@ -2574,7 +2581,7 @@ class App(WorkspaceViews):
     def _draw_spectrum_area(self, x, y, w, h, profile, mode, band, pano, pano_peak, live, live_peak,
                             pano_f0, pano_f1, live_f0, live_f1, wf_row, aps,
                             centre, peak_hold, connected, err, acquisition, acquired_at=None, waiting="",
-                            row_current=False, visible=True):
+                            row_current=False, visible=True, trigger_db=None):
         scr = self.scr
         if mode in ("PANO", "WIFI"):
             data, peak, f0, f1 = pano, pano_peak, pano_f0, pano_f1
@@ -2678,7 +2685,7 @@ class App(WorkspaceViews):
                 widgets.draw_spectrum(scr, x, y, w, spec_h, cols, lo, hi, f0, f1, peak_cols, cursor, markers,
                                       marks=[p.mhz for p in self.signals[:measure.AXIS_MARKS]],
                                       frequency_digits=profile.frequency_digits,
-                                      priority_markers=carrier_markers, reference_mhz=reference)
+                                      priority_markers=carrier_markers, reference_mhz=reference, trigger_db=trigger_db)
             if f1 > f0 and len(data) and f0 <= cursor <= f1:
                 # The displayed bars max-hold whole frequency intervals. The
                 # readout is the source bin at the cursor, not a nearby peak

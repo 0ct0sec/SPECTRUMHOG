@@ -83,7 +83,8 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
                   lo_db: float, hi_db: float, f0: float, f1: float,
                   peak: Optional[np.ndarray] = None, cursor_mhz: Optional[float] = None,
                   markers: Iterable = (), label_fg=None, marks: Iterable = (), frequency_digits: int = 0,
-                  priority_markers: Iterable = (), reference_mhz: Optional[float] = None):
+                  priority_markers: Iterable = (), reference_mhz: Optional[float] = None,
+                  trigger_db: Optional[int] = None):
     """Bar spectrum inside the rectangle; values are per-column dB (len == w - 6).
 
     Layout: 5-column dB axis on the left, one row of frequency labels at the
@@ -118,6 +119,11 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
             scr.hline(plot_x, row, plot_w, "·", theme.GRID)
             previous_row = row
     scr.vline(x + axis_w - 1, y, plot_h, "│", theme.GRID)
+    if trigger_db is not None and lo_db <= trigger_db <= hi_db:
+        row = level_row(trigger_db)
+        scr.fill(x, row, axis_w, 1)
+        scr.put(x, row, "%+4d ▶" % trigger_db, theme.YELLOW, bold=True)
+        scr.hline(plot_x, row, plot_w, "┄", theme.YELLOW)
     # peak hold first so the live bars draw over it
     if peak is not None:
         for i in range(plot_w):

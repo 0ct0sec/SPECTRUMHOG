@@ -736,6 +736,12 @@ MAIN_ACTIONS = (
               footer=(hint("!", lambda c: "trig" if c.width < 60 else "trigger", 2.5, _live),),
               notes="Space disarms and toggles pause. The trigger checks source bins before peak hold. "
                     "It saves no I/Q. Gaps between snapshots can hide short bursts."),
+    ActionDef("trace.review", ("UP", "DOWN", "BACKSPACE"), "Spectrum", 5, "Review paused traces",
+              "While paused, Up goes older, Down newer and Backspace returns to the latest trace. "
+              "Click a peak on the bottom border to jump straight to it.",
+              lambda app, key: app.browse_trace(key), eligible=_live, visible=never,
+              footer=(hint("↑↓", lambda c: "hist" if c.width < 42 else "trace", -1, lambda c: _live(c) and c.paused),
+                      hint("Bksp", "latest", 2.6, lambda c: _live(c) and c.paused))),
     ActionDef("mode.fm", ("4",), "Audio", 0, "FM broadcast audio",
               "Listen to 88-108 MHz mono FM; requires aplay.", _mode("FM"),
               eligible=lambda c: main(c) and "FM" in c.profile.modes,
@@ -1116,7 +1122,7 @@ MAIN_ACTIONS = (
               lambda c: "Pause/resume the returning view; the survey still finishes." if c.mode == "WIFI" else
               "Pause or resume receiver acquisition.", control, eligible=_receiver, active=lambda c: c.paused,
               footer=(hint("Space", lambda c: "resume" if c.paused else "pause",
-                           lambda c: 5 if c.owner == "airband" or c.mode == "ADSB" else
+                           lambda c: -2 if _live(c) and c.paused else 5 if c.owner == "airband" or c.mode == "ADSB" else
                            2 if c.owner == "vtx" or c.mode == "BLE" or not c.audio else 15, _receiver),),
               button=lambda c, key, wide, variant: "Resume" if c.paused else "Pause", button_active=lambda c, key: c.paused, pointer=pointer_toggle("paused", "paused"), panel_footer=(panel_hint("Space", lambda c: "resume" if c.paused else "pause", 2, 0, owners("vtx")),)),
     ActionDef("capture", ("c",), "Session", 1, "Capture I/Q",

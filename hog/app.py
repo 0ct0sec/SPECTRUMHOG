@@ -129,6 +129,7 @@ class App(WorkspaceViews):
         self._feature_signature = None
         self._feature_catalogue = None
         self.wf = widgets.Waterfall(10)
+        self._review = self._review_target = None
         self.spectrum_style = "flat"
         self.wf_mode = ""
         self._wf_meas_key = None  # measurement key the retained waterfall rows belong to
@@ -536,6 +537,12 @@ class App(WorkspaceViews):
                     else:
                         self._wifi_selected = identities[row - top]
             return
+        if self._review_target is not None and kind in (0, 32):
+            cells, left, row = self._review_target
+            index = x - 1 - left
+            if cells is self.scr.cells and y - 1 == row and 0 <= index < len(self._review.frames):
+                self._review.select(index)
+                return
         if kind in (64, 65):
             self.handle_key("RIGHT" if kind == 64 else "LEFT")
             return
@@ -546,6 +553,22 @@ class App(WorkspaceViews):
             profile = self.state.profile
             mhz = profile.grid_snap(mhz)
             self._pointer_mhz = round(mhz, profile.frequency_digits)
+
+    def browse_trace(self, key):
+        with self.lock:
+            s = self.state
+            if not (s.mode == "LIVE" and s.paused and s.live_history):
+                return
+            frames = tuple(s.live_history)
+        review = self._paused_traces(frames)
+        review.select(len(frames) - 1 if key == "BACKSPACE" else review.index + (-1 if key == "UP" else 1))
+
+    def _paused_traces(self, frames):
+        if not frames:
+            self._review = None
+        elif self._review is None or self._review.frames[-1] is not frames[-1]:
+            self._review = spectrum_view.TraceReview(frames)
+        return self._review
 
     def _flush_pointer_tune(self):
         if self._pointer_mhz is not None:
@@ -2108,6 +2131,7 @@ class App(WorkspaceViews):
         scr.shadow_floor = scr.h - 2   # the status and key bars are not under any dialog
         self._notice_bounds = None
         self._plot = None
+        self._review_target = None
         self._workspace_pointer = None
         self._wifi_table = self._ble_table = None
         self._aircraft_targets = []
@@ -2162,6 +2186,7 @@ class App(WorkspaceViews):
             centre, paused, gain = s.centre_mhz, s.paused, s.gain
             trigger_db = s.trigger_db if mode == "LIVE" else None
             trigger_frame = s.live_history[-1] if trigger_db is not None and s.live_history else None
+            frames = tuple(s.live_history) if paused and mode == "LIVE" else ()
             vtx_gain = s.vtx_gain
             rf_gain_index, rf_afc_hz, rf_denoise = s.rf_gain_index, s.rf_afc_hz, s.rf_denoise
             fm_status, fm_seeking, fm_rds = s.fm_status, s.fm_seeking, s.fm_rds
@@ -2184,6 +2209,11 @@ class App(WorkspaceViews):
             continuous, bandwidth = s.continuous, s.bandwidth
             bytes_per_s, temperature = s.bytes_per_s, s.temperature
             sweeps_per_s, frames_per_s = s.sweeps_per_s, s.frames_per_s
+        review = self._paused_traces(frames)
+        if review is not None and review.history is not None:
+            live, live_measurement = review.selected.db, review.selected.measurement
+            live_peak = None
+            live_rows -= len(frames) - 1 - review.index
         list_view = self._list_view(profile, mode)
         if survey_time and survey_time != getattr(self, "_seen_survey", 0.0):
             self._seen_survey = survey_time
@@ -2212,6 +2242,7 @@ class App(WorkspaceViews):
                 live = live_peak = None
             wf_row = None
             waiting = "settings changed; Space resumes acquisition" if paused else "waiting for a spectrum with the new settings..."
+            review = self._paused_traces(())
         if spec is not None:
             kind = "pano" if mode in ("PANO", "WIFI") else mode.lower() if mode in AUDIO_MODES else ("cont" if continuous else "snap")
             self._update_measure(spec, sf0, sf1, aps, gen, kind, measurement, profile)
@@ -2289,8 +2320,10 @@ class App(WorkspaceViews):
             right = "SCANNING" if survey_running else "IDLE" if connected else "OFFLINE"
         if mode == "LIVE" and not paused and aio_direct_sampling(mode, centre, radio_caps):
             right = "HF direct"
-        if trigger_db is not None:
-            right = "%s %+d dB" % ("TRIGGERED" if paused else "ARMED", trigger_db)
+        if review is not None:
+            right = review.caption(trigger_db)
+        elif trigger_db is not None:
+            right = "ARMED %+d dB" % trigger_db
         if mode == "VTX" and not paused:
             right = "line sync per capture" if profile.key == "mediatek" else (
                 "video gain %s" % ("--" if vtx_gain is None else vtx_gain))
@@ -2510,8 +2543,10 @@ class App(WorkspaceViews):
                     rightbar = "410 us captures | line sync and sampled lines, no picture"
             if not connected and err:
                 rightbar = clean_text(err, 200)
-        if trigger_frame is not None and connected and not err:
-            mhz, level = trigger_frame.peak()
+        if review is not None and len(frames) > 1 and self.panel is None and self.tune_entry is None:
+            self._review_target = review.draw(scr)
+        if (review is not None or trigger_frame is not None) and connected and not err:
+            mhz, level = review.peaks[review.index] if review is not None else trigger_frame.peak()
             left = "Peak %.6f MHz %+.2f dB" % (mhz, level)
         widgets.draw_status_bar(scr, scr.h - 2, left, rightbar)
         show_spectrum = mode in ("PANO", "LIVE", "WIFI") or (mode in AUDIO_MODES and ih >= 9)
@@ -2643,6 +2678,7 @@ class App(WorkspaceViews):
         # the plot's space. Restoring the plot must show those received rows.
         if not visible:
             return
+        history = self._review.history if self._review is not None and self._review.history is not None else self.wf
         if not isometric and data is not None:
             self._plot = (x + 6, y, plot_w, h, f0, f1)
         readout = history_readout = ""
@@ -2674,7 +2710,7 @@ class App(WorkspaceViews):
             reference = self._reference_mhz
             if isometric:
                 self._plot = spectrum_view.draw_isometric(
-                    scr, x, y + 1, w, h - 1, data, self.wf, lo, hi, f0, f1,
+                    scr, x, y + 1, w, h - 1, data, history, lo, hi, f0, f1,
                     cursor_mhz=cursor, peak=pk, markers=[*carrier_markers, *markers],
                     marks=[p.mhz for p in self.signals[:measure.AXIS_MARKS]],
                     frequency_digits=profile.frequency_digits, now=now,
@@ -2705,7 +2741,7 @@ class App(WorkspaceViews):
             if isometric and f1 > f0 and f0 <= cursor <= f1:
                 # The strongest level the displayed history holds at the
                 # cursor's source bin, and how long ago it was acquired.
-                held = spectrum_view.cursor_history(self.wf, (cursor - f0) / (f1 - f0), now)
+                held = spectrum_view.cursor_history(history, (cursor - f0) / (f1 - f0), now)
                 if held is not None:
                     history_readout = "history max %+.0f dB %s ago" % (held[0], spectrum_view.age_text(held[1]))
         if isometric:
@@ -2727,17 +2763,17 @@ class App(WorkspaceViews):
             scr.put(x + w - len(readout) - 1, wf_y - 1, readout, theme.VALUE, None, True)
         self._draw_bw_key(x, wf_y - 1, w, label, readout, profile)
         if wf_h > 0:
-            self.wf.draw(scr, x + 6, wf_y, plot_w, wf_h, lo, hi)
+            history.draw(scr, x + 6, wf_y, plot_w, wf_h, lo, hi)
             # Ages are the rows on screen. An empty waterfall does not claim
             # to be several seconds deep.
-            filled = min(wf_h, (self.wf.count + 1) // 2)
-            if self.wf.count:
-                newest_age = self.wf.age_at(0, now)
+            filled = min(wf_h, (history.count + 1) // 2)
+            if history.count:
+                newest_age = history.age_at(0, now)
                 scr.put(x, wf_y, "now" if newest_age < 1 else "%ds" % round(newest_age), theme.DIM, maxw=5)
 
                 def age_at(line):
-                    row = min(self.wf.count - 1, 2 * line + 1)
-                    return max(1, round(self.wf.age_at(row, now)))
+                    row = min(history.count - 1, 2 * line + 1)
+                    return max(1, round(history.age_at(row, now)))
 
                 if filled >= 2:
                     scr.put(x, wf_y + filled - 1, "%ds" % age_at(filled - 1), theme.DIM, maxw=5)
@@ -2790,7 +2826,9 @@ class App(WorkspaceViews):
         sample = db[n // 4:n - n // 4] if kind != "pano" and f1 - f0 > 40 else db
         floor = measurement.floor_db if measurement is not None else measure.noise_floor_db(sample)
         now = time.monotonic()
-        history = self._spectrum_history(key, n, now)
+        # A classifier looking at a previous trace must not see later activity.
+        historical = self._review is not None and self._review.history is not None
+        history = None if historical else self._spectrum_history(key, n, now)
         labelled = carriers.label_peaks(db, f0, f1, floor, rtl=profile.key == "aiov2",
                                         history=history, now=now)
         self.signals = [replace(item.peak, near=self._near_ap(item.peak.mhz, aps), hint=item.hint)

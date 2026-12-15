@@ -495,6 +495,8 @@ def scenarios():
             add(kind, "trigger", "!")
             add(kind, "armed", "trigger:armed")
             add(kind, "triggered", "trigger:hit")
+            add(kind, "review", "trigger:hit", "UP")
+            add(kind, "review-iso", "trigger:hit", "UP", "V")
         if kind.count("/") == 1 and kind.split("/")[1] in SPECTRUM_MODES:
             add(kind, "entry", "f", "1", "2", "3", ".", "4")
             add(kind, "entryerr", "f", "9", "9", "9", "9", "9", "ENTER")
@@ -580,8 +582,17 @@ class FixtureBadge:
 
 def apply_step(app, step):
     if step in ("trigger:armed", "trigger:hit"):
-        app.state.paused = step == "trigger:hit"
-        app.state.trigger_db = -30 if app.state.paused else -22
+        s = app.state
+        s.paused = step == "trigger:hit"
+        s.trigger_db = -30 if s.paused else -22
+        if s.paused:
+            from dataclasses import replace
+            latest = s.live_history.pop()
+            for age in range(31, 0, -1):
+                measurement = replace(latest.measurement, acquired_at=latest.measurement.acquired_at - age * .025)
+                s.live_history.append(LiveFrame(latest.db - 12 - 5 * np.sin(age), measurement))
+            s.live_history.append(latest)
+            s.live_rows = len(s.live_history)
     elif step.startswith("open:"):
         app.open_overlay(step[5:])
     elif step.startswith("badge:"):

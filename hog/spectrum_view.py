@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Isometric spectrum history with solid raster lines and block fallback."""
+"""Frozen LIVE traces and isometric spectrum history."""
 from __future__ import annotations
 
 import math
@@ -8,13 +8,69 @@ import time
 import numpy as np
 
 from . import graphics, theme
-from .widgets import axis_ticks, fmt_mhz, resample_max
+from .widgets import Waterfall, axis_ticks, fmt_mhz, resample_max
 
 _SUBCOLS, _SUBROWS = 2, 3
 _HISTORY_ROWS = 64
 _AGE_RESERVE = 5        # columns kept for the receding time axis labels
 _AGE_LABEL_MIN_W = 59   # narrower plots keep every column for the traces
 _FADE = 0.58            # how far a ridge dims at the back of the history
+
+
+class TraceReview:
+    """Browse unscaled traces without writing to the receiver or its waterfall."""
+
+    def __init__(self, frames):
+        self.frames = frames  # oldest to newest, frozen together under the engine lock
+        self.index = len(frames) - 1
+        self.history = None
+        self.peaks = [frame.peak() for frame in frames]
+
+    @property
+    def selected(self):
+        return self.frames[self.index]
+
+    def select(self, index):
+        index = max(0, min(len(self.frames) - 1, index))
+        if self.index == index:
+            return
+        self.index = index
+        self.history = None
+        if index < len(self.frames) - 1:
+            # Later signals, including the trigger itself, must not appear
+            # behind an earlier trace. Going back to latest restores the
+            # regular, slower max-held waterfall intact.
+            self.history = Waterfall(len(self.selected.db), depth=index + 1)
+            for frame in self.frames[:index + 1]:
+                self.history.push(frame.db, frame.measurement.acquired_at)
+
+    def caption(self, trigger_db):
+        position = "%d/%d" % (self.index + 1, len(self.frames))
+        if self.history is None:
+            state = "PAUSED" if trigger_db is None else "TRIGGERED %+d dB" % trigger_db
+            return "%s  %s" % (state, position)
+        delta = self.frames[-1].measurement.acquired_at - self.selected.measurement.acquired_at
+        elapsed = "%.0fms" % (delta * 1000) if delta < 1 else age_text(delta)
+        return "%s %s  -%s" % ("PAUSED" if trigger_db is None else "PRE-HIT", position, elapsed)
+
+    def draw(self, scr):
+        """One clickable cell per peak on the bottom border, oldest first."""
+        y = scr.h - 3
+        levels = [peak[1] for peak in self.peaks]
+        high, low = max(levels), min(levels)
+        width = len(levels)
+        label = " PEAKS " if scr.w >= width + 14 else " "
+        left = (scr.w - width - len(label) - 1) // 2
+        scr.put(left, y, label, theme.TITLE, bold=True)
+        left += len(label)
+        for i, level in enumerate(levels):
+            step = round(7 * (level - low) / max(1.0, high - low))
+            if i == self.index:
+                scr.cell(left + i, y, "◆", theme.BLACK, theme.CURSOR, True)
+            else:
+                scr.cell(left + i, y, "▁▂▃▄▅▆▇█"[step], theme.CYAN, theme.BG)
+        scr.put(left + width, y, " ")
+        return scr.cells, left, y
 
 
 class _Pixels:

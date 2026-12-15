@@ -28,6 +28,7 @@ import time
 
 import numpy as np
 
+from .fft import spectrum_db
 from .proto import Capture, DeviceInfo, HogCancelled, HogError, Spectrum, clean_text
 from .radios import AIO_IF_BANDWIDTHS, AIOV2_PROFILE
 
@@ -776,13 +777,7 @@ class AIOV2Radio:
         if type(navg) is not int or not 1 <= navg <= 16:
             raise HogError("RTL-SDR averages must be 1 to 16")
         cap = self.capture(nfft * navg, rate)
-        iq = np.frombuffer(cap.iq, dtype=np.int8).astype(np.float64).reshape(-1, 2)
-        samples = (iq[:, 0] + 1j * iq[:, 1]).reshape(navg, nfft) / 128.0
-        samples -= samples.mean(axis=1, keepdims=True)
-        window = np.hanning(nfft)
-        fft = np.fft.fftshift(np.fft.fft(samples * window, axis=1), axes=1)
-        power = np.mean(np.abs(fft) ** 2, axis=0) / window.sum() ** 2
-        db = 10.0 * np.log10(np.maximum(power, 1e-32))
+        db = spectrum_db(np.frombuffer(cap.iq, dtype=np.int8), nfft, navg, 128.0)
         bins = np.clip(np.rint(db * 100), -32768, 32767).astype("<i2").tobytes()
         return Spectrum(cap.mhz, nfft, cap.rate_hz, bins, cap.elapsed_us, cap.t0_us)
 

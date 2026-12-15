@@ -16,6 +16,7 @@ import time
 
 import numpy as np
 
+from .fft import hann, mean_power
 from .proto import HogError
 
 SAMPLE_RATE = 2_400_000
@@ -224,8 +225,7 @@ def station_quality(iq, rate_hz=SAMPLE_RATE, offset_hz=250_000):
     if count < 2 or not math.isfinite(rate_hz) or rate_hz <= 0:
         return False, 0.0
     blocks = samples[:count * nfft].reshape(count, nfft)
-    fft = np.fft.fftshift(np.fft.fft(blocks * np.hanning(nfft), axis=1), axes=1)
-    power = np.mean(np.abs(fft) ** 2, axis=0)
+    power = mean_power(blocks, hann(nfft))
     frequencies = np.fft.fftshift(np.fft.fftfreq(nfft, 1 / rate_hz))
     relative = frequencies - offset_hz
     signal = np.abs(relative) <= 100_000

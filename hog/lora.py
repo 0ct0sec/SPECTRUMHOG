@@ -20,6 +20,8 @@ import math
 
 import numpy as np
 
+from .fft import hann, mean_power
+
 BANDWIDTH_HZ = 812_500.0
 SPREADING_FACTORS = (5, 6, 7, 8, 9)
 ELRS_FIRST_MHZ = 2400.4
@@ -59,8 +61,8 @@ def _candidates(iq, sample_rate_hz, limit):
         return []
     blocks = iq[:count * nfft].reshape(count, nfft)
     blocks = blocks - blocks.mean(axis=1, keepdims=True)
-    window = np.hanning(nfft)
-    power = (np.abs(np.fft.fftshift(np.fft.fft(blocks * window, axis=1), axes=1)) ** 2).mean(axis=0)
+    window = hann(nfft)
+    power = mean_power(blocks, window)
     db = 10 * np.log10(np.maximum(power, 1e-30))
     usable = np.ones(nfft, dtype=bool)
     edge = int(nfft * 0.04)

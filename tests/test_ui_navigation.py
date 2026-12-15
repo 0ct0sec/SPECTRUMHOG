@@ -160,13 +160,48 @@ class FeatureNavigationTests(unittest.TestCase):
                                 app.draw()
                                 text = app.scr.dump_text()
                                 self.assertIn(action.label, text)
-                                for line in textwrap.wrap(action.detail, min(size[0] - 8, 92)):
+                                for line in textwrap.wrap(action.detail, min(size[0] - 4, 92)):
                                     self.assertIn(line, text)
                                 self.assertIn("Enter run", text)
                                 self.assertIn("Esc close", text)
                                 self.assertIn("←→/Tab group" if size[0] < 60 else "Left/Right or Tab: group", text)
                                 self.assertIn("PgUp/PgDn page", text)
                                 self.assertIn("%d/%d" % (index + 1, len(app.overlay.actions)), text)
+                self.assertTrue(app.engine.cmds.empty())
+
+    def test_compact_menu_fits_four_spectrum_rows_and_never_leaks_status_text(self):
+        for profile in (AIOV2_PROFILE, C5_PROFILE):
+            app = self.app(profile, (40, 12), "LIVE")
+            app.state.connected = True
+            app.state.device, app.state.fw = "Fixture receiver", "fixture-v1"
+            app.handle_key("/")
+            app.draw()
+            rows = app.scr.dump_text().split("\n")
+            self.assertEqual(len(app.overlay._targets), 4)
+            self.assertIn("* active", rows[2])
+            self.assertIn("Signals", rows[6])
+            self.assertTrue(rows[-2].startswith("╚") and rows[-2].endswith("╝"))
+            for group, items in app.overlay.groups:
+                self.select(app, group, items[0].key)
+                app.draw()
+                self.assertGreaterEqual(app.overlay.page_rows(app.scr), 3)
+            self.assertTrue(app.engine.cmds.empty())
+
+    def test_menu_shows_enter_when_the_main_key_would_close_or_change_group(self):
+        for profile, mode, group, key in (
+            (AIOV2_PROFILE, "FM", "Audio", "ESC"),
+            (C5_PROFILE, "BLE", "Decoders", "LEFT"),
+            (C5_PROFILE, "BLE", "Decoders", "RIGHT"),
+            (C5_PROFILE, "LIVE", "Session", "q"),
+        ):
+            with self.subTest(mode=mode, key=key):
+                app = self.app(profile, (40, 12), mode)
+                app.handle_key("/")
+                self.select(app, group, key)
+                app.draw()
+                menu = app.overlay
+                row = next(y for _, y, _, index in menu._targets if index == menu.selected)
+                self.assertTrue(app.scr.dump_text().splitlines()[row][:-1].rstrip().endswith(" Enter"))
                 self.assertTrue(app.engine.cmds.empty())
 
     def test_menu_navigation_hints_fit_after_resize_and_match_page_actions(self):

@@ -1904,18 +1904,18 @@ a theme for one run and leaves the saved choice alone. Both themes keep the
 meaning of every colour: warnings stay orange, alerts red, the cursor and
 selected aircraft yellow, and the altitude bands keep their hues.
 
-From the main view, `/` or F2 opens the feature menu. Left/Right or Tab changes
-the group; Shift-Tab returns to the previous group. Up/Down selects an action
-and Enter runs it. The highlighted action shows its direct shortcut and a
-short explanation. Shortcuts and their aliases work within the displayed group;
-menu navigation takes priority. Esc closes the menu without
-changing reception. The menu first opens on the active workflow, then remembers
-the last group and retains each group's selected action while browsing.
-Wide terminals show a clickable category rail with action counts; compact
-terminals use clickable previous/next arrows.
-At 40x12, the group name, complete action details and navigation hints stay
-visible while the action list scrolls. An asterisk marks a current mode or
-enabled setting; toggle labels describe the action that Enter will perform.
+Press `/` or F2 to open the feature menu. The first visit starts on the
+current workflow. Left/Right and Tab/Shift-Tab change groups. You can also
+click a group in the left column or, on a small screen, use the arrows
+beside its name. The menu remembers the last group and keeps your place in
+each list while you browse.
+
+Up/Down or a click moves `>` to an action. The `*` stays with the current
+mode or enabled setting. Read the explanation below the list and press
+Enter to run the selection. Shortcuts and aliases work within the displayed
+group. Where the menu needs a key for navigation, the row shows Enter.
+For example, `q` closes the menu. To quit from the menu, select Quit and
+press Enter, or use F10.
 
 | Group | Features |
 | --- | --- |
@@ -1926,7 +1926,7 @@ enabled setting; toggle labels describe the action that Enter will perform.
 | Aircraft (AIO) | ADS-B, airband listening, telemetry, sorting/filtering, map and history |
 | Receiver | Frequency, gain, acquisition settings for the current mode, and radio diagnostics |
 | Display | Spectrum style, peak hold, labels and dB range |
-| Session | Pause/resume, I/Q capture, event log, keyboard help, quit, ELRS bench setup, About (`F4`: the logo, the version, the session's receivers and the licence) and the Badger 2040 W badge (`F5`: its link, battery and settings) |
+| Session | Pause or resume, capture I/Q, read the event log, About (F4), Badger badge (F5), Meshtastic messages (F6), ELRS bench setup (F8), help and quit |
 
 Only controls that apply to the current radio and view appear in each group;
 empty groups are omitted. Mode launchers stay available in their task group.

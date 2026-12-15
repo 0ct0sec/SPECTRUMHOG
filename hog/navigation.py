@@ -20,6 +20,7 @@ class FeatureMenu(widgets.Overlay):
         self._painted_screen = None
         self._detail_cache = None
         self.group_hint = ""
+        self.reserved_keys = set()
         self._restore()
 
     @property
@@ -73,19 +74,30 @@ class FeatureMenu(widgets.Overlay):
         self.group = (self.group + delta) % len(self.groups)
         self._restore()
 
+    @staticmethod
+    def body_width(scr):
+        # Use the edges on small terminals. A two-column strip of the plot
+        # on either side used to leave partial labels and stray status text.
+        return (scr.w if scr.w < 104 else 96) - 4
+
     def _layout(self, scr):
-        w = min(scr.w - 4, 96)
-        body = w - 4
+        body = self.body_width(scr)
+        # Keep the list still while moving between actions. Long descriptions
+        # in another workflow should not push these actions off the page.
         if self._detail_cache is None or self._detail_cache[0] != body:
             details = {action.detail: textwrap.wrap(action.detail, body)
                        for _, actions in self.groups for action in actions}
-            detail_rows = max(2, max((len(lines) for lines in details.values()), default=2))
-            self._detail_cache = body, detail_rows, details
-        _, detail_rows, _ = self._detail_cache
-        content_rows = max(len(self.groups), max(len(actions) for _, actions in self.groups))
-        h = min(scr.h - 2, content_rows + detail_rows + 4)
-        rows = max(1, h - detail_rows - 4)
-        return w, h, rows, detail_rows
+            self._detail_cache = body, details
+        details = self._detail_cache[1]
+        detail_rows = max((len(details[a.detail]) for a in self.actions), default=1)
+        w = body + 4
+        rail = 19 if w >= 72 else 0
+        # Leave the top bar and notice row free. A floating dialog also
+        # leaves the entire receiver status line visible below its shadow.
+        limit = scr.h - (2 if w == scr.w else 3)
+        rows = min(max(len(self.groups), len(self.actions)), max(1, limit - detail_rows - 4))
+        h = rows + detail_rows + 4
+        return w, h, rows, detail_rows, rail
 
     def page_rows(self, scr):
         return self._layout(scr)[2]
@@ -107,14 +119,15 @@ class FeatureMenu(widgets.Overlay):
 
     def draw(self, scr):
         self.invalidate_pointer()
-        w, h, rows, detail_rows = self._layout(scr)
-        x, y = (scr.w - w) // 2, (scr.h - h) // 2
+        w, h, rows, detail_rows, rail = self._layout(scr)
+        # Anchor the workflow column even when a longer list expands below it.
+        height = max(len(items) for _, items in self.groups) + 6
+        x, y = (scr.w - w) // 2, max(1, (scr.h - max(height, h)) // 2)
         body = w - 4
-        rail = 19 if w >= 72 else 0
         ax, aw = x + 2 + rail, body - rail
         scr.clear_gutter(x, y, h)
         scr.box(x, y, w, h, theme.OVERLAY_BORDER, theme.OVERLAY_BG, theme.DOUBLE,
-                "FEATURES", theme.OVERLAY_TITLE, shadow=True)
+                "FEATURES", theme.OVERLAY_TITLE, shadow=w < scr.w)
         self._group_targets = []
         if rail:
             start = max(0, min(self.group - rows + 1, len(self.groups) - rows))
@@ -132,8 +145,7 @@ class FeatureMenu(widgets.Overlay):
                 self._group_targets.append((x + 1, y + 2 + offset, rail - 1, index))
             for offset in range(rows + 1):
                 scr.put(ax - 2, y + 1 + offset, "│", theme.GRID)
-            heading = self.group_name + "  (* active)"
-            scr.put(ax, y + 1, heading, theme.OVERLAY_TITLE, maxw=aw - 7)
+            scr.put(ax, y + 1, self.group_name, theme.OVERLAY_TITLE, bold=True)
         else:
             scr.put(x + 2, y + 1, "<", theme.OVERLAY_TITLE, bold=True)
             heading = "%s %d/%d" % (self.group_name, self.group + 1, len(self.groups))
@@ -141,6 +153,8 @@ class FeatureMenu(widgets.Overlay):
             scr.put(x + w - 3, y + 1, ">", theme.OVERLAY_TITLE, bold=True)
             self._group_targets = [(x + 1, y + 1, 3, (self.group - 1) % len(self.groups)),
                                    (x + w - 4, y + 1, 3, (self.group + 1) % len(self.groups))]
+        if any(action.active for action in self.actions):
+            scr.put(x + w - (18 if rail else 13), y + 1, "* active", theme.MENU_FG)
         self.scroll = max(0, min(self.scroll, max(0, len(self.actions) - rows)))
         if self.selected < self.scroll:
             self.scroll = self.selected
@@ -149,8 +163,9 @@ class FeatureMenu(widgets.Overlay):
         self._targets = []
         for offset, action in enumerate(self.actions[self.scroll:self.scroll + rows]):
             index = self.scroll + offset
-            key = {"ENTER": "Enter", "SPACE": "Space", "ESC": "Esc",
-                   "LEFT": "Left", "RIGHT": "Right"}.get(action.key, action.key)
+            key = action.key if len(action.key) == 1 else action.key.title()
+            if action.key in self.reserved_keys:
+                key = "Enter"
             room = aw - len(key) - 4
             label = action.label if len(action.label) <= room else action.label[:room - 3] + "..."
             selected = index == self.selected
@@ -159,7 +174,9 @@ class FeatureMenu(widgets.Overlay):
             scr.fill(ax - 1, y + 2 + offset, aw + 2, 1, fg=fg, bg=bg)
             if selected:
                 scr.put(ax - 1, y + 2 + offset, ">", fg, bg, True)
-            scr.put(ax, y + 2 + offset, ("* " if action.active else "  ") + label, fg, bg, selected)
+            if action.active:
+                scr.put(ax, y + 2 + offset, "*", fg if selected else theme.VALUE, bg, True)
+            scr.put(ax + 2, y + 2 + offset, label, fg, bg, selected)
             scr.put(ax + aw - len(key), y + 2 + offset, key,
                     fg if selected else theme.CYAN, bg, True)
             self._targets.append((ax - 1, y + 2 + offset, aw + 2, index))
@@ -176,7 +193,7 @@ class FeatureMenu(widgets.Overlay):
         dy = y + h - detail_rows - 2
         scr.fill(x + 1, dy, w - 2, detail_rows, bg=theme.MENU_BG)
         if self.action:
-            for offset, line in enumerate(self._detail_cache[2][self.action.detail]):
+            for offset, line in enumerate(self._detail_cache[1][self.action.detail]):
                 scr.put(x + 2, dy + offset, line, theme.OVERLAY_FG, maxw=body)
         scr.put(x + 2, y + h - 2, self.group_hint, theme.MENU_FG, maxw=body)
         scr.put(x + 2, y + h - 1, " " + self.footer + " ", theme.OVERLAY_TITLE,

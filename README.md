@@ -357,7 +357,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA | `7` | Aircraft / ADS-B | Receive 1090 MHz aircraft reports; requires readsb. Selecting aircraft mode again retries a stopped decoder. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, TETRA | `S` | Wi-Fi survey settings | Wi-Fi survey is unavailable on AIO v2. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA | `W` | Wi-Fi networks | Wi-Fi survey is unavailable on AIO v2. |
-| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, TETRA | `o` | Span occupancy | Fraction of this span's bins at or above the noise floor + 8 dB, over eight seconds. Levels stay uncalibrated dBFS. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, TETRA | `o` | Span occupancy | Fraction of bins at or above the noise floor + 8 dB over 8 s. Levels stay uncalibrated dBFS. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA | `T` | TETRA downlink | Decode one TETRA downlink and play confirmed clear speech. T retries after a decoder or playback error. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, TETRA, airband | `f` | Enter frequency | Type a frequency in MHz; Enter tunes, Esc cancels. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, airband | `g` | Gain down | Lower receiver gain by one step. |

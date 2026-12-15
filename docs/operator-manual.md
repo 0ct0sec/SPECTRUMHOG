@@ -766,8 +766,10 @@ trigger and trace history idea from [SGT. WARHOG](https://github.com/0ct0sec/SGT
 Press `3` for LIVE, then `!` or use F7 and search for `trigger`.
 
 1. Check the latest peak. The starting threshold sits 3 dB above it, rounded
-   up to a whole dB. Up/Down move 1 dB, PgUp/PgDn move 10 dB, and Home
-   measures that starting point again. Esc discards your edits.
+   up to a whole dB. The editor stops at the limits of the data format
+   (0 to 127 dB for C5 continuous, −327 to +327 dB for snapshots).
+   Up/Down move 1 dB, PgUp/PgDn move 10 dB, and Home measures that
+   starting point again. Esc discards your edits.
 2. Enter arms the trigger and resumes reception. Look for `ARMED` and the
    threshold in the title. In the flat view a dashed line marks that level
    whenever it's on the scale. Press `!` then `x` to disarm.

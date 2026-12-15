@@ -253,6 +253,11 @@ class LiveFrame:
     db: np.ndarray
     measurement: measure.SpectrumMeasurement
 
+    @property
+    def trigger_limits(self):
+        """Whole dB within the wire format, CSPEC u8/2 or SPEC i16/100."""
+        return (0, 127) if self.measurement.key[2] == "cont" else (-327, 327)
+
     def peak(self):
         """Frequency and relative level of the strongest source bin."""
         f0, f1 = self.measurement.key[:2]
@@ -1505,6 +1510,9 @@ class Engine(threading.Thread):
                 with self.lock:
                     if s.mode != "LIVE" or not s.live_history or s.live_history[-1].measurement.key != key:
                         raise HogError("LIVE settings changed. Check the trigger level again.")
+                    low, high = s.live_history[-1].trigger_limits
+                    if level is not None and not low <= level <= high:
+                        raise HogError("Trigger level must be %d to %d dB" % (low, high))
                     s.trigger_db = level
                     if level is not None:
                         s.paused = False

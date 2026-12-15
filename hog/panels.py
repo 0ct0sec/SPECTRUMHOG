@@ -1024,6 +1024,10 @@ class TriggerPanel(Panel):
     def on_open(self):
         self.level = self.key = None
 
+    def set_level(self, value):
+        low, high = self.limits
+        self.level = max(low, min(high, value))
+
     def refresh(self):
         with self.app.lock:
             s = self.app.state
@@ -1038,7 +1042,8 @@ class TriggerPanel(Panel):
             _, peak = latest.peak()
             if self.key != latest.measurement.key:
                 self.key = latest.measurement.key
-                self.level = threshold if threshold is not None else math.ceil(peak + 3)
+                self.limits = latest.trigger_limits
+                self.set_level(threshold if threshold is not None else math.ceil(peak + 3))
             status = "OFF" if threshold is None else ("%s %+d dB" % ("HIT" if paused else "ARMED", threshold))
             self.view.lines = [
                 "Peak %+.1f dB   %s" % (peak, status),
@@ -1053,11 +1058,10 @@ class TriggerPanel(Panel):
             with self.app.lock:
                 history = self.app.state.live_history
                 if history and history[-1].measurement.key == self.key:
-                    self.level = math.ceil(history[-1].peak()[1] + 3)
+                    self.set_level(math.ceil(history[-1].peak()[1] + 3))
         elif self.level is not None:
             step = {"UP": 1, "DOWN": -1, "PGUP": 10, "PGDN": -10}[key]
-            # SPEC is signed 16-bit hundredths of a dB. CSPEC fits inside it.
-            self.level = max(-328, min(328, self.level + step))
+            self.set_level(self.level + step)
 
     def apply(self, arm):
         if self.key is not None:

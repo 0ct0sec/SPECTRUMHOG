@@ -218,6 +218,8 @@ class SpectrumViewTests(unittest.TestCase):
             screen.put(1, 1, "label")
             pixels = _Pixels(12, 9, cell_px)
             pixels.line(0, 0, 11, 8, theme.PINK)
+            _trace(pixels, [-55, -65, np.nan, np.nan, -20, -50], 0, 8, 12, 7, -70, 70)
+            pixels.dot(3, 7, theme.CURSOR, priority=True)
             pixels.draw(screen, 0, 1, hidden={(col, 0) for col in range(1, 6)})
             self.assertEqual(screen.images, [])
             self.assertIn("label", screen.dump_text())

@@ -84,35 +84,125 @@ def _resample_rows(clean, width):
     return out
 
 
-def _trace_line(scr, x, y, height, levels, guides):
-    """Outline the heatmap. A missing column breaks the line on both sides."""
-    if scr.sixel and scr.cell_px:
-        cw, ch = scr.cell_px
-        raster = graphics.Raster(len(levels) * cw, height * ch, graphics.shades([theme.TRACE]))
-        segments = []
-        previous = None
-        for i, level in enumerate(levels):
-            if level is None:
-                previous = None
-                continue
-            point = ((i + .5) * cw, .5 + (1 - level) * (height * ch - 1))
-            segments.append((*(previous or point), *point, theme.TRACE))
-            previous = point
-        raster.lines(segments, width=max(1.5, cw * .16))
-        if raster.draw(scr, x, y, scr.cell_px):
-            return
-    # A terminal can give a partial block only one ink. Keep its exact
-    # eighth-cell height. A full block can carry a hairline over its fill.
-    for i, level in enumerate(levels):
-        if level is None or x + i in guides:
+def _pixel_trace(raster, values, lo_db, span, color, stroke, *, fill=False):
+    """Stroke bin centres and fill up to the same interpolated edge."""
+    height, width = raster.levels.shape
+    if not len(values):
+        return
+    levels = np.asarray(values, dtype=float)
+    if len(levels) > width:
+        # Assign bins by centre, without sharing a boundary bin between
+        # two pixels. Non-finite input must never become a full-scale hit.
+        starts = np.rint(np.arange(width) * len(levels) / width).astype(np.intp)
+        levels = np.fmax.reduceat(np.where(np.isfinite(levels), levels, np.nan), starts)
+    pitch = width / len(levels)
+    if fill:
+        rows = np.arange(height)[:, None]
+        heat = 1 + np.rint((1 - rows / (height - 1)) * (len(theme.WATERFALL) - 1)).astype(np.uint8)
+
+    # Split before grouping so a gap as narrow as one pixel stays clear.
+    # Give a noisy trace three pixels per vertex. Each source bin contributes
+    # to one maximum, so a peak on a group boundary does not get a flat top.
+    edges = np.flatnonzero(np.diff(np.isfinite(levels), prepend=False, append=False))
+    segments = []
+    for start, stop in edges.reshape(-1, 2):
+        left, right = round(start * pitch), round(stop * pitch)
+        samples = levels[start:stop]
+        count = min(len(samples), max(1, (right - left) // 3))
+        if count < len(samples):
+            starts = np.rint(np.arange(count) * len(samples) / count).astype(np.intp)
+            samples = np.maximum.reduceat(samples, starts)
+        xs = left + (np.arange(count) + .5) * (right - left) / count
+        ys = .5 + (1 - np.clip((samples - lo_db) / span, 0, 1)) * (height - 1)
+        if fill:
+            edge = np.interp(np.arange(left, right) + .5, xs, ys)
+            np.copyto(raster.levels[:, left:right], heat, where=rows + .5 >= edge)
+        # Extend each run to the edges of its bins, including isolated samples.
+        if right - left < stroke:
+            # Even a rounded cap would spill into the neighbouring gap.
+            raster.levels[int(ys[0]), left:right] = raster.palette.index(color) + 1
             continue
-        full, part = divmod(round(level * height * 8), 8)
+        points = [(left + stroke / 2, ys[0]), *zip(xs, ys), (right - stroke / 2, ys[-1])]
+        segments.extend((*a, *b, color) for a, b in zip(points, points[1:]))
+    raster.lines(segments, width=stroke)
+
+
+def _pixel_spectrum(cell_px, w, h, values, peak, lo_db, span, cursor, reference, trigger_db,
+                    frequency_ticks, db_ticks):
+    """Compose the grid, held peaks, live trace and guides in a single image."""
+    cw, ch = cell_px
+    width, height = w * cw, h * ch
+    palette = (*theme.WATERFALL, *graphics.shades((theme.TRACE, theme.PEAK)),
+               theme.GRID, theme.YELLOW, theme.REFERENCE, theme.CURSOR)
+    grid, trigger_ink, reference_ink, cursor_ink = range(len(palette) - 3, len(palette) + 1)
+    raster = graphics.Raster(width, height, palette)
+
+    def column(fraction):
+        return max(0, min(int(fraction * width), width - 1))
+
+    def row(db):
+        return round((1 - (db - lo_db) / span) * (height - 1))
+
+    if peak is not None:
+        _pixel_trace(raster, peak, lo_db, span, theme.PEAK, 1.0)
+    _pixel_trace(raster, values, lo_db, span, theme.TRACE, min(3, max(1.5, cw * .16)), fill=True)
+
+    # Keep divisions at their actual frequencies and levels, even when
+    # their text labels have to round to the nearest character. Leave
+    # missing columns transparent and keep grid dots behind both traces.
+    active = raster.levels.any(axis=0)
+    dots = np.arange(width) % cw < max(1, cw // 4)
+    for db in db_ticks:
+        line = raster.levels[row(db)]
+        line[(line == 0) & active & dots] = grid
+    for fraction in frequency_ticks:
+        col = column(fraction)
+        if active[col]:
+            line = raster.levels[ch // 4::max(1, ch // 2), col]
+            line[line == 0] = grid
+
+    # The guides use the same span as the bins, even when two frequencies
+    # are less than one character apart. Paint the cursor last.
+    if trigger_db is not None:
+        raster.levels[row(trigger_db), np.arange(width) % cw < (cw + 1) // 2] = trigger_ink
+    if reference is not None:
+        raster.levels[::2, column(reference)] = reference_ink
+    if cursor is not None:
+        raster.levels[:, column(cursor)] = cursor_ink
+    return raster
+
+
+def _spectrum_bars(scr, x, y, w, h, values, peak, lo_db, span, level_row, cursor_x, reference_x, outline):
+    """Cell fallback, keeping the maximum in each column just like the waterfall."""
+    if peak is not None:
+        for i, value in enumerate(resample_max(peak, w).tolist()):
+            if math.isfinite(value):
+                scr.cell(x + i, level_row(value), "▔", theme.PEAK)
+    lut = theme.WATERFALL
+    last = len(lut) - 1
+    heat = [lut[int((k + 1) / h * last)] for k in range(h)]
+    for i, value in enumerate(resample_max(values, w).tolist()):
+        if not math.isfinite(value):
+            continue
+        level = min(1.0, max(0.0, (value - lo_db) / span))
+        full, part = divmod(round(level * h * 8), 8)
+        crest = lut[int(level * last)]
+        for k in range(full):
+            ink = heat[k] if k + 1 < full or part else crest
+            scr.cell(x + i, y + h - 1 - k, "█", ink, theme.PANEL_BG)
+        cap = outline and x + i not in (cursor_x, reference_x)
         if part:
-            scr.cell(x + i, y + height - full - 1, theme.EIGHTHS[part], theme.TRACE)
-        elif full:
-            row = y + height - full
-            if 0 <= row < scr.h and 0 <= x + i < scr.w:
-                scr.cell(x + i, row, "▔", theme.TRACE, scr.cells[row][x + i][1])
+            scr.cell(x + i, y + h - 1 - full, theme.EIGHTHS[part], theme.TRACE if cap else crest, theme.PANEL_BG)
+        elif cap and full:
+            scr.cell(x + i, y + h - full, "▔", theme.TRACE, crest)
+
+    for column, glyph, ink in ((reference_x, "┊", theme.REFERENCE), (cursor_x, "┆", theme.CURSOR)):
+        if column is not None and 0 <= column < scr.w:
+            for row in range(max(0, y), min(scr.h, y + h)):
+                ch, fg, bg, _ = scr.cells[row][column]
+                if ch == "█":
+                    ch, bg = "│", fg  # keep the heat beneath a thin cursor
+                scr.cell(column, row, glyph if ch in " ·" else ch, ink, bg, True)
 
 
 def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarray,
@@ -121,7 +211,7 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
                   markers: Iterable = (), label_fg=None, marks: Iterable = (), frequency_digits: int = 0,
                   priority_markers: Iterable = (), reference_mhz: Optional[float] = None,
                   trigger_db: Optional[int] = None, *, history_height=0, outline=False):
-    """Bar spectrum inside the rectangle; values are per-column dB (len == w - 6).
+    """Draw source bins in dB at the resolution supported by the terminal.
 
     Leave history_height rows for a waterfall above the two-row frequency
     axis. Markers (text, mhz, colour) sit above the trace. `marks` are
@@ -140,9 +230,10 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
         lo_db, hi_db = -70.0, 0.0
     span = hi_db - lo_db
     scr.fill(plot_x, y, plot_w, plot_h, bg=theme.PANEL_BG)
-    if plot_h >= 6:
-        for quarter in (1, 2, 3):
-            scr.vline(plot_x + round((plot_w - 1) * quarter / 4), y, plot_h, "·", theme.GRID)
+    valid_span = math.isfinite(f0) and math.isfinite(f1) and f1 > f0
+    decimals, ticks = axis_ticks(f0, f1, max(1, plot_w // 14))
+    frequency_ticks = [(fx - f0) / (f1 - f0) for fx in ticks] if plot_h >= 6 else []
+    scr.vline(x + axis_w - 1, y, plot_h, "│", theme.GRID)
 
     def level_row(value):
         level = min(1.0, max(0.0, (value - lo_db) / span))
@@ -151,84 +242,33 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
 
     # At compact heights several 10 dB ticks can land on the same row.
     # Keep the highest in-range tick on each row.
-    previous_row = None
+    db_ticks = {}
     for db in range(math.floor(hi_db / 10) * 10, math.ceil(lo_db / 10) * 10 - 1, -10):
         row = level_row(db)
-        if row != previous_row:
+        if row not in db_ticks:
+            db_ticks[row] = db
             scr.put(x, row, "%4d ┤" % db, theme.DIM, maxw=axis_w)
-            scr.hline(plot_x, row, plot_w, "·", theme.GRID)
-            previous_row = row
-    scr.vline(x + axis_w - 1, y, plot_h, "│", theme.GRID)
     if trigger_db is not None and lo_db <= trigger_db <= hi_db:
         row = level_row(trigger_db)
         scr.fill(x, row, axis_w, 1)
         scr.put(x, row, "%+4d ▶" % trigger_db, theme.YELLOW, bold=True)
-        scr.hline(plot_x, row, plot_w, "┄", theme.YELLOW)
-    # peak hold first so the live bars draw over it
-    if peak is not None:
-        for i in range(plot_w):
-            v = peak[i]
-            if not np.isfinite(v):
-                continue
-            row = level_row(v)
-            if y <= row < y + plot_h:
-                scr.cell(plot_x + i, row, "▔", theme.PEAK)
-    # The column is a heatmap of this theme's waterfall scale: each filled
-    # cell takes the colour of the level it represents, the floor at the
-    # bottom and the crest at the top. The history under the plot uses the
-    # same table, so a colour means the same level in both.
-    lut = theme.WATERFALL
-    last = len(lut) - 1
+    else:
+        trigger_db = None
 
-    heat = [lut[int((k + 1) / plot_h * last)] for k in range(plot_h)]
-    levels = []
-    for i in range(plot_w):
-        v = values[i]
-        if not np.isfinite(v):
-            levels.append(None)
-            continue
-        lvl = min(1.0, max(0.0, (v - lo_db) / span))
-        levels.append(lvl)
-        eighths = int(round(lvl * plot_h * 8))
-        full, part = divmod(eighths, 8)
-        for k in range(full):
-            ink = heat[k] if k + 1 < full or part else lut[int(lvl * last)]
-            scr.cell(plot_x + i, y + plot_h - 1 - k, "█", ink, theme.PANEL_BG)
-        if part:
-            scr.cell(plot_x + i, y + plot_h - 1 - full, theme.EIGHTHS[part], lut[int(lvl * last)], theme.PANEL_BG)
-    valid_span = math.isfinite(f0) and math.isfinite(f1) and f1 > f0
+    def position(mhz):
+        if valid_span and mhz is not None and math.isfinite(mhz) and f0 <= mhz <= f1:
+            fraction = (mhz - f0) / (f1 - f0)
+            return fraction, plot_x + round(fraction * (plot_w - 1))
+        return None, None
 
-    def guide(column, glyph, ink):
-        if 0 <= column < scr.w:
-            for row in range(max(0, y), min(scr.h, y + plot_h)):
-                ch, fg, bg, _ = scr.cells[row][column]
-                if ch == "█":
-                    ch, bg = "│", fg  # keep the heat beneath a thin cursor
-                scr.cell(column, row, glyph if ch in " ·" else ch, ink, bg, True)
+    reference, reference_x = position(reference_mhz)
+    cursor, cursor_x = position(cursor_mhz)
 
-    # delta reference, drawn before the cursor so the cursor wins a shared column
-    reference_x = None
-    if (reference_mhz is not None and math.isfinite(reference_mhz) and valid_span
-            and f0 <= reference_mhz <= f1):
-        rx = plot_x + round((reference_mhz - f0) / (f1 - f0) * (plot_w - 1))
-        if plot_x <= rx < plot_x + plot_w and 0 <= rx < scr.w:
-            guide(rx, "┊", theme.REFERENCE)
-            reference_x = rx
-    # cursor
-    cursor_x = None
-    valid_cursor = cursor_mhz is not None and math.isfinite(cursor_mhz)
-    if valid_cursor and valid_span and f0 <= cursor_mhz <= f1:
-        cx = plot_x + round((cursor_mhz - f0) / (f1 - f0) * (plot_w - 1))
-        if plot_x <= cx < plot_x + plot_w:
-            guide(cx, "┆", theme.CURSOR)
-            cursor_x = cx
-    if outline:
-        _trace_line(scr, plot_x, y, plot_h, levels, (cursor_x, reference_x))
-    # Flags sit above the trace. A short plot keeps two rows of them; a flag
-    # that would still collide is dropped rather than drawn over another one.
+    # Reserve label space in priority order, then paint stems below the labels.
     nmark = 1 if plot_h < 8 else 2 if plot_h < 12 else 3
     occupied = [[] for _ in range(nmark)]
     flags = []
+    crests = None
     for text, mhz, color in [*priority_markers, *sorted(markers, key=lambda m: m[1])]:
         if not (valid_span and math.isfinite(mhz) and f0 <= mhz <= f1):
             continue
@@ -238,15 +278,61 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
         for r in range(nmark):
             end = lx + len(label)
             if all(end < a or lx > b for a, b in occupied[r]):
+                # Keep the first row for identification. A second label
+                # beneath it must not cut through a live or held peak.
+                if r:
+                    if crests is None:
+                        crests = resample_max(values, plot_w)
+                        if peak is not None:
+                            crests = np.fmax(crests, resample_max(peak, plot_w))
+                    if np.any(crests[lx - plot_x:end - plot_x] >= hi_db - (r + 1) * span / plot_h):
+                        break
                 flags.append((lx, y + r, label, color, mx))
                 occupied[r].append((lx, end))
                 break
-    # Stems cannot erase text already placed on the following marker row.
-    for _, row, _, color, mx in flags:
-        if row + 1 < y + plot_h:
+
+    def draw_flags(raster=None):
+        # Mask flags before encoding the raster, so a label crossing the
+        # cursor does not force a second full image encode at flush time.
+        hidden = []
+        if raster is not None:
+            cw, ch = scr.cell_px
+            grid = raster.palette.index(theme.GRID) + 1
+        for _, row, _, color, mx in flags:
+            col, stem = mx - plot_x, row + 1 - y
+            if raster is not None:
+                pixels = raster.levels[stem * ch:(stem + 1) * ch, col * cw:(col + 1) * cw]
+                if ((pixels != 0) & (pixels != grid)).any():
+                    continue
+                hidden.append((col, stem))
+            elif 0 <= row + 1 < scr.h and 0 <= mx < scr.w and scr.cells[row + 1][mx][0] not in " ·":
+                continue
             scr.cell(mx, row + 1, "╿", color)
-    for lx, row, label, color, _ in flags:
-        scr.put(lx, row, label, theme.BLACK, color, True, maxw=plot_x + plot_w - lx)
+        for lx, row, label, color, _ in flags:
+            scr.put(lx, row, label, theme.BLACK, color, True, maxw=plot_x + plot_w - lx)
+            if raster is not None:
+                hidden.extend((lx - plot_x + i, row - y) for i in range(len(label)))
+        return hidden
+
+    native = False
+    if outline and scr.sixel and scr.cell_px:
+        raster = _pixel_spectrum(scr.cell_px, plot_w, plot_h, values, peak, lo_db, span,
+                                 cursor, reference, trigger_db, frequency_ticks, db_ticks.values())
+        hidden = draw_flags(raster)
+        native = raster.draw(scr, plot_x, y, scr.cell_px, hidden)
+        if not native:
+            scr.fill(plot_x, y, plot_w, plot_h, bg=theme.PANEL_BG)
+    if not native:
+        for fraction in frequency_ticks:
+            scr.vline(plot_x + round(fraction * (plot_w - 1)), y, plot_h, "·", theme.GRID)
+        for row in db_ticks:
+            scr.hline(plot_x, row, plot_w, "·", theme.GRID)
+        if trigger_db is not None:
+            scr.hline(plot_x, level_row(trigger_db), plot_w, "┄", theme.YELLOW)
+        _spectrum_bars(scr, plot_x, y, plot_w, plot_h, values, peak, lo_db, span, level_row,
+                       cursor_x, reference_x, outline)
+        draw_flags()
+
     # frequency axis
     axis_y = y + h - 2
     scr.hline(plot_x, axis_y, plot_w, "─", theme.GRID)
@@ -254,7 +340,6 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
         # Ticks sit on round frequencies and share the cursor's and markers'
         # nearest-column geometry. Compact plots drop colliding labels; the
         # exact span edges stay in the waterfall heading and cursor readout.
-        decimals, ticks = axis_ticks(f0, f1, max(1, plot_w // 14))
         occupied_labels = []
         for fx in ticks:
             cx = plot_x + round((fx - f0) / (f1 - f0) * (plot_w - 1))
@@ -295,7 +380,7 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
         elif len(text) <= left_room:
             scr.put(cx - len(text), axis_y, text, theme.BLACK, theme.CURSOR, True)
         scr.cell(cx, axis_y, "▲", theme.BLACK, theme.CURSOR, True)
-    elif valid_cursor and valid_span and not (f0 <= cursor_mhz <= f1):
+    elif valid_span and cursor_mhz is not None and math.isfinite(cursor_mhz):
         # Off this span: mark the edge the cursor is past. The level at that
         # edge belongs to the edge, not to the cursor.
         if cursor_mhz < f0:

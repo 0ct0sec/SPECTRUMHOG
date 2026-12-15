@@ -373,6 +373,12 @@ class Screen:
                 out.append("%s[%d;%dH%s" % (ESC, y + 1, x + 1, payload))
         self._shown = images
         if out:
+            # A large Sixel frame can span several terminal reads. Keep
+            # the previous picture visible while its cells are erased and
+            # repainted on terminals supporting synchronized updates (Foot).
+            if self.sixel and any(repaint):
+                out.insert(0, ESC + "[?2026h")
+                out.append(ESC + "[?2026l")
             self.out.write("".join(out))
             self.out.flush()
         self.prev = snapshot

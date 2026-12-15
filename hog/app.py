@@ -2747,9 +2747,7 @@ class App(WorkspaceViews):
                     frequency_digits=profile.frequency_digits, now=now,
                     reference_mhz=reference)
             else:
-                cols = widgets.resample_max(data, plot_w)
-                peak_cols = widgets.resample_max(pk, plot_w) if pk is not None else None
-                widgets.draw_spectrum(scr, x, y, w, h, cols, lo, hi, f0, f1, peak_cols, cursor, markers,
+                widgets.draw_spectrum(scr, x, y, w, h, data, lo, hi, f0, f1, pk, cursor, markers,
                                       marks=[p.mhz for p in self.signals[:measure.AXIS_MARKS]],
                                       frequency_digits=profile.frequency_digits,
                                       priority_markers=carrier_markers, reference_mhz=reference, trigger_db=trigger_db,

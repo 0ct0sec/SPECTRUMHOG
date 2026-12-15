@@ -126,6 +126,19 @@ class RasterTests(unittest.TestCase):
             actual.lines(segments, width=width)
         np.testing.assert_array_equal(actual.levels, before)
 
+    def test_single_ink_batches_match_individual_lines_at_joins_and_crossings(self):
+        for palette in (graphics.shades((theme.TRACE, theme.PEAK)), (theme.TRACE, theme.PEAK)):
+            with self.subTest(palette=palette):
+                actual = graphics.Raster(80, 48, palette)
+                expected = graphics.Raster(80, 48, palette)
+                segments = [(x % 79, 10.1, x % 79 + 1, 38.6, theme.TRACE) for x in range(150)]
+                for raster in (actual, expected):
+                    raster.line(0, 25, 80, 21, theme.PEAK)
+                for segment in segments:
+                    expected.line(*segment)
+                actual.lines(segments)
+                np.testing.assert_array_equal(actual.levels, expected.levels)
+
     def test_many_strokes_at_one_pixel_keep_their_order_across_batches(self):
         actual, expected = self.canvas(), self.canvas()
         segments = [(8, 8, 9 + i % 4, 8, theme.LIME if i % 3 else theme.PINK) for i in range(205)]

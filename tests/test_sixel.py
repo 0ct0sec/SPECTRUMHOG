@@ -207,6 +207,24 @@ class ScreenOverlayTests(unittest.TestCase):
         self.assertIn("ABOVE", out)
         self.assertNotIn("UNDER", out)
 
+    def test_sixel_replacement_keeps_erase_and_repaint_in_one_update(self):
+        scr = self.screen()
+        scr.sixel = True
+        for image in ("FIRST", "SECOND"):
+            scr.clear()
+            scr.image(2, 1, 3, 2, image)
+            scr.flush()
+            out = self.take(scr)
+            self.assertTrue(out.startswith("\x1b[?2026h"))
+            self.assertTrue(out.endswith(image + "\x1b[?2026l"))
+            if image == "SECOND":
+                self.assertEqual(out.count("\x1b[2;3H"), 2)  # erase, then replace
+        scr.flush()
+        self.assertEqual(self.take(scr), "")
+        scr.put(0, 0, "heading")
+        scr.flush()
+        self.assertNotIn("?2026", self.take(scr))
+
     def test_overlay_is_written_after_the_cells_and_only_when_needed(self):
         scr = self.screen()
         scr.put(0, 0, "map")

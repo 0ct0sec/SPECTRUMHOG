@@ -641,6 +641,13 @@ def _main(argv, startup):
     if listening_channels is not None:
         app.listen_channels = listening_channels
         app.listen_channels_path = listening_channels.path if a.airband_channels is not None else None
+        if not headless:
+            from .aircraft_db import Directory
+            from .aircraft_watch import Watchlist
+            app.aircraft_db = Directory()
+            app.aircraft_watch = Watchlist.load()
+            if app.aircraft_watch.error:
+                app.say("Cannot load aircraft-watch.json - " + clean_text(app.aircraft_watch.error, 240))
     app.state.profile = profile
     app.state.vtx_width = a.vtx_width
     app.video_port = a.video_port

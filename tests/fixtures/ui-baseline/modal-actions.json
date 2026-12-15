@@ -27413,7 +27413,6 @@
           "C",
           "D",
           "E",
-          "F",
           "G",
           "H",
           "I",
@@ -27431,6 +27430,25 @@
             "user_scrolled": false,
             "group": "Aircraft",
             "key": "ENTER"
+          },
+          "restored": false,
+          "statistics_reset": false,
+          "pending": null
+        }
+      },
+      {
+        "keys": [
+          "F"
+        ],
+        "effect": {
+          "opening": [],
+          "commands": [],
+          "changed": {},
+          "panel": "aircraft_search",
+          "view": {
+            "selected": 2,
+            "scroll": null,
+            "user_scrolled": false
           },
           "restored": false,
           "statistics_reset": false,
@@ -27815,8 +27833,8 @@
           "changed": {},
           "panel": "features",
           "view": {
-            "selected": 13,
-            "scroll": 11,
+            "selected": 15,
+            "scroll": 12,
             "user_scrolled": false,
             "group": "Aircraft",
             "key": "\\"

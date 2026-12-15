@@ -12589,13 +12589,23 @@
           "B",
           "C",
           "D",
-          "E",
-          "F"
+          "E"
         ],
         "effect": {
           "commands": [],
           "changed": {},
           "panel": "",
+          "pending": null
+        }
+      },
+      {
+        "keys": [
+          "F"
+        ],
+        "effect": {
+          "commands": [],
+          "changed": {},
+          "panel": "aircraft_search",
           "pending": null
         }
       },

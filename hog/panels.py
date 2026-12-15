@@ -10,7 +10,7 @@ import math
 import textwrap
 import time
 
-from . import actions, airband_view, helptext, navigation, theme, ui_controls, widgets
+from . import actions, airband_view, aircraft, aircraft_view, helptext, navigation, theme, ui_controls, widgets
 from .mesh_nodes import age_text, field_label, field_value
 
 
@@ -1336,6 +1336,117 @@ class DetailPanel(Panel):
             self.parent.close(reason)
 
 
+class AircraftSearchPanel(ListPanel):
+    """Keep the highlighted address across updates, not its position in the sort."""
+    kind = "aircraft_search"
+    invalidates_on_change = True
+    limit = 24
+
+    def on_open(self):
+        self.query = ""
+        self.saved_only = False
+
+    def valid(self):
+        return super().valid() and self.app._input_mode() == "ADSB"
+
+    def refresh(self):
+        app, view = self.app, self.view
+        watched = app.aircraft_watch.addresses
+        selected = self.selected_item
+        address = selected["hex"] if selected else app._aircraft_selected
+        rows = app._aircraft_rows(filtered=False)
+        if app.aircraft_db:
+            app.aircraft_db.annotate(rows)
+        self.items = aircraft_view.search_rows(rows, self.query, watched, saved_only=self.saved_only)
+        view.width = min(80, app.scr.w - 4)
+        view.height = min(22, app.scr.h - 4)
+        view.title = "WATCHLIST" if self.saved_only else "FIND AIRCRAFT"
+        view.title += " | " + app._aircraft_status_label()
+        view.selectable = bool(self.items)
+        view.select_min = 1 if self.items else 0
+        view.selected = next((i for i, row in enumerate(self.items, 1) if row["hex"] == address),
+                             view.select_min)
+        view.lines = [(aircraft_view.search_prompt(self.query, view.width - 4), theme.OVERLAY_TITLE)]
+        if self.items:
+            view.lines.extend(aircraft_view.search_line(row, view.width - 4, watched, self.query)
+                              for row in self.items)
+        elif self.saved_only and app.aircraft_watch.error:
+            view.lines += ["Cannot read aircraft-watch.json", "See the event log (l)."]
+        elif aircraft.valid_address(self.query.strip()):
+            action = "remove" if self.query.strip().upper() in watched else "watch"
+            view.lines += ["Address not saved." if self.saved_only else "No matching report.",
+                           "* to %s %s" % (action, self.query.strip().upper())]
+        elif self.query:
+            view.lines += ["No matches. Ctrl-U clears."]
+        elif self.saved_only:
+            view.lines += ["No saved addresses.", "Type an address and press *."]
+        else:
+            view.lines += ["No recent aircraft.", "Tab shows saved addresses."]
+        self.refresh_footer()
+
+    def handle_key(self, key):
+        # Printable shortcuts belong to the editor except the watch key.
+        if key == "SPACE" or len(key) == 1 and key != "*" and key.isprintable():
+            self.insert(" " if key == "SPACE" else key)
+        else:
+            super().handle_key(key)
+
+    def insert(self, text):
+        if not text.isascii() or not text.isprintable() or len(self.query + text) > self.limit:
+            self.app.say("Use up to %d ASCII characters" % self.limit)
+            return
+        self.query += text
+        self.changed()
+
+    def paste(self, payload):
+        if payload is None:
+            self.app.say("Paste is too long for search")
+        elif payload:
+            self.insert(payload.decode("ascii", errors="replace"))
+
+    def erase(self, key):
+        self.query = "" if key == "CTRL-U" else self.query[:-1]
+        self.changed()
+
+    def switch(self):
+        self.saved_only = not self.saved_only
+        self.changed()
+
+    def changed(self):
+        self.view.invalidate_pointer()
+        self.view.scroll = 0
+        self.refresh()
+        if self.items and self.items[0]["hex"] == self.query.strip().upper():
+            self.view.selected = 1
+
+    def watch(self):
+        row = self.selected_item
+        address = row["hex"] if row else self.query.strip().upper()
+        if not aircraft.valid_address(address):
+            self.app.say("Select a row or type a full address")
+            return
+        self.app._toggle_aircraft_watch(address)
+        self.changed()
+
+    def jump(self):
+        row = self.selected_item
+        if not row:
+            self.app.say("No aircraft selected")
+            return
+        # The decoder can replace its document between drawing and Enter.
+        app, address = self.app, row["hex"]
+        current = next((r for r in app._aircraft_rows(filtered=False) if r["hex"] == address), None)
+        if current is None:
+            app.say("No recent report for " + address)
+            return
+        if not aircraft_view.select_rows([current], filter_mode=app._aircraft_filter,
+                                         watched=app.aircraft_watch.addresses):
+            app._aircraft_filter = "all"
+            app.say("Showing all aircraft")
+        app._aircraft_selected = address
+        self.close("action")
+
+
 class AircraftPanel(Panel):
     footer_margin = 8
     kind = "aircraft"
@@ -1490,7 +1601,7 @@ class AirbandPanel(Panel):
 
 PANEL_TYPES = {cls.kind: cls for cls in (
     FeaturePanel, FeatureSearchPanel, HelpPanel, LogPanel, RadioPanel, SurveyPanel, CapturePanel, TriggerPanel,
-    RDSPanel, NetworksPanel, SignalsPanel, ChannelsPanel, AircraftPanel,
+    RDSPanel, NetworksPanel, SignalsPanel, ChannelsPanel, AircraftPanel, AircraftSearchPanel,
     AircraftStatsPanel, VideoPanel, AirbandPanel, MeshPanel, ElrsPanel, AboutPanel, BadgePanel,
 )}
 

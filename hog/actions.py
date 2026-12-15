@@ -581,10 +581,19 @@ def _aircraft_order(app, key):
         app._aircraft_sort = modes[(index + 1) % len(modes)]
         app.say("Aircraft sort: " + app._aircraft_sort)
     else:
-        modes = aircraft_view.FILTER_MODES
+        modes = tuple(mode for mode in aircraft_view.FILTER_MODES
+                      if mode != "watched" or app.aircraft_watch.addresses)
         app._aircraft_filter = modes[(modes.index(app._aircraft_filter) + 1) % len(modes)]
-        app.say("Aircraft filter: " + app._aircraft_filter)
+        app.say("Aircraft filter: " + app._aircraft_filter, status=True)
     app._select_aircraft(app._aircraft_rows())
+
+
+def _aircraft_watch(app, key):
+    if app.overlay_kind == "aircraft_search":
+        app.panel.watch()
+    else:
+        address = app._aircraft_detail if app.overlay_kind == "aircraft" else app._aircraft_selected
+        app._toggle_aircraft_watch(address)
 
 
 def _aircraft_select(app, key):
@@ -850,8 +859,19 @@ MAIN_ACTIONS = (
               "Cycle address, age, altitude, range or signal order.", _aircraft_order, eligible=_aircraft, visible=_aircraft,
               footer=(hint("s", "sort", 8, _aircraft),)),
     ActionDef("aircraft.filter", ("f",), "Aircraft", 5, "Filter aircraft",
-              "Cycle all, positioned, airborne and ground reports.", _aircraft_order, eligible=_aircraft, visible=_aircraft,
+              "Cycle all, positioned, airborne, ground and watched (when saved).", _aircraft_order, eligible=_aircraft, visible=_aircraft,
               footer=(hint("f", "filter", 9, _aircraft),)),
+    ActionDef("aircraft.search", ("F",), "Aircraft", 5.1, "Find aircraft",
+              "Find a callsign or address. Tab opens the watchlist.",
+              panel("aircraft_search"), eligible=_aircraft, visible=_aircraft,
+              notes="You can also search by registration, type or squawk.",
+              footer=(hint("F", "find", 12, _aircraft),)),
+    ActionDef("aircraft.watch", ("*",), "Aircraft", 5.2, "Watch or unwatch aircraft",
+              "Save or remove this address. The log shows live arrivals.", _aircraft_watch,
+              eligible=lambda c: c.mode == "ADSB" and c.owner in ("main", "aircraft", "aircraft_search"),
+              visible=_aircraft, footer=(hint("*", "watch", 13, _aircraft),),
+              panel_footer=(panel_hint("*", "watch", 2, when=owners("aircraft_search")),
+                            panel_hint("*", "watch", 4, 2, owners("aircraft"), surface="keybar"))),
     ActionDef("aircraft.cue_mute", ("M",), "Aircraft", 6,
               lambda c: "Unmute aircraft cues" if c.muted else "Mute aircraft cues",
               "Toggle arrival/departure callouts; shares the audio mute and volume.", _cue_mute,
@@ -1326,7 +1346,7 @@ def _panel_actions():
                   if c.owner == "log" else "Browse messages with the arrows or page keys. Home follows the latest arrival."
                   if c.owner == "mesh" else "Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row.",
                   lambda app, key: app.panel.navigate(key),
-                  eligible=lambda c: c.owner != "trigger" and c.owner in (*ordinary, "mesh_message"), visible=never,
+                  eligible=lambda c: c.owner != "trigger" and c.owner in (*ordinary, "mesh_message", "aircraft_search"), visible=never,
               panel_footer=(
                   panel_hint("Up/Down", "scroll", 0, when=owners("signal_info", "aircraft_stats", "details")),
                   panel_hint("Up/Down", "scroll", 1, 1, owners("aircraft")),
@@ -1497,12 +1517,13 @@ def _panel_actions():
                                 panel_hint("Esc", "Back", 0, when=owners("feature_search"), surface="header_navigation"))),
         ActionDef("menu.erase", ("BACKSPACE", "CTRL-U"), "Navigation", 1, "Edit search",
                   "Backspace removes one character. Ctrl-U clears the search.",
-                  lambda app, key: app.panel.erase(key), eligible=owners("feature_search"), visible=never,
-                  panel_footer=(panel_hint("Ctrl-U", "clear", 0, when=owners("feature_search"), surface="navigation"),)),
+                  lambda app, key: app.panel.erase(key), eligible=owners("feature_search", "aircraft_search"), visible=never,
+                  panel_footer=(panel_hint("Ctrl-U", "clear", 0, when=owners("feature_search"), surface="navigation"),
+                                panel_hint("Ctrl-U", "clear", 3, 1, owners("aircraft_search")))),
         ActionDef("menu.help", ("F1",), "Navigation", 4, "Search help",
                   "Show search controls and keep the query.", panel("help"),
-                  eligible=owners("feature_search"), visible=never,
-                  panel_footer=(panel_hint("F1", "Help", -1, when=owners("feature_search"), surface="header"),)),
+                  eligible=owners("feature_search", "aircraft_search"), visible=never,
+                  panel_footer=(panel_hint("F1", "Help", -1, when=owners("feature_search", "aircraft_search"), surface="header"),)),
         ActionDef("menu.select", PANEL_SCROLL_KEYS, "Navigation", 2, "Select action",
                   "Up/Down select a row; Page Up/Down move a page; Home/End choose the first/last action.",
                   lambda app, key: app.panel.navigate(key), eligible=owners("features", "feature_search"), visible=never,
@@ -1585,6 +1606,19 @@ def _panel_actions():
                   "Save one I/Q snapshot at the displayed settings (SigMF).",
                   lambda app, key: app.panel.capture(), eligible=owners("capture"), visible=never,
               panel_footer=(panel_hint("Enter", "capture", 0, when=owners("capture")),)),
+        ActionDef("aircraft.search.close", ("ESC",), "Navigation", 0, "Cancel aircraft search",
+                  "Return to the list or map without jumping to a result.",
+                  lambda app, key: app.panel.close("user"), eligible=owners("aircraft_search"), visible=never,
+                  panel_footer=(panel_hint("Esc", "", 4, when=owners("aircraft_search")),
+                                panel_hint("Esc", "Back", 0, when=owners("aircraft_search"), surface="header_navigation"))),
+        ActionDef("aircraft.search.tab", ("TAB",), "Aircraft", 1, "Switch watchlist",
+                  "Switch between all reports and saved addresses, including those without a recent report.",
+                  lambda app, key: app.panel.switch(), eligible=owners("aircraft_search"), visible=never,
+                  panel_footer=(panel_hint("Tab", "list", 1, when=owners("aircraft_search")),)),
+        ActionDef("aircraft.search.jump", ("ENTER",), "Aircraft", 2, "Select search result",
+                  "Type to search. Enter selects the address and clears a filter only if it hides that report.",
+                  lambda app, key: app.panel.jump(), eligible=owners("aircraft_search"), visible=never,
+                  panel_footer=(panel_hint("Enter", "go", 0, when=owners("aircraft_search")),)),
         ActionDef("aircraft.detail.replay", ("[", "]", "{", "}", "\\"), "Aircraft", 0, "Replay aircraft history",
                   "[ / ] move -/+10 seconds; { / } move -/+60 seconds; \\ returns to live aircraft reports.",
                   lambda app, key: app.panel.seek(key), eligible=owners("aircraft"), visible=never,

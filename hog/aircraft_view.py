@@ -6,12 +6,12 @@ import time
 
 from . import theme
 from .proto import clean_text
-from .aircraft import AIRCRAFT_TTL, POSITION_TTL, SOURCE_TTL, number
+from .aircraft import AIRCRAFT_TTL, POSITION_TTL, SOURCE_TTL, number, valid_address
 
 
 MAX_AGE_S = AIRCRAFT_TTL
 SORT_MODES = ("address", "recent", "altitude", "range", "signal")
-FILTER_MODES = ("all", "positioned", "airborne", "ground")
+FILTER_MODES = ("all", "positioned", "airborne", "ground", "watched")
 _EARTH_RADIUS_NM = 6_371_008.8 / 1852.0
 _COMPACT_HEADER = "%-7s %-8s %8s %5s" % ("ICAO", "CALLSIGN", "ALT ft", "AGE s")
 _MOTION_HEADER = "%-7s %-8s %8s %7s %7s %5s" % (
@@ -207,7 +207,7 @@ def column_value(row, key, columns, fmt="%g"):
     return text if len(text) <= columns else "--"
 
 
-def rows(snapshot, now=None, *, receiver=None, sort="address", filter_mode="all"):
+def rows(snapshot, now=None, *, receiver=None, sort="address", filter_mode="all", watched=()):
     """Independent display rows; ages advance even during pause/disconnection."""
     if snapshot is None:
         return []
@@ -227,7 +227,7 @@ def rows(snapshot, now=None, *, receiver=None, sort="address", filter_mode="all"
             row.pop("lat", None)
             row.pop("lon", None)
         # Derived display fields never come from the decoder document.
-        for key in ("_receiver", "_range_nm", "_bearing_deg", "_elevation_deg", "_slant_nm"):
+        for key in ("_receiver", "_range_nm", "_bearing_deg", "_elevation_deg", "_slant_nm", "_local_db"):
             row.pop(key, None)
         if receiver is not None:
             row["_receiver"] = tuple(receiver)
@@ -244,10 +244,10 @@ def rows(snapshot, now=None, *, receiver=None, sort="address", filter_mode="all"
                 row["_elevation_deg"] = elevation
                 row["_slant_nm"] = slant
         result.append(row)
-    return select_rows(result, sort=sort, filter_mode=filter_mode)
+    return select_rows(result, sort=sort, filter_mode=filter_mode, watched=watched)
 
 
-def select_rows(rows, *, sort="address", filter_mode="all"):
+def select_rows(rows, *, sort="address", filter_mode="all", watched=()):
     """Filter and order display rows without changing their contents.
 
     Unknown ground/air status stays unknown. A ground report sorts below
@@ -261,6 +261,7 @@ def select_rows(rows, *, sort="address", filter_mode="all"):
         "positioned": lambda row: valid_position(row.get("lat"), row.get("lon")),
         "airborne": lambda row: number(row.get("alt_baro")),
         "ground": lambda row: row.get("alt_baro") == "ground",
+        "watched": lambda row: row.get("hex") in watched,
     }
     fields = {"recent": ("_age", 1), "altitude": ("alt_baro", -1),
               "range": ("_range_nm", 1), "signal": ("rssi", -1)}
@@ -276,6 +277,59 @@ def select_rows(rows, *, sort="address", filter_mode="all"):
         return (1 if sort == "altitude" and item == "ground" else 2, 0, address)
 
     return sorted((row for row in rows if predicates[filter_mode](row)), key=order)
+
+
+def search_rows(rows, query, watched, *, saved_only=False):
+    """Search the current frame. Only the watchlist includes absent addresses."""
+    exact = query.strip().upper()
+    if saved_only:
+        rows = [row for row in rows if row["hex"] in watched]
+        absent = watched.difference(row["hex"] for row in rows)
+        rows.extend({"hex": address} for address in sorted(absent))
+        # In this tab a full address can also be added by hand. Typing
+        # ABC123 must never remove ~ABC123 or a matching callsign instead.
+        if valid_address(exact):
+            return [row for row in rows if row["hex"] == exact]
+    terms = query.upper().split()
+    if not terms:
+        return rows
+    fields = ("hex", "flight", "r", "t", "squawk")
+    matches = []
+    for row in rows:
+        text = " ".join(row.get(key, "") for key in fields).upper()
+        if all(term in text for term in terms):
+            matches.append(row)
+    # A full address outranks a substring in a callsign or a non-ICAO address.
+    return sorted(matches, key=lambda row: row["hex"] != exact)
+
+
+def search_prompt(query, width):
+    prompt = "Find " + query + "_"
+    columns = " HEX     CALLSIGN REG       TYPE SQWK"
+    if len(columns) + 2 + len(prompt) <= width:
+        return columns + "  " + prompt
+    return prompt if query else "Hex / call / reg / type / squawk"
+
+
+def search_line(row, width, watched, query):
+    address = ("*" if row["hex"] in watched else " ") + row["hex"]
+    if "_age" not in row:
+        return address + "  No recent report"
+    source = " DB" if row.get("_local_db") else ""
+    width -= len(source)
+    fields = [value(row, key) for key in ("flight", "r", "t", "squawk")]
+    line = "%-8s %-8s %-9s %-4s %4s" % (address, *fields)
+    if len(line) > width:
+        # Keep the matched field on a compact screen, even for long registrations.
+        terms = query.upper().split()
+        parts = sorted((field for field in fields if field != "--"),
+                       key=lambda field: not any(term in field.upper() for term in terms))
+        line = address
+        for field in parts:
+            if len(line) + 1 + len(field) <= width:
+                line += " " + field
+    extra = "  %s  %s ago" % (value(row, "alt_baro", "%.0f", " ft"), value(row, "_age", "%.1f", " s"))
+    return line + source + (extra if len(line) + len(extra) <= width else "")
 
 
 def table_header(width, receiver=False):
@@ -346,6 +400,8 @@ def detail_lines(row, width):
     ]
     for key, label in (("r", "Registration"), ("t", "Aircraft type"), ("desc", "Description")):
         if value(row, key) != "--":
+            if row.get("_local_db"):
+                label += " (local DB)"
             lines.append(label + ": " + value(row, key))
     lines += [
         "Last message: " + value(row, "_age", "%.1f", " s ago"),

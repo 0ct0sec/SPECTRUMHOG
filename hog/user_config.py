@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Per-user JSON settings shared by the badge link and pairing tool."""
+"""Per-user JSON settings shared by the badge tools and aircraft watchlist."""
 import json
 import os
 from pathlib import Path

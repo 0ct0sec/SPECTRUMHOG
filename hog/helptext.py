@@ -138,6 +138,10 @@ AIO_NOTES = (
 )
 AIRCRAFT_NOTES = (
     "Click a list row, map arrow or caption to select it; the wheel selects rows.",
+    "F searches every report at the displayed time. Space separates terms. Tab shows saved addresses.",
+    "DB marks registration and type from a local tar1090 database. These labels may be out of date.",
+    "* toggles a watch on the selected address. With no matches, type a full address and press * to watch it.",
+    "Watched addresses survive restart. The l log records LIVE WATCH arrivals even during replay.",
     "Squawk 7500/7600/7700, a broadcast emergency status and IDENT are highlighted and logged as sent.",
     "Arrows mark a reported climb or descent of at least 128 ft/min.",
     "Traffic, traffic: new contact. Clear of conflict: contact left the live list.",
@@ -419,7 +423,8 @@ def _reference_contexts(profile, wifi_enabled):
     ordinary = [('features', 'PANO'), ('feature_search', 'PANO'), ('signals', 'LIVE'), ('signal_info', 'LIVE'),
                 ('log', 'LIVE'), ('radio', 'LIVE'), ('capture', 'LIVE'), ('elrs', 'LIVE'), ('about', 'LIVE'),
                 ('badge', 'LIVE'), ('help', 'LIVE')]
-    ordinary += ([('rds', 'FM'), ('aircraft', 'ADSB'), ('aircraft_stats', 'ADSB'), ('airband', 'ADSB')]
+    ordinary += ([('rds', 'FM'), ('aircraft', 'ADSB'), ('aircraft_search', 'ADSB'),
+                  ('aircraft_stats', 'ADSB'), ('airband', 'ADSB')]
                  if profile.key == 'aiov2' else [('survey', 'WIFI'), ('aps', 'WIFI'), ('channels', 'LIVE'), ('vtx', 'VTX')])
     if wifi_enabled:
         ordinary += [('survey', 'PANO'), ('aps', 'PANO')]

@@ -1,0 +1,307 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Find and watch aircraft without touching a real config, radio or sound player."""
+import gzip
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+from hog import aircraft_view, theme
+from hog.__main__ import main
+from hog.aircraft import Snapshot
+from hog.aircraft_db import Directory
+from hog.aircraft_watch import Watchlist
+from hog.app import App
+from hog.engine import configure_start
+from hog.radios import AIOV2_PROFILE
+
+
+class WatchlistTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        home = Path(directory.name)
+        env = patch.dict(os.environ, XDG_CONFIG_HOME=str(home))
+        env.start()
+        self.addCleanup(env.stop)
+        self.path = home / "spectrumhog" / "aircraft-watch.json"
+
+    def test_interactive_launch_reloads_user_addresses_but_headless_runs_are_isolated(self):
+        def launch(*options):
+            app = App(lambda: None, headless=True, size=(80, 24))
+            self.addCleanup(app.scr.out.close)
+            with patch("hog.app.App", return_value=app), patch.object(app, "run"), \
+                    patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=True):
+                main(["--radio", "aiov2", "--no-wifi", "--no-gps", *options])
+            return app
+
+        self.addCleanup(theme.apply, theme.current)
+        app = launch("--mode", "ADSB")
+        self.assertFalse(self.path.exists())
+        for address in ("~abc123", "abc123"):
+            app._toggle_aircraft_watch(address)
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(json.loads(self.path.read_text()), ["ABC123", "~ABC123"])
+        fresh = launch("--mode", "LIVE")
+        self.assertEqual(fresh.aircraft_watch.addresses, {"ABC123", "~ABC123"})
+        fresh._toggle_aircraft_watch("ABC123")
+        self.assertEqual(Watchlist.load().addresses, {"~ABC123"})
+        offline = launch("--mode", "ADSB", "--frames", "1")
+        self.assertFalse(offline.aircraft_watch.addresses)
+        offline._toggle_aircraft_watch("123456")
+        self.assertEqual(Watchlist.load().addresses, {"~ABC123"})
+
+    def test_malformed_or_changed_files_are_not_overwritten(self):
+        self.path.parent.mkdir()
+        for data in ("[", '["ABC123", "INVALID"]', '{"ABC123":1}', " " * 33000, "[null]"):
+            with self.subTest(data=data[:30]):
+                self.path.write_text(data)
+                saved = Watchlist.load()
+                self.assertTrue(saved.error)
+                with self.assertRaises(ValueError):
+                    saved.toggle("123456")
+                self.assertEqual(self.path.read_text(), data)
+        self.path.write_text("[]")
+        first, second = Watchlist.load(), Watchlist.load()
+        first.toggle("000000")
+        with self.assertRaisesRegex(ValueError, "changed on disk"):
+            second.toggle("123456")
+        self.assertEqual(Watchlist.load().addresses, {"000000"})
+
+    def test_write_failure_does_not_change_display_or_saved_file(self):
+        saved = Watchlist.load()
+        saved.toggle("123ABC")
+        with patch("hog.user_config.os.replace", side_effect=OSError("read-only")):
+            with self.assertRaises(OSError):
+                saved.toggle("123ABC")
+        self.assertEqual(saved.addresses, {"123ABC"})
+        self.assertEqual(Watchlist.load().addresses, saved.addresses)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+
+class AircraftSearchTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 100.0
+        clock = patch("time.monotonic", side_effect=lambda: self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+        app = self.app = App(lambda: None, headless=True, size=(80, 24))
+        self.addCleanup(app.scr.out.close)
+        app.state.profile = AIOV2_PROFILE
+        configure_start(app.state, "fm", "ADSB")
+        app.state.connected = app._running = True
+        app._aircraft_audio = Mock()
+        app.gps_endpoint = None
+        self.rows = [
+            dict(hex="123ABC", flight="HOG77", squawk="0000", seen=0, alt_baro="ground"),
+            dict(hex="ABC123", flight="QF712", r="SP-TEST", t="A320", squawk="3210", seen=1,
+                 lat=50.1, lon=20.2, seen_pos=1, alt_baro=12000),
+            dict(hex="~ABC123", seen=2),
+        ]
+        self.snapshot(self.rows)
+        self.draw()
+
+    def snapshot(self, rows, session=1):
+        self.app.state.aircraft_snapshot = Snapshot(tuple(rows), 20, self.now, self.now, self.now + 1, session)
+
+    def press(self, *keys):
+        for key in keys:
+            self.app.handle_key(key)
+
+    def draw(self):
+        self.app.draw()
+        return self.app.scr.dump_text()
+
+    def test_find_matches_optional_fields_and_ignores_the_current_filter(self):
+        self.app._aircraft_filter = "ground"
+        self.press("F")
+        for query in ("qf7", "sp-te", "a32", "3210", "QF a320", "abc123", "~abc", "0000"):
+            self.press("CTRL-U", ("paste", query.encode()))
+            expected = "~ABC123" if query == "~abc" else "123ABC" if query == "0000" else "ABC123"
+            self.assertEqual(self.app.panel.selected_item["hex"], expected)
+        self.press("ENTER")
+        self.assertEqual(self.app._aircraft_filter, "ground")
+        self.press("F", "q", "f", "7", "ENTER")
+        self.assertEqual(self.app._aircraft_filter, "all")
+        self.assertEqual(self.app._aircraft_selected, "ABC123")
+        self.assertFalse(self.app.quit)
+        self.assertTrue(self.app.engine.cmds.empty())
+
+    def test_input_help_paste_cancel_and_exact_address_preference(self):
+        self.press("END", "F", *"qMh/7?L")
+        self.assertEqual(self.app.panel.query, "qMh/7?L")
+        self.assertIn("No matches", self.draw())
+        for invalid in (None, b"f\n7", b"\xff", b"m" * 25):
+            self.press(("paste", invalid))
+            self.assertEqual(self.app.panel.query, "qMh/7?L")
+        self.press("CTRL-U", *"abc1234", "BACKSPACE", "F1")
+        self.assertEqual(self.app.overlay_kind, "help")
+        self.app.scr.resize((40, 12))
+        self.press("ESC")
+        self.assertIn("Find abc123_", self.draw())
+        self.assertEqual(self.app.panel.selected_item["hex"], "ABC123")
+        self.press("ESC")
+        self.assertEqual(self.app._aircraft_selected, "~ABC123")
+        self.assertFalse(self.app.quit)
+        self.assertTrue(self.app.engine.cmds.empty())
+
+    def test_selection_survives_resort_and_rechecks_address_on_enter(self):
+        self.app._aircraft_sort = "recent"
+        self.press("F", "DOWN")
+        self.now += 1
+        self.snapshot([dict(self.rows[1], seen=0), dict(self.rows[0], seen=2)])
+        self.draw()
+        self.assertEqual(self.app.panel.selected_item["hex"], "ABC123")
+        self.assertEqual(self.app.overlay.selected, 1)
+        self.snapshot(self.rows[:1])
+        self.press("ENTER")
+        self.assertEqual(self.app.overlay_kind, "aircraft_search")
+        self.assertIn("No recent report for ABC123", self.app.toast)
+        self.assertEqual(self.app._aircraft_selected, "123ABC")
+
+    def test_no_report_can_be_watched_and_removed_without_inventing_a_row(self):
+        self.snapshot([])
+        self.press("F", "TAB", *"~0a1234", "*")
+        self.assertIn("*~0A1234  No recent report", self.draw())
+        self.assertFalse(self.app._aircraft_rows())
+        self.press("ENTER")
+        self.assertEqual(self.app.overlay_kind, "aircraft_search")
+        self.press("*", "CTRL-U")
+        self.assertIn("No saved addresses", self.draw())
+        self.assertFalse(self.app.aircraft_watch.addresses)
+
+    def test_saving_a_full_address_does_not_remove_a_prefixed_address(self):
+        self.app.aircraft_watch.toggle("~ABC123")
+        self.press("F", "TAB", *"abc123")
+        self.assertIn("* to watch ABC123", self.draw())
+        self.press("*")
+        self.assertEqual(self.app.aircraft_watch.addresses, {"ABC123", "~ABC123"})
+
+    def test_local_registration_and_type_are_labelled_and_only_used_for_display(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            (path / "files.js").write_text('["A", "AB", "1"]')
+            (path / "A.js").write_text('{"BC123": ["OLD", "WRONG"]}')
+            (path / "AB.js").write_bytes(gzip.compress(
+                b'{"C123":["SP-FIND","E170","00","Regional jet"]}'))
+            (path / "1.js").write_bytes(b"\x1f\x8b")
+            self.app.aircraft_db = Directory(path)
+            self.snapshot([self.rows[0], dict(hex="ABC123", seen=0), self.rows[2]])
+            self.press("F", ("paste", b"find e17"))
+            self.assertEqual([r["hex"] for r in self.app.panel.items], ["ABC123"])
+            self.assertIn("SP-FIND", self.draw())
+            self.assertIn(" DB ", self.draw())
+            self.assertNotIn("r", self.app.state.aircraft_snapshot.aircraft[1])
+            self.assertNotIn("r", self.app._aircraft_rows()[1])
+            (path / "AB.js").unlink()  # A redraw uses cached labels.
+            self.press("ENTER", "ENTER")
+            text = self.draw()
+            self.assertIn("Registration (local DB): SP-FIND", text)
+            self.assertIn("Aircraft type (local DB): E170", text)
+            self.assertIn("Description (local DB): Regional jet", text)
+            self.snapshot(self.rows)
+            text = self.draw()
+            self.assertIn("Registration: SP-TEST", text)
+            self.assertNotIn("local DB", text)
+
+    def test_watch_feedback_leaves_the_emergency_address_visible_on_a_small_screen(self):
+        self.app.scr.resize((40, 12))
+        self.snapshot([dict(self.rows[0], squawk="7700"), *self.rows[1:]])
+        self.now += 1
+        self.draw()
+        self.press("DOWN", "*", "f", "f", "f", "f")
+        text = self.draw()
+        self.assertIn("EMERGENCY 123ABC", text)
+        self.assertIn("Aircraft filter: watched", text)
+
+    def test_search_navigation_and_click_at_all_sizes(self):
+        self.snapshot([dict(hex="%06X" % i, seen=0, flight="FL%04d" % i) for i in range(40)])
+        self.press("F7", *"watchlist", "ENTER")
+        for size in ((40, 12), (80, 24), (124, 27)):
+            self.app.scr.resize(size)
+            self.press("HOME", "PGDN")
+            text = self.draw()
+            self.assertIn("FIND AIRCRAFT", text)
+            self.assertIn("Enter go", text)
+            self.assertIn("* watch", text)
+            self.assertEqual(self.app.overlay.selected, 1 + self.app.overlay.page_rows(self.app.scr))
+            self.press("END")
+            self.draw()
+            x, y, _, index = self.app.overlay._row_targets[0]
+            self.app._handle_mouse(0, x + 1, y + 1, True)
+            self.assertEqual(self.app.panel.selected_item["hex"], "%06X" % (index - 1))
+        self.press("ENTER")
+        self.assertEqual(self.app._aircraft_selected, "%06X" % (index - 1))
+
+    def test_watch_filter_map_and_details_keep_emergency_and_statistics(self):
+        self.press("DOWN", "*", "f", "f", "f", "f")
+        self.assertEqual(self.app._aircraft_filter, "watched")
+        self.now += 1
+        self.snapshot([dict(self.rows[0], squawk="7700"), *self.rows[1:]])
+        self.app.state.aircraft_receiver = (50.0, 20.0)
+        self.app.scr.resize((124, 27))
+        text = self.draw()
+        self.assertIn("1/3 aircraft", text)
+        self.assertIn("EMERGENCY 123ABC", text)
+        self.assertIn("*QF712", text)
+        self.assertEqual(self.app._aircraft_stats.aircraft, 3)
+        self.assertEqual({addr for _, _, addr in self.app._aircraft_targets}, {"ABC123"})
+        self.press("m")
+        self.assertIn("*QF712", self.draw())
+        self.press("ENTER")
+        self.assertIn("AIRCRAFT *ABC123", self.draw())
+        self.press("*", "ESC")
+        self.assertEqual(self.app._aircraft_filter, "all")
+        self.assertFalse(self.app.aircraft_watch.addresses)
+
+    def test_live_watch_notices_are_once_per_arrival_even_while_muted(self):
+        self.app.state.fm_muted = True
+        self.app._aircraft_filter = "ground"
+        self.app.aircraft_watch.toggle("CCCCCC")
+        incoming = [dict(hex="CCCCCC", seen=0), *self.rows]
+        self.now += 1
+        self.snapshot(incoming)
+        self.assertIn("LIVE WATCH CCCCCC", self.draw())
+        self.draw()
+        self.app.state.paused = True
+        self.draw()
+        self.app.state.paused = False
+        self.now += 2
+        self.snapshot(incoming, session=2)
+        self.draw()
+        self.assertEqual(sum("LIVE WATCH" in s for s in self.app.state.log), 1)
+        self.now += 1
+        self.snapshot([], session=2)
+        self.draw()
+        self.now += 1
+        self.snapshot([dict(incoming[0], squawk="7700")], session=2)
+        self.draw()
+        self.assertEqual(sum("LIVE WATCH" in s for s in self.app.state.log), 2)
+        self.assertTrue(self.app.toast.startswith("EMERGENCY CCCCCC"))
+
+    def test_replay_finds_only_recorded_rows_and_does_not_reannounce_arrivals(self):
+        self.app.aircraft_watch.toggle("ABC123")
+        self.app.aircraft_watch.toggle("000000")
+        self.app._aircraft_replay_at = self.now
+        self.now += 10
+        self.snapshot([dict(hex="000000", seen=0)])
+        self.draw()
+        self.press("F", "q", "f")
+        text = self.draw()
+        self.assertIn("FIND AIRCRAFT | REPLAY", text)
+        self.assertIn("QF712", text)
+        self.press("ENTER")
+        self.assertEqual(self.app._aircraft_selected, "ABC123")
+        self.press("\\")
+        self.draw()
+        self.assertEqual([s.split("LIVE WATCH ")[1] for s in self.app.state.log if "LIVE WATCH" in s], ["000000"])
+        self.assertNotIn("LIVE WATCH", self.app.toast)
+
+    def test_search_result_text_fits_and_never_treats_ground_as_feet(self):
+        row = dict(self.rows[0], _age=2.1, t="E190", r="LONG-REG")
+        self.assertIn("E190", aircraft_view.search_line(row, 32, (), "e19"))
+        self.assertNotIn("ground ft", aircraft_view.search_line(row, 72, (), ""))
+        for width in range(32, 77):
+            self.assertLessEqual(len(aircraft_view.search_line(row, width, (), "")), width)

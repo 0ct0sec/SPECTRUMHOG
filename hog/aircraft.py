@@ -43,6 +43,10 @@ _NUMBER_FIELDS = {
 _TEXT_FIELDS = {"flight", "type", "category", "emergency", "sil_type", "r", "t", "desc"}
 
 
+def valid_address(value):
+    return isinstance(value, str) and _ADDRESS.fullmatch(value) is not None
+
+
 def number(value):
     """A finite int or float reading; a bool is a flag, not a number."""
     try:
@@ -132,7 +136,7 @@ def normalize_snapshot(data, *, wall_time=None, monotonic=None):
             continue
         address = raw.get("hex")
         seen = raw.get("seen")
-        if not isinstance(address, str) or not _ADDRESS.fullmatch(address):
+        if not valid_address(address):
             continue
         if not number(seen) or seen < 0 or seen + delay > AIRCRAFT_TTL:
             continue

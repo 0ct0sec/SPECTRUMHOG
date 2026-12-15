@@ -16,7 +16,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import badge_config, badge_proto as bp, theme
+from . import badge_proto as bp, theme, user_config
 from .badge_views import badge_supply
 
 LABEL_W = 10                        # the panel's label column, as in About
@@ -64,7 +64,7 @@ def radios_in_use(engine, interface) -> frozenset:
 
 def settings_path() -> Path:
     """The per-user file; relative XDG_CONFIG_HOME values are not valid."""
-    return badge_config.config_path("badge.json")
+    return user_config.config_path("badge.json")
 
 
 class BadgeLink:
@@ -162,7 +162,7 @@ class BadgeLink:
             self._kept, self._unsaved = head.settings(), ""
             if self.settings_path is not None:
                 try:
-                    badge_config.write_json(Path(self.settings_path), self._kept)
+                    user_config.write_json(Path(self.settings_path), self._kept)
                 except OSError as exc:
                     self._unsaved = " (not saved: %s)" % (exc.strerror or exc)
 

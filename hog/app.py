@@ -22,6 +22,7 @@ import numpy as np
 
 from . import actions, activity, aircraft, aircraft_alerts, aircraft_audio, aircraft_history, aircraft_map, aircraft_map_data, aircraft_stats, aircraft_view, audiorec, badge_link, carriers, gps, helptext, listen_channels, logo, measure, navigation, power, panels, spectrum_view, tetra, theme, ui_controls, video, widgets
 from .ac1200 import busy_summary, covered_channels
+from .aircraft_watch import Watchlist
 from .bluetooth import quiet_seconds as bluetooth_quiet_seconds
 from .wifi_monitor import bad_checksum_text
 from .workspace_views import WorkspaceViews, age_text, bw_colours, fit_clauses, join_fit
@@ -148,6 +149,7 @@ class App(WorkspaceViews):
         self._last_frame = time.monotonic()
         self.toast = ""
         self.toast_until = 0.0
+        self._status_notice = False
         self._notice_bounds = None
         self.tune_entry: Optional[str] = None
         self.tune_error = ""
@@ -187,6 +189,8 @@ class App(WorkspaceViews):
         self._aircraft_scroll = 0
         self._aircraft_sort = "address"
         self._aircraft_filter = "all"
+        self.aircraft_watch = Watchlist()
+        self.aircraft_db = None
         self._aircraft_rate = aircraft.MessageRate()
         self._aircraft_membership = aircraft_alerts.Membership()
         self._aircraft_alerts = aircraft_alerts.Alerts()
@@ -651,9 +655,10 @@ class App(WorkspaceViews):
                 note = " (not saved: %s)" % (exc.strerror or exc)
         self.say("Theme: %s%s" % (theme.label(), note), log=False)
 
-    def say(self, text: str, seconds: float = 2.0, *, log: bool = True):
+    def say(self, text: str, seconds: float = 2.0, *, log: bool = True, status: bool = False):
         """Show brief feedback and retain its full text in the session log."""
         self.toast = text
+        self._status_notice = status
         self.toast_until = time.monotonic() + max(seconds, min(6.0, len(text) / 25))
         if log:
             self.engine.log("UI: " + text)
@@ -1588,7 +1593,7 @@ class App(WorkspaceViews):
             return
         self._flush_pointer_tune()
         if isinstance(key, tuple) and key[0] == "paste":
-            if self.overlay_kind in ("mesh_message", "feature_search"):
+            if self.overlay_kind in ("mesh_message", "feature_search", "aircraft_search"):
                 self.panel.paste(key[1])
             else:
                 self._paste_frequency(key[1])
@@ -1613,6 +1618,14 @@ class App(WorkspaceViews):
                          and aircraft_view.source_is_fresh(snapshot, now))
             muted, volume = s.fm_muted, s.fm_volume
         events = self._aircraft_membership.update(snapshot, now=now, available=available)
+        if self.aircraft_watch.addresses and "arrived" in events:
+            # Use exactly the live membership transitions that drive the cues,
+            # including their restart grace period. Replay never supplies rows.
+            arrivals = sorted(self.aircraft_watch.addresses.intersection(self._aircraft_membership.arrived))
+            for address in arrivals:
+                self.engine.log("LIVE WATCH " + address)
+            if arrivals and self._aircraft_replay_at is None and self.toast_until <= now:
+                self.say("LIVE WATCH " + " ".join(arrivals[:3]), 5.0, log=False, status=True)
         if not available or muted or volume <= 0 or self._aircraft_replay_at is not None:
             self._aircraft_audio.cancel()
         else:
@@ -1620,6 +1633,19 @@ class App(WorkspaceViews):
                 self._aircraft_audio.cancel()
             if events:
                 self._aircraft_audio.notify(events, volume=volume)
+
+    def _toggle_aircraft_watch(self, address):
+        if not address:
+            self.say("Select an aircraft to watch")
+            return
+        try:
+            watching = self.aircraft_watch.toggle(address)
+        except (OSError, ValueError) as exc:
+            self.say("Watchlist unchanged - " + clean_text(str(exc), 240))
+            return
+        if self._aircraft_filter == "watched" and not self.aircraft_watch.addresses:
+            self._aircraft_filter = "all"
+        self.say(("Watching " if watching else "Stopped watching ") + address, status=True)
 
     def _aircraft_rows(self, *, filtered=True):
         with self.lock:
@@ -1630,7 +1656,8 @@ class App(WorkspaceViews):
             frame = self._aircraft_history.frame(self._aircraft_replay_at)
             snapshot, receiver, at = frame.snapshot, frame.receiver, frame.at
         return aircraft_view.rows(snapshot, at, receiver=receiver, sort=self._aircraft_sort,
-                                  filter_mode=self._aircraft_filter if filtered else "all")
+                                  filter_mode=self._aircraft_filter if filtered else "all",
+                                  watched=self.aircraft_watch.addresses)
 
     def _aircraft_receiver(self, now=None):
         return self._aircraft_reference(now)[:2]
@@ -1737,41 +1764,43 @@ class App(WorkspaceViews):
                               for wrapped in wrap_lines([(text, colour) if colour is not None else text],
                                                         self.overlay.width - 4)]
 
+    def _aircraft_status_label(self):
+        if self._aircraft_replay_at is not None:
+            return "REPLAY"
+        with self.lock:
+            s = self.state
+            if s.paused:
+                return "PAUSED"
+            if not s.connected:
+                return "OFFLINE"
+            if s.aircraft_listen:
+                return "LISTENING"
+            if s.aircraft_error:
+                return "DECODER ERROR"
+            snapshot = s.aircraft_snapshot
+            if snapshot is None or not snapshot.source_time:
+                return "WAITING"
+            return "LIVE" if aircraft_view.source_is_fresh(snapshot) else "STALE"
+
     def _refresh_aircraft_overlay(self):
         # A pinned detail must survive landing or position expiry even if
         # that change removes its row from the current table filter.
         rows = self._aircraft_rows(filtered=False)
         row = next((row for row in rows if row["hex"] == self._aircraft_detail), None)
+        if row and self.aircraft_db:
+            self.aircraft_db.annotate([row])
         self.overlay.width = min(self.scr.w - 4, 82)
-        self.overlay.title = "AIRCRAFT " + self._aircraft_detail.upper()
+        star = "*" if self._aircraft_detail in self.aircraft_watch.addresses else ""
+        self.overlay.title = "AIRCRAFT %s%s | %s" % (
+            star, self._aircraft_detail.upper(), self._aircraft_status_label())
         replay_lines = []
         if self._aircraft_replay_at is not None:
-            self.overlay.title += " | REPLAY"
             frame = self._aircraft_history.frame(self._aircraft_replay_at)
             age = max(0, int(time.monotonic() - frame.at))
             replay_lines = wrap_lines([
                 "Replay -%02d:%02d | %s" % (*divmod(age, 60),
                     "recorded telemetry" if frame.available else "reception gap; cached telemetry")
             ], self.overlay.width - 4) + [""]
-        else:
-            with self.lock:
-                s = self.state
-                snapshot = s.aircraft_snapshot
-                if s.paused:
-                    status = "PAUSED"
-                elif not s.connected:
-                    status = "OFFLINE"
-                elif s.aircraft_listen:
-                    status = "LISTENING"
-                elif s.aircraft_error:
-                    status = "DECODER ERROR"
-                elif snapshot is None or not snapshot.source_time:
-                    status = "WAITING"
-                elif not aircraft_view.source_is_fresh(snapshot):
-                    status = "STALE"
-                else:
-                    status = "LIVE"
-            self.overlay.title += " | " + status
         self.overlay.lines = replay_lines + aircraft_view.detail_lines(row, self.overlay.width - 4)
 
     def _observe_live_aircraft(self, rows, snapshot, now, available, rate):
@@ -1835,7 +1864,9 @@ class App(WorkspaceViews):
                 frame = self._aircraft_history.frame(self._aircraft_replay_at)
                 snapshot, receiver, receiver_label, at = frame.snapshot, frame.receiver, frame.receiver_label, frame.at
         all_rows = aircraft_view.rows(snapshot, at, receiver=receiver)
-        rows = aircraft_view.select_rows(all_rows, sort=self._aircraft_sort, filter_mode=self._aircraft_filter)
+        watched = self.aircraft_watch.addresses
+        rows = aircraft_view.select_rows(all_rows, sort=self._aircraft_sort,
+                                         filter_mode=self._aircraft_filter, watched=watched)
         self._select_aircraft(rows)
         fresh = aircraft_view.source_is_fresh(snapshot, at)
         available = frame.available if replay else live_available
@@ -1905,7 +1936,9 @@ class App(WorkspaceViews):
         self.scr.put(x + 1, y + 1, fit_clauses(clean_text(status, 240), w - 2), theme.YELLOW, maxw=w - 2)
         empty_lines = ()
         if not rows:
-            if replay:
+            if available and all_rows and self._aircraft_filter == "watched":
+                empty, hint = "No watched aircraft here.", "f shows all, F then Tab lists saved."
+            elif replay:
                 empty = "No aircraft at this replay time." if available else "Recorded reception gap."
                 hint = "[ / ] seeks; \\ returns to live."
             elif not connected or decoder_error:
@@ -1936,7 +1969,7 @@ class App(WorkspaceViews):
             self._aircraft_targets = aircraft_map.draw(
                 self.scr, x + 1, y + 2, w - 2, h - 3, receiver=receiver, rows=rows,
                 selected=self._aircraft_selected, radius_nm=self._aircraft_range,
-                trails=trails, available=available,
+                trails=trails, available=available, watched=watched,
                 receiver_label=receiver_label, labels=self.show_labels,
                 sort=self._aircraft_sort, filter_mode=self._aircraft_filter, replay=replay,
                 empty_lines=empty_lines, altitude_colours=self._aircraft_altitude_colours,
@@ -1973,9 +2006,14 @@ class App(WorkspaceViews):
                 self.scr.put(x, y + 3 + i, ">", fg, bg, True)
             self.scr.put(x + 1, y + 3 + i,
                          aircraft_view.table_row(row, w - 2, receiver=receiver is not None), fg, bg, maxw=w - 2)
+            if row["hex"] in watched:
+                self.scr.put(x + 8, y + 3 + i, "*", fg, bg, True)
         footer = "s:%s f:%s" % (self._aircraft_sort, self._aircraft_filter)
         if rows and len(rows) > visible:
             footer = "%d/%d | %s" % (index + 1, len(rows), footer)
+        for hint in ("F find", "* watch"):
+            if len(footer) + len(hint) + 2 <= w - 2:
+                footer += "  " + hint
         self.scr.put(x + 1, y + h - 1, footer, theme.DIM, maxw=w - 2)
         if replay:
             self.scr.fill(x + 1, y + h - 1, w - 2, 1)
@@ -2097,6 +2135,10 @@ class App(WorkspaceViews):
         if self.overlay_kind in ("airband", "vtx"):
             return  # These dashboards have their own notice area.
         scr = self.scr
+        if self._status_notice and self.panel is None and self.state.mode == "ADSB":
+            # Keep watch feedback off the count and broadcast alert row.
+            widgets.draw_status_bar(scr, scr.h - 2, self.toast, bg=theme.YELLOW, fg=theme.BLACK)
+            return
         if self.panel is not None:
             # Ordinary panels leave the bottom key bar empty. Aircraft details
             # use that bar, but leave the status row above it outside the panel.

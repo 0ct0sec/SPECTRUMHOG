@@ -481,7 +481,7 @@ def sidebar_size(w, h):
 def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
          trails=None, available=True, receiver_label="GPS", labels=True,
          sort=None, filter_mode=None, replay=False, empty_lines=(),
-         altitude_colours=False, coverage=None):
+         altitude_colours=False, coverage=None, watched=()):
     """Draw offline geography and captioned planes; return visible hit cells.
 
     Only the selected aircraft shows its observed trail. Live estimates are
@@ -679,7 +679,8 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         emergency = alert_kind(row) == "emergency"
         badge = "!" if emergency else "~" if pos.estimated else ""
         name = aircraft_view.value(row, "flight") if row.get("flight") else row["hex"]
-        name = ("!" if emergency else "") + ("~" if pos.estimated else "") + name[:8]
+        star = "*" if row["hex"] in watched else ""
+        name = ("!" if emergency else "") + ("~" if pos.estimated else "") + star + name[:8]
         if not labels:
             name = ("!" if emergency else "") + ("~EST" if pos.estimated else "")
         if not name:
@@ -757,8 +758,9 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         start = max(0, min(index - (visible_rows - 1) // 2, len(rows) - visible_rows))
         for i, row in enumerate(rows[start:start + visible_rows]):
             chosen = row["hex"] == selected
-            line = "%s%-8s %-7s %6s %4s" % (
-                ">" if chosen else " ", aircraft_view.value(row, "flight")[:8], row["hex"],
+            line = "%s%-8s%s%-7s %6s %4s" % (
+                ">" if chosen else " ", aircraft_view.value(row, "flight")[:8],
+                "*" if row["hex"] in watched else " ", row["hex"],
                 aircraft_view.column_value(row, "alt_baro", 6, "%.0f"),
                 aircraft_view.column_value(row, "_age", 4, "%.0f"))
             scr.put(sx, y + 2 + i, line, row_ink(row), maxw=sidebar)
@@ -789,6 +791,8 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         if w < 50:
             info = "%s ALT %s AGE s %s" % (chosen["hex"], aircraft_view.value(chosen, "alt_baro", "%.0f"),
                                                aircraft_view.value(chosen, "_age", "%.0f"))
+    if chosen and selected in watched:
+        info = "*" + info
     estimate = next((pos for row, _, _, _, pos, _ in visible if row["hex"] == selected), None)
     if estimate is not None and estimate.estimated:
         info = "EST %.1fs | " % estimate.seconds + info
@@ -799,6 +803,9 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         legend = legend + " | " + selection if w >= 70 else "m list | " + selection
         if w < 70 and any(pos.estimated for *_, pos, _ in visible):
             legend = "~EST | " + legend
+        for hint in ("F find", "* watch"):
+            if len(legend) + 2 + len(hint) <= w:
+                legend += "  " + hint
     if map_error:
         legend = map_error + " | -/+ range  m list"
     if altitude_colours and legend_x is None and not map_error:

@@ -174,6 +174,7 @@ class HelpPanel(Panel):
         super().__init__(app, **options)
         self.signature = None
         self._source = []
+        self._sections = []
         self._row_origins = []
         self._reading_anchor = None
         self._reading_column = 0
@@ -187,36 +188,78 @@ class HelpPanel(Panel):
             return
         app = self.app
         context = actions.snapshot(app, owner=self.parent.kind if self.parent is not None else "main")
-        signature = (context, app.scr.w, theme.current)   # the laid-out lines carry colours
+        size = app.scr.w, app.scr.h
+        signature = (context, size, theme.current)   # the laid-out lines carry colours
         if signature != self.signature:
             source = helptext.context_lines(context)
-            reflow = self.signature is not None and self.signature[1] != app.scr.w
-            if source != self._source:
+            reflow = self.signature is not None and self.signature[1] != size
+            if helptext.plain(source) != helptext.plain(self._source):
                 self._reading_anchor = None
                 self._reading_column = 0
             elif reflow and self._row_origins and self._reading_anchor is None:
-                origins = self._row_origins[min(self.view.scroll, len(self._row_origins) - 1)]
-                self._reading_anchor = origins[min(self._reading_column, len(origins) - 1)]
+                self._reading_anchor = self._top_origin()
             title = self.parent.kind.replace("_", " ").upper() if self.parent is not None else (
                 "AIRCRAFT" if context.mode == "ADSB" else "SPECTRUMHOG")
             self.view.title = title + " HELP"
             self.view.width = app.scr.w - 6
             self.view.lines, self._row_origins = helptext.column_layout(source, app.scr.w)
+            self._sections = helptext.sections(source)
             if reflow and self._reading_anchor is not None:
-                line, offset = self._reading_anchor
-                candidates = [(origin[1], row, column)
-                              for row, origins in enumerate(self._row_origins)
-                              for column, origin in enumerate(origins)
-                              if origin[0] == line and origin[1] <= offset]
-                if candidates:
-                    _, row, self._reading_column = max(candidates)
-                    self.view.scroll = min(row, max(0, len(self.view.lines) - self.view.page_rows(app.scr)))
+                self._show_anchor()
             self._source = source
             self.signature = signature
         self.refresh_footer()
 
+    def _top_origin(self):
+        origins = self._row_origins[min(self.view.scroll, len(self._row_origins) - 1)]
+        return origins[min(self._reading_column, len(origins) - 1)]
+
+    def _show_anchor(self):
+        line, offset = self._reading_anchor
+        candidates = [(origin[1], row, column)
+                      for row, origins in enumerate(self._row_origins)
+                      for column, origin in enumerate(origins)
+                      if origin[0] == line and origin[1] <= offset]
+        if candidates:
+            _, row, self._reading_column = max(candidates)
+            self.view.scroll = min(row, max(0, len(self.view.lines) - self.view.page_rows(self.app.scr)))
+
+    def _section_index(self):
+        # A heading near the end can be visible without being the top row.
+        line, _ = self._reading_anchor or self._top_origin()
+        return max((i for i, (start, _) in enumerate(self._sections) if start <= line), default=0)
+
+    def change_section(self, key):
+        self.refresh()
+        if not self._sections:
+            return
+        step = 1 if key == "TAB" else -1
+        target = (self._section_index() + step) % len(self._sections)
+        self._reading_anchor = self._sections[target][0], 0
+        self._show_anchor()
+
+    def draw(self):
+        super().draw()
+        if self._sections:
+            index = self._section_index()
+            x, y, width, _ = self.view._frame
+            start, label = self._sections[index]
+            status = "%d/%d" % (index + 1, len(self._sections))
+            # Pin the section name unless its heading already opens the page.
+            top, _ = self._top_origin()
+            if top < start or not isinstance(self._source[top], tuple):
+                status += "  " + label
+            if len("Section " + status) <= width - 4:
+                status = "Section " + status
+            if len(self._row_origins[0]) > 1:
+                status += "  ·  " + ("Right column" if self._reading_column else "Left column")
+            self.app.scr.put(x + 2, y + 1, status, theme.MENU_FG, theme.OVERLAY_BG, maxw=width - 4)
+
     def navigate(self, key):
+        scroll = self.view.scroll
         super().navigate(key)
+        if key not in ("HOME", "END") and self.view.scroll == scroll:
+            return
         # A resize can move the anchor into the right column or clamp it near
         # the bottom. Keep it through further resizes until the reader moves.
         self._reading_anchor = None

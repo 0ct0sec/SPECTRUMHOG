@@ -5,11 +5,12 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from hog import actions, helptext
+from hog import actions, helptext, theme
 from hog.aircraft import Snapshot
 from hog.app import App
 from hog.engine import configure_start
-from hog.radios import AIOV2_PROFILE, C5_PROFILE
+from hog.mediatek import PROFILE as MEDIATEK_PROFILE
+from hog.radios import AC1200_PROFILE, AIOV2_PROFILE, C5_PROFILE
 
 
 class ContextualHelpTests(unittest.TestCase):
@@ -156,6 +157,74 @@ class ContextualHelpTests(unittest.TestCase):
         app.handle_key('ENTER')
         self.assertEqual(app.overlay_kind, 'help')
         self.assertIs(app.panel.parent, parent)
+
+    def test_section_shortcuts_apply_to_help_on_every_receiver(self):
+        for profile in (C5_PROFILE, AIOV2_PROFILE, AC1200_PROFILE, MEDIATEK_PROFILE):
+            for key in ('TAB', 'SHIFT-TAB'):
+                with self.subTest(profile=profile.key, key=key):
+                    context = actions.Snapshot(profile, mode=profile.modes[0], owner='help')
+                    self.assertEqual(actions.resolve(context, key).identity, 'help.section')
+
+    def test_compact_help_leads_with_menu_controls_and_jumps_stay_in_help(self):
+        app = self.app('features', (40, 12))
+        app.handle_key('RIGHT')
+        app.handle_key('DOWN')
+        menu = app.panel
+        original = (app.overlay.group, app.overlay.selected, app.overlay.scroll)
+        app.handle_key('h')
+        app.draw()
+        text = app.scr.dump_text()
+        self.assertIn('Esc / q / Slash / F2', text)
+        self.assertIn('Tab/Shift-Tab jump  Esc close', text)
+        self.assertIn('PgUp/PgDn', text)
+        self.assertNotIn('Keyboard help', text)
+        app.handle_key('SHIFT-TAB')
+        app.draw()
+        self.assertIn('NOTES', app.scr.dump_text())
+        app.handle_key('TAB')
+        self.assertEqual(app.overlay.scroll, 0)
+        app.handle_key('TAB')
+        app.draw()
+        self.assertIn('UNDERLYING WORKFLOW', app.scr.dump_text())
+        self.assertIn('SPECTRUM', app.scr.dump_text())
+        app.handle_key('ESC')
+        self.assertIs(app.panel, menu)
+        self.assertEqual((app.overlay.group, app.overlay.selected, app.overlay.scroll), original)
+        self.assertTrue(app.engine.cmds.empty())
+
+    def test_jumps_follow_source_order_across_columns_and_clamped_resizes(self):
+        heading = theme.OVERLAY_TITLE
+        source = [('FIRST', heading), *['Line %02d' % i for i in range(5)],
+                  ('SECOND', heading), 'Second body', ('THIRD', heading), 'Third body']
+        with patch('hog.helptext.context_lines', return_value=source):
+            app = self.app(size=(124, 12))
+            app.handle_key('h')
+            # Start the right column at a nearby heading, keeping both columns legible.
+            self.assertEqual(app.overlay.lines[0][2][0], 'SECOND')
+            for key, index, name, column in (
+                    ('TAB', 2, 'SECOND', 'Right'), ('TAB', 3, 'THIRD', 'Right'),
+                    ('TAB', 1, 'FIRST', 'Left'), ('SHIFT-TAB', 3, 'THIRD', 'Right')):
+                app.handle_key(key)
+                app.draw()
+                text = app.scr.dump_text()
+                self.assertIn('Section %d/3' % index, text)
+                self.assertIn(name, text)
+                self.assertIn(column + ' column', text)
+            for size in ((124, 27), (40, 12), (40, 24), (40, 12)):
+                app.scr.resize(size)
+                app.draw()
+                self.assertIn('3/3  THIRD', app.scr.dump_text())
+                self.assertIn('Third body', app.scr.dump_text())
+            app.handle_key('SHIFT-TAB')
+            app.draw()
+            self.assertIn('Section 2/3', app.scr.dump_text())
+            self.assertIn('Second body', app.scr.dump_text())
+            app.handle_key('UP')
+            app.draw()
+            self.assertIn('1/3  FIRST', app.scr.dump_text())
+            app.handle_key('END')
+            app.handle_key('TAB')
+            self.assertEqual(app.overlay.scroll, 0)
 
     def test_airband_keeps_inline_help_and_exit_semantics(self):
         for key in ('ESC', 'q', 'L'):

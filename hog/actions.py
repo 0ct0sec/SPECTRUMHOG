@@ -1303,6 +1303,11 @@ def _panel_actions():
                   panel_hint("Up/Down", "scroll", 0, when=owners("signal_info", "aircraft_stats", "details")),
                   panel_hint("Up/Down", "scroll", 1, 1, owners("aircraft")),
               )),
+        ActionDef("help.section", ("TAB", "SHIFT-TAB"), "Navigation", 3, "Jump between help sections",
+                  "Tab jumps to the next heading. Shift-Tab goes back. Both wrap around.",
+                  lambda app, key: app.panel.change_section(key), eligible=owners("help"), visible=never,
+                  panel_footer=(panel_hint("Tab/Shift-Tab", lambda c: "section" if c.width >= 36 else "jump",
+                                           0, when=owners("help")),)),
         ActionDef("mesh.tab", ("TAB",), "Navigation", 0, "Switch inbox and link details",
                   "View the TCP endpoint, node status and active channels. Tab returns to the inbox.",
                   lambda app, key: app.panel.switch_tab(), eligible=owners("mesh"), visible=never,
@@ -1597,7 +1602,7 @@ LIST_VIEW_ACTIONS = frozenset((
     "ble.retry", "radio", "radio.refresh", "log", "help", "quit", "quit.global", "menu",
     "elrs", "elrs.connect", "elrs.disconnect", "elrs.bind", "about",
     "badge", "badge.link", "badge.interval", "badge.sleep", "badge.white", "badge.refresh",
-    "panel.close", "panel.dismiss", "panel.scroll", "menu.close", "menu.group",
+    "panel.close", "panel.dismiss", "panel.scroll", "help.section", "menu.close", "menu.group",
     "menu.select", "menu.activate",
 ))
 

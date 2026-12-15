@@ -219,6 +219,16 @@ def columns(lines, width):
     return column_layout(lines, width)[0]
 
 
+def sections(lines):
+    """A title immediately followed by a group heading makes one stop."""
+    result = []
+    for index, line in enumerate(lines):
+        if isinstance(line, tuple):
+            start = result.pop()[0] if index and isinstance(lines[index - 1], tuple) else index
+            result.append((start, line[0]))
+    return result
+
+
 def column_layout(lines, width):
     """Return rendered rows and each column's (source line, text offset)."""
     body = max(1, width - 10)
@@ -229,6 +239,17 @@ def column_layout(lines, width):
     column = (body - gap) // 2
     wrapped, origins = _wrap(lines, column)
     split = (len(wrapped) + 1) // 2
+    # Prefer a new section or paragraph at the top right. Moving the break
+    # by one row keeps both columns visible even on a four-row help page.
+    if split + 1 < len(wrapped):
+        headings = {start for start, _ in sections(lines)}
+
+        def boundary(row):
+            line, offset = origins[row]
+            return 0 if offset else 2 if line in headings else 1
+
+        if boundary(split + 1) > boundary(split):
+            split += 1
     left, right = wrapped[:split], wrapped[split:]
     rows, row_origins = [], []
     for index, first in enumerate(left):
@@ -242,7 +263,7 @@ def column_layout(lines, width):
 
 
 def key_names(keys):
-    names = {'CTRL-C': 'Ctrl-C', 'CTRL-L': 'Ctrl-L', 'CTRL-U': 'Ctrl-U',
+    names = {'/': 'Slash', 'CTRL-C': 'Ctrl-C', 'CTRL-L': 'Ctrl-L', 'CTRL-U': 'Ctrl-U',
              'ENTER': 'Enter', 'ESC': 'Esc', 'TAB': 'Tab', 'SHIFT-TAB': 'Shift-Tab', 'DELETE': 'Delete',
              'SPACE': 'Space', 'BACKSPACE': 'Backspace', 'LEFT': 'Left', 'RIGHT': 'Right',
              'UP': 'Up', 'DOWN': 'Down', 'PGUP': 'PgUp', 'PGDN': 'PgDn', 'HOME': 'Home', 'END': 'End'}
@@ -253,17 +274,22 @@ def key_names(keys):
     return ' / '.join(names.get(key, key) for key in keys)
 
 
-def control_lines(context, *, exclude=()):
+def control_lines(context, *, exclude=(), headings=True):
     """Describe accepted keys, including shortcuts hidden from compact menus."""
     from . import actions
     result = []
     controls = tuple(action for action in actions.eligible_actions(context)
                      if action.identity not in exclude)
-    for group in actions.GROUP_ORDER:
-        items = sorted((action for action in controls if action.group == group), key=lambda item: item.order)
-        if not items:
-            continue
-        result.append((group.upper(), theme.OVERLAY_TITLE))
+    if headings:
+        groups = [(group, sorted((item for item in controls if item.group == group), key=lambda item: item.order))
+                  for group in actions.GROUP_ORDER]
+    else:
+        # A panel has a short list of its own. Lead with its controls, so
+        # the first compact page does more than explain how to open help.
+        groups = [(None, sorted(controls, key=lambda item: item.identity == 'help'))]
+    for group, items in groups:
+        if group and items:
+            result.append((group.upper(), theme.OVERLAY_TITLE))
         for action in items:
             rendered = action.present(context)
             result.append('%s: %s. %s' % (key_names(action.keys), rendered.label, action.explain(context)))
@@ -279,7 +305,8 @@ def context_lines(context):
     if contextual:
         lines += [((context.mode if context.owner == 'main' else context.owner.replace('_', ' ')).upper()
                    + ' CONTROLS', theme.OVERLAY_TITLE)]
-    lines += control_lines(context, exclude=actions.GLOBAL_IDENTITIES if contextual else ())
+    lines += control_lines(context, exclude=actions.GLOBAL_IDENTITIES if contextual else (),
+                           headings=not contextual or context.owner == 'main')
     if context.owner == 'features':
         # The menu's own section already lists help; global controls follow
         # once under help navigation, as for every other contextual panel.
@@ -287,7 +314,7 @@ def context_lines(context):
         lines += control_lines(replace(context, owner='main'), exclude=(*actions.GLOBAL_IDENTITIES, 'help'))
     if contextual:
         lines += [('HELP NAVIGATION', theme.OVERLAY_TITLE)]
-        lines += control_lines(replace(context, owner='help'))
+        lines += control_lines(replace(context, owner='help'), headings=False)
     lines += [('NOTES', theme.OVERLAY_TITLE)]
     if context.owner == 'elrs':
         if context.elrs_transport == 'pocket-usb':

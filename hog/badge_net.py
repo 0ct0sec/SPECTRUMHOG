@@ -22,7 +22,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import badge_config
+from . import user_config
 
 NAME = "hog-badge"                  # the connection's name in NetworkManager
 HOST, BADGE, PREFIX = "10.72.79.1", "10.72.79.2", 24
@@ -62,7 +62,7 @@ class Network:
 
 def config_path() -> Path:
     """The per-user file; relative XDG_CONFIG_HOME values are not valid."""
-    return badge_config.config_path("badge-network.json")
+    return user_config.config_path("badge-network.json")
 
 
 def _checked(fields) -> Network:
@@ -109,7 +109,7 @@ def create(path=None) -> Network:
 def _create(path, *, replace):
     network = Network("hog-" + secrets.token_hex(2),
                       "".join(secrets.choice(_PASSWORD_LETTERS) for _ in range(20)))
-    badge_config.write_json(path, vars(network), replace=replace)
+    user_config.write_json(path, vars(network), replace=replace)
     return network
 
 

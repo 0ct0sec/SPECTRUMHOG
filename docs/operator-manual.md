@@ -9,7 +9,7 @@ The [project README](../README.md) has a first session and the
 | Set up a receiver | [Dependencies](#quick-start) · [Switch radios](#switching-aio-c5-and-ac1200) · [AIO v2 setup](#aio-v2-rtl-sdr) |
 | Survey Wi-Fi | [Companion scans](#independent-wi-fi-companion) · [Standalone card](#standalone-wi-fi-view) · [Experimental snapshots](#ac1200-workspace) |
 | Listen on the AIO | [FM and RDS](#fm-broadcast-audio) · [Voice](#analog-amnfm-voice) · [Sideband and CW](#usb-lsb-and-cw-audio) · [Record audio](#audio-recording) |
-| Watch aircraft | [ADS-B and airband](#aircraft-and-airband) · [Map and rewind](#aircraft-map-and-rewind) · [Sighting log](#sighting-log) |
+| Watch aircraft | [ADS-B and airband](#aircraft-and-airband) · [Find and watch](#find-and-watch-aircraft) · [Map and rewind](#aircraft-map-and-rewind) · [Sighting log](#sighting-log) |
 | Run the C5 | [Receiver limits](#c5-receiver-limits) · [Firmware](#building-the-firmware) · [Controls](#running-the-ui) · [Analog video](#analog-vtx-video) |
 | Set up the rest of the bench | [Badger](#badger-2040-w-remote-head) · [Desktop power controls](#aio-v2-desktop-power-controls) · [ELRS bench setup](#elrs-drone-setup-and-telemetry) |
 | Check a setup | [Troubleshooting](#troubleshooting) · [Tests and receiver checks](#checks) |
@@ -1432,7 +1432,8 @@ their title while reviewing history.
 
 Press `s` to cycle sorting by address, most recent message, highest barometric
 altitude, nearest range (when a receiver location is available), and strongest
-signal. Press `f` to cycle the list filter: all, positioned, airborne, or ground.
+signal. Press `f` to cycle through all, positioned, airborne and ground.
+When the [watchlist](#find-and-watch-aircraft) has entries, watched comes next.
 Airborne requires a reported numeric barometric altitude; ground requires the
 decoder's explicit ground indication. Missing status stays unknown. The
 altitude sort places ground reports below every reported altitude, and missing
@@ -1445,6 +1446,60 @@ and the total. Empty maps distinguish reception gaps, paused or unavailable
 telemetry, and filters with no matches, just as the list does.
 The footer shows the current sort and filter, and a filtered count shows
 matching aircraft / all recent aircraft.
+
+#### Find and watch aircraft
+
+We sorted by most recent and the bloody thing moved again. Press **`F`**
+in the list or map. Type part of a callsign, address, registration, type
+code or squawk. Try `RYR`, then narrow it to `RYR 7000` to require both
+pieces. Case doesn't matter. You can paste one line of up to 24 ASCII
+characters. Backspace erases one character and Ctrl-U clears the line.
+F1 opens help. The letters `q`, `h` and the mode digits stay in the search.
+
+Search covers all recent reports at the time you're viewing, including
+those outside the current filter and map range. In rewind it uses that
+recorded frame. Use Up/Down, Page Up/Down or a click to pick a row.
+Enter selects that address in the list or map and switches the filter to
+all if needed. Map range stays put. Esc cancels the jump.
+
+When the decoder supplies no identity metadata, the interactive AIO
+session can look up an ICAO address in an existing
+[tar1090-db](https://github.com/wiedehopf/tar1090-db) installation at
+`/usr/local/share/tar1090/git-db/db`. Look for **DB** beside the search
+result and **(local DB)** in telemetry. These labels can be out of date.
+Even in rewind they come from the local database available this session.
+Hog doesn't download it or send addresses anywhere for lookup. A missing
+entry leaves those fields blank or marked `--`.
+
+Press **`*`** on a row, a selected plane or inside telemetry to watch its
+address. Press it again to remove it. A star marks the address in the
+list, map captions and sidebar, and telemetry. The **`f` watched filter**
+shows only recent reports from saved addresses. Other aircraft still
+count towards statistics, alerts and the optional sighting log.
+
+Press **`F` then Tab** to review saved addresses, even on a quiet receiver.
+Tab switches back to all reports. To add an address ahead of time,
+type it in full on the watchlist and press `*`. For example, enter
+`4CA1B2`. Keep a leading `~` for a non-ICAO address.
+`No recent report` means there's
+nothing to select on the map or list at this time. You can still remove
+the entry. The watch follows the address across callsign changes. A
+matching address alone can't establish identity.
+
+The `l` event log records **`LIVE WATCH`** once per watched arrival,
+including the first batch after startup. It uses the same reception-gap
+rules as the [aircraft cues](#aircraft-and-airband). Muting the cues leaves
+the log running. A brief notice appears when the screen has no other
+notice to show. Broadcast alerts take priority. While you rewind, new
+live arrivals go to the log quietly. Scrolling through old reports never
+triggers one.
+
+The interactive AIO session saves up to 1,024 addresses in
+`~/.config/spectrumhog/aircraft-watch.json` (or under an absolute
+`$XDG_CONFIG_HOME`). The file contains just the address list. Changes
+take effect on each successful `*` and survive a restart. If another
+session has changed the file, restart hog to load it before editing again.
+Headless runs and the offline audit leave the file alone.
 
 #### Alerts, altitude colours and session statistics
 
@@ -1513,9 +1568,9 @@ The list and detail panel show the received ICAO address or other broadcast
 identifier, callsign, barometric and geometric altitude in feet, latitude and
 longitude, ground speed in knots, track in degrees, vertical rate in ft/min,
 squawk, emergency status, message count and signal level when available.
-The detail panel also shows registration, aircraft type and description when
-the decoder supplies them, plus MLAT/TIS-B field provenance for values still
-present. These are decoder-provided metadata, not an independent identity check.
+The detail panel also shows registration, aircraft type and description from
+the decoder or the [local database](#find-and-watch-aircraft), plus MLAT/TIS-B
+field provenance for values still present. Neither source verifies identity.
 Documented codes are explained beside their values: emergency squawks and the
 VFR conspicuity codes, readsb's source types, the DO-260B emitter categories
 (for example `A3 (large, 75,000 to 300,000 lb)`), emergency states and the

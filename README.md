@@ -129,6 +129,11 @@ station keeps playing and incoming texts wait for your next **F6**.
 /usr/bin/python3 -m hog --radio aiov2 --mode ADSB
 ```
 
+Looking for the one callsign you managed to read before the list shuffled?
+Press `F`, type the bit you remember and press Enter. Press `*` to watch
+that address. Next time it turns up, check `l` for `LIVE WATCH`.
+[`F` then Tab shows the watchlist](docs/operator-manual.md#find-and-watch-aircraft).
+
 With a GPS fix or manual receiver coordinates, the map can plot aircraft
 that report a position. In the aircraft view, press `L` to listen to
 airband AM. Esc retunes the stick to 1090 MHz and resumes decoding.
@@ -435,7 +440,9 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | ADSB | `L` | Listen to airband | Listen to AM; pauses ADS-B until Esc returns. |
 | ADSB | `m` | Show aircraft map | Switch between the aircraft map and telemetry list. |
 | ADSB | `s` | Sort aircraft | Cycle address, age, altitude, range or signal order. |
-| ADSB | `f` | Filter aircraft | Cycle all, positioned, airborne and ground reports. |
+| ADSB | `f` | Filter aircraft | Cycle all, positioned, airborne, ground and watched (when saved). |
+| ADSB | `F` | Find aircraft | Find a callsign or address. Tab opens the watchlist. You can also search by registration, type or squawk. |
+| ADSB, aircraft, aircraft_search | `*` | Watch or unwatch aircraft | Save or remove this address. The log shows live arrivals. |
 | ADSB, aircraft | `M` | Mute aircraft cues | Toggle arrival/departure callouts; shares the audio mute and volume. |
 | ADSB | `S` | Session statistics | Totals, peaks, altitude bands and observed coverage for this run. |
 | ADSB | `A` | Colour by altitude | Colour aircraft by reported altitude band; emergencies stay red. |
@@ -465,7 +472,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | mesh | `d` | Disconnect the mesh node | Release the TCP connection and keep this session's messages. |
 | mesh | `m` | Write a mesh message | Compose a channel broadcast or a direct message to a node ID. |
 | mesh | `r` | LoRa radio settings | Review or edit the connected node's region, modem preset, hop limit, transmit switch and power. |
-| mesh_read, mesh_message, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), signals, signal_info, radio, capture, elrs, about, badge, help, rds, aircraft, aircraft_stats | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row. |
+| mesh_read, mesh_message, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), signals, signal_info, radio, capture, elrs, about, badge, help, rds, aircraft, aircraft_search, aircraft_stats | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row. |
 | mesh_read | `m` | Reply to message | Open a draft addressed to the same channel or direct-message peer. |
 | mesh_message, mesh_radio | `ESC` | Discard edits | Return to messages. |
 | mesh_message | `F1` | Message help | Show message controls and keep the current draft. |
@@ -490,8 +497,8 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | features, feature_search | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select action | Up/Down select a row; Page Up/Down move a page; Home/End choose the first/last action. |
 | features | `ENTER` | Run selected action | Run the selected action, or use its shortcut or alias in the current workflow. |
 | feature_search | `ESC` / `F7` | Cancel search | Return to the menu or main view without running an action. |
-| feature_search | `BACKSPACE` / `CTRL-U` | Edit search | Backspace removes one character. Ctrl-U clears the search. |
-| feature_search | `F1` | Search help | Show search controls and keep the query. |
+| feature_search, aircraft_search | `BACKSPACE` / `CTRL-U` | Edit search | Backspace removes one character. Ctrl-U clears the search. |
+| feature_search, aircraft_search | `F1` | Search help | Show search controls and keep the query. |
 | feature_search | `ENTER` | Run selected action | Enter runs the selected result. Letters, digits and spaces type into the search. |
 | signals | `ENTER` | Tune selected row | Tune the frozen selected signal, network or channel and close the panel. |
 | signals | `i` | Carrier type evidence | Inspect the selected signal's measured evidence; return to the same list. |
@@ -514,6 +521,9 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | aircraft | `[` / `]` / `{` / `}` / `\` | Replay aircraft history | [ / ] move -/+10 seconds; { / } move -/+60 seconds; \ returns to live aircraft reports. |
 | aircraft | `SPACE` | Pause / resume reception | Pause or resume acquisition while inspecting this aircraft. |
 | aircraft | `LEFT` / `RIGHT` | Previous / next aircraft | Inspect the previous or next aircraft in the current ordering. |
+| aircraft_search | `ESC` | Cancel aircraft search | Return to the list or map without jumping to a result. |
+| aircraft_search | `TAB` | Switch watchlist | Switch between all reports and saved addresses, including those without a recent report. |
+| aircraft_search | `ENTER` | Select search result | Type to search. Enter selects the address and clears a filter only if it hides that report. |
 | aircraft_stats | `x` | Reset session statistics | Clear the session's accumulated aircraft statistics. |
 | airband | `p` | Saved channels | Switch between saved channels and recent scan hits. |
 | airband | `s` | Activity scan | Scan 118-137 MHz for channels above squelch; toggle scan off. |

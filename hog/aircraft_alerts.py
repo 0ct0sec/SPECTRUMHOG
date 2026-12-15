@@ -21,6 +21,7 @@ class Membership:
         self._source_time = None
         self._observed_at = None
         self.interrupted = False
+        self.arrived = frozenset()
 
     def _suspend(self):
         self._quiet.update(self._present)
@@ -31,6 +32,7 @@ class Membership:
     def update(self, snapshot, *, now=None, available=True):
         now = time.monotonic() if now is None else now
         self.interrupted = False
+        self.arrived = frozenset()
         if not available or not aircraft_view.source_is_fresh(snapshot, now):
             self._suspend()
             return ()
@@ -42,14 +44,14 @@ class Membership:
         self._quiet = {address: expiry for address, expiry in self._quiet.items() if expiry >= now}
         current = {row["hex"]: now + AIRCRAFT_TTL - row["_age"]
                    for row in aircraft_view.rows(snapshot, now)}
-        arrived = current.keys() - self._present.keys() - self._quiet.keys()
+        self.arrived = current.keys() - self._present.keys() - self._quiet.keys()
         left = self._present.keys() - current.keys()
         self._quiet = {address: expiry for address, expiry in self._quiet.items() if address not in current}
         self._present = current
         self._session = snapshot.decoder_started_at
         self._source_time = snapshot.source_time
         self._observed_at = now
-        return tuple(event for event, changed in (("arrived", arrived), ("left", left)) if changed)
+        return tuple(event for event, changed in (("arrived", self.arrived), ("left", left)) if changed)
 
 
 class Alerts:

@@ -292,6 +292,14 @@ class OccupancyCapacityTests(unittest.TestCase):
                   in channel_busy_counts(rows, 2397, 2477, WIFI_24, -60)}
         self.assertEqual(actual, expected)
 
+    def test_complete_block_keeps_each_channel_covering_the_same_bins(self):
+        rows = np.array([[-60.0] * 256, [-51.0] * 256, [-42.0] * 256])
+        rows.flags.writeable = False
+        # Channels 5, 6 and 7 each cover the entire 10 MHz window.
+        counts = channel_busy_counts(rows, 2432, 2442, WIFI_24, -60)
+        self.assertEqual(counts, [(5, 2, 3), (6, 2, 3), (7, 2, 3)])
+        self.assertEqual(channel_busy_counts(rows[:0], 2432, 2442, WIFI_24, -60), [])
+
 
 if __name__ == "__main__":
     unittest.main()

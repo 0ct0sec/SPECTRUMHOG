@@ -1700,6 +1700,8 @@ class LinkTests(unittest.TestCase):
     def test_a_short_loss_of_the_link_keeps_the_picture(self):
         hal, badge = self.badge()
         self.assertTrue(self.wait(lambda: hal.shown))
+        # Until the server receives SHOWN, it must redraw the whole picture on reconnect.
+        self.assertTrue(self.wait(lambda: self.head.link.get("shown") == 1))
         badge.sock.close()                                                 # the network drops the connection
         self.state.centre_mhz = 98.3
         self.assertTrue(self.wait(lambda: len(hal.shown) >= 2, timeout=8.0))

@@ -95,7 +95,8 @@ def gradient(stops, steps=256):
     return table
 
 
-# Spectrum bars: lime at the floor through cyan to magenta/white at the top.
+# Logo rows, channel-activity bars and isometric ridges. Flat spectrum
+# columns use WATERFALL_STOPS instead, one colour per cell.
 TRACE_STOPS = [(0.0, (20, 120, 40)), (0.45, LIME), (0.75, CYAN), (0.92, MAGENTA), (1.0, WHITE)]
 
 COLOURS = (
@@ -146,9 +147,46 @@ DOS_CYAN = dict(
                  (1.0, (240, 244, 228))],
 )
 
+def _grey(level):
+    """One achromatic colour. The grayscale theme has no hue to keep apart."""
+    return (level, level, level)
+
+
+# No hue. The same roles stay: black on a light grey for the status bar, the
+# selection and the cursor; alerts are white and warnings the step under
+# them. Altitude bands and map inks are separate greys, because the map still
+# picks a cell by colour identity. The waterfall, and the flat spectrum that
+# uses it, brightens from the ground to white.
+GRAYSCALE = dict(
+    BG=_grey(12), PANEL_BG=_grey(18), TEXT=_grey(220), DIM=_grey(166), GRID=_grey(48),
+    CYAN=_grey(210), MAGENTA=_grey(244), PINK=_grey(204), LIME=_grey(178), YELLOW=_grey(250),
+    ORANGE=_grey(156), BLUE=_grey(142), PURPLE=_grey(192), WHITE=_grey(232), BLACK=_grey(0),
+    SHADOW=_grey(28),
+    BORDER=_grey(170), TITLE=_grey(236), TRACE=_grey(160), PEAK=_grey(255), CURSOR=_grey(250),
+    REFERENCE=_grey(148), LABEL=_grey(198), VALUE=_grey(250), WARN=_grey(228), ALERT=_grey(255),
+    GROUND=_grey(128),
+    MENU_BG=_grey(36), MENU_FG=_grey(186), MENU_HOT=_grey(250),
+    STATUS_BG=_grey(214), STATUS_FG=_grey(0),
+    OVERLAY_BG=_grey(24), OVERLAY_FG=_grey(214), OVERLAY_BORDER=_grey(198), OVERLAY_TITLE=_grey(250),
+    SELECT_BG=_grey(226), SELECT_FG=_grey(0),
+    MAP_BORDER=_grey(60), MAP_RIVER=_grey(84), MAP_LAKE=_grey(102), MAP_COAST=_grey(118),
+    MAP_WATER_LABEL=_grey(134), MAP_TRAIL=_grey(72), MAP_COVERAGE=_grey(152),
+    WATERFALL_STOPS=[
+        (0.00, _grey(16)),
+        (0.18, _grey(48)),
+        (0.36, _grey(84)),
+        (0.54, _grey(124)),
+        (0.72, _grey(168)),
+        (0.86, _grey(210)),
+        (1.00, _grey(255)),
+    ],
+    TRACE_STOPS=[(0.0, _grey(42)), (0.45, _grey(108)), (0.75, _grey(168)), (0.92, _grey(214)),
+                 (1.0, _grey(245))],
+)
+
 # The default comes first: F9 walks the themes in this order.
 DEFAULT = "dos-cyan"
-THEMES = {"dos-cyan": ("DOS cyan", DOS_CYAN), "neon": ("Neon", NEON)}
+THEMES = {"dos-cyan": ("DOS cyan", DOS_CYAN), "neon": ("Neon", NEON), "grayscale": ("Grayscale", GRAYSCALE)}
 NAMES = tuple(THEMES)
 current = DEFAULT
 _listeners = []

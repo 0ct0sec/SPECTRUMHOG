@@ -58,7 +58,7 @@ class ThemeCase(unittest.TestCase):
 
 class PaletteTests(ThemeCase):
     def test_dos_cyan_is_the_default_and_an_import_already_has_its_colours(self):
-        self.assertEqual((theme.DEFAULT, theme.NAMES), ("dos-cyan", ("dos-cyan", "neon")))
+        self.assertEqual((theme.DEFAULT, theme.NAMES), ("dos-cyan", ("dos-cyan", "neon", "grayscale")))
         # A fresh interpreter, so no earlier test has applied a theme.
         code = ("from hog import theme; import sys; "
                 "sys.exit(0 if (theme.current, theme.CYAN, theme.BG, theme.WATERFALL[-1], theme.TRACE_LUT[0]) == "
@@ -95,6 +95,24 @@ class PaletteTests(ThemeCase):
                 self.assertLess(max(dos[slot]), max(theme.NEON[slot]))
         for slot in ("WHITE", "TEXT", "OVERLAY_FG"):
             self.assertLess(max(dos[slot]), max(theme.NEON[slot]), slot)
+
+    def test_grayscale_has_no_hue_and_its_ramps_brighten(self):
+        palette = theme.GRAYSCALE
+        self.assertEqual((theme.THEMES["grayscale"][0], theme.NAMES[-1]), ("Grayscale", "grayscale"))
+        for slot in theme.COLOURS:
+            red, green, blue = palette[slot]
+            self.assertEqual((red, green), (green, blue), slot)
+        for slot in theme.GRADIENTS:
+            greys = [colour[0] for _, colour in palette[slot]]
+            self.assertEqual(greys, sorted(greys), slot)
+            self.assertLess(greys[0], greys[-1], slot)
+            for _, colour in palette[slot]:
+                self.assertEqual(colour[0], colour[1])
+                self.assertEqual(colour[1], colour[2])
+        theme.apply("grayscale")
+        self.assertEqual(theme.WATERFALL, theme.gradient(palette["WATERFALL_STOPS"], steps=48))
+        self.assertTrue(all(colour[0] == colour[1] == colour[2] for colour in theme.WATERFALL))
+        self.assertNotEqual(theme.BG, theme.NEON["BG"])
 
     def test_text_pairs_are_readable_in_every_theme(self):
         for name, (_, palette) in theme.THEMES.items():
@@ -181,7 +199,7 @@ class SwitchTests(ThemeCase):
                     context = actions.Snapshot(profile, mode)
                     listed = [item.identity for _, items in actions.feature_groups(context) for item in items]
                     self.assertNotIn("display.theme", listed)   # a global key, like redraw and quit
-                    self.assertIn("DOS cyan, Neon", actions.resolve(context, "F9").explain(context))
+                    self.assertIn("DOS cyan, Neon, Grayscale", actions.resolve(context, "F9").explain(context))
                     lines = [line for line in helptext.control_lines(context) if isinstance(line, str)]
                     self.assertEqual(sum(line.startswith("F9: Next colour theme.") for line in lines), 1)
 
@@ -212,8 +230,10 @@ class SwitchTests(ThemeCase):
                         state_lock.__enter__.side_effect = AssertionError("state lock acquired")
                         engine_lock.__enter__.side_effect = AssertionError("state lock acquired")
                         app.handle_key("F9")
-                        self.assertEqual((theme.current, app.toast), ("dos-cyan", "Theme: DOS cyan"))
+                        self.assertEqual((theme.current, app.toast), ("grayscale", "Theme: Grayscale"))
                         self.assertEqual(app.scr.prev, [])
+                        app.handle_key("F9")
+                        self.assertEqual((theme.current, app.toast), ("dos-cyan", "Theme: DOS cyan"))
                         app.handle_key("F9")
                     self.assertEqual((theme.current, app.toast), ("neon", "Theme: Neon"))
                     self.assertIs(app.panel, panel)
@@ -228,7 +248,7 @@ class SwitchTests(ThemeCase):
         # Every view and panel of the offline audit, opened in one theme and
         # switched while it is on screen: a colour kept from import time, or
         # from the moment a panel opened, would still be the old one.
-        old = palette_colours(theme.NEON) - palette_colours(theme.DOS_CYAN)
+        old = palette_colours(theme.NEON) - palette_colours(theme.GRAYSCALE)
         names = {theme.NEON[slot]: slot for slot in reversed(theme.COLOURS)}
         size = (124, 31)
         before = os.getcwd()
@@ -246,7 +266,7 @@ class SwitchTests(ThemeCase):
                     ui_audit.apply_step(app, step)
                 app.draw()
                 app.handle_key("F9")
-                self.assertEqual(theme.current, "dos-cyan")
+                self.assertEqual(theme.current, "grayscale")
                 app.draw()
                 for row in app.scr.cells:
                     for glyph, fg, bg, _bold in row:
@@ -310,7 +330,7 @@ class RememberTests(ThemeCase):
         app.theme_path = home / "spectrumhog" / "theme"
         app.handle_key("F9")
         self.assertEqual((theme.current, app.theme_path.read_text(), app.toast),
-                         ("dos-cyan", "dos-cyan\n", "Theme: DOS cyan"))
+                         ("grayscale", "grayscale\n", "Theme: Grayscale"))
 
     def test_a_failed_save_still_switches_and_says_so(self):
         home = self.config_home()

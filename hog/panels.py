@@ -106,16 +106,18 @@ class FeaturePanel(Panel):
     def valid(self):
         return super().valid() and self.app._input_mode() == self.mode
 
-    def __init__(self, app, **options):
-        super().__init__(app, **options)
+    def on_open(self):
+        app = self.app
         group = app._feature_group or ui_controls.active_workflow(app.state.profile.key, app.state.mode)
         self.view = navigation.FeatureMenu(app._feature_groups(), group)
 
     def refresh(self):
         self.view.refresh(self.app._feature_groups())
         self.app._feature_context = (self.app.state.profile.key, self.app.state.mode)
-        from . import actions
         context = actions.snapshot(self.app, owner=self.kind)
+        # A mode change already shown in the menu should not invalidate
+        # subsequently opened help. Changes while help owns input still do.
+        self.profile_key, self.mode = context.profile.key, context.mode
         # A main-view shortcut may already belong to menu navigation.
         self.view.reserved_keys = {key for action in actions.eligible_actions(context)
                                    if action.identity.startswith("menu.") for key in action.keys}
@@ -123,6 +125,7 @@ class FeaturePanel(Panel):
         self.view.footer = widgets.fit_hints(actions.panel_hints(context), body - 2,
                                             gap=" " if context.width < 60 else "  ")
         self.view.group_hint = widgets.fit_hints(actions.panel_hints(context, "navigation"), body)
+        self.view.find_hint = widgets.fit_hints(actions.panel_hints(context, "find"), body)
 
     def handle_key(self, key):
         if not super().handle_key(key):
@@ -164,6 +167,48 @@ class FeaturePanel(Panel):
 
     def on_close(self, reason):
         self.app._feature_group = self.view.group_name
+
+
+class FeatureSearchPanel(FeaturePanel):
+    kind = "feature_search"
+
+    def on_open(self):
+        shortcuts = {a.identity: a.keys for a in actions.all_actions()}
+        self.view = navigation.FeatureSearch(self.app._feature_groups(), shortcuts)
+
+    @property
+    def selected_item(self):
+        return self.view.action
+
+    def handle_key(self, key):
+        # Even q, /, h and numeric mode shortcuts are text while finding.
+        if key == "SPACE" or len(key) == 1 and key.isprintable():
+            self.insert(" " if key == "SPACE" else key)
+        else:
+            actions.dispatch(self.app, key, owner=self.kind)
+
+    def insert(self, text):
+        query = self.view.query + text
+        if not text.isascii() or not text.isprintable() or len(query) > self.view.limit:
+            self.app.say("Use one line of up to %d ASCII characters." % self.view.limit)
+            return
+        self.view.filter(query)
+
+    def paste(self, payload):
+        if payload is None:
+            self.app.say("Paste is too long for search.")
+        elif payload:
+            self.insert(payload.decode("ascii", errors="replace"))
+
+    def erase(self, key):
+        self.view.filter("" if key == "CTRL-U" else self.view.query[:-1])
+
+    def on_close(self, reason):
+        if self.parent is not None:
+            if reason == "user":
+                self.app.panel = self.parent
+            else:
+                self.parent.close(reason)
 
 
 class HelpPanel(Panel):
@@ -1382,7 +1427,7 @@ class AirbandPanel(Panel):
 
 
 PANEL_TYPES = {cls.kind: cls for cls in (
-    FeaturePanel, HelpPanel, LogPanel, RadioPanel, SurveyPanel, CapturePanel,
+    FeaturePanel, FeatureSearchPanel, HelpPanel, LogPanel, RadioPanel, SurveyPanel, CapturePanel,
     RDSPanel, NetworksPanel, SignalsPanel, ChannelsPanel, AircraftPanel,
     AircraftStatsPanel, VideoPanel, AirbandPanel, MeshPanel, ElrsPanel, AboutPanel, BadgePanel,
 )}

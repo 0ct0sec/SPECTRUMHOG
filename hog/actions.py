@@ -137,7 +137,8 @@ def snapshot(app, *, owner="main"):
     while panel is not None and panel.kind != owner:
         panel = panel.parent
     has_selection = (panel.selected_item is not None
-                     if panel is not None and owner in ("signals", "aps", "channels", "mesh", "mesh_nodes") else True)
+                     if panel is not None and owner in ("signals", "aps", "channels", "mesh", "mesh_nodes",
+                                                          "feature_search") else True)
     link = app.elrs_link.snapshot() if owner == "elrs" else {}
     transport = link.get("transport", "module-bridge")
     with app.lock:
@@ -1271,6 +1272,9 @@ def _panel_actions():
     ordinary = ORDINARY_PANELS
     closable = ("help", "log", "radio", "rds", "aircraft", "aircraft_stats", "details", "about", "badge")
 
+    def menu_rows(c):
+        return c.owner == "features" or c.owner == "feature_search" and c.has_selection
+
     def mesh_phases(*phases):
         return lambda c: c.owner == "mesh" and c.mesh_phase in phases
 
@@ -1447,18 +1451,36 @@ def _panel_actions():
               panel_footer=(
                   panel_hint("Left/Right or Tab:", "group", 0, when=lambda c: c.owner == "features" and c.width >= 60, surface="navigation"),
                   panel_hint("←→/Tab", "group", 0, when=lambda c: c.owner == "features" and c.width < 60, surface="navigation"),)),
+        ActionDef("menu.find", ("F7",), "Navigation", 4, "Find an action",
+                  "Search the current receiver's menu by name, group, shortcut or description.",
+                  panel("feature_search"), eligible=owners("main", "features"), visible=never,
+                  panel_footer=(panel_hint("F7", "Find", 0, when=owners("features"), surface="find"),)),
+        ActionDef("menu.back", ("ESC", "F7"), "Navigation", 0, "Cancel search",
+                  "Return to the menu or main view without running an action.",
+                  lambda app, key: app.panel.close("user"), eligible=owners("feature_search"), visible=never,
+                  panel_footer=(panel_hint("Esc", "back", 99, when=owners("feature_search")),
+                                panel_hint("Esc", "Back", 0, when=owners("feature_search"), surface="header_navigation"))),
+        ActionDef("menu.erase", ("BACKSPACE", "CTRL-U"), "Navigation", 1, "Edit search",
+                  "Backspace removes one character. Ctrl-U clears the search.",
+                  lambda app, key: app.panel.erase(key), eligible=owners("feature_search"), visible=never,
+                  panel_footer=(panel_hint("Ctrl-U", "clear", 0, when=owners("feature_search"), surface="navigation"),)),
+        ActionDef("menu.help", ("F1",), "Navigation", 4, "Search help",
+                  "Show search controls and keep the query.", panel("help"),
+                  eligible=owners("feature_search"), visible=never,
+                  panel_footer=(panel_hint("F1", "Help", -1, when=owners("feature_search"), surface="header"),)),
         ActionDef("menu.select", PANEL_SCROLL_KEYS, "Navigation", 2, "Select action",
                   "Up/Down select a row; Page Up/Down move a page; Home/End choose the first/last action.",
-                  lambda app, key: app.panel.navigate(key), eligible=owners("features"), visible=never,
+                  lambda app, key: app.panel.navigate(key), eligible=owners("features", "feature_search"), visible=never,
               panel_footer=(
-                  panel_hint("Up/Dn", "select", 0, when=lambda c: c.owner == "features" and c.width >= 60),
-                  panel_hint("↑↓", "select", 0, when=lambda c: c.owner == "features" and c.width < 60),
-                  panel_hint("PgUp/PgDn", "page", 1, 1, owners("features"), surface="navigation"),
-                  panel_hint("Home/End", "first/last", 2, 2, owners("features"), surface="navigation"),)),
+                  panel_hint("Up/Dn", "select", 0, when=lambda c: menu_rows(c) and c.width >= 60),
+                  panel_hint("↑↓", "select", 0, when=lambda c: menu_rows(c) and c.width < 60),
+                  panel_hint("PgUp/PgDn", "page", 1, 1, menu_rows, surface="navigation"),
+                  panel_hint("Home/End", "first/last", 2, 2, menu_rows, surface="navigation"),)),
         ActionDef("menu.activate", ("ENTER",), "Navigation", 3, "Run selected action",
-                  "Run the selected action, or use its shortcut or alias in the current workflow.",
-                  lambda app, key: app.panel.activate(key), eligible=owners("features"), visible=never,
-              panel_footer=(panel_hint("Enter", "run", 1, when=owners("features")),)),
+                  lambda c: "Enter runs the selected result. Letters, digits and spaces type into the search."
+                  if c.owner == "feature_search" else "Run the selected action, or use its shortcut or alias in the current workflow.",
+                  lambda app, key: app.panel.activate(key), eligible=owners("features", "feature_search"), visible=never,
+              panel_footer=(panel_hint("Enter", "run", 1, when=menu_rows),)),
         ActionDef("list.tune", ("ENTER",), "Receiver", 0,
                   lambda c: "Close empty panel" if not c.has_selection else
                   "Network details" if _companion_list(c) else "Tune selected row",
@@ -1603,7 +1625,7 @@ LIST_VIEW_ACTIONS = frozenset((
     "elrs", "elrs.connect", "elrs.disconnect", "elrs.bind", "about",
     "badge", "badge.link", "badge.interval", "badge.sleep", "badge.white", "badge.refresh",
     "panel.close", "panel.dismiss", "panel.scroll", "help.section", "menu.close", "menu.group",
-    "menu.select", "menu.activate",
+    "menu.select", "menu.activate", "menu.find", "menu.back", "menu.erase", "menu.help",
 ))
 
 

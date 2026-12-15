@@ -183,8 +183,12 @@ PAL still needs a hardware check. Bench record · [Video controls](docs/operator
 
 ## Keyboard reference
 
-Press `h` to see what the keys do in the view you're actually in. To print a
-receiver's whole layout, run `/usr/bin/python3 -m hog --keys c5`. You can
+Press `/` to browse the menu. If you remember the job and we've buried the
+key, press **F7** and type `gain`, `log` or `mesh`. Enter runs the selected
+action. Esc takes you back. Press `h` in the main view for help and Tab to
+jump between sections.
+
+To print a receiver's whole layout, run `/usr/bin/python3 -m hog --keys c5`. You can
 also ask for `aiov2`, `aiov2-wifi`, `ac1200` or `mediatek`. The two lists
 below come straight from hog. Take any dispute over what a key does up with
 the executable. It has prepared a lengthy statement.
@@ -251,6 +255,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, BLE, WIFI | `/` / `F2` | Feature menu | Browse grouped controls for the active receiver. |
 | PANO, LIVE, BLE, WIFI | `TAB` | Next mode | Cycle panorama, live spectrum and BLE when supported. |
 | PANO, LIVE, BLE, WIFI | `7` | Aircraft unavailable | Aircraft reception needs AIO v2 RTL-SDR. |
+| PANO, LIVE, BLE, WIFI, features | `F7` | Find an action | Search the current receiver's menu by name, group, shortcut or description. |
 | BLE | `LEFT` | Previous BLE channel | Lock to the previous advertising channel. |
 | BLE | `RIGHT` | Next BLE channel | Lock to the next advertising channel. |
 | BLE | `t` | Stop channel hopping | Toggle hopping across advertising channels 37-39. |
@@ -283,8 +288,12 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | elrs (Pocket USB), elrs | `d` | Disconnect ELRS transport | Stop outgoing channels and close the serial port; this sends no landing command. |
 | features | `ESC` / `q` / `/` / `F2` | Close feature menu | Return to the view without running the selected action. |
 | features | `LEFT` / `RIGHT` / `TAB` / `SHIFT-TAB` | Change workflow | Left and Shift-Tab choose the previous workflow; Right and Tab choose the next. |
-| features | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select action | Up/Down select a row; Page Up/Down move a page; Home/End choose the first/last action. |
+| features, feature_search | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select action | Up/Down select a row; Page Up/Down move a page; Home/End choose the first/last action. |
 | features | `ENTER` | Run selected action | Run the selected action, or use its shortcut or alias in the current workflow. |
+| feature_search | `ESC` / `F7` | Cancel search | Return to the menu or main view without running an action. |
+| feature_search | `BACKSPACE` / `CTRL-U` | Edit search | Backspace removes one character. Ctrl-U clears the search. |
+| feature_search | `F1` | Search help | Show search controls and keep the query. |
+| feature_search | `ENTER` | Run selected action | Enter runs the selected result. Letters, digits and spaces type into the search. |
 | signals, aps, channels | `ENTER` | Tune selected row | Tune the frozen selected signal, network or channel and close the panel. |
 | signals | `i` | Carrier type evidence | Inspect the selected signal's measured evidence; return to the same list. |
 | signals | `6` | Video at selected signal | Open video at the selected signal's frequency; requires C5. |
@@ -396,6 +405,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | All contexts | `F9` | Next colour theme | Switch to the next colour theme (DOS cyan, Neon); the choice is kept for later sessions. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA | `/` / `F2` | Feature menu | Browse grouped controls for the active receiver. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA | `TAB` | Next mode | Cycle panorama, live spectrum and BLE when supported. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, features | `F7` | Find an action | Search the current receiver's menu by name, group, shortcut or description. |
 | LIVE, FM, NFM, AM, USB, LSB, CW | `b` | IF filter | Auto follows the sample rate. Audio stays at 1.2 MHz or wider. |
 | FM, NFM, AM, USB, LSB, CW, airband | `C` | Record audio | Write the audio to captures/*.wav; voice modes skip closed squelch. |
 | FM | `R` | RDS station data | Programme service, radiotext, type, clock and alternative frequencies. |
@@ -459,8 +469,12 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | elrs (Pocket USB), elrs | `d` | Disconnect ELRS transport | Stop outgoing channels and close the serial port; this sends no landing command. |
 | features | `ESC` / `q` / `/` / `F2` | Close feature menu | Return to the view without running the selected action. |
 | features | `LEFT` / `RIGHT` / `TAB` / `SHIFT-TAB` | Change workflow | Left and Shift-Tab choose the previous workflow; Right and Tab choose the next. |
-| features | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select action | Up/Down select a row; Page Up/Down move a page; Home/End choose the first/last action. |
+| features, feature_search | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select action | Up/Down select a row; Page Up/Down move a page; Home/End choose the first/last action. |
 | features | `ENTER` | Run selected action | Run the selected action, or use its shortcut or alias in the current workflow. |
+| feature_search | `ESC` / `F7` | Cancel search | Return to the menu or main view without running an action. |
+| feature_search | `BACKSPACE` / `CTRL-U` | Edit search | Backspace removes one character. Ctrl-U clears the search. |
+| feature_search | `F1` | Search help | Show search controls and keep the query. |
+| feature_search | `ENTER` | Run selected action | Enter runs the selected result. Letters, digits and spaces type into the search. |
 | signals | `ENTER` | Tune selected row | Tune the frozen selected signal, network or channel and close the panel. |
 | signals | `i` | Carrier type evidence | Inspect the selected signal's measured evidence; return to the same list. |
 | signals | `T` | Decode selected TETRA carrier | Tune the selected signal and start the TETRA decoder. |

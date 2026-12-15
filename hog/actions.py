@@ -240,20 +240,21 @@ def panel_hint(key, label, order, priority=0, when=lambda c: True, surface="foot
     return PanelHint(key, label, order, priority, when, surface)
 
 
+def _panel_hints(context, surface):
+    return (hint for action, hint in _PANEL_HINTS.get(surface, ())
+            if available(action, context) and hint.when(context))
+
+
 def panel_hints(context, surface="footer"):
-    hints = [hint for action in all_actions() for hint in action.panel_footer
-             if available(action, context) and hint.surface == surface and hint.when(context)]
     result = []
-    for hint in sorted(hints, key=lambda hint: hint.order):
+    for hint in _panel_hints(context, surface):
         label = value(hint.label, context)
         result.append((hint.key + (" " + str(label) if label else ""), hint.priority))
     return result
 
 
 def panel_keybar(context, surface="keybar"):
-    hints = [hint for action in all_actions() for hint in action.panel_footer
-             if available(action, context) and hint.surface == surface and hint.when(context)]
-    return [(hint.key, str(value(hint.label, context))) for hint in sorted(hints, key=lambda hint: hint.order)]
+    return [(hint.key, str(value(hint.label, context))) for hint in _panel_hints(context, surface)]
 
 
 def button_tuple(context, key, *, wide=True, variant="", label=None):
@@ -1602,15 +1603,36 @@ def _panel_actions():
 
 
 PANEL_ACTIONS = _panel_actions()
+_ACTIONS = MAIN_ACTIONS + STREAM_ACTIONS + ENTRY_ACTIONS + PANEL_ACTIONS
+_BY_IDENTITY = {action.identity: action for action in _ACTIONS}
+_LAUNCHERS = tuple(action for action in MAIN_ACTIONS if action.launch)
+
+
+def _index_controls():
+    # Only the catalogue is static. A key can have several meanings, and
+    # eligibility and labels must still follow the latest receiver snapshot.
+    by_key, by_surface = {}, {}
+    for action in _ACTIONS:
+        for key in action.keys:
+            by_key.setdefault(key, []).append(action)
+        for hint in action.panel_footer:
+            by_surface.setdefault(hint.surface, []).append((action, hint))
+    for hints in by_surface.values():
+        hints.sort(key=lambda pair: pair[1].order)
+    return by_key, by_surface
+
+
+_BY_KEY, _PANEL_HINTS = _index_controls()
+
 
 def all_actions():
     """Return the immutable control catalogue without constructing an application."""
-    return MAIN_ACTIONS + STREAM_ACTIONS + ENTRY_ACTIONS + PANEL_ACTIONS
+    return _ACTIONS
 
 
 def available(action, context):
     """Every advertised or hidden control must belong to this receiver."""
-    if action in GLOBAL_ACTIONS:
+    if action.identity in GLOBAL_IDENTITIES:
         return True
     identity = action.identity
     profile = context.profile
@@ -1666,7 +1688,8 @@ def eligible_actions(context):
 
 
 def resolve(context, key):
-    matches = [action for action in eligible_actions(context) if key in action.keys]
+    matches = [action for action in _BY_KEY.get(key, ())
+               if available(action, context) and action.eligible(context)]
     if len(matches) > 1:
         raise ValueError("ambiguous control %r in %s/%s: %s" %
                          (key, context.owner, context.mode, ", ".join(action.identity for action in matches)))
@@ -1675,7 +1698,7 @@ def resolve(context, key):
 
 def resolve_rendered(context, rendered):
     """Revalidate the painted identity and meaning before a menu action runs."""
-    definition = next((action for action in all_actions() if action.identity == rendered.identity), None)
+    definition = _BY_IDENTITY.get(rendered.identity)
     if (definition is not None and available(definition, context) and definition.eligible(context) and definition.visible(context)
             and definition.present(context) == rendered):
         return definition
@@ -1704,17 +1727,19 @@ def feature_groups(state, *, spectrum_style="flat", labels=True, map_mode=False,
     options = dict(spectrum_style=spectrum_style, labels=labels, map_mode=map_mode,
                    altitude_colours=altitude_colours, coverage=coverage)
     context = replace(state, **options) if isinstance(state, Snapshot) else Snapshot.from_state(state, **options)
-    visible = [action for action in all_actions() if available(action, context) and action.visible(context)]
-    return [(group, [action.present(context) for action in sorted(visible, key=lambda action: action.order)
-                     if action.group == group])
-            for group in GROUP_ORDER if any(action.group == group for action in visible)]
+    groups = {}
+    for action in all_actions():
+        if available(action, context) and action.visible(context):
+            groups.setdefault(action.group, []).append(action)
+    return [(group, [action.present(context) for action in sorted(groups[group], key=lambda action: action.order)])
+            for group in GROUP_ORDER if group in groups]
 
 
 def active_workflow(profile_key, mode, profile=None):
     profile = profile if profile is not None else _profile(profile_key)
     context = Snapshot(profile=profile, mode=mode)
-    return next((action.group for action in MAIN_ACTIONS
-                 if available(action, context) and action.launch and action.visible(context) and value(action.active, context)), "Spectrum")
+    return next((action.group for action in _LAUNCHERS
+                 if available(action, context) and action.visible(context) and value(action.active, context)), "Spectrum")
 
 
 def _profile(key):
@@ -1731,11 +1756,11 @@ def mode_keys(profile_key, mode, *, wifi_enabled=False, receiver_profiles=(), pr
     profile = profile if profile is not None else _profile(profile_key)
     context = Snapshot(profile=profile, mode=mode, wifi_enabled=wifi_enabled,
                        receiver_profiles=receiver_profiles)
-    groups = []
-    for group in GROUP_ORDER:
-        keys = [action.key for action in MAIN_ACTIONS if available(action, context) and action.group == group and action.launch and action.visible(context)]
-        if keys:
-            groups.append(("/".join(keys), group))
+    keys = {}
+    for action in _LAUNCHERS:
+        if available(action, context) and action.visible(context):
+            keys.setdefault(action.group, []).append(action.key)
+    groups = [("/".join(keys[group]), group) for group in GROUP_ORDER if group in keys]
     workflow = active_workflow(profile_key, mode, profile)
     active = next(item for item in groups if item[1] == workflow)
     ordered = [active, *(item for item in groups if item != active)]

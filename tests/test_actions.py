@@ -69,10 +69,10 @@ class ActionRegistryTests(unittest.TestCase):
                 for owner in OWNERS:
                     for continuous in (False, True):
                         context = actions.Snapshot(profile, mode, owner, continuous=continuous)
-                        bindings = [key for action in actions.eligible_actions(context) for key in action.keys]
-                        self.assertEqual(len(bindings), len(set(bindings)), (profile.key, mode, owner))
-                        for key in bindings:
-                            self.assertIsNotNone(actions.resolve(context, key))
+                        bindings = [(key, action) for action in actions.eligible_actions(context) for key in action.keys]
+                        self.assertEqual(len(bindings), len(dict(bindings)), (profile.key, mode, owner))
+                        for key, action in bindings:
+                            self.assertIs(actions.resolve(context, key), action)
 
     def test_global_controls_survive_receiver_and_owner_filters(self):
         for profile in PROFILES:

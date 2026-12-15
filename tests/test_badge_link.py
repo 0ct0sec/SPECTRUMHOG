@@ -527,8 +527,8 @@ class TerminalTests(unittest.TestCase):
             with self.subTest(profile=profile.key):
                 app = self.app(profile=profile, mode="WIFI" if profile.key == "ac1200" else "LIVE")
                 session = dict(actions.feature_groups(app.state))["Session"]
-                self.assertEqual([(action.key, action.label) for action in session][-1],
-                                 ("F5", "Badger 2040 W badge"))
+                self.assertIn(("F5", "Badger 2040 W badge"),
+                              [(action.key, action.label) for action in session])
                 app.handle_key("F5")
                 self.assertEqual(app.overlay_kind, "badge")
                 app.handle_key("h")

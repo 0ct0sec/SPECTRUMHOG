@@ -116,7 +116,10 @@ class FeaturePanel(Panel):
         self.app._feature_context = (self.app.state.profile.key, self.app.state.mode)
         from . import actions
         context = actions.snapshot(self.app, owner=self.kind)
-        body = min(self.app.scr.w - 4, 96) - 4
+        # A main-view shortcut may already belong to menu navigation.
+        self.view.reserved_keys = {key for action in actions.eligible_actions(context)
+                                   if action.identity.startswith("menu.") for key in action.keys}
+        body = self.view.body_width(self.app.scr)
         self.view.footer = widgets.fit_hints(actions.panel_hints(context), body - 2,
                                             gap=" " if context.width < 60 else "  ")
         self.view.group_hint = widgets.fit_hints(actions.panel_hints(context, "navigation"), body)

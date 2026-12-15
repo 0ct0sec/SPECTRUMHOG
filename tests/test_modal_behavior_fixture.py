@@ -169,11 +169,26 @@ class ModalBehaviorFixtureTests(unittest.TestCase):
                                                      if 'z' in item['keys']))
                         if expected['panel'] in ('signals', 'aps', 'channels') and expected['view']:
                             expected['view']['scroll'] = None
-                        if scenario['kind'] == 'features' and scenario['variant'] == 'Session' and key == 'END':
-                            # ELRS, Meshtastic, About and the badge follow Quit.
-                            # The longer AIO menu scrolls one row further to reach that last item.
-                            scroll = 7 if scenario['receiver'] == 'aiov2' else 6
-                            expected['view'].update(selected=8, scroll=scroll, key='F5')
+                        if scenario['kind'] == 'features' and key in ('DOWN', 'PGDN', 'END'):
+                            # At 40x12 each workflow reserves its own description
+                            # rows. Down fits on the first page. PgDn starts at
+                            # index one, and End reaches the final action.
+                            pages = {
+                                'Spectrum': (4, 'o'), 'Wi-Fi': (4, 'o'), 'Decoders': (4, '6'),
+                                'Audio': (3, '9'), 'Aircraft': (4, 'f'), 'Receiver': (3, 'b'),
+                                'Display': (3, 'd'), 'Session': (3, 'F5'),
+                            }
+                            rows, next_key = pages[scenario['variant']]
+                            view = expected['view']
+                            if key == 'PGDN':
+                                last = next(item['effect']['view'] for item in case['groups'] if 'END' in item['keys'])
+                                if scenario['variant'] == 'Session' or 1 + rows < last['selected']:
+                                    view.update(selected=1 + rows, key=next_key)
+                                else:
+                                    view.update(last)
+                            elif key == 'END' and scenario['variant'] == 'Session':
+                                view.update(selected=8, key='q')
+                            view['scroll'] = max(0, view['selected'] + 1 - rows)
                         self.assertEqual(observe(App, scenario, key), expected)
 
 

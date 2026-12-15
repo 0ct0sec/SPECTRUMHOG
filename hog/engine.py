@@ -260,10 +260,7 @@ class LiveFrame:
         return (0, 127) if self.measurement.key[2] == "cont" else (-327, 327)
 
     def peak(self):
-        """Frequency and relative level of the strongest source bin."""
-        f0, f1 = self.measurement.key[:2]
-        index = int(self.db.argmax())
-        return f0 + (index + 0.5) * (f1 - f0) / len(self.db), float(self.db[index])
+        return measure.source_peak(self.db, *self.measurement.key[:2])
 
 
 @dataclass
@@ -3493,21 +3490,26 @@ class Engine(threading.Thread):
         The receiver supplies fresh arrays, so older frames need no copy.
         """
         s = self.state
+        # Use NaN for every gap. fmax keeps a valid sample from another
+        # row and leaves bins with no observations missing.
+        finite = np.isfinite(values)
+        if not finite.all():
+            values = np.where(finite, values, np.nan)
         rows = values if values.ndim == 2 else None
         kind = "snap" if rows is None else "cont"
         if s.live_history and s.live_history[-1].measurement.key[:3] != (f0, f1, kind):
             # A receiver may return different bounds than were requested.
             s.reset_live_history()
         hit = False
-        if s.trigger_db is not None:
+        if s.trigger_db is not None and f1 > f0 and math.isfinite(f1 - f0):
             if rows is None:
-                hit = values.max() >= s.trigger_db
+                hit = np.fmax.reduce(values) >= s.trigger_db
             else:
-                matches = np.flatnonzero(rows.max(axis=1) >= s.trigger_db)
+                matches = np.flatnonzero(np.fmax.reduce(rows, axis=1) >= s.trigger_db)
                 if matches.size:
                     hit = True
                     rows = rows[:matches[0] + 1]
-        maximum = values if rows is None else rows.max(axis=0)
+        maximum = values if rows is None else np.fmax.reduce(rows, axis=0)
         db = rows[-1].copy() if hit and rows is not None else maximum
         measurement = self._measure_spectrum(db, f0, f1, kind, acquired_at, rows=rows)
         s.live = db
@@ -3518,7 +3520,7 @@ class Engine(threading.Thread):
         s.live_history.append(frame)
         if s.peak_hold:
             s.live_peak = (maximum.copy() if s.live_peak is None or len(s.live_peak) != len(db)
-                           else np.maximum(s.live_peak, maximum))
+                           else np.fmax(s.live_peak, maximum))
         if hit:
             s.paused = True
             mhz, level = frame.peak()
@@ -3573,7 +3575,7 @@ class Engine(threading.Thread):
         if s.wf_acc is None or len(s.wf_acc) != len(row):
             s.wf_acc = row.copy()
         else:
-            np.maximum(s.wf_acc, row, out=s.wf_acc)
+            np.fmax(s.wf_acc, row, out=s.wf_acc)
         s.wf_acquired_at = time.monotonic() if acquired_at is None else acquired_at
         for tap in self.row_taps:
             tap(row, s.wf_acquired_at)

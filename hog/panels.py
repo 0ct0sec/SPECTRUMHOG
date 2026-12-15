@@ -1034,19 +1034,21 @@ class TriggerPanel(Panel):
             latest = s.live_history[-1] if s.live_history else None
             threshold, paused = s.trigger_db, s.paused
         self.view.width = min(44, self.app.scr.w - 4)
-        if latest is None:
-            self.level = self.key = None
+        peak = latest.peak() if latest is not None else None
+        if latest is None or self.key != latest.measurement.key:
+            self.key = latest.measurement.key if latest is not None else None
+            self.level = threshold if latest is not None else None
+            if latest is not None:
+                self.limits = latest.trigger_limits
+        if self.level is None and peak is not None:
+            self.set_level(math.ceil(peak[1] + 3))
+        if self.level is None:
             self.view.lines = ["Waiting for a LIVE spectrum.",
                                "Esc then Space to resume." if paused else "The first trace sets the scale."]
         else:
-            _, peak = latest.peak()
-            if self.key != latest.measurement.key:
-                self.key = latest.measurement.key
-                self.limits = latest.trigger_limits
-                self.set_level(threshold if threshold is not None else math.ceil(peak + 3))
             status = "OFF" if threshold is None else ("%s %+d dB" % ("HIT" if paused else "ARMED", threshold))
             self.view.lines = [
-                "Peak %+.1f dB   %s" % (peak, status),
+                "Peak %s   %s" % ("—" if peak is None else "%+.1f dB" % peak[1], status),
                 ("Freeze when peak ≥ %+d dB" % self.level, theme.OVERLAY_TITLE),
                 "↑↓ 1 dB   PgUp/PgDn 10 dB",
                 "Home  last peak + 3 dB",
@@ -1058,13 +1060,15 @@ class TriggerPanel(Panel):
             with self.app.lock:
                 history = self.app.state.live_history
                 if history and history[-1].measurement.key == self.key:
-                    self.set_level(math.ceil(history[-1].peak()[1] + 3))
+                    peak = history[-1].peak()
+                    if peak is not None:
+                        self.set_level(math.ceil(peak[1] + 3))
         elif self.level is not None:
             step = {"UP": 1, "DOWN": -1, "PGUP": 10, "PGDN": -10}[key]
             self.set_level(self.level + step)
 
     def apply(self, arm):
-        if self.key is not None:
+        if self.key is not None and (not arm or self.level is not None):
             self.app.engine.post("trigger", self.level if arm else None, self.key)
             self.close("action")
 

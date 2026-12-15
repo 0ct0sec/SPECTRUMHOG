@@ -63,6 +63,22 @@ class LiveTriggerTests(unittest.TestCase):
         self.assertTrue(self.state.paused)
         self.assertIsNone(self.state.trigger_db)
 
+    def test_trigger_and_peak_hold_ignore_missing_bins(self):
+        self.snapshot(-30)
+        self.trigger(-18)
+        s = self.state
+        db = np.full(s.nfft, -70.0)
+        db[40:42] = np.inf, np.nan
+        self.engine._publish_live(db, s.live_f0, s.live_f1, 100)
+        self.assertFalse(s.paused)
+        self.assertEqual(s.live_peak[40], -30)
+        db = db.copy()
+        db[42] = -15
+        self.engine._publish_live(db, s.live_f0, s.live_f1, 101)
+        self.assertTrue(s.paused)
+        self.assertEqual(s.live_history[-1].peak()[1], -15)
+        self.assertIn("-15.00 dB", s.log[-1])
+
     def test_history_is_bounded_and_keeps_source_bins_and_timestamps(self):
         for i in range(40):
             self.snapshot(-60 + i)

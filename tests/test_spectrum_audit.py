@@ -100,6 +100,24 @@ class SpectrumAuditTests(unittest.TestCase):
             app.draw()
             self.assertNotIn("98 MHz -65 dB", app.scr.dump_text())
 
+    def test_short_headings_keep_the_cursor_level_even_with_peak_hold(self):
+        app = self.app()
+        self.acquire(app, 100)
+        app.state.live_peak[:] = -12
+        for size in ((40, 12), (48, 16), (60, 16), (80, 24), (124, 27)):
+            app.scr.resize(size)
+            for style, title in (("flat", "WATERFALL"), ("isometric", "ISOMETRIC")):
+                with self.subTest(size=size, style=style):
+                    app.spectrum_style = style
+                    app.draw()
+                    heading = next(line for line in app.scr.dump_text().splitlines() if title in line)
+                    self.assertIn("-65 dB", heading)
+                    self.assertEqual((heading[0], heading[-1]), ("║", "║"))
+                    if size[0] >= 60:
+                        self.assertIn("98 MHz -65 dB  pk -12", heading)
+                    if style == "flat" and size[0] >= 80:
+                        self.assertIn("96.7988-99.1988 MHz", heading)
+
     def test_auto_range_uses_source_distribution_at_every_terminal_width(self):
         values = np.full(1024, -30.0)
         values[::10] = -80

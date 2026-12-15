@@ -1498,8 +1498,9 @@ The interactive AIO session saves up to 1,024 addresses in
 `~/.config/spectrumhog/aircraft-watch.json` (or under an absolute
 `$XDG_CONFIG_HOME`). The file contains just the address list. Changes
 take effect on each successful `*` and survive a restart. If another
-session has changed the file, restart hog to load it before editing again.
-Headless runs and the offline audit leave the file alone.
+session is saving at the same time, a busy notice asks you to retry.
+If the list changed on disk, restart hog to load it before editing
+again. Headless runs and the offline audit leave the file alone.
 
 #### Alerts, altitude colours and session statistics
 

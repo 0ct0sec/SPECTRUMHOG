@@ -679,16 +679,25 @@ class Overlay:
         h = self.height or min(scr.h - 4, len(self.lines) + 4)
         return max(5, min(h, scr.h - 2)) - 4
 
-    def draw(self, scr: Screen):
+    def draw(self, scr: Screen, *, format_item=None):
+        """Fixed-width lists need only format the items on the current page."""
         self.invalidate_pointer()
-        inner = [_line_segments(ln) for ln in self.lines]
-        texts = ["".join(t for t, _ in segs) for segs in inner]
+
+        def segments(index):
+            line = self.lines[index]
+            if format_item and self.selectable and index >= self.select_min:
+                line = format_item(line)
+            return _line_segments(line)
+
         pinned = self.pinned_rows
         rows = self.page_rows(scr)
-        total = len(inner) - pinned
+        total = len(self.lines) - pinned
         max_scroll = max(0, total - rows)
-        w = self.width or min(scr.w - 6, max(len(self.title) + 6, max((len(t) for t in texts), default=20) + 4,
-                                            len(self.footer) + 6, 32 if max_scroll or self.selectable else 0))
+        w = self.width
+        if not w:
+            longest = max((sum(len(t) for t, _ in segments(i)) for i in range(len(self.lines))), default=20)
+            w = min(scr.w - 6, max(len(self.title) + 6, longest + 4, len(self.footer) + 6,
+                                   32 if max_scroll or self.selectable else 0))
         w = max(20, min(w, scr.w - 4))
         self._visible_rows = rows
         h = rows + 4
@@ -714,8 +723,9 @@ class Overlay:
         visible += [(y + 2 + i, self.scroll + pinned + i)
                     for i in range(min(rows, total - self.scroll))]
         for line_y, idx in visible:
-            text, segs = texts[idx], inner[idx]
+            segs = segments(idx)
             if self.selectable and idx == self.selected:
+                text = "".join(t for t, _ in segs)
                 scr.fill(x + 1, line_y, w - 2, 1, " ", theme.SELECT_FG, theme.SELECT_BG)
                 scr.put(x + 1, line_y, ">", theme.SELECT_FG, theme.SELECT_BG, True)
                 scr.put(x + 2, line_y, text, theme.SELECT_FG, theme.SELECT_BG, True, maxw=w - 4)
@@ -732,7 +742,7 @@ class Overlay:
             for i in range(rows):
                 scr.cell(x + w - 1, y + 2 + i, "█" if i == pos else "░", theme.OVERLAY_BORDER, theme.OVERLAY_BG)
         if max_scroll or self.selectable:
-            position = ("Row %d/%d" % (self.selected - self.select_min + 1, len(inner) - self.select_min)
+            position = ("Row %d/%d" % (self.selected - self.select_min + 1, len(self.lines) - self.select_min)
                         if self.selectable else "Rows %d-%d/%d" % (self.scroll + 1, min(total, self.scroll + rows), total))
             hint = "↑↓ PgUp/PgDn" if max_scroll else "↑↓ / click"
             progress = position + "  " + hint

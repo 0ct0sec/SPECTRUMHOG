@@ -16,6 +16,7 @@ from hog.aircraft_watch import Watchlist
 from hog.app import App
 from hog.engine import configure_start
 from hog.radios import AIOV2_PROFILE
+from hog.user_config import write_json
 
 
 class WatchlistTests(unittest.TestCase):
@@ -79,6 +80,24 @@ class WatchlistTests(unittest.TestCase):
         self.assertEqual(saved.addresses, {"123ABC"})
         self.assertEqual(Watchlist.load().addresses, saved.addresses)
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_overlapping_edits_cannot_both_pass_the_disk_check(self):
+        first, second = Watchlist.load(), Watchlist.load()
+
+        def publish(path, fields):
+            # Another session tries to save after the first has read the
+            # old list but before its replacement becomes visible.
+            if fields == ["ABC123"]:
+                with self.assertRaisesRegex(ValueError, "busy"):
+                    second.toggle("000000")
+            write_json(path, fields)
+
+        with patch("hog.user_config.write_json", side_effect=publish):
+            first.toggle("ABC123")
+        self.assertFalse(second.addresses)
+        with self.assertRaisesRegex(ValueError, "changed on disk"):
+            second.toggle("000000")
+        self.assertEqual(Watchlist.load().addresses, {"ABC123"})
 
 
 class AircraftSearchTests(unittest.TestCase):
@@ -179,6 +198,23 @@ class AircraftSearchTests(unittest.TestCase):
         self.press("*")
         self.assertEqual(self.app.aircraft_watch.addresses, {"ABC123", "~ABC123"})
 
+    def test_watch_toggle_keeps_the_chosen_partial_match_over_the_exact_address(self):
+        self.press("F", *"abc123", "DOWN", "*")
+        self.assertEqual(self.app.aircraft_watch.addresses, {"~ABC123"})
+        self.draw()
+        self.assertEqual(self.app.panel.selected_item["hex"], "~ABC123")
+        self.press("*")
+        self.assertFalse(self.app.aircraft_watch.addresses)
+
+    def test_only_visible_results_are_formatted_on_a_busy_frame(self):
+        self.snapshot([dict(hex="%06X" % i, seen=0) for i in range(500)])
+        self.app.scr.resize((40, 12))
+        with patch.object(aircraft_view, "search_line", wraps=aircraft_view.search_line) as line:
+            self.press("F", "END")
+            self.assertIn("Row 500/500", self.draw())
+            self.assertEqual(line.call_count, self.app.overlay.page_rows(self.app.scr))
+            self.assertEqual(line.call_args.args[0]["hex"], "0001F3")
+
     def test_local_registration_and_type_are_labelled_and_only_used_for_display(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)
@@ -215,6 +251,17 @@ class AircraftSearchTests(unittest.TestCase):
         text = self.draw()
         self.assertIn("EMERGENCY 123ABC", text)
         self.assertIn("Aircraft filter: watched", text)
+
+    def test_conflict_fits_below_the_search_panel_and_preserves_the_watchlist(self):
+        self.app.scr.resize((40, 12))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "aircraft-watch.json"
+            self.app.aircraft_watch = Watchlist(path)
+            Watchlist(path).toggle("111111")
+            self.press("F", "*")
+            self.assertIn("Watchlist changed on disk. Restart hog", self.draw())
+            self.assertEqual(Watchlist(path).addresses, {"111111"})
+            self.assertFalse(self.app.aircraft_watch.addresses)
 
     def test_search_navigation_and_click_at_all_sizes(self):
         self.snapshot([dict(hex="%06X" % i, seen=0, flight="FL%04d" % i) for i in range(40)])

@@ -64,7 +64,12 @@ def resample_max(values: np.ndarray, width: int) -> np.ndarray:
     if width <= 0 or n == 0:
         return np.full(max(width, 0), np.nan)
     # A view of the engine's spectrum must not become the waterfall's buffer.
-    clean = np.array(values, dtype=float, copy=True)
+    return _resample_rows(np.array(values, dtype=float, copy=True), width)
+
+
+def _resample_rows(clean, width):
+    """Max-hold the last axis of a private float buffer, sharing column edges across rows."""
+    n = clean.shape[-1]
     clean[~np.isfinite(clean)] = np.nan
     if n == width:
         return clean
@@ -73,9 +78,9 @@ def resample_max(values: np.ndarray, width: int) -> np.ndarray:
     # Reduce all spans at once. Repeated starts when stretching select one
     # sample, as required. A fractional boundary belongs to both adjacent
     # columns, so include that extra bin after the non-overlapping reduction.
-    out = np.fmax.reduceat(clean, starts)
+    out = np.fmax.reduceat(clean, starts, axis=-1)
     overlap = edges[1:-1] > starts[1:]
-    np.fmax(out[:-1], np.where(overlap, clean[starts[1:]], np.nan), out=out[:-1])
+    np.fmax(out[..., :-1], clean[..., starts[1:]], where=overlap, out=out[..., :-1])
     return out
 
 
@@ -324,37 +329,38 @@ class Waterfall:
             lo_db, hi_db = -70.0, 0.0
         span = hi_db - lo_db
         floor = lut[0]
-        if columns is not None:
+        first, stop = max(0, -y), min(h, scr.h - y)
+        filled = max(first, min(stop, (self.count + 1) // 2))
+        if filled < stop:
+            scr.fill(x, y + filled, w, stop - filled, " ", floor, floor)
+        if filled == first:
+            return
+
+        # Advanced indexing copies only visible rows, newest first. It is
+        # safe to clean and scale this batch without touching the ring.
+        ages = np.arange(2 * first, min(2 * filled, self.count))
+        ring = (self.head - 1 - ages) % self.depth
+        if columns is None:
+            rows = self.rows[ring]
+        else:
             columns = np.asarray(columns, dtype=np.intp)
             shown = (columns >= 0) & (columns < self.width)
-            source = np.where(shown, columns, 0)
-        for line in range(max(0, -y), min(h, scr.h - y)):
-            top = self.row_at(2 * line)
-            bot = self.row_at(2 * line + 1)
-            if top is None:
-                scr.fill(x, y + line, w, 1, " ", floor, floor)
-                continue
-            if columns is not None:
-                top = np.where(shown, top[source], np.nan)
-                bot = np.where(shown, bot[source], np.nan) if bot is not None else None
-            if len(top) != w:
-                top = resample_max(top, w)
-            if bot is not None and len(bot) != w:
-                bot = resample_max(bot, w)
-            ti = np.clip((top - lo_db) / span, 0, 1)
-            ti = np.where(np.isfinite(top), ti, 0)
-            tidx = (ti * n).astype(int)
-            if bot is None:
-                bidx = None
-            else:
-                bi = np.clip((bot - lo_db) / span, 0, 1)
-                bi = np.where(np.isfinite(bot), bi, 0)
-                bidx = (bi * n).astype(int)
-            row = scr.cells[y + line]
-            for i in range(max(0, -x), min(w, scr.w - x)):
-                fg = lut[tidx[i]]
-                bg = floor if bidx is None else lut[bidx[i]]
-                row[x + i] = ("▀", fg, bg, False)
+            rows = self.rows[ring[:, None], np.where(shown, columns, 0)]
+            rows[:, ~shown] = np.nan
+        rows = _resample_rows(rows, w)
+        rows[np.isnan(rows)] = lo_db
+        rows -= lo_db
+        rows /= span
+        np.clip(rows, 0, 1, out=rows)
+
+        left, right = max(0, -x), min(w, scr.w - x)
+        indices = (rows[:, left:right] * n).astype(int).tolist()
+        if len(indices) % 2:
+            indices.append([0] * (right - left))
+        for line in range(filled - first):
+            top, bottom = indices[line * 2:line * 2 + 2]
+            row = scr.cells[y + first + line]
+            row[x + left:x + right] = [("▀", lut[a], lut[b], False) for a, b in zip(top, bottom)]
 
 
 def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=None, fg=None, hot=None,

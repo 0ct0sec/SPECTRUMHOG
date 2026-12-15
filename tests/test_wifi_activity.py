@@ -326,6 +326,23 @@ class LayoutTests(unittest.TestCase):
 
 
 class WaterfallColumnTests(unittest.TestCase):
+    def test_clipped_wrapped_history_with_an_unpaired_oldest_row(self):
+        scr = Screen(out=open("/dev/null", "w"))
+        self.addCleanup(scr.out.close)
+        scr.resize((3, 3))
+        wf = Waterfall(2, depth=5)
+        for i in range(7):
+            wf.push(np.array([float(i), np.inf]))
+        before = wf.rows.copy()
+        wf.draw(scr, -1, -1, 4, 4, 0, 6, columns=[1, 0, -1, 1])
+        lut = theme.WATERFALL
+        colours = [lut[int(i / 6 * (len(lut) - 1))] for i in range(7)]
+        self.assertEqual(scr.cells[0][0], ("▀", colours[4], colours[3], False))
+        self.assertEqual(scr.cells[1][0], ("▀", colours[2], lut[0], False))
+        self.assertEqual(scr.cells[0][1:], [("▀", lut[0], lut[0], False)] * 2)
+        self.assertEqual(scr.cells[2], [(" ", lut[0], lut[0], False)] * 3)
+        np.testing.assert_equal(wf.rows, before)
+
     def test_columns_select_and_repeat_stored_columns_and_leave_gaps_at_the_floor(self):
         scr = Screen(out=open("/dev/null", "w"))
         self.addCleanup(scr.out.close)

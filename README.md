@@ -243,7 +243,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, BLE, vtx | `SPACE` | Pause reception | Pause or resume receiver acquisition. |
 | PANO, LIVE, BLE, WIFI | `c` | Capture I/Q | Review then save one I/Q snapshot (SigMF); briefly stops streams. |
 | PANO, LIVE, BLE, WIFI | `l` | Event log | Inspect recent receiver events and errors. |
-| PANO, LIVE, BLE, WIFI, mesh, mesh_read, mesh_radio, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), features, signals, signal_info, log, radio, capture, elrs, about, badge, survey, aps, channels, vtx | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
+| PANO, LIVE, BLE, WIFI, mesh, mesh_read, mesh_radio, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), trigger, features, signals, signal_info, log, radio, capture, elrs, about, badge, survey, aps, channels, vtx | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
 | PANO, LIVE, BLE, WIFI | `q` | Quit | Close the application and release the receiver. |
 | PANO, LIVE, BLE, WIFI | `F8` | ELRS drone setup | Open Air65 II bench setup and telemetry for a CRSF module bridge or Pocket USB trainer. |
 | PANO, LIVE, BLE, WIFI | `F6` | Meshtastic messages | Read and send mesh text or configure the LoRa node. |
@@ -256,11 +256,12 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, BLE, WIFI | `TAB` | Next mode | Cycle panorama, live spectrum and BLE when supported. |
 | PANO, LIVE, BLE, WIFI | `7` | Aircraft unavailable | Aircraft reception needs AIO v2 RTL-SDR. |
 | PANO, LIVE, BLE, WIFI, features | `F7` | Find an action | Search the current receiver's menu by name, group, shortcut or description. |
+| LIVE | `!` | Single-shot trigger | Freeze on the first new peak at or above a chosen dB level. Space disarms and toggles pause. The trigger checks source bins before peak hold. It saves no I/Q. Gaps between snapshots can hide short bursts. |
 | BLE | `LEFT` | Previous BLE channel | Lock to the previous advertising channel. |
 | BLE | `RIGHT` | Next BLE channel | Lock to the next advertising channel. |
 | BLE | `t` | Stop channel hopping | Toggle hopping across advertising channels 37-39. |
 | WIFI | `SPACE` | Pause reception | Pause/resume the returning view; the survey still finishes. |
-| mesh, mesh_read, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), signals, signal_info, log, radio, capture, elrs, about, badge, survey, aps, channels | `ESC` / `q` | Close panel | Return to the underlying view. |
+| mesh, mesh_read, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), trigger, signals, signal_info, log, radio, capture, elrs, about, badge, survey, aps, channels | `ESC` / `q` | Close panel | Return to the underlying view. |
 | mesh | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Browse messages with the arrows or page keys. Home follows the latest arrival. |
 | mesh | `TAB` | Switch inbox and link details | View the TCP endpoint, node status and active channels. Tab returns to the inbox. |
 | mesh | `ENTER` | Read selected message | Open the full message and its addressing details. |
@@ -286,6 +287,9 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | mesh_report | `ENTER` | Request telemetry | Ask this peer for the selected report. Its reply appears in node details. |
 | elrs (Pocket USB) | `c` | Connect Pocket USB trainer | Props off; verify trainer mapping and physical ARM ownership. Open Pocket USB and request fixed minimum-throttle bench channels. |
 | elrs (Pocket USB), elrs | `d` | Disconnect ELRS transport | Stop outgoing channels and close the serial port; this sends no landing command. |
+| trigger | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` | Set trigger level | Up/Down change 1 dB, Page Up/Down change 10 dB. Home sets 3 dB above the latest peak. |
+| trigger | `ENTER` | Arm trigger | Resume LIVE and wait for a new spectrum to reach this level. |
+| trigger | `x` | Disarm trigger | Stop waiting. A frozen trace stays paused. |
 | features | `ESC` / `q` / `/` / `F2` | Close feature menu | Return to the view without running the selected action. |
 | features | `LEFT` / `RIGHT` / `TAB` / `SHIFT-TAB` | Change workflow | Left and Shift-Tab choose the previous workflow; Right and Tab choose the next. |
 | features, feature_search | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select action | Up/Down select a row; Page Up/Down move a page; Home/End choose the first/last action. |
@@ -394,7 +398,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, airband | `SPACE` | Pause reception | Pause or resume receiver acquisition. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA | `c` | Capture I/Q | Review then save one I/Q snapshot (SigMF); briefly stops streams. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA | `l` | Event log | Inspect recent receiver events and errors. |
-| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, mesh, mesh_read, mesh_radio, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), features, signals, signal_info, log, radio, capture, elrs, about, badge, rds, aircraft, aircraft_stats | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, mesh, mesh_read, mesh_radio, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), trigger, features, signals, signal_info, log, radio, capture, elrs, about, badge, rds, aircraft, aircraft_stats | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA | `q` | Quit | Close the application and release the receiver. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA | `F8` | ELRS drone setup | Open Air65 II bench setup and telemetry for a CRSF module bridge or Pocket USB trainer. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA | `F6` | Meshtastic messages | Read and send mesh text or configure the LoRa node. |
@@ -406,6 +410,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA | `/` / `F2` | Feature menu | Browse grouped controls for the active receiver. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA | `TAB` | Next mode | Cycle panorama, live spectrum and BLE when supported. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, features | `F7` | Find an action | Search the current receiver's menu by name, group, shortcut or description. |
+| LIVE | `!` | Single-shot trigger | Freeze on the first new peak at or above a chosen dB level. Space disarms and toggles pause. The trigger checks source bins before peak hold. It saves no I/Q. Gaps between snapshots can hide short bursts. |
 | LIVE, FM, NFM, AM, USB, LSB, CW | `b` | IF filter | Auto follows the sample rate. Audio stays at 1.2 MHz or wider. |
 | FM, NFM, AM, USB, LSB, CW, airband | `C` | Record audio | Write the audio to captures/*.wav; voice modes skip closed squelch. |
 | FM | `R` | RDS station data | Programme service, radiotext, type, clock and alternative frequencies. |
@@ -441,7 +446,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | ADSB | `v` | Spectrum averages | Ignored during ADS-B reception. |
 | ADSB | `t` | Use continuous acquisition | Ignored during ADS-B reception. |
 | ADSB | `LEFT` / `RIGHT` | Tune frequency | Ignored during ADS-B reception; the receiver stays at 1090 MHz. |
-| mesh, mesh_read, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), signals, signal_info, log, radio, capture, elrs, about, badge, rds, aircraft, aircraft_stats | `ESC` / `q` | Close panel | Return to the underlying view. |
+| mesh, mesh_read, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), trigger, signals, signal_info, log, radio, capture, elrs, about, badge, rds, aircraft, aircraft_stats | `ESC` / `q` | Close panel | Return to the underlying view. |
 | mesh | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Browse messages with the arrows or page keys. Home follows the latest arrival. |
 | mesh | `TAB` | Switch inbox and link details | View the TCP endpoint, node status and active channels. Tab returns to the inbox. |
 | mesh | `ENTER` | Read selected message | Open the full message and its addressing details. |
@@ -467,6 +472,9 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | mesh_report | `ENTER` | Request telemetry | Ask this peer for the selected report. Its reply appears in node details. |
 | elrs (Pocket USB) | `c` | Connect Pocket USB trainer | Props off; verify trainer mapping and physical ARM ownership. Open Pocket USB and request fixed minimum-throttle bench channels. |
 | elrs (Pocket USB), elrs | `d` | Disconnect ELRS transport | Stop outgoing channels and close the serial port; this sends no landing command. |
+| trigger | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` | Set trigger level | Up/Down change 1 dB, Page Up/Down change 10 dB. Home sets 3 dB above the latest peak. |
+| trigger | `ENTER` | Arm trigger | Resume LIVE and wait for a new spectrum to reach this level. |
+| trigger | `x` | Disarm trigger | Stop waiting. A frozen trace stays paused. |
 | features | `ESC` / `q` / `/` / `F2` | Close feature menu | Return to the view without running the selected action. |
 | features | `LEFT` / `RIGHT` / `TAB` / `SHIFT-TAB` | Change workflow | Left and Shift-Tab choose the previous workflow; Right and Tab choose the next. |
 | features, feature_search | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select action | Up/Down select a row; Page Up/Down move a page; Home/End choose the first/last action. |

@@ -1,5 +1,5 @@
  Esc Back h Help F10 Quit 98 MHz  12:34
-╔═ F7 Find ════ FEATURES ════════ 3/5 ═╗
+╔═ F7 Find ════ FEATURES ════════ 3/6 ═╗
 ║ < Spectrum 1/7           * active  > ║
 ║   FM panorama                      1 █
 ║   Next panorama preset             2 ░

@@ -9,4 +9,4 @@
 ║now   ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀║
 ╚══════════════════════════════════════╝
  Fixture receiver │ fixture-v1   25 fps
- ←→ 10kHz  f MHz  Space pause  s sig
+ ←→ 10kHz  f MHz  Space pause  ! trig

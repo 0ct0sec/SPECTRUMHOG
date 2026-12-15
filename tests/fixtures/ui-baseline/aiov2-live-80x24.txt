@@ -21,4 +21,4 @@
 ║                                                                              ║
 ╚══════════════════════════════════════════════════════════════════════════════╝
  Fixture receiver │ fixture-v1           25 fps │ bw auto │ 2.4 MS/s 1024-pt x4
- ←→ 10kHz  f MHz  Space pause  s sig  g/G gain  a auto  b bw  r rate  n fft
+ ←→ 10kHz  f MHz  Space pause  ! trigger  s sig  g/G gain  a auto  b bw  r rate

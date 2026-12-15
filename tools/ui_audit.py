@@ -53,7 +53,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from hog import screen, theme  # noqa: E402
 from hog.aircraft import Snapshot as AircraftSnapshot  # noqa: E402
 from hog.app import App  # noqa: E402
-from hog.engine import AUDIO_MODES, SIDEBAND_MODES, VOICE_MODES, configure_start  # noqa: E402
+from hog.engine import AUDIO_MODES, SIDEBAND_MODES, VOICE_MODES, LiveFrame, configure_start  # noqa: E402
 from hog.measure import SpectrumMeasurement  # noqa: E402
 from hog.mediatek import MEDIATEK_PROFILE  # noqa: E402
 from hog.power import BatteryStatus  # noqa: E402
@@ -387,6 +387,8 @@ def _spectrum(state, with_aps):
         s.live_measurement = SpectrumMeasurement(
             (s.live_f0, s.live_f1, s.mode.lower() if audio else "snap", s.gain, s.bandwidth, s.nfft, s.navg),
             now, -65.0, ())
+        if s.mode == "LIVE":
+            s.live_history.append(LiveFrame(s.live, s.live_measurement))
         s.wf_acc, s.wf_acquired_at = s.live.copy(), now
     if with_aps:
         s.aps, s.survey_time = list(APS), time.time() - 12
@@ -489,6 +491,10 @@ def scenarios():
     for kind in MAIN:
         add(kind)
         add(kind, "toast", "say:" + NOTICE)
+        if kind.endswith("/LIVE"):
+            add(kind, "trigger", "!")
+            add(kind, "armed", "trigger:armed")
+            add(kind, "triggered", "trigger:hit")
         if kind.count("/") == 1 and kind.split("/")[1] in SPECTRUM_MODES:
             add(kind, "entry", "f", "1", "2", "3", ".", "4")
             add(kind, "entryerr", "f", "9", "9", "9", "9", "9", "ENTER")
@@ -573,7 +579,10 @@ class FixtureBadge:
 
 
 def apply_step(app, step):
-    if step.startswith("open:"):
+    if step in ("trigger:armed", "trigger:hit"):
+        app.state.paused = step == "trigger:hit"
+        app.state.trigger_db = -30 if app.state.paused else -22
+    elif step.startswith("open:"):
         app.open_overlay(step[5:])
     elif step.startswith("badge:"):
         app.badge = FixtureBadge(step[6:])

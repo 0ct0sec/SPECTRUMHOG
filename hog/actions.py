@@ -23,6 +23,7 @@ class Snapshot:
     owner: str = "main"
     band: str = ""
     paused: bool = False
+    trigger_db: int | None = None
     muted: bool = False
     recording: bool = False
     denoise: bool = False
@@ -305,7 +306,7 @@ def owners(*names):
     return lambda c: c.owner in names
 
 
-ORDINARY_PANELS = ("help", "log", "radio", "survey", "capture", "rds", "aps", "signals",
+ORDINARY_PANELS = ("help", "log", "radio", "survey", "capture", "trigger", "rds", "aps", "signals",
                   "channels", "signal_info", "aircraft", "aircraft_stats", "details", "elrs", "about", "badge",
                   "mesh", "mesh_read", "mesh_nodes", "mesh_node", "mesh_report")
 
@@ -669,6 +670,10 @@ def _spectrum(c):
     return main(c) and c.spectrum
 
 
+def _live(c):
+    return main(c) and c.mode == "LIVE"
+
+
 def _display(c):
     return _spectrum(c) and c.show_spectrum
 
@@ -725,6 +730,12 @@ MAIN_ACTIONS = (
               "Inspect carrier candidates; Enter tunes, i explains.", panel("signals"),
               eligible=_ordinary, visible=_spectrum,
               footer=(hint("s", "sig", 3, lambda c: _spectrum(c) and not c.audio),)),
+    ActionDef("trigger", ("!",), "Spectrum", 4, "Single-shot trigger",
+              "Freeze on the first new peak at or above a chosen dB level.", panel("trigger"),
+              eligible=_live, visible=_live, active=lambda c: c.trigger_db is not None,
+              footer=(hint("!", lambda c: "trig" if c.width < 60 else "trigger", 2.5, _live),),
+              notes="Space disarms and toggles pause. The trigger checks source bins before peak hold. "
+                    "It saves no I/Q. Gaps between snapshots can hide short bursts."),
     ActionDef("mode.fm", ("4",), "Audio", 0, "FM broadcast audio",
               "Listen to 88-108 MHz mono FM; requires aplay.", _mode("FM"),
               eligible=lambda c: main(c) and "FM" in c.profile.modes,
@@ -1293,7 +1304,7 @@ def _panel_actions():
                   panel_hint("Esc", "inbox", 99, when=owners("mesh_read", "mesh_nodes")),
                   panel_hint("Esc", "nodes", 99, when=owners("mesh_node")),
                   panel_hint("Esc", "back", 99, when=owners("mesh_report")),
-                  panel_hint("Esc", "cancel", 99, when=owners("capture")),
+                  panel_hint("Esc", "cancel", 99, when=owners("capture", "trigger")),
                   panel_hint("Esc", "", 2, when=owners("signals")),
                   panel_hint("Esc", "signals", 99, when=owners("signal_info")),
                panel_hint("Esc", "Back", 0, when=owners(*ordinary), surface="header_navigation"),)),
@@ -1305,11 +1316,23 @@ def _panel_actions():
                   lambda c: "Up/Down and Page Up/Down browse a frozen event log; Home goes to its start. End loads the latest events and resumes following."
                   if c.owner == "log" else "Browse messages with the arrows or page keys. Home follows the latest arrival."
                   if c.owner == "mesh" else "Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row.",
-                  lambda app, key: app.panel.navigate(key), eligible=owners(*ordinary, "mesh_message"), visible=never,
+                  lambda app, key: app.panel.navigate(key),
+                  eligible=lambda c: c.owner != "trigger" and c.owner in (*ordinary, "mesh_message"), visible=never,
               panel_footer=(
                   panel_hint("Up/Down", "scroll", 0, when=owners("signal_info", "aircraft_stats", "details")),
                   panel_hint("Up/Down", "scroll", 1, 1, owners("aircraft")),
               )),
+        ActionDef("trigger.level", ("UP", "DOWN", "PGUP", "PGDN", "HOME"), "Spectrum", 0,
+                  "Set trigger level", "Up/Down change 1 dB, Page Up/Down change 10 dB. Home sets 3 dB above the latest peak.",
+                  lambda app, key: app.panel.adjust(key), eligible=owners("trigger"), visible=never),
+        ActionDef("trigger.arm", ("ENTER",), "Spectrum", 1, "Arm trigger",
+                  "Resume LIVE and wait for a new spectrum to reach this level.",
+                  lambda app, key: app.panel.apply(True), eligible=owners("trigger"), visible=never,
+                  panel_footer=(panel_hint("Enter", "arm", 0, when=owners("trigger")),)),
+        ActionDef("trigger.off", ("x",), "Spectrum", 2, "Disarm trigger",
+                  "Stop waiting. A frozen trace stays paused.",
+                  lambda app, key: app.panel.apply(False), eligible=owners("trigger"), visible=never,
+                  panel_footer=(panel_hint("x", "off", 1, when=owners("trigger")),)),
         ActionDef("help.section", ("TAB", "SHIFT-TAB"), "Navigation", 3, "Jump between help sections",
                   "Tab jumps to the next heading. Shift-Tab goes back. Both wrap around.",
                   lambda app, key: app.panel.change_section(key), eligible=owners("help"), visible=never,

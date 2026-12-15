@@ -180,7 +180,11 @@ class ModalBehaviorFixtureTests(unittest.TestCase):
                             }
                             rows, next_key = pages[scenario['variant']]
                             view = expected['view']
-                            if key == 'PGDN':
+                            if (scenario['variant'] == 'Spectrum' and scenario['mode'] == 'LIVE'
+                                    and key in ('END', 'PGDN')):
+                                # The C5 LIVE menu now ends at the trigger.
+                                view.update(selected=4, key='!')
+                            elif key == 'PGDN':
                                 last = next(item['effect']['view'] for item in case['groups'] if 'END' in item['keys'])
                                 if scenario['variant'] == 'Session' or 1 + rows < last['selected']:
                                     view.update(selected=1 + rows, key=next_key)

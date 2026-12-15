@@ -1,10 +1,10 @@
  Esc Back h Help F10 Quit      2437 MHz
-╔═ F7 Find ════ FEATURES ════════ 3/4 ═╗
+╔═ F7 Find ════ FEATURES ════════ 3/5 ═╗
 ║ < Spectrum 1/6           * active  > ║
-║   2.4 GHz panorama                 1 ║
-║   5 GHz panorama                   2 ║
-║>* Live spectrum                    3 ║
-║   Signals                          s ║
+║   2.4 GHz panorama                 1 █
+║   5 GHz panorama                   2 ░
+║>* Live spectrum                    3 ░
+║   Signals                          s ░
 ║ Inspect the spectrum at the cursor   ║
 ║ frequency.                           ║
 ║ ←→/Tab group  PgUp/PgDn page         ║

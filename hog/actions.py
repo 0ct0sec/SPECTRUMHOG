@@ -764,7 +764,7 @@ MAIN_ACTIONS = (
               eligible=_normal_audio, visible=lambda c: main(c) and c.audio,
               button="Vol +"),
     ActionDef("audio.mute", ("m",), "Audio", 5, lambda c: "Unmute audio" if c.muted else "Mute audio",
-              "Toggle audio playback muting.", post("fm_mute"), eligible=_normal_audio,
+              "Mute or unmute audio playback.", post("fm_mute"), eligible=_normal_audio,
               visible=lambda c: main(c) and c.audio, active=lambda c: c.muted,
               footer=(hint("m", lambda c: "unmute" if c.muted else "mute", lambda c: 13 if c.owner == "airband" else 2, _audio),),
               button=lambda c, key, wide, variant: "Unmute" if c.muted else "Mute", button_active=lambda c, key: c.muted, pointer=pointer_toggle("fm_mute", "muted")),

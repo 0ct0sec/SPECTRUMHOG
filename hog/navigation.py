@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Responsive task navigation; browsing never touches the receiver."""
+import re
 import textwrap
 
 from . import theme, widgets
@@ -243,7 +244,10 @@ class FeatureSearch(FeatureMenu):
     def filter(self, query, selected=None):
         self.query = query
         self.invalidate_pointer()
-        terms = query.casefold().replace("wi-fi", "wifi").split()
+        # A word prefix lets "freq" find "frequency" without "log" running
+        # into "analog" or "gain" into "scan again". Treat punctuation literally.
+        terms = [re.compile(r"(?<!\w)" + re.escape(word))
+                 for word in query.casefold().replace("wi-fi", "wifi").split()]
         shortcut = query.strip()
         # Prefer exact shortcuts, then names, then explanations. Keep menu
         # order within each rank. In particular g and G are different keys.
@@ -256,9 +260,9 @@ class FeatureSearch(FeatureMenu):
                 keys = self._shortcuts[action.identity]
                 if shortcut in keys or (len(shortcut) > 1 and shortcut.upper() in keys):
                     rank = 0
-                elif terms and all(word in name for word in terms):
+                elif terms and all(term.search(name) for term in terms):
                     rank = 1
-                elif terms and all(word in text for word in terms):
+                elif terms and all(term.search(text) for term in terms):
                     rank = 2
                 else:
                     continue
@@ -288,7 +292,7 @@ class FeatureSearch(FeatureMenu):
         if workflow:
             scr.put(x + w - 2 - len(workflow), y + 1, workflow, theme.MENU_FG, theme.MENU_BG)
         if not self.actions:
-            prompt = ("No matches. Try a shorter word." if self.query.strip() else
+            prompt = ("No matching actions." if self.query.strip() else
                       "Type an action, group or shortcut.")
             scr.put(x + 2, y + 3, prompt, theme.OVERLAY_FG)
             scr.put(x + 2, y + 4, "Try log or F6.", theme.MENU_FG)

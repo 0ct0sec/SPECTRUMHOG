@@ -42,6 +42,24 @@ class FeatureSearchTests(unittest.TestCase):
                     self.assertIsNone(app.panel)
                     self.assertTrue(app.engine.cmds.empty())
 
+    def test_word_prefixes_do_not_match_the_middle_of_another_command(self):
+        app = self.app(C5_PROFILE, "PANO")
+        app.handle_key("F7")
+        self.type_query(app, "freq")
+        self.assertEqual(app.overlay.action.key, "f")
+        self.type_query(app, "log")
+        self.assertEqual(app.overlay.action.label, "Event log")
+        self.assertNotIn("Analog VTX video", [a.label for a in app.overlay.actions])
+        app.handle_key("ENTER")
+        self.assertEqual(app.overlay_kind, "log")
+        self.assertTrue(app.engine.cmds.empty())
+        app = self.app(AC1200_PROFILE, "WIFI")
+        app.handle_key("F7")
+        self.type_query(app, "gain")
+        self.assertFalse(app.overlay.actions)  # Scan again
+        self.type_query(app, "wifi")
+        self.assertTrue(app.overlay.actions)
+
     def test_query_text_and_aliases_find_but_do_not_execute_shortcuts(self):
         app = self.app(AIOV2_PROFILE, "FM")
         app._keybuf = b"\x1b[18~"
@@ -56,7 +74,7 @@ class FeatureSearchTests(unittest.TestCase):
         self.assertFalse(app.overlay.actions)
         app.handle_key("ENTER")
         app.draw()
-        self.assertIn("No matches", app.scr.dump_text())
+        self.assertIn("No matching actions", app.scr.dump_text())
         self.assertNotIn("Enter run", app.scr.dump_text())
         self.assertIsNone(app.tune_entry)
         self.assertFalse(app.quit)

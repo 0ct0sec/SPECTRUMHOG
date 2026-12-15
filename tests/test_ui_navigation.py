@@ -187,6 +187,24 @@ class FeatureNavigationTests(unittest.TestCase):
                 self.assertGreaterEqual(app.overlay.page_rows(app.scr), 3)
             self.assertTrue(app.engine.cmds.empty())
 
+    def test_wifi_workflows_keep_three_rows_and_complete_labels_at_minimum_size(self):
+        from tools.ui_audit import make
+
+        for kind in ("ac/WIFI", "acm/WIFI", "mt/WIFI", "c5w/LIVE", "aiow/LIVE"):
+            with self.subTest(kind=kind):
+                app = make(kind, (40, 12))
+                self.addCleanup(app.scr.out.close)
+                app.handle_key("/")
+                menu = app.overlay
+                for i, (name, items) in enumerate(menu.groups):
+                    menu.change_group(i - menu.group)
+                    self.assertGreaterEqual(menu.page_rows(app.scr), 3, name)
+                    for index, item in enumerate(items):
+                        menu.selected = index
+                        menu.draw(app.scr)
+                        self.assertIn(item.label, app.scr.dump_text())
+                self.assertTrue(app.engine.cmds.empty())
+
     def test_menu_shows_enter_when_the_main_key_would_close_or_change_group(self):
         for profile, mode, group, key in (
             (AIOV2_PROFILE, "FM", "Audio", "ESC"),

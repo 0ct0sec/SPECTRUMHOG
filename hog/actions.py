@@ -917,15 +917,17 @@ MAIN_ACTIONS = (
     ActionDef("wifi.hold", ("t",), "Wi-Fi", 5,
               lambda c: "Hold / hop channel" if c.profile.monitor_hop else
               "Scan all channels again" if c.survey_channel else "Scan this channel only",
-              lambda c: "Keep the frame receiver on the highlighted row's channel so its stations fill in; t again resumes hopping."
-              if c.profile.monitor_hop else
-              "Narrow the scan to the highlighted network's channel and scan it; t again scans the whole scope. "
-              "The table keeps the last scan until the new one completes.",
+              lambda c: ("Resume hopping across the listen scope." if c.survey_channel else
+                         "Hold the selected channel. Press t again to resume hopping.")
+              if c.profile.monitor_hop else ("Return to the full scan scope." if c.survey_channel else
+                                             "Scan the selected channel. Press t again for the full scope."),
               lambda app, key: app._scan_selected_wifi(), eligible=_survey_view, visible=_survey_view,
+              notes=lambda c: "The station list updates while the receiver stays on that channel."
+              if c.profile.monitor_hop else "The table keeps the last scan until the new one completes.",
               footer=(hint("t", lambda c: ("resume" if c.survey_channel else "hold") if c.profile.monitor_hop else
                            "all ch" if c.survey_channel else "this ch", 3, _survey_view),)),
-    ActionDef("wifi.view", ("TAB",), "Wi-Fi", 6, "Networks / stations / handshakes",
-              "Cycle the table through access points, stations and EAPOL handshakes (needs frame capture).",
+    ActionDef("wifi.view", ("TAB",), "Wi-Fi", 6, "Switch Wi-Fi table",
+              "Networks / stations / handshakes (requires frame capture).",
               lambda app, key: app._wifi_toggle_view(), eligible=_survey_view,
               visible=lambda c: _survey_view(c) and c.profile.monitor_hop,
               footer=(hint("Tab", lambda c: {"stations": "handshakes", "handshakes": "networks"}.get(c.wifi_view, "stations"), 4,
@@ -944,9 +946,10 @@ MAIN_ACTIONS = (
               footer=(hint("r", "rescan", 3, _bluetooth_view),)),
     ActionDef("survey.networks", ("W",), "Wi-Fi", 2.5, "Wi-Fi networks",
               lambda c: "Wi-Fi survey is unavailable on AIO v2." if c.aio and not c.wifi_enabled else
-              "List the AC1200's networks. In the list r scans again, S sets the scope, t scans one channel "
-              "and Enter opens a network's details." if c.wifi_enabled else
+              "List the AC1200's networks. Enter opens a network's details." if c.wifi_enabled else
               "Inspect the last survey; Enter tunes a network.", panel("aps"),
+              notes=lambda c: "In the list r scans again, S sets the scope and t scans one channel."
+              if c.wifi_enabled else "",
               # A table receiver's own view is this list; it has no panel of it.
               eligible=lambda c: main(c) and not c.list_view,
               visible=_wifi_list,

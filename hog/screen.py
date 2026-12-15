@@ -14,6 +14,7 @@ one by rewriting the cells underneath.
 """
 from __future__ import annotations
 
+from bisect import bisect_left
 import fcntl
 import os
 import struct
@@ -46,17 +47,26 @@ def cell_glyph(ch: str) -> str:
 
 
 _CUBE_LEVELS = (0, 95, 135, 175, 215, 255)
-_PALETTE_256 = tuple((r, g, b) for r in _CUBE_LEVELS for g in _CUBE_LEVELS for b in _CUBE_LEVELS) + tuple(
-    (v, v, v) for v in range(8, 239, 10))
+_GRAY_LEVELS = tuple(range(8, 239, 10))
+_CUBE_EDGES = tuple((a + b) / 2 for a, b in zip(_CUBE_LEVELS, _CUBE_LEVELS[1:]))
+_GRAY_EDGES = tuple((a + b) / 2 for a, b in zip(_GRAY_LEVELS, _GRAY_LEVELS[1:]))
 
 
 @lru_cache(maxsize=1024)
 def rgb256(c):
     """Choose the nearest fixed xterm colour, including its grayscale ramp."""
-    # The cube is not evenly spaced. The first sixteen colours depend on
-    # the terminal's theme, so use only the stable cube and grayscale entries.
-    return 16 + min(range(len(_PALETTE_256)), key=lambda i: sum(
-        (a - b) ** 2 for a, b in zip(c, _PALETTE_256[i])))
+    # Squared distance separates by channel on the cube. On the gray
+    # ramp it is minimised at the mean. Keep the lower index on ties.
+    cube = 0
+    distance = 0
+    for channel in c:
+        index = bisect_left(_CUBE_EDGES, channel)
+        cube = cube * 6 + index
+        distance += (channel - _CUBE_LEVELS[index]) ** 2
+    gray = bisect_left(_GRAY_EDGES, sum(c) / 3)
+    if sum((channel - _GRAY_LEVELS[gray]) ** 2 for channel in c) < distance:
+        return 232 + gray
+    return 16 + cube
 
 
 class Screen:
@@ -127,8 +137,9 @@ class Screen:
     # A colour left as None is the active theme's, read when the call draws.
     def clear(self, bg=None):
         blank = (" ", theme.TEXT, theme.BG if bg is None else bg, False)
+        blanks = [blank] * self.w
         for row in self.cells:
-            row[:] = [blank] * self.w
+            row[:] = blanks
         self.images = []
         self._image_masks = {}
 
@@ -162,11 +173,13 @@ class Screen:
                                 cur[3] if bold is None else bold)
 
     def fill(self, x: int, y: int, w: int, h: int, ch: str = " ", fg=None, bg=None, bold=False):
+        left, right = max(0, x), min(self.w, x + w)
+        if right <= left:
+            return
         c = (cell_glyph(ch), theme.TEXT if fg is None else fg, theme.BG if bg is None else bg, bold)
+        span = [c] * (right - left)
         for yy in range(max(0, y), min(self.h, y + h)):
-            row = self.cells[yy]
-            for xx in range(max(0, x), min(self.w, x + w)):
-                row[xx] = c
+            self.cells[yy][left:right] = span
 
     def hline(self, x: int, y: int, w: int, ch: str = "─", fg=None, bg=None):
         fg = theme.GRID if fg is None else fg
@@ -310,11 +323,18 @@ class Screen:
                 for yy in range(img[1], img[1] + img[3]):
                     erase.setdefault(yy, set()).update(range(img[0], img[0] + img[2]))
         runs = []
+        snapshot = []
         last_attr = None
         for y in range(self.h):
             row = self.cells[y]
             prow = None if full else self.prev[y]
             stale = erase.get(y, ())
+            # Compare whole rows in C. Removed overlays still require an
+            # explicit rewrite even when the underlying text is unchanged.
+            if not stale and row == prow:
+                snapshot.append(prow)
+                continue
+            snapshot.append(row.copy())
             x = 0
             while x < self.w:
                 if prow is not None and row[x] == prow[x] and x not in stale:
@@ -355,7 +375,7 @@ class Screen:
         if out:
             self.out.write("".join(out))
             self.out.flush()
-        self.prev = [list(r) for r in self.cells]
+        self.prev = snapshot
 
     def dump_text(self) -> str:
         """Plain-text rendering of the current frame (for tests and screenshots)."""

@@ -307,11 +307,11 @@ def context_lines(context):
                    + ' CONTROLS', theme.OVERLAY_TITLE)]
     lines += control_lines(context, exclude=actions.GLOBAL_IDENTITIES if contextual else (),
                            headings=not contextual or context.owner == 'main')
-    if context.owner == 'features':
+    if context.owner in ('features', 'feature_search'):
         # The menu's own section already lists help; global controls follow
         # once under help navigation, as for every other contextual panel.
         lines += [('UNDERLYING WORKFLOW', theme.OVERLAY_TITLE)]
-        lines += control_lines(replace(context, owner='main'), exclude=(*actions.GLOBAL_IDENTITIES, 'help'))
+        lines += control_lines(replace(context, owner='main'), exclude=(*actions.GLOBAL_IDENTITIES, 'help', 'menu.find'))
     if contextual:
         lines += [('HELP NAVIGATION', theme.OVERLAY_TITLE)]
         lines += control_lines(replace(context, owner='help'), headings=False)
@@ -403,18 +403,18 @@ def _reference_contexts(profile, wifi_enabled):
         band=profile.default_band, wifi_enabled=wifi_enabled, elrs_transport='pocket-usb', elrs_bind=False)
     if profile.key == 'ac1200':
         # No 'aps': the table is the network list, so the card has no panel of it.
-        for owner in ('features', 'log', 'radio', 'survey', 'details', 'elrs', 'about', 'badge', 'help'):
+        for owner in ('features', 'feature_search', 'log', 'radio', 'survey', 'details', 'elrs', 'about', 'badge', 'help'):
             yield owner, Snapshot(profile=profile, mode='WIFI', owner=owner, band=profile.default_band,
                                   badge_running=owner == 'badge')
         return
     if profile.key == 'mediatek':
-        for owner in ('features', 'signals', 'signal_info', 'log', 'radio', 'capture', 'survey', 'aps',
+        for owner in ('features', 'feature_search', 'signals', 'signal_info', 'log', 'radio', 'capture', 'survey', 'aps',
                       'details', 'elrs', 'about', 'badge', 'help', 'frequency'):
             yield owner, Snapshot(profile=profile, mode='LIVE', owner=owner, band=profile.default_band,
                                   badge_running=owner == 'badge')
         yield 'vtx', Snapshot(profile=profile, mode='VTX', owner='vtx', band=profile.default_band)
         return
-    ordinary = [('features', 'PANO'), ('signals', 'LIVE'), ('signal_info', 'LIVE'),
+    ordinary = [('features', 'PANO'), ('feature_search', 'PANO'), ('signals', 'LIVE'), ('signal_info', 'LIVE'),
                 ('log', 'LIVE'), ('radio', 'LIVE'), ('capture', 'LIVE'), ('elrs', 'LIVE'), ('about', 'LIVE'),
                 ('badge', 'LIVE'), ('help', 'LIVE')]
     ordinary += ([('rds', 'FM'), ('aircraft', 'ADSB'), ('aircraft_stats', 'ADSB'), ('airband', 'ADSB')]

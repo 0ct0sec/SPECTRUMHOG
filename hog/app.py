@@ -946,7 +946,7 @@ class App(WorkspaceViews):
             return
         self._workspace_pointer = None
         if self.panel is not None:
-            if kind == "help":
+            if kind == "help" or (kind == "feature_search" and self.panel.kind == "features"):
                 candidate.parent = self.panel
             else:
                 self.panel.close("replace")
@@ -1562,7 +1562,7 @@ class App(WorkspaceViews):
             return
         self._flush_pointer_tune()
         if isinstance(key, tuple) and key[0] == "paste":
-            if self.overlay_kind == "mesh_message":
+            if self.overlay_kind in ("mesh_message", "feature_search"):
                 self.panel.paste(key[1])
             else:
                 self._paste_frequency(key[1])

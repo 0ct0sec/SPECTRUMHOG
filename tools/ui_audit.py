@@ -499,6 +499,9 @@ def scenarios():
             opened = "open:" + panel
             add(kind, panel, opened)
             if panel == "features":
+                add(kind, "find", opened, "F7", *"session", "PGDN")
+                add(kind, "find-empty", "F7", *"zzzz")
+                add(kind, "find-help", "F7", "F1")
                 for moves in range(1, 9):
                     add(kind, "features%d" % moves, opened, *["RIGHT"] * moves)
             if panel in ("aps", "signals", "channels", "log", "help"):

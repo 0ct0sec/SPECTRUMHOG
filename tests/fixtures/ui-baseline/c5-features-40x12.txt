@@ -1,5 +1,5 @@
  Esc Back h Help F10 Quit      2437 MHz
-╔══════════════ FEATURES ════════ 3/4 ═╗
+╔═ F7 Find ════ FEATURES ════════ 3/4 ═╗
 ║ < Spectrum 1/6           * active  > ║
 ║   2.4 GHz panorama                 1 ║
 ║   5 GHz panorama                   2 ║

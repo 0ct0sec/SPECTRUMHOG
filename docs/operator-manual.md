@@ -1917,6 +1917,14 @@ group. Where the menu needs a key for navigation, the row shows Enter.
 For example, `q` closes the menu. To quit from the menu, select Quit and
 press Enter, or use F10.
 
+Press F7 in the main view or menu to find an action across all available
+groups. Try `gain`, `log` or `F6`. Search matches names, descriptions and
+groups without regard to case. A one-letter shortcut keeps its case, so
+`g` and `G` put different gain controls first. Up/Down selects a result.
+Enter runs it. While searching, `q` and `h` are letters. Use F1 for help,
+Backspace to correct a letter, Ctrl-U to clear the query and Esc to return.
+You can also paste one line of up to 64 ASCII characters.
+
 | Group | Features |
 | --- | --- |
 | Spectrum | Panoramas, live spectrum and signal candidates |
@@ -1955,7 +1963,8 @@ appear only for snapshots; its sample rate remains adjustable. The continuous
 acquisition hint appears only on the C5.
 Use the feature menu for actions that do not fit the bottom bar.
 
-Outside frequency entry, `h`, `?` and F1 open help for the current panel.
+Use `h`, `?` or F1 for help in the current view. In search and the message
+editor use F1. Finish or cancel frequency entry before opening help.
 At 40×12 we give you four lines of help at a time. Press Shift-Tab from the
 first section to get straight to the notes. Tab jumps to the next section,
 Shift-Tab to the previous one. The top line tracks the section and, on wide

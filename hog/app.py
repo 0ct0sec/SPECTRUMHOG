@@ -2290,32 +2290,30 @@ class App(WorkspaceViews):
         if mode == "VTX" and not paused:
             right = "line sync per capture" if profile.key == "mediatek" else (
                 "video gain %s" % ("--" if vtx_gain is None else vtx_gain))
-        if (mode in (*AUDIO_MODES, "TETRA") or mode == "ADSB" and aircraft_listen) and not paused:
-            right = "MUTED" if fm_muted else "volume %d%%" % round(fm_volume * 100)
+        if mode in (*AUDIO_MODES, "TETRA") or mode == "ADSB" and aircraft_listen:
+            if not paused:
+                right = "MUTED" if fm_muted else "volume %d%%" % round(fm_volume * 100)
             if recording and mode != "TETRA":
                 right += "  REC " + audiorec.duration_text(record_seconds)
+        details = []
         if peak_hold and not paused and not list_view and mode not in ("VTX", "ADSB", "TETRA", "BLE", *AUDIO_MODES):
-            right += "  peak"   # the packet catcher draws no trace to hold
+            details.append("peak")   # the packet catcher draws no trace to hold
         if self.signals and mode in ("PANO", "LIVE", "WIFI") and not list_view:
-            right += "  %d sig" % len(self.signals)
+            details.append("%d sig" % len(self.signals))
         if profile.key == "mediatek" and mode in ("PANO", "LIVE"):
-            chirps = self._lora_text(lora_summary)
-            if chirps:
-                right += "  " + chirps
-        # Frequency is already in the header. Preserve the workflow and its
-        # state before repeating it or the application name. A table's badge
-        # is its receiver's state, and the Bluetooth list's gives up its count
-        # first: the summary row repeats it.
+            details.append(self._lora_text(lora_summary))
+        # Reserve a complete mode and operating state first. Add whole indicators
+        # before repeating the header frequency or the application name.
         compact_title = {"PANO": "PANORAMA", "WIFI": "WI-FI" if list_view else "WI-FI SURVEY",
                          "BLE": "BLUETOOTH" if list_view else "BLE", "VTX": "ANALOG VIDEO", "ADSB": "ADS-B",
                          "FM": "FM AUDIO", "NFM": "NFM VOICE", "AM": "AM VOICE",
                          "USB": "USB VOICE", "LSB": "LSB VOICE", "CW": "CW"}.get(mode, mode)
-        state_badge = right.split("  ")[0] if list_view else right
-        candidates = [("SPECTRUMHOG  " + title, right), (title, right), (title, state_badge),
-                      (compact_title, right), (compact_title, state_badge)]
-        # Two title pads, two badge pads, the corners and a border cell each side of the badge.
-        frame_title, right = next((pair for pair in candidates if len(pair[0]) + len(pair[1]) + 8 <= scr.w),
-                                  candidates[-1])
+        # The corners, padding and border cells between labels take eight cells.
+        # A long recording timer can leave room only for the mode abbreviation.
+        room = scr.w - 8
+        right = join_fit([right, *details], max(len(right), room - len(compact_title)), sep="  ")
+        frame_title = next((name for name in ("SPECTRUMHOG  " + title, title, compact_title)
+                            if len(name) + len(right) <= room), mode)
         scr.box(0, 1, scr.w, scr.h - 3, theme.BORDER, None, theme.DOUBLE, frame_title, theme.TITLE, title_right=right)
         ix, iy, iw, ih = 1, 2, scr.w - 2, scr.h - 5
         if list_view and mode == "BLE":
@@ -2421,7 +2419,6 @@ class App(WorkspaceViews):
                                                   wf_acquired_at == measurement.acquired_at),
                                      visible=(mode not in AUDIO_MODES or ih >= 9))
         # status + key bars. Trailing fields are dropped by the bar when the line is short.
-        left = "%s │ %s" % (device or "no device", fw) if connected else (err or "connecting...")
         # Each mode reports the measurement it is actually taking. A survey is
         # not a packet count, and the catcher is not the live FFT.
         if mode == "PANO":
@@ -2465,6 +2462,15 @@ class App(WorkspaceViews):
             extra += " │ bw %s" % ("wide" if mode == "VTX" or not bandwidth else "%d MHz" % bandwidth)
         rightbar = "%s%s │ %.0f kB/s │ %s │ ui %.0f fps" % (rates, extra, bytes_per_s / 1000.0,
                                                            "%.1f°C" % temperature if temperature is not None else "--°C", self.fps)
+        # A connected receiver keeps its current measurement ahead of the
+        # firmware version. Errors and receiver handoffs own the full line.
+        left = err or "connecting..."
+        if connected:
+            room = scr.w - len(rates) - 4
+            source = device or "no device"
+            if len(source) > room:
+                source = source.partition(" on ")[0]
+            left = join_fit([source, fw], room, sep=" │ ")
         if profile.key == "ac1200":
             left = (device or "AC1200") if connected else (err or "connecting to AC1200...")
             rightbar = ("passive Bluetooth LE | controller RSSI (dBm)" if mode == "BLE"

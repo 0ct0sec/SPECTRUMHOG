@@ -782,6 +782,27 @@ it checks every spectrum in the block and stops at the first hit. A snapshot
 can miss a burst between reads. No I/Q file is written. Changing the receiver,
 mode, tuning, gain, filter or acquisition settings clears the trigger.
 
+#### Review the last 32 traces
+
+After a hit or a manual pause with Space, the bottom border shows one bar
+per retained trace, oldest on the left. The height compares its peak with
+the other peaks in the strip. The diamond marks your selection. Press Up
+for an older trace, Down for a newer one, or click or drag along the strip.
+Backspace jumps to the latest trace. Space resumes reception.
+
+`PRE-HIT 30/32  -19ms` puts you two traces and 19 ms before the hit. The
+time comes from the host's acquisition timestamps. The status bar shows
+the selected peak. While you look back, the waterfall or isometric view
+shows only traces up to that point. Backspace restores the usual waterfall
+and peak hold. Channel occupancy still uses the rolling reception window.
+
+One trace is a snapshot or a C5 continuous block maximum, except for the
+triggered trace itself, which shows the first matching spectrum. The last
+32 traces can cover much less than a second. They live in RAM for this
+setup. Main-view `x` clears the strip, waterfall, peak hold and trigger.
+
+#### Flat and isometric views
+
 Press uppercase `V` to switch between the flat spectrum/waterfall and an
 isometric spectrum history. The display names the active view and receiver
 mode; switching views keeps tuning, acquisition and audio running. Frequency

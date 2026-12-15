@@ -41,6 +41,7 @@ import time
 
 import numpy as np
 
+from .fft import spectrum_db
 from .proto import Capture, DeviceInfo, HogCancelled, HogError, HogProtocolError, HogTimeout, Spectrum
 from .radios import RadioProfile
 
@@ -341,13 +342,7 @@ def snapshot_spectrum(snapshot, nfft, navg):
     iq = np.frombuffer(snapshot.iq, dtype="<i2").reshape(-1, 2)
     if np.any(iq < -8192) or np.any(iq > 8191):
         raise HogProtocolError("MediaTek samples exceed signed 14-bit range")
-    iq = iq[:nfft * navg].astype(np.float64)
-    samples = ((iq[:, 0] + 1j * iq[:, 1]) / 8192.0).reshape(navg, nfft)
-    samples -= samples.mean(axis=1, keepdims=True)
-    window = np.hanning(nfft)
-    fft = np.fft.fftshift(np.fft.fft(samples * window, axis=1), axes=1)
-    power = np.mean(np.abs(fft) ** 2, axis=0) / window.sum() ** 2
-    db = 10.0 * np.log10(np.maximum(power, 1e-32))
+    db = spectrum_db(iq[:nfft * navg], nfft, navg, 8192.0)
     bins = np.clip(np.rint(db * 100), -32768, 32767).astype("<i2").tobytes()
     return Spectrum(snapshot.frequency_khz / 1000, nfft, snapshot.sample_rate_hz,
                     bins, snapshot.elapsed_us, snapshot.t0_us)

@@ -16,6 +16,7 @@ from functools import lru_cache
 import numpy as np
 
 from . import fm
+from .fft import mean_power
 
 MIN_MHZ, MAX_MHZ = 118.0, 136.975
 DEFAULT_MHZ = 121.5          # the published aeronautical emergency frequency
@@ -148,7 +149,7 @@ def activity(iq, rate_hz, centre_mhz, carriers, threshold_db):
     if count < 1:
         return []
     blocks = samples[:count * _NFFT].reshape(count, _NFFT)
-    power = np.mean(np.abs(np.fft.fftshift(np.fft.fft(blocks * _FFT_WINDOW, axis=1), axes=1)) ** 2, axis=0)
+    power = mean_power(blocks, _FFT_WINDOW)
     hits = []
     spectrum = None
     for group, signals, floors in _channel_bins(rate_hz, centre_mhz, tuple(carriers)):

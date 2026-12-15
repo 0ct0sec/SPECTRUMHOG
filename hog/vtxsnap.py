@@ -23,6 +23,7 @@ from typing import Optional
 import numpy as np
 
 from . import video
+from .fft import hann, mean_power
 
 DECIMATION = 4                  # 80 MS/s -> 20 MS/s, +-10 MHz around the carrier
 SMOOTH = 9                      # 0.45 us boxcar: nulls the PAL colour subcarrier
@@ -239,8 +240,8 @@ def band_levels(iq: np.ndarray, sample_rate_hz: float, offsets_hz, half_width_hz
         return [None] * len(offsets_hz), None
     blocks = iq[:count * nfft].reshape(count, nfft)
     blocks = blocks - blocks.mean(axis=1, keepdims=True)
-    window = np.hanning(nfft)
-    power = (np.abs(np.fft.fftshift(np.fft.fft(blocks * window, axis=1), axes=1)) ** 2).mean(axis=0)
+    window = hann(nfft)
+    power = mean_power(blocks, window)
     db = 10 * np.log10(np.maximum(power / window.sum() ** 2, 1e-30)) - 20 * math.log10(8192.0)
     freqs = (np.arange(nfft) - nfft / 2) * sample_rate_hz / nfft
     usable = np.abs(freqs) <= 0.45 * sample_rate_hz

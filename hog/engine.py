@@ -39,6 +39,7 @@ from . import (airband, aircraft, audio_buffer, audiorec, ble, ctcss, denoise, f
                tetra, video, voice, vtxsnap)
 from .ac1200 import covered_channels, credit_busy, credit_listen, monitor_hop_plan as stock_hop_plan
 from .mediatek import wifi_hop_plan
+from .fft import spectrum_db
 from .proto import HogCancelled, HogError, HogProtocolError, HogTimeout, RATE_HZ, SURVEY_CHANNELS, clean_text
 from .radios import (C5_PROFILE, HF_SWITCH_MHZ, RadioProfile, ReceiverRegistry,
                     aio_bandwidth_choices, aio_direct_sampling, aio_programmed_bandwidth, bandwidth_text)
@@ -3376,13 +3377,8 @@ class Engine(threading.Thread):
         """Use the last FFT averages in the audio block; never reset USB for a plot."""
         s = self.state
         nfft, navg = s.nfft, s.navg
-        raw = np.frombuffer(cap.iq, dtype=np.int8)[-2 * nfft * navg:].astype(float).reshape(-1, 2)
-        samples = ((raw[:, 0] + 1j * raw[:, 1]) / 128.0).reshape(navg, nfft)
-        samples -= samples.mean(axis=1, keepdims=True)
-        window = np.hanning(nfft)
-        bins = np.fft.fftshift(np.fft.fft(samples * window, axis=1), axes=1)
-        power = np.mean(np.abs(bins) ** 2, axis=0) / window.sum() ** 2
-        db = 10 * np.log10(np.maximum(power, 1e-32))
+        raw = np.frombuffer(cap.iq, dtype=np.int8)[-2 * nfft * navg:]
+        db = spectrum_db(raw, nfft, navg, 128.0)
         fs = cap.rate_hz / 1e6
         half_bin = fs / (2 * nfft)
         with self.lock:

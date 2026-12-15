@@ -537,7 +537,9 @@ class ActivityViewTests(unittest.TestCase):
                 self.feed(app)
                 index, rows = self.heading(app)
                 self.assertEqual(rows[index + bars + 2 + falls][0], "╚")
-                self.assertTrue(all(len(row) == size[0] for row in rows[1:-2]))
+                self.assertTrue(rows[1].startswith("▐ WI-FI"), rows[1])
+                self.assertEqual(len(rows[1]), size[0] - 2)  # two spaces after the receiver state
+                self.assertTrue(all(len(row) == size[0] for row in rows[2:-2]))
                 self.assertGreaterEqual(app._wifi_page, 2)      # the table keeps rows of its own
         for size in ((40, 12), (60, 12), (46, 20)):
             with self.subTest(size=size):

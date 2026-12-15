@@ -142,7 +142,7 @@ class WorkspaceViewTests(unittest.TestCase):
     def test_network_table_shows_what_each_network_advertises(self):
         text = self.text(self.app())
         self.assertIn("WI-FI NETWORKS", text)
-        self.assertIn("═ HOPPING ═╗", text)
+        self.assertTrue(text.splitlines()[1].endswith(" HOPPING"))
         self.assertIn("Networks 2  Stations 3  Handshakes 0 | 2.4 GHz 1  5 GHz 1 | 42 frames/s", text)
         self.assertIn("LISTENING on ch 100 (5500 MHz) - 2.4 and 5 GHz, hopping 41 channels", text)
         self.assertRegex(text, r"02:aa:bb:cc:00:01  5500  100  -52   80  WPA2/3   Wi-Fi 6 +2  hangar")
@@ -221,7 +221,7 @@ class WorkspaceViewTests(unittest.TestCase):
         text = self.text(app)
         self.assertIn("HOLDING ch 100 (5500 MHz) - the hop is stopped", text)
         self.assertIn("t resume", text.splitlines()[-1])
-        self.assertIn("═ HOLD ═╗", text)
+        self.assertTrue(text.splitlines()[1].endswith(" HOLD"))
         app.handle_key("t")
         self.assertEqual(list(app.engine.cmds.queue), [("wifi_select", (0,))])
 

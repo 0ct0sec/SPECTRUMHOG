@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
+from hog import theme
 from hog.app import App
 from hog.engine import configure_start
 from hog.proto import Capture, Spectrum
@@ -150,9 +151,49 @@ class SpectrumAuditTests(unittest.TestCase):
                 app.engine._drain_cmds()
                 app.draw()
                 self.assertIn("settings changed", app.scr.dump_text())
+                self.assertEqual(app.scr.dump_text().splitlines()[-3].strip(), "PEAK  —")
                 self.assertIsNone(app._plot)
                 app._handle_mouse(0, x + w, y + 1, True)
                 self.assertIsNone(app._pointer_mhz)
+
+    def test_peak_strip_uses_current_source_bins_across_resizes_and_styles(self):
+        for profile, unit in ((AIOV2_PROFILE, "dBFS"), (C5_PROFILE, "dB")):
+            app = self.app(profile)
+            self.acquire(app, 100)
+            s = app.state
+            s.live = np.full(s.nfft, -72.0)
+            s.live[13:16] = np.nan, -19.75, np.inf
+            s.live_peak = np.full(s.nfft, -3.0)
+            mhz = s.live_f0 + 14.5 * (s.live_f1 - s.live_f0) / s.nfft
+            for size in ((40, 12), (80, 24), (124, 27)):
+                app.scr.resize(size)
+                for style in ("flat", "isometric"):
+                    with self.subTest(profile=profile.key, size=size, style=style):
+                        app.spectrum_style = style
+                        app.draw()
+                        row = app.scr.dump_text().splitlines()[-3]
+                        self.assertIn("PEAK  %.6f MHz │ -19.75 %s" % (mhz, unit), row)
+                        self.assertEqual("BIN " in row, size[0] >= 80)
+            s.live[:] = np.nan
+            app.draw()
+            self.assertEqual(app.scr.dump_text().splitlines()[-3].strip(), "PEAK  —")
+
+    def test_waterfall_and_trace_share_the_axis_but_scale_is_not_tunable(self):
+        app = self.app()
+        self.acquire(app, 100)
+        x, y, w, h, start, end = app._plot
+        lines = app.scr.dump_text().splitlines()
+        top = next(i for i, line in enumerate(lines) if "WATERFALL" in line) + 1
+        bottom = y + h - 3
+        self.assertIn("HI", lines[top])
+        self.assertIn("LO", lines[bottom])
+        self.assertIn("MHz", lines[bottom + 2])
+        self.assertEqual(app.scr.cells[top][x + w + 1][1], theme.WATERFALL[-1])
+        self.assertEqual(app.scr.cells[bottom][x + w + 1][2], theme.WATERFALL[0])
+        for row in (y, top, bottom + 1, bottom + 2):
+            self.assertEqual(app._mhz_at(x, row), start)
+            self.assertAlmostEqual(app._mhz_at(x + w - 1, row), end)
+            self.assertIsNone(app._mhz_at(x + w + 1, row))
 
     def test_minimum_normal_view_keeps_visible_waterfall_samples(self):
         app = self.app(size=(40, 12))

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Frozen LIVE traces and isometric spectrum history."""
+"""Spectrum readouts, frozen LIVE traces and isometric history."""
 from __future__ import annotations
 
 import math
@@ -15,6 +15,49 @@ _HISTORY_ROWS = 64
 _AGE_RESERVE = 5        # columns kept for the receding time axis labels
 _AGE_LABEL_MIN_W = 59   # narrower plots keep every column for the traces
 _FADE = 0.58            # how far a ridge dims at the back of the history
+
+
+def draw_peak(scr, data, f0, f1, measurement, unit, width):
+    """Report the strongest finite source bin, independently of hold and zoom."""
+    y = scr.h - 3
+    scr.fill(0, y, width, 1, bg=theme.MENU_BG)
+    scr.put(1, y, "PEAK", theme.MENU_HOT, bold=True)
+    if data is None or not len(data) or not math.isfinite(f1 - f0) or f1 <= f0:
+        scr.put(7, y, "—", theme.MENU_FG)
+        return
+    index = int(np.argmax(data))
+    if not math.isfinite(data[index]):
+        index = int(np.argmax(np.where(np.isfinite(data), data, -np.inf)))
+        if not math.isfinite(data[index]):
+            scr.put(7, y, "—", theme.MENU_FG)
+            return
+    step = (f1 - f0) / len(data)
+    level = float(data[index])
+    fields = [("%.6f MHz" % (f0 + (index + 0.5) * step), True), ("%+.2f %s" % (level, unit), True)]
+    if measurement is not None and math.isfinite(measurement.floor_db):
+        fields.append(("FLOOR %+.1f %s" % (measurement.floor_db, unit), False))
+    fields.append(("BIN %.4g kHz" % (step * 1000), False))
+    if measurement is not None and math.isfinite(measurement.floor_db):
+        fields.append(("%+.1f dB ABOVE FLOOR" % (level - measurement.floor_db), False))
+    x = 7
+    for text, primary in fields:
+        if x + len(text) >= width:
+            break
+        if x > 7:
+            scr.cell(x - 2, y, "│", theme.BORDER)
+        scr.put(x, y, text, theme.VALUE if primary else theme.MENU_FG, bold=primary)
+        x += len(text) + 3
+
+
+def draw_scale(scr, x, y, height):
+    """A two-samples-per-cell key for the adjacent waterfall."""
+    last = len(theme.WATERFALL) - 1
+    for row in range(height):
+        top, bottom = (theme.WATERFALL[round(last * (1 - i / (2 * height - 1)))]
+                       for i in (row * 2, row * 2 + 1))
+        scr.cell(x, y + row, "▀", top, bottom)
+    scr.put(x + 1, y, "HI", theme.LABEL)
+    scr.put(x + 1, y + height - 1, "LO", theme.LABEL)
 
 
 class TraceReview:
@@ -53,23 +96,23 @@ class TraceReview:
         elapsed = "%.0fms" % (delta * 1000) if delta < 1 else age_text(delta)
         return "%s %s  -%s" % ("PAUSED" if trigger_db is None else "PRE-HIT", position, elapsed)
 
-    def draw(self, scr):
-        """One clickable cell per peak on the bottom border, oldest first."""
+    def draw(self, scr, start=0):
+        """One clickable cell per trace beside the peak readout, oldest first."""
         y = scr.h - 3
         levels = [peak[1] for peak in self.peaks]
         high, low = max(levels), min(levels)
         width = len(levels)
-        label = " PEAKS " if scr.w >= width + 14 else " "
-        left = (scr.w - width - len(label) - 1) // 2
-        scr.put(left, y, label, theme.TITLE, bold=True)
+        label = " PEAKS " if scr.w - start >= width + 8 else " "
+        left = start + (scr.w - start - width - len(label) - 1) // 2
+        scr.fill(start, y, scr.w - start, 1, bg=theme.MENU_BG)
+        scr.put(left, y, label, theme.MENU_FG, bold=True)
         left += len(label)
         for i, level in enumerate(levels):
             step = round(7 * (level - low) / max(1.0, high - low))
             if i == self.index:
-                scr.cell(left + i, y, "◆", theme.BLACK, theme.CURSOR, True)
+                scr.cell(left + i, y, "◆", theme.SELECT_FG, theme.SELECT_BG, True)
             else:
                 scr.cell(left + i, y, "▁▂▃▄▅▆▇█"[step], theme.CYAN, theme.BG)
-        scr.put(left + width, y, " ")
         return scr.cells, left, y
 
 
@@ -84,7 +127,12 @@ class _Pixels:
         if cell_px:
             self.sx, self.sy = cell_px[0] / _SUBCOLS, cell_px[1] / _SUBROWS
             self.stroke = max(1.5, cell_px[0] * .15)
-            palette = graphics.shades((*theme.TRACE_LUT, theme.PEAK, theme.GRID, theme.CURSOR), steps=8)
+            # 28 inks at eight coverage steps leave space for the front
+            # trace's 16 fill bands in an indexed (255-colour) image.
+            strokes = graphics.shades((*theme.TRACE_LUT, theme.TRACE, theme.PEAK, theme.GRID, theme.CURSOR), steps=8)
+            palette = strokes + tuple(theme.WATERFALL[round(i * (len(theme.WATERFALL) - 1) / 15)]
+                                      for i in range(16))
+            self.fill_start = len(strokes) + 1
             self.raster = graphics.Raster(width // _SUBCOLS * cell_px[0],
                                           height // _SUBROWS * cell_px[1], palette)
 
@@ -121,7 +169,7 @@ class _Pixels:
             fraction = step / steps
             self._dot(x0 + (x1 - x0) * fraction, y0 + (y1 - y0) * fraction, color, priority)
 
-    def trace(self, points, colors, priority=False, baseline=None):
+    def trace(self, points, colors, priority=False, baseline=None, fill_height=None):
         # A hole breaks the stroke. The first point after a hole paints
         # a dot, including when it is the only sample in a ridge.
         segments = []
@@ -130,27 +178,32 @@ class _Pixels:
             if point is not None:
                 segments.append((*(previous or point), *point, color))
             previous = point
-        self._segments(segments, priority, baseline)
+        self._segments(segments, priority, baseline, fill_height)
 
-    def _segments(self, segments, priority, baseline):
+    def _segments(self, segments, priority, baseline, fill_height):
         if not segments:
             return
         if self.raster is not None:
-            self._fallback.append((_Pixels._segments, (segments, priority, baseline)))
+            self._fallback.append((_Pixels._segments, (segments, priority, baseline, fill_height)))
             native = [(*self._native(x0, y0), *self._native(x1, y1), color)
                       for x0, y0, x1, y1, color in segments]
             if baseline is not None:
-                self._clear_ridge(native, baseline)
+                self._clear_ridge(native, baseline, fill_height)
             self.raster.lines(native, width=self.stroke)
             return
         if baseline is not None:
+            fill = None
+            if fill_height:
+                last = len(theme.WATERFALL) - 1
+                fill = [theme.WATERFALL[round(min(1, (baseline - row) / fill_height) * last)]
+                        for row in range(baseline + 1)]
             for x0, y0, x1, y1, _ in segments:
-                self.clear_under(x0, y0, x1, y1, baseline)
+                self.clear_under(x0, y0, x1, y1, baseline, fill)
         for segment in segments:
             self._line(*segment, priority)
 
-    def _clear_ridge(self, segments, baseline):
-        """Clear native columns under the whole ridge before painting its ink."""
+    def _clear_ridge(self, segments, baseline, fill_height=None):
+        """Occlude older rows, filling only under the front ridge."""
         levels = self.raster.levels
         ax, ay, bx, by = np.asarray([s[:4] for s in segments]).T
         # A lone sample conceals one full sample width. Connected segments
@@ -171,9 +224,14 @@ class _Pixels:
         # Shared columns are cleared down from the higher of the two edges.
         edge = np.full(levels.shape[1], bottom)
         np.minimum.at(edge, columns, tops)
-        np.copyto(levels[:bottom], 0, where=np.arange(bottom)[:, None] >= edge)
+        rows = np.arange(bottom)[:, None]
+        fill = 0
+        if fill_height:
+            fraction = (self._native(0, baseline)[1] - rows - .5) / (fill_height * self.sy)
+            fill = self.fill_start + np.rint(np.clip(fraction, 0, 1) * 15).astype(np.uint8)
+        np.copyto(levels[:bottom], fill, where=rows >= edge)
 
-    def clear_under(self, x0, y0, x1, y1, baseline):
+    def clear_under(self, x0, y0, x1, y1, baseline, fill=None):
         """Hide older ridges beneath this segment, preserving missing bins."""
         if self.raster is not None:
             self._fallback.append((_Pixels.clear_under, (x0, y0, x1, y1, baseline)))
@@ -183,7 +241,7 @@ class _Pixels:
             fraction = (xx - x0) / (x1 - x0) if x1 != x0 else 0
             top = round(y0 + fraction * (y1 - y0)) + 1
             for yy in range(max(0, top), min(self.height, round(baseline) + 1)):
-                self.rows[yy][xx] = None
+                self.rows[yy][xx] = None if fill is None else fill[yy]
                 self.priority.discard((xx, yy))
 
     def draw(self, scr, x, y, hidden=()):
@@ -271,7 +329,7 @@ def _fade(distance):
 
 
 def _trace(pixels, values, left, baseline, width, lift, lo_db, span, *, fade=1.0,
-           color=None, occlude=True):
+           color=None, occlude=True, fill=False):
     values = resample_max(np.asarray(values, dtype=float), width)
     # The remaining work is scalar geometry; Python floats avoid dispatching
     # NumPy scalar operations for every segment and every covered pixel.
@@ -282,7 +340,7 @@ def _trace(pixels, values, left, baseline, width, lift, lo_db, span, *, fade=1.0
     shades = [tuple(round(channel * fade) for channel in ink) for ink in inks]
     colors = [shades[round(level * (len(shades) - 1))] if math.isfinite(level) else None
               for level in levels]
-    pixels.trace(points, colors, baseline=baseline if occlude else None)
+    pixels.trace(points, colors, baseline=baseline if occlude else None, fill_height=lift if fill else None)
 
 
 def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
@@ -389,7 +447,8 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
                lo_db, span, fade=_fade(distance))
         if fraction is not None and len(row):
             slice_levels.append((distance, float(row[source_bin(len(row), fraction)])))
-    _trace(pixels, values, left, baseline, (columns - 1) * 2 + 1, lift, lo_db, span)
+    _trace(pixels, values, left, baseline, (columns - 1) * 2 + 1, lift, lo_db, span,
+           color=theme.TRACE, fill=True)
     if peak is not None:
         _trace(pixels, peak, left, baseline, (columns - 1) * 2 + 1, lift, lo_db, span,
                color=theme.PEAK, occlude=False)

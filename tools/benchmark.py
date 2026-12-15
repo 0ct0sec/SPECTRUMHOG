@@ -38,9 +38,9 @@ def display(kind, style, repeats):
         app.scr.truecolor = True
         if style in ("isometric", "sixel"):
             app.spectrum_style = "isometric"
-            if style == "sixel":
-                app.scr.cell_px = (8, 16)
-                app.scr.sixel = True
+        if style in ("flat sixel", "sixel"):
+            app.scr.cell_px = (8, 16)
+            app.scr.sixel = True
         app.draw()
         state = app.state
         if state.mode != "LIVE":
@@ -105,7 +105,7 @@ def main():
     measure("Resolve LIVE key", lambda: actions.resolve(context, "n"), 500, args.repeats)
     for kind in ("c5/BLE", "acm/WIFI", "aio/ADSB/rx"):
         display(kind, "", args.repeats)
-    for style in ("flat", "isometric", "sixel"):
+    for style in ("flat", "flat sixel", "isometric", "sixel"):
         display("aio/LIVE", style, args.repeats)
     signal_processing(args.repeats)
 

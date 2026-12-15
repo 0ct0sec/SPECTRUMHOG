@@ -37,12 +37,11 @@ def fixture_name(receiver, surface, size):
 def render_fixture(receiver, surface, size):
     """Construct and draw once under fixed clocks; never enter App.run().
 
-    The cell digests were recorded in the neon theme, which was then the
-    default. They stay a record of that palette's colours and emphasis.
+    Record the startup palette independently of the user's saved choice.
     """
     with ExitStack() as stack:
-        theme.apply("neon")
-        stack.callback(theme.apply, theme.DEFAULT)
+        stack.callback(theme.apply, theme.current)
+        theme.apply(theme.DEFAULT)
         stack.enter_context(patch("time.monotonic", return_value=1000.0))
         stack.enter_context(patch("time.time", return_value=1_700_000_000.0))
         stack.enter_context(patch("time.strftime", return_value="12:34"))

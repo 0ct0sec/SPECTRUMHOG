@@ -265,7 +265,8 @@ class App(WorkspaceViews):
         """One key. Bytes already read stay buffered, so a second keystroke in
         the same read is not thrown away, and a partial escape sequence is
         finished on the next call instead of becoming a bare Esc."""
-        if not self._keybuf:
+        buffered = bool(self._keybuf)
+        if not buffered:
             ready, _, _ = select.select([self.fd], [], [], timeout)
             if not ready:
                 return None
@@ -277,7 +278,9 @@ class App(WorkspaceViews):
                 self._paste_overflow = False
                 return "CTRL-C"
             self._keybuf += chunk
-        return self._pop_key(0.03 if timeout > 0 else 0.0)
+        # A busy sixel display can miss every frame deadline. Once a partial
+        # key is buffered, still let it collect its suffix or resolve Esc.
+        return self._pop_key(0.03 if timeout > 0 or buffered else 0.0)
 
     def _pop_key(self, wait: float) -> Optional[str]:
         if self._paste_data is not None:
@@ -2185,7 +2188,6 @@ class App(WorkspaceViews):
             ble_channel, ble_hop = s.ble_channel, s.ble_hop
             centre, paused, gain = s.centre_mhz, s.paused, s.gain
             trigger_db = s.trigger_db if mode == "LIVE" else None
-            trigger_frame = s.live_history[-1] if trigger_db is not None and s.live_history else None
             frames = tuple(s.live_history) if paused and mode == "LIVE" else ()
             vtx_gain = s.vtx_gain
             rf_gain_index, rf_afc_hz, rf_denoise = s.rf_gain_index, s.rf_afc_hz, s.rf_denoise
@@ -2339,19 +2341,25 @@ class App(WorkspaceViews):
             details.append("%d sig" % len(self.signals))
         if profile.key == "mediatek" and mode in ("PANO", "LIVE"):
             details.append(self._lora_text(lora_summary))
-        # Reserve a complete mode and operating state first. Add whole indicators
-        # before repeating the header frequency or the application name.
+        # Reserve a complete mode and operating state before repeating the
+        # header frequency or adding the running sweep/trace count.
         compact_title = {"PANO": "PANORAMA", "WIFI": "WI-FI" if list_view else "WI-FI SURVEY",
                          "BLE": "BLUETOOTH" if list_view else "BLE", "VTX": "ANALOG VIDEO", "ADSB": "ADS-B",
                          "FM": "FM AUDIO", "NFM": "NFM VOICE", "AM": "AM VOICE",
                          "USB": "USB VOICE", "LSB": "LSB VOICE", "CW": "CW"}.get(mode, mode)
-        # The corners, padding and border cells between labels take eight cells.
+        # The accent, padding and gap between fields take eight cells.
         # A long recording timer can leave room only for the mode abbreviation.
         room = scr.w - 8
         right = join_fit([right, *details], max(len(right), room - len(compact_title)), sep="  ")
-        frame_title = next((name for name in ("SPECTRUMHOG  " + title, title, compact_title)
+        frame_title = next((name for name in (title, compact_title)
                             if len(name) + len(right) <= room), mode)
-        scr.box(0, 1, scr.w, scr.h - 3, theme.BORDER, None, theme.DOUBLE, frame_title, theme.TITLE, title_right=right)
+        activity = ""
+        if connected and not paused and spec is not None:
+            if mode in ("PANO", "WIFI"):
+                activity = "SWEEP %d" % pano_rows
+            elif mode == "LIVE":
+                activity = "TRACE %d" % live_rows
+        widgets.draw_receiver_frame(scr, frame_title, right, activity, paused or trigger_db is not None)
         ix, iy, iw, ih = 1, 2, scr.w - 2, scr.h - 5
         if list_view and mode == "BLE":
             self._wf_pending = self._wf_pending_time = None
@@ -2543,13 +2551,24 @@ class App(WorkspaceViews):
                     rightbar = "410 us captures | line sync and sampled lines, no picture"
             if not connected and err:
                 rightbar = clean_text(err, 200)
-        if review is not None and len(frames) > 1 and self.panel is None and self.tune_entry is None:
-            self._review_target = review.draw(scr)
-        if (review is not None or trigger_frame is not None) and connected and not err:
-            mhz, level = review.peaks[review.index] if review is not None else trigger_frame.peak()
-            left = "Peak %.6f MHz %+.2f dB" % (mhz, level)
+        show_spectrum = (not list_view and mode in ("PANO", "LIVE", "WIFI")) or (mode in AUDIO_MODES and ih >= 9)
+        if show_spectrum:
+            scr.shadow_floor = scr.h - 3   # keep the peak strip legible under a short panel
+            unit = "dBFS" if "dBFS" in profile.level_reference else "dB"
+            peak_width = scr.w
+            if review is not None and len(frames) > 1 and self.panel is None and self.tune_entry is None:
+                # A short row gives the timeline the whole width. Keep the
+                # selected peak in the status bar unless an error needs it.
+                peak_width = scr.w - len(frames) - 8
+                if peak_width < 40:
+                    peak_width = 0
+                    if connected and not err:
+                        mhz, level = review.peaks[review.index]
+                        left = "Peak %.6f MHz %+.2f %s" % (mhz, level, unit)
+                self._review_target = review.draw(scr, peak_width)
+            if peak_width:
+                spectrum_view.draw_peak(scr, spec, sf0, sf1, measurement, unit, peak_width)
         widgets.draw_status_bar(scr, scr.h - 2, left, rightbar)
-        show_spectrum = mode in ("PANO", "LIVE", "WIFI") or (mode in AUDIO_MODES and ih >= 9)
         if self.tune_entry is not None:
             keys = actions.panel_keybar(actions.Snapshot(profile, mode=mode, owner="frequency"))
         elif self.overlay is not None and self.overlay_kind == "aircraft":
@@ -2565,7 +2584,15 @@ class App(WorkspaceViews):
                 muted=fm_muted, ble_hop=ble_hop, continuous=continuous, recording=recording,
                 wifi_enabled=wifi_enabled, receiver_profiles=receiver_profiles, profile=profile,
                 wifi_view=self._wifi_view, survey_channel=survey_channel)
-        shown = widgets.draw_menu_bar(scr, scr.h - 1, keys, theme.MENU_BG, theme.MENU_FG, theme.CYAN)
+        active = set()
+        if show_spectrum and self.panel is None and self.tune_entry is None:
+            if peak_hold:
+                active.add("p")
+            if paused:
+                active.add("Space")
+            if trigger_db is not None:
+                active.add("!")
+        shown = widgets.draw_menu_bar(scr, scr.h - 1, keys, active_keys=active)
         if mode in AUDIO_MODES and not show_spectrum and self.panel is None and self.tune_entry is None:
             # Compact audio leaves two rows below the status. Keep one blank
             # and continue the footer with missing pause and tuning controls.
@@ -2624,13 +2651,16 @@ class App(WorkspaceViews):
             data, peak, f0, f1 = live, live_peak, live_f0, live_f1
         cursor = centre
         isometric = self.spectrum_style == "isometric"
-        spec_h = max(6, int(h * 0.48))
-        if h >= 7:
-            spec_h = min(spec_h, h - 2)  # Keep one waterfall line at the minimum terminal size.
-        if h >= 16:
-            spec_h = min(spec_h, h - 6)
+        # Stack trace and waterfall above one shared frequency axis. At
+        # 40x12 there are three plot rows and still one history row.
+        spec_h = max(3, round((h - 3) * .64))
         wf_y = y + spec_h + 1
-        wf_h = h - spec_h - 1
+        wf_h = h - spec_h - 3
+        inner_width = w
+        # Grow the margin gradually so widening the window never narrows
+        # the plot. The colour key is outside the tuning target.
+        margin = min(4, max(0, w - 54)) if not isometric and wf_h >= 3 else 0
+        w -= margin
         plot_w = w - 6
         kind = "PANO" if mode in ("PANO", "WIFI") else mode
         # History belongs to the acquisition, not the terminal geometry. Keep
@@ -2718,10 +2748,11 @@ class App(WorkspaceViews):
             else:
                 cols = widgets.resample_max(data, plot_w)
                 peak_cols = widgets.resample_max(pk, plot_w) if pk is not None else None
-                widgets.draw_spectrum(scr, x, y, w, spec_h, cols, lo, hi, f0, f1, peak_cols, cursor, markers,
+                widgets.draw_spectrum(scr, x, y, w, h, cols, lo, hi, f0, f1, peak_cols, cursor, markers,
                                       marks=[p.mhz for p in self.signals[:measure.AXIS_MARKS]],
                                       frequency_digits=profile.frequency_digits,
-                                      priority_markers=carrier_markers, reference_mhz=reference, trigger_db=trigger_db)
+                                      priority_markers=carrier_markers, reference_mhz=reference, trigger_db=trigger_db,
+                                      history_height=wf_h + 1, outline=True)
             if f1 > f0 and len(data) and f0 <= cursor <= f1:
                 # The displayed bars max-hold whole frequency intervals. The
                 # readout is the source bin at the cursor, not a nearby peak
@@ -2754,16 +2785,16 @@ class App(WorkspaceViews):
                     break
             return
         # waterfall separator: span on the left, level at the cursor on the right
-        scr.hline(x, wf_y - 1, w, theme.DOUBLE["h"], theme.BORDER)
-        scr.cell(x - 1, wf_y - 1, theme.DOUBLE["lt"], theme.BORDER, None, True)
-        scr.cell(x + w, wf_y - 1, theme.DOUBLE["rt"], theme.BORDER, None, True)
+        scr.fill(x, wf_y - 1, inner_width, 1, bg=theme.MENU_BG)
         label = " WATERFALL  %s " % ("%g-%g MHz" % (f0, f1) if data is not None else "")
-        scr.put(x + 2, wf_y - 1, label, theme.TITLE, None, True, maxw=w - 2)
-        if readout and x + 2 + len(label) + 2 < x + w - len(readout) - 1:
-            scr.put(x + w - len(readout) - 1, wf_y - 1, readout, theme.VALUE, None, True)
-        self._draw_bw_key(x, wf_y - 1, w, label, readout, profile)
+        scr.put(x, wf_y - 1, label, theme.MENU_FG, bold=True, maxw=inner_width)
+        if readout and len(label) + len(readout) + 2 <= inner_width:
+            scr.put(x + inner_width - len(readout) - 1, wf_y - 1, readout, theme.VALUE, bold=True)
+        self._draw_bw_key(x, wf_y - 1, inner_width, label, readout, profile)
         if wf_h > 0:
             history.draw(scr, x + 6, wf_y, plot_w, wf_h, lo, hi)
+            if margin == 4:
+                spectrum_view.draw_scale(scr, x + w + 1, wf_y, wf_h)
             # Ages are the rows on screen. An empty waterfall does not claim
             # to be several seconds deep.
             filled = min(wf_h, (history.count + 1) // 2)
@@ -2860,7 +2891,7 @@ class App(WorkspaceViews):
         parts = (("20", theme.LIME), ("40", theme.YELLOW), ("80", theme.ORANGE), ("160", theme.PINK))
         prefix = "bw "
         legend_w = len(prefix) + sum(len(t) for t, _ in parts) + len(parts) - 1
-        left = x + 2 + len(label)
+        left = x + len(label)
         right = x + w - (len(readout) + 1 if readout else 0)
         if right - left < legend_w + 4:
             return

@@ -774,7 +774,7 @@ Press `3` for LIVE, then `!` or use F7 and search for `trigger`.
    threshold in the title. In the flat view a dashed line marks that level
    whenever it's on the scale. Press `!` then `x` to disarm.
 3. The first new spectrum with a bin at or above the threshold freezes the
-   trace. `TRIGGERED` stays in the title. The status bar and event log show
+   trace. `TRIGGERED` stays in the title. The peak readout and event log show
    the strongest bin's centre and level. Space resumes without rearming.
    To wait for another hit at the same level, press `!` then Enter.
 
@@ -784,18 +784,26 @@ it checks every spectrum in the block and stops at the first hit. A snapshot
 can miss a burst between reads. No I/Q file is written. Changing the receiver,
 mode, tuning, gain, filter or acquisition settings clears the trigger.
 
+![C5 demo stopped at a −24 dB threshold with the latest of 32 traces selected](warhog-triggered.png)
+
+In this demo the cursor at 2437 MHz reads −62 dB. The trigger fired
+because a bin at 2406.414062 MHz reached −17.42 dB, above the −24 dB
+threshold. The trigger watches the whole trace. The small `pk` beside
+the cursor reading shows the maximum held at that cursor frequency.
+
 #### Review the last 32 traces
 
-After a hit or a manual pause with Space, the bottom border shows one bar
+After a hit or a manual pause with Space, the peak strip shows one bar
 per retained trace, oldest on the left. The height compares its peak with
 the other peaks in the strip. The diamond marks your selection. Press Up
 for an older trace, Down for a newer one, or click or drag along the strip.
 Backspace jumps to the latest trace. Space resumes reception.
 
 `PRE-HIT 30/32  -19ms` puts you two traces and 19 ms before the hit. The
-time comes from the host's acquisition timestamps. The status bar shows
-the selected peak. While you look back, the waterfall or isometric view
-shows only traces up to that point. Backspace restores the usual waterfall
+time comes from the host's acquisition timestamps. The selected peak sits
+beside the strip or, on a narrow screen, in the status bar below it.
+While you look back, the waterfall or isometric view shows only traces
+up to that point. Backspace restores the usual waterfall
 and peak hold. Channel occupancy still uses the rolling reception window.
 
 One trace is a snapshot or a C5 continuous block maximum, except for the
@@ -804,6 +812,20 @@ triggered trace itself, which shows the first matching spectrum. The last
 setup. Main-view `x` clears the strip, waterfall, peak hold and trigger.
 
 #### Flat and isometric views
+
+The layout follows the [Spectrum screens in 0ct0sec's SGT. WARHOG](https://github.com/0ct0sec/SGTWARHOG/blob/main/MANUAL.md#---0x0a----spectrum-the-band-live).
+The title shows the band or tuned frequency. On a wide screen `SWEEP` or
+`TRACE` counts acquisitions. The flat trace and waterfall share the MHz
+axis below them. The `HI` to `LO` strip, when it fits, shows the colour
+scale. Click or drag inside the plot to tune.
+
+`PEAK` gives the centre and level of the strongest bin in the displayed
+trace. In PANORAMA, move the cursor off that peak. The reading beside
+`WATERFALL` follows you. `PEAK` still reports the loudest bin in the
+sweep. On wider screens `FLOOR` gives the estimated noise
+floor and `BIN` the width of one source bin. The last figure gives the
+peak's height above that floor. AIO v2 and MediaTek levels use uncalibrated
+dBFS. The C5 reports relative dB. A dash means no usable peak.
 
 Press uppercase `V` to switch between the flat spectrum/waterfall and an
 isometric spectrum history. The display names the active view and receiver
@@ -823,16 +845,14 @@ and age labels continue to advance while paused without adding samples.
 Resizing preserves the original history bins and acquisition times, including
 while a compact audio layout hides the plot. The cursor's level readout uses
 its source bin; the displayed bars retain the strongest signal in each screen
-column. Each filled cell of a flat-spectrum bar takes the colour of its level
-on that theme's waterfall scale, from near the floor at the bottom of the
-column to the crest at the top. The history underneath uses the same scale.
-Peak hold stays a separate mark above the live bar. Isometric ridges stay
-level-coloured lines. Traces and the receding grid use solid, anti-aliased
-Sixel lines on supported terminals, through the same graphics path as the
-aircraft icons. Other terminals use solid sextant blocks. Click or drag the
+column. The flat trace and the front isometric ridge are filled from the
+floor up using the waterfall scale. Peak hold stays a separate mark above
+the trace. The older ridges fade with distance. On Sixel terminals the live
+outline and receding grid use anti-aliased lines. Other terminals use eighth
+blocks for the flat trace and sextant blocks for the ridges. Click or drag the
 front frequency axis to tune; the wheel and keyboard tuning still work.
 `p` shows peak hold, `w` toggles carrier candidates, and `x` clears history
-in either view. Levels remain relative dB. The same view is available on C5.
+in either view.
 See the spectrum view audit for fixes, validation and
 rendering costs.
 
@@ -1942,7 +1962,8 @@ the badge's copies.
 
 | Theme | Look |
 | --- | --- |
-| DOS cyan (`dos-cyan`, the default) | The EGA cyan of DOS menus on a dark teal screen: black-on-cyan status bar and selection, cyan frames, and dimmed accents that are easier on the eyes in a long session |
+| WarHog (`warhog`, the default) | Dark teal panels, a cream trace, coral selections and a blue-to-salmon waterfall with yellow at the top |
+| DOS cyan (`dos-cyan`) | The EGA cyan of DOS menus on a dark teal screen, with a black-on-cyan status bar and selection, cyan frames and dimmed accents |
 | Neon (`neon`) | Saturated cyan, magenta, lime and yellow on near-black |
 | Grayscale (`grayscale`) | No hue. Near-black ground, light grey text, and black on light grey for the status bar, selection and cursor. Alerts are white and warnings the step under them. Altitude bands and map features stay separate greys; the legend still names the bands |
 

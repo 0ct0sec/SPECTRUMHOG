@@ -147,7 +147,8 @@ class UiLayoutRegressions(unittest.TestCase):
         app.state.live = np.full(1024, -60.0)
         app.state.live_f0, app.state.live_f1 = 145.123456, 147.523456
         app.draw()
-        self.assertEqual((app.scr.cells[7][0][0], app.scr.cells[7][-1][0]), ("╠", "╣"))
+        self.assertIn("WATERFALL", app.scr.dump_text().splitlines()[5])
+        self.assertEqual((app.scr.cells[5][0][0], app.scr.cells[5][-1][0]), ("║", "║"))
         self.assertEqual((app.scr.cells[8][0][0], app.scr.cells[8][-1][0]), ("║", "║"))
 
     def test_key_bars_show_the_actual_case_sensitive_shortcuts(self):
@@ -280,7 +281,8 @@ class UiLayoutRegressions(unittest.TestCase):
                         elif mode in ("FM", "NFM", "AM"):
                             self.assertIn("MUTED", title)
                             self.assertIn("REC 1:05", title)
-                        self.assertEqual((title[0], title[-1]), ("╔", "╗"))
+                        self.assertTrue(title.startswith("▐ "), title)
+                        self.assertNotIn("..", title)
 
     def test_panel_help_yields_to_a_long_exact_frequency_in_compact_header(self):
         app = self.app((40, 12))

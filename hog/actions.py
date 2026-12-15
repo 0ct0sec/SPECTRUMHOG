@@ -739,7 +739,7 @@ MAIN_ACTIONS = (
                     "It saves no I/Q. Gaps between snapshots can hide short bursts."),
     ActionDef("trace.review", ("UP", "DOWN", "BACKSPACE"), "Spectrum", 5, "Review paused traces",
               "While paused, Up goes older, Down newer and Backspace returns to the latest trace. "
-              "Click a peak on the bottom border to jump straight to it.",
+              "Click a bar in the peak strip to jump to that trace.",
               lambda app, key: app.browse_trace(key), eligible=_live, visible=never,
               footer=(hint("↑↓", lambda c: "hist" if c.width < 42 else "trace", -1, lambda c: _live(c) and c.paused),
                       hint("Bksp", "latest", 2.6, lambda c: _live(c) and c.paused))),
@@ -1035,9 +1035,9 @@ MAIN_ACTIONS = (
               eligible=lambda c: main(c) and (not c.aio or c.mode in ("LIVE", "ADSB", *_LISTENING)),
               visible=lambda c: main(c) and ((not c.aio and c.mode in ("PANO", "LIVE", "WIFI"))
                                              or (c.aio and c.mode in ("LIVE", *_LISTENING))),
-              # With the gain and rate hints. A later slot never paints: the
-              # bar stops at the first hint that does not fit.
-              footer=(hint("b", "bw", 32,
+              # Keep the AIO LIVE filter beside gain at 80 columns. The bar
+              # stops at the first hint that does not fit.
+              footer=(hint("b", "bw", lambda c: 30.5 if c.aio and c.mode == "LIVE" else 32,
                            lambda c: (_spectrum(c) and not c.aio and not c.audio)
                            or (c.aio and c.mode in ("LIVE", *_LISTENING))),)),
     ActionDef("sample_rate", ("r",), "Receiver", 5, "Sample rate",
@@ -1092,11 +1092,13 @@ MAIN_ACTIONS = (
     ActionDef("display.style", ("V",), "Display", 0,
               lambda c: "Show flat spectrum" if c.spectrum_style == "isometric" else "Show isometric history",
               "Switch flat spectrum/waterfall and isometric history.", _style, visible=_spectrum,
-              footer=(hint("V", lambda c: "flat" if c.spectrum_style == "isometric" else "iso", 40, _display),),
+              footer=(hint("V", lambda c: "flat" if c.spectrum_style == "isometric" else "iso",
+                           lambda c: 40 if c.audio else 2.7, _display),),
               notes="Changing the spectrum style keeps the receiver mode."),
     ActionDef("display.peak", ("p",), "Display", 1, lambda c: "Disable peak hold" if c.peak_hold else "Enable peak hold",
               "Toggle the peak trace for the displayed spectrum.", control, visible=_spectrum, active=lambda c: c.peak_hold,
-              footer=(hint("p", "peak", 41, _display),)),
+              footer=(hint("p", lambda c: "hold" if c.width < 90 else "max hold",
+                           lambda c: 41 if c.audio else 2.8, _display),)),
     ActionDef("display.labels", ("w",), "Display", 2, lambda c: "Hide labels" if c.labels else "Show labels",
               "Toggle carrier candidates and surveyed network labels.", _labels, eligible=_ordinary,
               visible=_spectrum, active=lambda c: c.labels, footer=(hint("w", "labels", 42, _display),)),

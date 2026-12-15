@@ -86,13 +86,29 @@ class _Mixer:
             return
         if self._oscillator is not None:
             period = len(self._oscillator)
-            end = self._position + count
-            oscillator = np.tile(self._oscillator, (end + period - 1) // period)
-            samples *= oscillator[self._position:end]
-            self._position = end % period
+            # Finish a partial period, then broadcast one table over all
+            # complete periods without allocating a copy per repetition.
+            start = min(count, (-self._position) % period)
+            samples[:start] *= self._oscillator[self._position:self._position + start]
+            stop = count - (count - start) % period
+            periods = samples[start:stop].reshape(-1, period)
+            periods *= self._oscillator
+            samples[stop:] *= self._oscillator[:count - stop]
+            self._position = (self._position + count) % period
         elif self._increment != 0.0 or self._phase != 0.0:
-            phase = self._phase + self._increment * np.arange(count)
-            samples *= np.exp(1j * phase).astype(np.complex64)
+            # exp(i*(a+b)) = exp(i*a)*exp(i*b). Compute each block's
+            # starting phase directly so there is no accumulated drift.
+            # Keep double precision until rounding the final rotation.
+            block = 512
+            if count <= block:
+                phase = self._phase + self._increment * np.arange(count)
+                samples *= np.exp(1j * phase).astype(np.complex64)
+            else:
+                starts = np.exp(1j * (self._phase + self._increment * np.arange(0, count, block)))
+                steps = np.exp(1j * self._increment * np.arange(block))
+                rotations = np.empty((len(starts), block), dtype=np.complex64)
+                np.multiply(starts[:, None], steps, out=rotations)
+                samples *= rotations.ravel()[:count]
             self._phase = (self._phase + self._increment * count) % (2 * np.pi)
 
 

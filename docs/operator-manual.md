@@ -784,10 +784,10 @@ it checks every spectrum in the block and stops at the first hit. A snapshot
 can miss a burst between reads. No I/Q file is written. Changing the receiver,
 mode, tuning, gain, filter or acquisition settings clears the trigger.
 
-![C5 demo stopped at a −24 dB threshold with the latest of 32 traces selected](warhog-triggered.png)
+![C5 demo stopped at a −25 dB threshold with the latest of 32 traces selected](warhog-triggered.png)
 
 In this demo the cursor at 2437 MHz reads −62 dB. The trigger fired
-because a bin at 2406.414062 MHz reached −17.42 dB, above the −24 dB
+because a bin at 2406.023438 MHz reached −15.17 dB, above the −25 dB
 threshold. The trigger watches the whole trace. The small `pk` beside
 the cursor reading shows the maximum held at that cursor frequency.
 
@@ -821,6 +821,12 @@ The title shows the band or tuned frequency. On a wide screen `SWEEP` or
 axis below them. The `HI` to `LO` strip, when it fits, shows the colour
 scale. Click or drag inside the plot to tune.
 
+In Foot and other Sixel terminals, the filled trace can resolve several
+peaks within one character. The waterfall below still shows the strongest
+bin in each character column. A narrow signal can therefore look wider
+in the waterfall. Press `p` to toggle the thin peak-hold line. It shows
+how high each part of the spectrum has reached, even after a burst ends.
+
 `PEAK` gives the centre and level of the strongest finite bin in the displayed
 trace. In PANORAMA, move the cursor off that peak. The reading beside
 `WATERFALL` follows you. `PEAK` still reports the loudest bin in the
@@ -850,16 +856,15 @@ Compact isometric ridges combine neighboring rows with max-hold so brief
 signals survive reducing the number of visible ridges. Depth follows row order,
 and age labels continue to advance while paused without adding samples.
 Resizing preserves the original history bins and acquisition times, including
-while a compact audio layout hides the plot. The cursor's level readout uses
-its source bin; the displayed bars retain the strongest signal in each screen
-column. The flat trace and the front isometric ridge are filled from the
-floor up using the waterfall scale. Peak hold stays a separate mark above
-the trace. The older ridges fade with distance. On Sixel terminals the live
-outline and receding grid use anti-aliased lines. Other terminals use eighth
-blocks for the flat trace and sextant blocks for the ridges. Click or drag the
-front frequency axis to tune; the wheel and keyboard tuning still work.
-`p` shows peak hold, `w` toggles carrier candidates, and `x` clears history
-in either view.
+while a compact audio layout hides the plot. The cursor reads its source
+bin. The flat trace and the front isometric ridge both use the waterfall
+colour scale. The older ridges fade with distance. Terminals without
+pixel graphics use eighth blocks for the flat trace and sextant blocks
+for the ridges. Each bar keeps the strongest bin in its column.
+
+Click or drag the front frequency axis to tune. The wheel and keyboard
+also work. In either view, `w` toggles carrier candidates and `x` clears
+history.
 See the spectrum view audit for fixes, validation and
 rendering costs.
 

@@ -10,6 +10,7 @@ from hog.app import App
 from hog.engine import configure_start
 from hog.proto import Capture, Spectrum
 from hog.radios import AIOV2_PROFILE, C5_PROFILE
+from hog.widgets import resample_max
 
 
 class SpectrumAuditTests(unittest.TestCase):
@@ -79,6 +80,20 @@ class SpectrumAuditTests(unittest.TestCase):
         self.assertIsNone(app._wf_pending)
         self.assertEqual(app.wf.row_at(0)[57], -5)
         self.assertAlmostEqual(app.wf.age_at(0, 101), .9)
+
+    def test_native_plot_tracks_a_peak_moving_within_one_character(self):
+        app = self.app()
+        app.scr.sixel, app.scr.cell_px = True, (10, 22)
+        app.show_labels = app.state.peak_hold = False
+        columns, images = [], []
+        for index in (20, 25):
+            values = np.full(app.state.nfft, -68.)
+            values[index] = -12
+            self.acquire(app, 100 + index, values)
+            columns.append(resample_max(values, app._plot[2]))
+            images.append(app.scr.images[0][4])
+        np.testing.assert_array_equal(*columns)
+        self.assertNotEqual(*images)
 
     def test_cursor_reports_source_bin_instead_of_nearby_column_peak(self):
         app = self.app()

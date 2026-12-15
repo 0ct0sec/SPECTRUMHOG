@@ -170,13 +170,24 @@ class Raster:
         positions = row[hits] * self.levels.shape[1] + col[hits]
         order = positions.argsort(kind="stable")
         positions, hits = positions[order], hits[order]
-        ramps, ranks = zip(*(self._ramp(segment[4]) for segment in batch))
-        ramps, ranks = np.asarray(ramps), np.asarray(ranks)
         canvas = self.levels.ravel()
-        # Paint each pixel's first stroke together, then only pixels with
-        # a second stroke, and so on. Each pass sees the previous ink.
         same = positions[1:] == positions[:-1]
         active = np.flatnonzero(np.r_[True, ~same])
+        # A spectrum outline has a single ink. Only the strongest coverage
+        # at each pixel matters, including where two rounded caps meet.
+        color = batch[0][4]
+        if all(segment[4] is color for segment in batch):
+            ramp, ranks = self._ramp(color)
+            pixels = positions[active]
+            level = np.maximum.reduceat(coverage[hits], active)
+            old = canvas[pixels]
+            canvas[pixels] = np.where(level >= ranks[old], ramp[level], old)
+            return
+
+        # Paint each pixel's first stroke together, then only pixels with
+        # a second stroke, and so on. Each pass sees the previous ink.
+        ramps, ranks = zip(*(self._ramp(segment[4]) for segment in batch))
+        ramps, ranks = np.asarray(ramps), np.asarray(ranks)
         more = np.r_[same, False]
         while len(active):
             pixels = positions[active]

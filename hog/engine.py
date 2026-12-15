@@ -247,6 +247,19 @@ def _clamp_gain(index: int, limits: tuple[int, int, int]) -> int:
     return lo + (max(lo, min(hi, index)) - lo) // step * step
 
 
+@dataclass(frozen=True)
+class LiveFrame:
+    """One published trace, before screen resampling or waterfall accumulation."""
+    db: np.ndarray
+    measurement: measure.SpectrumMeasurement
+
+    def peak(self):
+        """Frequency and relative level of the strongest source bin."""
+        f0, f1 = self.measurement.key[:2]
+        index = int(self.db.argmax())
+        return f0 + (index + 0.5) * (f1 - f0) / len(self.db), float(self.db[index])
+
+
 @dataclass
 class State:
     profile: RadioProfile = field(default_factory=lambda: C5_PROFILE)
@@ -285,6 +298,8 @@ class State:
     live_peak: Optional[np.ndarray] = None
     live_rows: int = 0
     live_measurement: Optional[measure.SpectrumMeasurement] = None
+    live_history: collections.deque[LiveFrame] = field(default_factory=lambda: collections.deque(maxlen=32))
+    trigger_db: Optional[int] = None  # armed while running, latched while paused
     frames_per_s: float = 0.0
     cspec_gap: int = 0
     # C5 BLE packet catcher: its signal levels are dBFS, not host HCI dBm.
@@ -438,6 +453,13 @@ class State:
     wf_acquired_at: Optional[float] = None
     occupancy: measure.Occupancy = field(default_factory=measure.Occupancy)
     span_occupancy: measure.SpanOccupancy = field(default_factory=measure.SpanOccupancy)
+
+    def reset_live_history(self):
+        """A new acquisition cannot inherit a trigger, its pause or earlier traces."""
+        self.live_history.clear()
+        if self.trigger_db is not None:
+            self.trigger_db = None
+            self.paused = False
 
 
 class _Command(tuple):
@@ -597,6 +619,8 @@ class Engine(threading.Thread):
         names = ("mode", "band", "centre_mhz", "gain", "bandwidth", "rate", "nfft", "navg", "continuous",
                  "ble_channel", "ble_hop", "vtx_dwell_s", "paused", "peak_hold")
         self._receiver_settings[s.profile.key] = {name: getattr(s, name) for name in names}
+        if s.trigger_db is not None:
+            self._receiver_settings[s.profile.key]["paused"] = False
         self._receiver_settings[s.profile.key]["band_mhz"] = dict(s.band_mhz)
         self._receiver_workflows[s.profile.key] = (self._prev_mode, self._vtx_return)
 
@@ -623,6 +647,7 @@ class Engine(threading.Thread):
             s.pano = s.pano_peak = s.live = s.live_peak = s.wf_acc = None
             s.pano_measurement = s.live_measurement = None
             s.pano_rows = s.live_rows = 0
+            s.reset_live_history()
             s.wf_acquired_at = None
             s.frames_per_s = s.sweeps_per_s = s.bytes_per_s = 0.0
             s.occupancy.update(None, (), time.monotonic())
@@ -1473,9 +1498,21 @@ class Engine(threading.Thread):
             if cmd == "navg" and args[0] not in snapshot_averages(s.nfft, s.profile):
                 raise HogError("%s snapshots at %d points take at most %d averages" % (
                     s.profile.key, s.nfft, max(snapshot_averages(s.nfft, s.profile))))
+            if cmd == "trigger":
+                level, key = args
+                if level is not None and type(level) is not int:
+                    raise HogError("Trigger level must be a whole number of dB")
+                with self.lock:
+                    if s.mode != "LIVE" or not s.live_history or s.live_history[-1].measurement.key != key:
+                        raise HogError("LIVE settings changed. Check the trigger level again.")
+                    s.trigger_db = level
+                    if level is not None:
+                        s.paused = False
+                return False
             if cmd == "vtx_open":
                 with self.lock:
                     if s.mode != "VTX":
+                        s.reset_live_history()
                         # A C5 survey is a visit that ends by itself; the
                         # snapshot receiver's Wi-Fi table is a place to return to.
                         visit = s.mode == "WIFI" and s.profile.key != "mediatek"
@@ -1602,6 +1639,7 @@ class Engine(threading.Thread):
                         self._reset_video_scan()
                         self._clear_video()
                     self._prev_mode = s.mode if s.mode != "WIFI" else self._prev_mode
+                    s.reset_live_history()
                     s.mode = args[0]
                     if s.tetra_error and s.error == s.tetra_error:
                         s.error = ""
@@ -1663,6 +1701,7 @@ class Engine(threading.Thread):
                     if name == s.band:
                         return mode_changed
                     old = s.band
+                    s.reset_live_history()
                     if old in s.profile.bands and s.profile.bands[old]["f0"] <= s.centre_mhz <= s.profile.bands[old]["f1"]:
                         s.band_mhz[old] = float(s.centre_mhz)
                     s.band = name
@@ -1700,8 +1739,9 @@ class Engine(threading.Thread):
                 if s.mode in (*AUDIO_MODES, "TETRA"):
                     self._stop_streams()
                 with self.lock:
-                    if s.centre_mhz != float(args[0]) and s.mode in ("LIVE",) + AUDIO_MODES:
+                    if s.centre_mhz != mhz and s.mode in ("LIVE",) + AUDIO_MODES:
                         s.wf_acc = None
+                        s.reset_live_history()
                     s.centre_mhz = mhz
                     if s.mode == "TETRA":
                         s.tetra_status = "Tuning TETRA downlink"
@@ -1729,6 +1769,7 @@ class Engine(threading.Thread):
                 self._stop_streams()
                 with self.lock:
                     if s.gain != value:
+                        s.reset_live_history()
                         s.wf_acc = None
                         s.live_peak = s.pano_peak = None
                     s.gain = value
@@ -1754,6 +1795,7 @@ class Engine(threading.Thread):
                     nxt = aio_programmed_bandwidth(s.mode, value)
                     with self.lock:
                         s.bandwidth = value
+                        s.reset_live_history()
                         if nxt != previous and s.mode in ("LIVE", *AUDIO_MODES):
                             s.wf_acc = None
                             s.live_peak = None
@@ -1773,6 +1815,7 @@ class Engine(threading.Thread):
                 self._stop_streams()
                 with self.lock:
                     if s.bandwidth != value:
+                        s.reset_live_history()
                         s.wf_acc = None
                         s.live_peak = s.pano_peak = None
                     s.bandwidth = value
@@ -1796,6 +1839,9 @@ class Engine(threading.Thread):
                     averaging_changed = cmd == "navg" and s.navg != args[0] and not s.continuous
                     if cmd in ("rate", "nfft", "navg", "continuous") and getattr(s, cmd) != args[0] and s.mode == "LIVE":
                         s.wf_acc = None
+                        s.reset_live_history()
+                    if cmd == "paused":
+                        s.trigger_db = None
                     setattr(s, cmd, args[0])
                     if cmd == "nfft" and s.navg not in snapshot_averages(s.nfft, s.profile):
                         # A larger FFT keeps the capture inside the receiver's
@@ -1857,6 +1903,9 @@ class Engine(threading.Thread):
                 return self._streaming
             if cmd == "clear":
                 with self.lock:
+                    # Clearing the display must never restart acquisition.
+                    s.live_history.clear()
+                    s.trigger_db = None
                     s.pano_peak = None
                     s.live_peak = None
                     s.wf_acc = None
@@ -2063,6 +2112,8 @@ class Engine(threading.Thread):
 
     def _connect(self):
         """Open a radio, replacing one that has stopped answering."""
+        with self.lock:
+            self.state.reset_live_history()
         self._stop_streams()
         self._drop_radio(detach=True)
         if self.receivers is not None:
@@ -3424,17 +3475,52 @@ class Engine(threading.Thread):
                 return
             if self.stop_flag:
                 return
-            s.live = db
-            s.live_f0, s.live_f1 = f0, f1
-            s.live_rows += 1
-            s.live_measurement = self._measure_spectrum(db, s.live_f0, s.live_f1, "snap", acquired_at)
+            self._publish_live(db, f0, f1, acquired_at)
             s.frames_per_s = 0.9 * s.frames_per_s + 0.1 / max(period, 1e-3) if s.frames_per_s else 1.0 / max(period, 1e-3)
-            if s.peak_hold:
-                s.live_peak = db.copy() if s.live_peak is None or len(s.live_peak) != len(db) else np.maximum(s.live_peak, db)
-            self._push_row(db, acquired_at)
         if period > dt:
             # Wait on the command queue, so queued UI intent still applies at once.
             self._drain_cmds(period - dt)
+
+    def _publish_live(self, values, f0, f1, acquired_at):
+        """Publish a snapshot or a block of CSPEC rows atomically. Lock held.
+
+        A normal CSPEC trace is a block maximum. On a hit, freeze the exact
+        first crossing and credit occupancy and peak hold only through it.
+        The receiver supplies fresh arrays, so older frames need no copy.
+        """
+        s = self.state
+        rows = values if values.ndim == 2 else None
+        kind = "snap" if rows is None else "cont"
+        if s.live_history and s.live_history[-1].measurement.key[:3] != (f0, f1, kind):
+            # A receiver may return different bounds than were requested.
+            s.reset_live_history()
+        hit = False
+        if s.trigger_db is not None:
+            if rows is None:
+                hit = values.max() >= s.trigger_db
+            else:
+                matches = np.flatnonzero(rows.max(axis=1) >= s.trigger_db)
+                if matches.size:
+                    hit = True
+                    rows = rows[:matches[0] + 1]
+        maximum = values if rows is None else rows.max(axis=0)
+        db = rows[-1].copy() if hit and rows is not None else maximum
+        measurement = self._measure_spectrum(db, f0, f1, kind, acquired_at, rows=rows)
+        s.live = db
+        s.live_f0, s.live_f1 = f0, f1
+        s.live_rows += 1
+        s.live_measurement = measurement
+        frame = LiveFrame(db, measurement)
+        s.live_history.append(frame)
+        if s.peak_hold:
+            s.live_peak = (maximum.copy() if s.live_peak is None or len(s.live_peak) != len(db)
+                           else np.maximum(s.live_peak, maximum))
+        if hit:
+            s.paused = True
+            mhz, level = frame.peak()
+            s.log.append("%s LIVE trigger %+d dB hit at %.6f MHz, %+.2f dB" %
+                         (time.strftime("%H:%M:%S"), s.trigger_db, mhz, level))
+        self._push_row(maximum, acquired_at)
 
     def _measure_spectrum(self, db, f0, f1, kind, acquired_at, rows=None):
         """Record acquired spectra, independently of the UI clock. Lock held.
@@ -3491,6 +3577,7 @@ class Engine(threading.Thread):
     def _live_continuous(self):
         """CSPEC: continuous max-hold spectra; one waterfall row per block."""
         s = self.state
+        generation = s.acquisition_generation
         if not s.profile.continuous:
             raise HogError("%s does not support continuous spectrum mode" % s.profile.key)
         self.radio.set_freq(tuned_mhz(s.centre_mhz, s.profile))
@@ -3511,19 +3598,14 @@ class Engine(threading.Thread):
                 arr /= 2.0
                 m = nfft // 2
                 arr[:, m - 1:m + 2] = np.minimum(arr[:, m - 1:m + 2], ((arr[:, m - 3] + arr[:, m + 3]) / 2.0)[:, None])
-                db = arr.max(axis=0)
                 lines += blk.lines
                 with self.lock:
-                    s.live = db
-                    s.live_f0, s.live_f1 = hdr["mhz"] - fs / 2.0, hdr["mhz"] + fs / 2.0
-                    s.live_rows += 1
-                    s.live_measurement = self._measure_spectrum(db, s.live_f0, s.live_f1, "cont", acquired_at, rows=arr)
+                    if self.stop_flag or generation != s.acquisition_generation:
+                        break
+                    self._publish_live(arr, hdr["mhz"] - fs / 2.0, hdr["mhz"] + fs / 2.0, acquired_at)
                     s.cspec_gap = blk.gap
                     el = time.monotonic() - started
                     s.frames_per_s = lines / el if el > 0 else 0.0
-                    if s.peak_hold:
-                        s.live_peak = db.copy() if s.live_peak is None or len(s.live_peak) != len(db) else np.maximum(s.live_peak, db)
-                    self._push_row(db, acquired_at)
                 self._bytes_rate()
                 if self._drain_cmds(0.0) or self.stop_flag or s.paused:
                     break

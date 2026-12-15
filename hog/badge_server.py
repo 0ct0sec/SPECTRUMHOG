@@ -67,7 +67,7 @@ class _Badge:
         self.awaiting = None                # (sequence, picture, sent at) of the frame not yet shown
         self.shown = None                   # the picture the badge shows
         self.last_frame = 0.0               # when a picture was last sent or found unchanged
-        self.last_full = 0.0
+        self.last_full = None              # no picture sent or restored yet
         self.since_full = 0
         self.key_at = None                  # a button waits for its picture since then
         self.controls = None                # session controls represented by the last picture
@@ -450,8 +450,8 @@ class BadgeServer(threading.Thread):
         badge.last_frame = now
         # Ghosts come from fast updates: a picture that has not changed since
         # the last full update has none to clear, however long ago that was.
-        full = (self.head.full_refresh or badge.since_full >= FULL_EVERY_FRAMES
-                or (now - badge.last_full >= FULL_EVERY_S and (badge.since_full > 0 or badge.last_full == 0.0)))
+        full = (badge.last_full is None or self.head.full_refresh or badge.since_full >= FULL_EVERY_FRAMES
+                or (badge.since_full > 0 and now - badge.last_full >= FULL_EVERY_S))
         self.head.full_refresh = False
         badge.sequence = (badge.sequence + 1) & 0xFFFF
         if not full and not settle and badge.shown is not None and np.array_equal(picture, badge.shown):

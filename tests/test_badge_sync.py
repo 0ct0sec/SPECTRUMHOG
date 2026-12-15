@@ -45,6 +45,16 @@ class ControlSyncTests(unittest.TestCase):
         self.engine._drain_cmds()
         self.assertTrue(done.is_set())
 
+    def test_new_connection_clears_the_display_even_just_after_host_boot(self):
+        # A new badge has no confirmed picture. The time since boot can
+        # be shorter than the interval between periodic ghost cleanups.
+        with socket.socket() as sock:
+            fresh = badge_server._Badge(sock, ("127.0.0.1", 1234))
+            fresh.last_rx = fresh.last_tx = 10.0
+            self.server._serve(fresh, 10.0)
+        self.assertEqual(len(self.frames()), 2)
+        self.assertEqual(self.frames()[-1][1], bp.FULL)
+
     def test_terminal_tuning_updates_the_badge_before_its_picture_interval(self):
         self.acknowledge()
         self.apply("control", "RIGHT")

@@ -1368,8 +1368,7 @@ class AircraftSearchPanel(ListPanel):
                              view.select_min)
         view.lines = [(aircraft_view.search_prompt(self.query, view.width - 4), theme.OVERLAY_TITLE)]
         if self.items:
-            view.lines.extend(aircraft_view.search_line(row, view.width - 4, watched, self.query)
-                              for row in self.items)
+            view.lines.extend(self.items)
         elif self.saved_only and app.aircraft_watch.error:
             view.lines += ["Cannot read aircraft-watch.json", "See the event log (l)."]
         elif aircraft.valid_address(self.query.strip()):
@@ -1383,6 +1382,12 @@ class AircraftSearchPanel(ListPanel):
         else:
             view.lines += ["No recent aircraft.", "Tab shows saved addresses."]
         self.refresh_footer()
+
+    def draw(self):
+        def result(row):
+            return aircraft_view.search_line(row, self.view.width - 4, self.app.aircraft_watch.addresses, self.query)
+
+        self.view.draw(self.app.scr, format_item=result)
 
     def handle_key(self, key):
         # Printable shortcuts belong to the editor except the watch key.
@@ -1426,7 +1431,10 @@ class AircraftSearchPanel(ListPanel):
             self.app.say("Select a row or type a full address")
             return
         self.app._toggle_aircraft_watch(address)
-        self.changed()
+        # A watch edit can remove a row, but it doesn't change the query.
+        # Keep the user's choice even if a different row is an exact match.
+        self.view.invalidate_pointer()
+        self.refresh()
 
     def jump(self):
         row = self.selected_item

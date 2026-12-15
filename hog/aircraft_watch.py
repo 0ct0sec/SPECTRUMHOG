@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Local address watchlist. Never persist callsigns, positions or message history."""
+import fcntl
 import json
+import os
 
 from . import user_config
 from .aircraft import valid_address
@@ -16,14 +18,14 @@ def _read(path):
     except FileNotFoundError:
         return frozenset()
     if len(data) > 32768:
-        raise ValueError("watchlist exceeds 32 KiB")
+        raise ValueError("Watchlist exceeds 32 KiB")
     try:
         addresses = json.loads(data)
     except (ValueError, RecursionError) as exc:
-        raise ValueError("invalid watchlist JSON") from exc
+        raise ValueError("Invalid watchlist JSON") from exc
     if (not isinstance(addresses, list) or len(addresses) > MAX_ADDRESSES
             or not all(valid_address(address) for address in addresses)):
-        raise ValueError("expected a list of up to %d addresses" % MAX_ADDRESSES)
+        raise ValueError("Expected a list of up to %d addresses" % MAX_ADDRESSES)
     return frozenset(address.upper() for address in addresses)
 
 
@@ -44,18 +46,32 @@ class Watchlist:
     def load(cls):
         return cls(user_config.config_path("aircraft-watch.json"))
 
+    def _save(self, updated):
+        # Lock the directory across the comparison and atomic rename. The
+        # file itself can be absent, and a rename would replace its inode.
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        directory = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            try:
+                fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise ValueError("Watchlist busy. Try again") from exc
+            if _read(self.path) != self.addresses:
+                raise ValueError("Watchlist changed on disk. Restart hog")
+            user_config.write_json(self.path, sorted(updated))
+        finally:
+            os.close(directory)
+
     def toggle(self, address):
         """Publish first, then update the view. Protect unreadable or edited files."""
         if not valid_address(address):
-            raise ValueError("invalid aircraft address")
+            raise ValueError("Invalid aircraft address")
         address = address.upper()
         updated = self.addresses ^ {address}
         if len(updated) > MAX_ADDRESSES:
-            raise ValueError("watchlist full (%d addresses)" % MAX_ADDRESSES)
+            raise ValueError("Watchlist full (%d addresses)" % MAX_ADDRESSES)
         if self.path is not None:
-            if _read(self.path) != self.addresses:
-                raise ValueError("watchlist changed on disk, restart hog to reload")
-            user_config.write_json(self.path, sorted(updated))
+            self._save(updated)
         self.addresses = updated
         self.error = ""
         return address in updated

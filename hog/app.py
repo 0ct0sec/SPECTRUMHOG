@@ -1636,12 +1636,15 @@ class App(WorkspaceViews):
 
     def _toggle_aircraft_watch(self, address):
         if not address:
-            self.say("Select an aircraft to watch")
+            self.say("Select an aircraft to watch", status=True)
             return
         try:
             watching = self.aircraft_watch.toggle(address)
-        except (OSError, ValueError) as exc:
-            self.say("Watchlist unchanged - " + clean_text(str(exc), 240))
+        except ValueError as exc:
+            self.say(str(exc), status=True)
+            return
+        except OSError as exc:
+            self.say("Watchlist unchanged - " + clean_text(str(exc), 240), status=True)
             return
         if self._aircraft_filter == "watched" and not self.aircraft_watch.addresses:
             self._aircraft_filter = "all"

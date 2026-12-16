@@ -83,7 +83,7 @@ class RuleTableTests(unittest.TestCase):
                 self.assertTrue(rule.caveat.endswith("."))
 
     def test_every_rule_is_documented(self):
-        text = Path(__file__).resolve().parents[1].joinpath("README.md").read_text()
+        text = Path(__file__).resolve().parents[1].joinpath("docs", "operator-manual.md").read_text()
         for rule in RULES:
             with self.subTest(rule=rule.key):
                 self.assertIn("`%s`" % rule.label, text)

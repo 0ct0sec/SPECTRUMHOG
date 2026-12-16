@@ -2,7 +2,7 @@
  * Copyright (C) 2026 ESPsoup contributors / Peter Holzhauser
  *
  * ESP32-C5 register-level capture engine (ESPsoup extension, receive only).
- * Included by c5_opt.h; see docs/espsoup-c5.md.
+ * Included by c5_opt.h; see upstream ESPsoup docs/espsoup-c5.md.
  *
  * Hardware facts this relies on (measured on ESP32-C5 rev 1.0 boards):
  *  - The RF dump writes 32-bit words (I = bits 0-9, Q = bits 10-19, signed)

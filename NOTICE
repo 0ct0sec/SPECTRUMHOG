@@ -39,7 +39,7 @@ and PHY libraries (Apache-2.0).
 Whoever distributes SPECTRUMHOG firmware binaries must also make the
 corresponding source available under the GPL (GPLv3 section 6): the commit of
 this repository the binary was built from and the pinned ESP-IDF revision in
-firmware/README.md.
+docs/operator-manual.md (Toolchain).
 
 ESP32 is a trademark of Espressif Systems. SPECTRUMHOG is not affiliated with
 Espressif Systems, ESPARGOS, ESPsoup or ClockworkPi.
@@ -107,14 +107,15 @@ https://www.naturalearthdata.com/
 https://www.naturalearthdata.com/about/terms-of-use/
 
 The bundled data is simplified cartographic context, not an aeronautical
-chart. See hog/data/NATURAL_EARTH.md for source versions, transformations,
-accuracy limitations, and the reproducible build tool with archive hashes.
+chart. See the Aircraft basemap data section of docs/operator-manual.md for
+source versions, transformations, accuracy limitations, and the reproducible
+build tool with archive hashes.
 
 The SPECTRUMHOG mark
 -------------------
 
 hog/data/logo.png, the hog with the peaks of a spectrum on its back and
-their trace drawn over them, preserves the pixel artwork.
+their trace drawn over them, uses the artwork in tests/fixtures/logo-source.png.
 That picture is the owner's logo of 2026-11-18 (the corrected drawing,
 with the apple taken out), redrawn on 2026-11-19 as fat pixels, the same
 hog.

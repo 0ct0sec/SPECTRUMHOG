@@ -22,7 +22,7 @@ Wire formats (little endian) implemented here:
   VFM rate D px std pol sel kbps -> "OK VFM ...", "VFL seq t_us n px gap crc tip blank st"
                                     + n x (8-byte line header + px luminance bytes), ..., "END VFM ..."
   CAPT16 n rate                  -> "DATAT n crc us t0 seq lag" + 2n x int8 (I, Q)
-  SURVEY ms band [channel]       -> SPECTRUMHOG addition, see firmware/main/hog/README.md
+  SURVEY ms band [channel]       -> SPECTRUMHOG addition, see docs/operator-manual.md#c5-command-reference
 
 Only pyserial is required.
 """

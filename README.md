@@ -2,13 +2,25 @@
 
 <img src="hog/data/logo.png" width="203" alt="A pixel hog with a spectrum trace running along its back">
 
-“Can you put the radio on?” Yes. There's a spectrum analyser, an aircraft
-decoder and a pig on the boot screen now. In our defence, the radio is on.
+```text
+--[ S P E C T R U M H O G ]-----------------------------------[ file 0x000 ]
+   THE CABLE MARKED GOOD                  a serial in several hundred parts
+   by 0ct0                                            uConsole / radio / zine
+```
 
-SPECTRUMHOG turns a ClockworkPi uConsole into a radio receiver and Wi-Fi
-survey terminal. Pick a peak on the waterfall and see what earned it a label.
-Listen to FM while a second radio finds the networks on the air. We have
-positively identified all three peaks on the hog's back. We drew the fuckers.
+“Could you put the radio on?”
+
+We said yes. It was a small favour. The sort of thing you can do in a
+minute if you own a radio, or in several hundred commits if you own a
+soldering iron and have a problem accepting help.
+
+**SPECTRUMHOG** turns a ClockworkPi uConsole into a spectrum analyser,
+radio receiver and Wi-Fi survey terminal. Pick a peak, check the evidence
+behind its label, listen to FM or rewind the last five minutes of aircraft
+reports. That pig up there has three beautifully resolved peaks. We can
+identify all three with absolute confidence. We drew the fuckers.
+
+[Run the demo](#quick-start) · [Pick a radio](#the-radios-on-the-bench) · [Keys](#keyboard-reference) · [Illustrated operator manual](docs/operator-manual.md)
 
 | 2.4 GHz panorama | LIVE isometric history |
 | --- | --- |
@@ -21,8 +33,8 @@ explains the cursor, peak and noise floor.
 ## Quick start
 
 On Debian, open a terminal at the repository root with Python 3.11 or later.
-The demo supplies a synthetic ESP32-C5 and everything it hears. The USB
-cable marked GOOD in your own handwriting can stay in the drawer for now.
+The demo supplies a synthetic ESP32-C5 and everything it hears. Leave the cable
+marked GOOD in the drawer. We shall be calling it as a witness.
 
 ```sh
 sudo apt install python3-numpy python3-serial
@@ -38,6 +50,14 @@ sudo apt install python3-numpy python3-serial
    Enjoy the production values. Real scanlines have to get here by USB.
 3. Esc gets you back, `h` shows the controls for the current view, and F10
    gets you out of the entire business from anywhere.
+
+![C5 evidence panel showing a possible Zigbee carrier and the measurements behind it](docs/warhog-carrier.png)
+
+*Plate 01 / Cross-examining the question mark.* In this synthetic
+2.4 GHz example the peak is 320 kHz off the channel centre. Its width
+and shape fit `Zigbee?`. Nobody decoded a packet. Our most senior engineer
+just talked himself out of a headline.
+[Read the evidence](docs/operator-manual.md#carrier-labels)
 
 Got hardware? Plug in your receivers and run `/usr/bin/python3 -m hog`.
 At startup, hog prefers the AIO v2, followed by the C5 and the AC1200.
@@ -77,7 +97,7 @@ waterfalls, BLE advertisements decoded from I/Q, and sparse grayscale analog
 video. Flash the receive-only firmware and use a USB data cable. For 5 GHz,
 fit a dual-band antenna to the U.FL connector. The stock antenna is a 2.4 GHz
 part and has shown very little interest in our plans for its career.
-[C5 build and flash](firmware/README.md#build-and-flash)
+[C5 build and flash](docs/operator-manual.md#build-and-flash)
 
 **HackerGadgets AC1200.** This one lets the networks introduce themselves.
 With stock Linux `mt7921u`, `iw` and scan privileges, a passive scan picks up
@@ -90,7 +110,7 @@ controller. [AC1200 setup](docs/operator-manual.md#standalone-wi-fi-view)
 A C5 spectrum peak can tell you there's something at a frequency even when
 nobody's supplied a name. “Big bastard, just there” is a fair reading of a
 trace. For raw 2.4/5 GHz I/Q from the AC1200 itself, explicitly select its
-experimental driver and firmware. [MediaTek snapshot notes](docs/mediatek-snapshots.md)
+experimental driver and firmware. [MediaTek build and rollback](docs/operator-manual.md#snapshot-build-and-rollback)
 
 ## At the keyboard
 
@@ -104,9 +124,11 @@ listen, plug in the AC1200 before starting hog.
 ```
 
 If reception holds and the station sends RDS, its name and radiotext appear.
+If the bloke selling mattresses comes on, press `m`. Several thousand
+lines of signal processing and the best filter in the box is still Mute.
+
 With the AC1200 attached, press `W` for its network list, then `r` to scan.
-The AIO keeps playing. If the mattress sale ends Sunday, you're going to
-hear about it. For live monitoring, let the scan finish, close the list
+The AIO keeps playing. For live monitoring, let the scan finish, close the list
 with Esc and press F3 until the AC1200 is selected. That stops FM.
 Switch away from the card to restore managed mode.
 [Wi-Fi companion controls](docs/operator-manual.md#independent-wi-fi-companion)
@@ -148,7 +170,15 @@ that report a position. In the aircraft view, press `L` to listen to
 airband AM. Esc returns to the selected aircraft source.
 Press `[` to step back ten seconds in the aircraft history. The gap marks
 the time you spent listening. Press `\` to return to live reports.
-We tried opening a second terminal. Still one tuner.
+We opened a second terminal and counted again. Still one tuner.
+
+![Five-minute history search for EARLY with two results from different sources](docs/warhog-history.png)
+
+*Plate 02 / The one that got away.* These are synthetic reports. The
+highlighted ACARS frame is 75 seconds old. The tuner behind it is on
+1090 MHz. Press Enter to visit the past without touching the dial. We've
+had requests for the same key on the soldering iron.
+
 [Aircraft, listening channels and rewind](docs/operator-manual.md#aircraft-and-airband)
 
 ### Measure that suspicious lump at 5 GHz
@@ -186,7 +216,7 @@ either field counts toward its coverage. Once hog has counted the rows,
 it fills the gaps on screen with neighbours. Some of those scanlines went
 round again in a false moustache.
 
-PAL still needs a hardware check. Bench record · [Video controls](docs/operator-manual.md#analog-vtx-video)
+PAL still needs a hardware check. [Video controls and coverage limits](docs/operator-manual.md#analog-vtx-video)
 
 ## When the screen is a little too quiet
 
@@ -199,9 +229,9 @@ PAL still needs a hardware check. Bench record · [Video controls](docs/operator
 
 ## Dispatches from the rest of the bench
 
-- **Badger 2040 W.** Put the session on e-paper. Five buttons control the same receiver as the terminal. Audio stays on the uConsole. You can hold the badge to your ear if you need a moment alone. [Badge setup and controls](badger/README.md)
+- **Badger 2040 W.** Put the session on e-paper. Five buttons control the same receiver as the terminal. Audio stays on the uConsole. You can hold the badge to your ear if you need a moment alone. [Badge setup and controls](docs/operator-manual.md#badge-installation)
 - **Waybar.** The optional desktop button switches the AIO's power rails and remembers which radios to restore. Finally, somebody on this bench remembers what they switched off. [Desktop power controls](docs/operator-manual.md#aio-v2-desktop-power-controls)
-- **ELRS.** Take the props off for bench setup. F8 opens the panel. Binding and telemetry need an external transmitter and a compatible bridge. [ELRS bench guide](docs/elrs.md)
+- **ELRS.** Take the props off for bench setup. F8 opens the panel. Binding and telemetry need an external transmitter and a compatible bridge. [ELRS bench guide](docs/operator-manual.md#elrs-drone-setup-and-telemetry)
 
 ## Keyboard reference
 
@@ -567,7 +597,29 @@ Shortcuts remain available when compact menus or footers hide their hints.
 
 </details>
 
+## Read the serial
+
+The change log is a pocket zine. One file per commit, in hexadecimal,
+from the first C5 on the bench to the present state of the cable.
+
+| Start at | What went wrong |
+| --- | --- |
+| `0x001` | We labelled the cable before we tested it. |
+| `0x054` | FM works. A man immediately tries to sell us a mattress. |
+| `0x073` | The pilot speaks. His plane vanishes from the live feed. |
+| `0x135` | The badge joins the show. The test finishes before the ink. |
+| `0x18f` | We find a missing flight and get the original question back. |
+
+Read in order from a Git checkout. Type `/0x054` in the pager to skip
+to FM or press `q` to leave.
+
+```sh
+git log --reverse --format='%s%n%n%b' | less
+```
+
 ## Greetz and licence
+
+SPECTRUMHOG by [0ct0](https://github.com/0ct0sec).
 
 ESPARGOS got raw I/Q out of an ESP32. ESPsoup brought that work to the C5.
 Every time the C5 waterfall moves, you're looking at their work too. The pig
@@ -578,38 +630,7 @@ Greetz to the other end of the workbench, where the pig and the horse have
 somehow been left in charge of the label maker again.
 [M5PORKCHOP](https://github.com/0ct0sec/M5PORKCHOP) · [KEY-HORSE](https://github.com/0ct0s3c/m5khorse-flasher)
 
-P.S. Found the cable marked GOOD. It charges a phone beautifully.
-We've amended the label to GOOD AT THAT.
+**Errata / file 0x001.** GOOD charges a phone beautifully. We put it
+beside a data cable, labelled the second one GOOD and went to bed.
 
-## Carrier rules
-
-| Label | Where | What has to fit |
-| --- | --- | --- |
-| `FM bcast?` | 87.5–108 MHz | plateau ≤ 300 kHz, occupied ≤ 450 kHz, spread ≥ 40 kHz over the retained rows, present in at least 80 % of them; the 100 kHz grid is noted when it fits |
-| `VOR/ILS?` | 108–117.975 MHz | ≤ 30 kHz plateau, occupied ≤ 35 kHz, 50 kHz grid, crest ≥ +2 dB, present in at least 80 % of rows |
-| `ACARS?` | 129.125, 130.025, 131.525, 131.550, 131.725, 131.825 MHz (±4 kHz) | ≤ 16 kHz plateau, occupied ≤ 22 kHz, crest ≥ +2 dB |
-| `Airband?` | 118–137 MHz | ≤ 16 kHz plateau, occupied ≤ 22 kHz, crest ≥ +2 dB; the 8.33 kHz grid is noted when it fits |
-| `Wx sat?` | 137.1, 137.5, 137.62, 137.9, 137.9125 MHz (±30 kHz) | 15–200 kHz plateau |
-| `APRS?` | 144.390, 144.640, 144.800, 145.175 MHz (±4 kHz) | ≤ 16 kHz plateau, occupied ≤ 30 kHz |
-| `2m NFM?` | 144–148 MHz | ≤ 16 kHz plateau, occupied ≤ 30 kHz, 12.5 kHz grid |
-| `AIS?` | 161.975, 162.025 MHz (±5 kHz) | ≤ 20 kHz plateau, occupied ≤ 30 kHz |
-| `Marine?` | 156–162.025 MHz | ≤ 16 kHz plateau, occupied ≤ 30 kHz, 25 kHz grid |
-| `DAB?` | Band III block centres 5A–13F (±350 kHz) | 0.9–1.8 MHz plateau, occupied ≤ 2 MHz, crest ≤ −2 dB, present in at least 80 % of rows |
-| `TETRA?` | 380–400, 410–430, 450–470 MHz | 12–35 kHz plateau, occupied 18–50 kHz, 25 kHz grid with the 12.5 kHz offset, crest ≤ −2 dB; steady presence is noted, not required |
-| `LoRa/ELRS?` | 433.1–434.45, 863.275–869.575 or 903.5–926.9 MHz | 350–650 kHz plateau |
-| `LoRa/ELRS?` | 2400.4–2479.4 MHz | 550–1000 kHz plateau; hopping is noted |
-| `LoRa?` | 433.05–434.79, 863–870 or 902–925 MHz | 100–300 kHz plateau, crest ≤ −2 dB |
-| `LPD433?` | 433.075–434.775 MHz | ≤ 16 kHz plateau, occupied ≤ 30 kHz, 25 kHz grid from 433.075 MHz |
-| `ISM 433?` | 433.05–434.79 MHz | 16–400 kHz plateau |
-| `PMR446?` | 446.00625–446.19375 MHz | ≤ 16 kHz plateau, occupied ≤ 30 kHz, 12.5 kHz grid from 446.00625 MHz |
-| `FRS/GMRS?` | 462.550–462.725 or 467.550–467.725 MHz | ≤ 16 kHz plateau, occupied ≤ 30 kHz, 12.5 kHz grid from 462.550 MHz |
-| `ISM 868?` | 863–870 MHz | 10–350 kHz plateau |
-| `GSM?` | 921–960 MHz | 80–260 kHz plateau, occupied 150–800 kHz, 200 kHz grid, crest ≤ −2 dB; steady presence is noted, not required |
-| `Mode S?` | 1030 or 1090 MHz (±500 kHz) | 0.4–2.5 MHz plateau |
-| `BT/BLE?` | 2401.5–2480.5 MHz | 0.6–1.5 MHz plateau, integer-MHz grid; hopping is noted |
-| `Zigbee?` | 802.15.4 channels 11–26, 2405–2480 MHz on 5 MHz centres (±500 kHz) | 1.2–3.2 MHz plateau, crest ≤ −2 dB |
-| `Wi-Fi?` | 2.4 and 5 GHz 20 MHz channel centres (±1 MHz) | 14–23 MHz plateau, crest ≤ −2 dB |
-| `Wi-Fi 40?` | 2.4 GHz centres 2422–2462 MHz and 5 GHz 40 MHz centres (±1.5 MHz) | 30–44 MHz plateau, crest ≤ −2 dB |
-| `Wi-Fi 80?` | 5 GHz 80 MHz centres (±2 MHz) | 60–88 MHz plateau, crest ≤ −2 dB |
-| `Wi-Fi 160?` | 5 GHz 160 MHz centres (±2 MHz) | 120–170 MHz plateau, crest ≤ −2 dB |
-| `VTX?` | 5.8 GHz A/B/E/F/R presets (±1 MHz) | 0.3–12 MHz plateau, present in at least 80 % of rows |
+In the morning there were two of the bastards.

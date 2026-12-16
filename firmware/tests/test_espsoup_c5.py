@@ -3,7 +3,7 @@
 """Host checks of the ESPsoup ESP32-C5 DSP (CSPEC, VFM, GFSK); no RF hardware is used.
 
 The firmware DSP headers are integer-only and compile unchanged on the host,
-so these results are bit-exact with the device (see docs/espsoup-c5.md)."""
+so these results are bit-exact with the device (see upstream ESPsoup docs/espsoup-c5.md)."""
 from pathlib import Path
 import os
 import shutil

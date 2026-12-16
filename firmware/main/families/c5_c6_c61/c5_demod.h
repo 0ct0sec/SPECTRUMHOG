@@ -6,7 +6,7 @@
  * catcher with BLE de-whitening/CRC, CAPS GFSKPKT) on the continuous engine.
  * The DSP lives in demod_dsp.h (integer only, compiled unchanged on the host
  * by test/demod for bit-exact test vectors); it runs from flash like CSPEC.
- * Protocol and measurements: docs/espsoup-c5.md. */
+ * Protocol and measurements: upstream ESPsoup docs/espsoup-c5.md. */
 #define DM_ATTR
 #define DM_CYC() esp_cpu_get_cycle_count()
 #define VFP_ATTR IRAM_ATTR
@@ -36,7 +36,7 @@ static int32_t vf_khz(const vf_t *s, int32_t z16) {   /* z level (Q4) -> host-or
 }
 static unsigned vf_state(const vf_t *s) { return (s->locked ? 1u : 0) | (s->vlocked ? 2u : 0) | (s->std == 2 ? 4u : 0) | (s->pol > 0 ? 8u : 0); }
 /* VFM: continuous FM-video line stream.  Frames "VFL seq t_us nlines px gap crc tip_khz blank_khz st"
- * + nlines x (8-byte record header + px luminance bytes), see docs/espsoup-c5.md. */
+ * + nlines x (8-byte record header + px luminance bytes), see upstream ESPsoup docs/espsoup-c5.md. */
 #define VFM_HEADER_BYTES 160u
 static unsigned vfm_output_limit(unsigned px, unsigned max_lines) {
     const unsigned used = ring_used();

@@ -8,7 +8,7 @@
  *  - SPEC (three arguments, "SPECDB" in CAPS) and SWEEP: averaged power
  *    spectra in 0.01 dB computed on the device, and a device-side panorama,
  *  - fixed-point building blocks shared with the continuous engine (CIC3,
- *    streaming FIR decimator, sine table).  See docs/espsoup-c5.md. */
+ *    streaming FIR decimator, sine table).  See upstream ESPsoup docs/espsoup-c5.md. */
 
 /* ------------------------------------------------------ fixed-point DSP */
 static int16_t sin_tab[1024];                   /* Q14 sine, cos = sin(x + 256) */

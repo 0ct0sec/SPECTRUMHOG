@@ -201,7 +201,7 @@ def _main(argv, startup):
     ap.add_argument("--badge", nargs="?", const=BADGE_PORT, type=tcp_port, metavar="PORT",
                     help="serve a Pimoroni Badger 2040 W over Wi-Fi as a second, e-paper head: "
                          "spectrum, audio channel, aircraft, Wi-Fi and Bluetooth views drawn by hog, buttons "
-                         "sent back (TCP and UDP port, default: %d; see badger/README.md). Without it the "
+                         "sent back (TCP and UDP port, default: %d; see docs/operator-manual.md#badge-installation). Without it the "
                          "link is off until the badge panel (F5) starts it" % BADGE_PORT)
     ap.add_argument("--badge-ap", type=badge_access_point, metavar="auto|off|IFACE",
                     help="hog's own Wi-Fi network for the badge link, so that the two need no access "

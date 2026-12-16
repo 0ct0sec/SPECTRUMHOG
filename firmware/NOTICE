@@ -20,7 +20,6 @@ Provenance of the vendored files (ESPsoup tree, which includes ESP-SDR):
   main/diagnostics/          optional register probes (not in release builds)
   main/Kconfig.projbuild     UART transport options
   tests/, tools/             ESPsoup host tests and the spectrum checker
-  docs/                      upstream protocol and mechanism documentation
   components/esp-dsp         Espressif ESP-DSP (Apache-2.0), pinned submodule
 
 The ESPsoup NOTICE is kept verbatim as NOTICE.espsoup; it also records that the

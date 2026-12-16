@@ -4,7 +4,7 @@
 The radio consumes packed channels addressed to 0xEA or 0xC8. Its USB serial
 driver ignores line coding; 115200 8N1 is the host convention. It may mirror
 raw module telemetry, but provides no trainer-acceptance acknowledgement.
-See docs/pocket-usb-firmware.md for the pinned source and required fixes.
+See docs/operator-manual.md#pocket-usb-bench-checks for the pinned source and required fixes.
 """
 from __future__ import annotations
 

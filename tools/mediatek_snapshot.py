@@ -280,7 +280,7 @@ def backup(args) -> dict:
         files.append({"original": str(source), "resolved_original": str(source.resolve()),
                       "backup": str(relative), "sha256": digest})
     report = {"kernel": platform.release(), "adapter": identity, "files": files,
-              "note": "Restore the saved firmware; remove only experimental modules installed under updates/spectrumhog; depmod and reload. See docs/mediatek-snapshots.md."}
+              "note": "Restore the saved firmware; remove only experimental modules installed under updates/spectrumhog; depmod and reload. See docs/operator-manual.md#snapshot-build-and-rollback."}
     (args.output / "manifest.json").write_text(json.dumps(report, indent=2) + "\n")
     return report
 

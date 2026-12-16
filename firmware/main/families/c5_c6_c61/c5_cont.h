@@ -7,7 +7,7 @@
  * of all samples at 4-10 MS/s.  Users: STREAM8/16 (decimated I/Q stream),
  * CSPEC (continuous spectrogram), CPKT (burst catcher), and the on-device
  * demodulators (c5_demod.h).  Every gap is measured and reported exactly.
- * See docs/espsoup-c5.md for the protocol and measurements. */
+ * See upstream ESPsoup docs/espsoup-c5.md for the protocol and measurements. */
 
 /* Defined in dc_cal.h; only validated runs request automatic calibration. */
 static void dc_auto_calibrate(void);
@@ -515,7 +515,7 @@ static bool cpkt_run(unsigned div, unsigned dec, unsigned thr, unsigned pre, uns
 
 /* ------------------------------------------------------------ commands */
 /* Pick hardware rate + CIC/FIR split for a stream output rate (8 MS/s by
- * default: better alias protection than 4 MS/s, see docs/espsoup-c5.md). */
+ * default: better alias protection than 4 MS/s, see upstream ESPsoup docs/espsoup-c5.md). */
 static bool stream_plan(unsigned out, unsigned hwi, unsigned *div, unsigned *R1, unsigned *R2) {
     static const unsigned pref[4] = {4, 3, 2, 5};  /* 8, 10, 20, 4 MS/s */
     for (unsigned r2 = 2; r2 <= 8; r2 *= 2)

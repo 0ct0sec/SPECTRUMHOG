@@ -14,7 +14,7 @@
  *   dc_cal.h     hardware DC-offset calibration (port of the S31 dc.c)
  *   parlio_cap.h gap-free 40 MS/s 4+4-bit path via MODEM_DIAG -> PARLIO RX
  *
- * See docs/espsoup-c5.md for the protocol, measurements and limitations.
+ * See upstream ESPsoup docs/espsoup-c5.md for the protocol, measurements and limitations.
  */
 #pragma once
 #include "c5_engine.h"

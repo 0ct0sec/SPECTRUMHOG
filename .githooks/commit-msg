@@ -1,0 +1,17 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The comic timing still has to pass a human.
+set -eu
+git stripspace --strip-comments < "$1" | awk '
+    NR == 1 { title = /^\[0x[0-9a-f][0-9a-f][0-9a-f]+\] [^[:space:]]/ }
+    NR == 2 { space = !length }
+    NR > 2 && /[^[:space:]]/ { story = 1 }
+    tolower($0) ~ /^[[:space:]]*co-authored-by[[:space:]]*:/ { credit = 1 }
+    END {
+        if (!title || !space || !story || credit) {
+            print "Use [0xNNN] plus a technical subject, a blank line"
+            print "and an original bench joke about the change. Omit extra credits."
+            exit 1
+        }
+    }
+' >&2

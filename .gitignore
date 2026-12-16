@@ -20,3 +20,19 @@ captures/
 .vscode/
 .idea/
 *.swp
+
+# Private working material and receiver exports
+/reports/
+/research_notes/
+/internal/
+/notes/
+/docs/*
+!/docs/operator-manual.md
+!/docs/warhog-*.png
+*.cs16
+*.iq
+*.pcap
+*.pcapng
+*.jsonl
+.env
+.env.*

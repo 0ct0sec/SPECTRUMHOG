@@ -1161,6 +1161,15 @@ ACARS contacts use `@REGISTRATION` in the watchlist and have a null `hex`
 in the sighting log. A `~` prefix marks a non-ICAO address. When available,
 the log includes the observed report types in `sources`.
 
+The two ACARS presets show the channel count and frequency range in the
+picker. Their reports carry registrations and flight IDs, so the list
+replaces the map. Press `s` to sort by registration, age or signal strength.
+Press `f` to switch between all reports and watched registrations. A wider
+list also shows the signal in dBFS. At 40 columns, press Enter to see it.
+Position filters and the map return when you switch back to a source that
+can report positions. Rewind uses the controls for the recorded source.
+Closing airband listening always resumes the live preset.
+
 In `1090`, `S` shows Mode A/C activity for the current decoder and the most
 frequent codes when replies are detected. These pulse patterns can be
 ambiguous or caused by noise. They carry no unique aircraft address and
@@ -1523,12 +1532,14 @@ before recording began. Positions and ages are evaluated at the selected
 time, including its receiver reference. Telemetry panels show `REPLAY` in
 their title while reviewing history.
 
-Press `s` to cycle sorting by address, most recent message, highest barometric
+Press `s` to cycle sorting by address, most recent message, highest reported
 altitude, nearest range (when a receiver location is available), and strongest
 signal. Press `f` to cycle through all, positioned, airborne and ground.
 When the [watchlist](#find-and-watch-aircraft) has entries, watched comes next.
-Airborne requires a reported numeric barometric altitude; ground requires the
-decoder's explicit ground indication. Missing status stays unknown. The
+Airborne requires a numeric altitude, and ground requires the decoder's
+explicit ground indication. The altitude column uses barometric altitude
+when available. VDL2 can supply an XID altitude, and Glider, P3I and UAT
+can supply geometric altitude. Missing status stays unknown. The
 altitude sort places ground reports below every reported altitude, and missing
 sort values appear last. Selection follows the aircraft address across updates
 and sorting; an open detail panel keeps following that address even if the
@@ -1573,11 +1584,12 @@ count towards statistics, alerts and the optional sighting log.
 Press **`F` then Tab** to review saved addresses, even on a quiet receiver.
 Tab switches back to all reports. To add an address ahead of time,
 type it in full on the watchlist and press `*`. For example, enter
-`4CA1B2`. Keep a leading `~` for a non-ICAO address.
-`No recent report` means there's
-nothing to select on the map or list at this time. You can still remove
-the entry. The watch follows the address across callsign changes. A
-matching address alone can't establish identity.
+`4CA1B2`. Keep a leading `~` for a non-ICAO address. For an ACARS
+registration, include the leading `@`, as in `@SP-XYZ`.
+`No recent report` means there's nothing to select on the map or list
+at this time. You can still remove the entry. The watch follows the
+address across callsign changes. A matching address alone can't establish
+identity.
 
 The `l` event log records **`LIVE WATCH`** once per watched arrival,
 including the first batch after startup. It uses the same reception-gap
@@ -1613,11 +1625,12 @@ These are the transponder's own codes, not an assessment:
 hog does not verify an emergency, and no audio cue is attached. Paused, stale
 or unavailable telemetry shows no alert colours.
 
-Press **`A`** to colour aircraft by reported barometric altitude band: ground
-grey, then orange below 5,000 ft, lime below 10,000, cyan below 20,000, blue
-below 30,000, purple below 40,000 and magenta above. The map shows the swatches
-beside the range caption, or on its legend row when that is full; the list and
-sidebar rows use the same colours. The selected aircraft stays yellow and
+Press **`A`** to colour aircraft by reported altitude band. Ground reports
+appear in grey. Airborne colours start at orange below 5,000 ft, then lime
+below 10,000, cyan below 20,000, blue below 30,000, purple below 40,000
+and magenta above. The map shows the swatches beside the range caption
+or on its legend row when that is full. The list and sidebar use the
+same colours. The selected aircraft stays yellow and
 alerts keep their colours. Altitude captions and narrow list layouts add `↑`
 or `↓` for a reported climb or descent of at least 128 ft/min with a numeric
 altitude; wider layouts show the rate itself.
@@ -1671,14 +1684,15 @@ VFR conspicuity codes, readsb's source types, the DO-260B emitter categories
 ADS-B version. Undocumented codes stay bare. With a receiver position and a
 reported altitude, the panel adds a derived **look direction**: the true
 bearing and the elevation above the horizon, with the **slant range**. They
-assume a spherical Earth and a receiver at sea level, and use the geometric
-altitude when reported, otherwise the barometric one; a ground report counts
-as that sea-level height. Earth curvature is included, so a 35,000 ft aircraft
+assume a spherical Earth and a receiver at sea level. They use geometric
+altitude when available, then the altitude shown in the list. Ground reports
+count as sea level. Earth curvature is included, so a 35,000 ft aircraft
 reaches the horizon near 200 NM. They help point binoculars; they are not a
 measurement of where the aircraft is.
 The list adds ground speed and track as soon as both columns fit, before the
-wider vertical-rate and squawk layout. With a receiver reference, range and
-bearing take priority, with motion columns added when space permits.
+wider vertical-rate and squawk layout. The vertical rate uses barometric
+climb when present and geometric climb otherwise. With a receiver reference,
+range and bearing take priority. Motion columns appear when space permits.
 Signal level is relative dBFS, not calibrated dBm. `--` means unavailable;
 a detected transponder need not provide a position or a callsign. Aircraft
 and positions older than 60 seconds are removed from the current view;

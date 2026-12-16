@@ -1357,13 +1357,13 @@ class AircraftSourcePanel(ListPanel):
         active = self.app.state.aircraft_source
         selected = aircraft_sources.SOURCES[self.selected_item]
         self.view.width = min(72, self.app.scr.w - 4)
-        self.view.lines = [selected.description if self.view.width < 64 else
+        self.view.lines = [selected.picker_detail if self.view.width < 64 else
                            "One tuner   * current source   Frequencies show tuner centres"]
         for name, spec in aircraft_sources.SOURCES.items():
             status = "" if name in self.installed else "missing"
             line = "%s %-19s %s" % ("*" if name == active else " ", spec.title, status)
             if self.view.width >= 64 and not status:
-                line += spec.description
+                line += spec.picker_detail
             self.view.lines.append(line)
         super().refresh()
 
@@ -1374,9 +1374,6 @@ class AircraftSourcePanel(ListPanel):
             return
         self.close("action")
         self.app._aircraft_replay_at = None
-        if name.startswith("acars"):
-            # Registration-only messages have no map markers.
-            self.app._aircraft_map_mode = False
         self.app.engine.post("aircraft_source", name)
         if not self.app.headless:
             try:
@@ -1415,7 +1412,10 @@ class AircraftSearchPanel(ListPanel):
         view.select_min = 1 if self.items else 0
         view.selected = next((i for i, row in enumerate(self.items, 1) if row["hex"] == address),
                              view.select_min)
-        view.lines = [(aircraft_view.search_prompt(self.query, view.width - 4), theme.OVERLAY_TITLE)]
+        radio = aircraft_sources.SOURCES[app._aircraft_view_source()]
+        prompt = aircraft_view.search_prompt(self.query, view.width - 4,
+                                             registration_only=radio.registration_only)
+        view.lines = [(prompt, theme.OVERLAY_TITLE)]
         if self.items:
             view.lines.extend(self.items)
         elif self.saved_only and app.aircraft_watch.error:
@@ -1496,7 +1496,8 @@ class AircraftSearchPanel(ListPanel):
         if current is None:
             app.say("No recent report for " + address)
             return
-        if not aircraft_view.select_rows([current], filter_mode=app._aircraft_filter,
+        _, mode = app._aircraft_ordering()
+        if not aircraft_view.select_rows([current], filter_mode=mode,
                                          watched=app.aircraft_watch.addresses):
             app._aircraft_filter = "all"
             app.say("Showing all aircraft")

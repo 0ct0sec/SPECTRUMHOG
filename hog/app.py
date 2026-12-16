@@ -992,13 +992,14 @@ class App(WorkspaceViews):
         # pending mode acknowledgements. Capture every label from one snapshot.
         with self.lock:
             s = actions.Snapshot.from_state(self.state, spectrum_style=self.spectrum_style,
+                                           aircraft_source=self._aircraft_view_source(),
                                            labels=self.show_labels, map_mode=self._aircraft_map_mode,
                                            altitude_colours=self._aircraft_altitude_colours,
                                            coverage=self._aircraft_coverage)
         hf_bypass = aio_direct_sampling(s.mode, s.centre_mhz, s.radio_caps)
         signature = (s.profile.key, s.mode, s.band, s.paused, s.muted, s.peak_hold, s.recording, s.denoise,
                      s.continuous, s.gain is None, s.bandwidth, hf_bypass, s.ble_hop, s.spectrum_style,
-                     s.labels, s.map_mode, s.altitude_colours, s.coverage, s.wifi_enabled,
+                     s.labels, s.aircraft_source, s.map_mode, s.altitude_colours, s.coverage, s.wifi_enabled,
                      bool(s.survey_channel), s.trigger_db is not None)
         if signature != self._feature_signature:
             self._feature_catalogue = navigation.feature_groups(
@@ -1182,15 +1183,14 @@ class App(WorkspaceViews):
         retained = audiorec.duration_text(buffer_seconds) + "/5:00" if buffering else "off"
         playback = "LIVE" if replay_seconds is None else "REPLAY -" + audiorec.duration_text(replay_seconds)
         if columns >= 80:
-            panel.title = "AIRBAND LISTEN / ADS-B PAUSED | %s | BUF %s" % (playback, retained)
+            panel.title = "AIRBAND LISTEN / %s PAUSED | %s | BUF %s" % (radio.label, playback, retained)
         elif wide:
-            panel.title = "%s | BUF %s | ADS-B PAUSED" % (playback, retained)
+            panel.title = "%s | BUF %s | %s PAUSED" % (playback, retained, radio.label)
         else:
             # Six body rows must still fit at 40x12. Keep the buffer amount
             # and replay state in the title instead of hiding a scan result.
-            panel.title = "%s %s | ADS-B PAUSED" % (
-                "LIVE" if replay_seconds is None else "REPLAY", retained if buffering else "BUF off")
-        panel.title = panel.title.replace("ADS-B", radio.label)
+            panel.title = "%s %s | %s PAUSED" % (
+                "LIVE" if replay_seconds is None else "REPLAY", retained if buffering else "BUF off", radio.label)
         scan_label = "SPEECH" if speech_scan else "SCAN"
         now = time.monotonic()
         current = (connected and not paused and listening and measured_at > 0
@@ -1655,16 +1655,40 @@ class App(WorkspaceViews):
             self._aircraft_filter = "all"
         self.say(("Watching " if watching else "Stopped watching ") + address, status=True)
 
+    def _aircraft_view_source(self, live=None, *, owner="main"):
+        """List controls follow the displayed recording. Listening always resumes the live tuner."""
+        if owner != "airband" and self._aircraft_replay_at is not None:
+            snapshot = self._aircraft_history.frame(self._aircraft_replay_at).snapshot
+            if snapshot is not None:
+                return snapshot.source
+        return live if live is not None else self.state.aircraft_source
+
+    def _aircraft_ordering(self, radio=None):
+        # Leave the operator's position-based preferences intact while
+        # displaying registration-only reports, including during rewind.
+        radio = radio or aircraft_sources.SOURCES[self._aircraft_view_source()]
+        sort, mode = self._aircraft_sort, self._aircraft_filter
+        if radio.registration_only:
+            if sort not in aircraft_view.ACARS_SORT_MODES:
+                sort = "address"
+            if mode not in aircraft_view.ACARS_FILTER_MODES:
+                mode = "all"
+        return sort, mode
+
     def _aircraft_rows(self, *, filtered=True):
         with self.lock:
             snapshot = self.state.aircraft_snapshot
+            source = self.state.aircraft_source
         receiver, _ = self._aircraft_receiver()
         at = None
         if self._aircraft_replay_at is not None:
             frame = self._aircraft_history.frame(self._aircraft_replay_at)
             snapshot, receiver, at = frame.snapshot, frame.receiver, frame.at
-        return aircraft_view.rows(snapshot, at, receiver=receiver, sort=self._aircraft_sort,
-                                  filter_mode=self._aircraft_filter if filtered else "all",
+            if snapshot is not None:
+                source = snapshot.source
+        sort, mode = self._aircraft_ordering(aircraft_sources.SOURCES[source])
+        return aircraft_view.rows(snapshot, at, receiver=receiver, sort=sort,
+                                  filter_mode=mode if filtered else "all",
                                   watched=self.aircraft_watch.addresses)
 
     def _aircraft_receiver(self, now=None):
@@ -1851,8 +1875,6 @@ class App(WorkspaceViews):
                        receiver=None, listening=False, comms_mhz=None, scanning=False, source="1090"):
         now = time.monotonic()
         receiver, receiver_label, receiver_expires_at = self._aircraft_reference(now)
-        if receiver is not None and self._aircraft_map_mode is None and not source.startswith("acars"):
-            self._aircraft_map_mode = True
         live_available = (connected and not paused and not decoder_error and not listening
                           and aircraft_view.source_is_fresh(snapshot, now))
         self._aircraft_history.observe(snapshot, now=now, receiver=receiver,
@@ -1876,22 +1898,26 @@ class App(WorkspaceViews):
                 frame = self._aircraft_history.frame(self._aircraft_replay_at)
                 snapshot, receiver, receiver_label, at = frame.snapshot, frame.receiver, frame.receiver_label, frame.at
         radio = aircraft_sources.SOURCES[snapshot.source if replay and snapshot else source]
+        if receiver is not None and self._aircraft_map_mode is None and not radio.registration_only:
+            self._aircraft_map_mode = True
+        sort, filter_mode = self._aircraft_ordering(radio)
         all_rows = aircraft_view.rows(snapshot, at, receiver=receiver)
         watched = self.aircraft_watch.addresses
-        rows = aircraft_view.select_rows(all_rows, sort=self._aircraft_sort,
-                                         filter_mode=self._aircraft_filter, watched=watched)
+        rows = aircraft_view.select_rows(all_rows, sort=sort, filter_mode=filter_mode, watched=watched)
         self._select_aircraft(rows)
         fresh = aircraft_view.source_is_fresh(snapshot, at)
         available = frame.available if replay else live_available
         rate = None if replay else live_rate
         self._observe_live_aircraft(None if replay else all_rows, live_snapshot, now, live_available, live_rate)
         messages = snapshot.messages if snapshot is not None else 0
-        count = str(len(rows)) if self._aircraft_filter == "all" else "%d/%d" % (len(rows), len(all_rows))
-        summary = "%s aircraft | %d messages" % (count, messages)
+        count = str(len(rows)) if filter_mode == "all" else "%d/%d" % (len(rows), len(all_rows))
+        summary = "%s aircraft | %d message%s" % (count, messages, "" if messages == 1 else "s")
         rate_text = "--" if rate is None else "%.1f" % rate
         if w >= 72:
-            positioned = sum("lat" in row and "lon" in row for row in all_rows)
-            summary += " | %s msg/s | %d positioned" % (rate_text, positioned)
+            summary += " | %s msg/s" % rate_text
+            if not radio.registration_only:
+                positioned = sum("lat" in row and "lon" in row for row in all_rows)
+                summary += " | %d positioned" % positioned
         if snapshot and snapshot.modeac:
             activity = " | A/C %d" % snapshot.modeac
             if len(summary + activity) <= w - 2:
@@ -1955,7 +1981,7 @@ class App(WorkspaceViews):
         self.scr.put(x + 1, y + 1, fit_clauses(clean_text(status, 240), w - 2), theme.YELLOW, maxw=w - 2)
         empty_lines = ()
         if not rows:
-            if available and all_rows and self._aircraft_filter == "watched":
+            if available and all_rows and filter_mode == "watched":
                 empty, hint = "No watched aircraft here.", "f shows all, F then Tab lists saved."
             elif replay:
                 empty = "No aircraft at this replay time." if available else "Recorded reception gap."
@@ -1979,7 +2005,7 @@ class App(WorkspaceViews):
                 if snapshot.modeac:
                     hint = "Mode A/C replies %d  S details" % snapshot.modeac
             empty_lines = (empty, hint)
-        if self._aircraft_map_mode:
+        if self._aircraft_map_mode and not radio.registration_only:
             map_status = status if replay or not available else receiver_label + " | " + status
             if not replay and receiver is None and not decoder_error:
                 map_status = receiver_label + " | " + status
@@ -1994,14 +2020,14 @@ class App(WorkspaceViews):
                 selected=self._aircraft_selected, radius_nm=self._aircraft_range,
                 trails=trails, available=available, watched=watched,
                 receiver_label=receiver_label, labels=self.show_labels,
-                sort=self._aircraft_sort, filter_mode=self._aircraft_filter, replay=replay,
+                sort=sort, filter_mode=filter_mode, replay=replay,
                 empty_lines=empty_lines, altitude_colours=self._aircraft_altitude_colours,
                 coverage=self._aircraft_stats.coverage() if self._aircraft_coverage else None)
             self._draw_aircraft_timeline(x + 1, y + h - 1, w - 2, now)
             return
         header = aircraft_view.table_header(w - 2, receiver=receiver is not None)
-        if radio.label == "ACARS":
-            header = aircraft_view.acars_line()
+        if radio.registration_only:
+            header = aircraft_view.acars_line(width=w - 2)
         elif radio.label in ("Glider", "P3I"):
             header = header.replace("ICAO", "ID  ")
         self.scr.put(x + 1, y + 2, header, theme.LABEL, maxw=w - 2)
@@ -2031,12 +2057,13 @@ class App(WorkspaceViews):
             if selected:
                 self.scr.fill(x + 1, y + 3 + i, w - 2, 1, " ", fg, bg)
                 self.scr.put(x, y + 3 + i, ">", fg, bg, True)
-            text = (aircraft_view.acars_line(row) if radio.label == "ACARS" else
+            text = (aircraft_view.acars_line(row, w - 2) if radio.registration_only else
                     aircraft_view.table_row(row, w - 2, receiver=receiver is not None))
             self.scr.put(x + 1, y + 3 + i, text, fg, bg, maxw=w - 2)
             if row["hex"] in watched:
                 self.scr.put(x + 8, y + 3 + i, "*", fg, bg, True)
-        footer = "s:%s f:%s" % (self._aircraft_sort, self._aircraft_filter)
+        sort_label = "reg" if radio.registration_only and sort == "address" else sort
+        footer = "s:%s f:%s" % (sort_label, filter_mode)
         if rows and len(rows) > visible:
             footer = "%d/%d | %s" % (index + 1, len(rows), footer)
         for hint in ("F find", "* watch"):
@@ -2652,6 +2679,7 @@ class App(WorkspaceViews):
             keys = ui_controls.context_keys(
                 profile.key, mode, spectrum_style=self.spectrum_style, show_spectrum=show_spectrum,
                 airband=self.overlay is not None and self.overlay_kind == "airband",
+                aircraft_source=self._aircraft_view_source(aircraft_source, owner=self.overlay_kind),
                 map_mode=self._aircraft_map_mode, width=scr.w, paused=paused,
                 muted=fm_muted, ble_hop=ble_hop, continuous=continuous, recording=recording,
                 wifi_enabled=wifi_enabled, receiver_profiles=receiver_profiles, profile=profile,

@@ -202,7 +202,7 @@ def aio_filter_diagnostics(mode, selected, *, bypass=False):
 def aio_filter_detail(mode, selected, *, bypass=False):
     """What b will do. The reference has no selected step, so it states the rule."""
     if mode == "ADSB":
-        return "Ignored during ADS-B. Decoding and the airband scan stay on the sample-rate filter."
+        return "Aircraft decoding and the airband scan stay on the sample-rate filter."
     programmed = aio_programmed_bandwidth(mode, selected)
     if bypass:
         if not selected:

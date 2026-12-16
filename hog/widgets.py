@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 0ct0 <0ct0sec@users.noreply.github.com>
-"""Drawing routines for the SPECTRUMHOG screen: spectrum bars with eighth-block
-resolution, a half-block waterfall, DOS-style overlays, menu and status bars."""
+"""Spectrum and waterfall in pixels or blocks, overlays, menu and status bars."""
 from __future__ import annotations
 
 import math
@@ -84,9 +83,8 @@ def _resample_rows(clean, width):
     return out
 
 
-def _pixel_trace(raster, values, lo_db, span, color, stroke, *, fill=False):
-    """Stroke bin centres and fill up to the same interpolated edge."""
-    height, width = raster.levels.shape
+def _pixel_runs(values, width):
+    """Yield the same finite runs and bin centres for a trace and its history."""
     if not len(values):
         return
     levels = np.asarray(values, dtype=float)
@@ -96,15 +94,11 @@ def _pixel_trace(raster, values, lo_db, span, color, stroke, *, fill=False):
         starts = np.rint(np.arange(width) * len(levels) / width).astype(np.intp)
         levels = np.fmax.reduceat(np.where(np.isfinite(levels), levels, np.nan), starts)
     pitch = width / len(levels)
-    if fill:
-        rows = np.arange(height)[:, None]
-        heat = 1 + np.rint((1 - rows / (height - 1)) * (len(theme.WATERFALL) - 1)).astype(np.uint8)
 
     # Split before grouping so a gap as narrow as one pixel stays clear.
     # Give a noisy trace three pixels per vertex. Each source bin contributes
     # to one maximum, so a peak on a group boundary does not get a flat top.
     edges = np.flatnonzero(np.diff(np.isfinite(levels), prepend=False, append=False))
-    segments = []
     for start, stop in edges.reshape(-1, 2):
         left, right = round(start * pitch), round(stop * pitch)
         samples = levels[start:stop]
@@ -113,6 +107,27 @@ def _pixel_trace(raster, values, lo_db, span, color, stroke, *, fill=False):
             starts = np.rint(np.arange(count) * len(samples) / count).astype(np.intp)
             samples = np.maximum.reduceat(samples, starts)
         xs = left + (np.arange(count) + .5) * (right - left) / count
+        yield left, right, xs, samples
+
+
+def _heat_inks(levels):
+    """Map normalised levels to the Sixel palette. Zero is transparent."""
+    return 1 + np.rint(levels * (len(theme.WATERFALL) - 1)).astype(np.uint8)
+
+
+def heat_scale(height):
+    """Vertical colour ramp shared by the trace fill and the waterfall key."""
+    return _heat_inks(1 - np.arange(height)[:, None] / (height - 1))
+
+
+def _pixel_trace(raster, values, lo_db, span, color, stroke, *, fill=False):
+    """Stroke bin centres and fill up to the same interpolated edge."""
+    height, width = raster.levels.shape
+    if fill:
+        rows = np.arange(height)[:, None]
+        heat = heat_scale(height)
+    segments = []
+    for left, right, xs, samples in _pixel_runs(values, width):
         ys = .5 + (1 - np.clip((samples - lo_db) / span, 0, 1)) * (height - 1)
         if fill:
             edge = np.interp(np.arange(left, right) + .5, xs, ys)
@@ -398,8 +413,23 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
             scr.cell(plot_x + plot_w - 1, axis_y, "▶", theme.CURSOR, None, True)
 
 
+@lru_cache(maxsize=128)
+def _waterfall_row(width, source):
+    """Cache by projected width and immutable bin values, independent of ring wrap."""
+    row = np.full(width, np.nan)
+    centres = np.arange(width) + .5
+    for left, right, xs, samples in _pixel_runs(np.frombuffer(source, dtype=float), width):
+        if len(samples) == 1:
+            row[left:right] = samples[0]
+        else:
+            row[left:right] = np.interp(centres[left:right], xs, samples)
+            # A peak between pixel centres must still reach its full colour.
+            row[xs.astype(np.intp)] = samples
+    return row
+
+
 class Waterfall:
-    """Ring of rows (per-column dB). Two rows per screen line via half blocks."""
+    """Ring of timestamped source rows, resampled only for display."""
 
     def __init__(self, width: int, depth: int = 400):
         self.width = width
@@ -457,9 +487,22 @@ class Waterfall:
         keep = (now - times >= 0) & (now - times <= window_s)
         return self.rows[index[keep]], times[keep]
 
+    def _pixels(self, width, count, lo_db, span):
+        """Interpolate along frequency only. Each stripe is a real acquisition."""
+        # Clip before interpolation, just as the trace does. Advanced indexing
+        # gives us a private copy and infinities must remain gaps when clipped.
+        sources = self.rows[self._newest(count)]
+        sources[~np.isfinite(sources)] = np.nan
+        np.clip(sources, lo_db, lo_db + span, out=sources)
+        rows = np.array([_waterfall_row(width, source.tobytes()) for source in sources])
+        rows[np.isnan(rows)] = lo_db
+        rows -= lo_db
+        rows /= span
+        return _heat_inks(rows)
+
     def draw(self, scr: Screen, x: int, y: int, w: int, h: int, lo_db: float, hi_db: float,
              columns: Optional[np.ndarray] = None):
-        """Paint the newest rows, two per screen line.
+        """Paint newest first and return the oldest sample index on each line.
 
         A row is resampled to the width, unless ``columns`` (length ``w``)
         names the stored column each screen column shows; -1 leaves a column
@@ -467,19 +510,33 @@ class Waterfall:
         the stored row and to give every channel the same whole cells.
         """
         if w <= 0 or h <= 0 or x >= scr.w or y >= scr.h or x + w <= 0 or y + h <= 0:
-            return
+            return []
         lut = theme.WATERFALL
         n = len(lut) - 1
         if not (math.isfinite(lo_db) and math.isfinite(hi_db) and hi_db > lo_db):
             lo_db, hi_db = -70.0, 0.0
         span = hi_db - lo_db
         floor = lut[0]
+        if columns is None and self.count and scr.sixel and scr.cell_px and scr.cell_px[1] >= 2:
+            cw, ch = scr.cell_px
+            # Two sweeps per Sixel band. Scrolling by two sweeps lets the
+            # encoder reuse the intervening bands, even across cell edges.
+            pitch = min(sixel.BAND // 2, ch // 2)
+            samples = np.arange(min(h * ch, self.count * pitch)) // pitch
+            inks = self._pixels(w * cw, samples[-1] + 1, lo_db, span)
+            raster = graphics.Raster(w * cw, h * ch, lut)
+            raster.levels[:len(samples)] = inks[samples]
+            scr.fill(x, y, w, h, " ", floor, floor)
+            if raster.draw(scr, x, y, scr.cell_px):
+                return [int(samples[start:start + ch][-1]) for start in range(0, len(samples), ch)]
+
+        # Half blocks keep two sweeps per line, including channel maps.
         first, stop = max(0, -y), min(h, scr.h - y)
         filled = max(first, min(stop, (self.count + 1) // 2))
         if filled < stop:
             scr.fill(x, y + filled, w, stop - filled, " ", floor, floor)
         if filled == first:
-            return
+            return []
 
         # Advanced indexing copies only visible rows, newest first. It is
         # safe to clean and scale this batch without touching the ring.
@@ -506,6 +563,7 @@ class Waterfall:
             top, bottom = indices[line * 2:line * 2 + 2]
             row = scr.cells[y + first + line]
             row[x + left:x + right] = [("▀", lut[a], lut[b], False) for a, b in zip(top, bottom)]
+        return [min(2 * line + 1, self.count - 1) for line in range(filled)]
 
 
 def draw_receiver_frame(scr, title, state, activity="", highlight=False):

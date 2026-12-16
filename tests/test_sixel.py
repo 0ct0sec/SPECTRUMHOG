@@ -85,6 +85,22 @@ class EncoderTests(unittest.TestCase):
         self.assertEqual(decode(payload)[0], {(x, y): 1 for x in range(2, 30) for y in range(6)})
         self.assertNotIn("-", payload)
 
+    def test_scrolling_reuses_indices_but_respects_palette_and_band_shape(self):
+        palette = [(255, 0, 0), (0, 255, 0)]
+        stripe = np.array([1, 2, 0, 2, 1, 0], dtype=np.uint8)
+        first = np.tile(stripe, (6, 1))
+        second = np.roll(first, 1, axis=1)
+        sixel.encode(np.vstack((first, second)), palette)
+        with unittest.mock.patch.object(sixel, "_runs", wraps=sixel._runs) as runs:
+            levels, _, inks, _ = decode(sixel.encode(second, palette[::-1]))
+        runs.assert_not_called()
+        self.assertEqual(inks[1], (0, 100, 0))
+        self.assertEqual(levels[2, 5], 2)
+        self.assertNotIn((2, 5), decode(sixel.encode(second, palette[:1]))[0])
+        wide, size, _, _ = decode(sixel.encode(second.reshape(3, 12), palette))
+        self.assertEqual(size, (12, 3))
+        self.assertEqual(wide[8, 2], 2)
+
     def test_sparse_large_palette_keeps_empty_and_partial_bands(self):
         image = np.zeros((20, 31), dtype=np.uint8)
         image[0, :8] = 255

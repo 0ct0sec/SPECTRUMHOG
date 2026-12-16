@@ -8,7 +8,8 @@ import numpy as np
 
 from hog import graphics, sixel, theme
 from hog.screen import Screen
-from hog.widgets import _pixel_spectrum, draw_spectrum
+from hog.spectrum_view import draw_scale
+from hog.widgets import Waterfall, _pixel_spectrum, draw_spectrum
 
 
 class FlatSpectrumTests(unittest.TestCase):
@@ -29,6 +30,11 @@ class FlatSpectrumTests(unittest.TestCase):
         self.assertEqual(pixels[20, 43], trace)
         self.assertFalse(pixels[:40, 40].any())
         self.assertTrue(pixels[70:, 37].all())
+        history = Waterfall(len(values))
+        history.push(values)
+        row = history._pixels(96, 1, -80, 80)[0]
+        for column, db in ((37, -10), (40, -75), (43, -20)):
+            self.assertEqual(row[column], 1 + round((1 + db / 80) * (len(theme.WATERFALL) - 1)))
         np.testing.assert_array_equal(values, source)
 
     def test_fill_follows_the_interpolated_outline_in_each_theme(self):
@@ -57,6 +63,11 @@ class FlatSpectrumTests(unittest.TestCase):
         self.assertTrue(raster.levels[30, 21:].all())
         self.assertFalse(self.raster([np.nan, np.inf, -np.inf]).levels.any())
 
+        history = Waterfall(len(values))
+        history.push(values)
+        row = history._pixels(96, 1, -80, 80)[0]
+        np.testing.assert_array_equal(row[17:20], [1, 1 + round(.875 * (len(theme.WATERFALL) - 1)), 1])
+
     def test_grid_trigger_and_subcell_guides_use_the_displayed_span(self):
         raster = self.raster([-70], cursor=1, reference=0.95, trigger=-33)
         pixels = raster.levels
@@ -76,6 +87,75 @@ class FlatSpectrumTests(unittest.TestCase):
         scr.sixel = native
         scr.cell_px = (8, 16)
         return scr
+
+    def test_waterfall_and_key_match_the_trace_heat_in_each_theme(self):
+        self.addCleanup(theme.apply, theme.current)
+        history = Waterfall(2)
+        # Both endpoints clip before interpolation, as they do on the trace.
+        history.push(np.array([-160., 10.]))
+        for name in theme.NAMES:
+            with self.subTest(theme=name):
+                theme.apply(name)
+                scr = self.screen()
+                scr.cell_px = (9, 9)
+                with patch.object(sixel, "encode", wraps=sixel.encode) as encode:
+                    history.draw(scr, 2, 1, 9, 9, -80, 0)
+                    draw_scale(scr, 12, 1, 9)
+                (rows, palette), (key, scale) = [call.args for call in encode.call_args_list]
+                self.assertEqual(palette, tuple(theme.WATERFALL))
+                self.assertEqual(scale, palette)
+                # The two bin centres straddle the midpoint at pixel 40.
+                self.assertEqual(rows[0, 40], 1 + round(.5 * (len(palette) - 1)))
+                self.assertEqual(rows[0, 0], 1)
+                self.assertEqual(rows[0, -1], len(palette))
+                self.assertTrue((rows[:3] == rows[0]).all())
+                self.assertFalse(rows[3:].any())
+                trace = self.raster([0]).levels
+                np.testing.assert_array_equal(key[4:81, 0], trace[4:, 0])
+                self.assertEqual(key[0, 0], len(palette))
+                self.assertEqual(key[40, 0], rows[0, 40])
+                self.assertIn("HI", scr.dump_text())
+                self.assertIn("LO", scr.dump_text())
+
+    def test_history_scroll_wrap_resize_and_mask_preserve_real_rows(self):
+        history = Waterfall(1, depth=10)
+        for i in range(13):
+            history.push(np.array([float(i)]), timestamp=100 + i)
+        before = history.rows.copy()
+        scr = self.screen()
+        with patch.object(sixel, "encode", wraps=sixel.encode) as encode:
+            oldest = history.draw(scr, 1, 1, 8, 3, 0, 12)
+            self.assertEqual(oldest, [5, 9])
+            rows, _ = encode.call_args.args
+            expected = 1 + np.rint(np.arange(12, 2, -1) / 12 * (len(theme.WATERFALL) - 1))
+            np.testing.assert_array_equal(rows[:, 0], np.repeat(expected, 3))
+            scr.put(2, 1, "menu")
+            scr.flush()
+            masked, _ = encode.call_args.args
+            self.assertFalse(masked[:16, 8:40].any())
+            np.testing.assert_array_equal(masked[16:], rows[16:])
+            scr.clear()
+            scr.cell_px = (10, 22)
+            self.assertEqual(history.draw(scr, 1, 1, 8, 1, 0, 24), [7])
+            resized, _ = encode.call_args.args
+            self.assertEqual(resized.shape, (24, 80))
+            self.assertEqual(resized[0, 0], 1 + round(.5 * (len(theme.WATERFALL) - 1)))
+            self.assertFalse(resized[22:].any())
+        np.testing.assert_array_equal(history.rows, before)
+        self.assertEqual(history.age_at(7, 112), 7)
+
+    def test_waterfall_keeps_half_blocks_when_pixels_are_unavailable_or_channels_mapped(self):
+        history = Waterfall(3)
+        for i in range(12):
+            history.push(np.array([-70., -50., -i]))
+        for pixels, columns in ((None, None), ((8, 16), None), ((8, 16), [2, -1, 1])):
+            scr, text = self.screen(), self.screen(False)
+            scr.cell_px = pixels
+            with patch.object(scr, "image", return_value=False) as image:
+                for screen in (scr, text):
+                    self.assertEqual(history.draw(screen, 1, 1, 3, 3, -80, 0, columns), [1, 3, 5])
+            self.assertEqual(image.called, bool(pixels and columns is None))
+            self.assertEqual(scr.cells, text.cells)
 
     def test_labels_leave_a_held_peak_intact_and_encode_only_once(self):
         for native in (True, False):

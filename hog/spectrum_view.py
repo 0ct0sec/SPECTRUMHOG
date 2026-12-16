@@ -8,7 +8,7 @@ import time
 import numpy as np
 
 from . import graphics, measure, theme
-from .widgets import Waterfall, axis_ticks, fmt_delta, fmt_mhz, resample_max
+from .widgets import Waterfall, axis_ticks, fmt_delta, fmt_mhz, heat_scale, resample_max
 
 _SUBCOLS, _SUBROWS = 2, 3
 _HISTORY_ROWS = 64
@@ -44,15 +44,21 @@ def draw_peak(scr, data, f0, f1, measurement, unit, width):
         x += len(text) + 3
 
 
-def draw_scale(scr, x, y, height):
-    """A two-samples-per-cell key for the adjacent waterfall."""
+def draw_scale(scr, x, y, height, *, pixels=True):
+    """Keep the text key until there is history to draw in pixels."""
+    scr.put(x + 1, y, "HI", theme.LABEL)
+    scr.put(x + 1, y + height - 1, "LO", theme.LABEL)
+    if pixels and scr.sixel and scr.cell_px:
+        cw, ch = scr.cell_px
+        raster = graphics.Raster(cw, ch * height, theme.WATERFALL)
+        raster.levels[:] = heat_scale(ch * height)
+        if raster.draw(scr, x, y, scr.cell_px):
+            return
     last = len(theme.WATERFALL) - 1
     for row in range(height):
         top, bottom = (theme.WATERFALL[round(last * (1 - i / (2 * height - 1)))]
                        for i in (row * 2, row * 2 + 1))
         scr.cell(x, y + row, "▀", top, bottom)
-    scr.put(x + 1, y, "HI", theme.LABEL)
-    scr.put(x + 1, y + height - 1, "LO", theme.LABEL)
 
 
 class TraceReview:

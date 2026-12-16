@@ -786,8 +786,8 @@ mode, tuning, gain, filter or acquisition settings clears the trigger.
 
 ![C5 demo stopped at a −25 dB threshold with the latest of 32 traces selected](warhog-triggered.png)
 
-In this demo the cursor at 2437 MHz reads −62 dB. The trigger fired
-because a bin at 2406.023438 MHz reached −15.17 dB, above the −25 dB
+In this demo the cursor at 2437 MHz reads −63 dB. The trigger fired
+because a bin at 2405.085938 MHz reached −18.46 dB, above the −25 dB
 threshold. The trigger watches the whole trace. The small `pk` beside
 the cursor reading shows the maximum held at that cursor frequency.
 
@@ -821,11 +821,17 @@ The title shows the band or tuned frequency. On a wide screen `SWEEP` or
 axis below them. The `HI` to `LO` strip, when it fits, shows the colour
 scale. Click or drag inside the plot to tune.
 
-In Foot and other Sixel terminals, the filled trace can resolve several
-peaks within one character. The waterfall below still shows the strongest
-bin in each character column. A narrow signal can therefore look wider
-in the waterfall. Press `p` to toggle the thin peak-hold line. It shows
-how high each part of the spectrum has reached, even after a burst ends.
+In Foot and other Sixel terminals that report cell size, the trace and
+waterfall can resolve several peaks within one character. They use the
+same frequency positions and dB colour scale. Read a waterfall colour
+against the fill at that height on the trace or the `HI` to `LO` strip.
+
+The newest waterfall row is at the top. Each three-pixel stripe holds
+the strongest levels received during that interval, so a burst can remain
+visible after the live trace drops. The times on the left follow the
+actual acquisitions. In text mode, each column keeps its strongest bin
+and each line shows two rows of history. Press `p` to toggle the thin
+peak-hold line above the waterfall.
 
 `PEAK` gives the centre and level of the strongest finite bin in the displayed
 trace. In PANORAMA, move the cursor off that peak. The reading beside

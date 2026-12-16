@@ -7,6 +7,7 @@ sixel graphics at the cursor. Index 0 is left unpainted, so whatever the
 cells underneath show stays visible around the shape.
 """
 import re
+from functools import lru_cache
 
 import numpy as np
 
@@ -35,30 +36,30 @@ def encode(levels, palette):
     out = [ESC + 'P0;1;0q"1;1;%d;%d' % (width, height)]
     for i, (r, g, b) in enumerate(palette, 1):
         out.append("#%d;2;%d;%d;%d" % (i, round(r * 100 / 255), round(g * 100 / 255), round(b * 100 / 255)))
-    columns = np.arange(width)
-    planes = None
-    row_bits = (1 << np.arange(BAND, dtype=np.uint8))[:, None]
-    for top in range(0, height, BAND):
-        band = levels[top:top + BAND]
-        # Large plots share a palette across many traces, but each band
-        # usually paints only a small part of it. Count inks without sorting.
-        inks = np.flatnonzero(np.bincount(band.ravel(), minlength=256)[1:len(palette) + 1]) + 1
-        if len(inks) > len(band):
-            # Pack every colour in six passes, instead of rescanning the band
-            # for each ink. Column indices are unique within each source row.
-            if planes is None:
-                planes = np.empty((256, width), dtype=np.uint8)
-            planes.fill(0)
-            for dy, row in enumerate(band):
-                planes[row, columns] |= 1 << dy
-        for i in inks:
-            bits = (planes[i] if len(inks) > len(band) else
-                    np.bitwise_or.reduce((band == i) * row_bits[:len(band)], axis=0))
-            out.append("#%d%s$" % (i, _runs(bits)))
-        if top + BAND < height:
-            out.append("-")
+    out.append("-".join(_band(levels[top:top + BAND].tobytes(), width, len(palette))
+                        for top in range(0, height, BAND)))
     out.append(ESC + "\\")
     return "".join(out)
+
+
+@lru_cache(maxsize=256)
+def _band(data, width, colours):
+    """Reuse unchanged bands as the waterfall scrolls. Inks are palette indices."""
+    if not width:
+        return ""
+    band = np.frombuffer(data, dtype=np.uint8).reshape(-1, width)
+    inks = np.flatnonzero(np.bincount(band.ravel(), minlength=256)[1:colours + 1]) + 1
+    if len(inks) > len(band):
+        # Pack every colour in six passes, instead of rescanning the band
+        # for each ink. Column indices are unique within each source row.
+        columns = np.arange(width)
+        planes = np.zeros((int(band.max()) + 1, width), dtype=np.uint8)
+        for dy, row in enumerate(band):
+            planes[row, columns] |= 1 << dy
+        return "".join("#%d%s$" % (i, _runs(planes[i])) for i in inks)
+    row_bits = (1 << np.arange(len(band), dtype=np.uint8))[:, None]
+    return "".join("#%d%s$" % (i, _runs(np.bitwise_or.reduce((band == i) * row_bits, axis=0)))
+                   for i in inks)
 
 
 def _runs(bits):

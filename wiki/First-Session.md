@@ -1,21 +1,40 @@
-# First session: no radio required
+# First session
 
-[Home](Home.md) · [The bench](The-Bench.md) · [Reading the evidence](Reading-the-Evidence.md)
+[Field guide](Home.md) · [Operator manual](../docs/operator-manual.md#quick-start)
 
-Start here if you want to understand the display rather than debug a USB cable. The demo is synthetic. It does not need a receiver or a live capture.
+## Start without a radio
 
-On Debian with Python 3.11 or later, from the checkout:
+With the [Debian package](../README.md#install-the-debian-package)
+installed, run `spectrumhog --demo`. From the checkout on Debian with
+Python 3.11 or later, run the following at the repository root.
 
 ```sh
-sudo apt install python3-numpy python3-serial
+sudo apt install python3-numpy \
+    python3-serial
 /usr/bin/python3 -m hog --demo
 ```
 
-1. Let a few synthetic sweeps accumulate. The trace shows the current levels; the waterfall shows how they changed over time.
-2. Press `V` to compare flat and isometric history. You're looking at two views of the same observations, not two independent measurements.
-3. Press `s` to freeze the peak list, select a row, and press `i` to inspect its evidence. A label ending in `?` is a hypothesis.
-4. Use `h` for context help and `F10` to exit.
+The demo makes up the signals. If the waterfall moves, the display
+works. The USB cable has yet to give evidence.
 
-![Synthetic panorama showing a trace above a waterfall](../docs/warhog-sweep.png)
+## Read one sweep
 
-The demo proves the display is running. It does not prove a USB receiver is present or an antenna is hearing anything. See the [README quick start](../README.md#quick-start) for the Debian package path.
+![Synthetic 2.4 GHz panorama with a trace above the waterfall and a peak readout below](../docs/warhog-sweep.png)
+
+**Two readings, one sweep.** In this frame the yellow cursor sits at
+2437 MHz, where the trace reads −13 dB. The `PEAK` line at the bottom
+reports −9.73 dB at 2432.890625 MHz. Move the cursor with Left or Right
+and watch which reading follows it.
+
+1. **Look down.** A stripe in the waterfall shows what happened at that
+   frequency over time. The newest row sits at the top.
+2. **Press `V`.** In the [isometric view](../docs/operator-manual.md#flat-and-isometric-views)
+   the newest trace sits at the front. Press `V` again to switch back.
+3. **Check a label.** Press `s` to freeze the peak list, pick a row with
+   Up/Down and press `i` to see the evidence.
+
+Esc backs out one panel at a time. Press `h` for help or `F10` to quit.
+
+---
+
+[The bench →](The-Bench.md) · [Skip to the evidence](Reading-the-Evidence.md)

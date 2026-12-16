@@ -1,16 +1,28 @@
-# SPECTRUMHOG / Bench notes
+<div align="center">
 
-![SPECTRUMHOG cover, with the original three-eyed hog and an illustrative spectrum trace](../docs/media/spectrumhog-cover.svg)
+<img src="../docs/logo.svg" width="116" alt="The three-eyed SPECTRUMHOG sitting in the lotus position">
+
+# SPECTRUMHOG field guide
+
+[README](../README.md) · [Operator manual](../docs/operator-manual.md) · [Keyboard reference](../README.md#keyboard-reference)
+
+</div>
 
 The pig has three eyes. The spectrum still gets a question mark.
 
-**SPECTRUMHOG** is a terminal spectrum analyser and radio workbench for the ClockworkPi uConsole and compatible Debian systems. This wiki is the short route through the project; the [illustrated operator manual](../docs/operator-manual.md) remains the reference for the application.
+Start with a synthetic signal on the uConsole or a Debian machine.
+By the time you plug in a receiver, you'll know which number follows
+the cursor and which one belongs to the loudest bin.
 
-| Start here | What you'll learn |
-| --- | --- |
-| [First session](First-Session.md) | Run the synthetic demo and see a peak before attaching hardware. |
-| [The bench](The-Bench.md) | Match the observation to the receiver that can supply it. |
-| [Reading the evidence](Reading-the-Evidence.md) | Tell a trace from a hypothesis, and a hypothesis from a decoded result. |
-| [Troubleshooting and support](Troubleshooting-and-Support.md) | Narrow the fault, file a useful report, and support the project if you like. |
+## In this guide
 
-[Repository](../README.md) · [License](../LICENSE) · [Project credits](../NOTICE)
+1. **[First session](First-Session.md)** —
+   Start the demo, read the waterfall and open a peak's evidence panel.
+2. **[The bench](The-Bench.md)** —
+   Pick a receiver for the job and check what it can measure.
+3. **[Reading the evidence](Reading-the-Evidence.md)** —
+   Find out why a peak 320 kHz off centre still gets labelled `Zigbee?`.
+4. **[Troubleshooting and support](Troubleshooting-and-Support.md)** —
+   Separate a display problem from a missing receiver or a quiet band.
+
+[Licence](../LICENSE) · [Project credits](../NOTICE) · [Buy 0ct0 a coffee](https://buymeacoffee.com/0ct0)

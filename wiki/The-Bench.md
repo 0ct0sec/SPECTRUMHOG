@@ -1,14 +1,34 @@
-# The bench: what the receiver actually supplies
+# The bench
 
-[Home](Home.md) · [First session](First-Session.md) · [Troubleshooting](Troubleshooting-and-Support.md)
+[Field guide](Home.md) · [Operator manual](../docs/operator-manual.md#receiver-dependencies)
 
-| Input | Useful for on a bench | Limit to keep in mind |
-| --- | --- | --- |
-| Synthetic demo | Learning the views and reproducing a display bug | No RF hardware is involved. |
-| HackerGadgets AIO v2 RTL-SDR | Spectrum and broadcast listening with the supported receiver | A powered board and a usable antenna path are separate prerequisites. |
-| Seeed XIAO ESP32-C5 | Supported 2.4 and 5 GHz snapshot and waterfall views | The stock antenna is a 2.4 GHz part; a 5 GHz observation needs a suitable antenna. |
-| HackerGadgets AC1200 | Optional Linux radio device with a distinct backend | Stock-driver observations and experimental raw samples are not interchangeable. |
+## Pick a receiver
 
-Keep a bench test bounded: use the demo or equipment you own and are authorized to measure, with a known source and one change at a time. An installed package, an enumerated USB device, and a valid RF reading are three different milestones. The power LED has strong opinions about only one of them.
+The power LED can tell you the board has electricity. We once asked it
+whether the USB cable had data wires. It gave us exactly the same answer.
 
-[Receiver sections in the illustrated manual](../docs/operator-manual.md#quick-start)
+| What you want to see | What to use |
+| --- | --- |
+| A working display with no receiver attached | [Synthetic C5 demo](First-Session.md) |
+| A spectrum trace, FM audio or aircraft reports | [HackerGadgets AIO v2 RTL-SDR](../docs/operator-manual.md#aio-v2-rtl-sdr) |
+| A 2.4 or 5 GHz panorama and waterfall | [Seeed XIAO ESP32-C5](../docs/operator-manual.md#c5-receiver-limits) |
+| Network names, channels and advertised widths | [HackerGadgets AC1200](../docs/operator-manual.md#ac1200-wi-fi-survey) |
+
+## Before the first reading
+
+- **AIO v2** — Power the SDR rail and check the antenna path. The tuner
+  can listen to airband or decode aircraft reports, one at a time.
+- **C5** — The stock antenna is a 2.4 GHz part. Use a dual-band antenna
+  on the U.FL connector for 5 GHz.
+- **AC1200** — The stock driver supplies Wi-Fi scans. Raw I/Q snapshots
+  require the [experimental driver and firmware](../docs/operator-manual.md#snapshot-build-and-rollback).
+  Check the age of the last scan before you call the band quiet.
+
+Connect the receivers before launch. Press `F3` in the main view to
+[switch radios](../docs/operator-manual.md#switching-aio-c5-and-ac1200).
+Compare against a known source you're authorised to measure and change
+one setting at a time.
+
+---
+
+[← First session](First-Session.md) · [Reading the evidence →](Reading-the-Evidence.md)

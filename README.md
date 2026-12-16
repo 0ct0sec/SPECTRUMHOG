@@ -1,14 +1,14 @@
+<div align="center">
+
+<img src="docs/logo.svg" width="156" alt="The three-eyed SPECTRUMHOG sitting in the lotus position">
+
 # SPECTRUMHOG
 
-![SPECTRUMHOG: terminal spectrum analyser for the uConsole, featuring the three-eyed lotus hog](docs/media/spectrumhog-cover.svg)
+Spectrum analyser, radio receiver and Wi-Fi survey terminal for the ClockworkPi uConsole.
 
-[Start the synthetic demo](#quick-start) · [Wiki](wiki/Home.md) · [Illustrated manual](docs/operator-manual.md) · [Buy Me a Coffee](https://buymeacoffee.com/0ct0)
+[Demo](#quick-start) · [Radios](#the-radios-on-the-bench) · [Keys](#keyboard-reference) · [Field guide](wiki/Home.md) · [Manual](docs/operator-manual.md)
 
-```text
---[ S P E C T R U M H O G ]-----------------------------------[ file 0x000 ]
-   THE CABLE MARKED GOOD                  a serial in several hundred parts
-   by 0ct0                                            uConsole / radio / zine
-```
+</div>
 
 “Could you put the radio on?”
 
@@ -16,57 +16,38 @@ We said yes. It was a small favour. The sort of thing you can do in a
 minute if you own a radio, or in several hundred commits if you own a
 soldering iron and have a problem accepting help.
 
-**SPECTRUMHOG** turns a ClockworkPi uConsole into a spectrum analyser,
-radio receiver and Wi-Fi survey terminal. Pick a peak, check the evidence
-behind its label, listen to FM or rewind the last five minutes of aircraft
-reports. Press `F4` to see the pig reach enlightenment. We got as far
-as figuring out which bloody USB socket works.
-
-[Run the demo](#quick-start) · [Pick a radio](#the-radios-on-the-bench) · [Keys](#keyboard-reference) · [Illustrated operator manual](docs/operator-manual.md)
-
-| 2.4 GHz panorama | LIVE isometric history |
-| --- | --- |
-| ![Spectrum trace above the waterfall, with the strongest bin below](docs/warhog-sweep.png) | ![Live trace in front of seven seconds of history](docs/warhog-isometric.png) |
-
-Both screens show the C5 demo in the default WarHog theme. Press `V` to
-switch views. [Reading the spectrum](docs/operator-manual.md#flat-and-isometric-views)
-explains the cursor, peak and noise floor.
-
 ## Quick start
 
-On Debian, open a terminal at the repository root with Python 3.11 or later.
-The demo supplies a synthetic ESP32-C5 and everything it hears. Leave the cable
-marked GOOD in the drawer. We shall be calling it as a witness.
+**No radio required.** With the [Debian package](#install-the-debian-package)
+installed, run `spectrumhog --demo`. From a checkout on Debian with Python
+3.11 or later, run these commands at the repository root.
 
 ```sh
-sudo apt install python3-numpy python3-serial
+sudo apt install python3-numpy \
+    python3-serial
 /usr/bin/python3 -m hog --demo
 ```
 
-1. Press `2` for the 5 GHz panorama. Once peaks appear, press `s` to freeze
-   the list. Choose a row with Up/Down and press `i` to see what
-   earned it a label. `Wi-Fi?` is a guess. That question mark is our senior
-   RF engineer.
-2. Press Esc twice to get back to the panorama. Press `f`, type `5880`,
-   press Enter, then `6`. The video overlay shows a moving test picture.
-   Enjoy the production values. Real scanlines have to get here by USB.
-3. Esc gets you back, `h` shows the controls for the current view, and F10
-   gets you out of the entire business from anywhere.
+The demo supplies a synthetic ESP32-C5 and everything it hears. Leave
+the cable marked GOOD in the drawer. We shall be calling it as a witness.
 
-![C5 evidence panel showing a possible Zigbee carrier and the measurements behind it](docs/warhog-carrier.png)
+![C5 demo with two labelled peaks above the 2.4 GHz waterfall and a yellow cursor at 2437 MHz](docs/warhog-sweep.png)
 
-*Plate 01 / Cross-examining the question mark.* In this synthetic
-2.4 GHz example the peak is 320 kHz off the channel centre. Its width
-and shape fit `Zigbee?`. Nobody decoded a packet. Our most senior engineer
-just talked himself out of a headline.
-[Read the evidence](docs/operator-manual.md#carrier-labels)
+**Read down the yellow line.** The cursor is at 2437 MHz. The loudest
+bin in this sweep is over to the left at 2432.890625 MHz. Press `V` to
+put the history behind the trace. [Compare the two views](docs/operator-manual.md#flat-and-isometric-views).
 
-Got hardware? Plug in your receivers and run `/usr/bin/python3 -m hog`.
-At startup, hog prefers the AIO v2, followed by the C5 and the AC1200.
-With nothing plugged in it waits for the AIO. From the main view, F3
-cycles through the receivers it found and recalls each one's settings.
-For setup, saved channels, captures and offline checks, see the
-[operator manual](docs/operator-manual.md).
+1. **Inspect a peak.** Press `s` to freeze the list, choose a row with
+   Up/Down and press `i` to see what earned it a label. `Wi-Fi?` is a
+   guess. That question mark is our senior RF engineer.
+2. **Try the test picture.** Press Esc twice to return to the panorama.
+   Press `2` for 5 GHz, then `f`, type `5880`, press Enter and then `6`.
+   The video overlay shows a moving test picture. Enjoy the production
+   values. Real scanlines have to get here by USB.
+3. **Find your way back.** Esc closes the overlay, `h` shows the controls
+   for the current view and `F10` quits from anywhere.
+
+[Read a carrier label](wiki/Reading-the-Evidence.md) · [Listen to FM](#put-the-fm-radio-on) · [Rewind aircraft reports](#aircraft-and-airband-on-one-tuner)
 
 ### Install the Debian package
 
@@ -95,21 +76,42 @@ covers the optional mesh and speech dependencies.
 
 ## The radios on the bench
 
-**HackerGadgets AIO v2 RTL-SDR.** This one delivers I/Q samples. Sweep a
-band, listen to FM with RDS, AM, NFM, sideband or CW, or save the audio to
-WAV. It also hears aircraft on VHF, 868/869, 978 and 1090 MHz. Power the SDR rail and install
-`librtlsdr0`. Playback uses `aplay` from `alsa-utils`. The default aircraft decoder
-is `readsb`. A surprisingly large part of radio engineering consists of
-making sure the radio has electricity. [AIO setup](docs/operator-manual.md#aio-v2-rtl-sdr)
+Plug in the receivers before you start `spectrumhog` or run
+`/usr/bin/python3 -m hog` from the checkout. Hog prefers the AIO v2,
+then the C5, then the AC1200. With none attached it waits for the AIO.
+Press `F3` in the main view to cycle through the receivers it found.
+Each one remembers its settings.
 
-**Seeed XIAO ESP32-C5.** This one does 2.4 and 5 GHz snapshot spectra, live
-waterfalls, BLE advertisements decoded from I/Q, and sparse grayscale analog
-video. Flash the receive-only firmware and use a USB data cable. For 5 GHz,
+| What you want to do | Receiver | Start here |
+| --- | --- | --- |
+| Listen to FM, voice or airband | AIO v2 RTL-SDR | [Audio](#put-the-fm-radio-on) · [Aircraft](#aircraft-and-airband-on-one-tuner) |
+| Measure a peak at 2.4 or 5 GHz | XIAO ESP32-C5 | [Firmware](docs/operator-manual.md#build-and-flash) · [Peak measurements](#measure-that-suspicious-lump-at-5-ghz) |
+| Check network names and channels | AC1200 | [Wi-Fi survey](docs/operator-manual.md#standalone-wi-fi-view) |
+
+### HackerGadgets AIO v2 RTL-SDR
+
+The AIO delivers I/Q samples. Sweep a band, listen to FM with RDS, AM,
+NFM, sideband or CW, or save the audio to WAV. It also hears aircraft on
+VHF, 868/869, 978 and 1090 MHz.
+
+Power the SDR rail and install `librtlsdr0`. Playback uses `aplay` from
+`alsa-utils`. The default aircraft decoder is `readsb`. A surprisingly
+large part of radio engineering consists of making sure the radio has
+electricity. [AIO setup](docs/operator-manual.md#aio-v2-rtl-sdr)
+
+### Seeed XIAO ESP32-C5
+
+The C5 shows 2.4 and 5 GHz snapshot spectra, live waterfalls, BLE
+advertisements decoded from I/Q and sparse grayscale analog video.
+
+Flash the receive-only firmware and use a USB data cable. For 5 GHz,
 fit a dual-band antenna to the U.FL connector. The stock antenna is a 2.4 GHz
 part and has shown very little interest in our plans for its career.
 [C5 build and flash](docs/operator-manual.md#build-and-flash)
 
-**HackerGadgets AC1200.** This one lets the networks introduce themselves.
+### HackerGadgets AC1200
+
+This one lets the networks introduce themselves.
 With stock Linux `mt7921u`, `iw` and scan privileges, a passive scan picks up
 network names and advertised channel widths, including on 6 GHz where the
 driver enables it. Live monitoring sees networks and stations in the frames
@@ -124,13 +126,17 @@ experimental driver and firmware. [MediaTek build and rollback](docs/operator-ma
 
 ## At the keyboard
 
+[FM](#put-the-fm-radio-on) · [Mesh](#send-a-mesh-message-while-the-tuner-is-busy) · [Aircraft](#aircraft-and-airband-on-one-tuner) · [5 GHz](#measure-that-suspicious-lump-at-5-ghz) · [All keys](#keyboard-reference)
+
 ### Put the FM radio on
 
 Pick a local FM frequency in place of 98.0. To survey Wi-Fi while you
 listen, plug in the AC1200 before starting hog.
 
 ```sh
-/usr/bin/python3 -m hog --radio aiov2 --mode FM --frequency 98.0
+/usr/bin/python3 -m hog \
+    --radio aiov2 --mode FM \
+    --frequency 98.0
 ```
 
 If reception holds and the station sends RDS, its name and radiotext appear.
@@ -139,29 +145,35 @@ lines of signal processing and the best filter in the box is still Mute.
 
 With the AC1200 attached, press `W` for its network list, then `r` to scan.
 The AIO keeps playing. For live monitoring, let the scan finish, close the list
-with Esc and press F3 until the AC1200 is selected. That stops FM.
+with Esc and press `F3` until the AC1200 is selected. That stops FM.
 Switch away from the card to restore managed mode.
 [Wi-Fi companion controls](docs/operator-manual.md#independent-wi-fi-companion)
 
 ### Send a mesh message while the tuner is busy
 
 The AIO v2 has an SX1262 with its own antenna. Power the LoRa rail, start
-the board's configured `meshtasticd` and open **F6**. Press `c` to connect,
-`m` to write to a channel or node, and `r` for LoRa settings. When a text
-comes in, select its row and press **Enter** to read it. Press `m` there
-to reply. **n** lists the nodes your radio knows. Pick one and press
-**Enter** for its last-heard time, signal and sensor readings. **m** there
-addresses a DM to that node. **Esc** from the inbox takes you back to the tuner. The FM
-station keeps playing and incoming texts wait for your next **F6**.
+the board's configured `meshtasticd` and press `F6` for the inbox.
+The FM station keeps playing while you type.
+
+| From | Press | Result |
+| --- | --- | --- |
+| Inbox | `c` | Connect to the daemon. |
+| Inbox | `m` | Write to a channel or node. |
+| Inbox | `r` | Open LoRa settings. |
+| Message row | Enter, then `m` | Read the text and reply. |
+| Inbox | `n`, then Enter | Inspect a node's last-heard time, signal and sensors. Press `m` there to message it. |
+| Inbox | Esc | Return to the tuner. Incoming texts wait for the next `F6`. |
+
 [Meshtastic setup and controls](docs/operator-manual.md#meshtastic-messages-and-lora-settings)
 
 ### Aircraft and airband on one tuner
 
 ```sh
-/usr/bin/python3 -m hog --radio aiov2 --mode ADSB
+/usr/bin/python3 -m hog \
+    --radio aiov2 --mode ADSB
 ```
 
-Press **`7` then `u`** to pick an offline aircraft source. Enter saves
+Press `7` then `u` to pick an offline aircraft source. Enter saves
 the choice. The default 1090 MHz view includes Mode S and ADS-B, with
 anonymous Mode A/C counts in `S`. For VDL2, either VHF ACARS band,
 FLARM/OGN/ADS-L, PilotAware or 978 MHz UAT, build the
@@ -184,7 +196,7 @@ We opened a second terminal and counted again. Still one tuner.
 
 ![Five-minute history search for EARLY with two results from different sources](docs/warhog-history.png)
 
-*Plate 02 / The one that got away.* These are synthetic reports. The
+**The one that got away.** These are synthetic reports. The
 highlighted ACARS frame is 75 seconds old. The tuner behind it is on
 1090 MHz. Press Enter to visit the past without touching the dial. We've
 had requests for the same key on the soldering iron.
@@ -194,7 +206,8 @@ had requests for the same key on the soldering iron.
 ### Measure that suspicious lump at 5 GHz
 
 ```sh
-/usr/bin/python3 -m hog --radio c5 --band 5
+/usr/bin/python3 -m hog \
+    --radio c5 --band 5
 ```
 
 Start with the whole 5 GHz panorama. Put the cursor on the peak and press
@@ -210,14 +223,15 @@ At **5658 MHz**, a real C5 received an NTSC picture clear enough to read the
 on-screen display. “Holy shit, television” is a perfectly respectable reaction.
 As a unit of measurement it leaves a little to be desired.
 
-```text
---[ uConsole bench slip / 14 Nov 2026 ]------------------------
-    run length                                    10 seconds
-    luminance samples per line                           256
-    observations with NTSC sync                     94 of 97
-    native rows fresh within 0.6 s (median)            66.7%
-    preview rows fresh within 0.6 s (median)           90.4%
-```
+**uConsole · 14 November 2026**
+
+| Observation | Result |
+| --- | ---: |
+| Run length | 10 seconds |
+| Luminance samples per line | 256 |
+| Observations with NTSC sync | 94 of 97 |
+| Native rows fresh within 0.6 s (median) | 66.7% |
+| Preview rows fresh within 0.6 s (median) | 90.4% |
 
 When USB backs up, the firmware keeps tracking sync and sends the rows that
 fit. The native NTSC raster counts 480 rows and leaves missing ones black.
@@ -230,6 +244,8 @@ PAL still needs a hardware check. [Video controls and coverage limits](docs/oper
 
 ## When the screen is a little too quiet
 
+[First checks and bug reports](wiki/Troubleshooting-and-Support.md) · [Receiver troubleshooting](docs/operator-manual.md#troubleshooting)
+
 | Complaint from the bench | First thing to check |
 | --- | --- |
 | “The AIO has been thinking about starting.” | Run `/usr/bin/python3 -m hog --list-devices`. Empty list? Check the SDR power rail. Busy receiver? Close the other SDR client. |
@@ -241,14 +257,15 @@ PAL still needs a hardware check. [Video controls and coverage limits](docs/oper
 
 - **Badger 2040 W.** Put the session on e-paper. Five buttons control the same receiver as the terminal. Audio stays on the uConsole. You can hold the badge to your ear if you need a moment alone. [Badge setup and controls](docs/operator-manual.md#badge-installation)
 - **Waybar.** The optional desktop button switches the AIO's power rails and remembers which radios to restore. Finally, somebody on this bench remembers what they switched off. [Desktop power controls](docs/operator-manual.md#aio-v2-desktop-power-controls)
-- **ELRS.** Take the props off for bench setup. F8 opens the panel. Binding and telemetry need an external transmitter and a compatible bridge. [ELRS bench guide](docs/operator-manual.md#elrs-drone-setup-and-telemetry)
+- **ELRS. Take the props off for bench setup.** F8 opens the panel. Binding and telemetry need an external transmitter and a compatible bridge. [ELRS bench guide](docs/operator-manual.md#elrs-drone-setup-and-telemetry)
 
 ## Keyboard reference
 
 Press `/` to browse the menu. If you remember the job and we've buried the
-key, press **F7** and type `gain`, `log` or `mesh`. Enter runs the selected
+key, press `F7` and type `gain`, `log` or `mesh`. Enter runs the selected
 action. Esc takes you back. Press `h` in the main view for help and Tab to
-jump between sections.
+jump between sections. Press `F4` to see the pig reach enlightenment.
+We got as far as figuring out which bloody USB socket works.
 
 To print a receiver's whole layout, run `/usr/bin/python3 -m hog --keys c5`. You can
 also ask for `aiov2`, `aiov2-wifi`, `ac1200` or `mediatek`. The two lists
@@ -609,8 +626,10 @@ Shortcuts remain available when compact menus or footers hide their hints.
 
 ## Read the serial
 
-The change log is a pocket zine. One file per commit, in hexadecimal,
-from the first C5 on the bench to the present state of the cable.
+**The Cable Marked GOOD** · A radio zine by [0ct0](https://github.com/0ct0sec)
+
+One file per commit, in hexadecimal, from the first C5 on the bench to
+the present state of the cable.
 
 | Start at | What went wrong |
 | --- | --- |
@@ -624,12 +643,16 @@ Read in order from a Git checkout. Type `/0x054` in the pager to skip
 to FM or press `q` to leave.
 
 ```sh
-git log --reverse --format='%s%n%n%b' | less
+git log --reverse \
+    --format='%s%n%n%b' | less
 ```
 
 ## Support the project
 
-If SPECTRUMHOG earned a place on your bench, [buy 0ct0 a coffee](https://buymeacoffee.com/0ct0). Entirely optional. The code still boots without one, which is more than we can say for its authors.
+If SPECTRUMHOG earned a place on your bench,
+[buy 0ct0 a coffee](https://buymeacoffee.com/0ct0). Entirely optional.
+The code still boots without one, which is more than we can say for its
+authors.
 
 ## Greetz and licence
 

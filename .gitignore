@@ -28,6 +28,7 @@ captures/
 /notes/
 /docs/*
 !/docs/operator-manual.md
+!/docs/logo.svg
 !/docs/warhog-*.png
 *.cs16
 *.iq

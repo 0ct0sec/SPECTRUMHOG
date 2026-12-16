@@ -1039,24 +1039,62 @@ SPLASH_MARK_ROWS = (8, 14)          # the least and the most rows the start scre
 _MARK_TEXT = (36, 44)               # the narrowest and widest text column beside the mark
 
 
-def mark_cells(rows: int, cols: int, hog) -> list:
+def contour_inks(now: float) -> tuple:
+    """A four-second loop driven by the existing display clock."""
+    colours = (theme.CYAN, theme.BLUE, theme.PURPLE, theme.MAGENTA, theme.PINK,
+               theme.ORANGE, theme.YELLOW, theme.LIME, theme.CYAN)
+    if theme.current == "grayscale":
+        colours = (theme.WHITE, theme.BLUE, theme.WHITE)
+    steps = 2 * logo.CONTOURS
+    wheel = theme.gradient([(i / (len(colours) - 1), colour)
+                            for i, colour in enumerate(colours)], steps + 1)
+    shift = int(now * steps / 4)
+    return tuple(wheel[(i - shift) % steps] for i in range(0, steps, 2))
+
+
+def mark_cells(rows: int, cols: int, hog, inks=()) -> list:
     """The mark in sextant cells: each row a list of (text, colour) runs."""
-    return [[(text, hog)] for text in logo.cells(rows, cols)]
+    glyphs = logo.cells(rows, cols)
+    if not inks:
+        return [[(text, hog)] for text in glyphs]
+    colours = (hog, *inks)
+    lines = []
+    for text, indices in zip(glyphs, logo.contours(rows, cols)):
+        runs = []
+        for ch, index in zip(text, indices):
+            colour = colours[index] if ch != " " else hog
+            if runs and runs[-1][1] == colour:
+                runs[-1] = (runs[-1][0] + ch, colour)
+            else:
+                runs.append((ch, colour))
+        lines.append(runs)
+    return lines
 
 
 @lru_cache(maxsize=4)
-def _mark_picture(rows, cols, cell_px, ground, hog) -> str:
-    """Sixel data for the mark in a box of `rows` by `cols` cells, centred, on whole sixel bands."""
+def _mark_levels(rows, cols, cell_px, animated):
+    """Keep the geometry and edge coverage fixed as the palette turns."""
     cw, ch = cell_px
     height = rows * ch // sixel.BAND * sixel.BAND
     width = min(cols * cw, round(height * logo.aspect()))
     levels = np.zeros((height, cols * cw), dtype=np.uint8)
     left = (cols * cw - width) // 2
-    levels[:, left:left + width] = logo.raster(height, width)
-    return sixel.encode(levels, logo.palette(ground, hog))
+    mark = logo.raster(height, width)
+    if animated:
+        mark += (mark != 0) * logo.contours(height, width) * logo.SHADES
+    levels[:, left:left + width] = mark
+    return levels
 
 
-def draw_mark(scr: Screen, x: int, y: int, rows: int, fg=None, bg=None) -> int:
+@lru_cache(maxsize=4)
+def _mark_picture(rows, cols, cell_px, ground, hog, inks=()) -> str:
+    """Sixel data for the mark, centred on whole sixel bands."""
+    levels = _mark_levels(rows, cols, cell_px, bool(inks))
+    palette = [shade for colour in (hog, *inks) for shade in logo.palette(ground, colour)]
+    return sixel.encode(levels, palette)
+
+
+def draw_mark(scr: Screen, x: int, y: int, rows: int, fg=None, bg=None, inks=()) -> int:
     """The mark from cell (x, y), `rows` high; returns the columns it takes.
 
     A terminal with sixel graphics shows the picture's own pixels, and
@@ -1068,9 +1106,9 @@ def draw_mark(scr: Screen, x: int, y: int, rows: int, fg=None, bg=None) -> int:
     ground = theme.BG if bg is None else bg
     if scr.sixel and scr.cell_px and rows * scr.cell_px[1] >= sixel.BAND:
         scr.fill(x, y, cols, rows, " ", hog, ground)
-        if scr.image(x, y, cols, rows, _mark_picture(rows, cols, tuple(scr.cell_px), ground, hog)):
+        if scr.image(x, y, cols, rows, _mark_picture(rows, cols, tuple(scr.cell_px), ground, hog, inks)):
             return cols
-    for row, runs in enumerate(mark_cells(rows, cols, hog)):
+    for row, runs in enumerate(mark_cells(rows, cols, hog, inks)):
         at = x
         for text, colour in runs:
             scr.put(at, y + row, text, colour, ground)
@@ -1082,17 +1120,18 @@ class MarkLines(list):
     """Overlay lines from ``mark_lines``. `mark` says where the mark stands in them:
     its first line, its first column, its rows and its columns; None without one."""
     mark = None
+    inks = ()
 
 
-def mark_lines(lines: Sequence, room: int, gap: int = 2, cell_px=None, page: Optional[int] = None) -> MarkLines:
+def mark_lines(lines: Sequence, room: int, gap: int = 2, cell_px=None, page: Optional[int] = None, inks=()) -> MarkLines:
     """Overlay lines with the hog mark: beside the text where `room` columns hold both.
 
     The text is wrapped to its column, `gap` columns from the mark; the gap
     narrows to one column where that keeps the text its least width. A
     panel too narrow for a column of text beside the mark has the mark
     above it, and one narrower than the mark, or with a `page` of fewer
-    rows than the mark is high, has the text alone. The hog takes the
-    overlay's text colour. `cell_px` is the terminal's cell size, which
+    rows than the mark is high, has the text alone. Optional contour inks
+    travel with the lines. `cell_px` is the terminal's cell size, which
     sets the mark's width.
     """
     def wrapped(width):
@@ -1109,18 +1148,19 @@ def mark_lines(lines: Sequence, room: int, gap: int = 2, cell_px=None, page: Opt
     gap = max(1, min(gap, room - cols - _MARK_TEXT[0]))
     column = min(_MARK_TEXT[1], room - cols - gap)
     result = MarkLines()
+    result.inks = inks
     if column < _MARK_TEXT[0] or (page is not None and page < MARK_ROWS):
         text = wrapped(max(1, room))
         if room < cols or (page is not None and page < MARK_ROWS):
             result.extend(text)
             return result
         left = (room - cols) // 2
-        result.extend([(" " * left, theme.OVERLAY_FG), *runs] for runs in mark_cells(MARK_ROWS, cols, theme.OVERLAY_FG))
+        result.extend([(" " * left, theme.OVERLAY_FG), *runs] for runs in mark_cells(MARK_ROWS, cols, theme.OVERLAY_FG, inks))
         result.extend([""] + text)
         result.mark = (0, left, MARK_ROWS, cols)
         return result
     text = wrapped(column)
-    mark = mark_cells(MARK_ROWS, cols, theme.OVERLAY_FG)
+    mark = mark_cells(MARK_ROWS, cols, theme.OVERLAY_FG, inks)
     # Centre the shorter of the two on the taller.
     rows = max(len(mark), len(text))
     mark_top, text_top = (rows - len(mark)) // 2, (rows - len(text)) // 2
@@ -1149,7 +1189,7 @@ class MarkOverlay(Overlay):
         x, y, w, _ = self._frame
         top = first - self.scroll
         if 0 <= top and top + rows <= self._visible_rows and left + cols <= w - 4:
-            draw_mark(scr, x + 2 + left, y + 2 + top, rows, theme.OVERLAY_FG, theme.OVERLAY_BG)
+            draw_mark(scr, x + 2 + left, y + 2 + top, rows, theme.OVERLAY_FG, theme.OVERLAY_BG, self.lines.inks)
 
 
 def draw_logo(scr: Screen, y: int, small: bool = False):

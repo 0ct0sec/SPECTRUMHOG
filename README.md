@@ -1,6 +1,6 @@
 # SPECTRUMHOG
 
-<img src="hog/data/logo.png" width="203" alt="A pixel hog with a spectrum trace running along its back">
+<img src="hog/data/logo.png" width="194" alt="A three-eyed pixel pig sitting in the lotus position inside three rings">
 
 ```text
 --[ S P E C T R U M H O G ]-----------------------------------[ file 0x000 ]
@@ -17,8 +17,8 @@ soldering iron and have a problem accepting help.
 **SPECTRUMHOG** turns a ClockworkPi uConsole into a spectrum analyser,
 radio receiver and Wi-Fi survey terminal. Pick a peak, check the evidence
 behind its label, listen to FM or rewind the last five minutes of aircraft
-reports. That pig up there has three beautifully resolved peaks. We can
-identify all three with absolute confidence. We drew the fuckers.
+reports. Press `F4` to see the pig reach enlightenment. We got as far
+as figuring out which bloody USB socket works.
 
 [Run the demo](#quick-start) · [Pick a radio](#the-radios-on-the-bench) · [Keys](#keyboard-reference) · [Illustrated operator manual](docs/operator-manual.md)
 

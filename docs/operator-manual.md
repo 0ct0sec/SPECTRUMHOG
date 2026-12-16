@@ -2307,25 +2307,28 @@ stops answering, hog reports the failure and retries the selected type.
 The spectrum receivers restore their gain and bandwidth after reconnect.
 A command the C5 firmware rejects is shown and does not reconnect.
 
-The start screen shows the SPECTRUMHOG mark over the name for a moment: a
-hog with the peaks of a spectrum on its back and their trace drawn over
-them. A terminal with sixel graphics (foot on the uConsole) draws the
-picture's own pixels with smooth edges; any other draws it in sextant
-cells, six pixels to a cell. The hog takes the text colour of the selected
-theme.
+The three-eyed pig sits above the name at startup. A terminal with sixel
+graphics (Foot on the uConsole) draws the picture with smooth edges.
+Other terminals draw six pixels per cell with sextant characters. The
+pig starts in the text colour of the selected theme.
 The mark is as tall as the screen has rows to spare, 8 to 14; a terminal
 with fewer than 21 rows shows the name alone. The first key ends the start
-screen and is acted on. `F4` shows the mark again in the About panel, with
-the version, the session's receivers, the colour theme and the licence.
+screen and is acted on.
+
+Press `F4` for About. A wave of colour travels round the pig's contours
+and through the third eye every four seconds. Grayscale does it in shades
+of grey. The panel also shows the version, `0ct0/0ct0sec.github.com`, the
+session's receivers, the theme and the licence. At 40×12 you get the text
+alone. Use the arrows to scroll and Esc to close.
 
 The mark is the project's logo, kept as its pixels in
 `hog/data/logo.png`: two tones, the ground and the hog
 ([NOTICE](../NOTICE) records where it came from). `hog/logo.py` draws every
 size from those pixels, and the Badger 2040 W shows the same hog on its
 start screen, in its menu's About page and as its launcher icon.
-`tools/make_logo.py --from IMAGE` takes another picture, a light drawing
-on a dark ground (it needs `python3-pil`), and without arguments rewrites
-the badge's copies.
+`tools/make_logo.py --from IMAGE` accepts ink on a transparent background
+or a light drawing on a dark one. Importing needs `python3-pil`. Without
+arguments the tool rewrites the badge's copies.
 
 ### Colour themes
 
@@ -2998,9 +3001,9 @@ over paired discovery. Use `--host ""` to go back to automatic discovery.
 
 ### Badge buttons
 
-The app starts with its own screen: the SPECTRUMHOG mark, a hog whose
-back carries the peaks of a spectrum, with the app's version and the
-network it is looking for. hog's first picture replaces it. A badge that wakes
+The badge starts with the three-eyed pig, the app's version and the
+network it is looking for. The pig sits still on e-paper. The first
+picture from hog replaces it. A badge that wakes
 on its clock for one picture skips the start screen and keeps the picture
 it shows. The same mark is the app's icon in the Badger OS launcher and
 stands in the menu's About page.
@@ -3438,6 +3441,16 @@ The demo uses the C5 profile. Use the offline audit for the other receivers.
    and sweep rate, `aio/FM` for tuning and pause hints, and `ac/WIFI+features`
    for at least three action rows. Check `aio/LIVE+find` for the selected
    result and its group. Long names can still end at their column boundary.
+
+### Logo and About
+
+Run `./tools/check.py host test_logo.py` and
+`.venv/bin/python tools/make_logo.py --check` to check the source drawing,
+terminal layouts, animation loop and the badge's copies. In the demo at
+80×24 or larger, press `F4` and watch the rings for four seconds. The
+lettering and snout should stay still. Press `F9` to check the next theme,
+then Esc. Repeat with `SPECTRUMHOG_SIXEL=0` for the text path. Use
+`--theme warhog` on the demo command to leave your saved choice alone.
 
 ### Aircraft search and watchlist
 

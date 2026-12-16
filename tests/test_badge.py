@@ -1105,9 +1105,9 @@ class MenuTests(unittest.TestCase):
         self.assertGreaterEqual(find(picture, "ABOUT", 10), 0)
         # The mark, five lines high, in the box's top-left corner; five lines stand beside it.
         mark = logo.bitmap(bv.MARK_HEIGHT)
-        self.assertEqual(mark.shape, (40, 60))
+        self.assertEqual(mark.shape, (40, 38))
         self.assertTrue(np.array_equal(picture[18:18 + mark.shape[0], 10:10 + mark.shape[1]], mark))
-        beside = 10 + 66                                                   # the mark's ten cells and one more
+        beside = 10 + 48                                                   # the mark's seven cells and one more
         self.assertEqual(read(picture, beside, 18, 11), "SPECTRUMHOG")
         self.assertEqual(read(picture, beside, 26, 24), "Receiver: AIO v2 RTL-SDR")
         self.assertEqual(read(picture, beside, 34, 34), "Badge app 1.0.0, firmware 1.23.0  ")
@@ -1184,10 +1184,10 @@ class MenuTests(unittest.TestCase):
     def test_about_names_the_network_the_link_runs_on(self):
         state, engine, head = session()
         for net, peer, line in (("own", "10.72.79.2", "Badge 10.72.79.2, hog's own network"),
-                                ("shared", "192.168.150.200", "Badge 192.168.150.200, a shared net")):
+                                ("shared", "192.168.150.200", "Badge 192.168.150.200, a shared networ")):
             head.link.update(app="1.3.0", fw="1.23.0", peer=peer, net=net)
             self.choose(head, "About")
-            self.assertEqual(read(head.frame(), 76, 42, 35), line)          # 35 characters stand beside the mark
+            self.assertEqual(read(head.frame(), 58, 42, 38).rstrip(), line) # 38 characters stand beside the mark
             head.key(bp.BUTTON_A)
 
     def test_about_keeps_long_names_inside_the_box(self):
@@ -1199,8 +1199,8 @@ class MenuTests(unittest.TestCase):
         # The box's double frame is whole: nothing was drawn across it.
         self.assertTrue(picture[12:104, 291].all() and picture[14:102, 289].all())
         self.assertFalse(picture[13:103, 290].any())
-        self.assertEqual(read(picture, 76, 26, 35), "Receiver: A receiver with a name fa")
-        self.assertFalse(picture[26:34, 76 + 35 * 6:289].any())            # and nothing after the 35th character
+        self.assertEqual(read(picture, 58, 26, 38), "Receiver: A receiver with a name far l")
+        self.assertFalse(picture[26:34, 58 + 38 * 6:289].any())            # and nothing after the 38th character
 
 
 class FakeBadge:
@@ -2169,7 +2169,7 @@ class OwnScreenTests(unittest.TestCase):
         self.assertIsInstance(app.LOGO, bytes)
         self.assertEqual(app.LOGO, logo.runs(logo.badge_bitmap()))
         self.assertTrue(np.array_equal(logo.unruns(app.LOGO, *app.LOGO_SIZE), logo.badge_bitmap()))
-        self.assertLess(len(app.LOGO), 800)                                # a small part of the badge's memory
+        self.assertLess(len(app.LOGO), 2048)                                # a small part of the badge's memory
 
     def test_the_start_screen_draws_the_mark_whole_beside_the_name(self):
         hardware = self.hardware()
@@ -2177,9 +2177,9 @@ class OwnScreenTests(unittest.TestCase):
         display = hardware.display
         self.assertEqual((display.updates, display.speed, display.outside), (1, 2, 0))
         mark = logo.badge_bitmap()
-        self.assertEqual(mark.shape, (80, 120))
+        self.assertEqual(mark.shape, (100, 96))
         rows, columns = np.nonzero(display.levels)
-        self.assertEqual((rows.min(), columns.min()), (18, 6))             # six pixels in, centred above the last line
+        self.assertEqual((rows.min(), columns.min()), (8, 6))             # six pixels in, centred above the last line
         top, left = rows.min() - np.nonzero(mark)[0].min(), columns.min() - np.nonzero(mark)[1].min()
         expected = np.zeros_like(display.levels)
         expected[top:top + mark.shape[0], left:left + mark.shape[1]] = mark

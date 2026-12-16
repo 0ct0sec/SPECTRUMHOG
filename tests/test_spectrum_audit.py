@@ -95,6 +95,48 @@ class SpectrumAuditTests(unittest.TestCase):
         np.testing.assert_array_equal(*columns)
         self.assertNotEqual(*images)
 
+    def test_native_age_labels_follow_the_visible_samples_and_fallback(self):
+        app = self.app()
+        app.scr.sixel, app.scr.cell_px = True, (10, 22)
+        app.draw()
+        self.assertIn("HI", app.scr.dump_text())
+        self.assertFalse(app.scr.images)
+        self.acquire(app, 100)
+        app.state.paused = True
+        app.wf.clear()
+        for i in range(60):
+            app.wf.push(app.state.live, timestamp=100 + i)
+        for native, middle, bottom in ((True, "29s", "51s"), (False, "7s", "13s")):
+            app.scr.sixel, app.scr.cell_px = native, (10, 22)
+            with patch("hog.app.time.monotonic", return_value=159):
+                app.draw()
+            lines = app.scr.dump_text().splitlines()
+            top = next(i for i, line in enumerate(lines) if "WATERFALL" in line) + 1
+            self.assertIn("now", lines[top])
+            self.assertIn(middle, lines[top + 3])
+            self.assertIn(bottom, lines[top + 6])
+            self.assertIn("MHz", lines[top + 8])
+            if native:
+                x, _, width, *_ = app._plot
+                self.assertEqual(app.scr.images[1][:4], (x, top, width, 7))
+            else:
+                self.assertFalse(app.scr.images)
+
+    def test_native_automatic_scale_ignores_subpixel_drift_only(self):
+        app = self.app()
+        app.scr.sixel, app.scr.cell_px = True, (10, 22)
+        self.acquire(app, 100)
+        app.state.paused = True
+        app._range_snap = 0
+        with patch.object(app, "_range", side_effect=[(-70, 0), (-70.01, .01), (-75, 0)]):
+            app.draw()
+            images = [img[4] for img in app.scr.images[:2]]
+            app.draw()
+            self.assertEqual(images, [img[4] for img in app.scr.images[:2]])
+            app.draw()
+            for old, new in zip(images, app.scr.images):
+                self.assertNotEqual(old, new[4])
+
     def test_cursor_reports_source_bin_instead_of_nearby_column_peak(self):
         app = self.app()
         values = np.full(app.state.nfft, -65.0)

@@ -141,6 +141,7 @@ class App(WorkspaceViews):
         self._reference_mhz = None   # delta marker frequency, or None
         self.auto_range = True
         self.lo_db, self.hi_db = -70.0, 0.0
+        self._flat_limits = None
         self._range_snap = 3
         self.quit = False
         self.resized = False
@@ -2770,6 +2771,18 @@ class App(WorkspaceViews):
             lo, hi = self.lo_db, self.hi_db
         else:
             lo, hi = self._range(data, pk)
+            # Subpixel drift in automatic limits would recolour and resend
+            # the entire history between sweeps. Keep both plots on the same
+            # scale until it moves a pixel, without changing measured values.
+            if not isometric and scr.sixel and scr.cell_px and self.auto_range:
+                pixel = min(.25, (hi - lo) / (spec_h * scr.cell_px[1]))
+                if self._flat_limits is not None and not self._range_snap:
+                    old_lo, old_hi = self._flat_limits
+                    if abs(lo - old_lo) < pixel and abs(hi - old_hi) < pixel:
+                        lo, hi = old_lo, old_hi
+                self._flat_limits = lo, hi
+            else:
+                self._flat_limits = None
             markers = []
             carrier_markers = []
             if self.show_labels:
@@ -2810,19 +2823,18 @@ class App(WorkspaceViews):
             return
         self._draw_bw_key(x, heading_y, inner_width, label, readout, profile)
         if wf_h > 0:
-            history.draw(scr, x + 6, wf_y, plot_w, wf_h, lo, hi)
+            oldest = history.draw(scr, x + 6, wf_y, plot_w, wf_h, lo, hi)
             if margin == 4:
-                spectrum_view.draw_scale(scr, x + w + 1, wf_y, wf_h)
+                spectrum_view.draw_scale(scr, x + w + 1, wf_y, wf_h, pixels=bool(oldest))
             # Ages are the rows on screen. An empty waterfall does not claim
             # to be several seconds deep.
-            filled = min(wf_h, (history.count + 1) // 2)
-            if history.count:
+            filled = len(oldest)
+            if filled:
                 newest_age = history.age_at(0, now)
                 scr.put(x, wf_y, "now" if newest_age < 1 else "%ds" % round(newest_age), theme.DIM, maxw=5)
 
                 def age_at(line):
-                    row = min(history.count - 1, 2 * line + 1)
-                    return max(1, round(history.age_at(row, now)))
+                    return max(1, round(history.age_at(oldest[line], now)))
 
                 if filled >= 2:
                     scr.put(x, wf_y + filled - 1, "%ds" % age_at(filled - 1), theme.DIM, maxw=5)

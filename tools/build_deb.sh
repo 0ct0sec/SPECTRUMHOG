@@ -22,7 +22,8 @@ install_tracked() {
 }
 install_tracked "$app" hog
 install_tracked "$docs" README.md LICENSE licenses docs/operator-manual.md \
-    'docs/warhog-*.png' firmware/NOTICE firmware/NOTICE.espsoup
+    'docs/warhog-*.png' docs/media/spectrumhog-cover.svg 'wiki/*.md' \
+    firmware/NOTICE firmware/NOTICE.espsoup
 install -Dm644 packaging/debian/__main__.py "$app/__main__.py"
 install -Dm644 requirements.txt "$app/requirements.txt"
 install -Dm755 packaging/debian/spectrumhog "$root/usr/bin/spectrumhog"

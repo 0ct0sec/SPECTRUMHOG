@@ -1,15 +1,26 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Check the two public guides without a browser, network or Git checkout."""
+"""Check the public guides without a browser, network or Git checkout."""
 import re
 import unittest
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-GUIDES = [ROOT / "README.md", ROOT / "docs/operator-manual.md"]
+GUIDES = [ROOT / "README.md", ROOT / "docs/operator-manual.md", *sorted((ROOT / "wiki").glob("*.md"))]
 
 
 class PublicGuideTests(unittest.TestCase):
+    def test_debian_install_commands_match_package_and_app(self):
+        from hog.app import VERSION
+
+        control = (ROOT / "packaging/debian/control").read_text(encoding="utf-8")
+        version = re.search(r"^Version: (\S+)$", control, re.M).group(1)
+        self.assertEqual(version.split("-")[0], VERSION)
+        readme = GUIDES[0].read_text(encoding="utf-8")
+        package = f"spectrumhog_{version}_all.deb"
+        self.assertIn(f"sudo apt install ./{package}\n", readme)
+        self.assertIn(f"sudo apt install ./dist/{package}\n", readme)
+
     def test_local_links_and_anchors(self):
         # The guides use simple inline links and unique, plain-text headings.
         pages = {p: p.read_text(encoding="utf-8") for p in GUIDES}

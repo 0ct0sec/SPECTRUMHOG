@@ -70,13 +70,21 @@ For setup, saved channels, captures and offline checks, see the
 
 ### Install the Debian package
 
-From a Git checkout on Debian 12 or later, build the host app and install
-the resulting file with APT. You can also copy the `.deb` to another
-uConsole and run the install command there with its local path.
+On Debian 12 or later, download the `.deb` and `SHA256SUMS` from
+[Releases](https://github.com/0ct0sec/SPECTRUMHOG/releases).
+Open a terminal in the download directory and run
+
+```sh
+sha256sum -c SHA256SUMS
+sudo apt install ./spectrumhog_0.2.0-1_all.deb
+spectrumhog --demo
+```
+
+To build the same host app from a Git checkout, run
 
 ```sh
 ./tools/build_deb.sh
-sudo apt install ./dist/spectrumhog_0.1.0-1_all.deb
+sudo apt install ./dist/spectrumhog_0.2.0-1_all.deb
 spectrumhog --demo
 ```
 

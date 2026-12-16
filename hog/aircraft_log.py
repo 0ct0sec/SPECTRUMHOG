@@ -128,6 +128,11 @@ class SightingLog:
                     "max_range_nm": None, "ground": False, "positioned": False,
                     "registration": None, "type": None, "description": None,
                 }
+            if isinstance(row.get("type"), str):
+                sources = record.setdefault("sources", [])
+                source = clean_text(row["type"], 32)
+                if source and source not in sources and len(sources) < MAX_TEXT:
+                    sources.append(source)
             record["last_seen"] = max(record["last_seen"], seen)
             record.pop("quiet_until", None)
             for key, field, limit in (("flight", "flights", MAX_TEXT), ("squawk", "squawks", MAX_TEXT),
@@ -180,6 +185,10 @@ class SightingLog:
             "type": record["type"],
             "description": record["description"],
         }
+        if record.get("sources"):
+            document["sources"] = record["sources"]
+        if record["hex"].startswith("@"):
+            document["hex"] = None  # The registration is the only identifier.
         try:
             self._file.write(json.dumps(document, ensure_ascii=True, separators=(",", ":")) + "\n")
             self._file.flush()

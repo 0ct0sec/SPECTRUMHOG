@@ -28,6 +28,7 @@ import time
 
 import numpy as np
 
+from .aircraft_sources import DECODER_RATES
 from .fft import spectrum_db
 from .proto import Capture, DeviceInfo, HogCancelled, HogError, Spectrum, clean_text
 from .radios import AIO_IF_BANDWIDTHS, AIOV2_PROFILE
@@ -352,11 +353,11 @@ class _RTLDevice:
         self.settle = True
 
     def _set_rate(self, rate):
-        if type(rate) is not int or rate not in AIOV2_PROFILE.rates:
+        if type(rate) is not int or (rate not in AIOV2_PROFILE.rates and rate not in DECODER_RATES):
             raise HogError("unsupported AIO v2 sample rate")
         if self.rate != rate:
             self._stop_stream()
-            self._call("set_sample_rate", AIOV2_PROFILE.rates[rate])
+            self._call("set_sample_rate", AIOV2_PROFILE.rates.get(rate, rate))
             actual = self._call("get_sample_rate")
             if actual <= 0:
                 raise OSError("RTL-SDR returned an invalid sample rate")

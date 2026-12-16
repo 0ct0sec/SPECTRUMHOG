@@ -10,7 +10,7 @@ Modes
   VTX    PAL/NTSC video line preview, with optional 5.8 GHz preset scan
   FM     AIO v2 broadcast FM mono audio and station seek
   NFM/AM AIO v2 analog voice audio with adjustable squelch
-  ADSB   AIO v2 1090 MHz aircraft transponders and received telemetry; an
+  ADSB   AIO v2 local aircraft reports; an
          airband AM listen retunes the single tuner and pauses decoding
   TETRA  AIO v2 single-carrier downlink signalling and clear speech
   WIFI   AC1200 passive scan observations retained until the next requested scan;
@@ -35,7 +35,7 @@ from typing import Optional
 
 import numpy as np
 
-from . import (airband, aircraft, audio_buffer, audiorec, ble, ctcss, denoise, fm, lora, measure, rds, rfauto, speech,
+from . import (airband, aircraft, aircraft_sources, audio_buffer, audiorec, ble, ctcss, denoise, fm, lora, measure, rds, rfauto, speech,
                tetra, video, voice, vtxsnap)
 from .ac1200 import covered_channels, credit_busy, credit_listen, monitor_hop_plan as stock_hop_plan
 from .mediatek import wifi_hop_plan
@@ -124,7 +124,7 @@ def voice_tune_error(mode):
 AIRBAND_MIN_MHZ, AIRBAND_MAX_MHZ = airband.MIN_MHZ, airband.MAX_MHZ
 AIRBAND_DEFAULT_MHZ = airband.DEFAULT_MHZ
 AIRBAND_GRID_PER_MHZ = airband.GRID_PER_MHZ
-AIRBAND_SCANNING_STATUS = "Scanning airband AM - 1090 MHz decoding paused"
+AIRBAND_SCANNING_STATUS = "Scanning airband AM - %s decoding paused"
 AIRBAND_SCAN_SQUELCH_ERROR = "Airband scan needs a squelch above 0 dB; press . to raise it"
 CONTROL_KEYS = frozenset(("TAB", "SPACE", "LEFT", "RIGHT", "PGUP", "PGDN", "HOME", "END",
                           "g", "G", "b", "r", "n", "v", "t", "p"))
@@ -151,7 +151,7 @@ def configure_start(state, band: str, mode: str) -> None:
         state.centre_mhz = band_default_mhz(band, state.profile.bands)
     state.band_mhz.setdefault(band, state.centre_mhz)
     if mode == "ADSB":
-        state.centre_mhz = aircraft.FREQUENCY_MHZ
+        state.centre_mhz = aircraft_sources.SOURCES[state.aircraft_source].mhz
 
 
 def rx_tunable(mhz: float, windows=RX_WINDOWS) -> bool:
@@ -187,8 +187,9 @@ def airband_frequency(mhz: float) -> str:
     return ("%.6f" % mhz).rstrip("0").ljust(len("%.3f" % mhz), "0")
 
 
-def airband_listening_status(mhz: float) -> str:
-    return "Listening %s MHz AM - 1090 MHz decoding paused" % airband_frequency(mhz)
+def airband_listening_status(mhz: float, source="1090") -> str:
+    return "Listening %s MHz AM - %s decoding paused" % (
+        airband_frequency(mhz), aircraft_sources.SOURCES[source].tuning)
 
 
 def airband_step(mhz: float, key: str) -> float:
@@ -417,13 +418,14 @@ class State:
     rf_ppm_estimate: Optional[float] = None
     rf_ppm_channels: int = 0
     rf_denoise: bool = True
-    # readsb decodes the AIO stream; snapshots carry their source time so the
+    # Each decoder supplies timed snapshots so the
     # UI can age telemetry even while acquisition is paused or disconnected.
+    aircraft_source: str = "1090"
     aircraft_snapshot: Optional[aircraft.Snapshot] = None
     aircraft_status: str = ""
     aircraft_error: str = ""
     aircraft_receiver: Optional[tuple[float, float]] = None  # display reference latitude/longitude
-    # One tuner: listening to airband AM voice pauses 1090 MHz decoding.
+    # Listening to airband AM voice pauses the selected aircraft decoder.
     aircraft_listen: bool = False
     aircraft_comms_mhz: float = AIRBAND_DEFAULT_MHZ
     aircraft_audio_at: float = 0.0  # monotonic acquisition time of the last received AM block
@@ -1277,8 +1279,26 @@ class Engine(threading.Thread):
                         # a parked scan without interrupting its audio stream.
                         self._cancel_airband_scan()
                         s.fm_status = "Scan stopped - a 0 dB squelch opens every channel"
-                        s.aircraft_status = airband_listening_status(s.aircraft_comms_mhz)
+                        s.aircraft_status = airband_listening_status(s.aircraft_comms_mhz, s.aircraft_source)
                 return False
+            if cmd == "aircraft_source":
+                if s.mode != "ADSB" or "ADSB" not in s.profile.modes or s.aircraft_listen:
+                    return False
+                source = aircraft_sources.SOURCES.get(args[0])
+                if source is None:
+                    raise HogError("Unknown aircraft source")
+                if args[0] == s.aircraft_source and not s.aircraft_error:
+                    return False
+                self._stop_aircraft()
+                with self.lock:
+                    if s.error in (s.aircraft_error, self._aircraft_acquisition_error):
+                        s.error = ""
+                    self._aircraft_acquisition_error = s.aircraft_error = ""
+                    s.aircraft_source = args[0]
+                    s.centre_mhz = source.mhz
+                    s.aircraft_snapshot = None
+                    s.aircraft_status = "Starting " + source.program
+                return True
             if cmd in ("aircraft_listen", "aircraft_comms", "aircraft_comms_step",
                        "aircraft_buffer", "aircraft_replay"):
                 if "ADSB" not in s.profile.modes:
@@ -1325,10 +1345,10 @@ class Engine(threading.Thread):
                     s.aircraft_error = ""
                     if listen:
                         s.fm_status = "Starting airband audio"
-                        s.aircraft_status = airband_listening_status(s.aircraft_comms_mhz)
+                        s.aircraft_status = airband_listening_status(s.aircraft_comms_mhz, s.aircraft_source)
                     else:
                         s.fm_status = ""
-                        s.aircraft_status = "Starting readsb"
+                        s.aircraft_status = "Starting " + aircraft_sources.SOURCES[s.aircraft_source].program
                 return True
             if cmd in ("aircraft_scan", "aircraft_speech_scan"):
                 if not s.aircraft_listen:
@@ -1368,13 +1388,13 @@ class Engine(threading.Thread):
                         s.fm_snr_db = None
                         s.voice_squelch_open = False
                         s.fm_status = self._airband_scan_status()
-                        s.aircraft_status = AIRBAND_SCANNING_STATUS
+                        s.aircraft_status = AIRBAND_SCANNING_STATUS % aircraft_sources.SOURCES[s.aircraft_source].tuning
                     else:
                         # A parked scan keeps playing its channel; a sweep
                         # settles on the channel it last showed.
                         self._cancel_airband_scan()
                         s.fm_status = "Scan stopped at %s MHz" % airband_frequency(s.aircraft_comms_mhz)
-                        s.aircraft_status = airband_listening_status(s.aircraft_comms_mhz)
+                        s.aircraft_status = airband_listening_status(s.aircraft_comms_mhz, s.aircraft_source)
                 return True
             if cmd == "aircraft_scan_delay":
                 if s.mode == "ADSB" and s.aircraft_listen:
@@ -1404,7 +1424,7 @@ class Engine(threading.Thread):
                     s.voice_squelch_open = False
                     s.fm_status = ("Skipping %s MHz for this scan" % airband_frequency(s.aircraft_comms_mhz)
                                    if cmd == "aircraft_scan_skip" else self._airband_scan_status())
-                    s.aircraft_status = AIRBAND_SCANNING_STATUS
+                    s.aircraft_status = AIRBAND_SCANNING_STATUS % aircraft_sources.SOURCES[s.aircraft_source].tuning
                 return True
             if cmd in ("aircraft_comms", "aircraft_comms_step"):
                 mhz = airband_step(s.aircraft_comms_mhz, args[0]) if cmd == "aircraft_comms_step" else float(args[0])
@@ -1417,7 +1437,7 @@ class Engine(threading.Thread):
                         # Manual tuning ends a scan, as it ends a broadcast seek.
                         self._cancel_airband_scan()
                         s.fm_status = "Scan stopped at %s MHz" % airband_frequency(s.aircraft_comms_mhz)
-                        s.aircraft_status = airband_listening_status(s.aircraft_comms_mhz)
+                        s.aircraft_status = airband_listening_status(s.aircraft_comms_mhz, s.aircraft_source)
                 if mhz == s.aircraft_comms_mhz:
                     return scanning
                 if s.aircraft_listen:
@@ -1428,7 +1448,7 @@ class Engine(threading.Thread):
                         s.fm_status = "Tuning %s MHz" % airband_frequency(mhz)
                         s.fm_snr_db = None
                         s.voice_squelch_open = False
-                        s.aircraft_status = airband_listening_status(mhz)
+                        s.aircraft_status = airband_listening_status(mhz, s.aircraft_source)
                 return s.aircraft_listen
             if cmd == "fm_seek":
                 if s.mode in (*VOICE_MODES, "TETRA"):
@@ -1630,7 +1650,7 @@ class Engine(threading.Thread):
                             if s.error == s.aircraft_error:
                                 s.error = ""
                             s.aircraft_error = ""
-                            s.aircraft_status = "Starting readsb"
+                            s.aircraft_status = "Starting " + aircraft_sources.SOURCES[s.aircraft_source].program
                             return True
                         return False
                     was_aircraft = s.mode == "ADSB"
@@ -1663,9 +1683,9 @@ class Engine(threading.Thread):
                     self._fm_audio_error = ""
                     s.aircraft_error = ""
                     if s.mode == "ADSB":
-                        s.centre_mhz = aircraft.FREQUENCY_MHZ
+                        s.centre_mhz = aircraft_sources.SOURCES[s.aircraft_source].mhz
                         s.aircraft_snapshot = None
-                        s.aircraft_status = "Starting readsb"
+                        s.aircraft_status = "Starting " + aircraft_sources.SOURCES[s.aircraft_source].program
                         s.error = ""
                         s.live = s.live_peak = s.live_measurement = None
                     elif was_aircraft:
@@ -1726,8 +1746,9 @@ class Engine(threading.Thread):
                 return True
             if cmd == "centre":
                 if s.mode == "ADSB":
-                    if float(args[0]) != aircraft.FREQUENCY_MHZ:
-                        raise HogError("Aircraft reception stays at 1090 MHz; press 3 for live tuning")
+                    source = aircraft_sources.SOURCES[s.aircraft_source]
+                    if float(args[0]) != source.mhz:
+                        raise HogError("Aircraft reception stays at %s; press 3 for live tuning" % source.tuning)
                     return False
                 if not s.profile.supports_frequency(float(args[0])):
                     raise HogError("frequency is outside the receiver")
@@ -1921,7 +1942,11 @@ class Engine(threading.Thread):
                 n = int(args[0]) if args else s.profile.capture_samples
                 with self.lock:
                     centre = tuned_mhz(args[1] if len(args) > 1 else s.centre_mhz, s.profile)
-                    rate = int(args[2]) if len(args) > 2 else 0 if s.mode in ("ADSB", "TETRA") else s.rate
+                    rate = 0 if s.mode == "TETRA" else s.rate
+                    if s.mode == "ADSB":
+                        rate = aircraft_sources.SOURCES[s.aircraft_source].rate_key
+                    if len(args) > 2:
+                        rate = int(args[2])
                 if self._streaming or (s.connected and self._needs_sync):
                     self._capture_pending.append((n, centre, rate))
                     return True
@@ -2507,12 +2532,12 @@ class Engine(threading.Thread):
         with self.lock:
             s.rf_gain_index = index
 
-    def _rf_read_stream(self, n):
+    def _rf_read_stream(self, n, rate=0):
         """Read one stream block, carrying a queued automatic gain change."""
         pending, self._rf_gain_pending = self._rf_gain_pending, None
         if pending is None:
-            return self.radio.read_stream(n, 0)
-        cap = self.radio.read_stream(n, 0, gain=pending)
+            return self.radio.read_stream(n, rate)
+        cap = self.radio.read_stream(n, rate, gain=pending)
         self._rf_gain_applied = pending
         return cap
 
@@ -2703,23 +2728,27 @@ class Engine(threading.Thread):
         self.log("Aircraft decoder: %s" % exc)
 
     def _aircraft_once(self):
-        """Feed contiguous AIO samples to readsb, retaining USB ownership here."""
+        """Feed one local decoder, retaining USB ownership here."""
         s = self.state
         if s.mode != "ADSB" or "ADSB" not in s.profile.modes:
             raise HogError("Aircraft reception needs the AIO v2 RTL-SDR")
         if s.aircraft_error:
             self._drain_cmds(0.1)
             return
+        source = aircraft_sources.SOURCES[s.aircraft_source]
         starting = self._aircraft_decoder is None
         previous_error = self._aircraft_acquisition_error
         if starting:
             # readsb dates file samples from process startup. Finish USB
             # tuning first so its latency does not age every decoded message.
             self._rf_stream_start()
-            self.radio.set_freq(aircraft.FREQUENCY_MHZ)
+            self.radio.set_freq(source.mhz)
             self._ensure_aio_bandwidth()
             self.radio.sync()
-            decoder = aircraft.Decoder(cancelled=lambda: self.stop_flag)
+            if s.aircraft_source == "1090":
+                decoder = aircraft.Decoder(cancelled=lambda: self.stop_flag)
+            else:
+                decoder = aircraft_sources.TrafficDecoder(s.aircraft_source, cancelled=lambda: self.stop_flag)
             try:
                 decoder.start()
             except HogCancelled:
@@ -2732,12 +2761,13 @@ class Engine(threading.Thread):
             self._aircraft_decoder = decoder
             with self.lock:
                 s.aircraft_snapshot = None
-                s.aircraft_status = "Receiving 1090 MHz - waiting for decoded aircraft"
+                s.aircraft_status = "Receiving %s - waiting for decoded aircraft" % source.tuning
         decoder = self._aircraft_decoder
         self._aircraft_streaming = True
-        cap = self._rf_read_stream(aircraft.BLOCK_SAMPLES)
-        if (cap.rate_hz != aircraft.SAMPLE_RATE or not math.isfinite(cap.mhz) or
-                abs(cap.mhz - aircraft.FREQUENCY_MHZ) > 1e-6 or cap.n != aircraft.BLOCK_SAMPLES or
+        cap = self._rf_read_stream(aircraft.BLOCK_SAMPLES, source.rate_key)
+        # librtlsdr rounds the requested clock divisor to whole Hz.
+        if (not math.isfinite(cap.rate_hz) or abs(cap.rate_hz - source.rate) > (2 if source.rate_key else 0)
+                or not math.isfinite(cap.mhz) or abs(cap.mhz - source.mhz) > 1e-6 or cap.n != aircraft.BLOCK_SAMPLES or
                 not isinstance(cap.iq, bytes) or len(cap.iq) != 2 * cap.n):
             raise HogError("Aircraft stream returned unexpected frequency, sample rate or sample count")
         self._drain_cmds()
@@ -2745,8 +2775,15 @@ class Engine(threading.Thread):
                 or self._aircraft_decoder is not decoder):
             return
         self._rf_gain_update(cap)
+        receiver = s.aircraft_receiver
         try:
-            decoder.feed(cap.iq)
+            if s.aircraft_source == "glider":
+                if receiver is None:
+                    fix = self._receiver_fix()
+                    receiver = fix.receiver if fix else None
+                decoder.feed(cap.iq, receiver=receiver)
+            else:
+                decoder.feed(cap.iq)
             snapshot = decoder.snapshot()
         except HogCancelled:
             raise
@@ -2755,7 +2792,9 @@ class Engine(threading.Thread):
             return
         with self.lock:
             s.aircraft_snapshot = snapshot
-            s.aircraft_status = "Receiving 1090 MHz - readsb"
+            s.aircraft_status = "Receiving %s - %s" % (source.tuning, source.program)
+            if s.aircraft_source == "glider" and receiver is None:
+                s.aircraft_status = "Glider needs GPS or manual RX coordinates"
             if starting and previous_error and s.error == previous_error:
                 # Recovery is confirmed by a successful feed. Preserve an
                 # error from UI commands drained while this block was read.
@@ -2763,10 +2802,10 @@ class Engine(threading.Thread):
             self._aircraft_acquisition_error = ""
 
     def _comms_once(self):
-        """Play one block of airband AM voice while 1090 MHz decoding is paused.
+        """Play one block of AM voice while aircraft decoding is paused.
 
-        The AIO's single tuner cannot hold 1090 MHz and a 118 to 137 MHz
-        channel at once. readsb was closed when listening began; the last
+        The AIO's single tuner has switched to the listening channel.
+        The aircraft decoder was closed when listening began; the last
         telemetry keeps aging on screen, and decoding restarts on return.
         """
         s = self.state
@@ -2866,7 +2905,7 @@ class Engine(threading.Thread):
                         resume = True
                         s.aircraft_scan_holding = False
                         s.fm_status = self._airband_scan_status()
-                        s.aircraft_status = AIRBAND_SCANNING_STATUS
+                        s.aircraft_status = AIRBAND_SCANNING_STATUS % aircraft_sources.SOURCES[s.aircraft_source].tuning
                     else:
                         remaining = remaining_samples / voice.AUDIO_RATE
                         quiet = "Speech quiet" if detector is not None else "Squelch closed"
@@ -2940,7 +2979,7 @@ class Engine(threading.Thread):
             with self.lock:
                 self._cancel_airband_scan()
                 s.fm_status = "Scan stopped - a 0 dB squelch opens every channel"
-                s.aircraft_status = airband_listening_status(s.aircraft_comms_mhz)
+                s.aircraft_status = airband_listening_status(s.aircraft_comms_mhz, s.aircraft_source)
             return
         self._stop_streams()
         if self._needs_sync:
@@ -2983,7 +3022,7 @@ class Engine(threading.Thread):
                 s.fm_snr_db = snr
                 s.voice_squelch_open = False
                 s.fm_status = "Scan stopped at %s MHz - %.1f dB over the floor" % (airband_frequency(mhz), snr)
-                s.aircraft_status = airband_listening_status(mhz)
+                s.aircraft_status = airband_listening_status(mhz, s.aircraft_source)
                 s.aircraft_scan_holding = True
             else:
                 s.fm_status = "Scanning airband 118-137 MHz - window %d/%d" % (index + 1, len(windows))
@@ -3003,7 +3042,7 @@ class Engine(threading.Thread):
             with self.lock:
                 self._cancel_airband_scan()
                 s.fm_status = "Scan stopped - a 0 dB squelch opens every channel"
-                s.aircraft_status = airband_listening_status(s.aircraft_comms_mhz)
+                s.aircraft_status = airband_listening_status(s.aircraft_comms_mhz, s.aircraft_source)
             return
         self._stop_streams()
         if self._needs_sync:
@@ -3085,7 +3124,7 @@ class Engine(threading.Thread):
                 s.aircraft_scan_hits = ((mhz, snr, acquired_at),) + tuple(
                     hit for hit in s.aircraft_scan_hits if hit[0] != mhz)[:7]
                 s.fm_status = "Speech detected at %s MHz" % airband_frequency(mhz)
-                s.aircraft_status = airband_listening_status(mhz)
+                s.aircraft_status = airband_listening_status(mhz, s.aircraft_source)
                 self._fm_key = ("AIRBAND", mhz, s.gain, s.bandwidth, centre)
                 self._fm_demod = demod
                 self._airband_speech = detector

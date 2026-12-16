@@ -6,7 +6,7 @@ import time
 
 from . import theme
 from .proto import clean_text
-from .aircraft import AIRCRAFT_TTL, POSITION_TTL, SOURCE_TTL, number, valid_address
+from .aircraft import AIRCRAFT_TTL, POSITION_TTL, SOURCE_TTL, number, valid_contact
 
 
 MAX_AGE_S = AIRCRAFT_TTL
@@ -41,6 +41,9 @@ EMERGENCY_MEANINGS = {
 }
 EMERGENCY_STATES = frozenset(("general", "lifeguard", "minfuel", "nordo", "unlawful", "downed"))
 SOURCE_MEANINGS = {
+    "vdl2": "VDL Mode 2 aircraft downlink", "acars": "VHF ACARS downlink",
+    "uat": "978 MHz UAT", "uat_tisb": "978 MHz UAT, TIS-B",
+    "flarm": "FLARM", "ogntp": "OGN tracker", "adsl": "ADS-L", "p3i": "PilotAware P3I",
     "adsb_icao": "ADS-B, ICAO address", "adsb_icao_nt": "ADS-B, non-transponder",
     "adsr_icao": "ADS-R, ICAO address", "tisb_icao": "TIS-B, ICAO address",
     "adsc": "ADS-C", "mlat": "multilateration", "other": "other source",
@@ -107,9 +110,19 @@ def alert_known(row, kind):
     return isinstance(row.get("squawk"), str) or isinstance(row.get("emergency"), str)
 
 
+def altitude_key(row):
+    """Use a non-barometric height for the traffic sources that report only that."""
+    if "alt_baro" not in row:
+        if "alt_reported" in row:
+            return "alt_reported"
+        if row.get("type") in ("flarm", "ogntp", "adsl", "p3i", "uat", "uat_tisb"):
+            return "alt_geom"
+    return "alt_baro"
+
+
 def altitude_colour(row):
-    """The band colour of a reported barometric altitude; None when unreported."""
-    altitude = row.get("alt_baro")
+    """The band colour of a reported altitude; None when unreported."""
+    altitude = row.get(altitude_key(row))
     if altitude == "ground":
         return theme.GROUND
     if not number(altitude):
@@ -126,7 +139,7 @@ def trend(row):
 
     A ground report or a missing altitude gets no arrow: a rate alone is noise.
     """
-    if not number(row.get("alt_baro")):
+    if not number(row.get(altitude_key(row))):
         return ""
     rate = row.get("baro_rate")
     if not number(rate):
@@ -236,7 +249,7 @@ def rows(snapshot, now=None, *, receiver=None, sort="address", filter_mode="all"
                 row["_range_nm"] = distance
             if bearing is not None:
                 row["_bearing_deg"] = bearing
-            altitude = row.get("alt_geom") if number(row.get("alt_geom")) else row.get("alt_baro")
+            altitude = row.get("alt_geom") if number(row.get("alt_geom")) else row.get(altitude_key(row))
             if altitude == "ground":
                 altitude = 0.0  # A surface report at the assumed sea-level height.
             elevation, slant = look_angle(distance, altitude)
@@ -259,7 +272,7 @@ def select_rows(rows, *, sort="address", filter_mode="all", watched=()):
     predicates = {
         "all": lambda row: True,
         "positioned": lambda row: valid_position(row.get("lat"), row.get("lon")),
-        "airborne": lambda row: number(row.get("alt_baro")),
+        "airborne": lambda row: number(row.get(altitude_key(row))),
         "ground": lambda row: row.get("alt_baro") == "ground",
         "watched": lambda row: row.get("hex") in watched,
     }
@@ -271,7 +284,7 @@ def select_rows(rows, *, sort="address", filter_mode="all", watched=()):
         if sort == "address":
             return (address,)
         field, direction = fields[sort]
-        item = row.get(field)
+        item = row.get(altitude_key(row) if sort == "altitude" else field)
         if number(item):
             return (0, item * direction, address)
         return (1 if sort == "altitude" and item == "ground" else 2, 0, address)
@@ -288,15 +301,15 @@ def search_rows(rows, query, watched, *, saved_only=False):
         rows.extend({"hex": address} for address in sorted(absent))
         # In this tab a full address can also be added by hand. Typing
         # ABC123 must never remove ~ABC123 or a matching callsign instead.
-        if valid_address(exact):
+        if valid_contact(exact):
             return [row for row in rows if row["hex"] == exact]
     terms = query.upper().split()
     if not terms:
         return rows
-    fields = ("hex", "flight", "r", "t", "squawk")
+    fields = ("hex", "flight", "r", "t", "squawk", "type")
     matches = []
     for row in rows:
-        text = " ".join(row.get(key, "") for key in fields).upper()
+        text = " ".join(row.get(key) or "" for key in fields).upper()
         if all(term in text for term in terms):
             matches.append(row)
     # A full address outranks a substring in a callsign or a non-ICAO address.
@@ -328,8 +341,16 @@ def search_line(row, width, watched, query):
         for field in parts:
             if len(line) + 1 + len(field) <= width:
                 line += " " + field
-    extra = "  %s  %s ago" % (value(row, "alt_baro", "%.0f", " ft"), value(row, "_age", "%.1f", " s"))
+    extra = "  %s  %s ago" % (value(row, altitude_key(row), "%.0f", " ft"), value(row, "_age", "%.1f", " s"))
     return line + source + (extra if len(line) + len(extra) <= width else "")
+
+
+def acars_line(row=None):
+    if row is None:
+        return "REG     FLIGHT   MHz      MSGS AGE s"
+    return "%-7s %-8s %7s %5s %5s" % (
+        value(row, "r")[:7], value(row, "flight")[:8], column_value(row, "channel", 7, "%.3f"),
+        column_value(row, "messages", 5, "%.0f"), column_value(row, "_age", 5, "%.1f"))
 
 
 def table_header(width, receiver=False):
@@ -356,13 +377,13 @@ def table_row(row, width, receiver=False):
     def cell(key, columns, fmt="%g"):
         return column_value(row, key, columns, fmt)
 
-    altitude = cell("alt_baro", 8, "%.0f")
+    altitude = cell(altitude_key(row), 8, "%.0f")
     header = table_header(width, receiver)
     if "V/S fpm" not in header and altitude != "--" and len(altitude) < 8:
         # Narrow layouts have no vertical-rate column; the arrow stays
         # inside the altitude column so the age column keeps its place.
         altitude += trend(row)
-    base = (value(row, "hex").upper()[:7], value(row, "flight")[:8], altitude)
+    base = (value(row, "hex").lstrip("@").upper()[:7], value(row, "flight")[:8], altitude)
     age = cell("_age", 5, "%.1f")
     if receiver and header == _RANGE_COMPACT_HEADER:
         return "%-7s %-8s %8s %8s %7s %5s" % (
@@ -398,6 +419,12 @@ def detail_lines(row, width):
         "Address: %s%s" % (value(row, "hex").upper(), " (non-ICAO)" if str(row.get("hex", "")).startswith("~") else ""),
         "Callsign: " + value(row, "flight"),
     ]
+    if row.get("type") == "acars":
+        lines[0] = "Contact: " + value(row, "hex") + " (registration only)"
+    if "channel" in row:
+        lines.append("Channel: " + value(row, "channel", "%.3f", " MHz"))
+    if "alt_reported" in row:
+        lines.append("XID altitude: " + value(row, "alt_reported", "%.0f", " ft"))
     for key, label in (("r", "Registration"), ("t", "Aircraft type"), ("desc", "Description")):
         if value(row, key) != "--":
             if row.get("_local_db"):

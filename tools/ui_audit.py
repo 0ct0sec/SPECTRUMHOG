@@ -532,6 +532,7 @@ def scenarios():
     add("aio/FM", "rds", "R")
     for kind in ("aio/ADSB", "aio/ADSB/rx"):
         add(kind, "aircraft", "ENTER")
+        add(kind, "sources", "u", "DOWN")
         add(kind, "find-aircraft", "F", *"sample1", "DOWN")
         add(kind, "watchlist", "F", "*", "TAB")
         add(kind, "watched", "F", "*", "ESC", "f", "f", "f", "f")

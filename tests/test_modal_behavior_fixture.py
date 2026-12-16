@@ -156,6 +156,10 @@ class ModalBehaviorFixtureTests(unittest.TestCase):
                 for key in group['keys']:
                     with self.subTest(**scenario, key=key):
                         expected = deepcopy(group['effect'])
+                        if (scenario['kind'] == 'features' and scenario['variant'] == 'Aircraft'
+                                and scenario['mode'] == 'ADSB' and key == 'u'):
+                            expected.update(panel='aircraft_source',
+                                            view=dict(selected=1, scroll=None, user_scrolled=False))
                         if scenario['kind'] == 'features' and key == '=':
                             # Menus now accept the same volume/zoom alias as the
                             # main view. Retain the historical '+' command oracle.
@@ -175,7 +179,7 @@ class ModalBehaviorFixtureTests(unittest.TestCase):
                             # index one, and End reaches the final action.
                             pages = {
                                 'Spectrum': (4, 'o'), 'Wi-Fi': (4, 'o'), 'Decoders': (4, '6'),
-                                'Audio': (3, '9'), 'Aircraft': (4, 'f'), 'Receiver': (3, 'b'),
+                                'Audio': (3, '9'), 'Aircraft': (3, 's'), 'Receiver': (3, 'b'),
                                 'Display': (3, 'd'), 'Session': (3, 'F5'),
                             }
                             rows, next_key = pages[scenario['variant']]
@@ -190,6 +194,10 @@ class ModalBehaviorFixtureTests(unittest.TestCase):
                                     view.update(selected=1 + rows, key=next_key)
                                 else:
                                     view.update(last)
+                            elif (key == 'END' and scenario['variant'] == 'Aircraft'
+                                  and scenario['mode'] == 'ADSB'):
+                                # The source picker adds one action before replay.
+                                view.update(selected=16)
                             elif key == 'END' and scenario['variant'] == 'Session':
                                 view.update(selected=8, key='q')
                             view['scroll'] = max(0, view['selected'] + 1 - rows)

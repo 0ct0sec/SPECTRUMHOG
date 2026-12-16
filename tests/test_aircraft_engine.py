@@ -41,6 +41,48 @@ class AircraftEngineTests(unittest.TestCase):
         self.assertEqual(e.state.rate, 2)
         self.assertEqual(e.state.aircraft_snapshot, self.decoder.snapshot.return_value)
 
+    @patch("hog.engine.aircraft_sources.TrafficDecoder")
+    def test_source_change_discards_in_flight_iq_and_restores_after_listening(self, factory):
+        engine = self.engine()
+        engine._aircraft_once()
+        engine.post("aircraft_source", "vdl2")
+        engine._aircraft_once()
+        self.assertEqual(self.decoder.feed.call_count, 1)
+        self.decoder.close.assert_called_once()
+        self.assertIsNone(engine.state.aircraft_snapshot)
+        engine.radio.read_stream.return_value = Capture(
+            aircraft.BLOCK_SAMPLES, 1050000, 136.8, bytes(2 * aircraft.BLOCK_SAMPLES))
+        engine._aircraft_once()
+        self.assertEqual(factory.call_args.args, ("vdl2",))
+        self.assertEqual(engine.radio.read_stream.call_args.args, (aircraft.BLOCK_SAMPLES, 1050000))
+        engine._apply("aircraft_listen", (True,))
+        engine._apply("aircraft_listen", (False,))
+        engine._aircraft_once()
+        self.assertEqual(factory.call_count, 2)
+        self.assertEqual(engine.radio.set_freq.call_args.args, (136.8,))
+        self.assertEqual(engine.state.rate, 2)
+
+    @patch("hog.engine.aircraft_sources.TrafficDecoder")
+    def test_glider_follows_fresh_gps_or_manual_reference_and_uses_its_own_rate(self, factory):
+        engine = self.engine()
+        engine._apply("aircraft_source", ("glider",))
+        iq = bytes(2 * aircraft.BLOCK_SAMPLES)
+        engine.radio.read_stream.return_value = Capture(aircraft.BLOCK_SAMPLES, 1000000, 868.3, iq)
+        engine.gps_status = Mock(return_value=None)
+        engine._aircraft_once()
+        self.assertIn("needs GPS", engine.state.aircraft_status)
+        decoder = factory.return_value
+        decoder.feed.assert_called_with(iq, receiver=None)
+        engine.gps_status.return_value = Mock(receiver=(50.1, 20.2))
+        engine._aircraft_once()
+        decoder.feed.assert_called_with(iq, receiver=(50.1, 20.2))
+        engine.state.aircraft_receiver = (50.0, 20.0)
+        engine._aircraft_once()
+        decoder.feed.assert_called_with(iq, receiver=(50.0, 20.0))
+        engine._capture = Mock()
+        engine._apply("capture", (16384,))
+        engine._capture.assert_called_once_with(16384, 868.3, 1000000)
+
     def test_slow_receiver_preparation_does_not_expire_new_telemetry(self):
         e = self.engine()
         now, started_at = 100.0, None

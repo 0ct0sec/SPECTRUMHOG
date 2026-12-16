@@ -454,7 +454,7 @@ def _coverage(canvas, points):
 
 
 def _telemetry_caption(row):
-    altitude = "GND" if row.get("alt_baro") == "ground" else aircraft_view.value(row, "alt_baro", "%.0f") + "ft"
+    altitude = "GND" if row.get("alt_baro") == "ground" else aircraft_view.value(row, aircraft_view.altitude_key(row), "%.0f") + "ft"
     altitude += aircraft_view.trend(row)
     track = row.get("track")
     track_text = "%03dT" % (round(track) % 360) if aircraft_view.number(track) and 0 <= track <= 360 else "TRK --"
@@ -761,7 +761,7 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
             line = "%s%-8s%s%-7s %6s %4s" % (
                 ">" if chosen else " ", aircraft_view.value(row, "flight")[:8],
                 "*" if row["hex"] in watched else " ", row["hex"],
-                aircraft_view.column_value(row, "alt_baro", 6, "%.0f"),
+                aircraft_view.column_value(row, aircraft_view.altitude_key(row), 6, "%.0f"),
                 aircraft_view.column_value(row, "_age", 4, "%.0f"))
             scr.put(sx, y + 2 + i, line, row_ink(row), maxw=sidebar)
             targets.update({(sx + col, y + 2 + i): row["hex"] for col in range(sidebar)})
@@ -782,14 +782,14 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
     else:
         info = "%s %s | ALT ft %s | OBS RNG NM %s | AGE s %s" % (
             chosen["hex"], aircraft_view.value(chosen, "flight"),
-            aircraft_view.value(chosen, "alt_baro", "%.0f"),
+            aircraft_view.value(chosen, aircraft_view.altitude_key(chosen), "%.0f"),
             aircraft_view.value(chosen, "_range_nm", "%.1f"), aircraft_view.value(chosen, "_age", "%.0f"))
         if w < 80:
             info = "%s ALT %s OBS RNG NM %s AGE s %s" % (
-                chosen["hex"], aircraft_view.value(chosen, "alt_baro", "%.0f"),
+                chosen["hex"], aircraft_view.value(chosen, aircraft_view.altitude_key(chosen), "%.0f"),
                 aircraft_view.value(chosen, "_range_nm", "%.1f"), aircraft_view.value(chosen, "_age", "%.0f"))
         if w < 50:
-            info = "%s ALT %s AGE s %s" % (chosen["hex"], aircraft_view.value(chosen, "alt_baro", "%.0f"),
+            info = "%s ALT %s AGE s %s" % (chosen["hex"], aircraft_view.value(chosen, aircraft_view.altitude_key(chosen), "%.0f"),
                                                aircraft_view.value(chosen, "_age", "%.0f"))
     if chosen and selected in watched:
         info = "*" + info

@@ -10,7 +10,7 @@ import math
 import textwrap
 import time
 
-from . import actions, airband_view, aircraft, aircraft_view, helptext, navigation, theme, ui_controls, widgets
+from . import actions, airband_view, aircraft, aircraft_sources, aircraft_view, user_config, helptext, navigation, theme, ui_controls, widgets
 from .mesh_nodes import age_text, field_label, field_value
 
 
@@ -1336,6 +1336,55 @@ class DetailPanel(Panel):
             self.parent.close(reason)
 
 
+class AircraftSourcePanel(ListPanel):
+    """Browsing does not interrupt the current decoder."""
+    kind = "aircraft_source"
+    title = "AIRCRAFT SOURCE"
+    invalidates_on_change = True
+
+    def freeze(self):
+        return aircraft_sources.SOURCES
+
+    def on_open(self):
+        self.view.selected = 1 + self.items.index(self.app.state.aircraft_source)
+        self.installed = {name for name, spec in aircraft_sources.SOURCES.items()
+                          if aircraft_sources.executable(spec)}
+
+    def valid(self):
+        return super().valid() and self.app._input_mode() == "ADSB"
+
+    def refresh(self):
+        active = self.app.state.aircraft_source
+        selected = aircraft_sources.SOURCES[self.selected_item]
+        self.view.width = min(72, self.app.scr.w - 4)
+        self.view.lines = [selected.description if self.view.width < 64 else
+                           "One tuner   * current source   Frequencies show tuner centres"]
+        for name, spec in aircraft_sources.SOURCES.items():
+            status = "" if name in self.installed else "missing"
+            line = "%s %-19s %s" % ("*" if name == active else " ", spec.title, status)
+            if self.view.width >= 64 and not status:
+                line += spec.description
+            self.view.lines.append(line)
+        super().refresh()
+
+    def choose(self):
+        name = self.selected_item
+        if name not in self.installed:
+            self.app.say("Install readsb" if name == "1090" else "Run python3 tools/build_aircraft.py")
+            return
+        self.close("action")
+        self.app._aircraft_replay_at = None
+        if name.startswith("acars"):
+            # Registration-only messages have no map markers.
+            self.app._aircraft_map_mode = False
+        self.app.engine.post("aircraft_source", name)
+        if not self.app.headless:
+            try:
+                user_config.write_json(user_config.config_path("aircraft-source.json"), name)
+            except OSError:
+                self.app.say("Source changed for this run only. Could not save aircraft-source.json")
+
+
 class AircraftSearchPanel(ListPanel):
     """Keep the highlighted address across updates, not its position in the sort."""
     kind = "aircraft_search"
@@ -1371,7 +1420,7 @@ class AircraftSearchPanel(ListPanel):
             view.lines.extend(self.items)
         elif self.saved_only and app.aircraft_watch.error:
             view.lines += ["Cannot read aircraft-watch.json", "See the event log (l)."]
-        elif aircraft.valid_address(self.query.strip()):
+        elif aircraft.valid_contact(self.query.strip().upper()):
             action = "remove" if self.query.strip().upper() in watched else "watch"
             view.lines += ["Address not saved." if self.saved_only else "No matching report.",
                            "* to %s %s" % (action, self.query.strip().upper())]
@@ -1427,7 +1476,7 @@ class AircraftSearchPanel(ListPanel):
     def watch(self):
         row = self.selected_item
         address = row["hex"] if row else self.query.strip().upper()
-        if not aircraft.valid_address(address):
+        if not aircraft.valid_contact(address):
             self.app.say("Select a row or type a full address")
             return
         self.app._toggle_aircraft_watch(address)
@@ -1609,7 +1658,7 @@ class AirbandPanel(Panel):
 
 PANEL_TYPES = {cls.kind: cls for cls in (
     FeaturePanel, FeatureSearchPanel, HelpPanel, LogPanel, RadioPanel, SurveyPanel, CapturePanel, TriggerPanel,
-    RDSPanel, NetworksPanel, SignalsPanel, ChannelsPanel, AircraftPanel, AircraftSearchPanel,
+    RDSPanel, NetworksPanel, SignalsPanel, ChannelsPanel, AircraftPanel, AircraftSourcePanel, AircraftSearchPanel,
     AircraftStatsPanel, VideoPanel, AirbandPanel, MeshPanel, ElrsPanel, AboutPanel, BadgePanel,
 )}
 

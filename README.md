@@ -67,9 +67,9 @@ covers the optional mesh and speech dependencies.
 
 **HackerGadgets AIO v2 RTL-SDR.** This one delivers I/Q samples. Sweep a
 band, listen to FM with RDS, AM, NFM, sideband or CW, or save the audio to
-WAV. It also hears aircraft at 1090 MHz. Power the SDR rail and install
-`librtlsdr0`. Playback uses `aplay` from `alsa-utils`. Aircraft decoding
-uses `readsb`. A surprisingly large part of radio engineering consists of
+WAV. It also hears aircraft on VHF, 868/869, 978 and 1090 MHz. Power the SDR rail and install
+`librtlsdr0`. Playback uses `aplay` from `alsa-utils`. The default aircraft decoder
+is `readsb`. A surprisingly large part of radio engineering consists of
 making sure the radio has electricity. [AIO setup](docs/operator-manual.md#aio-v2-rtl-sdr)
 
 **Seeed XIAO ESP32-C5.** This one does 2.4 and 5 GHz snapshot spectra, live
@@ -129,6 +129,13 @@ station keeps playing and incoming texts wait for your next **F6**.
 /usr/bin/python3 -m hog --radio aiov2 --mode ADSB
 ```
 
+Press **`7` then `u`** to pick an offline aircraft source. Enter saves
+the choice. The default 1090 MHz view includes Mode S and ADS-B, with
+anonymous Mode A/C counts in `S`. For VDL2, either VHF ACARS band,
+FLARM/OGN/ADS-L, PilotAware or 978 MHz UAT, build the
+[local decoders](docs/operator-manual.md#offline-aircraft-sources) once
+with `python3 tools/build_aircraft.py`. One preset runs at a time.
+
 Looking for the one callsign you managed to read before the list shuffled?
 Press `F`, type the bit you remember and press Enter. Press `*` to watch
 that address. Next time it turns up, check `l` for `LIVE WATCH`.
@@ -136,7 +143,7 @@ that address. Next time it turns up, check `l` for `LIVE WATCH`.
 
 With a GPS fix or manual receiver coordinates, the map can plot aircraft
 that report a position. In the aircraft view, press `L` to listen to
-airband AM. Esc retunes the stick to 1090 MHz and resumes decoding.
+airband AM. Esc returns to the selected aircraft source.
 Press `[` to step back ten seconds in the aircraft history. The gap marks
 the time you spent listening. Press `\` to return to live reports.
 We tried opening a second terminal. Still one tuner.
@@ -382,7 +389,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, TETRA | `ESC` | Stop station seek | Stop the current FM broadcast search. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, airband | `,` | Lower voice squelch | Lower squelch by 1 dB; zero opens the audio. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, airband | `.` | Raise voice squelch | Raise squelch by 1 dB to reject weaker audio. |
-| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA | `7` | Aircraft / ADS-B | Receive 1090 MHz aircraft reports; requires readsb. Selecting aircraft mode again retries a stopped decoder. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA | `7` | Aircraft / ADS-B | Receive local aircraft reports. Default 1090 MHz uses readsb. Selecting aircraft mode again retries a stopped decoder. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, TETRA | `S` | Wi-Fi survey settings | Wi-Fi survey is unavailable on AIO v2. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA | `W` | Wi-Fi networks | Wi-Fi survey is unavailable on AIO v2. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, TETRA | `o` | Span occupancy | Fraction of bins at or above the noise floor + 8 dB over 8 s. Levels stay uncalibrated dBFS. |
@@ -412,7 +419,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, airband | `SPACE` | Pause reception | Pause or resume receiver acquisition. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA | `c` | Capture I/Q | Review then save one I/Q snapshot (SigMF); briefly stops streams. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA | `l` | Event log | Inspect recent receiver events and errors. |
-| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, mesh, mesh_read, mesh_radio, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), trigger, features, signals, signal_info, log, radio, capture, elrs, about, badge, rds, aircraft, aircraft_stats | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, mesh, mesh_read, mesh_radio, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), trigger, features, signals, signal_info, log, radio, capture, elrs, about, badge, rds, aircraft, aircraft_source, aircraft_stats | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA | `q` | Quit | Close the application and release the receiver. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA | `F8` | ELRS drone setup | Open Air65 II bench setup and telemetry for a CRSF module bridge or Pocket USB trainer. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA | `F6` | Meshtastic messages | Read and send mesh text or configure the LoRa node. |
@@ -436,8 +443,9 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | NFM, AM, TETRA | `PGUP` / `PGDN` / `HOME` / `END` | Tune page / band edges | Page keys step 1 MHz; Home/End choose 29.05 / 1740 MHz. |
 | USB, LSB, CW | `LEFT` / `RIGHT` | Tune frequency | Step the cursor or centre by 1 kHz. |
 | USB, LSB, CW | `PGUP` / `PGDN` / `HOME` / `END` | Tune page / band edges | Page keys step 100 kHz and skip 28.8 up to 29.05 MHz; Home/End choose 0.35 / 1740 MHz. |
+| ADSB | `u` | Aircraft source | Choose 1090 MHz, VDL2, ACARS, FLARM / OGN / ADS-L, PilotAware or 978 MHz UAT. |
 | ADSB | `ENTER` | Aircraft telemetry | Inspect the selected aircraft's received telemetry. |
-| ADSB | `L` | Listen to airband | Listen to AM; pauses ADS-B until Esc returns. |
+| ADSB | `L` | Listen to airband | Listen to AM. Esc resumes aircraft decoding. |
 | ADSB | `m` | Show aircraft map | Switch between the aircraft map and telemetry list. |
 | ADSB | `s` | Sort aircraft | Cycle address, age, altitude, range or signal order. |
 | ADSB | `f` | Filter aircraft | Cycle all, positioned, airborne, ground and watched (when saved). |
@@ -458,12 +466,12 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | ADSB | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select aircraft | Move through the aircraft list; Page keys move a screen, Home/End choose the ends. |
 | ADSB | `ESC` | Return to live spectrum | Leave aircraft reception and return to live spectrum. |
 | ADSB | `b` | IF filter | Ignored during ADS-B. Decoding and the airband scan stay on the sample-rate filter. |
-| ADSB | `r` | Sample rate | Ignored during ADS-B reception; the stream stays at 2.4 MS/s. |
-| ADSB | `n` | FFT size | Ignored during ADS-B reception. |
-| ADSB | `v` | Spectrum averages | Ignored during ADS-B reception. |
-| ADSB | `t` | Use continuous acquisition | Ignored during ADS-B reception. |
-| ADSB | `LEFT` / `RIGHT` | Tune frequency | Ignored during ADS-B reception; the receiver stays at 1090 MHz. |
-| mesh, mesh_read, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), trigger, signals, signal_info, log, radio, capture, elrs, about, badge, rds, aircraft, aircraft_stats | `ESC` / `q` | Close panel | Return to the underlying view. |
+| ADSB | `r` | Sample rate | The selected aircraft decoder sets the sample rate. |
+| ADSB | `n` | FFT size | Ignored during aircraft reception. |
+| ADSB | `v` | Spectrum averages | Ignored during aircraft reception. |
+| ADSB | `t` | Use continuous acquisition | Ignored during aircraft reception. |
+| ADSB | `LEFT` / `RIGHT` | Tune frequency | The aircraft receiver stays at 1090 MHz. |
+| mesh, mesh_read, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), trigger, signals, signal_info, log, radio, capture, elrs, about, badge, rds, aircraft, aircraft_source, aircraft_stats | `ESC` / `q` | Close panel | Return to the underlying view. |
 | mesh | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Browse messages with the arrows or page keys. Home follows the latest arrival. |
 | mesh | `TAB` | Switch inbox and link details | View the TCP endpoint, node status and active channels. Tab returns to the inbox. |
 | mesh | `ENTER` | Read selected message | Open the full message and its addressing details. |
@@ -472,7 +480,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | mesh | `d` | Disconnect the mesh node | Release the TCP connection and keep this session's messages. |
 | mesh | `m` | Write a mesh message | Compose a channel broadcast or a direct message to a node ID. |
 | mesh | `r` | LoRa radio settings | Review or edit the connected node's region, modem preset, hop limit, transmit switch and power. |
-| mesh_read, mesh_message, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), signals, signal_info, radio, capture, elrs, about, badge, help, rds, aircraft, aircraft_search, aircraft_stats | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row. |
+| mesh_read, mesh_message, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), signals, signal_info, radio, capture, elrs, about, badge, help, rds, aircraft, aircraft_search, aircraft_source, aircraft_stats | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row. |
 | mesh_read | `m` | Reply to message | Open a draft addressed to the same channel or direct-message peer. |
 | mesh_message, mesh_radio | `ESC` | Discard edits | Return to messages. |
 | mesh_message | `F1` | Message help | Show message controls and keep the current draft. |
@@ -524,6 +532,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | aircraft_search | `ESC` | Cancel aircraft search | Return to the list or map without jumping to a result. |
 | aircraft_search | `TAB` | Switch watchlist | Switch between all reports and saved addresses, including those without a recent report. |
 | aircraft_search | `ENTER` | Select search result | Type to search. Enter selects the address and clears a filter only if it hides that report. |
+| aircraft_source | `ENTER` | Use source | Retune the AIO and remember this source for the next launch. |
 | aircraft_stats | `x` | Reset session statistics | Clear the session's accumulated aircraft statistics. |
 | airband | `p` | Saved channels | Switch between saved channels and recent scan hits. |
 | airband | `s` | Activity scan | Scan 118-137 MHz for channels above squelch; toggle scan off. |
@@ -531,7 +540,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | airband | `N` | Next channel | Move to the next scan channel without locking out this one. |
 | airband | `v` | Speech scan | Scan for speech; needs the optional WebRTC detector. |
 | airband | `d` | Scan reply wait | Cycle reply wait through 1, 3, 5 and 10 seconds. Current wait: 3 seconds. |
-| airband | `ESC` / `q` / `L` | Return to 1090 MHz | End listening and resume ADS-B reception. |
+| airband | `ESC` / `q` / `L` | Return to 1090 MHz | End listening and resume the selected aircraft decoder. |
 | airband | `LEFT` / `RIGHT` | Tune 25 kHz | Step airband frequency down/up by 25 kHz; wheel also tunes. Stops scanning. |
 | airband | `UP` / `DOWN` | Tune 8.33 kHz | Step airband frequency up/down by 8.33 kHz; stops scanning. |
 | airband | `PGUP` / `PGDN` | Tune 1 MHz | Step airband frequency down/up by 1 MHz; stops scanning. |

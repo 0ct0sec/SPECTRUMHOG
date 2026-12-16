@@ -152,8 +152,11 @@ AIRCRAFT_NOTES = (
     "~ marks a position estimate, up to 15 s; details use observations. Plane orientation uses ground track.",
     "Click the map timeline to seek; aircraft history and selected trails keep up to five minutes in RAM.",
     "Reception continues during aircraft-history replay; gaps stay gaps. This history is separate from airband audio replay.",
-    "One tuner: airband listening pauses 1090 MHz decoding; aircraft keep aging.",
-    "1090 MHz Mode S / ADS-B via readsb; fixed 2.4 MS/s; no 978 MHz UAT.",
+    "One tuner: airband listening pauses the selected aircraft decoder.",
+    "u selects one offline source. Enter saves it. 1090 MHz uses readsb for Mode S and ADS-B.",
+    "S shows anonymous Mode A/C replies. A code can represent altitude or squawk.",
+    "Glider needs GPS or manual coordinates and an accurate clock. ACARS uses @registration.",
+    "For optional decoders run python3 tools/build_aircraft.py once.",
     "-- means unavailable. Age is time since the last message; messages and positions expire after 60 s.",
     "Other fields expire in the decoder. Signal is relative dBFS, not calibrated dBm.",
     "STALE means no fresh decoder telemetry for five seconds.",
@@ -178,8 +181,8 @@ AIRBAND_NOTES = (
     "Turning the buffer off clears it. Retunes and closing listening keep it; leaving aircraft mode clears it.",
     "Automatic gain steps the tuner on this stream. AFC tunes the channel digitally onto its carrier; the reading is the applied offset.",
     "Pausing reception stops replay; rewind also works while paused.",
-    "Ending listening stops audio replay and resumes 1090 MHz decoding.",
-    "One tuner: 1090 MHz decoding pauses while listening; aircraft keep aging.",
+    "Ending listening stops audio replay and resumes the selected aircraft decoder.",
+    "1090 MHz decoding pauses while listening, as do other sources. Reports keep aging.",
     "Scan hits are channels heard above squelch; they do not identify a station.",
     "Speech scan confirms probable voice; weak calls can be missed.",
     "Calls outside the current window or during a hold can be missed.",
@@ -424,7 +427,7 @@ def _reference_contexts(profile, wifi_enabled):
                 ('log', 'LIVE'), ('radio', 'LIVE'), ('capture', 'LIVE'), ('elrs', 'LIVE'), ('about', 'LIVE'),
                 ('badge', 'LIVE'), ('help', 'LIVE')]
     ordinary += ([('rds', 'FM'), ('aircraft', 'ADSB'), ('aircraft_search', 'ADSB'),
-                  ('aircraft_stats', 'ADSB'), ('airband', 'ADSB')]
+                  ('aircraft_source', 'ADSB'), ('aircraft_stats', 'ADSB'), ('airband', 'ADSB')]
                  if profile.key == 'aiov2' else [('survey', 'WIFI'), ('aps', 'WIFI'), ('channels', 'LIVE'), ('vtx', 'VTX')])
     if wifi_enabled:
         ordinary += [('survey', 'PANO'), ('aps', 'PANO')]

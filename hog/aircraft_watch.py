@@ -5,7 +5,7 @@ import json
 import os
 
 from . import user_config
-from .aircraft import valid_address
+from .aircraft import valid_contact
 
 
 MAX_ADDRESSES = 1024
@@ -24,7 +24,7 @@ def _read(path):
     except (ValueError, RecursionError) as exc:
         raise ValueError("Invalid watchlist JSON") from exc
     if (not isinstance(addresses, list) or len(addresses) > MAX_ADDRESSES
-            or not all(valid_address(address) for address in addresses)):
+            or not all(valid_contact(address) for address in addresses)):
         raise ValueError("Expected a list of up to %d addresses" % MAX_ADDRESSES)
     return frozenset(address.upper() for address in addresses)
 
@@ -64,7 +64,7 @@ class Watchlist:
 
     def toggle(self, address):
         """Publish first, then update the view. Protect unreadable or edited files."""
-        if not valid_address(address):
+        if not valid_contact(address):
             raise ValueError("Invalid aircraft address")
         address = address.upper()
         updated = self.addresses ^ {address}

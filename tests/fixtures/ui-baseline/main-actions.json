@@ -12508,7 +12508,7 @@
         "effect": {
           "commands": [],
           "changed": {},
-          "panel": "",
+          "panel": "aircraft_source",
           "pending": null
         }
       },

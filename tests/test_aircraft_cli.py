@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Aircraft launch settings select the fixed 1090 MHz receiver path."""
+"""Aircraft launch settings select the receiver preset."""
 import contextlib
 import io
 import unittest
@@ -25,10 +25,24 @@ class AircraftLaunchTests(unittest.TestCase):
                 self.assertEqual(app.state.centre_mhz, 1090.0)
                 app.run.assert_called_once()
 
+    @mock.patch("sys.stdin.isatty", new=lambda: True)
+    @mock.patch("sys.stdout.isatty", new=lambda: True)
+    def test_explicit_and_saved_aircraft_source(self):
+        for args, selected, freq in (([], "glider", 868.3), (["--frames", "1"], "1090", 1090),
+                                     (["--aircraft-source", "uat"], "uat", 978)):
+            with self.subTest(args=args), mock.patch("hog.aircraft_sources.load_source", return_value="glider"), \
+                    mock.patch("hog.app.App", return_value=mock.Mock(state=State())) as app:
+                self.assertEqual(main(["--radio", "aiov2", "--mode", "ADSB", "--no-wifi", *args]), 0)
+                self.assertEqual(app.return_value.state.centre_mhz, freq)
+                self.assertEqual(app.return_value.state.aircraft_source, selected)
+
+    @mock.patch("hog.aiov2.device_count", new=lambda: 0)
     def test_unavailable_modes_and_non_1090_frequency_fail_before_open(self):
         cases = [
             ["--radio", "c5", "--mode", "ADSB"],
             ["--demo", "--mode", "ADSB"],
+            ["--radio", "c5", "--aircraft-source", "uat"],
+            ["--radio", "aiov2", "--mode", "ADSB", "--aircraft-source", "uat", "--frequency", "1090"],
             ["--radio", "aiov2", "--mode", "ADSB", "--squelch", "41"],
         ]
         cases += [["--radio", "aiov2", "--mode", "ADSB", "--frequency", value]

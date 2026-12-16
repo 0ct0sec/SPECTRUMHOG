@@ -196,8 +196,8 @@ class ModalBehaviorFixtureTests(unittest.TestCase):
                                     view.update(last)
                             elif (key == 'END' and scenario['variant'] == 'Aircraft'
                                   and scenario['mode'] == 'ADSB'):
-                                # The source picker adds one action before replay.
-                                view.update(selected=16)
+                                # Source selection and history search precede replay.
+                                view.update(selected=17)
                             elif key == 'END' and scenario['variant'] == 'Session':
                                 view.update(selected=8, key='q')
                             view['scroll'] = max(0, view['selected'] + 1 - rows)

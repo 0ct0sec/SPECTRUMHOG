@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 import time
 
 from .aircraft import Snapshot, SOURCE_TTL, AIRCRAFT_TTL, POSITION_TTL
-from .aircraft_view import number, rows, valid_position
+from .aircraft_view import SEARCH_FIELDS, number, rows, valid_position
 
 HISTORY_SECONDS = 300.0
 SAMPLE_INTERVAL = 1.0
@@ -32,7 +32,7 @@ def _receiver(value):
 def _source_key(snapshot):
     if snapshot is None:
         return None
-    return (snapshot.decoder_started_at, snapshot.source_time,
+    return (snapshot.source, snapshot.decoder_started_at, snapshot.source_time,
             snapshot.updated_at, snapshot.received_at)
 
 
@@ -64,6 +64,46 @@ class TrailPoint:
     at: float
     lat: float
     lon: float
+
+
+class SearchIndex:
+    """Panel-local index of the latest sample of each searchable identity.
+
+    An address can change callsign or squawk. Keep those versions separate
+    until after matching, without copying five minutes of telemetry or
+    rescanning every aircraft on each keystroke.
+    """
+
+    def __init__(self):
+        self._last = None
+        self._entries = {}
+
+    def candidates(self, history):
+        oldest = history.oldest_at
+        pending = []
+        for frame in reversed(history._frames):
+            if frame is self._last:
+                break
+            if frame.available and frame.at >= oldest:
+                pending.append(frame)
+        else:
+            self._entries.clear()  # First use, a reset or the entire window rolled over.
+        self._last = history._frames[-1] if history._frames else None
+        for frame in reversed(pending):
+            snapshot = frame.snapshot
+            elapsed = frame.at - snapshot.updated_at
+            for row in snapshot.aircraft:
+                seen = row.get("seen")
+                if not number(seen) or not 0 <= seen + elapsed <= AIRCRAFT_TTL:
+                    continue
+                # A decoder description also affects eligibility for local DB labels.
+                key = (snapshot.source, *map(row.get, SEARCH_FIELDS), bool(row.get("desc")))
+                self._entries[key] = (frame, row)
+        for key in [key for key, (frame, _) in self._entries.items() if frame.at < oldest]:
+            del self._entries[key]
+        # Only display copies may be annotated from the optional database.
+        return [dict(row, _frame=frame, _source=frame.snapshot.source)
+                for frame, row in self._entries.values()]
 
 
 class History:

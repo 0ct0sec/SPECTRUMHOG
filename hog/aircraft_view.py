@@ -14,6 +14,7 @@ SORT_MODES = ("address", "recent", "altitude", "range", "signal")
 FILTER_MODES = ("all", "positioned", "airborne", "ground", "watched")
 ACARS_SORT_MODES = ("address", "recent", "signal")
 ACARS_FILTER_MODES = ("all", "watched")
+SEARCH_FIELDS = ("hex", "flight", "r", "t", "squawk", "type")
 _EARTH_RADIUS_NM = 6_371_008.8 / 1852.0
 _COMPACT_HEADER = "%-7s %-8s %8s %5s" % ("ICAO", "CALLSIGN", "ALT ft", "AGE s")
 _MOTION_HEADER = "%-7s %-8s %8s %7s %7s %5s" % (
@@ -294,32 +295,46 @@ def select_rows(rows, *, sort="address", filter_mode="all", watched=()):
     return sorted((row for row in rows if predicates[filter_mode](row)), key=order)
 
 
-def search_rows(rows, query, watched, *, saved_only=False):
-    """Search the current frame. Only the watchlist includes absent addresses."""
+def search_rows(rows, query, watched, *, saved_only=False, history=False):
+    """Match whole reports. Only the current-frame watchlist adds absent addresses."""
     exact = query.strip().upper()
     if saved_only:
         rows = [row for row in rows if row["hex"] in watched]
-        absent = watched.difference(row["hex"] for row in rows)
-        rows.extend({"hex": address} for address in sorted(absent))
+        if not history:
+            absent = watched.difference(row["hex"] for row in rows)
+            rows.extend({"hex": address} for address in sorted(absent))
         # In this tab a full address can also be added by hand. Typing
         # ABC123 must never remove ~ABC123 or a matching callsign instead.
         if valid_contact(exact):
-            return [row for row in rows if row["hex"] == exact]
+            rows = [row for row in rows if row["hex"] == exact]
     terms = query.upper().split()
-    if not terms:
-        return rows
-    fields = ("hex", "flight", "r", "t", "squawk", "type")
-    matches = []
-    for row in rows:
-        text = " ".join(row.get(key) or "" for key in fields).upper()
-        if all(term in text for term in terms):
-            matches.append(row)
+    if terms:
+        def matches(row):
+            text = " ".join(row.get(key) or "" for key in SEARCH_FIELDS).upper()
+            return all(term in text for term in terms)
+
+        rows = [row for row in rows if matches(row)]
+    if history:
+        latest = {}
+        for row in rows:
+            key = row["_source"], row["hex"]
+            if key not in latest or row["_frame"].at > latest[key]["_frame"].at:
+                latest[key] = row
+        return sorted(latest.values(), key=lambda row: (
+            row["hex"] != exact, -row["_frame"].at, row["hex"], row["_source"]))
     # A full address outranks a substring in a callsign or a non-ICAO address.
-    return sorted(matches, key=lambda row: row["hex"] != exact)
+    return sorted(rows, key=lambda row: row["hex"] != exact) if terms else rows
 
 
-def search_prompt(query, width, *, registration_only=False):
+def search_prompt(query, width, *, registration_only=False, history=False):
     prompt = "Find " + query + "_"
+    if history:
+        columns = "-TIME SOURCE     CONTACT  CALLSIGN REG/MHz   TYPE SQWK"
+        if width >= 72:
+            columns += "   AGE s"
+        if len(columns) + 2 + len(prompt) <= width:
+            return columns + "  " + prompt
+        return prompt if query else "-TIME SOURCE  CONTACT  Find _"
     columns = (" CONTACT  FLIGHT       MHz AGE s" if registration_only else
                " CONTACT  CALLSIGN REG       TYPE SQWK")
     if len(columns) + 2 + len(prompt) <= width:
@@ -331,15 +346,38 @@ def search_prompt(query, width, *, registration_only=False):
 
 def search_line(row, width, watched, query):
     address = ("*" if row["hex"] in watched else " ") + row["hex"]
+    if "_frame" in row:
+        frame = row["_frame"]
+        offset = max(0, int(time.monotonic() - frame.at))
+        name = row["_source"].upper()
+        if width < 57:
+            name = "AC-LOW" if name == "ACARS-LOW" else name
+            prefix = "-%d:%02d %-6s " % (*divmod(offset, 60), name)
+        else:
+            prefix = "-%d:%02d %-9s " % (*divmod(offset, 60), name)
+        if width >= 72:
+            age = row["seen"] + (frame.at - frame.snapshot.updated_at)
+            line = _identity_line(row, address, 41, query)
+            return prefix + "%-41s%5.1f" % (line, age)
+        return prefix + _identity_line(row, address, width - len(prefix), query)
     if "_age" not in row:
         return address + "  No recent report"
     if row.get("type") == "acars":
         return "%-9s %-8s %7s %5s" % (
             address, value(row, "flight")[:8], column_value(row, "channel", 7, "%.3f"),
             column_value(row, "_age", 5, "%.1f"))
+    line = _identity_line(row, address, width, query)
+    extra = "  %s  %s ago" % (value(row, altitude_key(row), "%.0f", " ft"), value(row, "_age", "%.1f", " s"))
+    return line + (extra if len(line) + len(extra) <= width else "")
+
+
+def _identity_line(row, address, width, query):
     source = " DB" if row.get("_local_db") else ""
     width -= len(source)
     fields = [value(row, key) for key in ("flight", "r", "t", "squawk")]
+    if row.get("type") == "acars":
+        # The contact already includes the registration.
+        fields[1] = column_value(row, "channel", 7, "%.3f")
     line = "%-9s %-8s %-9s %-4s %4s" % (address, *fields)
     if len(line) > width:
         # Keep the matched field on a compact screen, even for long registrations.
@@ -350,8 +388,7 @@ def search_line(row, width, watched, query):
         for field in parts:
             if len(line) + 1 + len(field) <= width:
                 line += " " + field
-    extra = "  %s  %s ago" % (value(row, altitude_key(row), "%.0f", " ft"), value(row, "_age", "%.1f", " s"))
-    return line + source + (extra if len(line) + len(extra) <= width else "")
+    return line + source
 
 
 def acars_line(row=None, width=36):

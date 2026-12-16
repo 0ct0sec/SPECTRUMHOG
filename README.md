@@ -140,6 +140,8 @@ Looking for the one callsign you managed to read before the list shuffled?
 Press `F`, type the bit you remember and press Enter. Press `*` to watch
 that address. Next time it turns up, check `l` for `LIVE WATCH`.
 [`F` then Tab shows the watchlist](docs/operator-manual.md#find-and-watch-aircraft).
+Already gone? Press `H` to search the last five minutes across the sources
+you used. Enter jumps to the matching recording. Press `\` to return to live.
 
 With a GPS fix or manual receiver coordinates, the map can plot aircraft
 that report a position. In the aircraft view, press `L` to listen to
@@ -450,6 +452,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | ADSB | `s` | Sort aircraft | Cycle address, age, altitude, range or signal order. |
 | ADSB | `f` | Filter aircraft | Cycle all, positioned, airborne, ground and watched (when saved). |
 | ADSB | `F` | Find aircraft | Find a callsign or address. Tab opens the watchlist. You can also search by registration, type or squawk. |
+| ADSB | `H` | Search aircraft history | Find a report from the last five minutes. Enter replays the selected frame. |
 | ADSB, aircraft, aircraft_search | `*` | Watch or unwatch aircraft | Save or remove this address. The log shows live arrivals. |
 | ADSB, aircraft | `M` | Mute aircraft cues | Toggle arrival/departure callouts; shares the audio mute and volume. |
 | ADSB | `S` | Session statistics | Totals, peaks, altitude bands and observed coverage for this run. |
@@ -530,8 +533,9 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | aircraft | `SPACE` | Pause / resume reception | Pause or resume acquisition while inspecting this aircraft. |
 | aircraft | `LEFT` / `RIGHT` | Previous / next aircraft | Inspect the previous or next aircraft in the current ordering. |
 | aircraft_search | `ESC` | Cancel aircraft search | Return to the list or map without jumping to a result. |
-| aircraft_search | `TAB` | Switch watchlist | Switch between all reports and saved addresses, including those without a recent report. |
-| aircraft_search | `ENTER` | Select search result | Type to search. Enter selects the address and clears a filter only if it hides that report. |
+| aircraft_search | `TAB` | Switch watchlist | Switch between all and watched contacts. In history only recorded matches appear. |
+| aircraft_search | `LEFT` / `RIGHT` | Search frame or history | Left searches the displayed frame. Right searches five minutes across all recorded sources. |
+| aircraft_search | `ENTER` | Select search result | Enter selects the address and opens the recorded frame for a history result. |
 | aircraft_source | `ENTER` | Use source | Retune the AIO and remember this source for the next launch. |
 | aircraft_stats | `x` | Reset session statistics | Clear the session's accumulated aircraft statistics. |
 | airband | `p` | Saved channels | Switch between saved channels and recent scan hits. |

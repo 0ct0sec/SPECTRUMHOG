@@ -151,6 +151,7 @@ class App(WorkspaceViews):
         self.toast = ""
         self.toast_until = 0.0
         self._status_notice = False
+        self._live_alert = False
         self._notice_bounds = None
         self.tune_entry: Optional[str] = None
         self.tune_error = ""
@@ -656,10 +657,12 @@ class App(WorkspaceViews):
                 note = " (not saved: %s)" % (exc.strerror or exc)
         self.say("Theme: %s%s" % (theme.label(), note), log=False)
 
-    def say(self, text: str, seconds: float = 2.0, *, log: bool = True, status: bool = False):
+    def say(self, text: str, seconds: float = 2.0, *, log: bool = True, status: bool = False,
+            live_alert: bool = False):
         """Show brief feedback and retain its full text in the session log."""
         self.toast = text
         self._status_notice = status
+        self._live_alert = live_alert
         self.toast_until = time.monotonic() + max(seconds, min(6.0, len(text) / 25))
         if log:
             self.engine.log("UI: " + text)
@@ -1865,7 +1868,7 @@ class App(WorkspaceViews):
             notices.append("%s %s%s" % (kind.upper(), address, detail))
         if notices:
             # One toast per frame; emergencies come first.
-            self.say(" | ".join(notices), 6.0, log=False)  # Each alert is already logged above.
+            self.say(" | ".join(notices), 6.0, log=False, live_alert=True)
         self._aircraft_stats.observe(rows, now=now, available=available, snapshot=snapshot, rate=rate,
                                      alerts=[(now, address, reason) for address, _, reason in events])
         if self.aircraft_log is not None:
@@ -2066,7 +2069,7 @@ class App(WorkspaceViews):
         footer = "s:%s f:%s" % (sort_label, filter_mode)
         if rows and len(rows) > visible:
             footer = "%d/%d | %s" % (index + 1, len(rows), footer)
-        for hint in ("F find", "* watch"):
+        for hint in ("F find", "* watch", "H history"):
             if len(footer) + len(hint) + 2 <= w - 2:
                 footer += "  " + hint
         self.scr.put(x + 1, y + h - 1, footer, theme.DIM, maxw=w - 2)
@@ -2190,15 +2193,17 @@ class App(WorkspaceViews):
         if self.overlay_kind in ("airband", "vtx"):
             return  # These dashboards have their own notice area.
         scr = self.scr
-        if self._status_notice and self.panel is None and self.state.mode == "ADSB":
-            # Keep watch feedback off the count and broadcast alert row.
-            widgets.draw_status_bar(scr, scr.h - 2, self.toast, bg=theme.YELLOW, fg=theme.BLACK)
-            return
-        if self.panel is not None:
+        # A live alert can outlast the jump to a different source in replay.
+        # Keep the recorded source visible and identify the alert at draw time.
+        reviewing = self.state.mode == "ADSB" and (
+            self._aircraft_replay_at is not None or self.overlay_kind == "aircraft_search" and self.panel.history)
+        if self.panel is not None or reviewing or self._status_notice and self.state.mode == "ADSB":
             # Ordinary panels leave the bottom key bar empty. Aircraft details
             # use that bar, but leave the status row above it outside the panel.
-            row = scr.h - (2 if self.overlay_kind == "aircraft" else 1)
+            row = scr.h - (2 if self.panel is None or self.overlay_kind == "aircraft" else 1)
             text = " ".join(self.toast.split())
+            if self._live_alert and reviewing:
+                text = "LIVE " + text
             if len(text) > scr.w - 2:
                 text = text[:scr.w - 5].rstrip() + "..."
             widgets.draw_status_bar(scr, row, text, bg=theme.YELLOW, fg=theme.BLACK)

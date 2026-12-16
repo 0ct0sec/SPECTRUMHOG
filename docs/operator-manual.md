@@ -1566,6 +1566,25 @@ recorded frame. Use Up/Down, Page Up/Down or a click to pick a row.
 Enter selects that address in the list or map and switches the filter to
 all if needed. Map range stays put. Esc cancels the jump.
 
+**Find a contact that has left the list**
+
+Press **`H`** to search up to five minutes of [recorded frames](#aircraft-map-and-rewind).
+If you've already typed a query in `F`, press Right to search history
+with the same words. Left goes back to searching the displayed frame.
+Tab limits history to watched contacts with a matching recording.
+
+Each contact appears once per source, at the latest frame matching all
+your terms. For example, an old callsign can still find the frame where
+it appeared. `-1:15` means the frame was recorded 75 seconds ago. On a
+wide screen, `AGE s` gives the message age **at that moment**. The two
+ACARS presets appear separately. `AC-LOW` means the lower band.
+
+Enter selects that contact in replay with the recorded receiver position.
+It leaves the live tuner on its current source. A broadcast alert marked
+`LIVE` is arriving on that tuner. Press `\` to return to live reports.
+Esc from search leaves your original view in place. History keeps rolling
+while you search and clears on exit.
+
 When the decoder supplies no identity metadata, the interactive AIO
 session can look up an ICAO address in an existing
 [tar1090-db](https://github.com/wiedehopf/tar1090-db) installation at

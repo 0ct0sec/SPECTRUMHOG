@@ -4,7 +4,7 @@ import unittest
 from dataclasses import FrozenInstanceError, replace
 
 from hog.aircraft import Snapshot, normalize_snapshot
-from hog.aircraft_history import History, HISTORY_SECONDS, MAX_AIRCRAFT, MAX_FRAMES
+from hog.aircraft_history import History, SearchIndex, HISTORY_SECONDS, MAX_AIRCRAFT, MAX_FRAMES
 
 
 def snapshot(at, *, lat=50, lon=20, seen_pos=0, session=1, source_time=None, seen=0):
@@ -14,6 +14,36 @@ def snapshot(at, *, lat=50, lon=20, seen_pos=0, session=1, source_time=None, see
 
 
 class AircraftHistoryTests(unittest.TestCase):
+    def test_search_only_indexes_replayable_samples_and_expires_the_boundary_anchor(self):
+        h = History()
+        index = SearchIndex()
+        self.assertEqual(index.candidates(h), [])
+        h.observe(snapshot(100, seen=59), now=101)
+        h.observe(snapshot(102, seen=60), now=103)  # Already expired on arrival.
+        h.observe(None, now=104, available=False)
+        result, = index.candidates(h)
+        self.assertEqual(result["_frame"].at, 101)
+        result["flight"] = "EDITED"
+        self.assertEqual(index.candidates(h)[0]["flight"], "HISTORY")
+        self.assertEqual(h.frame(101).rows[0]["flight"], "HISTORY")
+        h.prune(401)
+        self.assertEqual(len(index.candidates(h)), 1)
+        h.prune(401.1)
+        self.assertEqual(index.candidates(h), [])
+        self.assertEqual(h.frame(401.1 - HISTORY_SECONDS).observed_at, 101)
+        h.observe(snapshot(402), now=402)
+        self.assertEqual(index.candidates(h)[0]["_frame"].at, 402)
+        h.clear()
+        self.assertEqual(index.candidates(h), [])
+
+    def test_search_uses_the_same_row_limit_as_replay(self):
+        h = History()
+        rows = tuple(dict(hex="%06X" % i, seen=0) for i in range(MAX_AIRCRAFT + 1))
+        h.observe(replace(snapshot(100), aircraft=rows), now=100)
+        results = SearchIndex().candidates(h)
+        self.assertEqual(len(results), MAX_AIRCRAFT)
+        self.assertNotIn(rows[-1]["hex"], {row["hex"] for row in results})
+
     def test_repeated_draws_do_not_record_and_source_is_copied(self):
         h = History()
         source = snapshot(100)

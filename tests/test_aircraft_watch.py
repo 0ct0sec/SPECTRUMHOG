@@ -122,8 +122,10 @@ class AircraftSearchTests(unittest.TestCase):
         self.snapshot(self.rows)
         self.draw()
 
-    def snapshot(self, rows, session=1):
-        self.app.state.aircraft_snapshot = Snapshot(tuple(rows), 20, self.now, self.now, self.now + 1, session)
+    def snapshot(self, rows, session=1, source="1090"):
+        self.app.state.aircraft_source = source
+        self.app.state.aircraft_snapshot = Snapshot(tuple(rows), 20, self.now, self.now, self.now + 1,
+                                                    session, source)
 
     def press(self, *keys):
         for key in keys:
@@ -345,6 +347,177 @@ class AircraftSearchTests(unittest.TestCase):
         self.draw()
         self.assertEqual([s.split("LIVE WATCH ")[1] for s in self.app.state.log if "LIVE WATCH" in s], ["000000"])
         self.assertNotIn("LIVE WATCH", self.app.toast)
+
+    def test_history_finds_a_departed_contact_and_restores_the_recorded_receiver(self):
+        app = self.app
+        app.state.aircraft_receiver = (50, 20)
+        self.now += 2
+        self.snapshot(self.rows)
+        self.draw()
+        self.now += 75
+        app.state.aircraft_receiver = (51, 21)
+        app._aircraft_filter = "ground"
+        self.snapshot(self.rows[:1])
+        self.draw()
+        self.press("F", *"qf7 a32")
+        self.assertIn("No matches", self.draw())
+        self.press("RIGHT")
+        text = self.draw()
+        self.assertIn("AIRCRAFT HISTORY", text)
+        self.assertIn("-1:15 1090", text)
+        self.assertEqual(len(app.panel.items), 1)
+        self.press("LEFT")
+        self.assertEqual(app.panel.query, "qf7 a32")
+        self.assertFalse(app.panel.items)
+        self.press("RIGHT", "ENTER")
+        self.assertEqual(app._aircraft_replay_at, 102)
+        self.assertEqual(app._aircraft_filter, "all")
+        self.assertEqual(app._aircraft_selected, "ABC123")
+        self.draw()
+        self.assertIn("ABC123", {addr for _, _, addr in app._aircraft_targets})
+        row = next(r for r in app._aircraft_rows() if r["hex"] == "ABC123")
+        self.assertEqual((row["_receiver"], row["_age"]), ((50, 20), 1))
+        self.press("ENTER")
+        self.assertIn("REPLAY", self.draw())
+        self.press("ESC", "\\")
+        self.assertEqual([r["hex"] for r in app._aircraft_rows()], ["123ABC"])
+        self.assertTrue(app.engine.cmds.empty())
+
+    def test_matching_history_uses_one_real_frame_per_source_and_preserves_selection(self):
+        self.now += 10
+        self.snapshot([dict(self.rows[1], flight="NEW", squawk="1234")])
+        self.draw()
+        self.now += 10
+        self.snapshot([dict(self.rows[1], type="vdl2", flight="VHF")], session=2, source="vdl2")
+        self.draw()
+        self.press("H", *"abc123")
+        panel = self.app.panel
+        self.assertEqual([(r["_source"], r.get("flight")) for r in panel.items],
+                         [("vdl2", "VHF"), ("1090", "NEW"), ("1090", None)])
+        self.press("DOWN", "*", "TAB")
+        self.assertEqual(panel.selected_item["_source"], "1090")
+        self.assertEqual(len(panel.items), 2)
+        self.now += 2
+        self.snapshot([dict(self.rows[1], type="vdl2", flight="VHF2")], session=2, source="vdl2")
+        self.draw()
+        self.assertEqual(panel.selected_item["flight"], "NEW")
+        self.press("CTRL-U", *"qf7 1234")
+        self.assertFalse(panel.items)  # Old callsign and new squawk never occurred together.
+        self.press("CTRL-U", *"qf7 3210", "ENTER")
+        self.assertEqual(self.app._aircraft_replay_at, 100)
+        self.assertEqual(self.app._aircraft_view_source(), "1090")
+        self.assertEqual(self.app.state.aircraft_source, "vdl2")
+        self.assertTrue(self.app.engine.cmds.empty())
+        self.assertFalse(any("LIVE WATCH" in s for s in self.app.state.log))
+
+    def test_watch_history_separates_acars_presets_and_does_not_change_live_preferences(self):
+        app = self.app
+        contact = dict(hex="@SP-XYZA", type="acars", r="SP-XYZA", flight="LOT12345", seen=0)
+        for i, (source, channel) in enumerate((("acars", 131.725), ("acars-low", 130.025)), 2):
+            self.now += 10
+            self.snapshot([dict(contact, channel=channel)], session=i, source=source)
+            self.draw()
+        self.now += 70
+        self.snapshot([], session=4)
+        app._aircraft_filter = "positioned"
+        app.aircraft_watch.toggle("@SP-XYZA")
+        app.aircraft_watch.toggle("222222")
+        self.draw()
+        self.press("F", "TAB", "RIGHT")
+        for size in ((40, 12), (80, 24), (124, 27)):
+            app.scr.resize(size)
+            text = self.draw()
+            self.assertIn("WATCHED HISTORY", text)
+            self.assertNotIn("222222", text)
+            self.assertEqual(text.count("*@SP-XYZA"), 2)
+            self.assertIn("AC-LOW" if size[0] == 40 else "ACARS-LOW", text)
+            self.assertIn("LOT12345", text)
+            self.assertEqual(app.panel.selected_item["_source"], "acars-low")
+        self.press("ENTER")
+        self.assertIn("130.025", self.draw())
+        self.assertEqual(app._aircraft_filter, "positioned")
+        self.assertEqual(app.state.aircraft_source, "1090")
+        self.press("\\")
+        self.assertIsNone(app._aircraft_replay_at)
+
+    def test_history_rechecks_the_painted_recording_on_enter_and_escape_keeps_replay(self):
+        app = self.app
+        self.now += 100
+        self.snapshot([dict(self.rows[1], flight="REPLACED")])
+        self.draw()
+        app._aircraft_replay_at = self.now
+        self.press("H", *"qf7")
+        self.assertIn("QF712", self.draw())
+        self.now = 400.01
+        self.press("ENTER")
+        self.assertIn("Recording expired", app.toast)
+        self.assertEqual(app.overlay_kind, "aircraft_search")
+        self.assertFalse(app.panel.items)
+        self.press("CTRL-U", "ESC")
+        self.assertEqual(app._aircraft_replay_at, 200)
+
+    def test_history_watch_help_and_click_leave_reception_and_live_alerts_alone(self):
+        app = self.app
+        app.scr.resize((40, 12))
+        self.now += 70
+        self.snapshot([])
+        self.draw()
+        self.press("F7", *"search aircraft history", "ENTER")
+        self.assertIn("AIRCRAFT HISTORY", self.draw())
+        self.press("H", "F1")
+        self.assertEqual(app.overlay_kind, "help")
+        self.press("ESC")
+        self.assertIn("Find H_", self.draw())
+        self.press("CTRL-U")
+        self.draw()
+        x, y, _, _ = app.overlay._row_targets[1]
+        app._handle_mouse(0, x + 1, y + 1, True)
+        self.assertEqual(app.panel.selected_item["hex"], "ABC123")
+        self.press("*", "TAB", "ENTER")
+        self.draw()
+        self.assertEqual(app.aircraft_watch.addresses, {"ABC123"})
+        self.assertFalse(any("LIVE WATCH" in s for s in app.state.log))
+        self.now += 2
+        self.snapshot([self.rows[1]])
+        self.draw()
+        self.press("H", "ENTER")
+        self.draw()
+        self.press("\\")
+        self.draw()
+        self.assertEqual(sum("LIVE WATCH ABC123" in s for s in app.state.log), 1)
+        self.assertTrue(app.engine.cmds.empty())
+
+    def test_live_emergency_stays_distinct_from_an_older_recording_at_40_columns(self):
+        self.app.scr.resize((40, 12))
+        self.now += 70
+        self.snapshot([dict(hex="987DEF", squawk="7700", seen=0)], session=2, source="uat")
+        self.draw()
+        self.press("H", *"qf7")
+        self.assertIn("LIVE EMERGENCY 987DEF", self.draw())
+        self.press("ENTER")
+        text = self.draw()
+        self.assertIn("REPLAY | ADS-B 1090 MHz", text)
+        self.assertIn("LIVE EMERGENCY 987DEF", text)
+        self.assertIn("QF712", text)
+        self.assertEqual(self.app.state.aircraft_source, "uat")
+
+    def test_history_database_labels_are_searchable_without_altering_the_recording(self):
+        app = self.app
+        self.now += 80
+        self.snapshot([])
+        self.draw()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            (path / "files.js").write_text('["1"]')
+            (path / "1.js").write_text('{"23ABC":["SP-FIND","E170"]}')
+            app.aircraft_db = Directory(path)
+            app.scr.resize((40, 12))
+            self.press("H", *"find e17")
+            text = self.draw()
+            self.assertIn("SP-FIND DB", text)
+            self.press("ENTER")
+            self.assertEqual(app._aircraft_selected, "123ABC")
+            self.assertNotIn("r", app._aircraft_history.frame(100).rows[0])
 
     def test_search_result_text_fits_and_never_treats_ground_as_feet(self):
         row = dict(self.rows[0], _age=2.1, t="E190", r="LONG-REG")

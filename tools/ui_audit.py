@@ -463,6 +463,15 @@ def make(kind, size):
         s.aircraft_snapshot = AircraftSnapshot(tuple(aircraft_rows()), 12345, mono, mono, time.time(), mono - 60)
         if "rx" in views:
             s.aircraft_receiver = (50.06, 19.94)
+        if "history" in views:
+            for seconds, source, row in (
+                    (125, "vdl2", dict(hex="ABC100", type="vdl2", flight="EARLY1", seen=2)),
+                    (75, "acars-low", dict(hex="@SP-XYZA", type="acars", r="SP-XYZA",
+                                           flight="EARLY2", channel=130.025, seen=1))):
+                at = mono - seconds
+                app._aircraft_history.observe(
+                    AircraftSnapshot((row,), 1, at, at, time.time() - seconds, at, source),
+                    now=at, receiver=s.aircraft_receiver)
         app.gps_endpoint = None
     if mode == "VTX":
         now = time.monotonic()
@@ -534,6 +543,9 @@ def scenarios():
         add(kind, "aircraft", "ENTER")
         add(kind, "sources", "u", "DOWN")
         add(kind, "find-aircraft", "F", *"sample1", "DOWN")
+        add(kind + "/history", "history-search", "F", *"early", "RIGHT", "HOME")
+        add(kind + "/history", "history-watch", "H", *"early2", "*", "TAB")
+        add(kind + "/history", "history-jump", "H", *"early2", "ENTER")
         add(kind, "watchlist", "F", "*", "TAB")
         add(kind, "watched", "F", "*", "ESC", "f", "f", "f", "f")
         add(kind, "stats", "S")

@@ -10,7 +10,7 @@ import math
 import textwrap
 import time
 
-from . import actions, airband_view, aircraft, aircraft_sources, aircraft_view, user_config, helptext, navigation, theme, ui_controls, widgets
+from . import actions, airband_view, aircraft, aircraft_history, aircraft_sources, aircraft_view, user_config, helptext, navigation, theme, ui_controls, widgets
 from .mesh_nodes import age_text, field_label, field_value
 
 
@@ -1383,7 +1383,7 @@ class AircraftSourcePanel(ListPanel):
 
 
 class AircraftSearchPanel(ListPanel):
-    """Keep the highlighted address across updates, not its position in the sort."""
+    """Keep the highlighted contact and source across updates and reordering."""
     kind = "aircraft_search"
     invalidates_on_change = True
     limit = 24
@@ -1391,6 +1391,8 @@ class AircraftSearchPanel(ListPanel):
     def on_open(self):
         self.query = ""
         self.saved_only = False
+        self.history = False
+        self.index = aircraft_history.SearchIndex()
 
     def valid(self):
         return super().valid() and self.app._input_mode() == "ADSB"
@@ -1400,26 +1402,41 @@ class AircraftSearchPanel(ListPanel):
         watched = app.aircraft_watch.addresses
         selected = self.selected_item
         address = selected["hex"] if selected else app._aircraft_selected
-        rows = app._aircraft_rows(filtered=False)
+        source = app._aircraft_view_source()
+        if self.history:
+            rows = self.index.candidates(app._aircraft_history)
+        else:
+            rows = app._aircraft_rows(filtered=False)
         if app.aircraft_db:
             app.aircraft_db.annotate(rows)
-        self.items = aircraft_view.search_rows(rows, self.query, watched, saved_only=self.saved_only)
+        self.items = aircraft_view.search_rows(rows, self.query, watched, saved_only=self.saved_only,
+                                               history=self.history)
         view.width = min(80, app.scr.w - 4)
         view.height = min(22, app.scr.h - 4)
-        view.title = "WATCHLIST" if self.saved_only else "FIND AIRCRAFT"
-        view.title += " | " + app._aircraft_status_label()
+        if self.history:
+            view.title = "WATCHED HISTORY" if self.saved_only else "AIRCRAFT HISTORY"
+            view.title += " | 5 MIN"
+        else:
+            view.title = "WATCHLIST" if self.saved_only else "FIND AIRCRAFT"
+            view.title += " | " + app._aircraft_status_label()
         view.selectable = bool(self.items)
         view.select_min = 1 if self.items else 0
-        view.selected = next((i for i, row in enumerate(self.items, 1) if row["hex"] == address),
-                             view.select_min)
-        radio = aircraft_sources.SOURCES[app._aircraft_view_source()]
+        preferred = selected.get("_source", source) if selected else source
+        matching = [(i, row.get("_source")) for i, row in enumerate(self.items, 1) if row["hex"] == address]
+        view.selected = next((i for i, name in matching if name == preferred),
+                             matching[0][0] if matching else view.select_min)
+        radio = aircraft_sources.SOURCES[source]
         prompt = aircraft_view.search_prompt(self.query, view.width - 4,
-                                             registration_only=radio.registration_only)
+                                             registration_only=radio.registration_only, history=self.history)
         view.lines = [(prompt, theme.OVERLAY_TITLE)]
         if self.items:
             view.lines.extend(self.items)
         elif self.saved_only and app.aircraft_watch.error:
             view.lines += ["Cannot read aircraft-watch.json", "See the event log (l)."]
+        elif self.history:
+            view.lines += ["No matching recordings." if self.query else
+                           "No watched reports recorded." if self.saved_only else "No recorded aircraft yet.",
+                           "Left returns to frame search."]
         elif aircraft.valid_contact(self.query.strip().upper()):
             action = "remove" if self.query.strip().upper() in watched else "watch"
             view.lines += ["Address not saved." if self.saved_only else "No matching report.",
@@ -1430,7 +1447,8 @@ class AircraftSearchPanel(ListPanel):
             view.lines += ["No saved addresses.", "Type an address and press *."]
         else:
             view.lines += ["No recent aircraft.", "Tab shows saved addresses."]
-        self.refresh_footer()
+        hints = actions.panel_hints(actions.snapshot(app, owner=self.kind))
+        view.footer = widgets.fit_hints(hints, view.width - 4, gap=" " if view.width < 48 else "  ")
 
     def draw(self):
         def result(row):
@@ -1466,11 +1484,16 @@ class AircraftSearchPanel(ListPanel):
         self.saved_only = not self.saved_only
         self.changed()
 
+    def change_time(self, key):
+        self.history = key == "RIGHT"
+        self.changed()
+
     def changed(self):
         self.view.invalidate_pointer()
         self.view.scroll = 0
         self.refresh()
-        if self.items and self.items[0]["hex"] == self.query.strip().upper():
+        if (self.items and self.items[0]["hex"] == self.query.strip().upper()
+                and self.selected_item["hex"] != self.items[0]["hex"]):
             self.view.selected = 1
 
     def watch(self):
@@ -1490,12 +1513,26 @@ class AircraftSearchPanel(ListPanel):
         if not row:
             self.app.say("No aircraft selected")
             return
-        # The decoder can replace its document between drawing and Enter.
         app, address = self.app, row["hex"]
-        current = next((r for r in app._aircraft_rows(filtered=False) if r["hex"] == address), None)
-        if current is None:
-            app.say("No recent report for " + address)
-            return
+        if self.history:
+            # Never substitute a newer report if this exact sample aged out.
+            history, target = app._aircraft_history, row["_frame"]
+            history.prune()
+            frame = history.frame(target.at)
+            current = None
+            if frame.available and frame.snapshot is target.snapshot:
+                current = next((r for r in frame.rows if r["hex"] == address), None)
+            if current is None:
+                app.say("Recording expired for " + address)
+                self.refresh()
+                return
+            app._aircraft_replay_at = target.at
+        else:
+            # The decoder can replace its document between drawing and Enter.
+            current = next((r for r in app._aircraft_rows(filtered=False) if r["hex"] == address), None)
+            if current is None:
+                app.say("No recent report for " + address)
+                return
         _, mode = app._aircraft_ordering()
         if not aircraft_view.select_rows([current], filter_mode=mode,
                                          watched=app.aircraft_watch.addresses):

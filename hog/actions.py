@@ -34,6 +34,7 @@ class Snapshot:
     bandwidth: object = None
     centre_mhz: float = 0.0
     aircraft_source: str = "1090"
+    search_history: bool = False
     radio_caps: frozenset = field(default_factory=frozenset)
     continuous: bool = False
     ble_hop: bool = True
@@ -152,6 +153,7 @@ def snapshot(app, *, owner="main"):
         return Snapshot.from_state(
             app.state, mode=mode, owner=owner, width=app.scr.w,
             aircraft_source=app._aircraft_view_source(owner=owner),
+            search_history=owner == "aircraft_search" and panel is not None and panel.history,
             spectrum_style=app.spectrum_style, labels=app.show_labels,
             map_mode=app._aircraft_map_mode, altitude_colours=app._aircraft_altitude_colours,
             coverage=app._aircraft_coverage, saved=app._airband_saved,
@@ -611,6 +613,11 @@ def _aircraft_watch(app, key):
         app._toggle_aircraft_watch(address)
 
 
+def _find_recording(app, key):
+    app.open_overlay("aircraft_search")
+    app.panel.change_time("RIGHT")
+
+
 def _aircraft_select(app, key):
     from . import aircraft_map
     rows = app._aircraft_rows()
@@ -886,6 +893,9 @@ MAIN_ACTIONS = (
               panel("aircraft_search"), eligible=_aircraft, visible=_aircraft,
               notes="You can also search by registration, type or squawk.",
               footer=(hint("F", "find", 12, _aircraft),)),
+    ActionDef("aircraft.history", ("H",), "Aircraft", 5.15, "Search aircraft history",
+              "Find a report from the last five minutes. Enter replays the selected frame.",
+              _find_recording, eligible=_aircraft, visible=_aircraft),
     ActionDef("aircraft.watch", ("*",), "Aircraft", 5.2, "Watch or unwatch aircraft",
               "Save or remove this address. The log shows live arrivals.", _aircraft_watch,
               eligible=lambda c: c.mode == "ADSB" and c.owner in ("main", "aircraft", "aircraft_search"),
@@ -1635,16 +1645,24 @@ def _panel_actions():
         ActionDef("aircraft.search.close", ("ESC",), "Navigation", 0, "Cancel aircraft search",
                   "Return to the list or map without jumping to a result.",
                   lambda app, key: app.panel.close("user"), eligible=owners("aircraft_search"), visible=never,
-                  panel_footer=(panel_hint("Esc", "", 4, when=owners("aircraft_search")),
+                  panel_footer=(panel_hint("Esc", "", 4, 2, when=owners("aircraft_search")),
                                 panel_hint("Esc", "Back", 0, when=owners("aircraft_search"), surface="header_navigation"))),
         ActionDef("aircraft.search.tab", ("TAB",), "Aircraft", 1, "Switch watchlist",
-                  "Switch between all reports and saved addresses, including those without a recent report.",
+                  "Switch between all and watched contacts. In history only recorded matches appear.",
                   lambda app, key: app.panel.switch(), eligible=owners("aircraft_search"), visible=never,
                   panel_footer=(panel_hint("Tab", "list", 1, when=owners("aircraft_search")),)),
+        ActionDef("aircraft.search.time", ("LEFT", "RIGHT"), "Aircraft", 1.5, "Search frame or history",
+                  "Left searches the displayed frame. Right searches five minutes across all recorded sources.",
+                  lambda app, key: app.panel.change_time(key), eligible=owners("aircraft_search"), visible=never,
+                  panel_footer=(panel_hint("→", lambda c: "past" if c.width < 42 else "history", 0.5,
+                                           when=lambda c: c.owner == "aircraft_search" and not c.search_history),
+                                panel_hint("←", lambda c: "back" if c.width < 42 else "frame", 0.5,
+                                           when=lambda c: c.owner == "aircraft_search" and c.search_history))),
         ActionDef("aircraft.search.jump", ("ENTER",), "Aircraft", 2, "Select search result",
-                  "Type to search. Enter selects the address and clears a filter only if it hides that report.",
+                  "Enter selects the address and opens the recorded frame for a history result.",
                   lambda app, key: app.panel.jump(), eligible=owners("aircraft_search"), visible=never,
-                  panel_footer=(panel_hint("Enter", "go", 0, when=owners("aircraft_search")),)),
+                  panel_footer=(panel_hint("Enter", lambda c: "replay" if c.search_history and c.width >= 42 else "go",
+                                           0, when=owners("aircraft_search")),)),
         ActionDef("aircraft.detail.replay", ("[", "]", "{", "}", "\\"), "Aircraft", 0, "Replay aircraft history",
                   "[ / ] move -/+10 seconds; { / } move -/+60 seconds; \\ returns to live aircraft reports.",
                   lambda app, key: app.panel.seek(key), eligible=owners("aircraft"), visible=never,

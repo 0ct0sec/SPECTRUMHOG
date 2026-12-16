@@ -139,6 +139,9 @@ AIO_NOTES = (
 AIRCRAFT_NOTES = (
     "Click a list row, map arrow or caption to select it; the wheel selects rows.",
     "F searches every report at the displayed time. Space separates terms. Tab shows saved addresses.",
+    "H searches five minutes of recordings. Right in F keeps your query and searches history. Left returns to the frame.",
+    "History shows the latest matching frame per contact and source. -TIME is the replay offset. Enter jumps there.",
+    "Tab in history shows only watched reports. Press \\ in replay to return to live reception.",
     "DB marks registration and type from a local tar1090 database. These labels may be out of date.",
     "* toggles a watch on the selected address. With no matches, type a full address and press * to watch it.",
     "Watched addresses survive restart. The l log records LIVE WATCH arrivals even during replay.",

@@ -950,6 +950,7 @@ class App(WorkspaceViews):
             others = [profile for profile in self.state.receiver_profiles if profile.key != active.key]
         text = [
             ("SPECTRUMHOG %s" % VERSION, theme.OVERLAY_TITLE),
+            ("© 2026 0ct0/0ct0sec.github.com", theme.MENU_HOT),
             "A spectrum analyser and Wi-Fi survey terminal for the ClockworkPi uConsole.",
             "",
             "Receiver  %s" % receiver_name(active),
@@ -959,11 +960,11 @@ class App(WorkspaceViews):
             # The second head, when the session serves one; F5 has the rest.
             *(["Badge     %s" % badge_link.summary(self.badge.status())] if self.badge.running else []),
             "",
-            ("Copyright (C) 2026 0ct0", theme.MENU_FG),
             ("GPL-3.0-or-later (LICENSE, NOTICE)", theme.MENU_FG),
         ]
         # A panel's page is the screen less its frame, its margins and the bars: eight rows.
-        return widgets.mark_lines(text, max(20, self.scr.w - 10), cell_px=self.scr.cell_px, page=self.scr.h - 8)
+        return widgets.mark_lines(text, max(20, self.scr.w - 10), cell_px=self.scr.cell_px, page=self.scr.h - 8,
+                                  inks=widgets.contour_inks(self._last_frame))
 
     @property
     def overlay(self):

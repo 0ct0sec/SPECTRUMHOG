@@ -114,15 +114,11 @@ build tool with archive hashes.
 The SPECTRUMHOG mark
 -------------------
 
-hog/data/logo.png, the hog with the peaks of a spectrum on its back and
-their trace drawn over them, uses the artwork in tests/fixtures/logo-source.png.
-That picture is the owner's logo of 2026-11-18 (the corrected drawing,
-with the apple taken out), redrawn on 2026-11-19 as fat pixels, the same
-hog.
-tools/make_logo.py cut the hog out of that image, left out any name under
-it (each screen writes the name in its own letters) and kept its light
-pixels as the mark's two tones; the badge's bitmap and launcher icon are
-made from the same pixels.
+hog/data/logo.png uses the project owner's artwork of 2026-12-16, a
+three-eyed pig in the lotus position. The source drawing is kept in
+tests/fixtures/logo-source.png. tools/make_logo.py takes the ink from its
+alpha channel, trims the transparent margins and reduces it to two tones.
+The badge bitmap and launcher icon come from the same drawing.
 
 Badger 2040 W head
 ------------------

@@ -10,11 +10,11 @@ which is one file on the badge.
 
     tools/make_logo.py                          rewrite the icon and the badge app's bitmap from the picture
     tools/make_logo.py --check                  say whether those two are what the picture gives; change nothing
-    tools/make_logo.py --from IMAGE             take a new picture first: IMAGE's light pixels become the hog
+    tools/make_logo.py --from IMAGE             take a new picture first
     tools/make_logo.py --png FILE --height 300  also write the mark as the terminal's default theme shows it
 
---from needs Pillow (python3-pil) and an image of a light drawing on a dark
-ground. What stands apart from the drawing, above or under it, such as a
+--from needs Pillow (python3-pil) and either ink on a transparent ground
+or a light drawing on a dark ground. What stands apart from it, such as a
 name, is left out: the name is written in each screen's own letters. NOTICE
 records the picture in use. Nothing else here needs Pillow.
 """
@@ -63,7 +63,7 @@ def _cut(lit: np.ndarray) -> np.ndarray:
 
 
 def tones_of(path) -> np.ndarray:
-    """An image's light pixels as the mark's two tones, cut to the drawing.
+    """An image's ink as the mark's two tones, cut to the drawing.
 
     The drawing is the tallest band of rows with something light in them.
     Bands apart from it by empty rows, a name under the hog, are left out.
@@ -72,9 +72,12 @@ def tones_of(path) -> np.ndarray:
     """
     from PIL import Image
 
-    lit = np.asarray(Image.open(path).convert("RGB")).min(axis=2) > LIGHT
+    with Image.open(path) as image:
+        rgba = np.asarray(image.convert("RGBA"))
+    alpha = rgba[:, :, 3]
+    lit = alpha >= 128 if alpha.min() < 128 else rgba[:, :, :3].min(axis=2) > LIGHT
     if not lit.any():
-        raise ValueError("the image has no light drawing on a dark ground")
+        raise ValueError("the image has no visible drawing")
     rows = lit.any(axis=1)
     edges = np.flatnonzero(np.diff(np.concatenate(([0], rows, [0]))))
     first, after = max(zip(edges[::2], edges[1::2]), key=lambda band: band[1] - band[0])
@@ -100,7 +103,7 @@ def main(argv=None):
     parser.add_argument("--check", action="store_true",
                         help="compare the icon and the badge app's bitmap with the picture; write nothing")
     parser.add_argument("--from", dest="image", metavar="IMAGE",
-                        help="take a new picture: a light drawing on a dark ground (needs Pillow)")
+                        help="take ink on transparency or a light drawing on a dark ground (needs Pillow)")
     parser.add_argument("--png", metavar="FILE", help="also write the mark as the terminal's default theme shows it")
     parser.add_argument("--height", type=int, default=300, help="the height of --png in pixels (default: %(default)s)")
     args = parser.parse_args(argv)

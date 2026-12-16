@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The SPECTRUMHOG mark: a hog with the peaks of a spectrum on its back, their trace over them.
+"""The SPECTRUMHOG mark: a three-eyed hog in the lotus position.
 
 The picture is the project's own logo and is kept as its pixels, in
 hog/data/logo.png: two tones, the ground and the hog. NOTICE says where it
@@ -32,11 +32,11 @@ GROUND, HOG = 0, 1
 FILE_COLOURS = ((14, 12, 20), (236, 230, 240))                  # the tones in a picture viewer
 
 SHADES = 4                          # steps of coverage along an edge of the smooth picture
+CONTOURS = 24                       # positions on the About panel's colour wheel
 CELL_ASPECT = 2.0                   # a terminal cell's height over its width, where the terminal does not say
 BADGE_BOX = (120, 100)              # the room for the mark on the badge's start screen, width by height
 ICON_SIZE = 52                      # Badger OS draws a launcher icon this size
 ICON_BOX = (44, 36)                 # the room for the mark on that icon
-ICON_SHARE = 0.45                   # the icon lights a pixel that the hog covers this much of
 
 _SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
@@ -150,8 +150,13 @@ def share(height: int, width: int) -> np.ndarray:
 
 @lru_cache(maxsize=16)
 def tones(height: int, width: int) -> np.ndarray:
-    """The picture at a size with one tone to a pixel: the hog where it covers half a pixel or more."""
-    result = (share(height, width) >= 0.5).astype(np.uint8) * HOG
+    """Keep the thin outlines when the mark is smaller than 60 pixels.
+
+    A stroke is about 1/60 of the drawing. Below that size a stroke
+    centred on a pixel boundary covers less than half of either pixel.
+    """
+    threshold = min(0.5, max(0.2, min(height, width) / 120))
+    result = (share(height, width) >= threshold).astype(np.uint8) * HOG
     result.setflags(write=False)
     return result
 
@@ -183,6 +188,25 @@ def palette(ground, hog) -> list:
     """The colours ``raster`` counts from 1: the hog's, in shades up from the ground."""
     return [tuple(round(base + (channel - base) * step / SHADES) for base, channel in zip(ground, hog))
             for step in range(1, SHADES + 1)]
+
+
+@lru_cache(maxsize=4)
+def contours(height: int, width: int) -> np.ndarray:
+    """Map the drawing to a spiral of ink indices. Zero keeps the theme's ink.
+
+    Two turns of colour around the halo, with adjacent rings a third
+    of a cycle apart. Leave the face still except for the third eye.
+    The same field colours whole sextants or individual Sixel pixels.
+    """
+    y = (np.arange(height)[:, None] + 0.5) / height - 0.49
+    x = (np.arange(width) + 0.5) / width - 0.5
+    radius = np.hypot(x, y)
+    phase = 4 * radius + np.arctan2(y, x) / math.pi
+    inks = 1 + ((phase % 1) * CONTOURS).astype(np.uint8)
+    eye = (np.abs(x) < 0.09) & (y > -0.19) & (y < -0.10)
+    inks[(radius < 0.275) & ~eye] = 0
+    inks.setflags(write=False)
+    return inks
 
 
 # ------------------------------------------------------------ the badge
@@ -230,17 +254,14 @@ def icon() -> np.ndarray:
     """The badge launcher's icon: the mark on a dark tile with cut corners, 0 black and 1 white.
 
     The launcher's page is white, so the tile carries the dark ground the
-    mark is drawn for. A pixel of the icon is about a pixel of the
-    drawing, and the trace, one pixel thick, covers under half of each of
-    two pixels where it lies across them: a pixel is lit from
-    ``ICON_SHARE`` of it, which keeps the trace in one piece.
+    mark is drawn for.
     """
     tile = np.ones((ICON_SIZE, ICON_SIZE), dtype=np.uint8)
     tile[2:-2, 2:-2] = 0
     for row, column in ((2, 2), (2, -3), (-3, 2), (-3, -3)):
         tile[row, column] = 1
     width, height = fit(*ICON_BOX)
-    mark = (share(height, width) >= ICON_SHARE).astype(np.uint8)
+    mark = tones(height, width)
     top, left = (ICON_SIZE - mark.shape[0]) // 2, (ICON_SIZE - mark.shape[1]) // 2
     tile[top:top + mark.shape[0], left:left + mark.shape[1]] |= mark
     return tile

@@ -373,10 +373,12 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
                 occupied_labels.append((lx, end))
     scr.put(x, axis_y + 1, "MHz", theme.DIM)
     # The operator's two markers take precedence over detected signals.
+    signal_columns = set()
     if valid_span:
         for mhz in marks:
             if math.isfinite(mhz) and f0 <= mhz <= f1:
                 mx = plot_x + round((mhz - f0) / (f1 - f0) * (plot_w - 1))
+                signal_columns.add(mx)
                 scr.cell(mx, axis_y, "◆", theme.ORANGE, None, True)
     if reference_x is not None:
         scr.cell(reference_x, axis_y, "△", theme.REFERENCE, None, True)
@@ -398,11 +400,19 @@ def draw_spectrum(scr: Screen, x: int, y: int, w: int, h: int, values: np.ndarra
         while len(text) > room and digits:
             digits -= 1
             text = fmt_mhz(cursor_mhz, digits).removesuffix(" MHz")
-        for left, right in gaps:
-            if len(text) <= right - left:
-                start = left if left > cx else right - len(text)
-                scr.put(start, axis_y, text, theme.BLACK, theme.CURSOR, True)
-                break
+        # Prefer an unobstructed reading on either side. At an edge we
+        # can also tuck it just beyond a nearby signal diamond.
+        candidates = [left if left > cx else right - len(text)
+                      for left, right in gaps if len(text) <= right - left]
+        if candidates:
+            if signal_columns:
+                for left, right in gaps:
+                    for col in sorted(signal_columns, reverse=right <= cx):
+                        start = col + 1 if left > cx else col - len(text)
+                        if left <= start and start + len(text) <= right:
+                            candidates.append(start)
+            start = min(candidates, key=lambda pos: sum(pos <= col < pos + len(text) for col in signal_columns))
+            scr.put(start, axis_y, text, theme.BLACK, theme.CURSOR, True)
         scr.cell(cx, axis_y, "▲", theme.BLACK, theme.CURSOR, True)
     elif valid_span and cursor_mhz is not None and math.isfinite(cursor_mhz):
         # Off this span: mark the edge the cursor is past. The level at that

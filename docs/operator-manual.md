@@ -2243,11 +2243,12 @@ bands restores the cursor that band last had, and `--band 5` (also `5lo` and
 strongest networks in the span on screen;
 colour follows channel width (20 / 40 / 80 / 160 MHz), and that key is drawn
 on the waterfall rule when the line has room. Detected signals are diamonds
-on the frequency axis; `s` lists frequency, candidate type, level, width and the nearest
-surveyed name, and `o` lists Wi-Fi channel power and how often each channel
-was busy over the last 8 seconds. The gutter marks the middle of the
-waterfall and the oldest row, once those rows exist. Levels are relative,
-not dBm.
+on the frequency axis. The cursor reading moves around nearby diamonds
+when space permits. Press `s` to list frequency, candidate type, level,
+width and the nearest surveyed name. Press `o` for Wi-Fi channel power
+and how often each channel was busy over the last 8 seconds.
+The gutter marks the middle of the waterfall and the oldest row once
+those rows exist. Levels are relative and use no dBm calibration.
 
 Live spectra and panoramas also show candidate type labels such as
 `FM bcast?`, `Airband?`, `DAB?`, `GSM?`, `TETRA?`, `PMR446?`, `LoRa/ELRS?`,

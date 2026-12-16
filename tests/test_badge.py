@@ -555,6 +555,27 @@ class AircraftViewTests(unittest.TestCase):
         state.aircraft_status = "Receiving 1090 MHz - readsb"
         return state, engine, head
 
+    def test_badge_keeps_non_icao_digits_and_follows_registration_only_sources(self):
+        state, _, head = self.aircraft()
+        before = head.control_state()
+        state.aircraft_source = "p3i"
+        self.assertNotEqual(head.control_state(), before)
+        rows = tuple(dict(hex=address, type="p3i", seen=1) for address in ("~123456", "~123457"))
+        state.aircraft_snapshot = replace(state.aircraft_snapshot, aircraft=rows, source="p3i")
+        picture = head.frame()
+        first = bv.IN_Y + 2 + bv.LIST_PITCH
+        self.assertEqual(read(picture, bv.IN_X + 1, first, 8, inverse=True), ">~123456")
+        self.assertEqual(read(picture, bv.IN_X + 1, first + bv.LIST_PITCH, 8), " ~123457")
+        head.key(bp.BUTTON_B)
+        self.assertTrue(head.map)
+        state.aircraft_source = "acars"
+        row = dict(hex="@SP-XYZ", r="SP-XYZ", type="acars", seen=1, channel=131.525)
+        state.aircraft_snapshot = replace(state.aircraft_snapshot, aircraft=(row,), source="acars")
+        picture = head.frame()
+        self.assertEqual(title(picture), "ACARS 131.4 MHz")
+        self.assertGreaterEqual(find(picture, "131.525", first, inverse=True), 0)
+        self.assertNotIn("map", keys(picture))
+
     def test_the_list_shows_range_and_alerts_and_follows_the_selection(self):
         state, engine, head = self.aircraft()
         picture = head.frame()

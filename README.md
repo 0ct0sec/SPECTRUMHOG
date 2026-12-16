@@ -465,7 +465,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | ADSB | `\` | Return to live | Leave history replay and show the latest reports. |
 | ADSB | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select aircraft | Move through the aircraft list; Page keys move a screen, Home/End choose the ends. |
 | ADSB | `ESC` | Return to live spectrum | Leave aircraft reception and return to live spectrum. |
-| ADSB | `b` | IF filter | Ignored during ADS-B. Decoding and the airband scan stay on the sample-rate filter. |
+| ADSB | `b` | IF filter | Aircraft decoding and the airband scan stay on the sample-rate filter. |
 | ADSB | `r` | Sample rate | The selected aircraft decoder sets the sample rate. |
 | ADSB | `n` | FFT size | Ignored during aircraft reception. |
 | ADSB | `v` | Spectrum averages | Ignored during aircraft reception. |

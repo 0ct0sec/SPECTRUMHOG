@@ -10,7 +10,7 @@ import wave
 
 import numpy as np
 
-from hog import aircraft, aircraft_sources as sources, aircraft_view, user_config
+from hog import actions, aircraft, aircraft_sources as sources, aircraft_view, helptext, user_config
 from hog.aircraft_log import SightingLog
 from hog.aircraft_watch import Watchlist
 from hog.app import App
@@ -128,6 +128,16 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(sources.report("glider", json.dumps(frame)), frame)
             self.assertEqual(aircraft_view.altitude_key(frame), "alt_geom")
 
+    def test_telemetry_uses_the_reported_altitude_and_vertical_rate_sources(self):
+        fix = dict(hex="ABC123", type="vdl2", seen=0, lat=50.1, lon=20.1, seen_pos=0, alt_reported=9000)
+        row, = aircraft_view.rows(aircraft.Snapshot((fix,), updated_at=100), 100, receiver=(50, 20))
+        lines = aircraft_view.detail_lines(row, 100)
+        self.assertIn("XID altitude: 9000 ft", lines)
+        self.assertTrue(any("sea-level receiver, XID altitude" in line for line in lines))
+        motion = dict(hex="ABC123", type="uat", geom_rate=-512, alt_geom=12500)
+        self.assertIn("-512", aircraft_view.table_row(motion, 100))
+        self.assertIn("+640", aircraft_view.table_row(dict(motion, baro_rate=640), 100))
+
     def test_uat_long_tisb_position_velocity_and_callsign(self):
         packet = bytearray(34)
         packet[:4] = bytes.fromhex("0babcdef")
@@ -156,6 +166,93 @@ class SourceSelectionTests(unittest.TestCase):
         self.app.state.profile = AIOV2_PROFILE
         configure_start(self.app.state, "fm", "ADSB")
         self.app._running = True
+        self.app.gps_endpoint = None
+        self.app._aircraft_audio = Mock()
+
+    def test_picker_distinguishes_acars_bands_and_checks_readsb_on_path(self):
+        app = self.app
+        with patch.object(sources.shutil, "which", side_effect=lambda path: path if "/" in path else None):
+            app.handle_key("u")
+            self.assertNotIn("1090", app.panel.installed)
+            for size in ((40, 12), (80, 24)):
+                app.scr.resize(size)
+                app.handle_key("HOME")
+                app.handle_key("DOWN")
+                for expected in ("9 channels, 130.825", "5 channels, 129.125"):
+                    app.handle_key("DOWN")
+                    app.draw()
+                    self.assertIn(expected, app.scr.dump_text())
+
+    def test_acars_and_replay_keep_position_preferences_for_the_next_map(self):
+        app = self.app
+        app.state.connected = True
+        app.state.aircraft_receiver = (50, 20)
+        app._aircraft_filter, app._aircraft_sort = "positioned", "range"
+        app._aircraft_map_mode = True
+        app.aircraft_watch.toggle("@SP-XYZA")
+        row = dict(hex="@SP-XYZA", type="acars", r="SP-XYZA", flight="LOT123", seen=0,
+                   channel=130.025, messages=1, rssi=-21.5)
+        with patch("time.monotonic", return_value=100) as clock:
+            app.engine._apply("aircraft_source", ("acars-low",))
+            app.state.aircraft_snapshot = aircraft.Snapshot((row,), 1, 100, 100, 1000, 10, "acars-low")
+            app.draw()
+            self.assertIn("130.025", app.scr.dump_text())
+            self.assertIn("-21.5", app.scr.dump_text())
+            self.assertNotIn("positioned", app.scr.dump_text())
+            self.assertEqual(app._aircraft_selected, "@SP-XYZA")
+            self.assertFalse(any(action.key == "m" for _, group in app._feature_groups() for action in group))
+            app.handle_key("F")
+            app.scr.resize((40, 12))
+            app.draw()
+            result = next(line for line in app.scr.dump_text().splitlines() if "*@SP-XYZA" in line)
+            self.assertEqual(result.count("SP-XYZA"), 1)
+            self.assertIn("130.025", result)
+            app.handle_key("ENTER")
+            app.handle_key("ENTER")
+            self.assertIn("Channel: 130.025 MHz", app.overlay.lines)
+            self.assertFalse(any("altitude" in line for line in app.overlay.lines))
+            app.handle_key("ESC")
+            clock.return_value = 110
+            app.engine._apply("aircraft_source", ("vdl2",))
+            app.state.aircraft_snapshot = aircraft.Snapshot((), 0, 110, 110, 1010, 110, "vdl2")
+            app.draw()
+            self.assertEqual((app._aircraft_filter, app._aircraft_sort), ("positioned", "range"))
+            self.assertIsNotNone(actions.resolve(actions.snapshot(app), "m"))
+            self.assertIsNone(app._aircraft_table)
+            app.handle_key("[")
+            app.draw()
+            self.assertIn("130.025", app.scr.dump_text())
+            self.assertIsNone(actions.resolve(actions.snapshot(app), "m"))
+            self.assertEqual(app._aircraft_rows()[0]["hex"], "@SP-XYZA")
+            app.handle_key("s")
+            self.assertEqual(app._aircraft_sort, "recent")
+            app.handle_key("s")
+            self.assertEqual(app._aircraft_sort, "signal")
+            app.handle_key("f")
+            self.assertEqual(app._aircraft_filter, "watched")
+            app.handle_key("f")
+            self.assertEqual(app._aircraft_filter, "all")
+
+    def test_short_airband_footer_and_help_always_name_the_live_tuner(self):
+        app = self.app
+        app.scr.resize((80, 16))
+        app.state.connected = True
+        app.engine._apply("aircraft_source", ("vdl2",))
+        app._aircraft_history.observe(aircraft.Snapshot((), 0, 100, 100, 1000, 1, "acars"), now=100)
+        app._aircraft_replay_at = 100
+        with patch("time.monotonic", return_value=110):
+            app.handle_key("L")
+            app.engine._drain_cmds()
+            app.draw()
+            text = app.scr.dump_text()
+            self.assertIn("Esc / L resume 136.8 MHz", text)
+            self.assertIn("Esc 136.8", text.splitlines()[-1])
+            self.assertNotIn("1090", text)
+            context = actions.snapshot(app, owner="airband")
+            self.assertIn("136.8 MHz decoding pauses", helptext.plain(helptext.context_lines(context)))
+            app.handle_key("ESC")
+            app.engine._drain_cmds()
+            self.assertEqual(app.state.centre_mhz, 136.8)
 
     def test_cancel_keeps_stream_and_enter_persists_only_interactive_choice(self):
         self.assertEqual(sources.load_source(), "1090")
@@ -185,8 +282,6 @@ class SourceSelectionTests(unittest.TestCase):
         app.state.centre_mhz = 131.4
         row = dict(hex="@SP-XYZ", r="SP-XYZ", type="acars", flight="LOT123", channel=131.525, seen=0)
         app.state.aircraft_snapshot = aircraft.Snapshot((row,), 1, 100, 100, 1000, 10, "acars")
-        app._aircraft_audio = Mock()
-        app.gps_endpoint = None
         with patch("time.monotonic", return_value=100):
             app.draw()
             view = app.scr.dump_text()

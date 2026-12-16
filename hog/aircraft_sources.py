@@ -35,6 +35,16 @@ class Source:
         return "%g MHz" % self.mhz
 
     @property
+    def registration_only(self):
+        return self.program == "acarsdec"
+
+    @property
+    def picker_detail(self):
+        if self.registration_only:
+            return "%d channels, %.3f–%.3f MHz" % (len(self.channels), min(self.channels), max(self.channels))
+        return self.description
+
+    @property
     def rate_key(self):
         # Internal decoder rates are literal Hz, never entries in the LIVE cycle.
         return 0 if self.rate == aircraft.SAMPLE_RATE else self.rate
@@ -58,6 +68,8 @@ DECODER_RATES = frozenset(s.rate_key for s in SOURCES.values() if s.rate_key)
 
 def executable(source):
     name = source.program
+    if name == "readsb":
+        return shutil.which(name)
     return shutil.which(str(HELPERS / name)) or shutil.which(name)
 
 
@@ -238,7 +250,7 @@ class TrafficDecoder(aircraft.IQDecoder):
             return [program, "--iq-file", "-", "--oversample", str(self.spec.rate // 105000),
                     "--centerfreq", str(round(self.spec.mhz * 1e6)), "--output", "decoded:json:file:path=-",
                     *(str(round(f * 1e6)) for f in self.spec.channels)]
-        if self.source.startswith("acars"):
+        if self.spec.registration_only:
             return [program, "-A", "--output", "json:file:path=-", "--iqfile",
                     "file=/dev/stdin,sr=%d,format=U8" % self.spec.rate, "-c", str(self.spec.mhz),
                     *(str(f) for f in self.spec.channels)]

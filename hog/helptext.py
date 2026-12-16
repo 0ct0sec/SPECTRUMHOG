@@ -116,7 +116,7 @@ MEDIATEK_NOTES = (
     "Automatic routes must be validated on the adapter. Wi-Fi scan bands do not establish raw-I/Q coverage.",
 )
 AIO_NOTES = (
-    "Audio modes require aplay. Aircraft decoding requires readsb.",
+    "Audio modes require aplay. The default 1090 MHz aircraft source requires readsb.",
     "Presets: FM, airband, 2m, 70cm, 863-870 MHz.",
     "FM: mono, 50 us de-emphasis; RDS decoded; no stereo audio.",
     "AM/NFM: analog voice only; no digital or encrypted speech. Tunes 29.05-1740 MHz.",
@@ -127,7 +127,7 @@ AIO_NOTES = (
     "0.1-1740 MHz; HF uses direct sampling below 28.8 MHz.",
     "HF direct sampling bypasses tuner gain and the tuner IF filter; the selected filter returns with the tuner.",
     "b steps the tuner IF filter in live spectrum: auto, 350 kHz, 700 kHz, 1.2, 1.7 and 2.43 MHz. Auto follows the sample rate. These are nominal R820T/R860 steps, not calibrated widths.",
-    "FM, AM, NFM, USB, LSB and CW start at 1.2 MHz, because the LO sits 250 kHz off the channel. A narrower live step is kept and restored with the live spectrum. Panorama, 1090 MHz decoding and the airband scan stay on the sample-rate filter.",
+    "FM, AM, NFM, USB, LSB and CW start at 1.2 MHz, because the LO sits 250 kHz off the channel. A narrower live step is kept and restored with the live spectrum. Panorama, aircraft decoding and the airband scan stay on the sample-rate filter.",
     "Auto gain: hog steps the tuner from the I/Q level on audio and aircraft streams (the title shows auto xx dB); snapshot modes use the hardware AGC.",
     "AFC: AM and NFM tune digitally onto their carrier. USB, LSB and CW keep a fixed offset and do not track a carrier. Measured offsets estimate the receiver's ppm error, shown in radio diagnostics.",
     "Voice WAV recordings skip closed squelch.",
@@ -148,11 +148,11 @@ AIRCRAFT_NOTES = (
     "Cues need aplay and use the audio volume/mute; list changes only, no collision assessment.",
     "Missing values sort last; unknown flight status stays unknown.",
     "Map and range need GPS or --receiver-lat/--receiver-lon.",
-    "A GPS fix automatically opens the map until the operator chooses a view.",
+    "A GPS fix opens the map until you choose a view. ACARS always shows the list.",
     "~ marks a position estimate, up to 15 s; details use observations. Plane orientation uses ground track.",
     "Click the map timeline to seek; aircraft history and selected trails keep up to five minutes in RAM.",
     "Reception continues during aircraft-history replay; gaps stay gaps. This history is separate from airband audio replay.",
-    "One tuner: airband listening pauses the selected aircraft decoder.",
+    "Aircraft decoding pauses while listening to airband on the same tuner.",
     "u selects one offline source. Enter saves it. 1090 MHz uses readsb for Mode S and ADS-B.",
     "S shows anonymous Mode A/C replies. A code can represent altitude or squawk.",
     "Glider needs GPS or manual coordinates and an accurate clock. ACARS uses @registration.",
@@ -182,7 +182,7 @@ AIRBAND_NOTES = (
     "Automatic gain steps the tuner on this stream. AFC tunes the channel digitally onto its carrier; the reading is the applied offset.",
     "Pausing reception stops replay; rewind also works while paused.",
     "Ending listening stops audio replay and resumes the selected aircraft decoder.",
-    "1090 MHz decoding pauses while listening, as do other sources. Reports keep aging.",
+    "Reports keep aging while listening.",
     "Scan hits are channels heard above squelch; they do not identify a station.",
     "Speech scan confirms probable voice; weak calls can be missed.",
     "Calls outside the current window or during a hold can be missed.",
@@ -353,6 +353,7 @@ def context_lines(context):
     elif context.wifi_enabled and context.owner in ('survey', 'aps'):
         lines += [note.replace("One scan runs at startup.", "Use --survey to scan at startup.") for note in AC1200_NOTES]
     elif context.owner == 'airband':
+        lines.append(context.aircraft_radio.tuning + " decoding pauses while listening.")
         lines += list(AIRBAND_NOTES)
     elif context.mode == 'ADSB' or context.owner in ('aircraft', 'aircraft_stats'):
         lines += list(AIRCRAFT_NOTES)

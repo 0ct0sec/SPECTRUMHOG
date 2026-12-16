@@ -12,6 +12,8 @@ from .aircraft import AIRCRAFT_TTL, POSITION_TTL, SOURCE_TTL, number, valid_cont
 MAX_AGE_S = AIRCRAFT_TTL
 SORT_MODES = ("address", "recent", "altitude", "range", "signal")
 FILTER_MODES = ("all", "positioned", "airborne", "ground", "watched")
+ACARS_SORT_MODES = ("address", "recent", "signal")
+ACARS_FILTER_MODES = ("all", "watched")
 _EARTH_RADIUS_NM = 6_371_008.8 / 1852.0
 _COMPACT_HEADER = "%-7s %-8s %8s %5s" % ("ICAO", "CALLSIGN", "ALT ft", "AGE s")
 _MOTION_HEADER = "%-7s %-8s %8s %7s %7s %5s" % (
@@ -316,11 +318,14 @@ def search_rows(rows, query, watched, *, saved_only=False):
     return sorted(matches, key=lambda row: row["hex"] != exact)
 
 
-def search_prompt(query, width):
+def search_prompt(query, width, *, registration_only=False):
     prompt = "Find " + query + "_"
-    columns = " HEX     CALLSIGN REG       TYPE SQWK"
+    columns = (" CONTACT  FLIGHT       MHz AGE s" if registration_only else
+               " CONTACT  CALLSIGN REG       TYPE SQWK")
     if len(columns) + 2 + len(prompt) <= width:
         return columns + "  " + prompt
+    if registration_only and not query:
+        return "Registration / flight"
     return prompt if query else "Hex / call / reg / type / squawk"
 
 
@@ -328,10 +333,14 @@ def search_line(row, width, watched, query):
     address = ("*" if row["hex"] in watched else " ") + row["hex"]
     if "_age" not in row:
         return address + "  No recent report"
+    if row.get("type") == "acars":
+        return "%-9s %-8s %7s %5s" % (
+            address, value(row, "flight")[:8], column_value(row, "channel", 7, "%.3f"),
+            column_value(row, "_age", 5, "%.1f"))
     source = " DB" if row.get("_local_db") else ""
     width -= len(source)
     fields = [value(row, key) for key in ("flight", "r", "t", "squawk")]
-    line = "%-8s %-8s %-9s %-4s %4s" % (address, *fields)
+    line = "%-9s %-8s %-9s %-4s %4s" % (address, *fields)
     if len(line) > width:
         # Keep the matched field on a compact screen, even for long registrations.
         terms = query.upper().split()
@@ -345,12 +354,15 @@ def search_line(row, width, watched, query):
     return line + source + (extra if len(line) + len(extra) <= width else "")
 
 
-def acars_line(row=None):
+def acars_line(row=None, width=36):
     if row is None:
-        return "REG     FLIGHT   MHz      MSGS AGE s"
-    return "%-7s %-8s %7s %5s %5s" % (
+        return "REG     FLIGHT       MHz  MSGS AGE s" + ("   dBFS" if width >= 43 else "")
+    line = "%-7s %-8s %7s %5s %5s" % (
         value(row, "r")[:7], value(row, "flight")[:8], column_value(row, "channel", 7, "%.3f"),
         column_value(row, "messages", 5, "%.0f"), column_value(row, "_age", 5, "%.1f"))
+    if width >= 43:
+        line += " %6s" % column_value(row, "rssi", 6, "%.1f")
+    return line
 
 
 def table_header(width, receiver=False):
@@ -395,7 +407,7 @@ def table_row(row, width, receiver=False):
             line += " %8s %7s" % (cell("_range_nm", 8, "%.1f"), cell("_bearing_deg", 7, "%.0f"))
         return line + " %5s" % age
     if "GS kt" in header:
-        vertical = cell("baro_rate", 9, "%+.0f")
+        vertical = cell("baro_rate" if number(row.get("baro_rate")) else "geom_rate", 9, "%+.0f")
         line = "%-7s %-8s %8s %7s %7s %9s %6s %5s" % (
             *base, cell("gs", 7, "%.1f"), cell("track", 7, "%.0f"),
             vertical, cell("squawk", 6), age)
@@ -408,9 +420,22 @@ def table_row(row, width, receiver=False):
 
 
 def detail_lines(row, width):
+    return [part for line in _details(row) for part in (textwrap.wrap(line, max(20, width)) or [""])]
+
+
+def _details(row):
     if row is None:
-        lines = ["No recent messages for this aircraft."]
-        return [part for line in lines for part in textwrap.wrap(line, max(20, width))]
+        return ["No recent messages for this aircraft."]
+    if row.get("type") == "acars":
+        return [
+            "Registration: " + value(row, "r"),
+            "Flight: " + value(row, "flight"),
+            "Channel: " + value(row, "channel", "%.3f", " MHz"),
+            "Last message: " + value(row, "_age", "%.1f", " s ago"),
+            "Messages: " + value(row, "messages", "%.0f"),
+            "Signal: " + value(row, "rssi", "%.1f", " dBFS"),
+            "Source: " + SOURCE_MEANINGS["acars"],
+        ]
     position = ("%s, %s" % (value(row, "lat", "%.6f"), value(row, "lon", "%.6f"))
                 if number(row.get("lat")) and number(row.get("lon")) else "--")
     pos_age = row.get("_position_age")
@@ -419,8 +444,6 @@ def detail_lines(row, width):
         "Address: %s%s" % (value(row, "hex").upper(), " (non-ICAO)" if str(row.get("hex", "")).startswith("~") else ""),
         "Callsign: " + value(row, "flight"),
     ]
-    if row.get("type") == "acars":
-        lines[0] = "Contact: " + value(row, "hex") + " (registration only)"
     if "channel" in row:
         lines.append("Channel: " + value(row, "channel", "%.3f", " MHz"))
     if "alt_reported" in row:
@@ -473,6 +496,7 @@ def detail_lines(row, width):
                       "Slant range (derived): " + value(row, "_slant_nm", "%.1f", " NM")
                       + "; sea-level receiver, "
                       + ("geometric altitude" if number(row.get("alt_geom")) else
+                         "XID altitude" if "alt_reported" in row else
                          "ground report" if row.get("alt_baro") == "ground" else "barometric altitude")]
         else:
             lines.append("Look direction (derived): --")
@@ -513,4 +537,4 @@ def detail_lines(row, width):
     if isinstance(row.get("nav_modes"), (list, tuple)):
         modes = ", ".join(clean_text(str(item), 32) for item in row["nav_modes"])
         lines.append("Navigation modes: " + (modes or "--"))
-    return [part for line in lines for part in (textwrap.wrap(line, max(20, width)) or [""])]
+    return lines

@@ -337,7 +337,7 @@ class BadgeHead:
             return (state.profile.key, state.mode, state.band, state.gain, state.paused, state.peak_hold,
                     state.fm_volume, state.fm_muted, state.voice_squelch_db, state.rf_denoise, state.aircraft_listen,
                     state.aircraft_scan, state.survey_band, state.survey_channel, state.ble_hop,
-                    centre, airband, ble_channel)
+                    centre, airband, ble_channel, state.aircraft_source)
 
     def _row(self, row, acquired_at):
         """Engine thread, state lock held: keep the strongest level of every column."""
@@ -546,7 +546,9 @@ class BadgeHead:
             if self.selected is not None:
                 self.overlay, self.overlay_scroll = "detail", 0
         elif button == bp.BUTTON_B:
-            if not self.map and snap.position is None:
+            if aircraft_sources.SOURCES[snap.aircraft_source].registration_only:
+                self.say("ACARS reports have no positions")
+            elif not self.map and snap.position is None:
                 self.say("The map needs the receiver's position")
             else:
                 self.map = not self.map
@@ -640,7 +642,8 @@ class BadgeHead:
                          for profile in snap.receiver_profiles)
         if snap.mode == "ADSB":
             items.append(("Airband listening", ("listen",), bool(snap.aircraft_listen)))
-            items.append(("Map range %d NM" % RANGES_NM[self.range_index], ("range",), None))
+            if not aircraft_sources.SOURCES[snap.aircraft_source].registration_only:
+                items.append(("Map range %d NM" % RANGES_NM[self.range_index], ("range",), None))
         if kind in ("spectrum", "audio"):
             items.append(("Peak hold", ("peak",), bool(snap.peak_hold)))
             if snap.profile.gain_control:
@@ -1022,14 +1025,14 @@ class BadgeHead:
 
     # ............................................................ aircraft
     @staticmethod
-    def _aircraft_line(row) -> str:
+    def _aircraft_line(row, address_width=6) -> str:
         if row.get("type") == "acars":
-            return aircraft_view.acars_line(row)
+            return aircraft_view.acars_line(row, TEXT_COLUMNS - 1)
         altitude = aircraft_view.column_value(row, aircraft_view.altitude_key(row), 6, "%.0f")
         if altitude != "--" and len(altitude) < 7:
             altitude += aircraft_view.trend(row)
-        return "%-6s %-8s %7s %5s %6s %3s %4s" % (
-            aircraft_view.value(row, "hex").upper()[:6], aircraft_view.value(row, "flight")[:8], altitude,
+        return "%-*s %-8s %7s %5s %6s %3s %4s" % (
+            address_width, aircraft_view.value(row, "hex").upper(), aircraft_view.value(row, "flight")[:8], altitude,
             aircraft_view.column_value(row, "gs", 5, "%.0f"), aircraft_view.column_value(row, "_range_nm", 6, "%.1f"),
             aircraft_view.column_value(row, "_bearing_deg", 3, "%.0f"), aircraft_view.column_value(row, "_age", 4, "%.0f"))
 
@@ -1039,12 +1042,14 @@ class BadgeHead:
         if self.selected not in addresses:
             self.selected = addresses[0] if addresses else None
         messages = snap.aircraft_snapshot.messages if snap.aircraft_snapshot is not None else 0
-        self._frame(c, aircraft_sources.SOURCES[snap.aircraft_source].title, "%d aircraft" % len(rows))
-        keys = ("details", "list" if self.map else "map", "menu")
-        if self.map and snap.position is not None:
+        source = aircraft_sources.SOURCES[snap.aircraft_source]
+        self._frame(c, source.title, "%d aircraft" % len(rows))
+        if snap.position is None:
+            self.map = False
+        keys = ("details", "" if source.registration_only else "list" if self.map else "map", "menu")
+        if self.map and not source.registration_only:
             self._draw_map(c, snap, rows)
             return keys
-        self.map = False
         if not rows:
             # The top bar already carries the decoder's status; say what the empty table means.
             self._message(c, str(snap.aircraft_error) if snap.aircraft_error else
@@ -1059,9 +1064,13 @@ class BadgeHead:
             c.text(IN_X + 1, y, fit("! %s %s: %s" % (kind.upper(), aircraft_view.value(row, "hex").upper(), reason),
                                     IN_W - 2))
             y += LIST_PITCH
-        c.text(IN_X + 1 + CELL_W, y, aircraft_view.acars_line() if snap.aircraft_source.startswith("acars") else
-               "%-6s %-8s %7s %5s %6s %3s %4s" % (
-            "ICAO", "CALLSIGN", "ALT ft", "GS kt", "RNG NM", "BRG", "AGE"))
+        # A non-ICAO address needs all six digits after its leading tilde.
+        address_width = 7 if any(address.startswith("~") for address in addresses) else 6
+        header = (aircraft_view.acars_line(width=TEXT_COLUMNS - 1) if source.registration_only else
+                  "%-*s %-8s %7s %5s %6s %3s %4s" % (
+                      address_width, "ID" if address_width == 7 else "ICAO",
+                      "CALLSIGN", "ALT ft", "GS kt", "RNG NM", "BRG", "AGE"))
+        c.text(IN_X + 1 + CELL_W, y, header)
         y += LIST_PITCH + 1
         visible = (IN_B - LIST_PITCH - y) // LIST_PITCH
         index = addresses.index(self.selected)
@@ -1074,7 +1083,7 @@ class BadgeHead:
             line_y = y + offset * LIST_PITCH
             chosen = self.list_scroll + offset == index
             c.text(IN_X + 1, line_y, (">" if chosen else "!" if aircraft_view.alert(row) else " ")
-                   + fit(self._aircraft_line(row), IN_W - CELL_W - 2))
+                   + fit(self._aircraft_line(row, address_width), IN_W - CELL_W - 2))
             if chosen:
                 c.invert(IN_X, line_y - 1, IN_W, LIST_PITCH)
         c.text(IN_X + 1, IN_B - CELL_H, fit("%d/%d | %d messages%s" % (

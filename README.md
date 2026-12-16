@@ -1,6 +1,8 @@
 # SPECTRUMHOG
 
-<img src="hog/data/logo.png" width="194" alt="A three-eyed pixel pig sitting in the lotus position inside three rings">
+![SPECTRUMHOG: terminal spectrum analyser for the uConsole, featuring the three-eyed lotus hog](docs/media/spectrumhog-cover.svg)
+
+[Start the synthetic demo](#quick-start) · [Wiki](wiki/Home.md) · [Illustrated manual](docs/operator-manual.md) · [Buy Me a Coffee](https://buymeacoffee.com/0ct0)
 
 ```text
 --[ S P E C T R U M H O G ]-----------------------------------[ file 0x000 ]
@@ -616,6 +618,10 @@ to FM or press `q` to leave.
 ```sh
 git log --reverse --format='%s%n%n%b' | less
 ```
+
+## Support the project
+
+If SPECTRUMHOG earned a place on your bench, [buy 0ct0 a coffee](https://buymeacoffee.com/0ct0). Entirely optional. The code still boots without one, which is more than we can say for its authors.
 
 ## Greetz and licence
 

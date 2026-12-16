@@ -203,6 +203,22 @@ class FlatSpectrumTests(unittest.TestCase):
                     self.assertEqual(axis[6 + int(reference - 84.5)], "△")
                     self.assertIn(str(cursor), axis)
 
+    def test_cursor_readout_leaves_nearby_signals_visible_even_at_the_edges(self):
+        for native in (True, False):
+            for cursor, reference in ((100.5, 99.5), (84.5, 85.5), (117.5, 116.5)):
+                with self.subTest(native=native, cursor=cursor):
+                    scr = self.screen(native)
+                    marks = (86.5, 101.5, 115.5)
+                    draw_spectrum(scr, 0, 0, 40, 14, np.full(34, -60.), -80, 0, 84.5, 117.5,
+                                  cursor_mhz=cursor, reference_mhz=reference, frequency_digits=1,
+                                  marks=marks, outline=True)
+                    axis = scr.dump_text().splitlines()[-2]
+                    self.assertIn(str(cursor), axis)
+                    for frequency in marks:
+                        self.assertEqual(axis[6 + int(frequency - 84.5)], "◆")
+                    self.assertEqual(axis[6 + int(cursor - 84.5)], "▲")
+                    self.assertEqual(axis[6 + int(reference - 84.5)], "△")
+
 
 if __name__ == "__main__":
     unittest.main()

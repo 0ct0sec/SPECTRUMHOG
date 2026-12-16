@@ -1,56 +1,66 @@
 # SPECTRUMHOG operator manual
 
-**The Cable Marked GOOD / service edition** · [0ct0](https://github.com/0ct0sec)
+[README](../README.md) · [Field guide](../wiki/Home.md) · [Keys](../README.md#keyboard-reference) · [Troubleshooting](#troubleshooting)
+
+**The Cable Marked GOOD** · Service edition · [0ct0](https://github.com/0ct0sec)
 
 The screen is on. The pig is on. The little red light is on. Before
 you call the power company to thank them, run `/usr/bin/python3 -m hog --list-devices`.
 The LED will cheerfully vouch for a cable with no data wires.
 
-The menu, evidence, FM, aircraft and history pictures use synthetic data.
-The sweep, ridges and trigger come from the C5 demo. All eight were rendered
-in Foot at 1280×720. The numbers in them teach you how to read the screen.
+## Find a procedure
 
-Run the commands in this manual from the repository root.
-The [project README](../README.md) has a first session and the
-[generated keyboard references](../README.md#keyboard-reference).
-
-| Find a procedure | Go to |
+| At the bench | Go to |
 | --- | --- |
-| Set up a receiver | [Dependencies](#quick-start) · [Switch radios](#switching-aio-c5-and-ac1200) · [AIO v2 setup](#aio-v2-rtl-sdr) |
-| Survey Wi-Fi | [Companion scans](#independent-wi-fi-companion) · [Standalone card](#standalone-wi-fi-view) · [Experimental snapshots](#ac1200-workspace) |
-| Listen on the AIO | [FM and RDS](#fm-broadcast-audio) · [Voice](#analog-amnfm-voice) · [Sideband and CW](#usb-lsb-and-cw-audio) · [Record audio](#audio-recording) |
-| Watch aircraft | [ADS-B and airband](#aircraft-and-airband) · [Find and watch](#find-and-watch-aircraft) · [Map and rewind](#aircraft-map-and-rewind) · [Sighting log](#sighting-log) |
-| Run the C5 | [Receiver limits](#c5-receiver-limits) · [Firmware](#building-the-firmware) · [Controls](#running-the-ui) · [Analog video](#analog-vtx-video) |
-| Set up the rest of the bench | [Badger](#badger-2040-w-remote-head) · [Desktop power controls](#aio-v2-desktop-power-controls) · [ELRS bench setup](#elrs-drone-setup-and-telemetry) |
-| Read a screen | [Menu](#feature-menu-and-search) · [Spectrum](#flat-and-isometric-views) · [Trigger](#catch-a-burst-in-live) · [Carrier evidence](#carrier-labels) |
-| Fit optional hardware | [Badge installation](#badge-installation) · [Pocket USB](#pocket-usb-bench-checks) · [Snapshot build](#snapshot-build-and-rollback) · [Fusion video](#fusion-video) |
-| Check a setup | [Troubleshooting](#troubleshooting) · [Tests and receiver checks](#checks) |
+| Get started | [Quick start](#quick-start) · [Debian package](#debian-package) · [Application menu](#python-environment-for-the-application-menu) · [Switch radios](#switching-aio-c5-and-ac1200) |
+| Read the display | [Menu and search](#feature-menu-and-search) · [Status bars](#reading-the-header-and-status-bars) · [Help](#moving-around-help) · [Themes](#colour-themes) |
+| Measure a signal | [Spectrum views](#flat-and-isometric-views) · [Trigger](#catch-a-burst-in-live) · [Frozen traces](#review-the-last-32-traces) · [Carrier labels](#carrier-labels) |
+| Use the AIO v2 | [Setup](#aio-v2-rtl-sdr) · [FM and RDS](#fm-broadcast-audio) · [Voice](#analog-amnfm-voice) · [Sideband and CW](#usb-lsb-and-cw-audio) · [Recording](#audio-recording) · [TETRA](#tetra-downlink) |
+| Watch aircraft | [Airband](#aircraft-and-airband) · [Sources](#offline-aircraft-sources) · [Find and watch](#find-and-watch-aircraft) · [Map and rewind](#aircraft-map-and-rewind) · [Sighting log](#sighting-log) |
+| Use the C5 | [Receiver limits](#c5-receiver-limits) · [Firmware](#building-the-firmware) · [Controls](#running-the-ui) · [Analog video](#analog-vtx-video) · [Fusion video](#fusion-video) |
+| Survey Wi-Fi | [Companion scans](#independent-wi-fi-companion) · [Standalone card](#standalone-wi-fi-view) · [Experimental snapshots](#ac1200-workspace) · [Build and rollback](#snapshot-build-and-rollback) |
+| Connect the rest | [Meshtastic and LoRa](#meshtastic-messages-and-lora-settings) · [Badger](#badger-2040-w-remote-head) · [Badge installation](#badge-installation) · [Desktop power](#aio-v2-desktop-power-controls) |
+| Check a setup | [Tests](#checks) · [Display checks](#repeatable-checks) · [ELRS bench setup](#elrs-drone-setup-and-telemetry) · [Pocket USB](#pocket-usb-bench-checks) |
+
+All eight screen examples use the C5 demo or synthetic fixtures in Foot
+at 1280×720. [Recreate the illustrations](#recreate-the-illustrations)
+to compare them with your own display.
 
 ## Quick start
 
-Run from this checkout with Python 3.11 or later. On Debian, install the base
-dependencies once:
+Run the checkout commands from the repository root with Python 3.11 or
+later. On Debian, install the base dependencies once and try the demo
+with the receivers in the drawer.
 
 ```sh
-sudo apt install python3-numpy python3-serial
-```
-
-Use `/usr/bin/python3` below so a shell's active virtual environment does not
-hide those packages. Try the display without a receiver, or select the
-hardware explicitly. Automatic selection uses the AIO v2 spectrum receiver
-with a detected C5 route and AC1200 companion. Without an AIO it uses C5,
-then AC1200; with none present, it waits for the AIO. Discovery enumerates
-USB devices; each tuned receiver opens only when selected:
-
-```sh
+sudo apt install python3-numpy \
+    python3-serial
 /usr/bin/python3 -m hog --demo
-/usr/bin/python3 -m hog                 # AIO spectrum; W opens the AC1200 list, r scans, F3 selects live monitor
-/usr/bin/python3 -m hog --radio aiov2    # same session; keep retrying if AIO is off
-/usr/bin/python3 -m hog --radio aiov2 --port /dev/ttyACM0  # explicit AIO + C5 + AC1200
-/usr/bin/python3 -m hog --radio ac1200   # standalone Wi-Fi survey view
-/usr/bin/python3 -m hog --radio ac1200 --monitor  # standalone live monitor for the whole run
-/usr/bin/python3 -m hog --list-wifi      # identify the onboard Wi-Fi interface
 ```
+
+Use `/usr/bin/python3` so an active virtual environment cannot hide the
+Debian packages. With the [Debian package](#debian-package) installed,
+you can run `spectrumhog --demo` from any directory.
+
+### Choose a receiver
+
+Run `/usr/bin/python3 -m hog` for automatic selection. Hog looks for the
+AIO v2, then the C5, then the AC1200. If none are present, it waits for
+the AIO. Discovery lists USB devices and opens each tuner only when you
+select it. A detected C5 and AC1200 can join the AIO session.
+
+On the AIO, press `W` for the AC1200 list, then `r` to scan. To switch
+to live monitoring, let the scan finish, close the list and press `F3`
+until the AC1200 is selected. [Switching radios](#switching-aio-c5-and-ac1200)
+explains what keeps running.
+
+| Start with | Command from the checkout |
+| --- | --- |
+| AIO v2, retrying if powered off | `/usr/bin/python3 -m hog --radio aiov2` |
+| AIO v2 with a specific C5 port and detected AC1200 | `/usr/bin/python3 -m hog --radio aiov2 --port /dev/ttyACM0` |
+| Standalone Wi-Fi survey | `/usr/bin/python3 -m hog --radio ac1200` |
+| Standalone live monitor for the whole run | `/usr/bin/python3 -m hog --radio ac1200 --monitor` |
+| Wi-Fi interface list | `/usr/bin/python3 -m hog --list-wifi` |
 
 ### Debian package
 
@@ -76,8 +86,8 @@ hog_venv="${XDG_DATA_HOME:-$HOME/.local/share}/spectrumhog/venv"
 ```
 
 The package contains the host application. Use the checkout for C5 firmware,
-Badger provisioning and the optional TETRA decoder build. The receiver setup
-table below lists the hardware-specific dependencies.
+Badger provisioning and the optional TETRA decoder build. See
+[receiver dependencies](#receiver-dependencies) for the hardware-specific packages.
 
 ### Python environment for the application menu
 
@@ -97,6 +107,8 @@ the absolute path to `.venv/bin/python` before `-m hog` on the `Exec` line.
 From a terminal in the checkout, run `.venv/bin/python -m hog` to use the
 same environment.
 
+### Receiver dependencies
+
 | Optional function | Additional dependency |
 | --- | --- |
 | AC1200 Wi-Fi survey | `sudo apt install iw`; working `mt7921u` driver and scan privileges ([setup below](#ac1200-wi-fi-survey)) |
@@ -112,22 +124,28 @@ same environment.
 | C5 video feed for Fusion Console | `sudo apt install python3-pil`; [capture profile and launch guide](#fusion-video) |
 | Badger 2040 W e-paper head (`--badge`) | A Pimoroni Badger 2040 W paired over USB; NetworkManager and `sudo apt install python3-dbus` for hog's own Wi-Fi network, so that no other network is needed; [install and controls](#badge-installation) |
 
+### First controls
+
 Press `h` for controls, `q` to quit the main view, or F10 / Ctrl-C to quit
 from any panel. Ctrl-L redraws the screen while preserving the current view
-and input. F9 switches the [colour theme](#colour-themes). The wheel scrolls panels and selects rows in lists; in the
-airband listening panel it tunes the channel. For scripts or a shell without
+and input. F9 switches the [colour theme](#colour-themes).
+
+The wheel scrolls panels and selects rows in lists. In the airband
+listening panel it tunes the channel. For scripts or a shell without
 a terminal, use `--demo --frames 12 --size 124x27 --dump /tmp/hog-frame.txt`.
 
 Click a signal, Wi-Fi network or channel row to select it, then press Enter
 to tune. On the AC1200, Enter on a network opens its details and `t` scans
-or holds its channel. List
-panels, workspace tables and the feature menu mark the selected row with `>`;
-the menu's `*` still marks an active mode or setting. Feature menus show
+or holds its channel.
+
+List panels, workspace tables and the feature menu mark the selected row
+with `>`. The menu's `*` still marks an active mode or setting. Feature menus show
 PgUp/PgDn navigation at every supported width, plus Home/End when space permits.
 List headings stay visible while scrolling; long panels show position and PgUp/PgDn
 hints. Help keeps your reading position when the terminal width changes.
 Menu, airband and workspace table clicks wait for a redraw after a
 resize; menus and tables also discard old targets when a panel covers them.
+
 Invalid frequency entries stay open for correction. Left/Right and
 Home/End move the cursor; Backspace/Delete erase beside it. Ctrl-U clears the
 entry and Esc cancels. On terminals supporting bracketed paste, pasting one
@@ -143,7 +161,7 @@ under the cursor. End loads the latest events and resumes following.
 
 ## What it does
 
-With the AC1200:
+### AC1200 Wi-Fi and Bluetooth
 
 * **Passive Wi-Fi survey** on the frequencies enabled by the Linux driver and
   current regulatory settings, including 2.4, 5 and 6 GHz where available.
@@ -170,8 +188,10 @@ With the AC1200:
   with each network, analog video line sync on the 5.8 GHz presets, and
   LoRa chirp evidence for ELRS-like links on 2.4 GHz.
 
-With the AIO v2 receiver, in addition to its panoramas, live spectrum,
-aircraft and airband modes described below:
+### AIO v2 spectrum and audio
+
+The AIO uses the same tuner for [spectrum](#spectrum-views-and-tuning),
+[aircraft and airband](#aircraft-and-airband) and these audio modes.
 
 * **Broadcast FM audio with RDS**: station name, programme type, radiotext,
   clock time and alternative frequencies decoded from the station's own
@@ -182,7 +202,7 @@ aircraft and airband modes described below:
   noise reduction. These modes keep a fixed frequency offset.
 * **Audio recording** of any listening mode to WAV files.
 
-With the C5 receiver:
+### C5 spectrum and video
 
 * **Panorama** of 2400 to 2520 MHz and 5150 to 5910 MHz from on-device
   snapshot FFTs (`SWEEP`), stitched on the uConsole, with peak hold and a
@@ -252,7 +272,11 @@ but their current project interfaces cannot transmit ELRS. The stock drone
 also lacks the sensing needed for reliable automatic takeoff and landing;
 this feature does not arm or fly it. `--demo` rejects a real ELRS serial port.
 
+[Back to the procedure index](#find-a-procedure)
+
 ## AC1200 Wi-Fi survey
+
+[Switch radios](#switching-aio-c5-and-ac1200) · [Companion](#independent-wi-fi-companion) · [Standalone](#standalone-wi-fi-view) · [Snapshots](#ac1200-workspace)
 
 The network list had been beautifully quiet for three hours. We were
 about to recommend the neighbourhood to a friend when we spotted the
@@ -666,7 +690,11 @@ spectrum and video sync need the
 or from `--monitor` above. Use the AIO v2 for its supported
 spectrum/audio bands.
 
+[Back to the procedure index](#find-a-procedure)
+
 ## AIO v2 RTL-SDR
+
+[Tuning](#spectrum-views-and-tuning) · [Audio](#fm-broadcast-audio) · [TETRA](#tetra-downlink) · [Aircraft](#aircraft-and-airband) · [Dependencies](#receiver-limits-and-dependencies)
 
 The AIO v2 uses the installed `librtlsdr` driver; it needs no SPECTRUMHOG
 firmware. At startup, `hog` chooses an available AIO v2 RTL-SDR and attaches
@@ -800,8 +828,8 @@ mode, tuning, gain, filter or acquisition settings clears the trigger.
 
 ![C5 demo stopped at a −25 dB threshold with the latest of 32 traces selected](warhog-triggered.png)
 
-In this demo the cursor at 2437 MHz reads −63 dB. The trigger fired
-because a bin at 2405.085938 MHz reached −18.46 dB, above the −25 dB
+**Why the trigger fired.** The cursor at 2437 MHz reads −63 dB.
+Over at 2405.085938 MHz a bin reached −18.46 dB, above the −25 dB
 threshold. The trigger watches the whole trace. The small `pk` beside
 the cursor reading shows the maximum held at that cursor frequency.
 
@@ -829,18 +857,18 @@ setup. Main-view `x` clears the strip, waterfall, peak hold and trigger.
 
 #### Flat and isometric views
 
-![C5 panorama with peak strip and a shared frequency axis](warhog-sweep.png)
+![C5 panorama with a yellow cursor at 2437 MHz and the strongest bin at 2432.890625 MHz](warhog-sweep.png)
 
-*Plate 03 / Upstairs and downstairs.* The peak and the stripe directly
-below it share a frequency. The cursor sits at 2437 MHz, but the
+**Flat view.** The peak and the stripe directly below it share a
+frequency. The cursor sits at 2437 MHz, but the
 strongest bin is at 2432.890625 MHz. Each new row pushes the older
 ones down. Press `V` to put the past behind the trace instead.
 
-![The C5 demo in the isometric view with a time axis on the right](warhog-isometric.png)
+![C5 LIVE trace with older ridges receding towards the seven-second mark on the right](warhog-isometric.png)
 
-Same pig, different seating plan. The front ridge is the one to read
-first. We printed ages on the others after a reader asked when the ski
-lifts opened.
+**Isometric view.** Read the front ridge first. The scale on the right
+gives the age of each ridge behind it. We added that after a reader asked
+when the ski lifts opened.
 
 The layout follows the [Spectrum screens in 0ct0sec's SGT. WARHOG](https://github.com/0ct0sec/SGTWARHOG/blob/main/MANUAL.md#---0x0a----spectrum-the-band-live).
 The title shows the band or tuned frequency. On a wide screen `SWEEP` or
@@ -918,7 +946,7 @@ panorama, LIVE and the spectrum beneath the audio modes.
 
 ![Synthetic AIO FM receiver at 98 MHz showing playback and the peak near the dial](warhog-fm.png)
 
-*Plate 04 / The mattress department.* The yellow triangle is your
+**Dial and peak.** The yellow triangle is your
 98 MHz dial. The strongest bin reads 97.998438 MHz. The SNR is an
 estimate. The only thing the announcer guarantees will go up on Monday is
 the price of a mattress.
@@ -1135,6 +1163,8 @@ check clear speech, reacquisition after a gap, and adjacent-channel rejection.
 ```
 
 ### Aircraft and airband
+
+[Sources](#offline-aircraft-sources) · [Listen](#listen-to-airband) · [Channels](#saved-listening-channels) · [Map](#aircraft-map-and-rewind) · [Search](#find-and-watch-aircraft) · [Alerts](#alerts-altitude-colours-and-session-statistics)
 
 Press **`7`** or start with `--radio aiov2 --mode ADSB`. Press **`u`** to
 [choose an offline source](#offline-aircraft-sources). The default is
@@ -1353,7 +1383,8 @@ To keep your own list, copy the bundled file from the repository root:
 
 ```sh
 mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/spectrumhog"
-cp -n hog/data/airband-channels.json "${XDG_CONFIG_HOME:-$HOME/.config}/spectrumhog/airband-channels.json"
+cp -n hog/data/airband-channels.json \
+    "${XDG_CONFIG_HOME:-$HOME/.config}/spectrumhog/airband-channels.json"
 ```
 
 Edit that JSON file, then press **`R`** in listen mode to reload it. A valid
@@ -1502,7 +1533,7 @@ instead counts silence from VAD decisions on the demodulated audio.
 
 ![Synthetic map with a selected aircraft in yellow, contact list and live timeline](warhog-map.png)
 
-*Plate 05 / What just went over the house?* The yellow symbol and
+**What just went over the house?** The yellow symbol and
 highlighted callsign belong together. The `~` marks an estimated position.
 The red emergency and every aircraft in this example are fixtures.
 For a real contact check the age before you tell the neighbours where
@@ -1623,7 +1654,7 @@ Tab limits history to watched contacts with a matching recording.
 
 ![History search for early showing an ACARS report and a VDL2 report](warhog-history.png)
 
-*Read the two clocks.* In this example `EARLY2` was one second old
+**Read the two clocks.** In this example `EARLY2` was one second old
 when the receiver saved that frame 75 seconds ago. Enter opens the frame
 at 130.025 MHz. The live receiver stays at 1090 MHz. Press `\` to come back.
 
@@ -1795,7 +1826,8 @@ exits:
 {"hex":"4CA1B2","flight":"RYR12AB","flights":["RYR12AB"],"first_seen":"2026-11-02T21:04:11Z",
  "last_seen":"2026-11-02T21:19:48Z","duration_s":937.0,"messages":812,"max_alt_baro_ft":37000,
  "min_alt_baro_ft":35975,"ground":false,"max_gs_kt":463,"positioned":true,"min_range_nm":18.4,
- "max_range_nm":96.2,"squawks":["1000"],"emergency":[],"registration":null,"type":null,"description":null}
+ "max_range_nm":96.2,"squawks":["1000"],"emergency":[],
+ "registration":null,"type":null,"description":null}
 ```
 
 Times are the system clock in UTC; `first_seen` and `last_seen` subtract the
@@ -1954,6 +1986,8 @@ The first hardware check returned repeating data with a constant Q channel
 in both hog and the installed `rtl_sdr` utility. Cycling the SDR rail with
 `aiov2_ctl SDR off`, then `aiov2_ctl SDR on`, restored changing I/Q samples.
 If that symptom recurs, close SDR clients before cycling the SDR rail.
+
+[Back to the procedure index](#find-a-procedure)
 
 ## Meshtastic messages and LoRa settings
 
@@ -2143,16 +2177,18 @@ and with the hog process. `--badge-ap IFACE` names the radio, which then
 leaves its network for as long as the link runs; `--badge-ap off` starts
 none, for a badge that was also given a network both are on.
 
-```
-tools/badger_install.py --run                # once, badge on USB: the app and the pairing
-/usr/bin/python3 -m hog --badge              # hog's network when a radio is free; TCP and UDP port 47873
-/usr/bin/python3 -m hog --badge --badge-ap wlan0    # ... on wlan0 now, offline while the link runs
-/usr/bin/python3 -m hog --badge-ap wlan0            # the same once F5, b starts the link; b again gives wlan0 back
-```
+| When | Command |
+| --- | --- |
+| Once, with the badge on USB | `tools/badger_install.py --run` |
+| Start hog's network on a free radio | `/usr/bin/python3 -m hog --badge` |
+| Start on `wlan0` now, offline while the link runs | `/usr/bin/python3 -m hog --badge --badge-ap wlan0` |
+| Start later with `F5`, then `b`. Press `b` again to release `wlan0`. | `/usr/bin/python3 -m hog --badge-ap wlan0` |
 
 [Badge installation](#badge-installation) covers installing the app, hog's
 network and the optional shared one, the firewall rule an inbound-filtered
-uConsole needs, the buttons, the sleep setting for battery use and troubleshooting. The link is unencrypted and
+uConsole needs, the buttons, the sleep setting and troubleshooting.
+
+**The badge link uses TCP and UDP port 47873.** It is unencrypted and
 unauthenticated beyond the network's password.
 
 ## Layout
@@ -2163,7 +2199,10 @@ unauthenticated beyond the network's password.
 | `hog/` | The uConsole terminal UI, AC1200 Linux Wi-Fi and AIO v2 RTL-SDR backends, plus the C5 serial client (Python 3, pyserial, numpy). |
 | `badger/` | The MicroPython app for a Pimoroni Badger 2040 W used as a second, e-paper head, and its icon. |
 | `tools/` | Bench scripts, capture helpers, the offline UI audit (`ui_audit.py`), the badge installer and link probe (`badger_install.py`, `badge_probe.py`), the logo's picture files (`make_logo.py`) and the optional AIO v2 desktop power controls. |
-| `docs/` | This manual and its terminal screenshots. |
+| `docs/` | This manual, its terminal screenshots and the transparent project logo. |
+| `wiki/` | The [field guide](../wiki/Home.md) for a first session. |
+
+[Back to the procedure index](#find-a-procedure)
 
 ## Building the firmware
 
@@ -2288,9 +2327,13 @@ provide snapshot spectra, continuous streams and tuning. The matched host
 client is `hog/proto.py`. Use `./tools/check.py firmware` with `cc` and
 UndefinedBehaviorSanitizer. Install Node.js for the VFM/GFSK vector checks.
 
+[Back to the procedure index](#find-a-procedure)
+
 ## Running the UI
 
-```
+[Themes](#colour-themes) · [Menu and search](#feature-menu-and-search) · [Status bars](#reading-the-header-and-status-bars) · [Help](#moving-around-help) · [Waterfall](#reading-the-spectrum-and-waterfall)
+
+```sh
 python3 -m hog                          # AIO v2 plus detected AC1200 companion
 python3 -m hog --radio ac1200            # onboard Wi-Fi survey
 python3 -m hog --radio c5 --survey       # Wi-Fi survey at start (network labels)
@@ -2328,7 +2371,9 @@ size from those pixels, and the Badger 2040 W shows the same hog on its
 start screen, in its menu's About page and as its launcher icon.
 `tools/make_logo.py --from IMAGE` accepts ink on a transparent background
 or a light drawing on a dark one. Importing needs `python3-pil`. Without
-arguments the tool rewrites the badge's copies.
+arguments the tool rewrites the badge's copies. The [transparent logo](logo.svg)
+in the README and field guide follows the same pixel outlines, with dark
+ink on light pages and cream ink on dark pages.
 
 ### Colour themes
 
@@ -2354,9 +2399,9 @@ waterfall scale as a heatmap, as described under spectrum views.
 
 ![Spectrum menu with Live spectrum active and selected, and F7 Find in the corner](warhog-menu.png)
 
-*Plate 06 / The entire keyboard takes the stand.* In this frame `>`
-and `*` are on the same row. Tap Down once. Selection moves to Signals,
-LIVE keeps running and the two witnesses finally tell different stories.
+**Selected and active.** In this frame `>` and `*` are on the same row.
+Tap Down once. Selection moves to Signals, LIVE keeps running and the
+two witnesses finally tell different stories.
 
 Press `/` or F2 to open the feature menu. The first visit starts on the
 current workflow. Left/Right and Tab/Shift-Tab change groups. You can also
@@ -2526,9 +2571,10 @@ refuses to identify a transmitter on looks alone.
 
 ![C5 candidate at 2445.320312 MHz with width, offset and crest in its evidence window](warhog-carrier.png)
 
-Here `Zigbee?` fits the channel grid and the flat top. `net-01` is a
-nearby survey result. Neither tells you who sent a packet. When more
-than one rule fits, read *Also fits* in the evidence panel.
+**Why the question mark?** Here `Zigbee?` fits the channel grid and
+the flat top. `net-01` is a nearby survey result. Neither tells you
+who sent a packet. When more than one rule fits, read *Also fits* in
+the evidence panel.
 
 ### Evidence
 
@@ -2636,6 +2682,8 @@ GSM and LTE 900 downlink starts there; LTE blocks have no rule, since a
 a ragged top.
 
 ## Checks
+
+[Procedure index](#find-a-procedure) · [Troubleshooting](#troubleshooting) · [Repeatable checks](#repeatable-checks)
 
 For the full offline run use `./tools/check.py`. It checks the host,
 firmware harnesses and a 124×27 demo. See [compact navigation](#repeatable-checks),
@@ -2846,7 +2894,11 @@ AIO v2 RTL-SDR, measured 2026-10-30 on the same uConsole: FM panorama (20
 steps of 1 MHz) 0.9 sweeps/s, live 1024-point snapshots paced to 25 fps.
 The default 1090 MHz preset streams at 2.4 MS/s through readsb.
 
+[Back to the procedure index](#find-a-procedure)
+
 ## Badge installation
+
+[Install](#install) · [Dedicated Wi-Fi](#hogs-own-network) · [Shared network](#a-shared-network-optional) · [Buttons](#badge-buttons) · [Connection problems](#when-it-does-not-connect)
 
 * A **Badger 2040 W** (the RP2040 one with Wi-Fi; not the 2350) running
   Pimoroni's firmware with Badger OS, v0.0.5 or later.
@@ -3344,7 +3396,8 @@ git apply "$HOG_CHECKOUT/patches/edgetx-pocket-usb/0002-stable-usb-mode-enum.pat
 python3 "$HOG_CHECKOUT/patches/edgetx-pocket-usb/verify_parser.py" "$PWD"
 python3 "$HOG_CHECKOUT/patches/edgetx-pocket-usb/verify_usb_mode.py" "$PWD"
 python3 -m venv --system-site-packages .build-python
-.build-python/bin/python -m pip install -r "$HOG_CHECKOUT/patches/edgetx-pocket-usb/requirements-build.txt"
+.build-python/bin/python -m pip install \
+    -r "$HOG_CHECKOUT/patches/edgetx-pocket-usb/requirements-build.txt"
 cmake -S . -B build-pocket \
   -DCMAKE_BUILD_TYPE=Release -DPCB=X7 -DPCBREV=POCKET \
   -DHELI=NO -DGHOST=NO -DPXX1=OFF -DPXX2=OFF \
@@ -3414,7 +3467,11 @@ find build-pocket -name firmware.bin -exec sha256sum '{}' \;
 
 Disconnect stops trainer packets. It does not land the aircraft.
 
+[Back to the procedure index](#find-a-procedure)
+
 ## Repeatable checks
+
+[Logo](#logo-and-about) · [Aircraft](#aircraft-search-and-watchlist) · [Display](#warhog-display-standard) · [Trigger](#live-trigger-and-frozen-trace-checks) · [Performance](#host-performance) · [Illustrations](#recreate-the-illustrations)
 
 Run `./tools/check.py` and `git diff --check`. Review the fixed text and
 colour fixtures for intentional changes. Run the offline audit below and
@@ -3646,8 +3703,12 @@ Runtime playback needs aplay (alsa-utils); Flite and FFmpeg are not required.
 To regenerate the clips from the repository root, run these commands.
 
 ```sh
-ffmpeg -f lavfi -i "flite=text='Traffic, traffic':voice=rms" -ar 48000 -ac 1 -c:a pcm_s16le -fflags +bitexact -flags:a +bitexact hog/data/aircraft-audio/arrived.wav
-ffmpeg -f lavfi -i "flite=text='Clear of conflict':voice=rms" -ar 48000 -ac 1 -c:a pcm_s16le -fflags +bitexact -flags:a +bitexact hog/data/aircraft-audio/left.wav
+ffmpeg -f lavfi -i "flite=text='Traffic, traffic':voice=rms" \
+    -ar 48000 -ac 1 -c:a pcm_s16le -fflags +bitexact -flags:a +bitexact \
+    hog/data/aircraft-audio/arrived.wav
+ffmpeg -f lavfi -i "flite=text='Clear of conflict':voice=rms" \
+    -ar 48000 -ac 1 -c:a pcm_s16le -fflags +bitexact -flags:a +bitexact \
+    hog/data/aircraft-audio/left.wav
 ```
 
 The phrases indicate list membership only. They do not establish proximity,
@@ -3655,6 +3716,8 @@ a collision threat, or safe separation. A lost reception report says nothing
 about where the aircraft went.
 
 ## Licence
+
+[Procedure index](#find-a-procedure) · [Field guide](../wiki/Home.md) · [README](../README.md)
 
 **End of transmission.** If the pig is still on the screen, press F10.
 If the pig is still on the badge, remember what e-paper does. We once

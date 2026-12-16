@@ -707,7 +707,7 @@ frequencies; the driver applies the correction to the receiver clocks.
 
 With the gain left on `a` (automatic, the default), hog runs its own gain
 loop on continuous AIO tuner streams: broadcast FM, AM/NFM, USB/LSB/CW,
-airband listening and 1090 MHz aircraft decoding. HF direct sampling
+airband listening and aircraft decoding. HF direct sampling
 bypasses the tuner and leaves its remembered gain unchanged. Each 100 ms
 block's peak and clipped sample count set the tuner gain so the 8-bit ADC
 keeps a few dB of headroom: the gain rises by about 2 dB after half a second with more than
@@ -1094,9 +1094,9 @@ check clear speech, reacquisition after a gap, and adjacent-channel rejection.
 
 ### Aircraft and airband
 
-For **aircraft transponders**, press `7` or start with
-`--radio aiov2 --mode ADSB`. The receiver stays at 1090 MHz and decodes
-Mode S / ADS-B messages through `readsb`. Up/Down selects an aircraft;
+Press **`7`** or start with `--radio aiov2 --mode ADSB`. Press **`u`** to
+[choose an offline source](#offline-aircraft-sources). The default is
+1090 MHz Mode S / ADS-B. Up/Down selects an aircraft and
 clicking a list row selects the aircraft shown there. Enter opens its telemetry;
 Left/Right browses the current sorted, filtered list without closing the panel,
 Up/Down scrolls its fields, and Esc closes it. Rewind keys (`[`/`]`, `{`/`}`,
@@ -1131,14 +1131,98 @@ The voices are bundled, so no speech service or runtime speech synthesizer is
 needed. [Audio provenance and regeneration](../hog/data/aircraft-audio/README.txt)
 are included with the clips.
 
+#### Offline aircraft sources
+
+Press **`7` then `u`** on AIO v2. Highlight a source with Up/Down and press
+Enter to switch. Esc leaves reception alone. The asterisk marks the active
+preset. Each preset uses one continuous I/Q stream. Channels inside its
+passband run together. Switching sources stops the previous decoder and
+starts a fresh live list. Use `[` to review earlier reports.
+
+| Preset | Tuner centre | Sample rate | Local reception |
+| --- | --- | --- | --- |
+| `1090` | 1090 MHz | 2.4 MS/s | Mode S, ADS-B, ADS-R, TIS-B and anonymous Mode A/C replies through [readsb](https://github.com/wiedehopf/readsb) |
+| `vdl2` | 136.8 MHz | 1.05 MS/s | Aircraft addresses, ACARS identities and XID positions when present through [dumpvdl2](https://github.com/szpajder/dumpvdl2) |
+| `acars` | 131.4 MHz | 2.4 MS/s | VHF ACARS registrations and flight IDs through [acarsdec](https://github.com/f00b4r0/acarsdec) |
+| `acars-low` | 129.7 MHz | 2.4 MS/s | Lower VHF ACARS channels |
+| `glider` | 868.3 MHz | 1 MS/s | European FLARM, OGN1 tracker and ADS-L positions on 868.2 and 868.4 MHz |
+| `p3i` | 869.4 MHz | 1.152 MS/s | PilotAware P3I positions on 869.525 MHz |
+| `uat` | 978 MHz | 2.083334 MS/s | UAT downlinks and TIS-B through [dump978](https://github.com/mutability/dump978) |
+
+VDL2 monitors 136.675 through 136.975 MHz in 50 kHz steps. ACARS monitors
+130.825, 130.850, 131.125, 131.475, 131.525, 131.550, 131.725, 131.825
+and 131.850 MHz. The lower preset covers 129.125, 129.350, 130.025,
+130.425 and 130.450 MHz. Enter on a contact shows the actual channel.
+The two VHF decoders ignore ground senders. Only aircraft metadata enters
+the list, history and optional sighting log. Message bodies are discarded.
+When the same ACARS block arrives on several channels within 200 ms, the
+list counts one message and shows the channel with the strongest signal.
+ACARS contacts use `@REGISTRATION` in the watchlist and have a null `hex`
+in the sighting log. A `~` prefix marks a non-ICAO address. When available,
+the log includes the observed report types in `sources`.
+
+In `1090`, `S` shows Mode A/C activity for the current decoder and the most
+frequent codes when replies are detected. These pulse patterns can be
+ambiguous or caused by noise. They carry no unique aircraft address and
+do not create tracks, raise squawk alerts or add to the aircraft count.
+
+Glider needs a current GPS fix or both `--receiver-lat` and `--receiver-lon`.
+Check the system clock against UTC for FLARM. The receiver uses the local
+[traffic demodulators from dump1090-gg](https://github.com/47494749/dump1090-gg)
+and the [OGN1 packet layout](https://github.com/pjalocha/esp32-ogn-tracker/blob/master/main/ogn1.h).
+The glider helper skips encrypted OGN packets and position reports marked
+stealth or no-track. Only received coordinates appear on the map. A single
+receiver cannot multilaterate. Coverage depends on local transmitters,
+regional frequencies and the antenna.
+
+**Installation and startup**
+
+The default uses `readsb` on PATH. The other presets need local helpers.
+From the checkout, build once with Git, build-essential, CMake, pkg-config,
+libglib2.0-dev and zlib1g-dev available.
+
+```sh
+python3 tools/build_aircraft.py
+.venv/bin/python -m hog --radio aiov2 --mode ADSB --aircraft-source vdl2
+```
+
+Only the explicit build fetches missing pinned sources from GitHub.
+For a disconnected build, copy the populated `~/.cache/spectrumhog/aircraft`
+directory from another machine and pass its location with `--cache`.
+The helpers and their local libacars live in
+`~/.local/lib/spectrumhog/aircraft/`. Hog sends I/Q over private pipes.
+No aircraft feeds, remote lookups or decoder services are needed.
+
+The interactive launcher remembers the choice in
+`$XDG_CONFIG_HOME/spectrumhog/aircraft-source.json`, under `~/.config`
+by default. A missing or unreadable choice falls back to 1090 MHz.
+`--aircraft-source` overrides startup for one run. Headless runs default
+to `1090` independently of the saved choice. If a helper is missing,
+press `u` to choose another source or build the helpers and press `7` to retry.
+
+**Verification**
+
+Run `./tools/check.py host 'test_aircraft*.py'` after building the helpers.
+The native tests pipe synthetic I/Q directly to the decoders and replay
+the VHF examples from the default build cache. They skip unavailable
+helpers and fixtures. Check the source picker with
+`.venv/bin/python tools/ui_audit.py --sizes 40x12,80x24,124x27 --only 'aio/ADSB*+sources'`.
+For the hardware check, use a temporary XDG_CONFIG_HOME for two launches.
+Select VDL2, press `L` then Esc, and verify that the status returns to
+136.8 MHz. Exit with F10 and launch again with `--mode ADSB` and no source
+option. Check the same preset returns. Try each preset with a suitable
+antenna and check the rate, fresh telemetry and received fields. A fresh
+empty list confirms the stream only. It cannot confirm on-air decoding.
+
+#### Listen to airband
+
 To hear **pilot and controller voice** from the aircraft view, press `L`.
-The AIO v2 has one tuner, so it cannot receive 1090 MHz and a 118–137 MHz
-voice channel at the same time: hog closes the decoder, retunes to the
+The AIO v2 has one tuner. Hog closes the decoder, retunes to the
 listening channel and plays AM audio through the same `aplay` output as the
 other audio modes. Cached aircraft keep aging while the listening panel is
 open, and the rewind history records a reception gap. Esc or `L` closes
-the panel and restarts 1090 MHz decoding
-from a fresh stream; aircraft reappear as new messages arrive.
+the panel and restarts the selected decoder from a fresh stream.
+Aircraft reappear as new messages arrive.
 
 Airband listening continuously keeps the latest **five minutes of received
 audio** in a rolling RAM buffer, enabled by default. `B` toggles this buffer;
@@ -1160,11 +1244,11 @@ samples, not elapsed wall time: scan and reception gaps add no audio.
 Retuning, pausing, and closing/reopening `L` preserve the buffer; leaving
 aircraft mode clears it. Space stops replay while pausing/resuming reception;
 rewind is also available while reception is paused. Closing `L` stops replay
-and returns to ADS-B. The buffer uses at most about 28.8 MB of PCM storage,
+and returns to the selected aircraft source. The buffer uses at most about 28.8 MB of PCM storage,
 plus a temporary copy of the selected segment during replay. It does not
 write files; use `C` to save WAV recordings.
 
-The dedicated listening panel keeps `ADS-B PAUSED` visible. Larger terminals
+The dedicated listening panel shows the paused decoder, for example `ADS-B PAUSED`. Larger terminals
 show `MANUAL`, `ACTIVITY` or `SPEECH`, distinguish a scan's `SWEEP` from a
 channel `HOLD`, and share one control block above scan hits or saved channels.
 Tuning, audio, filter, scan and replay controls occupy grouped rows as space
@@ -1340,7 +1424,7 @@ channel to follow.
 Ten windows require at least one second of samples per pass, plus receiver
 settling and processing. Calls outside the current window, overlapping calls,
 and calls on other frequencies while this scan holds can still be missed.
-The single tuner also pauses 1090 MHz decoding throughout airband listening.
+The single tuner also pauses aircraft decoding throughout airband listening.
 See the [research and implementation plan](airband-follow.md) for related
 projects, ATC papers, design choices and remaining coverage limits.
 
@@ -1600,8 +1684,6 @@ a detected transponder need not provide a position or a callsign. Aircraft
 and positions older than 60 seconds are removed from the current view;
 message and position ages are shown separately. Field meanings follow
 [readsb's telemetry format](https://github.com/wiedehopf/readsb/blob/dev/README-json.md).
-This mode receives 1090 MHz traffic only; it does not receive 978 MHz UAT
-or decode legacy Mode A/C replies.
 
 Wide terminals also show the number of aircraft with an unexpired position
 and the recent decoded message rate. `msg/s` uses changes in the decoder's
@@ -1641,16 +1723,16 @@ reported at startup; a write failure later disables the log, reports it in
 the `S` panel and leaves reception running. Nothing is interpolated or
 looked up.
 
-Aircraft mode needs the [wiedehopf/readsb executable](https://github.com/wiedehopf/readsb#how-to-install--build)
+The 1090 MHz preset needs the [wiedehopf/readsb executable](https://github.com/wiedehopf/readsb#how-to-install--build)
 on `PATH`. If it is missing, the app reports the dependency and keeps the
 receiver connected so another mode can be selected. A stopped or stalled
-decoder reports an error; press `7` to retry after resolving it. Hog feeds its own
+decoder reports an error; press `7` to retry after resolving it. On 1090 MHz hog feeds its own
 continuous 2.4 MS/s I/Q stream to a private decoder process; no readsb service,
 internet connection or web map is needed. GPS uses the configured gpsd socket.
 Close any other program or service
 using the RTL-SDR before starting hog. The selected device, serial and PPM
 correction remain those of hog's AIO backend. Tuning and sample-rate controls
-are fixed in aircraft mode, and I/Q capture uses 1090 MHz at 2.4 MS/s.
+follow the active preset, including for I/Q capture.
 
 ### Local channel notes
 
@@ -1694,7 +1776,7 @@ CW hears that carrier as a 700 Hz tone in a 500 Hz filter. Those three tune
 from 0.35 MHz, so the listening offset stays inside 0.1-1740 MHz, and they
 skip 28.8 up to 29.05 MHz so that offset does not cross the direct-sampling
 switch. The switch follows the dial. AM and NFM stay at 29.05-1740 MHz.
-A narrower choice is kept for the live spectrum. Panorama tiles, 1090 MHz
+A narrower choice is kept for the live spectrum. Panorama tiles, aircraft
 decoding and the airband scan stay on the sample-rate filter. HF direct
 sampling bypasses the tuner filter and restores the selection above 28.8 MHz.
 This is not the C5's megahertz channel presets. The Blog driver maps offset
@@ -2418,7 +2500,7 @@ CM5 host and how the flash wrapper handles it. USB bench notes
 
 AIO v2 RTL-SDR, measured 2026-10-30 on the same uConsole: FM panorama (20
 steps of 1 MHz) 0.9 sweeps/s, live 1024-point snapshots paced to 25 fps,
-ADS-B streams at 2.4 MS/s through readsb. Per-step timing
+The default 1090 MHz preset streams at 2.4 MS/s through readsb. Per-step timing
 
 ## Licence
 

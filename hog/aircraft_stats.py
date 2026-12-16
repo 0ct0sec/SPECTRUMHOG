@@ -161,7 +161,7 @@ class Session:
             if not isinstance(address, str):
                 continue
             live += 1
-            altitude = row.get("alt_baro")
+            altitude = row.get(aircraft_view.altitude_key(row))
             if address in self._altitudes or len(self._altitudes) < MAX_TRACKED:
                 known = self._altitudes.get(address)
                 if altitude == "ground" and known is None:

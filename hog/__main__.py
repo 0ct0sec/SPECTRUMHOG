@@ -8,7 +8,7 @@ import os
 import sys
 import threading
 
-from . import theme
+from . import aircraft_sources, theme
 from .badge_proto import PORT as BADGE_PORT
 
 # Modes that can start from the command line; VTX is entered from
@@ -251,7 +251,7 @@ def _main(argv, startup):
     ap.add_argument("--theme", choices=theme.NAMES,
                     help="colour theme for this run (default: the theme last chosen with F9, else %s)" % theme.DEFAULT)
     ap.add_argument("--mode", choices=list(MODE_CHOICES),
-                    help="initial mode; WIFI selects AC1200; AIO v2: FM, NFM/AM, USB/LSB/CW, ADSB (readsb), TETRA (hog-tetra-rx); "
+                    help="initial mode; WIFI selects AC1200; AIO v2: FM, NFM/AM, USB/LSB/CW, ADSB (aircraft), TETRA (hog-tetra-rx); "
                          "default: PANO, LIVE with --frequency, or WIFI on AC1200")
     ap.add_argument("--squelch", type=squelch_db, metavar="DB",
                     help="AM/NFM, USB/LSB/CW and aircraft airband squelch threshold, 0-40 dB; "
@@ -261,6 +261,8 @@ def _main(argv, startup):
                          "(AIO v2 only; default: 121.5)")
     ap.add_argument("--airband-channels", type=path_argument, metavar="FILE",
                     help="JSON list of named AM listening channels (AIO v2; default: user config or bundled Krakow list)")
+    ap.add_argument("--aircraft-source", choices=tuple(aircraft_sources.SOURCES),
+                    help="local AIO aircraft decoder for this run (7 or --mode ADSB)")
     ap.add_argument("--aircraft-log", type=path_argument, metavar="FILE",
                     help="append one JSON line per aircraft sighting when it leaves the live list (AIO v2)")
     ap.add_argument("--band", choices=["2.4", "5", "6", "5lo", "5hi", "fm", "air", "2m", "70cm", "ism"],
@@ -323,6 +325,7 @@ def _main(argv, startup):
                      ("--mode", a.mode is not None), ("--band", a.band is not None),
                      ("--squelch", a.squelch is not None), ("--airband", a.airband is not None),
                      ("--airband-channels", a.airband_channels is not None),
+                     ("--aircraft-source", a.aircraft_source is not None),
                      ("--aircraft-log", a.aircraft_log is not None),
                      ("--survey", a.survey), ("--survey-band", a.survey_band != "all"),
                      ("--survey-dwell", a.survey_dwell != 120), ("--survey-channel", a.survey_channel != 0),
@@ -513,7 +516,7 @@ def _main(argv, startup):
     for option, value in (("--receiver-lat", a.receiver_lat), ("--receiver-lon", a.receiver_lon),
                           ("--gpsd", a.gpsd), ("--no-gps", True if a.no_gps else None),
                           ("--airband", a.airband), ("--airband-channels", a.airband_channels),
-                          ("--aircraft-log", a.aircraft_log)):
+                          ("--aircraft-source", a.aircraft_source), ("--aircraft-log", a.aircraft_log)):
         if value is not None and not session_aio:
             ap.error("%s requires an AIO v2 RTL-SDR receiver; use --radio aiov2" % option)
     band = a.band or profile.default_band
@@ -523,10 +526,18 @@ def _main(argv, startup):
     if mode not in profile.modes:
         ap.error("--mode %s is unavailable on %s; choose %s" % (
             mode, selected, ", ".join(name for name in profile.modes if name in MODE_CHOICES)))
+    source = a.aircraft_source or "1090"
+    source_warning = ""
+    if session_aio and not headless and not a.aircraft_source:
+        try:
+            source = aircraft_sources.load_source()
+        except (OSError, ValueError, RecursionError):
+            source_warning = "Cannot read aircraft-source.json. Using 1090 MHz"
     if mode == "ADSB":
-        if a.frequency is not None and a.frequency != 1090.0:
-            ap.error("--frequency must be 1090 MHz with --mode ADSB")
-        a.frequency = 1090.0
+        spec = aircraft_sources.SOURCES[source]
+        if a.frequency is not None and a.frequency != spec.mhz:
+            ap.error("--frequency must be %s for --aircraft-source %s" % (spec.tuning, source))
+        a.frequency = spec.mhz
     if mode == "FM":
         if a.frequency is not None and not 88 <= a.frequency <= 108:
             ap.error("--frequency must be 88-108 MHz with --mode FM")
@@ -712,6 +723,9 @@ def _main(argv, startup):
     app.gps_endpoint = None if a.no_gps else a.gpsd or ("127.0.0.1", 2947)
     if a.receiver_lat is not None:
         app.state.aircraft_receiver = (a.receiver_lat, a.receiver_lon)
+    app.state.aircraft_source = source
+    if source_warning:
+        app.say(source_warning)
     configure_start(app.state, band, mode)
     if a.frequency is not None:
         app.state.centre_mhz = a.frequency

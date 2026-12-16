@@ -77,6 +77,23 @@ See tools/tetra_smoke.py and tools/build_tetra.py for exact revisions and downlo
 hashes. Consult all component licence notices when distributing a combined
 helper, including the AGPL/GPL source requirements and the ETSI codec terms.
 
+Offline aircraft decoders
+-------------------------
+
+The UAT state-vector and identification fields in hog/aircraft_sources.py
+and the UAT test vector in tests/test_aircraft_sources.py follow dump978
+(uat_decode.c and fec_tests.c), Copyright 2015 Oliver Jowett, GPL-2.0-or-later.
+https://github.com/mutability/dump978
+
+tools/aircraft_traffic.cpp uses OGN1 packet and variable-resolution formats
+from Pawel Jalocha's esp32-ogn-tracker (ogn1.h and ognconv.h).
+https://github.com/pjalocha/esp32-ogn-tracker
+
+tools/build_aircraft.py compiles optional executables locally. Its pinned
+sources include dump1090-gg's GPL-3.0-or-later traffic decoders, dump978,
+dumpvdl2, acarsdec, libacars and cJSON. Those source trees and executables
+are separate from the host package.
+
 Offline aircraft basemap
 -----------------------
 

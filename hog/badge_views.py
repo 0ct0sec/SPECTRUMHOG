@@ -28,7 +28,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from . import aircraft_map_data, aircraft_view, badge_proto as bp, bluetooth, dot11, logo, power, remoteid, rfauto, widgets
+from . import aircraft_map_data, aircraft_sources, aircraft_view, badge_proto as bp, bluetooth, dot11, logo, power, remoteid, rfauto, widgets
 from .ac1200 import frequency_channel
 from .badge_canvas import BITMAP6, BLACK, CELL_H, CELL_W, WHITE, WIDTH, Canvas, fit, text_width
 from .engine import BLE_ADV
@@ -73,7 +73,7 @@ _FIELDS = (
     "pano", "pano_peak", "pano_f0", "pano_f1", "live", "live_peak", "live_f0", "live_f1",
     "frames_per_s", "sweeps_per_s", "fm_status", "fm_seeking", "fm_snr_db", "fm_volume", "fm_muted",
     "voice_squelch_db", "voice_squelch_open", "fm_rds", "voice_tone_hz", "voice_tone_last_hz", "rf_denoise",
-    "aircraft_snapshot", "aircraft_status", "aircraft_error", "aircraft_receiver", "aircraft_listen",
+    "aircraft_source", "aircraft_snapshot", "aircraft_status", "aircraft_error", "aircraft_receiver", "aircraft_listen",
     "aircraft_comms_mhz", "aircraft_scan", "aircraft_scan_holding", "aircraft_scan_position",
     "aircraft_scan_total", "aircraft_scan_hits",
     "wifi_enabled", "wifi_connected", "wifi_error", "survey_time", "survey_running", "survey_channel",
@@ -1023,7 +1023,9 @@ class BadgeHead:
     # ............................................................ aircraft
     @staticmethod
     def _aircraft_line(row) -> str:
-        altitude = aircraft_view.column_value(row, "alt_baro", 6, "%.0f")
+        if row.get("type") == "acars":
+            return aircraft_view.acars_line(row)
+        altitude = aircraft_view.column_value(row, aircraft_view.altitude_key(row), 6, "%.0f")
         if altitude != "--" and len(altitude) < 7:
             altitude += aircraft_view.trend(row)
         return "%-6s %-8s %7s %5s %6s %3s %4s" % (
@@ -1037,7 +1039,7 @@ class BadgeHead:
         if self.selected not in addresses:
             self.selected = addresses[0] if addresses else None
         messages = snap.aircraft_snapshot.messages if snap.aircraft_snapshot is not None else 0
-        self._frame(c, "ADS-B 1090 MHz", "%d aircraft" % len(rows))
+        self._frame(c, aircraft_sources.SOURCES[snap.aircraft_source].title, "%d aircraft" % len(rows))
         keys = ("details", "list" if self.map else "map", "menu")
         if self.map and snap.position is not None:
             self._draw_map(c, snap, rows)
@@ -1057,7 +1059,8 @@ class BadgeHead:
             c.text(IN_X + 1, y, fit("! %s %s: %s" % (kind.upper(), aircraft_view.value(row, "hex").upper(), reason),
                                     IN_W - 2))
             y += LIST_PITCH
-        c.text(IN_X + 1 + CELL_W, y, "%-6s %-8s %7s %5s %6s %3s %4s" % (
+        c.text(IN_X + 1 + CELL_W, y, aircraft_view.acars_line() if snap.aircraft_source.startswith("acars") else
+               "%-6s %-8s %7s %5s %6s %3s %4s" % (
             "ICAO", "CALLSIGN", "ALT ft", "GS kt", "RNG NM", "BRG", "AGE"))
         y += LIST_PITCH + 1
         visible = (IN_B - LIST_PITCH - y) // LIST_PITCH
@@ -1132,7 +1135,7 @@ class BadgeHead:
         if chosen is not None:
             row = chosen[2]
             text = " %s  %s ft  %s kt  %s°  %s NM " % (
-                aircraft_view.value(row, "flight"), aircraft_view.column_value(row, "alt_baro", 6, "%.0f"),
+                aircraft_view.value(row, "flight"), aircraft_view.column_value(row, aircraft_view.altitude_key(row), 6, "%.0f"),
                 aircraft_view.column_value(row, "gs", 5, "%.0f"), aircraft_view.column_value(row, "track", 3, "%.0f"),
                 aircraft_view.column_value(row, "_range_nm", 6, "%.1f"))
             c.text(IN_X + 1, IN_B - CELL_H, fit(text, IN_W - 2), BLACK, WHITE)

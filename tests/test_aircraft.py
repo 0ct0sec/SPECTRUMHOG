@@ -281,6 +281,7 @@ class DecoderTests(unittest.TestCase):
                 patch("hog.aircraft.time.time", return_value=1000):
             decoder.start()
         self.addCleanup(decoder.close)
+        decoder._read_output = Mock()  # No raw Mode A/C pipe in this clock test.
         filename = os.path.join(decoder._directory.name, "aircraft.json")
         for source_time, observed_at, wall_time in ((1000, 10.5, 1000.5),
                                                    (1001, 11.5, 4601.5),
@@ -385,6 +386,13 @@ class NativeDecoderTests(unittest.TestCase):
         for index, offset in enumerate(range(1000, len(samples) - 288, 12000)):
             packet = rf_packet((callsign, velocity, corrupt)[index % 3])
             samples[offset:offset + len(packet)] = packet
+        # Interleave anonymous 1200 replies. Their pulse spacing is 1.45 us.
+        for index, offset in enumerate(range(5000, len(samples) - 80, 12000)):
+            for pulse in (0, 2, 10, 14):
+                t = offset + 3.48 * pulse + index % 40 / 40
+                for k in range(int(t), int(t) + 3):
+                    overlap = max(0, min(t + 1.08, k + 1) - max(t, k))
+                    samples[k] = (round(110 * overlap**0.5), 1)
         # A valid frame straddles a feed boundary; pipe writes are arbitrary too.
         offset = aircraft.BLOCK_SAMPLES - 20
         samples[offset:offset + 288] = rf_packet(callsign)
@@ -399,6 +407,8 @@ class NativeDecoderTests(unittest.TestCase):
             snapshot = decoder.snapshot()
             rows = {row["hex"]: row for row in snapshot.aircraft}
             self.assertGreater(snapshot.messages, 0)
+            self.assertGreater(snapshot.modeac, 0)
+            self.assertIn("1200", dict(snapshot.modeac_codes))
             self.assertEqual(rows["4840D6"]["flight"], "KLM1023")
             self.assertAlmostEqual(rows["485020"]["gs"], 159.2, delta=0.1)
             self.assertAlmostEqual(rows["485020"]["track"], 182.88, delta=0.01)

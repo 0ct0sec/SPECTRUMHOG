@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Bounded local readsb decoding of the AIO receiver's signed 2.4 MS/s I/Q.
+"""Local aircraft decoder pipes and readsb telemetry for the AIO receiver.
 
 readsb owns no radio or network sockets here. It receives UC8 samples on stdin
 and atomically publishes aircraft.json in a private temporary directory.
@@ -47,6 +47,12 @@ def valid_address(value):
     return isinstance(value, str) and _ADDRESS.fullmatch(value) is not None
 
 
+def valid_contact(value):
+    """ACARS carries a registration, never manufacture an ICAO address for it."""
+    return valid_address(value) or (
+        isinstance(value, str) and re.fullmatch(r"@[A-Z0-9][A-Z0-9-]{1,6}", value) is not None)
+
+
 def number(value):
     """A finite int or float reading; a bool is a flag, not a number."""
     try:
@@ -63,6 +69,9 @@ class Snapshot:
     received_at: float = 0.0
     source_time: float = 0.0
     decoder_started_at: float = 0.0
+    source: str = "1090"
+    modeac: int = 0
+    modeac_codes: tuple[tuple[str, int], ...] = ()
 
 
 class MessageRate:
@@ -189,12 +198,11 @@ def fresh_snapshot(snapshot, now=None):
                 for key in ("lat", "lon", "seen_pos"):
                     row.pop(key, None)
             rows.append(row)
-    return Snapshot(tuple(rows), snapshot.messages, snapshot.updated_at,
-                    snapshot.received_at, snapshot.source_time, snapshot.decoder_started_at)
+    return replace(snapshot, aircraft=tuple(rows))
 
 
-class Decoder:
-    """One private readsb child with interruptible writes and bounded cleanup."""
+class IQDecoder:
+    """One private child. Drain stdout during writes to avoid a pipe deadlock."""
 
     def __init__(self, cancelled=None, executable="readsb", write_timeout=0.5):
         if not math.isfinite(write_timeout) or write_timeout <= 0:
@@ -206,8 +214,8 @@ class Decoder:
         self._directory = None
         self._stderr_thread = None
         self._stderr = collections.deque(maxlen=8)
-        self._stamp = None
-        self._snapshot = Snapshot()
+        self._stdout = None
+        self._partial = b""
         self._started_at = 0.0
         self._clock_origin = None
 
@@ -219,26 +227,46 @@ class Decoder:
         detail = clean_text(b"".join(self._stderr).decode("utf-8", errors="replace"), 600).strip()
         return HogError("%s%s" % (message, ": " + detail if detail else ""))
 
+    def command(self):
+        raise NotImplementedError
+
+    def consume(self, line):
+        raise NotImplementedError
+
+    def _read_output(self):
+        if self._stdout is None:
+            return
+        try:
+            chunk = os.read(self._stdout, 65536)
+        except BlockingIOError:
+            return
+        except OSError as exc:
+            raise HogError("Aircraft decoder output failed: %s" % exc) from exc
+        if not chunk:
+            raise self._error("Aircraft decoder stopped")
+        lines = (self._partial + chunk).split(b"\n")
+        self._partial = lines.pop()
+        if len(self._partial) > 65536:
+            raise HogError("Aircraft decoder output line too long")
+        for line in lines:
+            self.consume(line)
+
     def start(self):
         self._check_cancelled()
         if self._process is not None and self._process.poll() is None:
             return
         self.close()
-        executable = shutil.which(self.executable)
-        if executable is None:
-            raise HogError("Aircraft detection needs readsb on PATH; install readsb with ifile support")
         self._stderr.clear()
-        self._snapshot, self._stamp = Snapshot(), None
+        self._partial = b""
         self._started_at = time.monotonic()
         self._clock_origin = (self._started_at, time.time())
         try:
-            self._directory = tempfile.TemporaryDirectory(prefix="hog-aircraft-")
             self._process = subprocess.Popen(
-                [executable, "--device-type", "ifile", "--ifile=-", "--iformat=UC8",
-                 "--write-json=" + self._directory.name, "--write-json-every=0.5",
-                 "--quiet", "--no-fix"],
-                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, bufsize=0)
+                self.command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, bufsize=0)
             os.set_blocking(self._process.stdin.fileno(), False)
+            self._stdout = self._process.stdout.fileno()
+            os.set_blocking(self._stdout, False)
             error_pipe = self._process.stderr
 
             def collect_errors():
@@ -261,14 +289,14 @@ class Decoder:
     def _check_running(self):
         self._check_cancelled()
         if self._process is None or self._process.poll() is not None:
-            raise self._error("Aircraft decoder stopped; check readsb installation")
+            raise self._error("Aircraft decoder stopped; check %s installation" % self.executable)
 
-    def feed(self, iq):
+    def feed(self, iq, *, header=b""):
         """Feed complete signed 8-bit I/Q pairs, preserving arbitrary boundaries."""
         self._check_running()
         if not isinstance(iq, bytes) or len(iq) % 2:
             raise HogError("Aircraft decoder needs complete signed I/Q byte pairs")
-        payload = memoryview(iq.translate(_SIGNED_TO_UNSIGNED))
+        payload = memoryview(header + iq.translate(_SIGNED_TO_UNSIGNED))
         deadline = time.monotonic() + self.write_timeout
         try:
             while payload:
@@ -276,7 +304,11 @@ class Decoder:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise self._error("Aircraft decoder stalled; I/Q processing could not keep up")
-                _, writable, _ = select.select([], [self._process.stdin.fileno()], [], min(remaining, 0.05))
+                inputs = [] if self._stdout is None else [self._stdout]
+                ready, writable, _ = select.select(inputs, [self._process.stdin.fileno()], [],
+                                                   min(remaining, 0.05))
+                if ready:
+                    self._read_output()
                 if not writable:
                     continue
                 try:
@@ -289,8 +321,72 @@ class Decoder:
         except OSError as exc:
             raise self._error("Aircraft decoder input failed (%s)" % exc) from exc
 
+    def close(self):
+        process, self._process = self._process, None
+        if process is not None:
+            if process.stdin is not None:
+                try:
+                    process.stdin.close()
+                except (OSError, ValueError):
+                    pass
+            for stop in (process.terminate, process.kill):
+                if process.poll() is None:
+                    try:
+                        stop()
+                    except OSError:
+                        pass
+                try:
+                    process.wait(timeout=0.3)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+                except OSError:
+                    break
+            if self._stderr_thread is not None:
+                self._stderr_thread.join(timeout=0.3)
+            if process.stderr is not None:
+                process.stderr.close()
+            if process.stdout is not None:
+                process.stdout.close()
+        self._stdout = None
+        self._stderr_thread = None
+        if self._directory is not None:
+            self._directory.cleanup()
+            self._directory = None
+
+
+class Decoder(IQDecoder):
+    """Keep anonymous 16-bit Mode A/C replies apart from addressed traffic."""
+
+    def __init__(self, cancelled=None, executable="readsb", write_timeout=0.5):
+        super().__init__(cancelled, executable, write_timeout)
+        self._reset()
+
+    def _reset(self):
+        self._snapshot, self._stamp = Snapshot(), None
+        self._modeac = 0
+        self._codes = collections.Counter()
+
+    def command(self):
+        executable = shutil.which(self.executable)
+        if executable is None:
+            raise HogError("Aircraft detection needs readsb on PATH; install readsb with ifile support")
+        self._reset()
+        self._directory = tempfile.TemporaryDirectory(prefix="hog-aircraft-")
+        return [executable, "--device-type", "ifile", "--ifile=-", "--iformat=UC8",
+                "--write-json=" + self._directory.name, "--write-json-every=0.5",
+                "--modeac", "--raw", "--no-fix"]
+
+    def consume(self, line):
+        # AVR format. Ignore Mode S frames, which arrive through aircraft.json.
+        if len(line) in (6, 18) and re.fullmatch(rb"(?:\*|@[\da-fA-F]{12})[0-7]{2}[\da-fA-F][0-7];", line):
+            code = int(line[-5:-1], 16) & 0x7777  # discard SPI
+            self._modeac += 1
+            self._codes["%04x" % code] += 1
+
     def snapshot(self):
         self._check_running()
+        self._read_output()
         path = os.path.join(self._directory.name, "aircraft.json")
         try:
             with open(path, "rb") as stream:
@@ -318,7 +414,9 @@ class Decoder:
                     # ifile timestamps advance from samples, not later wall
                     # clock corrections. A restart resets the retained snapshot.
                     if snapshot.source_time > self._snapshot.source_time:
-                        self._snapshot = replace(snapshot, decoder_started_at=self._started_at)
+                        self._snapshot = replace(snapshot, decoder_started_at=self._started_at,
+                                                 modeac=self._modeac,
+                                                 modeac_codes=tuple(self._codes.most_common(8)))
                     self._stamp = stamp
         except FileNotFoundError:
             pass  # Normal until readsb publishes its first document.
@@ -331,33 +429,3 @@ class Decoder:
         elif now - self._started_at > SOURCE_TTL:
             raise self._error("Aircraft decoder did not publish telemetry")
         return fresh_snapshot(self._snapshot, now)
-
-    def close(self):
-        process, self._process = self._process, None
-        if process is not None:
-            if process.stdin is not None:
-                try:
-                    process.stdin.close()
-                except (OSError, ValueError):
-                    pass
-            for stop in (process.terminate, process.kill):
-                if process.poll() is None:
-                    try:
-                        stop()
-                    except OSError:
-                        pass
-                try:
-                    process.wait(timeout=0.3)
-                    break
-                except subprocess.TimeoutExpired:
-                    continue
-                except OSError:
-                    break
-            if self._stderr_thread is not None:
-                self._stderr_thread.join(timeout=0.3)
-            if process.stderr is not None:
-                process.stderr.close()
-        self._stderr_thread = None
-        if self._directory is not None:
-            self._directory.cleanup()
-            self._directory = None

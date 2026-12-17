@@ -162,7 +162,9 @@ class FeaturePanel(Panel):
 
     def handle_mouse(self, btn, col, row, down):
         if down and btn & ~0b11100 == 0:
-            self.view.click(col, row, (self.app.scr.w, self.app.scr.h))
+            key = self.view.click(col, row, (self.app.scr.w, self.app.scr.h))
+            if key and self.valid():
+                self.handle_key(key)
         else:
             super().handle_mouse(btn, col, row, down)
 

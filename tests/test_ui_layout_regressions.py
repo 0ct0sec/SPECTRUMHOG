@@ -156,7 +156,7 @@ class UiLayoutRegressions(unittest.TestCase):
         app.state.mode = "LIVE"
         app.draw()
         text = app.scr.dump_text()
-        for hint in ("h Help", "q Quit", "f mhz", "g/G gain", "a agc", "r rate", "c cap", "W list", "S scope"):
+        for hint in ("h Help", "q Quit", "f MHz", "g/G gain", "a agc", "r rate", "c cap", "W list", "S scope"):
             self.assertIn(hint, text)
         app.state.mode = "BLE"
         app.draw()

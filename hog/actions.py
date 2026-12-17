@@ -713,6 +713,10 @@ def _spectrum(c):
     return main(c) and c.spectrum
 
 
+def _tunable(c):
+    return main(c) and (c.spectrum or c.mode == "TETRA")
+
+
 def _live(c):
     return main(c) and c.mode == "LIVE"
 
@@ -1080,10 +1084,13 @@ MAIN_ACTIONS = (
               footer=(hint("t", lambda c: "hold" if c.ble_hop else "hop", 1, lambda c: main(c) and c.mode == "BLE"),)),
     ActionDef("frequency", ("f",), "Receiver", 0, "Enter frequency",
               "Type a frequency in MHz; Enter tunes, Esc cancels.", tune_entry,
-              eligible=lambda c: c.owner in ("vtx", "airband") or _ordinary(c), visible=_spectrum,
-              footer=(hint("f", lambda c: "tune" if c.owner == "vtx" else "MHz" if c.aio or c.audio else "mhz",
-                           lambda c: 5 if c.owner == "vtx" else 11 if c.owner == "airband" else 17 if c.audio else 1,
-                           lambda c: c.owner in ("vtx", "airband") or _spectrum(c) or (main(c) and c.mode == "TETRA")),),
+              eligible=lambda c: c.owner in ("vtx", "airband") or _ordinary(c), visible=_tunable,
+              # Full decoder diagnostics can leave no extra row for tuning.
+              # Keep direct entry ahead of the longer step hint in TETRA.
+              footer=(hint("f", lambda c: "tune" if c.owner == "vtx" else "MHz",
+                           lambda c: 5 if c.owner == "vtx" else 11 if c.owner == "airband" else
+                           15.5 if c.mode == "TETRA" else 17 if c.audio else 1,
+                           lambda c: c.owner in ("vtx", "airband") or _tunable(c)),),
               button=lambda c, key, wide, variant: "Tune MHz" if wide else "Tune", button_active=lambda c, key: not c.scan and not c.saved, panel_footer=(panel_hint("f", "tune", 6, 3, owners("vtx")), panel_hint("f", "tune MHz", 2, when=owners("airband"), surface="empty"),)),
     ActionDef("gain.down", ("g",), "Receiver", 1, "Gain down", "Lower receiver gain by one step.",
               control, eligible=_receiver,
@@ -1149,8 +1156,7 @@ MAIN_ACTIONS = (
                           "100 kHz." if c.mode == "FM" else "6.25 kHz."
                           if c.mode in ("NFM", "AM", "TETRA") else "10 kHz." if c.aio else "1 MHz."),
               control, eligible=lambda c: main(c) and c.mode != "BLE", visible=never,
-              footer=(hint("←→", _tuning_label, lambda c: 16 if c.audio else 0,
-                           lambda c: _spectrum(c) or (main(c) and c.mode == "TETRA")),)),
+              footer=(hint("←→", _tuning_label, lambda c: 16 if c.audio else 0, _tunable),)),
     ActionDef("tune.page", ("PGUP", "PGDN", "HOME", "END"), "Receiver", 11, "Tune page / band edges",
               lambda c: "Page keys step 100 kHz and skip 28.8 up to 29.05 MHz; Home/End choose 0.35 / 1740 MHz." if c.mode in _SIDEBAND else
               "Page keys step 1 MHz; Home/End choose 29.05 / 1740 MHz." if c.mode in ("NFM", "AM", "TETRA") else

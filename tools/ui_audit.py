@@ -50,7 +50,7 @@ import traceback
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from hog import screen, theme  # noqa: E402
+from hog import screen, tetra, theme  # noqa: E402
 from hog.aircraft import Snapshot as AircraftSnapshot  # noqa: E402
 from hog.app import App  # noqa: E402
 from hog.engine import AUDIO_MODES, SIDEBAND_MODES, VOICE_MODES, LiveFrame, configure_start  # noqa: E402
@@ -71,7 +71,7 @@ PROFILES = {"c5": C5_PROFILE, "c5w": C5_PROFILE, "aio": AIOV2_PROFILE, "aiow": A
             "ac": AC1200_PROFILE, "acm": AC1200_MONITOR_PROFILE, "mt": MEDIATEK_PROFILE}
 MAIN = ("c5/PANO", "c5/LIVE", "c5/BLE", "c5/WIFI", "c5w/LIVE",
         "aio/PANO", "aio/LIVE", *("aio/" + mode for mode in AUDIO_MODES),
-        "aio/ADSB", "aio/ADSB/rx", "aiow/LIVE", "aiow/ADSB",
+        "aio/TETRA", "aio/ADSB", "aio/ADSB/rx", "aiow/LIVE", "aiow/ADSB",
         "ac/WIFI", "ac/BLE", "acm/WIFI", "acm/WIFI/stations", "acm/WIFI/handshakes", "acm/BLE",
         "mt/PANO", "mt/LIVE", "mt/WIFI", "mt/BLE")
 PANELS = {
@@ -450,6 +450,12 @@ def make(kind, size):
         s.rf_afc_hz = -420.0
     if mode == "NFM":
         s.voice_tone_hz = 88.5
+    if mode == "TETRA":
+        s.centre_mhz = 420.0625
+        s.tetra_snapshot = tetra.Snapshot(sync=True, mcc=1, mnc=1, colour_code=7, frames=42,
+                                          frequency_error_hz=-320, input_clipped_percent=0.1,
+                                          sync_bursts=100, sysinfo_pdus=12, allocation_pdus=2,
+                                          sysinfo_downlink_hz=420062500, received_at=time.monotonic())
     if mode == "BLE" and prof in ("c5", "c5w"):
         now = time.time()
         s.ble_devices = {i: {"addr": "c0:ff:ee:00:00:%02x" % i, "type": "ADV_NONCONN_IND", "rssi": -30.0 - 2 * i,
@@ -517,6 +523,9 @@ def scenarios():
             add(kind, "triggered", "trigger:hit")
             add(kind, "review", "trigger:hit", "UP")
             add(kind, "review-iso", "trigger:hit", "UP", "V")
+        if kind == "aio/TETRA":
+            add(kind, "find", "F7", "f")
+            add(kind, "entry", "F7", "f", "ENTER", *"420.0")
         if kind.count("/") == 1 and kind.split("/")[1] in SPECTRUM_MODES:
             add(kind, "entry", "f", "1", "2", "3", ".", "4")
             add(kind, "entryerr", "f", "9", "9", "9", "9", "9", "ENTER")

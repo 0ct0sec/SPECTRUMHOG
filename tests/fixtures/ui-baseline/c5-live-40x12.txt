@@ -9,4 +9,4 @@
 ║MHz   2400               2450         ║
  PEAK  2445.007812 MHz │ -23.01 dB
  Fixture receiver │ fixture-v1   25 fps
- ←→ tune  f mhz  Space pause  ! trig
+ ←→ tune  f MHz  Space pause  ! trig

@@ -24,4 +24,4 @@
 ║MHz     2400          2410          2420          2430          2440          2450         2460          2470             ║
  PEAK  2445.007812 MHz │ -23.01 dB │ FLOOR -65.0 dB │ BIN 78.12 kHz │ +42.0 dB ABOVE FLOOR
  Fixture receiver │ fixture-v1                          25 fps │ 80 MS/s 1024-pt x4 │ bw wide │ 12 kB/s │ 41.5°C │ ui 0 fps
- ←→ tune  f mhz  Space pause  ! trigger  V iso  p max hold  s sig  o ch  W list  S scope  g/G gain  a agc  b bw  r rate
+ ←→ tune  f MHz  Space pause  ! trigger  V iso  p max hold  s sig  o ch  W list  S scope  g/G gain  a agc  b bw  r rate

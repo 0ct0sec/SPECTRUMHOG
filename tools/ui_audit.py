@@ -511,8 +511,7 @@ def scenarios():
     for kind in MAIN:
         add(kind)
         add(kind, "toast", "say:" + NOTICE)
-        if kind.endswith(("/PANO", "/LIVE")):
-            add(kind, "offline", "offline")
+        add(kind, "offline", "offline")
         if kind.endswith("/LIVE"):
             add(kind, "trigger", "!")
             add(kind, "armed", "trigger:armed")

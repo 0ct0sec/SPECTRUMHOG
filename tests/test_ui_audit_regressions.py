@@ -10,7 +10,7 @@ import unittest
 
 import numpy as np
 
-from hog import ac1200, theme, widgets
+from hog import ac1200, rds, theme, widgets
 from hog.aircraft import Snapshot
 from hog.app import App
 from hog.engine import configure_start
@@ -514,6 +514,58 @@ class StatusRowTests(AuditCase):
                     after = self.rows(app)
                     self.assertNotIn("OFFLINE", after[1])
                     self.assertEqual(after[-2], before[-2])
+
+    def test_disconnect_suppresses_receiver_readouts_across_modes(self):
+        for kind in ("aio/FM", "aio/NFM", "aio/TETRA", "aio/ADSB", "c5/BLE",
+                     "ac/WIFI", "acm/WIFI", "acm/WIFI/stations", "mt/WIFI"):
+            for size in ((40, 12), (80, 24), (124, 27)):
+                with self.subTest(kind=kind, size=size):
+                    app = ui_audit.make(kind, size)
+                    self.addCleanup(app.scr.out.close)
+                    if kind == "aio/FM":
+                        app.state.fm_rds = rds.StationInfo(ps="TEST FM", rt="Tune in")
+                    before = self.rows(app)
+                    ui_audit.apply_step(app, "offline")
+                    rows = self.rows(app)
+                    self.assertIn("OFFLINE", rows[1])
+                    self.assertIn("USB disconnected", rows[-2])
+                    for stale in ("kB/s", "°C", "fps", "volume ", "HOPPING", "hopping",
+                                  "gain held", "frames/s", "fr/s", "LISTENING", "TEST FM", "Tune in"):
+                        self.assertNotIn(stale, "\n".join(rows))
+                    if kind in ("aio/FM", "aio/NFM"):
+                        self.assertEqual("last trace" in rows[1], "PEAK" in before[-3])
+                        self.assertEqual(rows[-3], before[-3])
+                    app.state.connected, app.state.error = True, ""
+                    restored = self.rows(app)
+                    self.assertEqual(restored[1], before[1])
+                    self.assertEqual(restored[-2], before[-2])
+
+    def test_companion_and_idle_receivers_yield_to_the_disconnect_reason(self):
+        for kind in ("aiow/LIVE", "c5w/LIVE"):
+            app = ui_audit.make(kind, (40, 12))
+            self.addCleanup(app.scr.out.close)
+            ui_audit.apply_step(app, "offline")
+            for routes in ((), (C5_PROFILE, AIOV2_PROFILE, AC1200_PROFILE)):
+                with self.subTest(kind=kind, routes=len(routes)):
+                    app.state.receiver_profiles = routes
+                    app.state.receiver_status = "active: " + app.state.profile.key
+                    app.scr.resize((40, 12))
+                    bar = self.rows(app)[-2]
+                    self.assertIn("USB disconnected", bar)
+                    self.assertNotIn("active", bar)
+                    app.scr.resize((124, 27))
+                    bar = self.rows(app)[-2]
+                    self.assertIn("USB disconnected", bar)
+                    self.assertIn("Wi-Fi 36 APs", bar)
+
+    def test_wifi_failure_does_not_take_a_separate_bluetooth_controller_offline(self):
+        app = ui_audit.make("acm/BLE", (80, 24))
+        self.addCleanup(app.scr.out.close)
+        ui_audit.apply_step(app, "offline")
+        rows = self.rows(app)
+        self.assertNotIn("OFFLINE", rows[1])
+        self.assertIn("LISTENING", rows[3])
+        self.assertIn("USB disconnected", rows[-2])
 
     def test_offline_trace_retains_the_pause_indicator(self):
         app = ui_audit.make("c5/LIVE", (40, 12))

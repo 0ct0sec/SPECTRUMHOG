@@ -2629,7 +2629,11 @@ receiver's current measurement takes priority over its firmware version.
 The mode and operating state keep their places in the title as extra details
 drop away. If the receiver disconnects with a spectrum still on screen,
 **OFFLINE** marks the retained trace. The peak belongs to that trace.
-The old sweep and frame rates disappear while the link is down.
+The status bar gives the disconnect reason priority over companion Wi-Fi
+counts. Transfer rates and temperature disappear until the link returns.
+You can still read the Wi-Fi and BLE tables. The Wi-Fi monitor hides its
+activity plot while offline. A separate Bluetooth controller can keep
+listening.
 
 ### C5 Bluetooth LE table
 
@@ -3693,9 +3697,13 @@ The demo uses the C5 profile. Use the offline audit for the other receivers.
 5. At 40×12 compare `c5/BLE` and `c5/BLE+page`. Down moves from rows 1–3
    to 4–6. The header and channel line both show 2402 MHz. At 80×24
    check the last channel and age beside each packet count.
-6. In `aio/LIVE+offline` and `c5/PANO+offline`, check for OFFLINE and
-   the retained peak. The status line should show the disconnect error
-   without a frame or sweep rate.
+6. In `aiow/LIVE+offline`, `c5/PANO+offline` and `aio/FM+offline`, check
+   for OFFLINE and the retained peak wherever a plot fits. At 40×12
+   check for the USB error even with the Wi-Fi companion. At 124×27
+   check that transfer rates and temperature disappear. Compare
+   `acm/WIFI+offline` with `acm/BLE+offline`. The Wi-Fi hop and rates
+   should disappear while the separate Bluetooth controller still
+   shows LISTENING.
 
 ### Logo and About
 

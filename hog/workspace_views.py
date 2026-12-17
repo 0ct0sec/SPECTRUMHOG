@@ -591,8 +591,10 @@ class WorkspaceViews:
         if self._wifi_view in ("stations", "handshakes") and not capturing:
             self._wifi_view = "networks"
         now = time.monotonic()
-        if capturing:
+        if capturing and connected:
             self._activity.update(heard or {}, listen or {}, now, listening=not paused)
+        if not connected:
+            busy = None
         age = max(0, int(time.time() - sampled)) if sampled else None
         counts = {}
         for ap in aps:
@@ -612,7 +614,7 @@ class WorkspaceViews:
             self._wifi_row_end = self._draw_tabs(
                 x, y, w, self._wifi_view,
                 {"networks": len(aps), "stations": len(clients), "handshakes": len(handshakes)},
-                [fact, "%.0f frames/s" % monitor.get("rate", 0.0)])
+                [fact, "%.0f frames/s" % monitor.get("rate", 0.0) if connected else ""])
         else:
             if age is None:
                 saved = "no completed scan"
@@ -659,7 +661,9 @@ class WorkspaceViews:
             self._select_handshake(self._handshake_rows(handshakes))
             chosen = handshakes.get(self._handshake_selected)
         selected_mhz = int(chosen["mhz"]) if chosen and chosen.get("mhz") else None
-        plan = self._activity_plan(w, h, aps, selected_mhz, capturing, scope_band)
+        # A saved scan still has network counts. A disconnected monitor
+        # has no current per-channel rates or listening markers to plot.
+        plan = self._activity_plan(w, h, aps, selected_mhz, capturing, scope_band) if connected or not capturing else None
         reserved = 2 + plan[1] + plan[2] if plan is not None else 0
         if plan is not None:
             self._draw_activity(x, y + h - reserved, w, plan, live=capturing, busy=busy,

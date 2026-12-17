@@ -285,12 +285,16 @@ class AppTests(unittest.TestCase):
         self.assertEqual(app.signals[0].near, "Renamed")
         self.assertEqual(app._occ.count(), count)
 
-    def test_zero_temperature_is_displayed(self):
+    def test_zero_temperature_is_displayed_only_while_connected(self):
         app = self.app()
         app.scr.resize((180, 32))
         app.state.temperature = 0.0
+        app.state.connected = True
         app.draw()
         self.assertIn("0.0°C", app.scr.dump_text())
+        app.state.connected = False
+        app.draw()
+        self.assertNotIn("°C", app.scr.dump_text())
 
     def test_ble_frame_keeps_a_coherent_snapshot_during_packet_updates(self):
         app = self.app()

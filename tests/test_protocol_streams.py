@@ -37,7 +37,10 @@ class ProtocolStreamTests(unittest.TestCase):
                 radio = self.radio(kind)
                 radio._ser = Mock(in_waiting=0)
                 radio._ser.read.return_value = b""
-                with patch("hog.proto.time.monotonic", side_effect=[0.0, 1.0]):
+                # Patch the module binding so other threads cannot consume
+                # either of the two timestamps intended for the serial reads.
+                with patch("hog.proto.time") as clock:
+                    clock.monotonic.side_effect = [0.0, 1.0]
                     radio._fill(10.0)
                     radio._fill(10.0)
                 radio._ser.write.assert_not_called()
@@ -135,7 +138,8 @@ class ProtocolStreamTests(unittest.TestCase):
 
     def test_stop_timeout_restores_request_reply_reads(self):
         radio = self.radio("GFSK")
-        with patch("hog.proto.time.monotonic", side_effect=[0.0, 6.0]):
+        with patch("hog.proto.time") as clock:
+            clock.monotonic.side_effect = [0.0, 6.0]
             with self.assertRaises(HogTimeout):
                 radio.gfsk_stop()
         self.assertTrue(radio.tickle)

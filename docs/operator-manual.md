@@ -2570,7 +2570,10 @@ press Enter, or use F10.
 
 Press F7 in the main view or menu to find an action across all available
 groups. Try `gain`, `log` or `F6`. Search matches the beginnings of words
-in action names, descriptions and groups. You can type `freq` for frequency.
+in action names, descriptions and groups. Try `freq` for frequency,
+`iq` for I/Q capture or `adsb` for ADS-B on the AIO. Both `wifi` and
+`wi fi` find Wi-Fi. You can use `ble` or `bluetooth` on either the C5 or
+the AC1200.
 Words ignore case. A one-letter shortcut keeps its case, so
 `g` and `G` put different gain controls first. Up/Down selects a result.
 The last column shows the shortcut to use back in the main view.

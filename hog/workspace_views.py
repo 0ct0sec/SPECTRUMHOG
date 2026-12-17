@@ -33,6 +33,18 @@ def level_bar(dbm: float) -> str:
     return "█" * max(0, min(8, int((dbm + 90) / 6)))
 
 
+def ellipsize(text: str, width: int) -> str:
+    """Keep the longest visible prefix of a table entry and mark any cut."""
+    if width <= 0:
+        return ""
+    return text if len(text) <= width else text[:width - 1].rstrip() + "…"
+
+
+def table_field(value, width: int) -> str:
+    """Clean one extra cell so an exact fit keeps its last character."""
+    return ellipsize(clean_text(value, width + 1), width)
+
+
 def fit_text(text: str, width: int) -> str:
     """Shorten at a word boundary. A clipped token is harder to read than a gap."""
     text = str(text)
@@ -735,9 +747,9 @@ class WorkspaceViews:
             else:
                 parts.append(("%4d %4d " % (mhz, rssi), fg))
                 parts.append(("%3s " % (width or "--"), fg if selected else bw_colour.get(width, theme.DIM)))
-            name = clean_text(ssid or "(hidden)", 40)
+            name = clean_text(ssid or "(hidden)", text_width)
             if info.get("remote_id"):
-                name += "  RID " + clean_text(remoteid.summary(info["remote_id"]), 30)
+                name += "  RID " + table_field(remoteid.summary(info["remote_id"]), 30)
             parts.append((" " + name, fg))
             row = top + offset
             if selected:
@@ -747,7 +759,7 @@ class WorkspaceViews:
             for text, colour in parts:
                 if cx >= x + 1 + text_width:
                     break
-                scr.put(cx, row, text, colour, bg, selected, maxw=x + 1 + text_width - cx)
+                scr.put(cx, row, ellipsize(text, x + 1 + text_width - cx), colour, bg, selected)
                 cx += len(text)
             if bars:
                 scr.put(x + w - 10, row, level_bar(rssi), fg if selected else
@@ -886,18 +898,18 @@ class WorkspaceViews:
                 state = (caught.get(station["mac"]) or {}).get("state") or ""
                 line = "%-17s %s %5s %6d %4s  %-14s %-20s %-7s %s" % (
                     station["mac"], dbm, station.get("mhz") or "--", station["frames"], age,
-                    clean_text(vendor, 14), clean_text(network, 20), clean_text(state, 7),
-                    clean_text(", ".join(station.get("probes", ())), 40))
+                    table_field(vendor, 14), table_field(network, 20), clean_text(state, 7),
+                    table_field(", ".join(station.get("probes", ())), 40))
             elif medium:
                 line = "%-17s %s %5s %4s  %-18s %s" % (station["mac"], dbm, station.get("mhz") or "--", age,
-                                                      clean_text(network, 18), clean_text(vendor, 20))
+                                                      table_field(network, 18), table_field(vendor, 20))
             else:
-                line = "%-17s %s  %s" % (station["mac"], dbm, clean_text(network, 30))
+                line = "%-17s %s  %s" % (station["mac"], dbm, clean_text(network, text_width))
             row = top + offset
             if selected:
                 scr.fill(x + 1, row, w - 2, 1, " ", fg, bg)
                 scr.put(x, row, ">", fg, bg, True)
-            scr.put(x + 1, row, line, fg, bg, selected, maxw=text_width)
+            scr.put(x + 1, row, ellipsize(line, text_width), fg, bg, selected)
             if bars and signal is not None:
                 scr.put(x + w - 10, row, level_bar(signal), fg if selected else
                         theme.LIME if signal >= -60 else theme.YELLOW if signal >= -75 else theme.DIM, bg)
@@ -954,20 +966,20 @@ class WorkspaceViews:
             replay = entry.get("replay")
             if wide:
                 line = "%-8s %-17s %-18s %-14s %6s %4s  %s" % (
-                    clean_text(entry.get("state") or "--", 8), entry["station"], clean_text(network, 18),
-                    clean_text(messages, 14), replay if replay is not None else "--", age, dbm)
+                    clean_text(entry.get("state") or "--", 8), entry["station"], table_field(network, 18),
+                    table_field(messages, 14), replay if replay is not None else "--", age, dbm)
             elif medium:
                 line = "%-8s %-17s %-16s %4s  %s" % (
-                    clean_text(entry.get("state") or "--", 8), entry["station"], clean_text(network, 16),
-                    age, clean_text(messages, 30))
+                    clean_text(entry.get("state") or "--", 8), entry["station"], table_field(network, 16),
+                    age, table_field(messages, 30))
             else:
                 line = "%-8s %-17s  %s" % (clean_text(entry.get("state") or "--", 8), entry["station"],
-                                           clean_text(network, 20))
+                                           clean_text(network, w - 2))
             row = top + offset
             if selected:
                 scr.fill(x + 1, row, w - 2, 1, " ", fg, bg)
                 scr.put(x, row, ">", fg, bg, True)
-            scr.put(x + 1, row, line, fg, bg, selected, maxw=w - 2)
+            scr.put(x + 1, row, ellipsize(line, w - 2), fg, bg, selected)
         if summary_rows and self._handshake_selected in keys:
             chosen = rows[index]
             vendor = vendors.get(chosen["station"])
@@ -1070,24 +1082,24 @@ class WorkspaceViews:
             advert = device.get("kind") or ""
             if device.get("remote_id"):
                 advert = "RID " + remoteid.summary(device["remote_id"])
-            name = clean_text(device.get("name") or "", 30)
+            name = clean_text(device.get("name") or "", text_width)
             rssi = device.get("rssi", -127.0)
             if wide:
                 count = device.get("count", 0)
                 line = "%-17s %-6s %4.0f %5s %4s  %-12s %-18s %s" % (
                     device["addr"], kind, rssi, count if count < 100000 else "%dk" % (count // 1000),
-                    age_text(age), clean_text(device.get("vendor") or "--", 12), clean_text(advert or "--", 18), name)
+                    age_text(age), table_field(device.get("vendor") or "--", 12), table_field(advert or "--", 18), name)
             elif medium:
                 line = "%-17s %-6s %4.0f %4s  %-16s %s" % (
                     device["addr"], kind, rssi, age_text(age),
-                    clean_text(advert or device.get("vendor") or "--", 16), name)
+                    table_field(advert or device.get("vendor") or "--", 16), name)
             else:
-                line = "%-17s %4.0f  %s" % (device["addr"], rssi, name or clean_text(advert or device.get("vendor") or "", 20))
+                line = "%-17s %4.0f  %s" % (device["addr"], rssi, name or table_field(advert or device.get("vendor") or "", 20))
             row = top + offset
             if selected:
                 scr.fill(x + 1, row, w - 2, 1, " ", fg, bg)
                 scr.put(x, row, ">", fg, bg, True)
-            scr.put(x + 1, row, line, fg, bg, selected, maxw=text_width)
+            scr.put(x + 1, row, ellipsize(line, text_width), fg, bg, selected)
             if bars:
                 scr.put(x + w - 10, row, level_bar(rssi), fg if selected else
                         theme.LIME if age < 3 else theme.DIM, bg)

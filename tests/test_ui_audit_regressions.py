@@ -161,6 +161,32 @@ class TableFooterTests(AuditCase):
         self.assertIn("OFFLINE", self.rows(app)[1])
         self.assertIn("Waiting for the receiver", self.rows(app)[5])
 
+    def test_short_tables_mark_partial_names_and_restore_whole_names_on_resize(self):
+        for kind, short, full in (
+                ("acm/WIFI", "Extremely Long Guest…", LONG[4]),
+                ("ac/BLE", "Galaxy Buds…", "Galaxy Buds2 Pro (Left Earbud)"),
+                ("aiow/LIVE", "Extremely Long Guest…", LONG[4])):
+            with self.subTest(kind=kind):
+                app = ui_audit.make(kind, (40, 12))
+                self.addCleanup(app.scr.out.close)
+                if kind == "aiow/LIVE":
+                    app.open_overlay("aps")
+                app.handle_key("DOWN")
+                if kind != "ac/BLE":
+                    app.handle_key("DOWN")
+                narrow = self.rows(app)
+                self.assertTrue(any(">" in line and short in line for line in narrow))
+                app.scr.resize((124, 27))
+                wide = self.rows(app)
+                self.assertTrue(any(">" in line and full in line for line in wide))
+
+    def test_exact_width_ssid_keeps_the_final_character(self):
+        app = self.app(size=(40, 12))
+        app.state.aps = [(*LONG[:4], "x" * 20 + "1"), (*workspace.AP1[:4], "x" * 20 + "12")]
+        rows = self.rows(app)
+        self.assertIn("x" * 20 + "1", rows[5])
+        self.assertIn("x" * 20 + "…", rows[6])
+
     def test_catcher_pages_by_level_through_resize_and_expiry_without_retuning(self):
         app = ui_audit.make("c5/BLE", (40, 12))
         self.addCleanup(app.scr.out.close)

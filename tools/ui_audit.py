@@ -28,8 +28,7 @@ A step is a key name (f, ENTER, PGDN), open:PANEL, say:TEXT or badge:STATE
 drop the fixture link while keeping its last trace. The report names a
 frame SCENARIO@WIDTHxHEIGHT.
 
-A clip or an overdraw is evidence, not a verdict. Names and SSIDs in the last
-column of a table end at the border by design, a notice is drawn over the
+A clip or an overdraw is evidence, not a verdict. A notice is drawn over the
 view, and two axis labels share a row on a three-row plot. Fields joined by
 " | " are different: they are fitted clause by clause before drawing, so the
 summary counts any that were still cut and that count should be zero.

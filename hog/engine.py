@@ -424,6 +424,7 @@ class State:
     aircraft_dwell_s: int = 0  # Zero holds this source. The tuner always has a real preset.
     aircraft_dwell_until: float = 0.0  # Monotonic, armed by the first good block.
     aircraft_snapshot: Optional[aircraft.Snapshot] = None
+    aircraft_retained: Optional[aircraft.Snapshot] = None
     aircraft_status: str = ""
     aircraft_error: str = ""
     aircraft_receiver: Optional[tuple[float, float]] = None  # display reference latitude/longitude
@@ -667,7 +668,7 @@ class Engine(threading.Thread):
             s.voice_squelch_open = False
             s.tetra_snapshot = None
             s.tetra_status = s.tetra_error = ""
-            s.aircraft_snapshot = None
+            s.aircraft_snapshot = s.aircraft_retained = None
             s.aircraft_listen = False
             s.radio_caps = frozenset()
             s.radio_status = {}
@@ -1658,6 +1659,7 @@ class Engine(threading.Thread):
                         return False
                     was_aircraft = s.mode == "ADSB"
                     if was_aircraft:
+                        s.aircraft_retained = None
                         s.aircraft_listen = False
                         self._cancel_airband_scan()
                         self._aircraft_acquisition_error = ""
@@ -2734,6 +2736,8 @@ class Engine(threading.Thread):
             if s.error in (s.aircraft_error, self._aircraft_acquisition_error):
                 s.error = ""
             self._aircraft_acquisition_error = s.aircraft_error = ""
+            s.aircraft_retained = aircraft.traffic_picture(
+                s.aircraft_retained, s.aircraft_snapshot, time.monotonic(), retiring=True)
             s.aircraft_source = name
             s.centre_mhz = source.mhz
             s.aircraft_snapshot = None
@@ -2872,6 +2876,8 @@ class Engine(threading.Thread):
         with self.lock:
             if s.aircraft_dwell_s and not s.aircraft_dwell_until:
                 s.aircraft_dwell_until = time.monotonic() + s.aircraft_dwell_s
+            if s.aircraft_retained and time.monotonic() - s.aircraft_retained.updated_at > aircraft.AIRCRAFT_TTL:
+                s.aircraft_retained = None
             s.aircraft_snapshot = snapshot
             s.aircraft_status = "Receiving %s - %s" % (source.tuning, source.program)
             if s.aircraft_source == "glider" and receiver is None:

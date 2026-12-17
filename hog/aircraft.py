@@ -195,6 +195,50 @@ def normalize_snapshot(data, *, wall_time=None, monotonic=None):
                     monotonic - delay, monotonic, source_time)
 
 
+def traffic_picture(previous, current, now, *, retiring=False):
+    """Combine display reports only. Keep the receiver's document untouched."""
+    if previous is None and not retiring:
+        return current
+    contacts = {}
+    for document in (previous, current):
+        if document is None:
+            continue
+        elapsed = max(0.0, now - document.updated_at)
+        for report in document.aircraft:
+            age = report["seen"] + elapsed
+            if age > AIRCRAFT_TTL:
+                continue
+            row = dict(report, seen=age)
+            if "seen_pos" in row:
+                row["seen_pos"] += elapsed
+                if row["seen_pos"] > POSITION_TTL:
+                    for field in ("lat", "lon", "seen_pos"):
+                        row.pop(field, None)
+            if retiring:
+                row["_retained"] = True
+                row.pop("voice_channel", None)
+                row.pop("seen_voice", None)
+            elif "seen_voice" in row:
+                row["seen_voice"] += elapsed
+
+            # Decoders normalize ICAO, ~non-ICAO and @registration keys.
+            # A newer message need not contain a newer position.
+            key = row["hex"].upper()
+            old = contacts.get(key)
+            if old is not None:
+                if old["seen"] < age:
+                    row, old = old, row
+                if old.get("seen_pos", math.inf) < row.get("seen_pos", math.inf):
+                    for field in ("lat", "lon", "seen_pos"):
+                        row[field] = old[field]
+                    row["_retained_position"] = old.get("_retained", False)
+            contacts[key] = row
+    if not contacts and retiring:
+        return None
+    return Snapshot(tuple(contacts.values()), updated_at=now,
+                    source=current.source if current else "1090")
+
+
 def fresh_snapshot(snapshot, now=None):
     """Expire a stopped source and old rows without presenting them as live."""
     now = time.monotonic() if now is None else now

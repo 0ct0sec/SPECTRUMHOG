@@ -1452,9 +1452,8 @@ class AircraftSearchPanel(ListPanel):
         matching = [(i, row.get("_source")) for i, row in enumerate(self.items, 1) if row["hex"] == address]
         view.selected = next((i for i, name in matching if name == preferred),
                              matching[0][0] if matching else view.select_min)
-        radio = aircraft_sources.SOURCES[source]
         prompt = aircraft_view.search_prompt(self.query, view.width - 4,
-                                             registration_only=radio.registration_only, history=self.history)
+                                             registration_only=app._registration_only(), history=self.history)
         view.lines = [(prompt, theme.OVERLAY_TITLE)]
         if self.items:
             view.lines.extend(self.items)

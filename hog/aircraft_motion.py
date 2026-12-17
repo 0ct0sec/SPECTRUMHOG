@@ -51,7 +51,8 @@ def position(row, *, available=True, replay=False):
     observed = Position(lat, lon)
     age, message_age = row.get("_position_age"), row.get("_age")
     speed, track = row.get("gs"), row.get("track")
-    if (not available or replay or row.get("alt_baro") == "ground"
+    if (not available or replay or row.get("_retained") or row.get("_retained_position")
+            or row.get("alt_baro") == "ground"
             or not aircraft_view.number(age) or not 0 < age <= MAX_ESTIMATE_SECONDS
             or not aircraft_view.number(message_age) or not 0 <= message_age <= SOURCE_TTL
             or not aircraft_view.number(speed) or not 0 < speed <= MAX_GROUND_SPEED_KT

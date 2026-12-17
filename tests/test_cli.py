@@ -69,6 +69,26 @@ class LaunchTests(unittest.TestCase):
             self.assertEqual(raised.exception.code, 2)
             self.assertTrue(err.getvalue().endswith(f"{options[0]} cannot be used with --frames, --dump\n"))
 
+    def test_listing_rejects_display_and_radio_settings_even_at_defaults(self):
+        for listing in ("--list-devices", "--list-wifi"):
+            with self.subTest(listing=listing), mock.patch("hog.aiov2.list_devices") as rtl, \
+                    mock.patch("hog.ac1200.list_devices") as wifi, contextlib.redirect_stderr(io.StringIO()) as err:
+                with self.assertRaises(SystemExit) as raised:
+                    main([listing, "--theme", "warhog", "--bluetooth=off", "--fps=12",
+                          "--survey-dwell", "120", "--survey-band=all", "--survey-channel=0", "--vtx-width=256"])
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn(f"{listing} cannot be used with --theme, --bluetooth, --fps, "
+                              "--survey-dwell, --survey-band, --survey-channel, --vtx-width", err.getvalue())
+                rtl.assert_not_called()
+                wifi.assert_not_called()
+
+    def test_listing_accepts_abbreviated_options_for_the_matching_receiver(self):
+        for listing, receiver, module in (("--list-d", "aiov2", "aiov2"), ("--list-w", "ac1200", "ac1200")):
+            with self.subTest(listing=listing), mock.patch(f"hog.{module}.list_devices", return_value=[]) as devices, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main([listing, "--rad=" + receiver]), 0)
+                devices.assert_called_once_with()
+
     def test_invalid_options_fail_before_the_app_starts(self):
         cases = [
             ("--mode", "TETRA"),

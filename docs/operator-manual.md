@@ -507,17 +507,17 @@ Browsing the menu sends no receiver commands.
 
 Press uppercase **`O`** in a main view, or press F7 and find `pet`.
 [Sarge](https://github.com/0ct0sec/SGTWARHOG) comes into focus a few
-pixels at a time. He gets the square, the care keys get the bottom bar
-and his speech bubble breaks through the frame. The first line appears
-letter by letter. Scratch an ear with `e` and watch the heart float up.
-When he nods off, look for the little thought bubbles.
+pixels at a time. His first line appears letter by letter inside the
+square. Just before he blinks, one of his question-mark ears twitches.
+Scratch it with `e` and a small heart floats up.
 
-![Sarge visiting the demo receiver and offering tea at 2445.320 MHz above the frame](warhog-sarge.png)
+![Sarge offering tea at 2445.320 MHz inside his window on the demo receiver](warhog-sarge.png)
 
-The pointer follows his head as he moves. Each new line can put the
-bubble above him or out to one side. He tries to leave the cursor,
-loudest peak, alerts and selected rows visible. A busy table at 40×12
-leaves very little room for a pig. Esc gives you the whole view back.
+The speech bubble follows his head. When he leans in for a close-up,
+he nudges it over the top of the frame. It settles back as he steps
+away. At 40×12 the words sit beside him inside the same window.
+He tries to leave the cursor, loudest peak, alerts and selected rows
+visible. Esc gives you the whole view back.
 
 He calls in for eight seconds, first after 25–45 seconds and then at
 intervals of two to four minutes after he leaves. He waits for six
@@ -4089,18 +4089,23 @@ The demo uses the C5 profile. Use the offline audit for the other receivers.
 
 Run `./tools/check.py host test_sarge.py`. Compare `+sarge-arrival` with
 `+sarge-visit` for the mosaic and the finished picture. Check that the
-words sit outside the square, the tail reaches inside it and the
-header and status bars stay readable. In Foot, check the tusks and brass
-tag against the darker scenery. In `+sarge-ear` the pointer should follow
-his head as the heart rises. Compare `+sarge-nap` and `+sarge-fedora` at
-40×12 in text mode. Look for closed eyes under the Z and both eyes
-under the brim. We gave the hat its own fitting after the first
-close-up came back with two splendid nostrils.
+words sit inside the square and the header and status bars stay
+readable. Compare the original single-ink face and scenery in Foot
+and text mode. At 80×24 press `l` from Classic and watch the bubble
+lift over the top edge in `+sarge-close`. It should settle inside again
+without moving the frame. Click the words in care, then the picture.
+Only the picture should earn an ear scratch.
+
+In `+sarge-ear` the pointer should follow his head as the heart rises.
+Compare `+sarge-nap` and `+sarge-fedora` at 40×12. Look for the closed
+eye under the Z and the full brim of the hat. We gave the hat its own
+fitting after the first close-up came back with two splendid nostrils.
 In `+sarge-hunt` look for all three patches in the bottom bar. In
 `+sarge-latched` check the trigger threshold above the pig.
 
 ```sh
 .venv/bin/python tools/ui_audit.py --only '*+sarge*' --sizes 40x12,80x24,124x27
+SPECTRUMHOG_SIXEL=1 .venv/bin/python tools/ui_audit.py --show c5/LIVE+sarge-close
 SPECTRUMHOG_SIXEL=1 .venv/bin/python tools/ui_audit.py --show c5/LIVE+sarge-ear
 SPECTRUMHOG_SIXEL=0 .venv/bin/python tools/ui_audit.py --show c5/LIVE+sarge-fedora
 ```

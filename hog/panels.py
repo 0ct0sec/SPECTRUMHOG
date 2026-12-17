@@ -899,9 +899,9 @@ class SargePanel(Panel):
             key = pet.targets.get((col, row))
             if key:
                 self.handle_key(key)
-            elif pet.bounds:
-                x, y, w, _ = pet.bounds
-                if x < col < x + w - 1 and y < row <= y + pet.picture:
+            elif pet.bounds and pet.picture:
+                x, y, w, h = pet.picture
+                if x <= col < x + w and y <= row < y + h:
                     self.handle_key("e")
 
     def on_close(self, reason):

@@ -78,7 +78,7 @@ class Sarge:
         self.bounds = self.bubble = self.layout = None
         self.arrived_at = None
         self.targets = {}
-        self.picture = 0
+        self.picture = self.pointer = None
         self.last_tick = None
         self.fraction = 0.
         self.hunt = None
@@ -154,6 +154,7 @@ class Sarge:
             self.topic = "care" if self.topic == "care" else "arrival"
         self.until = None
         self.bounds = self.bubble = self.layout = None
+        self.picture = self.pointer = None
         self.targets.clear()
         self.last_tick = now
 
@@ -161,6 +162,7 @@ class Sarge:
         self.tick(now)
         self.last_tick = self.until = self.hunt = self.arrived_at = None
         self.bounds = self.bubble = self.layout = None
+        self.picture = self.pointer = None
         self.targets.clear()
         if self.next_visit != float("inf"):
             self.next_visit = now + random.uniform(120, 240)

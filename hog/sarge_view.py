@@ -1,22 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """One square window, in pixels when available and in Sarge's own type elsewhere."""
 from functools import lru_cache
-from pathlib import Path
 import textwrap
 
 import numpy as np
 
 from . import graphics, sarge_art, sixel, theme, widgets
+from .sarge_art import clip
 
-ART = Path(__file__).with_name("data") / "sarge.npz"
 # Classic RGB565 inks from warhog_ui/include/warhog/palette.hpp.
 INKS = (0xF92A, 0xFC30, 0x6E5F, 0xFEA0, 0x77EC, 0xC39F)
-
-
-@lru_cache(maxsize=4)
-def clip(name):
-    with np.load(ART) as gallery:
-        return gallery[name]
 
 
 def ink(look, elapsed):
@@ -67,74 +60,81 @@ def _obstacles(app):
 
 
 def _portraits(scr, visiting):
-    """Leave room for the longest reply on at least one side of each square."""
+    """Leave a few rows above the square for the close-up, when possible."""
     cw, ch = scr.cell_px or (1, 2)
     height = scr.h - 6  # header, mode, readout above. Peak, status, keys below.
-    for stacked in (False, True):
-        limit = scr.w - (2 if stacked else 23)
-        space = height - (4 if stacked else 0)
-        if space < 6:
-            continue
-        largest = min(14 if visiting else 18, space, max(6, round(limit * cw / ch)))
-        for h in range(largest, max(5, largest - 5), -2):
-            w = min(limit, max(15, round(h * ch / cw)))
-            for i in range(5):
-                dx = round((limit - w) * i / 4)
-                for j in range(5):
-                    dy = round((space - h) * j / 4)
-                    yield 1 + dx, 3 + dy + (4 if stacked else 0), w, h
-                    yield scr.w - 1 - w - dx, scr.h - 3 - h - dy, w, h
+    if height < 12:
+        # A 40×12 terminal has four usable rows inside the frame. Put both
+        # the speech and the little LCD side by side under the same rail.
+        h = height
+        w = min(scr.w - 2, 36 + round((h - 2) * ch / cw))
+        sizes = [(w, h)]
+    else:
+        largest = min(14 if visiting else 18, max(12, height - 3))
+        sizes = [(min(scr.w - 2, max(24, round(h * ch / cw))), h)
+                 for h in range(largest, max(11, largest - 5), -2)]
+    for w, h in sizes:
+        headroom = min(3, height - h)
+        for i in range(9):
+            x = 1 + round((scr.w - 2 - w) * i / 8)
+            for j in range(5):
+                y = 3 + headroom + round((height - h - headroom) * j / 4)
+                yield x, y, w, h
 
 
-def _balloons(scr, box, line):
-    x, y, w, h = box
-    # The balloon straddles the top rail. Its tail reaches into the scene.
-    rows = _speech(line, 32)
-    bw, bh = max(map(len, rows)) + 4, len(rows) + 2
-    if y + 1 - bh >= 3:
-        for shift in (bw // 4, 0, -(bw // 4)):
-            bx = max(1, min(scr.w - 1 - bw, x + (w - bw) // 2 + shift))
-            yield (bx, y + 1 - bh, bw, bh), "above", rows
-    # Short screens can still put the words outside the picture.
-    for side, space in (("right", scr.w - x - w - 1), ("left", x - 1)):
-        if space < 21:
-            continue
-        rows = _speech(line, min(32, space - 4))
-        bw, bh = max(map(len, rows)) + 4, len(rows) + 2
-        bx = x + w if side == "right" else x - bw
-        for offset in (0, (h - bh) // 3, (h - bh) // 2):
-            by = min(scr.h - 3 - bh, max(3, y + offset))
-            yield (bx, by, bw, bh), side, rows
-
-
-def _layout(app, visiting, face_right=True):
-    """Pin the portrait until resize. Reconsider the balloon with each line."""
+def _layout(app, visiting):
+    """Pin the window until resize. Reserve the entire reply before typing."""
     scr, pet = app.scr, app.sarge
     size = scr.w, scr.h, scr.cell_px, visiting
-    fixed = pet.layout and pet.layout[0] == size
-    if fixed and pet.layout[1] == pet.line:
-        return pet.layout[2]
-    area = _obstacles(app)
+    if pet.layout and pet.layout[0] == size:
+        if pet.layout[1] == pet.line:
+            return pet.layout[2]
+        box = pet.bounds
+    else:
+        pet.pointer = None
+        area = _obstacles(app)
 
-    def cost(box):
-        x, y, w, h = box
-        return area[y + h, x + w] - area[y + h, x] - area[y, x + w] + area[y, x]
+        def score(box):
+            x, y, w, h = box
+            covered = area[y + h, x + w] - area[y + h, x] - area[y, x + w] + area[y, x]
+            return covered - 70 * h + abs(scr.w - 2 * x - w) + 2 * abs(scr.h - 2 * y - h)
 
-    boxes = [pet.bounds] if fixed else dict.fromkeys(_portraits(scr, visiting))
-    best = float("inf")
-    for box in boxes:
-        x, y, w, h = box
-        # Favour a large, central portrait when the background is clear.
-        base = cost(box) - 42 * h + abs(scr.w - 2 * x - w) + 2 * abs(scr.h - 2 * y - h)
-        for bubble, side, rows in _balloons(scr, box, pet.line):
-            score = base + 3 * cost(bubble) + len(rows) * 4
-            if side != "above":
-                score += 200 if (side == "right") == face_right else 300
-            if score < best:
-                best = score
-                placement = box, bubble, side, rows
+        box = min(_portraits(scr, visiting), key=score)
+    x, y, w, h = box
+    if h < 12:
+        cw, ch = scr.cell_px or (1, 2)
+        room = min(w - 25, max(13, round((h - 2) * ch / cw)))
+        rows = _speech(pet.line, min(32, w - room - 7))
+        bw = max(map(len, rows)) + 4
+        bh = len(rows) + 2 if len(rows) + 2 <= h - 2 else len(rows)
+        # On an odd split, line up the pointer with the compact snout.
+        bubble = x + room + 2, y + (h - bh + 1) // 2, bw, bh
+        side = "right"
+    else:
+        rows = _speech(pet.line, min(32, w - 6))
+        bw = max(map(len, rows)) + 4
+        bubble = x + (w - bw) // 2, y + 1, bw, len(rows) + 2
+        side = "above"
+    placement = box, bubble, side, rows
     pet.layout = size, pet.line, placement
     return placement
+
+
+def _framing(box, bubble, side, routine, tick):
+    """Raise the words as the snout arrives, then settle back on the same path."""
+    x, y, w, h = box
+    bx, by, bw, bh = bubble
+    if side == "right":
+        return bubble, (x + 1, y + 1, bx - x - 2, h - 2)
+    if routine == "CloseUp":
+        # The LCD zooms in over six ticks and starts backing off at tick 26.
+        # Ease through the four discrete sizes without moving the window.
+        progress = min(1., tick / 6, max(0., (len(clip(routine)) - 1 - tick) / 6))
+        # Keep the lower part in the square, even at full zoom.
+        lift = round(max(2, bh - 2) * progress * progress * (3 - 2 * progress))
+        by = max(3, by - lift)
+    top = by + bh
+    return (bx, by, bw, bh), (x + 1, top, w - 2, y + h - 1 - top)
 
 
 def _head(pose, scene, box, side, cell):
@@ -145,27 +145,30 @@ def _head(pose, scene, box, side, cell):
     width = scene.shape[1]
     # Aim above the snout, ignoring scenery and floating effects.
     cx = px - (160 - width) // 2
-    head = max(0, min(width - 1, cx + (18 if right else -18)))
+    # The recorded feet descend as the LCD switches magnification. Track
+    # the front ear outwards too, so the tip never runs down his forehead.
+    reach = {71: 9, 79: 26, 88: 34, 100: 39}.get(int(pose[8]), 18)
+    head = max(0, min(width - 1, cx + (reach if right else -reach)))
     yy, xx = np.nonzero(sarge_art.silhouette(scene))
     if len(xx):
         near = yy[abs(xx - head) <= 5]
         top = int(near.min() if len(near) else yy.min())
         if side == "above":
-            head_y = top - 2
+            head_y = top - 3
         else:
             head_y = min(top + 10, int(yy.max()))
             band = xx[abs(yy - head_y) <= 4]
             if len(band):
-                head = int(band.max()) + 3 if side == "right" else int(band.min()) - 3
+                head = int(band.max()) + 3
     else:
-        head_y = 20  # Between entrances, aim at the edge he left by.
+        return None  # The line stays readable while he walks out of shot.
     sx, sy = w / width, h / 80
     if cell:
         cw, ch = cell
         scale = min(sx * cw, sy * ch)
         sx, sy = scale / cw, scale / ch
     tx = x + w / 2 + (head - width / 2) * sx
-    ty = y + h / 2 + (head_y - 40) * sy
+    ty = y + h + (head_y - 80) * sy
     return max(x + .5, min(x + w - .5, tx)), max(y + .5, min(y + h - .5, ty))
 
 
@@ -173,7 +176,7 @@ def _pixel_balloon(scr, box, side, tip, colour, paper, sleepy):
     """A transparent sixel border and pointer over terminal lettering and sprite."""
     x, y, w, h = box
     cw, ch = scr.cell_px
-    tx, ty = tip
+    tx, ty = tip or (x, y)
     left, top = min(x, int(tx)), min(y, int(ty))
     cols, rows = max(x + w, int(tx) + 1) - left, max(y + h, int(ty) + 1) - top
     sheet = np.zeros((rows * ch, cols * cw), dtype=np.uint8)
@@ -187,13 +190,23 @@ def _pixel_balloon(scr, box, side, tip, colour, paper, sleepy):
     border = sheet[by:by + bh, bx:bx + bw]
     border[(dx < pen) | (dy < pen) | (dx + dy < cw + pen)] = 1
     border[dx + dy < cw] = 3
+    if tip is not None:
+        _pixel_tail(sheet, side, (tx, ty), (bx, by, bw, bh), cw, pen, sleepy)
+    return scr.image(left, top, cols, rows, sixel.encode(sheet, [colour, paper, theme.BLACK]),
+                     spill=sixel.rows_covered(sheet, ch) - rows)
+
+
+def _pixel_tail(sheet, side, tip, box, cw, pen, sleepy):
+    tx, ty = tip
+    bx, by, bw, bh = box
     if side == "above":
-        base = max(bx + 3 * cw, min(bx + bw - 3 * cw, tx + 2 * cw))
+        bend = min(2 * cw, (ty - by - bh) // 2)
+        base = max(bx + 3 * cw, min(bx + bw - 3 * cw, tx + bend))
         edge, end, across = by + bh - pen, ty, tx
         layer = sheet
     else:
         base = by + bh // 2
-        edge = bx + bw - pen if side == "left" else bx + pen - 1
+        edge = bx + pen - 1
         end, across = tx, ty
         layer = sheet.T
     length = max(1, abs(end - edge))
@@ -210,35 +223,45 @@ def _pixel_balloon(scr, box, side, tip, colour, paper, sleepy):
     else:
         for step in range(length + 1):
             t = step / length
-            centre = base + t * (across - base)
-            radius = (1 - t) * 1.65 * cw
+            # A short pointer tucks in as the head comes up to meet it.
+            centre = base + t * (.65 + .35 * t) * (across - base)
+            radius = (1 - t) ** 1.3 * min(1.35 * cw, length * .35)
             lo, hi = round(centre - radius), round(centre + radius)
             row = layer[edge + sign * step]
             row[max(0, lo - pen):hi + pen] = 1
             row[max(0, lo):hi] = 2
-    return scr.image(left, top, cols, rows, sixel.encode(sheet, [colour, paper, theme.BLACK]),
-                     spill=sixel.rows_covered(sheet, ch) - rows)
 
 
 def _balloon(scr, box, side, rows, tip, colour, sleepy, pixels, visible):
     x, y, w, h = box
-    paper = tuple((c + 6 * b) // 9 for c, b in zip(colour, theme.OVERLAY_BG))
+    paper = tuple(c // 8 for c in colour)
     scr.fill(x, y, w, h, bg=paper)
+    pad = (h - len(rows)) // 2
+    if not pixels:
+        style = dict(theme.SINGLE, tl="╭", tr="╮", bl="╰", br="╯")
+        scr.box(x, y, w, h, colour, style=style)
+        if not pad:  # Long replies at 40×12 share the corner rows.
+            for row in (y, y + h - 1):
+                scr.fill(x + 1, row, w - 2, 1, bg=paper)
     for i, words in enumerate(rows):
         # Reserve the whole line so the lettering never shifts while he speaks.
-        scr.put(x + (w - len(words)) // 2, y + 1 + i, words[:max(0, visible)], theme.WHITE, paper, True)
+        scr.put(x + (w - len(words)) // 2, y + pad + i, words[:max(0, visible)], theme.WHITE, paper, True)
         visible -= len(words)
     if pixels and _pixel_balloon(scr, box, side, tip, colour, paper, sleepy):
         return
-    style = dict(theme.SINGLE, tl="╭", tr="╮", bl="╰", br="╯")
-    scr.box(x, y, w, h, colour, style=style)
+    if tip is None:
+        return
     tx, ty = map(int, tip)
     if side == "above":
-        sx, sy = max(x + 2, min(x + w - 3, tx - 2)), y + h - 1
+        sx, sy = max(x + 2, min(x + w - 3, tx + 1)), y + h - 1
     else:
-        sx = x + w - 1 if side == "left" else x
+        sx = x
         sy = min(y + h - 2, max(y + 1, ty))
     if side == "above" and not sleepy:
+        if ty == sy + 1:
+            # At full zoom the ear can touch the first picture row.
+            scr.cell(sx, sy, "▾", colour, bold=True)
+            return
         # Three subrows per character keep the pointer continuous on a
         # terminal without pixels, even as the head moves sideways.
         length = 3 * (ty - sy) + 1
@@ -249,7 +272,7 @@ def _balloon(scr, box, side, rows, tip, colour, sleepy, pixels, visible):
                 if t > 1:
                     break
                 centre = sx + (tx - sx) * t
-                radius = 2 * (1 - t)
+                radius = 1 - t
                 for col in range(round(2 * (centre - radius)), round(2 * (centre + radius)) + 1):
                     masks[col // 2] = masks.get(col // 2, 0) | 1 << (sub * 2 + col % 2)
             for col, mask in masks.items():
@@ -262,9 +285,9 @@ def _balloon(scr, box, side, rows, tip, colour, sleepy, pixels, visible):
         if sleepy:
             mark = "○" if step < length // 2 else "·"
         elif not step:
-            mark = "┤" if side == "right" else "├"
+            mark = "┤"
         elif step == length:
-            mark = "◂" if side == "right" else "▸"
+            mark = "◂"
         else:
             mark = "━"
         scr.cell(col, row, mark, colour, bold=True)
@@ -300,9 +323,7 @@ def _materialize(scene, age):
         return scene
     block = (16, 10, 8, 5, 4, 2)[int(age / REVEAL * 6)]
     tiles = scene.reshape(80 // block, block, 160 // block, block)
-    # Palette indices aren't brightness levels. Sample a real pixel from
-    # each tile, so a patch of pink never averages to scenery or a hoof.
-    levels = tiles[:, block // 2, :, block // 2].copy()
+    levels = np.rint(tiles.mean(axis=(1, 3))).astype(np.uint8)
     y, x = np.indices(levels.shape)
     levels[(x * 37 + y * 17 + x * y * 3) % 31 > 9 + age * 55] = 0
     return levels.repeat(block, axis=0).repeat(block, axis=1)
@@ -319,7 +340,8 @@ def pixels(scr, x, y, w, h, scene, palette):
     xx = ((np.arange(pw) + .5) * width / pw).astype(int)
     shades = scene[yy[:, None], xx]
     image = np.zeros((ch * h, cw * w), dtype=np.uint8)
-    top, left = (ch * h - ph) // 2, (cw * w - pw) // 2
+    # Keep his feet on the same baseline as the bubble rises and settles.
+    top, left = ch * h - ph, (cw * w - pw) // 2
     image[top:top + ph, left:left + pw] = shades
     return scr.image(x, y, w, h, sixel.encode(image, palette[1:]), spill=sixel.rows_covered(image, ch) - h)
 
@@ -329,63 +351,61 @@ def blocks(scr, x, y, w, h, scene, palette):
     yy = ((np.arange(h * 3) + .5) * 80 / (h * 3)).astype(int)
     xx = ((np.arange(w * 2) + .5) * scene.shape[1] / (w * 2)).astype(int)
     samples = scene[yy[:, None], xx].reshape(h, 3, w, 2).transpose(0, 2, 1, 3).reshape(h, w, 6)
-    # Cluster by luminance, independent of the order of the colours.
-    light = (np.array(palette) @ [3, 6, 1])[samples]
-    mid = light.max(axis=2) + light.min(axis=2)
-    masks = ((light * 2 >= mid[:, :, None]) * (1 << np.arange(6))).sum(axis=2)
-    high = np.take_along_axis(samples, light.argmax(axis=2, keepdims=True), axis=2)[:, :, 0]
-    low = np.take_along_axis(samples, light.argmin(axis=2, keepdims=True), axis=2)[:, :, 0]
-    for row, col in zip(*np.nonzero(high | low)):
+    high, low = samples.max(axis=2), samples.min(axis=2)
+    masks = ((samples * 2 >= (high + low)[:, :, None]) * (1 << np.arange(6))).sum(axis=2)
+    for row, col in zip(*np.nonzero(high)):
         scr.cell(x + col, y + row, graphics.sextant(int(masks[row, col])),
                  palette[high[row, col]], palette[low[row, col]])
 
 
 def glyphs(scr, x, y, w, h, pose, colour, look, frame):
-    """Fit Sarge and his hat in 13×4, with room on either side for speech."""
+    """Keep the original punctuation face even on a four-row stage."""
     face = sarge_art.expression(pose, frame)
     ears, eye, nose, tail = face[:2], face[2], face[3:5], face[5]
     right, px, py = map(int, pose[6:9])
-    # Some entrances start outside the LCD. Keep even a high hop on the stage.
     px = px if px < 224 else px - 256
     py = py if py < 224 else py - 256
-    cx = x + max(6, min(w - 7, round(px * (w - 1) / 160)))
-    bg = scr.cells[y][x][2]
-    tint = theme.DIM if theme.current == "grayscale" else theme.WHITE
-    blush = tuple((c + light) // 2 for c, light in zip(colour, tint))
-    shade = tuple((c + dark) // 2 for c, dark in zip(colour, bg))
-    hat = {4: "▂▆▆▆▂", 6: "⋆ ✶ ⋆", 7: "◦═◊═◦"}.get(look)
+    cx = x + max(6, min(w - 6, round(px * w / 160)))
     ground = y + h - 1
     if h >= 5:
-        scr.put(cx - 4, ground, "▔" * 9, shade, bg)
+        dim = tuple(c // 2 for c in colour)
+        scr.hline(x, ground, w, "─", dim)
+        scr.put(x + 2, y + 1, "·  +", dim)
+        scr.put(x + w - 5, y, "· *", dim)
         ground -= 1
-    lift = round(max(0, 74 - py) * h / 80)
-    base = max(y + (3 if hat else 2), ground - lift)
+    hat = {4: "▄███▄", 6: "⋆ ✶ ⋆", 7: "◦═◊═◦"}.get(look)
+    base = max(y + 3, ground - max(0, 74 - py) * h // 80)
     if hat:
-        scr.put(cx - 2, base - 3, hat, theme.WHITE, bg)
-    if ears == "/^" and not hat and base >= y + 3:
-        scr.cell(cx - 2, base - 3, "♥", colour, bg, True)
+        scr.put(cx - 3, base - 3, hat, colour)
+    if ears == "/^" and 2 <= frame < 12:
+        scr.cell(cx - 4, max(y, base - 3 - frame // 6), "♥", colour)
     elif ears == "vv":
-        scr.cell(cx - 5, y, "zZ"[frame // 5 % 2], theme.WHITE, bg, True)
-    elif h >= 6:
-        scr.cell(x + 2, y + 1, "·", shade, bg)
-        scr.cell(x + w - 3, y, "+", blush, bg)
-
-    # Perk up the ears, then set the eyes and lighter snout a half-cell off centre.
-    tips = "▄▄" if ears in ("vv", "..") else "▟▙"
-    if ears.startswith("/"):
-        tips = "▄▙"
-    scr.put(cx - 4, base - 2, tips[0] + "█▄▄▄▄▄█" + tips[1], colour, bg)
-    scr.cell(cx - 3, base - 2, "▘", blush, colour)
-    scr.cell(cx + 3, base - 2, "▝", blush, colour)
-    eye = {"o": "●", "@": "✦"}.get(eye, eye)
-    face = f" {eye}    {eye} "
-    scr.put(cx - 4, base - 1, " " + face if right else face + " ", theme.BLACK, colour, True)
-    scr.cell(cx - 2 + right, base - 1, "▐", blush, colour)
-    scr.cell(cx + 1 + right, base - 1, "▌", blush, colour)
-    scr.put(cx - 1 + right, base - 1, nose.replace("0", "•"), theme.BLACK, blush, True)
-    scr.put(cx - 4, base, "▝▀█▀▀▀█▀▘", colour, bg)
-    scr.cell(cx + (-4 if right else 4), base, "~" if tail == "~" else "∞", colour, bg, True)
+        scr.cell(cx - 4, y, "zZ"[frame // 5 % 2], colour)
+    scr.put(cx - 3, base - 2, ears[0] + "    " + ears[1], colour, theme.BLACK, True)
+    face = f" {eye}  {nose} " if right else f" {nose}  {eye} "
+    scr.put(cx - 4, base - 1, face.center(8), theme.BLACK, colour, True)
+    scr.put(cx - 4, base, "▀██████▀", colour, theme.BLACK)
+    scr.put(cx - 5 if right else cx + 4, base, tail, colour, theme.BLACK)
     return cx, base
+
+
+def _follow(pet, tip, stage, now):
+    """Damp turns and landings. Clear a rising head immediately."""
+    if tip is None:
+        pet.pointer = None
+        return None
+    x, y = tip
+    if pet.pointer:
+        px, py, when = pet.pointer
+        if 0 < now - when < .4:
+            carry = 2 ** (-(now - when) / .065)
+            x += (px - x) * carry
+            y += min(0., py - y) * carry
+    left, top, w, h = stage
+    x = max(left + .5, min(left + w - .5, x))
+    y = max(top + .5, min(top + h - .5, y))
+    pet.pointer = x, y, now
+    return x, y
 
 
 def draw(app, now):
@@ -408,42 +428,47 @@ def draw(app, now):
         routine = pet.mood
         frames = clip(routine).reshape(4, -1)[biome]
     current = frames[frame % len(frames)]
-    pet.bounds, bubble, side, rows = _layout(app, visiting, current["pose"][6])
+    pet.bounds, bubble, side, rows = _layout(app, visiting)
+    bubble, stage = _framing(pet.bounds, bubble, side, routine, elapsed * 10)
     x, y, w, h = pet.bounds
     pet.targets.clear()
     bg = theme.OVERLAY_BG
     title = "SGT. WARHOG"
     scr.box(x, y, w, h, theme.OVERLAY_BORDER, bg, title="" if side == "above" else title,
             title_fg=theme.OVERLAY_TITLE)
-    room, picture = w - 2, h - 2
     palette = sarge_art.palette(colour)
-    scr.fill(x + 1, y + 1, room, picture, bg=palette[0])
+    scr.fill(x + 1, y + 1, w - 2, h - 2, bg=theme.BLACK)
     scene = _materialize(sarge_art.raster(current, c.look, routine, frame), age)
-    # Frame the pig closely in the square, keeping the wide stage for
-    # routines that actually use its edges.
-    if routine not in ("Stroll", "Lurk", "Peek", "Wrap", "CloseUp", "Far", "Hide"):
-        scene = scene[:, 28:-28]
-    stage = x + 1, y + 1, room, picture
+    _, top, room, picture = stage
+    # Open up the landscape for walks and gags that use the screen edges.
+    if routine not in ("Stroll", "Lurk", "Peek", "Wrap", "Far", "Hide"):
+        cw, ch = scr.cell_px or (1, 2)
+        # A close-up needs both ears and the full '00' under the pointer.
+        limit = 16 if routine == "CloseUp" else 28
+        margin = max(0, min(limit, 80 - round(40 * room * cw / (picture * ch))))
+        scene = scene[:, margin:160 - margin]
     pixel_art = scr.sixel and scr.cell_px and pixels(scr, *stage, scene, palette)
-    if pixel_art or age < REVEAL or (room >= 20 and picture >= 9):
+    if pixel_art or age < REVEAL or (room >= 20 and picture >= 7):
         if not pixel_art:
             blocks(scr, *stage, scene, palette)
         tip = _head(current["pose"], scene, stage, side, scr.cell_px if pixel_art else None)
+        if pixel_art:
+            tip = _follow(pet, tip, stage, now)
     else:
         cx, base = glyphs(scr, *stage, current["pose"], colour, c.look, frame)
         if side == "above":
-            tip = cx + (5 if current["pose"][6] else -5), max(y + 1, base - 4)
+            tip = cx + (2 if current["pose"][6] else -2), max(top, base - 4)
         else:
-            tip = cx + (5 if side == "right" else -5), base - 1
-    pet.picture = picture
+            tip = cx + 5, base - 1
+    pet.picture = stage
     bottom = y + h - 1
     if pet.warning:
         warning = pet.warning if w >= len(pet.warning) + 2 else "RAM only"
         scr.put(x + (w - len(warning)) // 2, bottom, warning, theme.YELLOW, bg, True)
     elif visiting:
-        hint = " O Care  Esc " if w < 20 else " O Care  Esc Back "
-        if side == "above" and w >= 22:
-            hint = " " + (title if w >= 27 else "Sarge") + "  O Care  Esc "
+        hint = " O Care  Esc Back "
+        if side == "above":
+            hint = " " + title + ("  O Care  Esc " if w >= 27 else "  O  Esc ")
         left = x + (w - len(hint)) // 2
         scr.put(left, bottom, hint, theme.OVERLAY_TITLE, bg, True)
         for i in range(len(hint)):

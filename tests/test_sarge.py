@@ -241,19 +241,18 @@ class VisitTests(unittest.TestCase):
             self.assertLess(y + h, size[1])
             if cell:
                 self.assertLessEqual(abs(w * cell[0] - h * cell[1]), cell[0] // 2)
-                self.assertTrue(any(img[0:2] == (x + 1, y + 1) for img in app.scr._shown))
+                self.assertTrue(any(img[:4] == self.pet.picture for img in app.scr._shown))
             for key in ("f", "n", "s", "e", "t", "l", "v", "SPACE"):
                 app.handle_key(key)
                 app.draw()
-                # A side balloon may open the rail where its pointer crosses.
                 for side in (x, x + w - 1):
                     edge = [row[side][0] for row in app.scr.cells[y + 1:y + h - 1]]
-                    self.assertGreaterEqual(edge.count("║"), len(edge) - 1)
-                    self.assertFalse(set(edge) - set("║━○·"))
+                    self.assertEqual(set(edge), {"║"})
+        stage = self.pet.picture
         app.handle_key("ESC")
         app.draw()
         self.assertNotIn("SGT. WARHOG", app.scr.dump_text())
-        self.assertFalse(any(img[0:2] == (x + 1, y + 1) for img in app.scr._shown))
+        self.assertFalse(any(img[:4] == stage for img in app.scr._shown))
         self.assertTrue(app.engine.cmds.empty())
 
     def test_reacts_to_current_conditions_without_reading_identifiers(self):
@@ -293,7 +292,7 @@ class VisitTests(unittest.TestCase):
                     app.draw()
                     x, y, w, h = pet.bounds
                     if pixels:
-                        frames.append(next(img[4] for img in app.scr._shown if img[:2] == (x+1, y+1)))
+                        frames.append(next(img[4] for img in app.scr._shown if img[:4] == pet.picture))
                     else:
                         frames.append(app.scr.dump_text())
                     self.assertEqual(pet.bubble is None, t < sarge_view.REVEAL)
@@ -306,7 +305,7 @@ class VisitTests(unittest.TestCase):
                 self.assertIsNone(pet.bubble)
                 self.assertIsNone(pet.layout)
 
-    def test_clean_portrait_external_speech_and_footer_at_all_sizes(self):
+    def test_speech_and_picture_share_one_frame_at_all_sizes(self):
         app, pet = self.app, self.pet
         app.handle_key("O")
         self.now += 1
@@ -320,15 +319,19 @@ class VisitTests(unittest.TestCase):
                 self.assertEqual(pet.bounds, portrait)
                 x, y, w, h = portrait
                 bx, by, bw, bh = pet.bubble
-                # The last row of the balloon can cross the top of the frame.
-                self.assertTrue(bx + bw <= x or x + w <= bx or by + bh == y + 1)
+                self.assertTrue(x < bx and bx + bw < x + w)
+                self.assertTrue(y < by and by + bh < y + h)
+                px, py, pw, ph = pet.picture
+                self.assertTrue(px + pw <= bx or by + bh <= py)
                 for left, top, width, height in (portrait, pet.bubble):
                     self.assertGreaterEqual(left, 1)
                     self.assertGreaterEqual(top, 3)
                     self.assertLess(left + width, size[0])
                     self.assertLessEqual(top + height, size[1] - 3)
-                for row in app.scr.cells[y:y+h]:
-                    window = "".join(cell[0] for cell in row[x:x+w])
+                # Dialogue can mention the tin or suggest a nap. Keep
+                # labels and meters out of the picture itself.
+                for row in app.scr.cells[py:py+ph]:
+                    window = "".join(cell[0] for cell in row[px:px+pw])
                     self.assertNotRegex(window, r"Bond|Chow|Joy|Rest|Tin|Feed|Nap|F\d J\d|▰|▱")
                 for words in pet.layout[2][3]:
                     self.assertIn(words, app.scr.dump_text())
@@ -373,7 +376,9 @@ class VisitTests(unittest.TestCase):
         self.assertEqual(portrait, pet.bounds)
         x, y, w, h = first
         bx, by, bw, bh = second
-        self.assertTrue(bx + bw <= x or x + w <= bx or by + bh <= y or y + h <= by)
+        # A new sentence can grow around its centre without jumping sides.
+        self.assertEqual(y, by)
+        self.assertLessEqual(abs(2 * x + w - 2 * bx - bw), 1)
 
     def test_follow_up_uses_recent_observations_and_holds_a_readable_line(self):
         pet, app = self.pet, self.app
@@ -417,11 +422,12 @@ class VisitTests(unittest.TestCase):
             _, box, side, tip, colour, _, asleep = paint.call_args.args
             x, y, w, h = pet.bounds
             self.assertEqual(side, "above")
-            self.assertEqual(box[1] + box[3], y + 1)
+            self.assertEqual(box[1], y + 1)
+            self.assertEqual(box[1] + box[3], pet.picture[1])
             self.assertTrue(x + 1 <= tip[0] < x + w - 1 and y + 1 <= tip[1] < y + h - 1)
             self.assertEqual(colour, sarge_view.ink(pet.care.look, 0))
             self.assertFalse(asleep)
-            self.assertTrue(any(img[1] < y < img[1] + img[3] for img in app.scr._shown))
+            self.assertTrue(any(img[:4] == pet.picture for img in app.scr._shown))
             pet.press("n", self.now)
             app.draw()
             self.assertTrue(paint.call_args.args[-1])
@@ -438,6 +444,81 @@ class VisitTests(unittest.TestCase):
         high = sarge_view._head(hop["pose"], sarge_art.raster(hop, 0),
                                 stage, "above", app.scr.cell_px)
         self.assertLess(high[1], right[1])
+
+    def test_only_a_close_up_lifts_the_bubble_then_settles_without_a_jump(self):
+        for pixels in (True, False):
+            app, pet = self.app, self.pet
+            app.scr.resize((80, 24))
+            app.scr.cell_px = (10, 22) if pixels else None
+            app.scr.sixel = pixels
+            app.handle_key("O")
+            pet.care.look = 0
+            app.handle_key("l")
+            start = self.now
+            heights, widths, boxes = [], set(), set()
+            for tick in range(35):
+                self.now = start + tick / 10 + .001
+                app.draw()
+                x, y, w, h = pet.bounds
+                bx, by, bw, bh = pet.bubble
+                boxes.add(pet.bounds)
+                heights.append(by)
+                widths.add((bx, bw, bh))
+                self.assertGreaterEqual(by, 3)
+                self.assertEqual(by + bh, pet.picture[1])
+                self.assertEqual(pet.picture[1] + pet.picture[3], y + h - 1)
+                if pixels:
+                    self.assertTrue(any(image[:4] == pet.picture for image in app.scr._shown))
+            self.assertEqual(len(boxes), 1)
+            self.assertEqual(len(widths), 1)
+            self.assertEqual(heights[0], y + 1)
+            self.assertLess(heights[6], y)
+            self.assertEqual(heights[-1], heights[0])
+            self.assertEqual(heights[:7], heights[32:25:-1])
+            self.assertLessEqual(max(abs(np.diff(heights))), 1)
+            for routine in ("Far", "Hop", "Enter", "Stroll", "FieldNap", "Look"):
+                pet.say(self.now, routine, "Happy", "ear")
+                app.draw()
+                self.assertEqual(pet.bubble[1], y + 1)
+            app.handle_key("ESC")
+
+    def test_reading_the_bubble_does_not_scratch_an_ear(self):
+        app, pet = self.app, self.pet
+        app.handle_key("O")
+        self.now += 1
+        app.draw()
+        bx, by, bw, bh = pet.bubble
+        line = pet.line
+        app._handle_mouse(0, bx + bw // 2 + 1, by + bh // 2 + 1, True)
+        self.assertEqual(pet.line, line)
+        px, py, pw, ph = pet.picture
+        app._handle_mouse(0, px + pw // 2 + 1, py + ph // 2 + 1, True)
+        self.assertEqual(pet.routine, "EarScritch")
+
+    def test_pointer_softens_turns_and_never_trails_a_rising_head(self):
+        follow = sarge_view._follow
+        stage = (10, 5, 30, 12)
+        start = follow(self.pet, (17, 15), stage, 0)
+        turn = follow(self.pet, (30, 7), stage, .05)
+        self.assertTrue(start[0] < turn[0] < 30)
+        self.assertEqual(turn[1], 7)
+        down = follow(self.pet, (30, 15), stage, .1)
+        self.assertTrue(7 < down[1] < 15)
+        self.assertEqual(follow(self.pet, (30, 15), stage, 1), (30, 15))
+        self.pet.close(1)
+        self.assertIsNone(self.pet.pointer)
+
+    def test_original_lcd_ink_and_glyphs_survive_the_gestures(self):
+        for look in range(len(LOOKS)):
+            colour = sarge_view.ink(look, .5)
+            palette = sarge_art.palette(colour)
+            self.assertEqual(palette, [tuple(round(c * i / 8) for c in colour) for i in range(9)])
+            for name in ("Content", "CloseUp", "Far", "Happy", "FieldNap", "Excited", "Look"):
+                frame = sarge_view.clip(name)[0]
+                original = frame["scene"] & 15
+                if look in ACCESSORIES:
+                    original[frame["scene"] & (1 << look) != 0] = 8
+                np.testing.assert_array_equal(sarge_art.raster(frame, look, name, 0), original)
 
     def test_arrival_letters_keep_their_final_positions(self):
         app, pet = self.app, self.pet
@@ -458,7 +539,7 @@ class VisitTests(unittest.TestCase):
         for words in pet.layout[2][3]:
             self.assertIn(words, app.scr.dump_text())
 
-    def test_compact_portrait_keeps_both_eyes_snout_and_care_cues(self):
+    def test_compact_portrait_keeps_original_punctuation_and_care_cues(self):
         app, pet = self.app, self.pet
         app.scr.resize((40, 12))
         app.handle_key("O")
@@ -473,7 +554,7 @@ class VisitTests(unittest.TestCase):
         self.now += .55
         rows = picture()
         self.assertIn("♥", rows[0])
-        self.assertIn("-▐••▌-", rows[2])
+        self.assertIn("-  00", rows[2])
         app.handle_key("n")
         self.assertIn("z", picture()[0])
         self.now += .55
@@ -482,8 +563,8 @@ class VisitTests(unittest.TestCase):
             app.handle_key("l")
             rows = picture()
             if look in ACCESSORIES:
-                self.assertIn({4: "▆▆▆", 6: "✶", 7: "◊"}[look], rows[0])
-                self.assertIn("O▐••▌O", rows[2])
+                self.assertIn({4: "███", 6: "✶", 7: "◊"}[look], rows[0])
+                self.assertIn("00  O", rows[2])
 
     def test_wardrobe_preview_shows_the_whole_accessory(self):
         pet = self.pet
@@ -502,8 +583,10 @@ class VisitTests(unittest.TestCase):
         heights = []
         for current in (frame[4], frame[8]):
             scene = sarge_art.raster(current, 0)
-            heart = scene == sarge_art.HEART
+            heart = np.zeros_like(scene, dtype=bool)
+            heart[:34, 48:112] = scene[:34, 48:112] == 7
             heights.append(np.nonzero(heart)[0].min())
+            self.assertLess(np.nonzero(heart)[1].max(), 80)
             self.assertFalse(sarge_art.silhouette(scene)[heart].any())
             box = (2, 4, 30, 12)
             before = sarge_view._head(current["pose"], scene, box, "above", (10, 22))
@@ -518,11 +601,39 @@ class VisitTests(unittest.TestCase):
         flick = sarge_art.raster(frame, 0, "Content", 11)
         self.assertFalse(np.array_equal(flick[:40], still[:40]))
         np.testing.assert_array_equal(flick[40:], still[40:])
-        for tick in (1, 3):
-            step = sarge_art.raster(frame, 0, "Stroll", tick)
-            np.testing.assert_array_equal(step[:64], still[:64])
-            self.assertFalse(np.array_equal(step[64:], still[64:]))
+        for tick, step in enumerate(sarge_view.clip("Stroll")):
+            np.testing.assert_array_equal(sarge_art.raster(step, 0, "Stroll", tick),
+                                          step["scene"] & 15)
         self.assertEqual(frame.tobytes(), original)
+
+    def test_sleep_reuses_the_recorded_z_without_changing_the_pig(self):
+        for tick in (4, 12, 20, 21, 44):
+            frame = sarge_view.clip("Sleepy")[tick % 32]
+            original = frame["scene"] & 15
+            scene = sarge_art.raster(frame, 0, "Sleepy", tick)
+            np.testing.assert_array_equal(scene == 8, original == 8)
+            changed = scene != original
+            if tick == 21:
+                self.assertFalse(changed.any())
+            else:
+                self.assertTrue(changed.any())
+                nap = sarge_view.clip("FieldNap")[tick % 32]["scene"] & 15
+                self.assertTrue(np.all(nap[changed] == 4))
+
+    def test_offstage_pig_leaves_the_words_without_a_stray_pointer(self):
+        app, pet = self.app, self.pet
+        app.scr.sixel, app.scr.cell_px = True, (10, 22)
+        app.handle_key("O")
+        pet.say(self.now, "Wrap", "Content", "ear")
+        self.now += 3.05
+        app.draw()
+        self.assertIsNone(pet.pointer)
+        self.assertTrue(any(img[:4] == pet.bubble for img in app.scr._shown))
+        for words in pet.layout[2][3]:
+            self.assertIn(words, app.scr.dump_text())
+        self.now += 1.2
+        app.draw()
+        self.assertIsNotNone(pet.pointer)
 
     def test_distance_zoom_and_wrap_clip_at_the_edges(self):
         def extent(frame):
@@ -574,7 +685,7 @@ class VisitTests(unittest.TestCase):
             self.assertIn(self.pet.line, LINES[topic])
 
     def test_bundle_contains_original_faces_all_routines_and_accessories(self):
-        with np.load(sarge_view.ART) as gallery:
+        with np.load(sarge_art.ART) as gallery:
             self.assertEqual(len(gallery.files), 50)
             self.assertEqual(bytes(gallery["Excited"]["pose"][0, :6]), b"!!@00z")
             for name in gallery:

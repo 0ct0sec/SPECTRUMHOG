@@ -556,6 +556,7 @@ def scenarios():
     add("c5/LIVE", "sarge-ear", "sarge:ear")
     add("c5/LIVE", "sarge-nap", "sarge:nap")
     add("c5/LIVE", "sarge-fedora", "sarge:fedora")
+    add("c5/LIVE", "sarge-close", "sarge:close")
     add("c5/LIVE", "sarge-hunt", "sarge:care", "p")
     add("aio/LIVE", "sarge-latched", "trigger:hit", "sarge:care")
     add("aio/DATA", "sarge", "sarge:care")
@@ -693,6 +694,8 @@ def apply_step(app, step):
             elif step == "sarge:fedora":
                 app.sarge.care.look = 3
                 app.sarge.press("l", now - .55)
+            elif step == "sarge:close":
+                app.sarge.press("l", now - 1.1)
         app.sarge.arrived_at = now - .22 if step == "sarge:arrival" else None
     elif step == "offline":
         app.state.connected, app.state.error = False, "USB disconnected"

@@ -170,124 +170,150 @@ def main(argv=None, *, prog="hog", doc_root=""):
         return _main(argv, startup, prog, doc_root)
 
 
-def _main(argv, startup, prog, doc_root):
-    argv = list(sys.argv[1:] if argv is None else argv)
-    command = "python3 -m hog" if prog == "hog" else prog
+def _parser(command, doc_root):
     guide = os.path.join(doc_root, "wiki/Home.md")
     manual = os.path.join(doc_root, "docs/operator-manual.md")
     ap = argparse.ArgumentParser(
-        prog=command, description="SPECTRUMHOG for uConsole with AIO v2, C5 and AC1200 receivers",
+        prog=command,
+        usage="%(prog)s [--help] [--demo] [--radio RADIO] [options]",
+        description="SPECTRUMHOG for uConsole with AIO v2, C5 and AC1200 receivers\n\n"
+                    "Try it without a receiver\n"
+                    f"  {command} --demo\n"
+                    f"  {command} --demo --frames 12 --size 124x27 --dump /tmp/hog-frame.txt\n"
+                    f"  {command} --keys c5",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=f"Field guide      {guide}\nOperator manual  {manual}",
     )
     ap.add_argument("--version", action="version", version=f"SPECTRUMHOG {VERSION}",
                     help="print the host version and exit")
     ap.add_argument("--keys", choices=("c5", "aiov2", "aiov2-wifi", "ac1200", "mediatek"),
-                    help="print the receiver's keyboard reference as Markdown, then exit")
-    ap.add_argument("--radio", choices=["auto", "c5", "aiov2", "ac1200", "mediatek"], default="auto",
-                    help="initial receiver (auto: AIO v2, then C5, then AC1200; a detected AIO, C5 and AC1200 "
-                         "join the session and F3 switches between them; "
-                         "mediatek: explicitly enable the experimental AC1200 snapshot driver)")
-    ap.add_argument("--port", type=path_argument,
-                    help="C5 serial port; selects C5 with --radio auto, or adds it beside aiov2/mediatek")
-    startup_panel = ap.add_mutually_exclusive_group()
-    startup_panel.add_argument("--mesh", action="store_true",
-                               help="open Meshtastic messages and LoRa settings (F6)")
-    ap.add_argument("--mesh-endpoint", type=tcp_endpoint, metavar="HOST:PORT",
-                    help="Meshtastic node TCP API (default 127.0.0.1:4403). Press c in F6 to connect.")
-    startup_panel.add_argument("--elrs", action="store_true",
-                    help="open Air65 II ELRS setup and bench telemetry (F8); does not connect or transmit")
-    ap.add_argument("--elrs-transport", choices=("module-bridge", "pocket-usb"),
-                    help="ELRS connection (default: module-bridge); pocket-usb needs custom EdgeTX USB trainer firmware")
-    ap.add_argument("--elrs-port", type=path_argument, metavar="PATH",
-                    help="separate CRSF bridge or Pocket USB serial port; connect explicitly in the F8 panel")
-    ap.add_argument("--elrs-baud", type=int, choices=(115200, 400000, 420000), default=None,
-                    help="serial line coding: module-bridge 400000 (default) or 420000; pocket-usb 115200; requires --elrs-port")
-    ap.add_argument("--vtx-width", type=int, choices=(96, 192, 256), default=256,
-                    help="C5 video samples per line; 256 preserves most detail, 96 sends more rows (default: %(default)s)")
-    ap.add_argument("--video-port", type=tcp_port, metavar="PORT",
-                    help="serve fresh C5 video for Fusion Console at http://127.0.0.1:PORT/video.mjpg (requires Pillow)")
-    ap.add_argument("--badge", nargs="?", const=BADGE_PORT, type=tcp_port, metavar="PORT",
-                    help="start the Badger 2040 W display and button link over Wi-Fi "
-                         "(TCP and UDP port, default %d). You can also start it from F5. "
-                         "See Badge installation in the operator manual." % BADGE_PORT)
-    ap.add_argument("--badge-ap", type=badge_access_point, metavar="auto|off|IFACE",
-                    help="hog's own Wi-Fi network for the badge link, so that the two need no access "
-                         "point of anyone else's. auto (default): on a Wi-Fi radio that has no network, "
-                         "including an idle AC1200 until a scan, the Wi-Fi receiver or Bluetooth needs that card; "
-                         "IFACE: on that interface, which leaves its network while the link runs; off: none. "
-                         "A headless run (--frames) needs --badge and starts the network only when this "
-                         "option is given")
-    ap.add_argument("--wifi-interface", type=path_argument, metavar="IFACE",
-                    help="AC1200 interface; survey companion and switchable receiver on AIO v2/C5, standalone on ac1200; "
-                         "required exact adapter for experimental mediatek snapshots")
-    ap.add_argument("--monitor", action="store_true",
-                    help="standalone AC1200 only: take the card into monitor mode and listen continuously "
-                         "(hops 2.4/5/6 GHz, lists networks and stations; the interface must be unassociated; "
-                         "managed mode is restored on exit). An AIO v2/C5 session reaches the same views "
-                         "with F3 and needs no flag")
-    ap.add_argument("--no-wifi", action="store_true",
-                    help="leave the AC1200 out of the session: no survey companion, no switchable receiver")
-    ap.add_argument("--bluetooth", type=path_argument, metavar="hciN|off",
-                    help="Bluetooth controller for the AC1200 device list (default: the card's own; "
-                         "off disables the passive scan)")
+                    help="print the receiver's keyboard reference as Markdown and exit")
+    ap.add_argument("--list-devices", action="store_true",
+                    help="list RTL-SDR USB indices and serial numbers, then exit")
     ap.add_argument("--list-wifi", action="store_true", help="list AC1200 interfaces, drivers and USB IDs, then exit")
-    receiver = ap.add_mutually_exclusive_group()
-    receiver.add_argument("--device", type=device_index, metavar="N", help="RTL-SDR device index, starting at 0 (AIO v2 only)")
+
+    radio = ap.add_argument_group("Receiver and tuning")
+    radio.add_argument("--demo", action="store_true", help="simulate a C5 without a receiver")
+    radio.add_argument("--radio", choices=["auto", "c5", "aiov2", "ac1200", "mediatek"], default="auto",
+                       help="choose the initial receiver. By default, try AIO v2, then C5, then AC1200. "
+                            "F3 switches between receivers in the session. Choose mediatek explicitly "
+                            "for the experimental AC1200 snapshot driver.")
+    radio.add_argument("--mode", choices=list(MODE_CHOICES),
+                       help="defaults to PANO, LIVE with --frequency, or WIFI on AC1200. "
+                            "With --radio auto, WIFI selects AC1200. AIO v2 adds FM, NFM, AM, USB, LSB, "
+                            "CW, ADSB (aircraft) and TETRA (hog-tetra-rx).")
+    radio.add_argument("--frequency", type=frequency_mhz, metavar="MHz",
+                       help="tune in MHz. Required for NFM, AM, USB, LSB, CW and TETRA.")
+    radio.add_argument("--band", choices=["2.4", "5", "6", "5lo", "5hi", "fm", "air", "2m", "70cm", "ism"],
+                       help="C5 panorama ranges in MHz include 2.4 (2400-2520), 5 (5150-5910), 5lo (5150-5350), "
+                            "5hi (5470-5910). AIO v2 uses fm/air/2m/70cm/ism. AC1200 scans 2.4/5/6 GHz.")
+    radio.add_argument("--squelch", type=squelch_db, metavar="DB",
+                       help="AM/NFM, USB/LSB/CW and aircraft airband squelch, 0-40 dB (default 8). "
+                            "Use 0 for open audio.")
+    radio.add_argument("--port", type=path_argument, metavar="PATH",
+                       help="C5 serial port. Selects C5 with --radio auto, or adds it beside aiov2/mediatek.")
+    receiver = radio.add_mutually_exclusive_group()
+    receiver.add_argument("--device", type=device_index, metavar="N",
+                          help="AIO v2 RTL-SDR device index from --list-devices, starting at 0")
     receiver.add_argument("--serial", type=device_serial, metavar="SERIAL",
-                          help="exact RTL-SDR USB serial number; resolved again on reconnect (AIO v2 only)")
-    ap.add_argument("--list-devices", action="store_true", help="list RTL-SDR USB indices and serial numbers, then exit")
-    ap.add_argument("--ppm", type=frequency_correction, metavar="N",
-                    help="RTL-SDR frequency correction, -1000 to 1000 ppm (AIO v2 only; default: 0)")
-    ap.add_argument("--frequency", type=frequency_mhz, metavar="MHz",
-                    help="initial frequency in MHz; selects LIVE unless --mode is given")
-    ap.add_argument("--receiver-lat", type=receiver_latitude, metavar="DEG",
-                    help="receiver latitude for aircraft range/bearing; requires --receiver-lon (AIO v2 only)")
-    ap.add_argument("--receiver-lon", type=receiver_longitude, metavar="DEG",
-                    help="receiver longitude for aircraft range/bearing; requires --receiver-lat (AIO v2 only)")
-    gps = ap.add_mutually_exclusive_group()
+                          help="select the AIO v2 by exact USB serial number instead of --device. "
+                               "The serial is resolved again on reconnect.")
+    radio.add_argument("--ppm", type=frequency_correction, metavar="N",
+                       help="AIO v2 frequency correction, -1000 to 1000 ppm (default 0)")
+
+    display = ap.add_argument_group("Display and headless runs")
+    display.add_argument("--theme", choices=theme.NAMES,
+                         help="starting theme for this run (default last saved or %s). F9 still saves your choice."
+                              % theme.DEFAULT)
+    display.add_argument("--fps", type=frame_rate, default=12.0, help="UI frames per second (default %(default)s)")
+    display.add_argument("--frames", type=positive_int, metavar="N",
+                         help="draw N frames without a terminal, then exit (N > 0). Use --dump to save the last frame.")
+    display.add_argument("--size", type=terminal_size, metavar="WxH",
+                         help="headless terminal size in columns and rows (minimum 40x12)")
+    display.add_argument("--dump", type=path_argument, metavar="FILE", help="write the last frame as text on exit")
+
+    aircraft = ap.add_argument_group("AIO v2 aircraft and GPS")
+    aircraft.add_argument("--aircraft-source", choices=(*aircraft_sources.SOURCES, "all"),
+                          help="hold one source or scan all for this run (7 or --mode ADSB)")
+    aircraft.add_argument("--aircraft-dwell", type=int, choices=aircraft_sources.DWELL_SECONDS,
+                          help="seconds per source with --aircraft-source all (default %d)"
+                               % aircraft_sources.DEFAULT_DWELL_S)
+    aircraft.add_argument("--aircraft-log", type=path_argument, metavar="FILE",
+                          help="append one JSON line per aircraft sighting when it leaves the live list")
+    aircraft.add_argument("--airband", type=frequency_mhz, metavar="MHz",
+                          help="press L in aircraft mode to listen on this AM channel, 29.05-1740 MHz (default 121.5)")
+    aircraft.add_argument("--airband-channels", type=path_argument, metavar="FILE",
+                          help="JSON list of named AM channels (default user config or bundled Krakow list)")
+    aircraft.add_argument("--receiver-lat", type=receiver_latitude, metavar="DEG",
+                          help="latitude for aircraft range and bearing (requires --receiver-lon)")
+    aircraft.add_argument("--receiver-lon", type=receiver_longitude, metavar="DEG",
+                          help="longitude for aircraft range and bearing (requires --receiver-lat)")
+    gps = aircraft.add_mutually_exclusive_group()
     gps.add_argument("--gpsd", type=tcp_endpoint, metavar="HOST:PORT",
-                     help="GPS service for aircraft views and capture positions (AIO v2; default: 127.0.0.1:2947; "
-                          "manual coordinates override aircraft views only)")
-    gps.add_argument("--no-gps", action="store_true",
-                     help="disable gpsd for aircraft views and capture positions (AIO v2)")
-    ap.add_argument("--demo", action="store_true", help="synthetic radio, no hardware")
-    ap.add_argument("--frames", type=positive_int, metavar="N", help="draw N frames without a terminal, then exit (N > 0)")
-    ap.add_argument("--dump", type=path_argument, help="write the last frame as text")
-    ap.add_argument("--size", type=terminal_size, metavar="WxH", help="terminal size WxH, for a headless run (minimum: 40x12)")
-    ap.add_argument("--fps", type=frame_rate, default=12.0, help="UI frames per second (default: %(default)s)")
-    ap.add_argument("--theme", choices=theme.NAMES,
-                    help="starting theme for this run (default: last saved or %s). F9 still saves your choice."
-                         % theme.DEFAULT)
-    ap.add_argument("--mode", choices=list(MODE_CHOICES),
-                    help="initial mode; WIFI selects AC1200; AIO v2: FM, NFM/AM, USB/LSB/CW, ADSB (aircraft), TETRA (hog-tetra-rx); "
-                         "default: PANO, LIVE with --frequency, or WIFI on AC1200")
-    ap.add_argument("--squelch", type=squelch_db, metavar="DB",
-                    help="AM/NFM, USB/LSB/CW and aircraft airband squelch threshold, 0-40 dB; "
-                         "0 opens audio (default: 8)")
-    ap.add_argument("--airband", type=frequency_mhz, metavar="MHz",
-                    help="aircraft-mode listening channel, AM voice 29.05-1740 MHz, opened with L "
-                         "(AIO v2 only; default: 121.5)")
-    ap.add_argument("--airband-channels", type=path_argument, metavar="FILE",
-                    help="JSON list of named AM listening channels (AIO v2; default: user config or bundled Krakow list)")
-    ap.add_argument("--aircraft-source", choices=(*aircraft_sources.SOURCES, "all"),
-                    help="hold one AIO aircraft source or scan all for this run (7 or --mode ADSB)")
-    ap.add_argument("--aircraft-dwell", type=int, choices=aircraft_sources.DWELL_SECONDS,
-                    help="seconds per source with --aircraft-source all (default %d)"
-                         % aircraft_sources.DEFAULT_DWELL_S)
-    ap.add_argument("--aircraft-log", type=path_argument, metavar="FILE",
-                    help="append one JSON line per aircraft sighting when it leaves the live list (AIO v2)")
-    ap.add_argument("--band", choices=["2.4", "5", "6", "5lo", "5hi", "fm", "air", "2m", "70cm", "ism"],
-                    help="panorama MHz: C5 2.4 (2400-2520), 5 (5150-5910), 5lo (5150-5350), 5hi (5470-5910); "
-                         "AIO v2 fm/air/2m/70cm/ism; AC1200 scan band 2.4/5/6")
-    ap.add_argument("--survey", action="store_true", help="Wi-Fi survey at start; enables the AC1200 companion on AIO v2, legacy C5 labels its panorama")
-    ap.add_argument("--survey-band", choices=["all", "2.4", "5", "6"], default="all",
-                    help="passive survey band (default: %(default)s)")
-    ap.add_argument("--survey-dwell", type=survey_dwell, default=120, metavar="MS",
-                    help="passive dwell per channel, 20-1500 ms (AC1200: sets the monitor hop; its scans are timed by the driver, "
-                         "which does not use it; default: %(default)s)")
-    ap.add_argument("--survey-channel", type=int, default=0, metavar="N",
-                    help="one Wi-Fi channel; select a survey band (6 GHz: AC1200 only; 0: all)")
+                     help="GPS service for aircraft views and capture positions (default 127.0.0.1:2947). "
+                          "Manual coordinates override aircraft views only.")
+    gps.add_argument("--no-gps", action="store_true", help="disable gpsd for aircraft views and capture positions")
+
+    wifi = ap.add_argument_group("Wi-Fi surveys and Bluetooth")
+    wifi.add_argument("--wifi-interface", type=path_argument, metavar="IFACE",
+                      help="name the AC1200 to use alone or alongside AIO v2/C5. "
+                           "Required for experimental mediatek snapshots.")
+    wifi.add_argument("--monitor", action="store_true",
+                      help="listen continuously on a standalone AC1200. The card must be unassociated. "
+                           "Monitor mode hops 2.4/5/6 GHz and lists networks and stations. "
+                           "Managed mode returns on exit. On AIO v2/C5 use F3 instead.")
+    wifi.add_argument("--no-wifi", action="store_true", help="leave AC1200 out of the session")
+    wifi.add_argument("--bluetooth", type=path_argument, metavar="hciN|off",
+                      help="use the AC1200's own controller (default), name one or use off to disable passive scanning")
+    wifi.add_argument("--survey", action="store_true",
+                      help="run a Wi-Fi survey at startup. AIO v2 uses the AC1200. Legacy C5 labels its panorama.")
+    wifi.add_argument("--survey-band", choices=["all", "2.4", "5", "6"], default="all",
+                      help="passive survey band in GHz (default %(default)s)")
+    wifi.add_argument("--survey-dwell", type=survey_dwell, default=120, metavar="MS",
+                      help="passive dwell per channel, 20-1500 ms (default %(default)s). On AC1200 this sets the "
+                           "monitor hop interval. The driver times scans independently.")
+    wifi.add_argument("--survey-channel", type=int, default=0, metavar="N",
+                      help="select one channel with --survey-band (6 GHz on AC1200 only). Use 0 for all channels.")
+
+    video = ap.add_argument_group("C5 video")
+    video.add_argument("--vtx-width", type=int, choices=(96, 192, 256), default=256,
+                       help="samples per line (default %(default)s). 256 preserves most detail. 96 sends more rows.")
+    video.add_argument("--video-port", type=tcp_port, metavar="PORT",
+                       help="serve fresh video for Fusion Console at http://127.0.0.1:PORT/video.mjpg "
+                            "(requires Pillow)")
+
+    badge = ap.add_argument_group("Badger 2040 W (F5)")
+    badge.add_argument("--badge", nargs="?", const=BADGE_PORT, type=tcp_port, metavar="PORT",
+                       help="start the display and button link over Wi-Fi (TCP and UDP port, default %d). "
+                            "See Badge installation in the operator manual." % BADGE_PORT)
+    badge.add_argument("--badge-ap", type=badge_access_point, metavar="auto|off|IFACE",
+                       help="host a Wi-Fi network for the badge. Auto uses an idle radio and yields the AC1200 "
+                            "to scans, listening or Bluetooth. A named interface leaves its network while the "
+                            "link runs. Defaults to auto in the terminal and off with --frames. "
+                            "With --frames, --badge-ap requires --badge.")
+
+    panels = ap.add_argument_group("Meshtastic (F6) and ELRS (F8)", "Only one panel can open at startup.")
+    startup_panel = panels.add_mutually_exclusive_group()
+    startup_panel.add_argument("--mesh", action="store_true", help="open Meshtastic messages and LoRa settings")
+    startup_panel.add_argument("--elrs", action="store_true",
+                               help="open Air65 II ELRS setup and bench telemetry without connecting or transmitting")
+    panels.add_argument("--mesh-endpoint", type=tcp_endpoint, metavar="HOST:PORT",
+                        help="Meshtastic node TCP API (default 127.0.0.1:4403). Press c in F6 to connect.")
+    panels.add_argument("--elrs-transport", choices=("module-bridge", "pocket-usb"),
+                        help="ELRS connection (default module-bridge). "
+                             "Pocket USB needs custom EdgeTX USB trainer firmware.")
+    panels.add_argument("--elrs-port", type=path_argument, metavar="PATH",
+                        help="separate CRSF bridge or Pocket USB serial port. Connect explicitly in F8.")
+    panels.add_argument("--elrs-baud", type=int, choices=(115200, 400000, 420000), default=None,
+                        help="module-bridge uses 400000 (default) or 420000. Pocket USB uses 115200. "
+                             "Requires --elrs-port.")
+    return ap
+
+
+def _main(argv, startup, prog, doc_root):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    command = "python3 -m hog" if prog == "hog" else prog
+    ap = _parser(command, doc_root)
     a = ap.parse_args(argv)
     if a.keys:
         # Reject explicit operational options even when they equal defaults.
@@ -296,7 +322,7 @@ def _main(argv, startup, prog, doc_root):
         conflicts = [value.split("=", 1)[0] for value in argv
                      if value.startswith("--") and not "--keys".startswith(value.split("=", 1)[0])]
         if conflicts:
-            ap.error("--keys cannot be used with %s" % conflicts[0])
+            ap.error("--keys cannot be used with %s" % ", ".join(dict.fromkeys(conflicts)))
         from .key_reference import markdown
         print(markdown(a.keys, command=command), end="")
         return 0
@@ -343,9 +369,9 @@ def _main(argv, startup, prog, doc_root):
                      ("--survey", a.survey), ("--survey-band", a.survey_band != "all"),
                      ("--survey-dwell", a.survey_dwell != 120), ("--survey-channel", a.survey_channel != 0),
                      ("--fps", a.fps != 12.0))
-        for option, supplied in conflicts:
-            if supplied:
-                ap.error("%s cannot be used with %s" % (listing, option))
+        incompatible = [option for option, supplied in conflicts if supplied]
+        if incompatible:
+            ap.error("%s cannot be used with %s" % (listing, ", ".join(incompatible)))
         if a.list_wifi:
             from .ac1200 import list_devices as list_wifi_devices
             try:

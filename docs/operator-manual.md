@@ -2602,7 +2602,9 @@ On a short screen without an audio plot, look just above the bottom border
 for any pause and tuning keys missing from the bar. On a narrow screen the
 receiver's current measurement takes priority over its firmware version.
 The mode and operating state keep their places in the title as extra details
-drop away.
+drop away. If the receiver disconnects with a spectrum still on screen,
+**OFFLINE** marks the retained trace. The peak belongs to that trace.
+The old sweep and frame rates disappear while the link is down.
 
 ### C5 Bluetooth LE table
 
@@ -3666,6 +3668,9 @@ The demo uses the C5 profile. Use the offline audit for the other receivers.
 5. At 40×12 compare `c5/BLE` and `c5/BLE+page`. Down moves from rows 1–3
    to 4–6. The header and channel line both show 2402 MHz. At 80×24
    check the last channel and age beside each packet count.
+6. In `aio/LIVE+offline` and `c5/PANO+offline`, check for OFFLINE and
+   the retained peak. The status line should show the disconnect error
+   without a frame or sweep rate.
 
 ### Logo and About
 

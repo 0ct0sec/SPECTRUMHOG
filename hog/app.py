@@ -2555,6 +2555,14 @@ class App(WorkspaceViews):
             details.append("%d sig" % len(self.signals))
         if profile.key == "mediatek" and mode in ("PANO", "LIVE"):
             details.append(self._lora_text(lora_summary))
+        # A dropped link can leave the last sweep or trace on screen. Keep
+        # review context, but do not present old telemetry as current.
+        offline_trace = not connected and spec is not None and mode in ("PANO", "LIVE", "WIFI")
+        if offline_trace:
+            # Review captions separate the optional position or time offset
+            # with two spaces. Drop that tail before losing PRE-HIT or TRIGGERED.
+            details = right.split("  ") if paused or trigger_db is not None else ["last trace"]
+            right = "OFFLINE"
         # Reserve a complete mode and operating state before repeating the
         # header frequency or adding the running sweep/trace count.
         compact_title = {"PANO": "PANORAMA", "WIFI": "WI-FI" if list_view else "WI-FI SURVEY",
@@ -2579,7 +2587,8 @@ class App(WorkspaceViews):
                 activity = "SWEEP %d" % pano_rows
             elif mode == "LIVE":
                 activity = "TRACE %d" % live_rows
-        widgets.draw_receiver_frame(scr, frame_title, right, activity, paused or trigger_db is not None)
+        widgets.draw_receiver_frame(scr, frame_title, right, activity,
+                                    paused or trigger_db is not None or offline_trace)
         ix, iy, iw, ih = 1, 2, scr.w - 2, scr.h - 5
         if list_view and mode == "BLE":
             self._wf_pending = self._wf_pending_time = None
@@ -2737,6 +2746,8 @@ class App(WorkspaceViews):
             if len(source) > room:
                 source = source.partition(" on ")[0]
             left = join_fit([source, fw], room, sep=" │ ")
+        elif offline_trace:
+            rightbar = ""
         if profile.key == "ac1200":
             left = (device or "AC1200") if connected else (err or "connecting to AC1200...")
             rightbar = ("passive Bluetooth LE | controller RSSI (dBm)" if mode == "BLE"

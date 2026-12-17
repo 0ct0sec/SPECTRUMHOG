@@ -24,7 +24,8 @@ Each frame is also saved as plain text so a finding can be read in place.
 
 A scenario is PROFILE/MODE[/VIEW][+TAG]; --list prints them with their steps.
 A step is a key name (f, ENTER, PGDN), open:PANEL, say:TEXT or badge:STATE
-(a running badge link from a fixture: on, late or none). The report names a
+(a running badge link from a fixture: on, late or none). Use offline to
+drop the fixture link while keeping its last trace. The report names a
 frame SCENARIO@WIDTHxHEIGHT.
 
 A clip or an overdraw is evidence, not a verdict. Names and SSIDs in the last
@@ -510,6 +511,8 @@ def scenarios():
     for kind in MAIN:
         add(kind)
         add(kind, "toast", "say:" + NOTICE)
+        if kind.endswith(("/PANO", "/LIVE")):
+            add(kind, "offline", "offline")
         if kind.endswith("/LIVE"):
             add(kind, "trigger", "!")
             add(kind, "armed", "trigger:armed")
@@ -626,6 +629,8 @@ def apply_step(app, step):
                 s.live_history.append(LiveFrame(latest.db - 12 - 5 * np.sin(age), measurement))
             s.live_history.append(latest)
             s.live_rows = len(s.live_history)
+    elif step == "offline":
+        app.state.connected, app.state.error = False, "USB disconnected"
     elif step.startswith("open:"):
         app.open_overlay(step[5:])
     elif step.startswith("badge:"):

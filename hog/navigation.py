@@ -226,6 +226,16 @@ class FeatureMenu(widgets.Overlay):
         self._painted_screen = scr
 
 
+_SEARCH_ALIASES = {"wi-fi": "wifi", "ads-b": "adsb", "i/q": "iq",
+                   "ble": "bluetooth le", "bluetooth": "ble"}
+_ALIAS_WORD = re.compile(r"\b(?:" + "|".join(map(re.escape, _SEARCH_ALIASES)) + r")\b")
+
+
+def _search_text(text):
+    """Keep the printed spelling and index common radio abbreviations beside it."""
+    return _ALIAS_WORD.sub(lambda match: match[0] + " " + _SEARCH_ALIASES[match[0]], text.casefold())
+
+
 class FeatureSearch(FeatureMenu):
     """Filter the same rendered actions, without changing the browser's group."""
     limit = 64
@@ -255,8 +265,9 @@ class FeatureSearch(FeatureMenu):
         self.invalidate_pointer()
         # A word prefix lets "freq" find "frequency" without "log" running
         # into "analog" or "gain" into "scan again". Treat punctuation literally.
-        terms = [re.compile(r"(?<!\w)" + re.escape(word))
-                 for word in query.casefold().replace("wi-fi", "wifi").split()]
+        # Keep "wi fi" together so unrelated words like "with filter" do not match.
+        words = re.sub(r"\b(?:wi +fi|ads +b|i +q)\b", lambda m: m[0].replace(" ", ""), query.casefold())
+        terms = [re.compile(r"(?<!\w)" + re.escape(word)) for word in words.split()]
         shortcut = query.strip()
         # Prefer exact shortcuts, then names, then explanations. Keep menu
         # order within each rank. In particular g and G are different keys.
@@ -264,8 +275,8 @@ class FeatureSearch(FeatureMenu):
         self._workflows = {}
         for group, items in self.groups:
             for action in items:
-                name = (group + " " + action.label).casefold().replace("wi-fi", "wifi")
-                text = name + " " + action.detail.casefold().replace("wi-fi", "wifi")
+                name = _search_text(group + " " + action.label)
+                text = name + " " + _search_text(action.detail)
                 keys = self._shortcuts[action.identity]
                 if shortcut in keys or (len(shortcut) > 1 and shortcut.upper() in keys):
                     rank = 0

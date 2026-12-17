@@ -60,6 +60,37 @@ class FeatureSearchTests(unittest.TestCase):
         self.type_query(app, "wifi")
         self.assertTrue(app.overlay.actions)
 
+    def test_radio_spellings_find_the_same_visible_actions_and_keep_their_labels(self):
+        for profile, mode, label, queries in (
+            (AIOV2_PROFILE, "LIVE", "Aircraft / ADS-B", ("ADS-B", "adsb", "ads b")),
+            (C5_PROFILE, "LIVE", "Capture I/Q", ("I/Q", "iq", "i q")),
+            (C5_PROFILE, "LIVE", "Run Wi-Fi survey", ("Wi-Fi", "wifi", "wi  fi")),
+            (C5_PROFILE, "LIVE", "BLE advertising", ("BLE", "bluetooth", "Bluetooth LE")),
+            (AC1200_PROFILE, "WIFI", "Bluetooth LE devices", ("Bluetooth LE", "ble")),
+        ):
+            app = self.app(profile, mode)
+            app.handle_key("F7")
+            for query in queries:
+                with self.subTest(profile=profile.key, query=query):
+                    self.type_query(app, query)
+                    self.assertEqual(app.overlay.action.label, label)
+                    app.draw()
+                    self.assertIn(label, app.scr.dump_text())
+                    self.assertEqual(app.overlay.query, query)
+                    self.assertTrue(app.engine.cmds.empty())
+
+    def test_radio_aliases_stay_scoped_to_the_current_receiver(self):
+        app = self.app(AIOV2_PROFILE)
+        app.handle_key("F7")
+        for query in ("ble", "bluetooth", "wi fi"):
+            self.type_query(app, query)
+            self.assertFalse(app.overlay.actions, query)
+        app = self.app(AC1200_PROFILE, "BLE")
+        app.handle_key("F7")
+        self.type_query(app, "ble scan")
+        self.assertEqual(app.overlay.action.label, "Restart Bluetooth scan")
+        self.assertTrue(app.engine.cmds.empty())
+
     def test_query_text_and_aliases_find_but_do_not_execute_shortcuts(self):
         app = self.app(AIOV2_PROFILE, "FM")
         app._keybuf = b"\x1b[18~"
@@ -188,7 +219,7 @@ class FeatureSearchTests(unittest.TestCase):
         app.handle_key("/")
         menu = app.panel
         app.handle_key("F7")
-        self.type_query(app, "capture")
+        self.type_query(app, "capture iq")
         app.handle_key("ENTER")
         self.assertTrue(menu.closed)
         self.assertEqual(app.overlay_kind, "capture")

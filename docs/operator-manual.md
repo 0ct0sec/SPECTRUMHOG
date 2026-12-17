@@ -2635,6 +2635,10 @@ You can still read the Wi-Fi and BLE tables. The Wi-Fi monitor hides its
 activity plot while offline. A separate Bluetooth controller can keep
 listening.
 
+In Wi-Fi and Bluetooth tables, `…` marks a shortened name. Widen the
+terminal to see more of it. The selection stays on the same row when
+you resize.
+
 ### C5 Bluetooth LE table
 
 Press `4` on the C5. The header follows the advertising channel. Left and
@@ -2888,11 +2892,10 @@ Run the host suites from the repository root; neither opens a receiver:
 ```
 
 `tools/ui_audit.py` draws every view and panel of each receiver from fixture
-state at eight terminal sizes, about 2,900 frames in a minute, and opens no
+state at eight terminal sizes, about 4,000 frames, and opens no
 receiver either. It reports, per call site, text that a width limit or the
 screen edge cut and text drawn over other text, and saves each frame as plain
-text. Names and SSIDs that end at the border are expected; fields joined by
-` | ` are not, and the summary counts those separately.
+text. The summary counts cuts to fields joined by ` | ` separately.
 
 ```
 /usr/bin/python3 tools/ui_audit.py                         # frames and report.txt in a new temp dir
@@ -3692,8 +3695,9 @@ The demo uses the C5 profile. Use the offline audit for the other receivers.
 4. In the audit frames, check `aio/PANO` for the whole PANORAMA title
    and sweep rate, `aio/FM` for tuning and pause hints, and `ac/WIFI+features`
    for at least three action rows. Check `aio/LIVE+find` for the selected
-   result, its group and its main-view shortcut. Long names can still
-   end at their column boundary.
+   result, its group and its main-view shortcut. Compare `acm/WIFI` and
+   `ac/BLE` at 40 and 124 columns. Long names should end in `…` until
+   the full name fits.
 5. At 40×12 compare `c5/BLE` and `c5/BLE+page`. Down moves from rows 1–3
    to 4–6. The header and channel line both show 2402 MHz. At 80×24
    check the last channel and age beside each packet count.

@@ -33,8 +33,13 @@ class RecorderTests(unittest.TestCase):
             scr.put(2, 2, "Tab handshakes", maxw=7)
             scr.put(15, 3, "past the edge   ")
 
-        events = self.events(draw)
-
+        scr = screen()
+        with ui_audit.Recorder() as recorder, recorder.frame("cut"):
+            draw(scr)
+        events = recorder.events["cut"]
+        _, report = ui_audit.report(recorder)
+        self.assertIn("== clip test_ui_audit_tool.py", report)
+        self.assertIn("'Tab handshakes' -> 'Tab han'", report)
         self.assertEqual([(kind, detail) for kind, _site, detail in events],
                          [("clip", ("Tab handshakes", "Tab han")), ("clip", ("past the edge   ", "past "))])
         self.assertRegex(events[0][1], r"^test_ui_audit_tool\.py:\d+ draw$")
@@ -122,7 +127,8 @@ class CommandTests(unittest.TestCase):
         self.assertIn("WI-FI STATIONS", stations)
         self.assertIn("crash 0", printed)
         self.assertIn("clause text cut: 0", report)
-        self.assertIn("== clip workspace_views.py", report)
+        self.assertIn("clip 0,", report)
+        self.assertIn("…", stations)
         self.assertIn("contrast", report)
 
     def test_list_and_bad_arguments_draw_nothing(self):

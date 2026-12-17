@@ -27,7 +27,7 @@ from .aircraft_voice import ListenTarget
 from .aircraft_watch import Watchlist
 from .bluetooth import quiet_seconds as bluetooth_quiet_seconds
 from .wifi_monitor import bad_checksum_text
-from .workspace_views import WorkspaceViews, age_text, bw_colours, fit_clauses, join_fit
+from .workspace_views import WorkspaceViews, age_text, bw_colours, ellipsize, fit_clauses, join_fit, table_field
 from .engine import (AUDIO_MODES, BLE_ADV, Engine, SIDEBAND_MODES, State, VOICE_MAX_MHZ, VOICE_MIN_MHZ,
                      VOICE_MODES, WIFI24, ble_default_gain, continuous_params, rx_tunable, voice_tune_error, voice_tune_ok)
 from .proto import clean_text
@@ -1069,13 +1069,13 @@ class App(WorkspaceViews):
             return
         if body_width >= 55:
             lines = ["%-17s %6s %5s %4s  %s" % ("BSSID", "MHz", "dBm", "BW", "SSID")]
-            lines += ["%-17s %6d %5d %4s  %s" % (
-                a[0], a[1], a[2], "--" if actions.native_wifi(self.state.profile, self.state.wifi_enabled) and not a[3] else a[3], a[4])
-                      for a in self.panel.items]
+            native = actions.native_wifi(self.state.profile, self.state.wifi_enabled)
+            lines += ["%-17s %6d %5d %4s  %s" % (a[0], a[1], a[2], "--" if native and not a[3] else a[3],
+                                                a[4] or "(hidden)") for a in self.panel.items]
         else:
             lines = [" MHz  dBm SSID"]
             lines += ["%4d %4d %s" % (a[1], a[2], a[4] or "(hidden)") for a in self.panel.items]
-        self.overlay.lines = lines
+        self.overlay.lines = [ellipsize(line, body_width) for line in lines]
 
     def _refresh_signal_overlay(self):
         """Reflow the frozen selection list; each carrier keeps exactly one row."""
@@ -3192,9 +3192,7 @@ class App(WorkspaceViews):
         for i, d in enumerate(rows[first:end]):
             age = now - d.get("last", now)
             fg = theme.WHITE if age < 2 else theme.TEXT if age < 10 else theme.DIM
-            name = clean_text(d.get("name", ""), 31) or "—"
-            if len(name) > name_width:
-                name = name[:name_width - 1] + "…"
+            name = table_field(d.get("name", ""), name_width) or "—"
             level = "%.1f" % d.get("rssi", 0)
             if counted:
                 count = count_text(d.get("count", 0), 5)
@@ -3202,7 +3200,7 @@ class App(WorkspaceViews):
                 elapsed = age_text(age) if "last" in d else "--"
             if wide:
                 line = fmt % (d["addr"], d.get("type", ""), level, count, count_text(d.get("crc_ok", 0), 4),
-                              last_channel, elapsed, clean_text(d.get("vendor", ""), 10), name)
+                              last_channel, elapsed, table_field(d.get("vendor", ""), 10), name)
             elif counted:
                 line = fmt % (d["addr"], level, count, last_channel, elapsed, name)
             else:

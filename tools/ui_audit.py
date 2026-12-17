@@ -456,14 +456,18 @@ def make(kind, size):
         s.data_running = True
         if "ais" in views:
             s.centre_mhz, s.paused, s.data_running = 162, True, False
-            s.data_reports = tuple(("12:34:%02d" % (56 - i // 2),
-                                    "AIS %s  123456789  type 1  48.00000,-3.00000  12.3 kn  COG 45.6 deg"
-                                    % "AB"[i % 2]) for i in range(32))
+            aid = "AIS A  123456789  type 21  navigation aid  TEST HARBOUR CHANNEL EAST  -1.00000,2.00000"
+            s.data_reports = (("12:34:56", aid),) + tuple(
+                ("12:34:%02d" % (56 - i // 2),
+                 "AIS %s  123456789  type 1  48.00000,-3.00000  12.3 kn  COG 45.6 deg" % "AB"[i % 2])
+                for i in range(1, 32))
         elif "sensors" in views:
             s.centre_mhz, s.data_running = 433.919654, False
             s.error = s.data_error = "Missing rtl_433. Install rtl-433 for weather sensors"
         else:
-            s.data_reports = (("12:34:56", "AX.25  N0CALL-1>APRS,WIDE1-1  49.05833N 72.02917W Test station"),
+            s.data_reports = (("12:34:56", "AX.25  N0CALL-1>T4SQPP-2,WIDE1-1  Mic-E 44.51667N 112.12900W "
+                                           "20 kn course 251 deg In Service"),
+                              ("12:34:52", "AX.25  N0CALL-1>APRS,WIDE1-1  49.05833N 72.02917W Test station"),
                               ("12:34:49", "AX.25  N0CALL-2>APRS  >Weather station online"))
         s.data_count = len(s.data_reports)
     if mode == "TETRA":

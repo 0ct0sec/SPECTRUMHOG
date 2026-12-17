@@ -59,16 +59,66 @@ def _frame(bits):
     return np.packbits(wire[:-16], bitorder="little").tobytes()
 
 
+class _SymbolClock:
+    """Follow Bell 202 tone changes when a packet outlasts a fixed phase."""
+
+    def __init__(self, step):
+        self.step = step
+        self.phase = 0.0
+        self.previous = self.level = False
+
+    def process(self, samples):
+        bits, offsets = bytearray(), []
+        phase, previous, level = self.phase, self.previous, self.level
+        # Phase runs from -half a symbol to +half, with zero at the
+        # expected transition. Correct a quarter of the error at each
+        # edge to follow drift without chasing individual noisy crossings.
+        half = self.step / 2
+        for i, high in enumerate((samples > 0).tolist()):
+            if high != previous:
+                phase *= 0.75
+                previous = high
+            phase += 1
+            if phase >= half:
+                phase -= self.step
+                bits.append(high == level)
+                offsets.append(i)
+                level = high
+        self.phase, self.previous, self.level = phase, previous, level
+        return bits, offsets
+
+
 class _HDLC:
     """Try each sampling phase. Merge only copies of the same closing flag."""
 
-    def __init__(self, step, thresholds):
+    def __init__(self, step, thresholds, *, track_clock=False):
         self.step = step
         self.thresholds = thresholds
+        self.clock = _SymbolClock(step) if track_clock else None
         self.previous = np.zeros(step, np.float32)
         self.tails = {}
         self.count = 0
         self.last = None
+
+    def _frames(self, key, bits, offsets):
+        tail = self.tails.get(key, b"")
+        data = tail + bits
+        start = data.find(_FLAG)
+        while start >= 0:
+            end = data.find(_FLAG, start + 8)
+            if end < 0:
+                break
+            packet = _frame(data[start + 8:end])
+            if packet:
+                # The last bit of the closing flag always falls in this
+                # read, even when the clock moved or the flag straddled it.
+                yield self.count + offsets[end + 7 - len(tail)], packet
+            start = end
+        # Only a final flag and its unfinished frame can carry over.
+        if start < 0 or len(data) - start > _MAX_BITS + 15:
+            self.tails[key] = data[-7:]
+        else:
+            self.tails[key] = data[start:]
 
     def process(self, samples):
         step = self.step
@@ -81,24 +131,10 @@ class _HDLC:
             bits = high[step:] == high[:-step]
             for phase in range(step):
                 first = (phase - self.count) % step
-                key = (threshold, phase)
-                tail = self.tails.get(key, b"")
-                data = tail + bits[first::step].tobytes()
-                start = data.find(_FLAG)
-                while start >= 0:
-                    end = data.find(_FLAG, start + 8)
-                    if end < 0:
-                        break
-                    packet = _frame(data[start + 8:end])
-                    if packet:
-                        at = self.count + first + (end - len(tail)) * step
-                        found.append((at, packet))
-                    start = end
-                # Only a final flag and its unfinished frame can carry over.
-                if start < 0 or len(data) - start > _MAX_BITS + 15:
-                    self.tails[key] = data[-7:]
-                else:
-                    self.tails[key] = data[start:]
+                offsets = range(first, len(samples), step)
+                found.extend(self._frames((threshold, phase), bits[first::step].tobytes(), offsets))
+        if self.clock:
+            found.extend(self._frames(None, *self.clock.process(samples)))
         self.count += len(samples)
         packets_out = []
         for at, packet in sorted(found):
@@ -125,7 +161,7 @@ class _Channel:
                 kernel = np.exp(2j * np.pi * hz / 48000 * np.arange(40))
                 self.tones.append(fm._Decimator((kernel - kernel.mean()).astype(np.complex64),
                                                 5, np.float32))
-            self.hdlc = _HDLC(8, (0,))
+            self.hdlc = _HDLC(8, (0,), track_clock=True)
         else:
             self.tones = None
             self.smooth = fm._Decimator(np.ones(3, np.float32) / 3, 1, np.float32)

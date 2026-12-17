@@ -260,11 +260,12 @@ class ToolTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.icon, self.app, self.art = self.folder / "icon.png", self.folder / "app.py", self.folder / "logo.png"
+        self.svg = self.folder / "logo.svg"
         self.app.write_text("before\n" + make_logo.BEGIN + "LOGO_SIZE = (1, 1)\nLOGO = unhexlify(\n)\n" + make_logo.END
                             + "after\n")
         self.art.write_bytes(logo.ART.read_bytes())
         for patched in (patch.object(make_logo, "ICON", self.icon), patch.object(make_logo, "APP", self.app),
-                        patch.object(logo, "ART", self.art)):
+                        patch.object(make_logo, "SVG", self.svg), patch.object(logo, "ART", self.art)):
             patched.start()
             self.addCleanup(patched.stop)
         self.addCleanup(self.forget)                                       # after the paths are the real ones again
@@ -281,6 +282,7 @@ class ToolTests(unittest.TestCase):
 
     def test_the_files_in_the_repository_are_the_ones_the_tool_writes(self):
         for patched in (patch.object(make_logo, "ICON", make_logo.ROOT / "badger" / "icon-spectrumhog.png"),
+                        patch.object(make_logo, "SVG", make_logo.ROOT / "docs" / "logo.svg"),
                         patch.object(make_logo, "APP", make_logo.ROOT / "badger" / "spectrumhog.py")):
             patched.start()
             self.addCleanup(patched.stop)
@@ -290,6 +292,25 @@ class ToolTests(unittest.TestCase):
         status, said = self.run_tool("--check")
         self.assertEqual(status, 0)
         self.assertIn("match the picture", said)
+
+    def test_guide_outlines_keep_holes_and_diagonal_contacts(self):
+        ring = np.array([[1, 1, 1], [1, 0, 1], [1, 1, 1]], dtype=bool)
+        self.assertEqual(list(make_logo.outlines(ring)), ["M0 0h3v3h-3z", "M2 1h-1v1h1z"])
+        diagonal = np.eye(2, dtype=bool)
+        self.assertEqual(list(make_logo.outlines(diagonal)), ["M0 0h1v1h1v1h-1v-1h-1z"])
+
+    def test_check_reports_a_missing_or_stale_guide_logo_without_rewriting_it(self):
+        self.assertIn(str(self.svg), self.run_tool("--check")[1])
+        self.assertFalse(self.svg.exists())
+        self.assertEqual(self.run_tool()[0], 0)
+        self.assertEqual(self.svg.read_text(encoding="utf-8"), make_logo.guide_svg())
+        self.svg.write_text("<svg/>")
+        status, said = self.run_tool("--check")
+        self.assertEqual(status, 1)
+        self.assertIn(str(self.svg), said)
+        self.assertNotIn(str(self.icon), said)
+        self.assertNotIn(str(self.app), said)
+        self.assertEqual(self.svg.read_text(), "<svg/>")
 
     def test_the_tool_writes_the_icon_and_the_badge_apps_bitmap_and_notices_stale_ones(self):
         status, said = self.run_tool("--check")                            # no icon yet, and an empty bitmap
@@ -319,6 +340,15 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn(str(self.app), said)
         self.assertNotIn(str(self.icon), said)
+
+    def test_broken_badge_markers_stop_the_export_before_writing(self):
+        self.app.write_text("before\nafter\n")
+        for args in ([], ["--check"]):
+            with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+                make_logo.main(args)
+            self.assertIn(str(self.app), err.getvalue())
+        self.assertFalse(self.icon.exists())
+        self.assertFalse(self.svg.exists())
 
     def test_the_tool_writes_the_terminals_picture_at_a_height(self):
         picture = self.folder / "mark.png"
@@ -352,6 +382,7 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(art[27, 15], logo.GROUND)                         # the coloured patch
         self.assertTrue(np.array_equal(logo.decode_png(self.art.read_bytes()), art))
         self.assertEqual(self.icon.read_bytes(), make_logo.icon_png())     # and what is made from it follows
+        self.assertIn('viewBox="0 0 70 35"', self.svg.read_text(encoding="utf-8"))
         self.assertEqual(self.run_tool("--check")[0], 0)
 
     @unittest.skipIf(Image is None, "Pillow is not installed")
@@ -372,14 +403,20 @@ class ToolTests(unittest.TestCase):
         before = self.art.read_bytes()
         blank, missing, text = self.folder / "blank.png", self.folder / "missing.png", self.folder / "words.png"
         Image.fromarray(np.zeros((20, 20, 3), dtype=np.uint8)).save(blank)
+        sparse = self.folder / "sparse.png"
+        image = Image.new("RGBA", (1100, 1))
+        for x in (0, 1099):
+            image.putpixel((x, 0), (0, 0, 0, 255))
+        image.save(sparse)
         text.write_text("not an image")
-        for image in (blank, missing, text):
+        for image in (blank, missing, text, sparse):
             with self.subTest(image=image.name), contextlib.redirect_stderr(io.StringIO()) as said:
                 with self.assertRaises(SystemExit):
                     make_logo.main(["--from", str(image)])
                 self.assertIn(image.name, said.getvalue())
         self.assertEqual(self.art.read_bytes(), before)
         self.assertFalse(self.icon.exists())
+        self.assertFalse(self.svg.exists())
 
 
 class MarkLinesTests(unittest.TestCase):

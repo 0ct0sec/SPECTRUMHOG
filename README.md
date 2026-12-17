@@ -6,290 +6,250 @@
 
 Spectrum analyser, radio receiver and Wi-Fi survey terminal for the ClockworkPi uConsole.
 
-[Demo](#quick-start) · [Install](#install-the-debian-package) · [Radios](#the-radios-on-the-bench) · [Keys](#keyboard-reference) · [Troubleshooting](#when-the-screen-is-a-little-too-quiet) · [Field guide](wiki/Home.md) · [Manual](docs/operator-manual.md)
+[Install](#install-the-debian-package) · [First sweep](#read-your-first-sweep) · [Radios](#the-radios-on-the-bench) · [Keys](#keyboard-reference) · [Trouble](#when-the-screen-is-a-little-too-quiet) · [Field guide](wiki/Home.md) · [Manual](docs/operator-manual.md)
 
 </div>
 
 “Could you put the radio on?”
 
-We said yes. It was a small favour. The sort of thing you can do in a
-minute if you own a radio, or in several hundred commits if you own a
-soldering iron and have a problem accepting help.
+We did. Then we wanted to see the station, measure the lump next door
+and find out what was making that noise every eight seconds. By the
+time we got the speaker working the programme had finished.
+
+![Synthetic C5 panorama with a yellow cursor at 2437 MHz and the strongest bin to its left](docs/warhog-sweep.png)
 
 ## Quick start
 
-**No radio required.** Open a terminal at least 40 columns wide and 12
-rows high. With the [Debian package](#install-the-debian-package) installed,
-run `spectrumhog --demo`. From a checkout on Debian with Python 3.11 or
-later, run these commands at the repository root.
-
-```sh
-sudo apt install python3-numpy python3-serial
-/usr/bin/python3 -m hog --demo
-```
-
-The demo supplies a synthetic ESP32-C5 and everything it hears. Leave
-the cable marked GOOD in the drawer. We shall be calling it as a witness.
-
-![C5 demo with two labelled peaks above the 2.4 GHz waterfall and a yellow cursor at 2437 MHz](docs/warhog-sweep.png)
-
-**Read down the yellow line.** The cursor is at 2437 MHz. The loudest
-bin in this sweep is over to the left at 2432.890625 MHz. Press `V` to
-put the history behind the trace. [Compare the two views](docs/operator-manual.md#flat-and-isometric-views).
-
-1. **Inspect a peak.** Press `s` to freeze the list, choose a row with
-   Up/Down and press `i` to see what earned it a label. `Wi-Fi?` is a
-   guess. That question mark is our senior RF engineer.
-2. **Try the test picture.** Press Esc twice to return to the panorama.
-   Press `2` for 5 GHz, then `f`, type `5880`, press Enter and then `6`.
-   The video overlay shows a moving test picture. Enjoy the production
-   values. Real scanlines have to get here by USB.
-3. **Find your way back.** Esc closes the overlay, `h` shows the controls
-   for the current view and `F10` quits from anywhere.
-
-Press **`O`** for [Sgt. Warhog](docs/operator-manual.md#sgt-warhog).
-He drops in occasionally to comment on reception. We gave him a
-three-patch truffle hunt and he immediately found something underground
-with better signal strength. Press `v` in his window for a quiet shift.
-
-[Read a carrier label](wiki/Reading-the-Evidence.md) · [Listen to FM](#put-the-fm-radio-on) · [Rewind aircraft reports](#aircraft-and-airband-on-one-tuner)
+**Already installed?** Run `spectrumhog --demo` in a terminal at least
+40 columns wide and 12 rows high. The demo supplies a synthetic ESP32-C5
+and every signal in the picture. [Try the controls](#read-your-first-sweep).
 
 ### Install the Debian package
 
-**From a release.** On Debian 12 or later, download the `.deb` and
-`SHA256SUMS` together from [v0.2.0](https://github.com/0ct0sec/SPECTRUMHOG/releases/tag/v0.2.0).
-In the download directory, run the two commands together. A failed
-checksum stops the install.
+On **Debian 12 or later**, pick one route. Each installs the host,
+a terminal command, a menu entry and the offline guides. Firmware and
+[optional decoders](docs/operator-manual.md#receiver-dependencies) are separate.
+
+**This Git checkout · 0.2.0-3**
+
+For DATA, Kraków presets, aircraft **Scan all** and Sgt. Warhog, open
+**Install SPECTRUMHOG** (`Install.desktop`) in a trusted
+[Git checkout](docs/operator-manual.md#run-from-a-checkout).
+Choose **Execute** if prompted. The launcher opens a terminal, builds
+the package as your user, checks the guides and asks APT to install it.
+You can run the same command yourself at the repository root.
 
 ```sh
-sha256sum -c SHA256SUMS &&
-    sudo apt install ./spectrumhog_0.2.0-1_all.deb
+./tools/build_deb.sh --install
 ```
 
-**From a Git checkout.** To include the latest guide and command-line
-help, build the local revision at the repository root.
+**Published release · 0.2.0-1**
+
+[Download the Debian package](https://github.com/0ct0sec/SPECTRUMHOG/releases/download/v0.2.0/spectrumhog_0.2.0-1_all.deb)
+and open it with your desktop's package installer, such as GDebi.
+Review the package and click **Install**. The
+[v0.2.0 release](https://github.com/0ct0sec/SPECTRUMHOG/releases/tag/v0.2.0)
+predates the four features above. Its own manual is in
+`/usr/share/doc/spectrumhog/docs/operator-manual.md`.
+
+**Install the same release from a terminal** with `curl` and `sudo`.
+Paste the whole block as one command. It checks the download against
+the published SHA-256 before asking APT to install it.
 
 ```sh
-./tools/build_deb.sh &&
-    sudo apt install ./dist/spectrumhog_0.2.0-2_all.deb
+(
+  deb=$(mktemp /tmp/spectrumhog.XXXXXXXX.deb) || exit 1
+  trap 'rm -f -- "$deb"' EXIT
+  curl -fsSL --proto '=https' -o "$deb" https://github.com/0ct0sec/SPECTRUMHOG/releases/download/v0.2.0/spectrumhog_0.2.0-1_all.deb &&
+  echo "da89b00fade23c6854ddfb11be54830c3348929b5e17681f40a33f54a8074862  $deb" | sha256sum -c - &&
+  sudo apt install "$deb"
+)
 ```
 
-After either install, try `spectrumhog --demo`. For the receiver commands
-below, replace `/usr/bin/python3 -m hog` with `spectrumhog`. The app and
-the [offline guides](docs/operator-manual.md#debian-package) work from
-any directory.
+After installation, run **`spectrumhog --demo`**. Use
+`dpkg-query -W spectrumhog` to see which revision you have.
 
-An existing per-user **SPECTRUMHOG** menu entry takes precedence over the
-packaged one. If the menu still launches your checkout, run `spectrumhog`
-in a terminal to use the installed copy.
+[Check a download by hand](docs/operator-manual.md#debian-package) · [Run the source without installing](docs/operator-manual.md#run-from-a-checkout) · [Upgrade or remove](docs/operator-manual.md#upgrade-or-remove)
+
+### Read your first sweep
+
+1. **Move Left or Right.** In the picture the yellow cursor reads −13 dB
+   at 2437 MHz. `PEAK` reads −9.73 dB at 2432.890625 MHz. One follows
+   your hand. The other follows the loudest bin. Press `V` to put the
+   [history behind the trace](docs/operator-manual.md#flat-and-isometric-views).
+2. **Interrogate a lump.** Press `s` to freeze the peak list, Up/Down
+   to pick a row and `i` to inspect it. `Wi-Fi?` means the shape fits.
+   The question mark is our senior RF engineer. Esc twice takes you back.
+3. **Try the test picture.** Press `2` for 5 GHz, then `f`, type `5880`,
+   press Enter and then `6`. Esc closes video. `F1` opens help.
+   `F10` quits from anywhere.
+
+With the current checkout, press `O` to meet
+[Sgt. Warhog](docs/operator-manual.md#sgt-warhog). Press `v` in his
+window to switch visits off. You can still call him back with `O`.
+
+If the waterfall moves, we've proved the terminal works. The USB lead
+marked GOOD has so far answered every question through its solicitor.
 
 ## The radios on the bench
 
-Plug in the receivers before you start `spectrumhog` or run
-`/usr/bin/python3 -m hog` from the checkout. Hog prefers the AIO v2,
-then the C5, then the AC1200. With none attached it waits for the AIO.
-In an AIO or C5 session, press `F3` in the main view to
+Connect the hardware before starting `spectrumhog`. With no arguments
+it tries AIO v2, C5 and AC1200 in that order. If it finds none, it waits
+for the AIO. Press `F3` in an AIO or C5 main view to
 [switch receivers](docs/operator-manual.md#switching-aio-c5-and-ac1200).
-Each one keeps its settings for the session.
-[See what survives a restart](docs/operator-manual.md#recordings-and-saved-settings).
-Missing a receiver?
-[Check what USB can see](wiki/Troubleshooting-and-Support.md#check-the-receiver).
-
-| What you want to do | Receiver | Start here |
-| --- | --- | --- |
-| Listen to FM, voice or airband | AIO v2 RTL-SDR | [Audio](#put-the-fm-radio-on) · [Aircraft](#aircraft-and-airband-on-one-tuner) |
-| Read APRS, marine AIS or weather sensors | AIO v2 RTL-SDR | [DATA](#read-a-data-stream) |
-| Measure a peak at 2.4 or 5 GHz | XIAO ESP32-C5 | [Firmware](docs/operator-manual.md#build-and-flash) · [Peak measurements](#measure-that-suspicious-lump-at-5-ghz) |
-| Check network names and channels | AC1200 | [Wi-Fi survey](docs/operator-manual.md#standalone-wi-fi-view) |
 
 ### HackerGadgets AIO v2 RTL-SDR
 
-The AIO delivers I/Q samples. Sweep a band, listen to FM with RDS, AM,
-NFM, sideband or CW, or save the audio to WAV. It also hears aircraft on
-VHF, 868/869, 978 and 1090 MHz.
-
-Power the SDR rail and install `librtlsdr0`. Playback uses `aplay` from
-`alsa-utils`. The default aircraft decoder is `readsb`. A surprisingly
-large part of radio engineering consists of making sure the radio has
-electricity. [AIO setup](docs/operator-manual.md#aio-v2-rtl-sdr)
+Power the SDR rail and run `spectrumhog --list-devices`. Reception uses
+`librtlsdr0`. Audio uses `aplay` from `alsa-utils`. Start with
+[FM](#put-the-fm-radio-on), [packets](#read-a-data-stream) or
+[aircraft](#aircraft-and-airband-on-one-tuner). The same tuner does
+all three jobs. Airband gets its turn when you let go of ADS-B.
 
 ### Seeed XIAO ESP32-C5
 
-The C5 shows 2.4 and 5 GHz snapshot spectra, live waterfalls, BLE
-advertisements decoded from I/Q and sparse grayscale analog video.
-
-Flash the receive-only firmware and use a USB data cable. For 5 GHz,
-fit a dual-band antenna to the U.FL connector. The stock antenna is a 2.4 GHz
+[Flash the receive-only firmware](docs/operator-manual.md#build-and-flash)
+and use a USB data cable. Try a [2.4 or 5 GHz sweep](#measure-that-suspicious-lump-at-5-ghz),
+catch BLE advertisements or inspect [analog video](#bench-log--where-the-missing-rows-went).
+For 5 GHz fit a dual-band antenna to U.FL. The stock one is a 2.4 GHz
 part and has shown very little interest in our plans for its career.
-[C5 build and flash](docs/operator-manual.md#build-and-flash)
 
 ### HackerGadgets AC1200
 
-This one lets the networks introduce themselves.
-With stock Linux `mt7921u`, `iw` and scan privileges, a passive scan picks up
-network names and advertised channel widths, including on 6 GHz where the
-driver enables it. Live monitoring sees networks and stations in the frames
-it hears. It needs an unassociated interface, permission to change modes and
-a capture helper. BLE advertisements come in through the card's Bluetooth
-controller. [AC1200 setup](docs/operator-manual.md#standalone-wi-fi-view)
+Check `spectrumhog --list-wifi`. Use the stock `mt7921u` driver,
+`iw` and scan privileges for [Wi-Fi surveys](docs/operator-manual.md#standalone-wi-fi-view).
+The driver decides which channels are available, including 6 GHz.
+The card's Bluetooth controller listens for LE advertisements.
 
-A C5 spectrum peak can tell you there's something at a frequency even when
-nobody's supplied a name. “Big bastard, just there” is a fair reading of a
-trace. For raw 2.4/5 GHz I/Q from the AC1200 itself, explicitly select its
-experimental driver and firmware. In the [snapshot workspace](docs/operator-manual.md#ac1200-workspace),
-`L` changes the spectrum lane, `n` changes LIVE resolution and `c` can save
-both lanes from the same trigger. Read the
-[driver replacement warning and rollback procedure](docs/operator-manual.md#snapshot-build-and-rollback)
-before trying it.
+A network name comes from a frame. A peak on its own earns you
+“big bastard, just there”. To get names while you listen to FM, use
+the [AC1200 companion](docs/operator-manual.md#independent-wi-fi-companion).
+The [experimental I/Q workspace](docs/operator-manual.md#ac1200-workspace)
+requires driver and firmware replacement. **Keep the stock driver on
+a host that has locked up.** Read the
+[rollback warnings](docs/operator-manual.md#snapshot-build-and-rollback)
+before considering snapshots.
 
 ## At the keyboard
 
-[FM](#put-the-fm-radio-on) · [Record](#keep-a-recording) · [Mesh](#send-a-mesh-message-while-the-tuner-is-busy) · [Aircraft](#aircraft-and-airband-on-one-tuner) · [5 GHz](#measure-that-suspicious-lump-at-5-ghz) · [All keys](#keyboard-reference)
+The examples use the installed command. From the repository root,
+substitute `/usr/bin/python3 -m hog` or `.venv/bin/python -m hog` for
+`spectrumhog`. Keys are case-sensitive.
+
+[FM](#put-the-fm-radio-on) · [DATA](#read-a-data-stream) · [Record](#keep-a-recording) · [Mesh](#send-a-mesh-message-while-the-tuner-is-busy) · [Aircraft](#aircraft-and-airband-on-one-tuner) · [5 GHz](#measure-that-suspicious-lump-at-5-ghz)
 
 ### Put the FM radio on
 
-In Kraków, press **`P`** on the AIO v2 main screen. From the opening
-panorama, **Enter** tunes Radio Kraków at 101.6 MHz. Left/Right switches
-between [FM stations, amateur repeaters and airband](docs/operator-manual.md#kraków-presets).
-
-Pick a local FM frequency in place of 98.0. To survey Wi-Fi while you
-listen, plug in the AC1200 before starting hog.
+Use a local station in place of `98.0`. Plug in the AC1200 as well if
+you want a Wi-Fi survey while you listen.
 
 ```sh
-/usr/bin/python3 -m hog \
-    --radio aiov2 --mode FM \
-    --frequency 98.0
+spectrumhog --radio aiov2 --mode FM --frequency 98.0
 ```
 
-If reception holds and the station sends RDS, its name and radiotext appear.
-If the bloke selling mattresses comes on, press `m`. Several thousand
-lines of signal processing and the best filter in the box is still Mute.
+Press `j` or `k` to seek, `R` for RDS and `m` to mute the bloke selling
+mattresses. Check the station name against what you hear. RDS needs a
+clean enough signal and a station sending it.
 
-With the AC1200 attached, press `W` for its network list, then `r` to scan.
-The AIO keeps playing. For live monitoring, let the scan finish, close the list
-with Esc and press `F3` until the AC1200 is selected. That stops FM.
-Switch away from the card to restore managed mode.
-[Wi-Fi companion controls](docs/operator-manual.md#independent-wi-fi-companion)
+**Kraków, current checkout.** From the opening AIO panorama press `P`
+then Enter for Radio Kraków at 101.6 MHz. Press Down before Enter for
+RMF Classic at 87.8 MHz. Left/Right changes the
+[preset group](docs/operator-manual.md#kraków-presets). Those names
+come from a file. We get marvellous reception in that file.
+
+**While FM plays**, press `W` then `r` to scan with the AC1200.
+To monitor live frames, wait for the scan to finish, press Esc and use
+`F3` to select the card. That stops FM. Monitoring needs an unassociated
+interface, mode-change privileges and a capture helper. Switching away
+restores managed mode.
 
 ### Read a data stream
 
-On the AIO, press uppercase **`I`** for DATA. From the FM panorama that
-lands on **144.8 MHz APRS**. Press Right once to hear **both AIS channels**
-and again for **433.92 MHz sensors**. Press `f` to enter a frequency in
-MHz or `3` for the live spectrum. The sensor presets need
-`sudo apt install rtl-433`. APRS and AIS are built in.
+**AIO v2, current checkout.** Press uppercase `I` from the opening FM
+panorama for APRS on 144.8 MHz. Press Right once for both marine AIS
+channels or twice for 433.92 MHz sensors. APRS and AIS are built in.
+For sensors install `rtl-433`. To go straight to AIS, run
 
 ```sh
-/usr/bin/python3 -m hog --radio aiov2 --mode DATA --frequency 144.8
+spectrumhog --radio aiov2 --mode DATA --frequency 162
 ```
 
 Our test thermometer reported 21.5 °C and 56% humidity. Lovely weather
 inside that Python script.
 
-The newest report appears first. Press Space to pause, then use Down
-or the wheel to read older lines. Backspace takes you back to the top.
+Space pauses reception. Scroll the newest 64 reports with the wheel or
+Up/Down. Backspace returns to the top. Retuning clears the list.
 [Presets, decoded fields and limits](docs/operator-manual.md#aprs-ais-and-weather-sensors)
 
 ### Keep a recording
 
 We muted the mattress advert. It came out beautifully on the recording.
 
-* **Audio** — Press uppercase `C` in FM to start a WAV and `C` again to
-  stop. The recorder takes the audio before volume and mute.
-* **I/Q** — In the AIO or C5 spectrum view, press lowercase `c`, check
-  the frequency and sample rate, then press Enter for one fresh snapshot.
-  Esc cancels. Even on a frozen trace, the samples come from the next read.
+| Key | What lands in `captures/` |
+| --- | --- |
+| `C` in AIO audio | A mono WAV taken before volume and mute. Press `C` again to stop. |
+| `c` then Enter in AIO or C5 spectrum | A **fresh** I/Q snapshot and its SigMF metadata. Even with the trace frozen, you get the next read. Esc cancels the preview. |
 
-Look in `captures/` under the directory you started hog from. Press
-lowercase `l` in the main view for the filename or any error.
-[Files, GPS metadata and saved settings](docs/operator-manual.md#recordings-and-saved-settings)
+Start in a writable directory. Press lowercase `l` in the main view
+to find the filename or read any error. **Check for receiver coordinates
+before sharing.** Use `--no-gps` to omit them from new recordings.
+[Files and saved settings](docs/operator-manual.md#recordings-and-saved-settings)
 
 ### Send a mesh message while the tuner is busy
 
-The AIO v2 has an SX1262 with its own antenna. Fit the antenna, power
-the LoRa rail and start the board's configured `meshtasticd`. Install the
-Meshtastic client for the [Debian package](docs/operator-manual.md#debian-package)
-or [checkout](docs/operator-manual.md#python-environment-for-the-application-menu).
-From the checkout, use `.venv/bin/python` in the FM command above.
-Press `F6` for the inbox. The FM station keeps playing while you type.
+Fit the LoRa antenna, power the rail and start `meshtasticd` configured
+for the AIO's SX1262. Install the [Meshtastic client](docs/operator-manual.md#optional-python-dependencies).
+LoRa uses a separate radio. The FM programme carries on.
 
-| From | Press | Result |
-| --- | --- | --- |
-| Inbox | `c` | Connect to the daemon. |
-| Inbox | `m` | Write to a channel or node. |
-| Inbox | `r` | Open LoRa settings. |
-| Message row | Enter, then `m` | Read the text and reply. |
-| Inbox | `n`, then Enter | Inspect a node's last-heard time, signal and sensors. Press `m` there to message it. |
-| Inbox | Esc | Return to the tuner. Incoming texts wait for the next `F6`. |
-
-[Meshtastic setup and controls](docs/operator-manual.md#meshtastic-messages-and-lora-settings)
+Press `F6` for the inbox, `c` to connect and `m` to write to a channel
+or node. Enter reads a message and `m` there replies. Check `n` for
+nearby nodes and `r` for LoRa settings. Esc returns to the tuner.
+[Messages, receipts and the two-radio check](docs/operator-manual.md#meshtastic-messages-and-lora-settings)
 
 ### Aircraft and airband on one tuner
 
+Press `7` on the AIO or start here with `readsb` on your path.
+
 ```sh
-/usr/bin/python3 -m hog \
-    --radio aiov2 --mode ADSB
+spectrumhog --radio aiov2 --mode ADSB
 ```
 
-Already running the AIO? Press `7` to open the same view. Press `u`
-to pick an offline source and Enter to save it.
-The default 1090 MHz view includes Mode S and ADS-B, with
-anonymous Mode A/C counts in `S`. For VDL2, either VHF ACARS band,
-FLARM/OGN/ADS-L, PilotAware or 978 MHz UAT, build the
-[local decoders](docs/operator-manual.md#offline-aircraft-sources) once
-with `python3 tools/build_aircraft.py`.
+| You want to… | Press |
+| --- | --- |
+| Find a callsign or watch an address | `F`, type a fragment, then Enter. Press `*` on the contact to toggle a watch. `F` then Tab shows the [watchlist](docs/operator-manual.md#find-and-watch-aircraft). |
+| Find a flight that just vanished | `H` searches up to five minutes of reports in RAM. Enter opens the matching frame. `\` returns to live. |
+| Listen to airband | `L` opens AM audio. Try `p` for channels or `s` for activity. Esc returns to aircraft. The gap in reception is real. |
+| Change decoder | `u` opens the [sources](docs/operator-manual.md#offline-aircraft-sources). The other presets need local helpers built from the checkout. |
 
-Want the lot? Press **`u` then End** for **Scan all**. Left/Right sets
-10, 30, 60 or 120 seconds per source. Press Enter to save. The countdown
-starts when the first block arrives. Pick a named source to stay there.
-One tuner visits the presets in turn. At 30 seconds apiece
-with all seven available, we give 1090 MHz a full three minutes to do
-something interesting while we're away.
+**Current checkout.** Press `u` then End for **Scan all**. Left/Right
+sets 10, 30, 60 or 120 seconds per source. Enter saves the choice.
+With all seven working at 30 seconds apiece, we give 1090 MHz a full
+three minutes to do something interesting while we're away.
 
-Looking for the one callsign you managed to read before the list shuffled?
-Press `F`, type the bit you remember and press Enter. Press `*` to watch
-that address. Next time it turns up, check `l` for `LIVE WATCH`.
-[`F` then Tab shows the watchlist](docs/operator-manual.md#find-and-watch-aircraft).
-Already gone? Press `H` to search the last five minutes across the sources
-you used. Enter jumps to the matching recording. Press `\` to return to live.
+A VDL2 **Voice** assignment lets you press Enter then `L` to
+[tune the assigned carrier](docs/operator-manual.md#listen-to-airband).
+ADS-B alone can't tell you where the pilot is talking. A
+[MIL flag](docs/operator-manual.md#military-aircraft) needs an explicit
+database entry. A blank tells you nothing about who operates the aircraft.
 
-Press `f` until you see `military` to show reports with a **MIL** database
-flag. You can also search for `mil` in `F` or `H`. Enter on the aircraft
-shows [where the flag came from](docs/operator-manual.md#military-aircraft).
-A blank there tells you nothing about who operates it.
+![Synthetic history search with two matches for EARLY from different sources](docs/warhog-history.png)
 
-With a GPS fix or manual receiver coordinates, the map can plot aircraft
-that report a position. In the aircraft view, press `L` to listen to
-airband AM. Try `p` for saved channels or `s` for activity. ADS-B doesn't
-tell you where the pilot is talking. If VDL2 picks up a
-[voice assignment](docs/operator-manual.md#listen-to-airband), select the
-aircraft marked **Voice** and press **Enter then `L`** to tune it.
-Esc returns to the selected aircraft source with a fresh dwell if scanning.
-Press `[` to step back ten seconds in the aircraft history. The gap marks
-the time you spent listening. Press `\` to return to live reports.
-
-![Five-minute history search for EARLY with two results from different sources](docs/warhog-history.png)
-
-**The one that got away.** These are synthetic reports. The
-highlighted ACARS frame is 75 seconds old. The tuner behind it is on
-1090 MHz. Press Enter to visit the past without touching the dial. We've
+The highlighted report arrived on ACARS 75 seconds ago. The receiver
+is on 1090 MHz. Enter visits the past without touching the dial. We've
 had requests for the same key on the soldering iron.
-
-[Aircraft, listening channels and rewind](docs/operator-manual.md#aircraft-and-airband)
 
 ### Measure that suspicious lump at 5 GHz
 
 ```sh
-/usr/bin/python3 -m hog \
-    --radio c5 --band 5
+spectrumhog --radio c5 --band 5
 ```
 
-Start with the whole 5 GHz panorama. Put the cursor on the peak and press
-Enter for a closer look. Press `d` to mark a reference, then move the
-cursor to read the difference in frequency and level. Levels are relative.
-The gain setting is an index into a PHY table. There's an “m” on the keyboard
-if anyone needs “dBm” for a slide deck. That concludes the fraudulent portion
-of our calibration seminar. [C5 receiver limits](docs/operator-manual.md#c5-receiver-limits)
+Put the cursor on the peak and press Enter for a closer look. Press `d`
+to mark a reference, then move the cursor to measure the difference in
+frequency and level. The gain setting indexes a PHY table. Levels are
+relative. There's an “m” on the keyboard if anyone needs “dBm” for a
+slide deck. That concludes the fraudulent portion of our calibration
+seminar. [C5 receiver limits](docs/operator-manual.md#c5-receiver-limits)
 
 ## Bench log / where the missing rows went
 
@@ -322,10 +282,10 @@ PAL still needs a hardware check. [Video controls and coverage limits](docs/oper
 
 | Complaint from the bench | First thing to check |
 | --- | --- |
-| “The AIO has been thinking about starting.” | Run `/usr/bin/python3 -m hog --list-devices`. Empty list? Check the SDR power rail. Busy receiver? Close the other SDR client. |
+| “The AIO has been thinking about starting.” | Run `spectrumhog --list-devices`. Empty list? Check the SDR power rail. Busy receiver? Close the other SDR client. |
 | “Wi-Fi hasn't changed since lunch. How peaceful.” | The AC1200 scan list shows the age of the last successful scan. Press `r` there to scan again. In the C5's own network list, press Esc and then `5`. Check the event log (`l` from the main view) if the scan fails. |
 | “Enormous peak. My film appears to be about darkness.” | The peak establishes RF energy. Check the overlay for fresh sync rows, check the channel and antenna, then compare with the bench run above. |
-| “My script would like to see the screen. It hasn't got a terminal.” | Render twelve synthetic frames and dump the result with `/usr/bin/python3 -m hog --demo --frames 12 --size 124x27 --dump /tmp/hog-frame.txt`. |
+| “My script would like to see the screen. It hasn't got a terminal.” | Render twelve synthetic frames and dump the result with `spectrumhog --demo --frames 12 --size 124x27 --dump /tmp/hog-frame.txt`. |
 
 ## Dispatches from the rest of the bench
 
@@ -334,6 +294,9 @@ PAL still needs a hardware check. [Video controls and coverage limits](docs/oper
 - **ELRS. Take the props off for bench setup.** F8 opens the panel. Binding and telemetry need an external transmitter and a compatible bridge. [ELRS bench guide](docs/operator-manual.md#elrs-drone-setup-and-telemetry)
 
 ## Keyboard reference
+
+These tables follow the checkout. For the keys in your installed build,
+run `spectrumhog --keys aiov2` or `spectrumhog --keys c5`.
 
 Press `/` or `F2` to browse the [menu](docs/operator-manual.md#feature-menu-and-search).
 If you remember the job and we've buried the key, press `F7` and type
@@ -346,11 +309,9 @@ use `F1` for help. Typing `h` there adds a letter to your query.
 Back in the main view, press `F4` to see the pig reach enlightenment.
 We got as far as figuring out which bloody USB socket works.
 
-To print a receiver's whole layout, run `spectrumhog --keys c5` or, from
-the checkout, `/usr/bin/python3 -m hog --keys c5`. You can also ask for
-`aiov2`, `aiov2-wifi`, `ac1200` or `mediatek`. The two lists
-below come straight from hog. Take any dispute over what a key does up with
-the executable. It has prepared a lengthy statement.
+From a checkout, run `/usr/bin/python3 -m hog --keys c5`. Both commands
+also accept `aiov2-wifi`, `ac1200` and `mediatek`. Take any dispute over
+what a key does up with the executable. It has prepared a lengthy statement.
 
 <details>
 <summary>XIAO ESP32-C5 keys</summary>
@@ -751,6 +712,8 @@ the present state of the cable.
 | `0x073` | The pilot speaks. His plane vanishes from the live feed. |
 | `0x135` | The badge joins the show. The test finishes before the ink. |
 | `0x18f` | We find a missing flight and get the original question back. |
+| `0x1ac` | A boat overtakes itself in a hundred milliseconds of I/Q. |
+| `0x1b0` | We measure the upper limit of a pig's affection. |
 
 Read in order from a Git checkout. Type `/0x054` in the pager to skip
 to FM or press `q` to leave.

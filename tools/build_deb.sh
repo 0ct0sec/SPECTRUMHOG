@@ -2,6 +2,17 @@
 # Build the host application from the working tree on Debian.
 set -euo pipefail
 umask 022
+
+usage() {
+    echo "Usage: $0 [--install]"
+    echo "Build the Debian host package in dist/. With --install, ask APT to install this build."
+}
+case "$#:${1-}" in
+    0:|1:--install) ;;
+    1:-h|1:--help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+esac
+
 cd -- "$(dirname -- "$0")/.."
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}"
 
@@ -42,4 +53,20 @@ install -Dm644 packaging/debian/control "$root/DEBIAN/control"
     find usr -type f -print0 | LC_ALL=C sort -z | xargs -0 md5sum > DEBIAN/md5sums
 )
 dpkg-deb --root-owner-group --build "$root" "$work"
-mv -v -- "$work"/spectrumhog_*.deb dist/
+# Only this build's private directory has exactly one package. dist/ may
+# contain other revisions, including the one currently on GitHub.
+packages=("$work"/spectrumhog_*.deb)
+deb=${packages[0]##*/}
+(cd "$work" && sha256sum "$deb" > "$deb.sha256")
+mv -vT -- "$work/$deb" "dist/$deb"
+mv -vT -- "$work/$deb.sha256" "dist/$deb.sha256"
+
+if [[ ${1-} == --install ]]; then
+    elevate=()
+    if (( EUID != 0 )); then
+        elevate=(sudo)
+    fi
+    # A new checkout may still carry the same Debian revision.
+    "${elevate[@]}" apt-get --no-remove install --reinstall "./dist/$deb"
+    echo "Try the receiver without hardware: spectrumhog --demo"
+fi

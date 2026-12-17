@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Install SPECTRUMHOG
+Comment=Build and install the Debian host package from this checkout
+Icon=system-software-install
+Terminal=true
+# GIO passes the file path or URI. PCManFM can pass the containing directory in several words.
+# Never guess from the working directory if the file manager omits the location.
+Exec=/usr/bin/python3 -I -c "import sys,subprocess,urllib.parse as url; from pathlib import Path; p=' '.join(sys.argv[1:]); f=Path(url.unquote(url.urlsplit(p).path) if p.startswith('file:') else p); b=(f if f.is_dir() else f.parent)/'tools/build_deb.sh'; rc=subprocess.call([b,'--install']) if f.is_absolute() and f.exists() and b.is_file() else 1; input('Install failed. Run ./tools/build_deb.sh --install in the checkout. Press Enter to close.' if rc else 'Press Enter to close.'); sys.exit(rc)" %k

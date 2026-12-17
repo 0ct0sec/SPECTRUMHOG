@@ -556,8 +556,10 @@ points, giving about 2.44 kHz between bins at 80.0032 MS/s. A longer ring
 can slow the update rate. Gaps remain between captures.
 
 **Save I/Q.** Press `c` to review one fresh snapshot. Each review starts
-on the displayed lane with 8192 samples at 80 MHz width. These keys apply
-only to the save. Enter takes the snapshot and Esc cancels.
+with 8192 samples at 80 MHz width. If you pressed `L` just before `c`,
+the preview follows the spectrum lane as the switch completes. Press
+lowercase `l` to choose a lane for this save. Enter takes the snapshot
+with the settings last shown. Esc cancels.
 
 | Key | Choice |
 | --- | --- |

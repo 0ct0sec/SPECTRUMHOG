@@ -138,6 +138,37 @@ class RoutedUITests(unittest.TestCase):
         self.assertEqual((app.panel.samples, app.panel.width_mhz), (8192, 80))
         self.assertNotIn("width", app.panel.view.footer)
 
+    def test_capture_follows_queued_lane_until_review_overrides_it(self):
+        app = self.app(MEDIATEK_PROFILE, size=(40, 12))
+        app.state.connected = True
+        app.state.radio_caps = frozenset({"SNAPSHOT_ABI2"})
+        app.state.centre_mhz = 5500
+        for key in "Lcn":
+            app.handle_key(key)
+        app.engine._drain_cmds()
+        app.draw()
+        self.assertIn("l lane 1", app.scr.dump_text())
+        self.assertEqual(app.panel.samples, 32768)
+        app.handle_key("l")
+        app.draw()
+        self.assertIn("l lane both", app.scr.dump_text())
+        app.handle_key("ENTER")
+        self.assertEqual(app.engine.cmds.get_nowait(), ("capture", (32768, 5500, 0, "both", 80)))
+        self.assertEqual(app.state.snapshot_lane, 1)
+
+    def test_capture_confirms_last_preview_even_if_lane_switch_finishes_later(self):
+        app = self.app(MEDIATEK_PROFILE)
+        app.state.connected = True
+        app.state.centre_mhz = 5500
+        app.handle_key("L")
+        app.handle_key("c")
+        app.draw()
+        self.assertIn("l lane 0", app.scr.dump_text())
+        app.engine._drain_cmds()
+        self.assertEqual(app.state.snapshot_lane, 1)
+        app.handle_key("ENTER")
+        self.assertEqual(app.engine.cmds.get_nowait(), ("capture", (8192, 5500, 0)))
+
     def test_compact_capture_controls_write_one_interleaved_dataset(self):
         app = self.app(MEDIATEK_PROFILE, size=(40, 12))
         s, engine = app.state, app.engine

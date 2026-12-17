@@ -1089,11 +1089,13 @@ class CapturePanel(Panel):
 
     def on_open(self):
         self.samples = self.app.state.profile.capture_samples
-        self.lane = self.app.state.snapshot_lane if self.profile_key == "mediatek" else 0
+        self.follow_lane = self.profile_key == "mediatek"
+        self.lane = 0
         self.width_mhz = 80
 
     def change(self, key):
         if key == "l":
+            self.follow_lane = False
             self.lane = {0: 1, 1: "both", "both": 0}[self.lane]
         elif key == "b":
             self.width_mhz = {80: 40, 40: 20, 20: 80}[self.width_mhz]
@@ -1103,6 +1105,10 @@ class CapturePanel(Panel):
         self.refresh()
 
     def refresh(self):
+        # A queued L may finish after the panel opens. Update only the
+        # preview so Enter still saves the last displayed choice.
+        if self.follow_lane:
+            self.lane = self.app.state.snapshot_lane
         if "SNAPSHOT_ABI2" not in self.app.state.radio_caps:
             self.samples = self.app.state.profile.capture_samples
             self.width_mhz = 80

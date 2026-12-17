@@ -2,6 +2,9 @@
 """Receiver navigation and snapshot controls follow the validated catalogue."""
 import contextlib
 import io
+import json
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -12,7 +15,7 @@ from hog.__main__ import main
 from hog.app import App, RECEIVER_KEY_LIMIT, channel_markers
 from hog.engine import State, configure_start
 from hog.measure import WIFI_5
-from hog.mediatek import MEDIATEK_PROFILE
+from hog.mediatek import MEDIATEK_PROFILE, MediaTekRadio, Snapshot
 from hog.proto import DeviceInfo, HogError
 from hog.radios import AIOV2_PROFILE, C5_PROFILE, ReceiverRoute
 
@@ -86,6 +89,84 @@ class RoutedUITests(unittest.TestCase):
         app.engine.cmds.queue.clear()
         app.handle_key("4")
         self.assertEqual(list(app.engine.cmds.queue), [("mode", ("BLE",))])
+
+    def test_workspace_fft_and_lane_controls_respect_the_open_driver(self):
+        app = self.app(MEDIATEK_PROFILE)
+        s, engine = app.state, app.engine
+        transport = Mock(abi=2)
+        transport.configure.return_value = 5500
+        engine.radio_factory = lambda: MediaTekRadio("wlan1", transport=transport)
+        engine._connect()
+        s.centre_mhz = 5500
+        for key in "vvv":
+            app.handle_key(key)
+        engine._drain_cmds()
+        self.assertEqual(s.navg, 32)
+        for key in "nnnnn":
+            app.handle_key(key)
+        engine._drain_cmds()
+        self.assertEqual((s.nfft, s.navg), (32768, 1))
+        s.trigger_db, s.paused = -70, True
+        s.pano = s.live = s.live_peak = s.wf_acc = np.zeros(1024)
+        s.live_history.append(Mock())
+        app.handle_key("L")
+        engine._drain_cmds()
+        self.assertEqual(s.snapshot_lane, 1)
+        self.assertFalse(s.live_history or s.paused)
+        self.assertIsNone(s.trigger_db)
+        self.assertTrue(all(x is None for x in (s.pano, s.live, s.live_peak, s.wf_acc)))
+        transport.snapshot.return_value = Snapshot(7, 2, 5500000, 80003200, 0, 262144, 1, bytes(131072), 0)
+        engine._live_once()
+        transport.configure.assert_called_with(5500, 80, long_ring=True)
+        transport.snapshot.assert_called_once_with(lane=1)
+        app.draw()
+        self.assertIn("L1 32768x1", app.scr.dump_text())
+        self.assertIn("2.44 kHz/bin", app.scr.dump_text())
+        app.handle_key("c")
+        self.assertEqual(app.panel.lane, 1)
+        app.handle_key("ESC")
+        transport.abi = 1
+        engine._connect()
+        self.assertLessEqual(s.nfft * s.navg, 8192)
+        for _ in range(8):
+            app.handle_key("n")
+            engine._drain_cmds()
+            self.assertLessEqual(s.nfft * s.navg, 8192)
+        app.handle_key("c")
+        for key in "nb":
+            app.handle_key(key)
+        self.assertEqual((app.panel.samples, app.panel.width_mhz), (8192, 80))
+        self.assertNotIn("width", app.panel.view.footer)
+
+    def test_compact_capture_controls_write_one_interleaved_dataset(self):
+        app = self.app(MEDIATEK_PROFILE, size=(40, 12))
+        s, engine = app.state, app.engine
+        transport = Mock(abi=2)
+        transport.configure.return_value = 5500
+        iq = np.tile(np.array([1, -2, 3, -4], dtype="<i2"), 32768).tobytes()
+        transport.snapshot.return_value = Snapshot(7, 2, 5500000, 40001600, 0, 262144, "both", iq, 0,
+                                                   bandwidth_mhz=40)
+        engine.radio_factory = lambda: MediaTekRadio("wlan1", transport=transport)
+        engine._connect()
+        s.centre_mhz = 5500
+        for key in "cllnb":
+            app.handle_key(key)
+        app.draw()
+        for value in ("lane both", "40.0016 MS/s", "40 MHz", "32768 samples/lane", "819.2 us", "Enter capture"):
+            self.assertIn(value, app.scr.dump_text())
+        with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory):
+            app.handle_key("ENTER")
+            engine._drain_cmds()
+            self.assertEqual(s.error, "")
+            path = Path(s.last_capture)
+            self.assertEqual(path.read_bytes(), iq)
+            meta = json.loads(path.with_suffix(".sigmf-meta").read_text())["global"]
+            self.assertEqual(meta["core:num_channels"], 2)
+            self.assertEqual(meta["core:sample_rate"], 40001600)
+            self.assertIn("I0 Q0 I1 Q1", meta["core:description"])
+        transport.snapshot.assert_called_once_with(lane="both")
+        app.handle_key("c")
+        self.assertEqual((app.panel.samples, app.panel.lane, app.panel.width_mhz), (8192, 0, 80))
 
     def test_snapshot_receiver_band_keys_start_its_own_panorama(self):
         app = self.app(MEDIATEK_PROFILE, routed=False)

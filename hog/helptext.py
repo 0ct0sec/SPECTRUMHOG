@@ -100,9 +100,11 @@ ROUTED_RADIO_NOTES = (
 )
 MEDIATEK_NOTES = (
     "Each capture is one frozen ring. Gaps between snapshots can hide short transmissions.",
-    "The host FFT uses the reported sample rate, approximately 80.0032 MS/s, and one receive lane.",
+    "L switches the LIVE and panorama FFT between lanes 0 and 1 at 80.0032 MS/s. It clears traces and trigger.",
     "Levels are uncalibrated 14-bit dBFS. They are not C5 gain indices or calibrated dBm.",
-    "Capture saves one frozen ring as CS16 with SigMF metadata: 8192 samples, about 102 microseconds, 14 valid bits. It is not a continuous recording.",
+    "LIVE n cycles FFT sizes up to 8192 points (32768 with ABI 2). v averages only blocks that fit one ring.",
+    "c saves one CS16 ring with SigMF metadata. l selects lane 0, 1 or both. It is not a continuous recording.",
+    "In the capture panel with ABI 2, n selects 8192 or 32768 samples per lane. b selects 80, 40 or 20 MHz. Narrower channels halve the sample rate.",
     "The experimental driver must open idle in snapshot-only mode; stock drivers cannot provide this data.",
     "The 5 GHz panorama stitches fifteen 60 MHz tiles, one snapshot each, from 5035 to 5935 MHz; LIVE shows one 80 MHz snapshot.",
     "2.4 GHz (driver ABI 2) stitches two 40 MHz tiles from 2402 to 2482 MHz; the channel is widened for each capture, which takes about a quarter of a second.",
@@ -448,7 +450,7 @@ def _reference_contexts(profile, wifi_enabled):
         for owner in ('features', 'feature_search', 'signals', 'signal_info', 'log', 'radio', 'capture', 'survey', 'aps',
                       'details', 'elrs', 'about', 'badge', 'help', 'frequency'):
             yield owner, Snapshot(profile=profile, mode='LIVE', owner=owner, band=profile.default_band,
-                                  badge_running=owner == 'badge')
+                                  radio_caps=frozenset({"SNAPSHOT_ABI2"}), badge_running=owner == 'badge')
         yield 'vtx', Snapshot(profile=profile, mode='VTX', owner='vtx', band=profile.default_band)
         return
     ordinary = [('features', 'PANO'), ('feature_search', 'PANO'), ('signals', 'LIVE'), ('signal_info', 'LIVE'),

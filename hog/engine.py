@@ -35,10 +35,9 @@ from typing import Optional
 
 import numpy as np
 
-from . import (airband, aircraft, aircraft_sources, audio_buffer, audiorec, ble, ctcss, denoise, fm, lora, measure, rds, rfauto, speech,
-               tetra, video, voice, vtxsnap)
+from . import (airband, aircraft, aircraft_sources, audio_buffer, audiorec, ble, ctcss, denoise, fm, lora, measure,
+               mediatek, rds, rfauto, speech, tetra, video, voice, vtxsnap)
 from .ac1200 import covered_channels, credit_busy, credit_listen, monitor_hop_plan as stock_hop_plan
-from .mediatek import wifi_hop_plan
 from .fft import spectrum_db
 from .proto import HogCancelled, HogError, HogProtocolError, HogTimeout, RATE_HZ, SURVEY_CHANNELS, clean_text
 from .radios import (C5_PROFILE, HF_SWITCH_MHZ, RadioProfile, ReceiverRegistry,
@@ -209,14 +208,26 @@ def airband_step(mhz: float, key: str) -> float:
     return round(max(VOICE_MIN_MHZ, min(VOICE_MAX_MHZ, value)), 6)
 
 
-def snapshot_averages(nfft: int, profile=C5_PROFILE) -> tuple:
+def snapshot_ffts(profile, caps):
+    if profile.key != "mediatek":
+        return NFFTS
+    limit = mediatek.LONG_SAMPLES if "SNAPSHOT_ABI2" in caps else profile.snapshot_samples
+    return tuple(size for size in mediatek.FFT_SIZES if size <= limit)
+
+
+def snapshot_averages(nfft: int, profile=C5_PROFILE, caps=()) -> tuple:
     """Averaging choices a snapshot spectrum of this size may request.
 
     The C5's SPEC takes nfft * navg <= 16380 samples, so 1024 points stop at
     8 averages; sending 16 made the firmware answer ERR spec_args to every
     live poll, and LIMITS? does not advertise the bound."""
     limit = profile.snapshot_samples
-    return tuple(navg for navg in NAVGS if not limit or nfft * navg <= limit) or NAVGS[:1]
+    choices = NAVGS
+    if profile.key == "mediatek":
+        choices = (*NAVGS, 32)
+        if "SNAPSHOT_ABI2" in caps:
+            limit = mediatek.LONG_SAMPLES
+    return tuple(navg for navg in choices if not limit or nfft * navg <= limit) or NAVGS[:1]
 
 
 def continuous_params(rate: int, nfft: int):
@@ -291,6 +302,7 @@ class State:
     rate: int = 0
     nfft: int = 1024
     navg: int = 4
+    snapshot_lane: int = 0  # MediaTek LIVE and panorama only
     continuous: bool = False
     # panorama
     pano_f0: float = 2400.0
@@ -638,6 +650,18 @@ class Engine(threading.Thread):
         self._receiver_settings[s.profile.key]["band_mhz"] = dict(s.band_mhz)
         self._receiver_workflows[s.profile.key] = (self._prev_mode, self._vtx_return)
 
+    def _clear_spectrum(self):
+        """Do not carry trigger, level or occupancy history across inputs. Lock held."""
+        s = self.state
+        s.pano = s.pano_peak = s.live = s.live_peak = s.wf_acc = None
+        s.pano_measurement = s.live_measurement = None
+        s.pano_rows = s.live_rows = 0
+        s.reset_live_history()
+        s.wf_acquired_at = None
+        s.frames_per_s = s.sweeps_per_s = 0.0
+        s.occupancy.update(None, (), time.monotonic())
+        s.span_occupancy.update(None, (), time.monotonic())
+
     def _clear_receiver_history(self):
         """No DSP result, pending command or RF estimate crosses a handoff."""
         s = self.state
@@ -658,14 +682,8 @@ class Engine(threading.Thread):
         self._fm_audio_error = ""
         self._airband_buffer.clear()
         with self.lock:
-            s.pano = s.pano_peak = s.live = s.live_peak = s.wf_acc = None
-            s.pano_measurement = s.live_measurement = None
-            s.pano_rows = s.live_rows = 0
-            s.reset_live_history()
-            s.wf_acquired_at = None
-            s.frames_per_s = s.sweeps_per_s = s.bytes_per_s = 0.0
-            s.occupancy.update(None, (), time.monotonic())
-            s.span_occupancy.update(None, (), time.monotonic())
+            self._clear_spectrum()
+            s.bytes_per_s = 0.0
             s.rf_gain_index = s.rf_level_dbfs = s.rf_afc_hz = s.rf_ppm_estimate = None
             s.rf_ppm_channels = 0
             s.fm_status = ""
@@ -739,7 +757,6 @@ class Engine(threading.Thread):
                     s.mode = next((mode for mode in ("PANO", "LIVE") if mode in profile.modes), profile.modes[0])
                     if profile.key == "ac1200":
                         self._watch_wifi_band(s.band)
-                s.navg = min(s.navg, max(snapshot_averages(s.nfft, profile)))
                 plan = profile.bands[s.band]
                 s.pano_f0, s.pano_f1 = float(plan["f0"]), float(plan["f1"])
             self.radio_factory = route.factory
@@ -1148,8 +1165,8 @@ class Engine(threading.Thread):
             "TAB": ("mode", tuple(mode for mode in ("PANO", "LIVE", "BLE") if mode in s.profile.modes), "PANO"),
             "b": ("bandwidth", s.profile.bandwidths, 0),
             "r": ("rate", tuple(s.profile.rates), 0),
-            "n": ("nfft", NFFTS, 1024),
-            "v": ("navg", snapshot_averages(s.nfft, s.profile), 4),
+            "n": ("nfft", snapshot_ffts(s.profile, s.radio_caps), 1024),
+            "v": ("navg", snapshot_averages(s.nfft, s.profile, s.radio_caps), 4),
         }
         if key in cycles:
             field, values, fallback = cycles[key]
@@ -1264,6 +1281,17 @@ class Engine(threading.Thread):
         if self._needs_sync:
             self._rx_dirty = True
         try:
+            if cmd == "snapshot_lane":
+                if s.profile.key != "mediatek" or s.mode not in ("PANO", "LIVE"):
+                    return False
+                self._floor.clear()
+                self._lora = lora.Tracker()
+                with self.lock:
+                    s.snapshot_lane ^= 1
+                    s.acquisition_generation += 1
+                    self._clear_spectrum()
+                    s.lora = {}
+                return True
             if cmd == "capture" and not s.profile.raw_capture:
                 raise HogError("raw recording is not supported by this receiver's sample format")
             if cmd == "gain" and not s.profile.gain_control:
@@ -1536,9 +1564,11 @@ class Engine(threading.Thread):
                 raise HogError("unsupported sample rate for %s" % s.profile.key)
             if cmd == "bandwidth" and args[0] not in s.profile.bandwidths:
                 raise HogError("unsupported bandwidth for %s" % s.profile.key)
-            if cmd == "navg" and args[0] not in snapshot_averages(s.nfft, s.profile):
+            if cmd == "nfft" and args[0] not in snapshot_ffts(s.profile, s.radio_caps):
+                raise HogError("unsupported FFT size for %s" % s.profile.key)
+            if cmd == "navg" and args[0] not in snapshot_averages(s.nfft, s.profile, s.radio_caps):
                 raise HogError("%s snapshots at %d points take at most %d averages" % (
-                    s.profile.key, s.nfft, max(snapshot_averages(s.nfft, s.profile))))
+                    s.profile.key, s.nfft, max(snapshot_averages(s.nfft, s.profile, s.radio_caps))))
             if cmd == "trigger":
                 level, key = args
                 if level is not None and type(level) is not int:
@@ -1891,10 +1921,10 @@ class Engine(threading.Thread):
                     if cmd == "paused":
                         s.trigger_db = None
                     setattr(s, cmd, args[0])
-                    if cmd == "nfft" and s.navg not in snapshot_averages(s.nfft, s.profile):
+                    if cmd == "nfft" and s.navg not in snapshot_averages(s.nfft, s.profile, s.radio_caps):
                         # A larger FFT keeps the capture inside the receiver's
                         # snapshot by taking fewer averages, not by failing.
-                        s.navg = max(snapshot_averages(s.nfft, s.profile))
+                        s.navg = max(snapshot_averages(s.nfft, s.profile, s.radio_caps))
                     if cmd in ("rate", "nfft", "continuous") or averaging_changed:
                         s.live_peak = None
                 return cmd in ("rate", "nfft", "navg", "continuous") and s.mode == "LIVE"
@@ -1969,12 +1999,12 @@ class Engine(threading.Thread):
                     if len(args) > 2:
                         rate = int(args[2])
                 if self._streaming or (s.connected and self._needs_sync):
-                    self._capture_pending.append((n, centre, rate))
+                    self._capture_pending.append((n, centre, rate, *args[3:]))
                     return True
                 if r is None:
                     self.log("no radio to capture from")
                     return False
-                self._capture(n, centre, rate)
+                self._capture(n, centre, rate, *args[3:])
                 return True
             if cmd == "quit":
                 self.stop_flag = True
@@ -2203,8 +2233,6 @@ class Engine(threading.Thread):
                 configure_start(s, band, mode)
                 s.rate = s.rate if s.rate in profile.rates else next(iter(profile.rates))
                 s.bandwidth = s.bandwidth if s.bandwidth in profile.bandwidths else 0
-                if s.navg not in snapshot_averages(s.nfft, profile):
-                    s.navg = max(snapshot_averages(s.nfft, profile))
                 s.continuous = s.continuous and profile.continuous
                 s.pano = s.pano_peak = s.live = s.live_peak = s.wf_acc = None
                 s.pano_measurement = s.live_measurement = None
@@ -2221,6 +2249,13 @@ class Engine(threading.Thread):
             s.fw = " ".join((info.hog or info.fwopt or "esp-sdr").replace("FWOPT ", "").replace("HOG ", "hog ").split()[:3])
             s.temperature = temp
             s.radio_caps = frozenset(info.caps)
+            # Apply the limits of the driver we actually opened. A handoff
+            # clears capabilities, and a reconnect can change the ABI.
+            if s.nfft not in snapshot_ffts(s.profile, s.radio_caps):
+                s.nfft = 1024
+            averages = snapshot_averages(s.nfft, s.profile, s.radio_caps)
+            if s.navg not in averages:
+                s.navg = max(averages)
             s.radio_status = {}
             s.radio_status_time = 0.0
             s.radio_status_error = ""
@@ -3632,7 +3667,7 @@ class Engine(threading.Thread):
         token = (s.acquisition_generation, self.radio, s.profile, s.centre_mhz, s.rate, s.nfft, s.navg)
         self._ensure_aio_bandwidth()
         if s.profile.key == "mediatek":
-            self._snapshot_ring(s.centre_mhz < 3000)
+            self._snapshot_ring(s.centre_mhz < 3000 or s.nfft * s.navg > s.profile.snapshot_samples)
         self.radio.set_freq(tuned_mhz(s.centre_mhz, s.profile))
         t = time.monotonic()
         sp = self.radio.spec(s.rate, s.nfft, s.navg)
@@ -3952,6 +3987,7 @@ class Engine(threading.Thread):
         """Ask the snapshot receiver for 410 us captures where analysis uses them."""
         transport = getattr(self.radio, "transport", None)
         abi = getattr(transport, "abi", 1)
+        self.radio.spectrum_lane = self.state.snapshot_lane
         self.radio.long_ring = bool(long_ring) and type(abi) is int and abi >= 2
 
     def _lora_observe(self):
@@ -4070,7 +4106,7 @@ class Engine(threading.Thread):
             # only channels the driver reports enabled are visited.
             return stock_hop_plan(s.survey_band, s.survey_channel,
                                   getattr(self.radio, "channels", ()) or ())
-        return wifi_hop_plan(s.survey_band, s.survey_channel)
+        return mediatek.wifi_hop_plan(s.survey_band, s.survey_channel)
 
     def _wifi_hop_round(self):
         """Dwell on one Wi-Fi control channel; the monitor reader takes the frames."""
@@ -4411,7 +4447,7 @@ class Engine(threading.Thread):
                 " requested" if s.profile.key == "ac1200" else "")
         self.log("survey: %d access points in %.1f s" % (len(aps), time.monotonic() - t))
 
-    def _capture(self, n: int, centre_mhz=None, rate=None):
+    def _capture(self, n: int, centre_mhz=None, rate=None, lane=0, width=80):
         s = self.state
         if not s.profile.raw_capture:
             raise HogError("raw recording is not supported by this receiver's sample format")
@@ -4425,7 +4461,12 @@ class Engine(threading.Thread):
         try:
             self.radio.set_freq(centre)
             captured_at = datetime.now(timezone.utc)
-            cap = self.radio.capture(n, rate)
+            if lane != 0 or width != 80:
+                if s.profile.key != "mediatek":
+                    raise HogError("capture lane and width need the AC1200 snapshot driver")
+                cap = self.radio.capture(n, rate, lane=lane, width=width)
+            else:
+                cap = self.radio.capture(n, rate)
             try:
                 self._save_capture(cap, captured_at)
             except OSError as exc:
@@ -4456,7 +4497,10 @@ class Engine(threading.Thread):
         if datatype not in CAPTURE_FORMATS:
             raise HogError("unsupported capture datatype %s" % datatype)
         extension, sample_bytes = CAPTURE_FORMATS[datatype]
-        if not s.profile.raw_capture or len(cap.iq) != cap.n * sample_bytes:
+        channels = getattr(cap, "channels", 1)
+        if type(channels) is not int or channels not in (1, 2):
+            raise HogError("unsupported capture channel count")
+        if not s.profile.raw_capture or len(cap.iq) != cap.n * channels * sample_bytes:
             raise HogError("%s recording requires exactly %d bytes per complex sample" % (
                 extension[1:].upper(), sample_bytes))
         os.makedirs("captures", exist_ok=True)
@@ -4494,6 +4538,9 @@ class Engine(threading.Thread):
                     "captures": [{"core:sample_start": 0, "core:frequency": cap.mhz * 1e6,
                                   "core:datetime": captured_at.strftime("%Y-%m-%dT%H:%M:%S.%fZ")}],
                     "annotations": []}
+            if channels > 1:
+                meta["global"]["core:num_channels"] = channels
+                meta["global"]["core:version"] = "1.2.6"
             if fix is not None:
                 meta["global"]["core:geolocation"] = {
                     "type": "Point",
@@ -4517,7 +4564,8 @@ class Engine(threading.Thread):
                         self.log("cannot remove incomplete capture %s: %s" % (path, exc))
         with self.lock:
             s.last_capture = base + extension
-        self.log("captured %d samples to %s" % (cap.n, base + extension))
+        unit = "samples per lane" if channels > 1 else "samples"
+        self.log("captured %d %s to %s" % (cap.n, unit, base + extension))
 
     def _receiver_fix(self):
         """The current gpsd fix, if the UI subscribed to one. Never starts gpsd."""

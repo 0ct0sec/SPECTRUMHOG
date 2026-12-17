@@ -502,9 +502,9 @@ code range is 5035–5965 MHz on a 5 MHz grid, with 80,003,200 samples/s,
 uncalibrated 14-bit levels and gaps between snapshots. This is an experimental
 code range, not validated board coverage. The panorama stitches fifteen 60 MHz
 tiles, one snapshot each, from 5035 to 5935 MHz; LIVE shows one snapshot and
-flags the 20 MHz Wi-Fi channels it contains. `c` saves one frozen snapshot
-(8192 samples, about 102 microseconds) as `captures/*.cs16` with SigMF
-metadata; there is no continuous recording and no manual gain. The
+flags the 20 MHz Wi-Fi channels it contains. The default `c` save is one
+frozen snapshot (8192 samples, about 102 microseconds) as `captures/*.cs16`
+with SigMF metadata. There is no continuous recording or manual gain. The
 [workspace](#ac1200-workspace) section describes the 2.4 GHz band and the
 Wi-Fi, Bluetooth and video views of this session. With an AIO v2 detected, or named with
 `--device` or `--serial`, the explicit session registers both receivers:
@@ -539,6 +539,37 @@ layout:
 | `4` | Bluetooth | advertisers heard by the card's own controller |
 | `5` | Wi-Fi | networks and, with `Tab`, stations, from frames received on the hopped control channel |
 | `6` | video | 5.8 GHz preset scan for line sync, then one carrier's evidence |
+
+**Spectrum lanes and resolution.** Press uppercase `L` in LIVE or panorama
+to switch the displayed I/Q lane. The status bar shows `L0` or `L1`. Changing
+lanes clears the old traces, peak hold history and trigger. The lanes can
+give very different levels. Neither one comes with a calibrated antenna
+label. Video keeps using lane 0.
+
+In LIVE, `n` cycles the FFT size and `v` changes the number of averages.
+Read `L1 8192x4` as four 8192-point FFTs on lane 1, all from one snapshot.
+Increasing the FFT size cuts the average count when necessary. ABI 1 stops
+at 8192 points. With ABI 2 and a 256 KiB ring, the largest FFT is 32768
+points, giving about 2.44 kHz between bins at 80.0032 MS/s. A longer ring
+can slow the update rate. Gaps remain between captures.
+
+**Save I/Q.** Press `c` to review one fresh snapshot. Each review starts
+on the displayed lane with 8192 samples at 80 MHz width. These keys apply
+only to the save. Enter takes the snapshot and Esc cancels.
+
+| Key | Choice |
+| --- | --- |
+| `l` (lowercase L) | Lane 0, lane 1 or both from the same trigger |
+| `n` (ABI 2) | 8192 or 32768 complex samples per lane |
+| `b` (ABI 2) | 80, 40 or 20 MHz channel width at the same centre |
+
+At 80 MHz the sample rate is 80.0032 MS/s per lane. At 40 and 20 MHz the
+rate is 40.0016 MS/s, giving up to 819.2 microseconds per trigger. The
+panel shows the rate and duration before the save. Keep the SigMF metadata
+beside the signed little-endian CS16 file. A paired file has
+[`core:num_channels`](https://sigmf.org/#num_channels) set to 2 with
+`I0 Q0 I1 Q1` for each instant. Choose one lane for software that expects
+one I/Q stream. Levels have 14 valid bits per component.
 
 **Wi-Fi.** The engine hops the 2.4 and 5 GHz control channels (120 ms each by
 default; `S` sets band, channel and dwell) while a reader takes frames from
@@ -3491,6 +3522,21 @@ Use stock Wi-Fi for [ordinary surveys and monitoring](#standalone-wi-fi-view).
 The experimental AC1200 path is for short I/Q snapshots. It temporarily
 replaces modules and firmware. Do not use the interface carrying your
 session or a card sharing those modules with another active device.
+
+**After a freeze or an interrupted driver change**, leave the adapter on
+the stock driver. Check `tools/mediatek_session.py status` before attempting
+another session. Two uConsole lockups occurred during testing that included
+live driver replacements. The cause was not established. A
+`/var/lib/spectrumhog/mediatek-session/stock-only` marker on the host blocks
+`start` and `run` before either can change firmware, drivers or networking.
+It leaves `status` and `stop` available. Use `--radio ac1200` for stock Wi-Fi.
+
+A `pending_update` means the session directory contains a `state.json.tmp`
+from a write in progress or an interruption. A previous `restored` record
+alone cannot verify the newer attempt. Preserve both records, check the
+firmware against the saved original and check the loaded driver and interface
+mode. Do not retry the swap on an unstable host. A new start refuses to
+overwrite that evidence.
 
 The driver patch is pinned to
 [Mtk79ICAP 358cd7f](https://github.com/MtkWifiRev/Mtk79ICAP/tree/358cd7fbd359f07c1db86c8ff9022c9658b46816).

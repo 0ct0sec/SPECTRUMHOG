@@ -96,6 +96,19 @@ class SnapshotAssemblyTests(unittest.TestCase):
         np.testing.assert_array_equal(iq[0], [4095, -4095])
         np.testing.assert_array_equal(iq[-2], [4096, -4096])
 
+    def test_both_lanes_use_the_same_wrapped_ring_and_sample_clock(self):
+        pair = SnapshotAssembler(7, 5500000, lane="both")
+        for value in records(stop=3):
+            pair.feed(value)
+        snapshot = pair.finish()
+        self.assertEqual((snapshot.channels, snapshot.samples), (2, 2048))
+        self.assertEqual(snapshot.duration_s, 2048 / SAMPLE_RATE_HZ)
+        data = np.frombuffer(snapshot.iq, dtype="<i2").reshape(-1, 4)
+        np.testing.assert_array_equal(data[0], [-8190, 8189, 4095, -4095])
+        np.testing.assert_array_equal(data[-2], [-8192, 8191, 4096, -4096])
+        with self.assertRaises(HogProtocolError):
+            snapshot_spectrum(snapshot, 1024, 1)  # never mix lanes into one FFT
+
     def test_duplicate_bytes_with_new_sequence_never_complete(self):
         assembler = SnapshotAssembler(7, 5500000)
         assembler.feed(metadata())
@@ -272,6 +285,65 @@ class SnapshotDSPTests(unittest.TestCase):
             snapshot_spectrum(snapshot, 1024, 4)
         with self.assertRaises(HogError):
             snapshot_spectrum(snapshot, 333, 1)
+
+    def test_full_ring_fft_keeps_frequency_and_level_on_lane_one(self):
+        n = 32768
+        phase = np.arange(n) * (2 * np.pi * 1234 / n)
+        raw = ring_data(np.rint(4096 * np.column_stack((np.cos(phase), np.sin(phase)))), ring=n * 8)
+        assembler = SnapshotAssembler(7, 5500000, lane=1)
+        for part in records(raw):
+            assembler.feed(part)
+        transport = Mock(abi=2)
+        transport.snapshot.return_value = assembler.finish()
+        radio = MediaTekRadio("wlan1", transport=transport)
+        radio.open()
+        radio.spectrum_lane = 1
+        with self.assertRaises(HogError):
+            radio.spec(0, n, 1)
+        radio.long_ring = True
+        spectrum = radio.spec(0, n, 1)
+        transport.snapshot.assert_called_once_with(lane=1)
+        self.assertEqual(np.argmax(spectrum.as_db()), n // 2 + 1234)
+        self.assertAlmostEqual(max(spectrum.as_db()), -12.04, places=1)
+        with self.assertRaises(HogError):
+            radio.spec(0, n, 2)
+        self.assertEqual(radio.spec(0, 1024, 32).nfft, 1024)
+
+    def test_long_narrow_capture_restores_spectrum_and_checks_metadata(self):
+        transport = Mock(abi=2)
+        transport.configure.return_value = 5500
+        radio = MediaTekRadio("wlan1", transport=transport)
+        radio.open()
+        snap = Snapshot(1, 2, 5500000, 40001600, 0, 262144, "both", bytes(262144), 0, bandwidth_mhz=20)
+        transport.snapshot.return_value = snap
+        cap = radio.capture(32768, 0, width=20, lane="both")
+        self.assertEqual((cap.n, cap.channels, cap.rate_hz), (32768, 2, 40001600))
+        self.assertIn("819.2 us", cap.note)
+        transport.snapshot.assert_called_once_with(lane="both")
+        self.assertEqual(transport.configure.call_args_list, [call(5500, 20, long_ring=True), call(5500)])
+        for bad in (dict(lane=0), dict(sample_rate_hz=SAMPLE_RATE_HZ), dict(iq=bytes(131072)),
+                    dict(ring_bytes=65536), dict(bandwidth_mhz=40)):
+            transport.snapshot.return_value = replace(snap, **bad)
+            with self.subTest(bad=list(bad)), self.assertRaises(HogProtocolError):
+                radio.capture(32768, 0, width=20, lane="both")
+        transport.configure.reset_mock()
+        transport.snapshot.side_effect = HogError("stop unconfirmed")
+        with self.assertRaisesRegex(HogError, "stop unconfirmed"):
+            radio.capture(32768, 0, width=20, lane="both")
+        transport.configure.assert_called_once_with(5500, 20, long_ring=True)
+
+    def test_driver_downgrade_removes_long_and_narrow_captures(self):
+        transport = Mock(abi=2)
+        radio = MediaTekRadio("wlan1", transport=transport)
+        self.assertEqual(radio.open().max_samples, 32768)
+        radio.close()
+        transport.abi = 1
+        self.assertEqual(radio.open().max_samples, 8192)
+        for n, width in ((32768, 80), (8192, 40), (8192, 20)):
+            with self.assertRaisesRegex(HogError, "ABI 2"):
+                radio.capture(n, 0, width=width)
+        transport.configure.assert_not_called()
+        transport.snapshot.assert_not_called()
 
     def test_capture_is_one_whole_cs16_snapshot_with_its_identity(self):
         transport = Mock(bytes_in=0)

@@ -2371,9 +2371,10 @@ size from those pixels, and the Badger 2040 W shows the same hog on its
 start screen, in its menu's About page and as its launcher icon.
 `tools/make_logo.py --from IMAGE` accepts ink on a transparent background
 or a light drawing on a dark one. Importing needs `python3-pil`. Without
-arguments the tool rewrites the badge's copies. The [transparent logo](logo.svg)
-in the README and field guide follows the same pixel outlines, with dark
-ink on light pages and cream ink on dark pages.
+arguments the tool redraws the badge icon, its start screen and the
+[transparent logo](logo.svg) in the README and field guide. It traces the
+pixel edges once for both page colours. Light pages get dark ink and dark
+pages get cream.
 
 ### Colour themes
 
@@ -3503,10 +3504,11 @@ The demo uses the C5 profile. Use the offline audit for the other receivers.
 
 Run `./tools/check.py host test_logo.py` and
 `.venv/bin/python tools/make_logo.py --check` to check the source drawing,
-terminal layouts, animation loop and the badge's copies. In the demo at
-80×24 or larger, press `F4` and watch the rings for four seconds. The
-lettering and snout should stay still. Press `F9` to check the next theme,
-then Esc. Repeat with `SPECTRUMHOG_SIXEL=0` for the text path. Use
+terminal layouts, animation loop, badge artwork and both guides' shared SVG.
+If a copy is stale, run `.venv/bin/python tools/make_logo.py` and check again.
+In the demo at 80×24 or larger, press `F4` and watch the rings for four
+seconds. The lettering and snout should stay still. Press `F9` to check the
+next theme, then Esc. Repeat with `SPECTRUMHOG_SIXEL=0` for the text path. Use
 `--theme warhog` on the demo command to leave your saved choice alone.
 
 ### Aircraft search and watchlist

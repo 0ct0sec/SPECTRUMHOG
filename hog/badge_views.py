@@ -28,7 +28,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from . import aircraft_map_data, aircraft_sources, aircraft_view, badge_proto as bp, bluetooth, dot11, logo, power, remoteid, rfauto, widgets
+from . import VERSION, aircraft_map_data, aircraft_sources, aircraft_view, badge_proto as bp, bluetooth, dot11, logo, power, remoteid, rfauto, widgets
 from .ac1200 import frequency_channel
 from .badge_canvas import BITMAP6, BLACK, CELL_H, CELL_W, WHITE, WIDTH, Canvas, fit, text_width
 from .engine import BLE_ADV
@@ -1395,7 +1395,6 @@ class BadgeHead:
         One page of ten lines. The first five stand beside the mark and are
         the short ones; the others have the box's whole width.
         """
-        from .app import VERSION                # the app imports this module's users, not the reverse
         link = self.link
         badge, host = self._supplies()
         batteries = []

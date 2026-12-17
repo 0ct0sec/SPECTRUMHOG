@@ -8,7 +8,7 @@ import os
 import sys
 import threading
 
-from . import aircraft_sources, theme
+from . import VERSION, aircraft_sources, theme
 from .badge_proto import PORT as BADGE_PORT
 
 # Modes that can start from the command line; VTX is entered from
@@ -165,14 +165,23 @@ def survey_dwell(text):
     return value
 
 
-def main(argv=None):
+def main(argv=None, *, prog="hog", doc_root=""):
     with ExitStack() as startup:
-        return _main(argv, startup)
+        return _main(argv, startup, prog, doc_root)
 
 
-def _main(argv, startup):
+def _main(argv, startup, prog, doc_root):
     argv = list(sys.argv[1:] if argv is None else argv)
-    ap = argparse.ArgumentParser(prog="hog", description="SPECTRUMHOG: AIO v2, C5 and AC1200 receiver workspace for uConsole")
+    command = "python3 -m hog" if prog == "hog" else prog
+    guide = os.path.join(doc_root, "wiki/Home.md")
+    manual = os.path.join(doc_root, "docs/operator-manual.md")
+    ap = argparse.ArgumentParser(
+        prog=command, description="SPECTRUMHOG for uConsole with AIO v2, C5 and AC1200 receivers",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=f"Field guide      {guide}\nOperator manual  {manual}",
+    )
+    ap.add_argument("--version", action="version", version=f"SPECTRUMHOG {VERSION}",
+                    help="print the host version and exit")
     ap.add_argument("--keys", choices=("c5", "aiov2", "aiov2-wifi", "ac1200", "mediatek"),
                     help="print the receiver's keyboard reference as Markdown, then exit")
     ap.add_argument("--radio", choices=["auto", "c5", "aiov2", "ac1200", "mediatek"], default="auto",
@@ -199,10 +208,9 @@ def _main(argv, startup):
     ap.add_argument("--video-port", type=tcp_port, metavar="PORT",
                     help="serve fresh C5 video for Fusion Console at http://127.0.0.1:PORT/video.mjpg (requires Pillow)")
     ap.add_argument("--badge", nargs="?", const=BADGE_PORT, type=tcp_port, metavar="PORT",
-                    help="serve a Pimoroni Badger 2040 W over Wi-Fi as a second, e-paper head: "
-                         "spectrum, audio channel, aircraft, Wi-Fi and Bluetooth views drawn by hog, buttons "
-                         "sent back (TCP and UDP port, default: %d; see docs/operator-manual.md#badge-installation). Without it the "
-                         "link is off until the badge panel (F5) starts it" % BADGE_PORT)
+                    help="start the Badger 2040 W display and button link over Wi-Fi "
+                         "(TCP and UDP port, default %d). You can also start it from F5. "
+                         "See Badge installation in the operator manual." % BADGE_PORT)
     ap.add_argument("--badge-ap", type=badge_access_point, metavar="auto|off|IFACE",
                     help="hog's own Wi-Fi network for the badge link, so that the two need no access "
                          "point of anyone else's. auto (default): on a Wi-Fi radio that has no network, "
@@ -249,7 +257,8 @@ def _main(argv, startup):
     ap.add_argument("--size", type=terminal_size, metavar="WxH", help="terminal size WxH, for a headless run (minimum: 40x12)")
     ap.add_argument("--fps", type=frame_rate, default=12.0, help="UI frames per second (default: %(default)s)")
     ap.add_argument("--theme", choices=theme.NAMES,
-                    help="colour theme for this run (default: the theme last chosen with F9, else %s)" % theme.DEFAULT)
+                    help="starting theme for this run (default: last saved or %s). F9 still saves your choice."
+                         % theme.DEFAULT)
     ap.add_argument("--mode", choices=list(MODE_CHOICES),
                     help="initial mode; WIFI selects AC1200; AIO v2: FM, NFM/AM, USB/LSB/CW, ADSB (aircraft), TETRA (hog-tetra-rx); "
                          "default: PANO, LIVE with --frequency, or WIFI on AC1200")
@@ -286,7 +295,7 @@ def _main(argv, startup):
         if conflicts:
             ap.error("--keys cannot be used with %s" % conflicts[0])
         from .key_reference import markdown
-        print(markdown(a.keys), end="")
+        print(markdown(a.keys, command=command), end="")
         return 0
     from .proto import C5Radio, HogError, clean_text, validate_survey
     from .radios import AC1200_PROFILE, AIOV2_PROFILE, C5_PROFILE
@@ -338,7 +347,7 @@ def _main(argv, startup):
             try:
                 devices = list_wifi_devices()
             except (HogError, OSError) as exc:
-                print("hog: %s" % clean_text(str(exc), 1000), file=sys.stderr)
+                print("%s: %s" % (prog, clean_text(str(exc), 1000)), file=sys.stderr)
                 return 1
             if not devices:
                 print("No AC1200 found; check USB power, mt7921u and MediaTek firmware.")
@@ -350,7 +359,7 @@ def _main(argv, startup):
         try:
             devices = list_devices()
         except (HogError, OSError) as exc:
-            print("hog: %s" % clean_text(str(exc), 1000), file=sys.stderr)
+            print("%s: %s" % (prog, clean_text(str(exc), 1000)), file=sys.stderr)
             return 1
         if not devices:
             print("No RTL-SDR devices found; check USB connection and AIO v2 SDR power.")
@@ -787,7 +796,7 @@ def _main(argv, startup):
     try:
         app.run(frames=a.frames, dump=a.dump, fps=a.fps, survey=a.survey)
     except OSError as exc:
-        print("hog: %s" % clean_text(str(exc), 1000), file=sys.stderr)
+        print("%s: %s" % (prog, clean_text(str(exc), 1000)), file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 130

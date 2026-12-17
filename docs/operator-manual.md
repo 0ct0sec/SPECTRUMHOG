@@ -5,8 +5,9 @@
 **The Cable Marked GOOD** · Service edition · [0ct0](https://github.com/0ct0sec)
 
 The screen is on. The pig is on. The little red light is on. Before
-you call the power company to thank them, run `/usr/bin/python3 -m hog --list-devices`.
-The LED will cheerfully vouch for a cable with no data wires.
+you call the power company to thank them, [check which receiver turned
+up](../wiki/Troubleshooting-and-Support.md#check-the-receiver). The LED
+will cheerfully vouch for a cable with no data wires.
 
 ## Find a procedure
 
@@ -33,8 +34,7 @@ later. On Debian, install the base dependencies once and try the demo
 with the receivers in the drawer.
 
 ```sh
-sudo apt install python3-numpy \
-    python3-serial
+sudo apt install python3-numpy python3-serial
 /usr/bin/python3 -m hog --demo
 ```
 
@@ -64,13 +64,24 @@ explains what keeps running.
 
 ### Debian package
 
-After installing the `.deb`, run `spectrumhog` from any working directory.
-It accepts the same arguments as `python3 -m hog` in the checkout. Start
-in a writable directory to save recordings under `captures/`. To check
-the installed display with both radios still in the drawer, run
-`spectrumhog --demo --frames 12 --size 124x27 --dump /tmp/hog-frame.txt`.
-The installed copy of this manual lives at
-`/usr/share/doc/spectrumhog/docs/operator-manual.md`.
+After [installing the package](../README.md#install-the-debian-package),
+use `spectrumhog` wherever a receiver example starts with `python3 -m hog`.
+Start in a writable directory if you want to save recordings under
+`captures/`. To check the installed display without a receiver, run
+
+```sh
+spectrumhog --demo --frames 12 --size 124x27 --dump /tmp/hog-frame.txt &&
+    cat /tmp/hog-frame.txt
+```
+
+The [field guide](../wiki/Home.md) starts at
+`/usr/share/doc/spectrumhog/wiki/Home.md`. This manual lives at
+`/usr/share/doc/spectrumhog/docs/operator-manual.md`. Both work offline.
+
+Press `F4` for the host version. Run `dpkg-query -W spectrumhog` for the
+Debian revision too. From `0.2.0-2` onwards, `spectrumhog --version` prints
+the host version without opening a receiver and `spectrumhog --help` lists
+both guide paths.
 
 For F6 Meshtastic messages and airband speech detection, install the
 optional Python dependencies once as your usual desktop user. Both the
@@ -2385,14 +2396,17 @@ pages get cream.
 | Neon (`neon`) | Saturated cyan, magenta, lime and yellow on near-black |
 | Grayscale (`grayscale`) | No hue. Near-black ground, light grey text, and black on light grey for the status bar, selection and cursor. Alerts are white and warnings the step under them. Altitude bands and map features stay separate greys; the legend still names the bands |
 
-F9 switches to the next theme from any view, panel or frequency entry, and
-repaints at once; reception is not interrupted. Like Ctrl-L and F10 it is
-listed in the keyboard help, not in the feature menu. A terminal session saves the choice in
-`~/.config/spectrumhog/theme` (under `$XDG_CONFIG_HOME` when that is set to
-an absolute path) and the next session starts with it. `--theme NAME` selects
-a theme for one run and leaves the saved choice alone. DOS cyan and Neon keep the
-meaning of every colour: warnings stay orange, alerts red, the cursor and
-selected aircraft yellow, and the altitude bands keep their hues. Grayscale
+F9 switches themes from any view, panel or frequency entry. The display
+repaints while reception continues. Look for F9, Ctrl-L and F10 in the
+keyboard help. These global keys stay out of the feature menu.
+
+F9 saves your choice for the next session in `~/.config/spectrumhog/theme`
+or under `$XDG_CONFIG_HOME` when it holds an absolute path. `--theme NAME`
+sets the starting palette for one run. Pressing F9 still saves the new
+choice, even in the demo.
+
+In DOS cyan and Neon, warnings stay orange and alerts stay red. The cursor
+and selected aircraft stay yellow. The altitude bands keep their hues. Grayscale
 keeps those roles and drops the hues. Flat spectrum columns use the theme's
 waterfall scale as a heatmap, as described under spectrum views.
 
@@ -2691,6 +2705,11 @@ firmware harnesses and a 124×27 demo. See [compact navigation](#repeatable-chec
 [watchlists](#aircraft-search-and-watchlist), [display](#warhog-display-standard)
 and [trigger checks](#live-trigger-and-frozen-trace-checks) for hands-on tests.
 
+Run `./tools/check_guides.py` to check local links, headings and pictures.
+The Debian build runs the same check on the files going into the package.
+To check an installed copy from the checkout, run
+`./tools/check_guides.py /usr/share/doc/spectrumhog`.
+
 Run the host suites from the repository root; neither opens a receiver:
 
 ```
@@ -2771,7 +2790,8 @@ or press `q` or Ctrl-C to quit. Other keys are ignored while the panel is hidden
 ## Troubleshooting
 
 Start with `--demo`. If the demo works and the board doesn't appear,
-swap in a cable that has actually transferred a file. Our previous
+[check the USB listing for your receiver](../wiki/Troubleshooting-and-Support.md#check-the-receiver)
+and try a cable that has actually transferred a file. Our previous
 qualification procedure involved a marker pen.
 
 | Symptom | Next check |
@@ -3506,10 +3526,21 @@ Run `./tools/check.py host test_logo.py` and
 `.venv/bin/python tools/make_logo.py --check` to check the source drawing,
 terminal layouts, animation loop, badge artwork and both guides' shared SVG.
 If a copy is stale, run `.venv/bin/python tools/make_logo.py` and check again.
-In the demo at 80×24 or larger, press `F4` and watch the rings for four
-seconds. The lettering and snout should stay still. Press `F9` to check the
-next theme, then Esc. Repeat with `SPECTRUMHOG_SIXEL=0` for the text path. Use
-`--theme warhog` on the demo command to leave your saved choice alone.
+
+At 80×24 or larger, try both runs below. In each, press `F4` and watch
+the rings for four seconds. The lettering and snout should stay still.
+Press `F9` to check the next theme, then Esc and `F10`. The second run
+forces the text path. Both runs save the F9 choice in a temporary directory.
+
+```sh
+(
+    config=$(mktemp -d /tmp/spectrumhog.XXXXXXXX) || exit 1
+    trap 'rm -rf -- "$config"' EXIT
+    export XDG_CONFIG_HOME="$config"
+    .venv/bin/python -m hog --demo --theme warhog
+    SPECTRUMHOG_SIXEL=0 .venv/bin/python -m hog --demo --theme warhog
+)
+```
 
 ### Aircraft search and watchlist
 

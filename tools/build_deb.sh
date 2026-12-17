@@ -33,6 +33,8 @@ ln -s ../spectrumhog/hog/data/logo.png "$root/usr/share/pixmaps/spectrumhog.png"
 install -Dm644 NOTICE "$docs/copyright"
 ln -s copyright "$docs/NOTICE"
 ln -s ../../spectrumhog/hog "$docs/hog"
+# Catch assets or link targets that exist only in the checkout.
+python3 -B tools/check_guides.py "$docs"
 install -Dm644 packaging/debian/control "$root/DEBIAN/control"
 (
     cd "$root"

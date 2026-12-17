@@ -20,6 +20,7 @@ from typing import Optional
 
 import numpy as np
 
+from . import VERSION
 from . import actions, activity, aircraft, aircraft_alerts, aircraft_audio, aircraft_history, aircraft_map, aircraft_map_data, aircraft_sources, aircraft_stats, aircraft_view, audiorec, badge_link, carriers, gps, helptext, listen_channels, logo, measure, navigation, power, panels, spectrum_view, tetra, theme, ui_controls, video, widgets
 from .ac1200 import busy_summary, covered_channels
 from .aircraft_watch import Watchlist
@@ -32,7 +33,6 @@ from .proto import clean_text
 from .radios import aio_direct_sampling, aio_filter_diagnostics, aio_programmed_bandwidth, bandwidth_text
 from .screen import Screen
 
-VERSION = "0.2.0"
 WF_ROW_S = 0.2          # waterfall advance; rows between pushes are max-held
 RECEIVER_KEY_LIMIT = 64
 CONTROL_SEQUENCE_LIMIT = 48

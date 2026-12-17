@@ -34,6 +34,12 @@ class KeyReferenceTests(unittest.TestCase):
                     self.assertEqual(main(['--keys', receiver]), 0)
                 self.assertEqual(output.getvalue(), markdown(receiver))
 
+    def test_packaged_reference_can_be_regenerated_without_a_checkout(self):
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(main(["--keys", "c5"], prog="spectrumhog"), 0)
+        self.assertIn("`spectrumhog --keys c5`", output.getvalue())
+        self.assertEqual(output.getvalue().replace("spectrumhog --keys", "python3 -m hog --keys"), markdown("c5"))
+
     def test_fresh_process_does_not_import_app_engine_or_receiver_driver(self):
         code = '''
 import builtins

@@ -2,6 +2,7 @@
 """Launch errors are reported before a radio or terminal is opened."""
 import contextlib
 import io
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -14,6 +15,31 @@ from hog.__main__ import main
 
 
 class LaunchTests(unittest.TestCase):
+    def test_version_matches_about_without_a_terminal_or_receiver(self):
+        from hog.app import VERSION
+
+        with mock.patch("sys.stdin.isatty", side_effect=AssertionError("TTY checked")), \
+                mock.patch("hog.proto.find_port", side_effect=AssertionError("USB checked")), \
+                mock.patch("threading.Thread.start", side_effect=AssertionError("worker started")), \
+                contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit) as result:
+            main(["--version"])
+        self.assertEqual(result.exception.code, 0)
+        self.assertEqual(out.getvalue(), f"SPECTRUMHOG {VERSION}\n")
+
+    def test_help_names_the_command_and_its_offline_guides(self):
+        root = Path(__file__).resolve().parents[1]
+        for entry, command, prefix in (
+                (["-m", "hog"], "python3 -m hog", ""),
+                (["packaging/debian"], "spectrumhog", "/usr/share/doc/spectrumhog/")):
+            with self.subTest(command=command):
+                result = subprocess.run([sys.executable, *entry, "--help"], cwd=root,
+                                        env=dict(os.environ, PYTHONPATH=str(root), COLUMNS="80", LC_ALL="C.UTF-8"),
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"usage: {command} ", result.stdout)
+                for page in ("wiki/Home.md", "docs/operator-manual.md"):
+                    self.assertIn(prefix + page, result.stdout)
+
     def test_invalid_options_fail_before_the_app_starts(self):
         cases = [
             ("--mode", "TETRA"),

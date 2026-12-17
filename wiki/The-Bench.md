@@ -26,6 +26,7 @@ whether the USB cable had data wires. It gave us exactly the same answer.
 
 Connect the receivers before launch. Press `F3` in the main view to
 [switch radios](../docs/operator-manual.md#switching-aio-c5-and-ac1200).
+If yours is missing, [check which devices Linux can see](Troubleshooting-and-Support.md#check-the-receiver).
 Compare against a known source you're authorised to measure and change
 one setting at a time.
 

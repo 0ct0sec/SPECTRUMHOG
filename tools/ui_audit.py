@@ -453,7 +453,7 @@ def make(kind, size):
     if mode == "BLE" and prof in ("c5", "c5w"):
         now = time.time()
         s.ble_devices = {i: {"addr": "c0:ff:ee:00:00:%02x" % i, "type": "ADV_NONCONN_IND", "rssi": -30.0 - 2 * i,
-                             "count": 10 ** (i % 8), "crc_ok": 10 ** (i % 6), "vendor": "Samsung Electronics",
+                             "chan": 37 + i % 3, "count": 10 ** (i % 8), "crc_ok": 10 ** (i % 6), "vendor": "Samsung Electronics",
                              "name": "Galaxy Buds2 Pro (Left Earbud)" if i % 2 else "", "last": now - i}
                          for i in range(25)}
         s.ble_packets = 1234567
@@ -520,6 +520,7 @@ def scenarios():
             add(kind, "entry", "f", "1", "2", "3", ".", "4")
             add(kind, "entryerr", "f", "9", "9", "9", "9", "9", "ENTER")
             add(kind, "iso", "V")
+    add("c5/BLE", "page", "DOWN")
     for prof, panels in PANELS.items():
         kind = "%s/%s" % (prof, PANEL_MODE[prof])
         for panel in panels:

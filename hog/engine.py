@@ -249,6 +249,11 @@ def _clamp_gain(index: int, limits: tuple[int, int, int]) -> int:
     return lo + (max(lo, min(hi, index)) - lo) // step * step
 
 
+def ble_default_gain(limits: tuple[int, int, int]) -> int:
+    """Fixed C5 gain index used during a catch when AGC is selected."""
+    return _clamp_gain(60, limits)
+
+
 @dataclass(frozen=True)
 class LiveFrame:
     """One published trace, before screen resampling or waterfall accumulation."""
@@ -4311,7 +4316,7 @@ class Engine(threading.Thread):
             # This temporary setting must also be restored after a failed
             # stream stop, once the serve loop has resynchronised the link.
             self._rx_dirty = True
-            self.radio.gain_manual(_clamp_gain(60, s.gain_range))
+            self.radio.gain_manual(ble_default_gain(s.gain_range))
         try:
             self.radio.gfsk_start(4, 2, 1000, 0, 64, chan=chan)
             self._streaming = True

@@ -29,7 +29,7 @@ from .bluetooth import quiet_seconds as bluetooth_quiet_seconds
 from .wifi_monitor import bad_checksum_text
 from .workspace_views import WorkspaceViews, age_text, bw_colours, fit_clauses, join_fit
 from .engine import (AUDIO_MODES, BLE_ADV, Engine, SIDEBAND_MODES, State, VOICE_MAX_MHZ, VOICE_MIN_MHZ,
-                     VOICE_MODES, WIFI24, continuous_params, rx_tunable, voice_tune_error, voice_tune_ok)
+                     VOICE_MODES, WIFI24, ble_default_gain, continuous_params, rx_tunable, voice_tune_error, voice_tune_ok)
 from .proto import clean_text
 from .radios import aio_direct_sampling, aio_filter_diagnostics, aio_programmed_bandwidth, bandwidth_text
 from .screen import Screen
@@ -186,6 +186,7 @@ class App(WorkspaceViews):
         self._ble_scroll = 0
         self._ble_page = 5
         self._ble_table = None
+        self._catcher_start = 0       # first requested C5 BLE rank, independent of host Bluetooth
         self._header_pointer = None
         self._workspace_pointer = None  # cells and context that painted the active table
         self._aircraft_selected = None
@@ -2381,7 +2382,7 @@ class App(WorkspaceViews):
             err, survey_time = s.error, s.survey_time
             survey_running, survey_scope = s.survey_running, s.survey_scope
             last_capture = s.last_capture
-            ble_channel, ble_hop = s.ble_channel, s.ble_hop
+            ble_channel, ble_hop, gain_range = s.ble_channel, s.ble_hop, s.gain_range
             centre, paused, gain = s.centre_mhz, s.paused, s.gain
             trigger_db = s.trigger_db if mode == "LIVE" else None
             frames = tuple(s.live_history) if paused and mode == "LIVE" else ()
@@ -2417,6 +2418,10 @@ class App(WorkspaceViews):
             live_peak = None
             live_rows -= len(frames) - 1 - review.index
         list_view = self._list_view(profile, mode)
+        if mode == "BLE" and not list_view:
+            catcher_gain = gain if gain is not None else ble_default_gain(gain_range)
+        else:
+            self._catcher_start = 0
         if survey_time and survey_time != getattr(self, "_seen_survey", 0.0):
             self._seen_survey = survey_time
             if profile.key not in ("ac1200", "mediatek") and not wifi_enabled and not wifi_monitor:
@@ -2478,6 +2483,8 @@ class App(WorkspaceViews):
                       else widgets.fmt_mhz(centre, max(1, profile.frequency_digits)))
         if list_view:
             cursor_txt = "AC1200"
+        elif mode == "BLE":
+            cursor_txt = "%d MHz" % BLE_ADV[ble_channel]
         elif scr.w >= 60 and mode in ("PANO", "WIFI") and not (pano_f0 <= centre <= pano_f1):
             cursor_txt += " off"
         if self.panel is not None and self.tune_entry is None:
@@ -2525,6 +2532,8 @@ class App(WorkspaceViews):
             right = "PAUSED" if paused else "HOLD" if survey_channel else "HOPPING"
         elif list_view:
             right = "SCANNING" if survey_running else "IDLE" if connected else "OFFLINE"
+        elif mode == "BLE" and not paused:
+            right = "gain %d" % catcher_gain if connected else "OFFLINE"
         if mode == "LIVE" and not paused and aio_direct_sampling(mode, centre, radio_caps):
             right = "HF direct"
         if review is not None:
@@ -2590,7 +2599,8 @@ class App(WorkspaceViews):
         elif mode == "BLE":
             self._wf_pending = None
             self._wf_pending_time = None
-            self._draw_ble(ix, iy, iw, ih, devices, ble_channel, ble_packets, ble_hop, gain)
+            self._draw_ble(ix, iy, iw, ih, devices, ble_channel, ble_packets, ble_hop,
+                           catcher_gain, gain is None, connected, paused)
         elif mode == "TETRA":
             self._wf_pending = self._wf_pending_time = None
             lines = tetra.display_lines(tetra_snapshot, tetra_status, paused, connected, err)
@@ -3099,7 +3109,23 @@ class App(WorkspaceViews):
             self.scr.put(lx, y, chunk, color, None, True)
             lx += len(chunk)
 
-    def _draw_ble(self, x, y, w, h, devices, channel, packets, hop, gain):
+    def _catcher_window(self, total, step=0):
+        # The receiver frame uses five rows and the table reserves four.
+        # Keep the first visible rank in view after resize or expiry.
+        size = max(1, self.scr.h - 9)
+        self._catcher_start = min(self._catcher_start, max(0, total - 1))
+        page = self._catcher_start // size
+        if step:
+            page = max(0, min(page + step, (total - 1) // size))
+            self._catcher_start = page * size
+        return page * size, min(total, (page + 1) * size)
+
+    def page_catcher(self, key):
+        with self.lock:
+            total = len(self.state.ble_devices)
+        self._catcher_window(total, -1 if key == "UP" else 1)
+
+    def _draw_ble(self, x, y, w, h, devices, channel, packets, hop, gain, default_gain, connected, paused):
         def count_text(value, columns):
             text = str(value)
             if len(text) <= columns:
@@ -3117,39 +3143,50 @@ class App(WorkspaceViews):
         wide = w >= 96
         counted = w >= 52
         if wide:
-            hdr = "%-17s %-12s %6s %5s %4s  %-10s %s" % ("ADDRESS", "PDU", "dBFS", "N", "CRC", "VENDOR", "NAME")
+            fmt = "%-17s %-15.15s %6s %5s %4s %2s %4s  %-10s %s"
+            hdr = fmt % ("ADDRESS", "PDU", "dBFS", "N", "CRC", "CH", "AGE", "VENDOR", "NAME")
         elif counted:
-            hdr = "%-17s %6s %5s %s" % ("ADDRESS", "dBFS", "N", "NAME")
+            fmt = "%-17s %6s %5s %2s %4s %s"
+            hdr = fmt % ("ADDRESS", "dBFS", "N", "CH", "AGE", "NAME")
         else:
-            hdr = "%-17s %6s %s" % ("ADDRESS", "dBFS", "NAME")
+            fmt = "%-17s %6s %s"
+            hdr = fmt % ("ADDRESS", "dBFS", "NAME")
         scr.put(x + 1, y, hdr, theme.LABEL, None, True, maxw=w - 2)
         scr.hline(x + 1, y + 1, w - 2, "─", theme.GRID)
+        first, end = self._catcher_window(len(rows))
+        if not rows:
+            prompt = ("Waiting for the receiver." if not connected else
+                      "Paused. Space resumes reception." if paused else
+                      "Waiting for BLE packets." if hop else "Channel locked. Press t to hop.")
+            scr.put(x + 1, y + 3, prompt, theme.VALUE)
+        if first or end < len(rows):
+            summary = "%d-%d of %d by level  ↑↓ page" % (first + 1, end, len(rows))
+            scr.put(x + 1, y + h - 2, summary, theme.CYAN, maxw=w - 2)
         now = time.time()
-        for i, d in enumerate(rows[: h - 4]):
+        name_width = w - (12 if wide else 2) - hdr.index("NAME")
+        for i, d in enumerate(rows[first:end]):
             age = now - d.get("last", now)
             fg = theme.WHITE if age < 2 else theme.TEXT if age < 10 else theme.DIM
-            # Names are one cell wide, same rule as survey SSIDs, or a wide
-            # glyph shifts the level bar. The bar needs a wide row; on a short
-            # one it would land on top of the RSSI.
-            vendor = clean_text(d.get("vendor", ""), 10)
-            name = clean_text(d.get("name", ""), 31)   # a complete local name is at most 29 bytes
+            name = clean_text(d.get("name", ""), 31) or "—"
+            if len(name) > name_width:
+                name = name[:name_width - 1] + "…"
+            level = "%.1f" % d.get("rssi", 0)
+            if counted:
+                count = count_text(d.get("count", 0), 5)
+                last_channel = d.get("chan", "--")
+                elapsed = age_text(age) if "last" in d else "--"
             if wide:
-                line = "%-17s %-12s %6.1f %5s %4s  %-10s %s" % (
-                    d["addr"], d.get("type", ""), d.get("rssi", 0), count_text(d.get("count", 0), 5),
-                    count_text(d.get("crc_ok", 0), 4), vendor, name)
+                line = fmt % (d["addr"], d.get("type", ""), level, count, count_text(d.get("crc_ok", 0), 4),
+                              last_channel, elapsed, clean_text(d.get("vendor", ""), 10), name)
             elif counted:
-                line = "%-17s %6.1f %5s %s" % (
-                    d["addr"], d.get("rssi", 0), count_text(d.get("count", 0), 5), name)
+                line = fmt % (d["addr"], level, count, last_channel, elapsed, name)
             else:
-                line = "%-17s %6.1f %s" % (d["addr"], d.get("rssi", 0), name)
+                line = fmt % (d["addr"], level, name)
             scr.put(x + 1, y + 2 + i, line, fg, None, maxw=(w - 12) if wide else (w - 2))
             if wide:
                 bar = "█" * max(0, min(8, int((d.get("rssi", -90) + 90) / 6)))
                 scr.put(x + w - 10, y + 2 + i, bar, theme.LIME if age < 2 else theme.DIM)
-        if gain is None:
-            gain_txt = "gain held at 60 while catching"
-        else:
-            gain_txt = "gain %d" % gain
+        gain_txt = "gain held at %d while catching" % gain if default_gain else "gain %d" % gain
         foot = join_fit(["channel %d (%d MHz, %s)" % (channel, BLE_ADV[channel], "locked" if not hop else "hopping"),
                          "packets %d" % packets, "devices %d" % len(rows), gain_txt], w - 2, "  ")
         scr.put(x + 1, y + h - 1, foot, theme.DIM, None, maxw=w - 2)

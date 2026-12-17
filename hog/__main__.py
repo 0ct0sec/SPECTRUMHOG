@@ -315,14 +315,18 @@ def _main(argv, startup, prog, doc_root):
     command = "python3 -m hog" if prog == "hog" else prog
     ap = _parser(command, doc_root)
     a = ap.parse_args(argv)
-    if a.keys:
-        # Reject explicit operational options even when they equal defaults.
-        # All launch options are long options; argparse has already validated
-        # their spelling and values (including any unambiguous abbreviation).
-        conflicts = [value.split("=", 1)[0] for value in argv
-                     if value.startswith("--") and not "--keys".startswith(value.split("=", 1)[0])]
+    if a.keys or a.list_devices or a.list_wifi:
+        query = "--keys" if a.keys else "--list-wifi" if a.list_wifi else "--list-devices"
+        allowed = [query]
+        if not a.keys and a.radio in ("auto", "ac1200" if a.list_wifi else "aiov2"):
+            allowed.append("--radio")
+        # Inspect the explicit options so even settings equal to their defaults
+        # are reported. argparse has already validated unambiguous prefixes.
+        supplied = dict.fromkeys(arg.partition("=")[0] for arg in argv if arg.startswith("--"))
+        conflicts = [flag for flag in supplied if not any(option.startswith(flag) for option in allowed)]
         if conflicts:
-            ap.error("--keys cannot be used with %s" % ", ".join(dict.fromkeys(conflicts)))
+            ap.error("%s cannot be used with %s" % (query, ", ".join(conflicts)))
+    if a.keys:
         from .key_reference import markdown
         print(markdown(a.keys, command=command), end="")
         return 0
@@ -342,36 +346,6 @@ def _main(argv, startup, prog, doc_root):
     if a.elrs_port and a.port and os.path.realpath(a.elrs_port) == os.path.realpath(a.port):
         ap.error("--elrs-port must be separate from the C5 --port")
     if a.list_devices or a.list_wifi:
-        listing = "--list-wifi" if a.list_wifi else "--list-devices"
-        conflicts = (("--radio", a.radio not in ("auto", "ac1200" if a.list_wifi else "aiov2")),
-                     ("--video-port", a.video_port is not None), ("--vtx-width", a.vtx_width != 256),
-                     ("--badge", a.badge is not None), ("--badge-ap", a.badge_ap is not None),
-                     ("--mesh", a.mesh), ("--mesh-endpoint", a.mesh_endpoint is not None),
-                     ("--elrs", a.elrs), ("--elrs-port", a.elrs_port is not None),
-                     ("--elrs-transport", a.elrs_transport is not None),
-                     ("--elrs-baud", a.elrs_baud is not None),
-                     ("--list-devices", a.list_devices and a.list_wifi),
-                     ("--wifi-interface", a.wifi_interface is not None), ("--port", a.port is not None),
-                     ("--no-wifi", a.no_wifi), ("--monitor", a.monitor),
-                     ("--demo", a.demo), ("--device", a.device is not None),
-                     ("--serial", a.serial is not None), ("--ppm", a.ppm is not None),
-                     ("--receiver-lat", a.receiver_lat is not None),
-                     ("--receiver-lon", a.receiver_lon is not None),
-                     ("--gpsd", a.gpsd is not None), ("--no-gps", a.no_gps),
-                     ("--frequency", a.frequency is not None), ("--frames", a.frames is not None),
-                     ("--dump", a.dump is not None), ("--size", a.size is not None),
-                     ("--mode", a.mode is not None), ("--band", a.band is not None),
-                     ("--squelch", a.squelch is not None), ("--airband", a.airband is not None),
-                     ("--airband-channels", a.airband_channels is not None),
-                     ("--aircraft-source", a.aircraft_source is not None),
-                     ("--aircraft-dwell", a.aircraft_dwell is not None),
-                     ("--aircraft-log", a.aircraft_log is not None),
-                     ("--survey", a.survey), ("--survey-band", a.survey_band != "all"),
-                     ("--survey-dwell", a.survey_dwell != 120), ("--survey-channel", a.survey_channel != 0),
-                     ("--fps", a.fps != 12.0))
-        incompatible = [option for option, supplied in conflicts if supplied]
-        if incompatible:
-            ap.error("%s cannot be used with %s" % (listing, ", ".join(incompatible)))
         if a.list_wifi:
             from .ac1200 import list_devices as list_wifi_devices
             try:

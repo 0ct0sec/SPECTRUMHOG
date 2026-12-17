@@ -1,4 +1,4 @@
- / Menu  1/2/3 Spectrum  5 Wi-Fi  4/6 Decoders  h Help  q Quit                                2437 MHz  BAT 73% 4.2W  12:34
+ / Menu  1/2/3 Spectrum  5 Wi-Fi  4/6 Decoders  F7 Find  h Help  q Quit                       2437 MHz  BAT 73% 4.2W  12:34
 ▐ LIVE 2437 MHz  ▶ TRACE 1                                                                                AGC  peak  1 sig
 ║     │     ble37        · ch1         ·     ble38   ·        ch6  ·   Zigbee?   ·             ch11          ch13          ║
 ║ -20 ┤·······╿·············╿··················╿···············┆·········▔▔······················╿·············╿·······    ║

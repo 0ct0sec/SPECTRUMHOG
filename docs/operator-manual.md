@@ -2573,7 +2573,10 @@ Browsing the menu sends no receiver commands.
 
 The top bar puts the active workflow first and highlights it when space
 allows. The main view keeps the menu, help, quit and cursor frequency
-visible at every supported size.
+visible at every supported size. Spare space goes to **F7 Find**. Click
+Menu, Find or Help to open it. Click a workflow such as Audio to browse
+its controls without switching modes. Quit stays on the keyboard.
+
 The upper bar also shows the host battery percentage, instantaneous battery
 power in watts and a local 24-hour clock. `CHG` marks power flowing into the
 battery; discharging watts measure battery draw, not the receiver alone. `FULL`
@@ -3627,7 +3630,9 @@ The demo uses the C5 profile. Use the offline audit for the other receivers.
    to close the menu.
 2. From the main view press F7, type `log` and press Enter. The event log
    opens. Esc returns to the receiver. Typing `q` in search finds Quit.
-   It takes Enter to run the selected result.
+   It takes Enter to run the selected result. At 124×27 click Decoders
+   in the header. Check that the menu opens on Decoders and reception
+   stays in the same mode. Close it and click Find to open search.
 3. Press `h`, then Shift-Tab. Notes should be in view. Widen the terminal
    to 124 columns and check the column indicator. Tab wraps to the first
    section. Esc returns to the previous view. F10 exits.

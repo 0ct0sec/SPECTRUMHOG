@@ -186,6 +186,7 @@ class App(WorkspaceViews):
         self._ble_scroll = 0
         self._ble_page = 5
         self._ble_table = None
+        self._header_pointer = None
         self._workspace_pointer = None  # cells and context that painted the active table
         self._aircraft_selected = None
         self._aircraft_detail = None
@@ -485,6 +486,24 @@ class App(WorkspaceViews):
             return None
         return f0 + (col - x) / (w - 1) * (f1 - f0)
 
+    def _click_header(self, col):
+        painted = self._header_pointer
+        if painted is None:
+            return
+        cells, profile, mode, targets = painted
+        if cells is not self.scr.cells or profile is not self.state.profile or mode != self._input_mode():
+            return
+        key = next((key for key, columns in targets.items() if col in columns), None)
+        if key in ("/", "F7", "h"):
+            self.handle_key(key)
+        elif key:
+            # The first shortcut in a group identifies its workflow. Browse
+            # that group without dispatching a mode change or a Quit click.
+            action = actions.resolve(actions.snapshot(self), key.partition("/")[0])
+            if action and action.launch:
+                self._feature_group = action.group
+                self.handle_key("/")
+
     def _handle_mouse(self, btn: int, x: int, y: int, down: bool):
         # SIGWINCH marks a pending resize; screen dimensions and pointer
         # targets still describe the old frame until draw() rebuilds them.
@@ -501,6 +520,9 @@ class App(WorkspaceViews):
         if self.overlay is not None or self.tune_entry is not None or not down:
             return
         kind = btn & ~0b11100  # drop shift, alt, ctrl
+        if y == 1 and kind == 0:
+            self._click_header(x - 1)
+            return
         if self._input_mode() == "ADSB":
             if kind in (64, 65):
                 self.handle_key("UP" if kind == 64 else "DOWN")
@@ -610,6 +632,7 @@ class App(WorkspaceViews):
         # keep the source profile. Resolve buffered keys after its receipt.
         self._receiver_request = done
         self._pointer_mhz = self._plot = None
+        self._header_pointer = None
         self._workspace_pointer = None
 
     def _drain_receiver_keys(self):
@@ -984,6 +1007,7 @@ class App(WorkspaceViews):
         candidate = panels.create(self, kind, mhz)
         if candidate is None:
             return
+        self._header_pointer = None
         self._workspace_pointer = None
         if self.panel is not None:
             if (kind == "help" or (kind == "feature_search" and self.panel.kind == "features")
@@ -2306,6 +2330,7 @@ class App(WorkspaceViews):
         self._notice_bounds = None
         self._plot = None
         self._review_target = None
+        self._header_pointer = None
         self._workspace_pointer = None
         self._wifi_table = self._ble_table = None
         self._aircraft_targets = []
@@ -2464,9 +2489,14 @@ class App(WorkspaceViews):
             if hint_width + len(cursor_txt) + 3 > scr.w:
                 tail_items = [item for item in tail_items if item[0] not in ("h", "F1")]
         readouts, spare_readouts = self._header_readouts(cursor_txt)
+        header_targets = {} if header_context.owner == "main" else None
+        find = actions.panel_keybar(header_context, "find") if header_targets is not None else ()
         widgets.draw_menu_bar(scr, 0, mode_items, right=cursor_txt, right_fg=theme.VALUE,
                               tail_items=tail_items, gap=1 if scr.w < 60 else 2,
-                              active_key=active_key, right_options=readouts, spare_options=spare_readouts)
+                              active_key=active_key, right_options=readouts, spare_options=spare_readouts,
+                              spare_items=find, targets=header_targets)
+        if header_targets is not None:
+            self._header_pointer = (scr.cells, profile, mode, header_targets)
         title = {"PANO": "%s PANORAMA" % profile.bands[band]["name"], "LIVE": "LIVE %s" % widgets.fmt_mhz(centre, max(1, profile.frequency_digits)),
                  "BLE": "BLE ADVERTISING CATCHER", "WIFI": "WI-FI SURVEY", "VTX": "ANALOG VIDEO", "ADSB": aircraft_radio.title,
                  "FM": "FM AUDIO %s" % widgets.fmt_mhz(centre, profile.frequency_digits)}.get(mode, mode)

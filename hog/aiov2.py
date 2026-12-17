@@ -26,10 +26,6 @@ import queue
 import threading
 import time
 
-import numpy as np
-
-from .aircraft_sources import DECODER_RATES
-from .fft import spectrum_db
 from .proto import Capture, DeviceInfo, HogCancelled, HogError, Spectrum, clean_text
 from .radios import AIO_IF_BANDWIDTHS, AIOV2_PROFILE
 
@@ -217,6 +213,11 @@ class _RTLDevice:
                 raise OSError("RTL-SDR did not apply the requested frequency correction")
             self.gain_hardware()
             self._set_rate(0)
+            # A disconnected receiver gets a fresh worker every two seconds.
+            # Pay NumPy startup only on a successful open, before the parent
+            # starts any decoder clock or requests the first stream block.
+            import numpy as np
+            self._np = np
             name = "R828D" if tuner == 6 else "R820T/R860"
             info = DeviceInfo(family="AIO v2 RTL-SDR " + name, mode="snapshot", max_samples=MAX_SAMPLES,
                               caps={"SPEC", "SPECDB", "SWEEP", "CAPT", "CAPT16"} |
@@ -353,6 +354,8 @@ class _RTLDevice:
         self.settle = True
 
     def _set_rate(self, rate):
+        from .aircraft_sources import DECODER_RATES
+
         if type(rate) is not int or (rate not in AIOV2_PROFILE.rates and rate not in DECODER_RATES):
             raise HogError("unsupported AIO v2 sample rate")
         if self.rate != rate:
@@ -502,7 +505,9 @@ class _RTLDevice:
             self.settle = False
         raw = reader(n * 2)
         self._stream_active = stream
-        iq = (np.frombuffer(raw, dtype=np.uint8).astype(np.int16) - 128).astype(np.int8).tobytes()
+        # Flipping the sign bit maps offset binary to two's complement
+        # without expanding each I/Q byte to a 16-bit intermediate.
+        iq = (self._np.frombuffer(raw, dtype=self._np.uint8) ^ 128).tobytes()
         return Capture(n, self.rate_hz, self.mhz, iq, int((time.monotonic() - started) * 1e6),
                        int((started - self.t0) * 1e6))
 
@@ -773,6 +778,9 @@ class AIOV2Radio:
         self._request("stop_stream")
 
     def spec(self, rate, nfft, navg):
+        import numpy as np
+        from .fft import spectrum_db
+
         if type(nfft) is not int or nfft not in (256, 512, 1024):
             raise HogError("RTL-SDR FFT size must be 256, 512 or 1024")
         if type(navg) is not int or not 1 <= navg <= 16:

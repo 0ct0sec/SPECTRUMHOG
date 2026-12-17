@@ -35,6 +35,7 @@ from .radios import aio_direct_sampling, aio_filter_diagnostics, aio_programmed_
 from .screen import Screen
 
 WF_ROW_S = 0.2          # waterfall advance; rows between pushes are max-held
+PAUSED_REDRAW_S = 1.0   # keep ages and the clock current on a frozen spectrum
 RECEIVER_KEY_LIMIT = 64
 CONTROL_SEQUENCE_LIMIT = 48
 PASTE_LIMIT = 256
@@ -3217,6 +3218,18 @@ class App(WorkspaceViews):
         scr.put(x + 1, y + h - 1, foot, theme.DIM, None, maxw=w - 2)
 
     # ------------------------------------------------------------ main loop
+    def _quiet_spectrum(self, now):
+        """Only a bare, paused spectrum can wait between repaints."""
+        if (self.headless or self.demo or self.resized or self.panel is not None
+                or self.tune_entry is not None or now < self.toast_until
+                or self._receiver_request is not None or self._wf_pending is not None
+                or self._mode_request is not None and not self._mode_request[1].is_set()):
+            return False
+        with self.lock:
+            s = self.state
+            return (s.paused and s.mode in ("LIVE", "PANO") and s.connected and not s.error
+                    and s.wf_acc is None and not s.survey_running and not s.audio_record)
+
     def splash(self):
         scr = self.scr
         scr.clear()
@@ -3311,9 +3324,12 @@ class App(WorkspaceViews):
                                 break
                 period = 1.0 / fps
                 next_frame = time.monotonic()
+                next_paused_draw = 0.0
                 while not self.quit:
+                    had_input = False
                     if not self.headless:
                         key = self._read_key(max(0.0, next_frame - time.monotonic()))
+                        had_input = key is not None
                         while key is not None and not self.quit:
                             if isinstance(key, tuple) and key[0] == "mouse":
                                 self._handle_mouse(*key[1:])
@@ -3336,6 +3352,17 @@ class App(WorkspaceViews):
                         next_frame += period
                     else:
                         next_frame = now + period
+                    # Check input, resize and acquisition at the normal cadence.
+                    # Skip rebuilding frozen plots, even before Screen.flush()
+                    # can recognise identical pixels. After input, draw again
+                    # on the next tick to pick up queued receiver changes.
+                    if had_input or period >= PAUSED_REDRAW_S or not self._quiet_spectrum(now):
+                        next_paused_draw = 0.0
+                    elif now < next_paused_draw:
+                        next_frame = min(next_frame, next_paused_draw)
+                        continue
+                    else:
+                        next_paused_draw = now + PAUSED_REDRAW_S
                     self.fps = 0.9 * self.fps + 0.1 / max(1e-3, now - self._last_frame) if self.fps else fps
                     self._last_frame = now
                     self.draw()

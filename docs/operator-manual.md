@@ -2611,6 +2611,11 @@ just below the bottom row. For the avoidance of doubt, it's **Esc**.
 
 Use `h`, `?` or F1 for help in the current view. In search and the message
 editor use F1. Finish or cancel frequency entry before opening help.
+Main-view help opens on your current workflow. In NFM, for example, the
+volume and squelch keys come before the other audio modes. Indented lines
+continue the previous instruction. Read wide columns down the left first,
+then down the right.
+
 At 40×12 we give you four lines of help at a time. Press Shift-Tab from the
 first section to get straight to the notes. Tab jumps to the next section,
 Shift-Tab to the previous one. The top line tracks the section and, on wide
@@ -3635,7 +3640,8 @@ The demo uses the C5 profile. Use the offline audit for the other receivers.
    It takes Enter to run the selected result. At 124×27 click Decoders
    in the header. Check that the menu opens on Decoders and reception
    stays in the same mode. Close it and click Find to open search.
-3. Press `h`, then Shift-Tab. Notes should be in view. Widen the terminal
+3. In LIVE press `h`. Check that the first command is `3` for Live
+   spectrum. Press Shift-Tab. Notes should be in view. Widen the terminal
    to 124 columns and check the column indicator. Tab wraps to the first
    section. Esc returns to the previous view. F10 exits.
 4. In the audit frames, check `aio/PANO` for the whole PANORAMA title

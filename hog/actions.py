@@ -581,6 +581,7 @@ def _coverage(app, key):
 
 def _zoom(app, key):
     from .aircraft_map import RANGES_NM
+    app._aircraft_initial_range = False
     index = RANGES_NM.index(app._aircraft_range)
     app._aircraft_range = RANGES_NM[max(0, min(len(RANGES_NM) - 1, index + (1 if key == "-" else -1)))]
 

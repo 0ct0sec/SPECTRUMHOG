@@ -44,6 +44,7 @@ class AircraftEngineTests(unittest.TestCase):
     @patch("hog.engine.aircraft_sources.TrafficDecoder")
     def test_source_change_discards_in_flight_iq_and_restores_after_listening(self, factory):
         engine = self.engine()
+        factory.return_value.snapshot.return_value = aircraft.Snapshot(source="vdl2")
         engine._aircraft_once()
         engine.post("aircraft_source", "vdl2")
         engine._aircraft_once()
@@ -82,6 +83,29 @@ class AircraftEngineTests(unittest.TestCase):
         engine._capture = Mock()
         engine._apply("capture", (16384,))
         engine._capture.assert_called_once_with(16384, 868.3, 1000000)
+
+    def test_first_gps_lock_references_1090_without_resetting_tuner_or_dwell(self):
+        e = self.engine(aircraft_dwell_s=10)
+        e.gps_status = Mock(return_value=None)
+        self.decoder.receiver = None
+        self.decoder.snapshot.return_value = aircraft.Snapshot(
+            (dict(hex="ABC123", seen=0),), 1, 100, 100, 1000)
+        with patch("time.monotonic", return_value=100) as clock:
+            e._aircraft_once()
+            self.assertIsNone(self.decoder_class.call_args.kwargs["receiver"])
+            clock.return_value = 103
+            fix = (50.23, 20.45)
+            e.gps_status.return_value = Mock(receiver=fix)
+            fresh = self.decoder_class.return_value = Mock(receiver=fix)
+            fresh.snapshot.return_value = aircraft.Snapshot()
+            e._aircraft_once()
+            self.assertEqual(self.decoder_class.call_args.kwargs["receiver"], fix)
+            e._aircraft_once()
+        self.decoder.close.assert_called_once()
+        self.assertEqual(self.decoder_class.call_count, 2)
+        e.radio.set_freq.assert_called_once_with(1090)
+        self.assertEqual(e.state.aircraft_dwell_until, 110)
+        self.assertEqual(e.state.aircraft_retained.aircraft[0]["hex"], "ABC123")
 
     def test_slow_receiver_preparation_does_not_expire_new_telemetry(self):
         e = self.engine()

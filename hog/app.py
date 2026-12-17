@@ -207,6 +207,7 @@ class App(WorkspaceViews):
         self._aircraft_replay_at = None
         self._aircraft_map_mode = None  # Auto-open once a receiver position arrives.
         self._aircraft_range = 50
+        self._aircraft_initial_range = True
         self._aircraft_targets = []
         self._aircraft_table = None  # Last drawn list bounds and row addresses.
         self._aircraft_timeline = None
@@ -2046,6 +2047,15 @@ class App(WorkspaceViews):
                     hint = "Mode A/C replies %d  S details" % snapshot.modeac
             empty_lines = (empty, hint)
         if self._aircraft_map_mode and not registration_only:
+            # Fit the first plotted traffic once. Never chase a departing
+            # contact, change a chosen zoom, or resize the map for replay.
+            if self._aircraft_initial_range and not replay and receiver is not None:
+                nearest = min((row["_range_nm"] for row in rows if "_range_nm" in row), default=None)
+                if nearest is not None:
+                    ranges = aircraft_map.RANGES_NM
+                    if nearest > self._aircraft_range:
+                        self._aircraft_range = next((r for r in ranges if r >= nearest), ranges[-1])
+                    self._aircraft_initial_range = False
             map_status = status if replay or not available else receiver_label + " | " + status
             if not replay and receiver is None and not decoder_error:
                 map_status = receiver_label + " | " + status

@@ -1300,6 +1300,8 @@ class Engine(threading.Thread):
                 with self.lock:
                     s.aircraft_dwell_s = dwell
                     s.aircraft_dwell_until = 0.0
+                    if s.aircraft_retained and name == s.aircraft_source:
+                        self._retain_aircraft()
                 return self._switch_aircraft_source(name)
             if cmd in ("aircraft_listen", "aircraft_comms", "aircraft_comms_step",
                        "aircraft_buffer", "aircraft_replay"):
@@ -2726,6 +2728,13 @@ class Engine(threading.Thread):
                 self._needs_sync = True
                 self.log("Aircraft stream stop failed: %s" % exc)
 
+    def _retain_aircraft(self):
+        """Under the state lock, save the current observations for display only."""
+        s = self.state
+        s.aircraft_retained = aircraft.traffic_picture(
+            s.aircraft_retained, s.aircraft_snapshot, time.monotonic(), retiring=True,
+            scan_period=len(aircraft_sources.SOURCES) * s.aircraft_dwell_s)
+
     def _switch_aircraft_source(self, name):
         s = self.state
         if name == s.aircraft_source and not s.aircraft_error:
@@ -2736,8 +2745,7 @@ class Engine(threading.Thread):
             if s.error in (s.aircraft_error, self._aircraft_acquisition_error):
                 s.error = ""
             self._aircraft_acquisition_error = s.aircraft_error = ""
-            s.aircraft_retained = aircraft.traffic_picture(
-                s.aircraft_retained, s.aircraft_snapshot, time.monotonic(), retiring=True)
+            self._retain_aircraft()
             s.aircraft_source = name
             s.centre_mhz = source.mhz
             s.aircraft_snapshot = None
@@ -2774,6 +2782,8 @@ class Engine(threading.Thread):
 
         self._stop_aircraft()
         with self.lock:
+            if s.aircraft_snapshot is not None:
+                self._retain_aircraft()
             s.aircraft_snapshot = None
             if waiting_for_fix:
                 s.aircraft_status = "Glider needs GPS or manual RX coordinates"
@@ -2818,7 +2828,13 @@ class Engine(threading.Thread):
             if self._needs_sync:
                 return  # A failed stream stop goes through the normal resync path.
         source = aircraft_sources.SOURCES[s.aircraft_source]
-        starting = self._aircraft_decoder is None
+        # GPS may lock after 1090 starts. Give readsb that first reference
+        # at a block boundary without retuning or restarting the scan clock.
+        decoder = self._aircraft_decoder
+        starting = decoder is None
+        reference = None
+        if s.aircraft_source == "1090" and not starting and decoder.receiver is None:
+            reference = self._aircraft_position()
         previous_error = self._aircraft_acquisition_error
         if starting:
             # readsb dates file samples from process startup. Finish USB
@@ -2827,8 +2843,13 @@ class Engine(threading.Thread):
             self.radio.set_freq(source.mhz)
             self._ensure_aio_bandwidth()
             self.radio.sync()
+        if starting or reference is not None:
+            if not starting:
+                decoder.close()
+                self._aircraft_decoder = None
             if s.aircraft_source == "1090":
-                decoder = aircraft.Decoder(cancelled=lambda: self.stop_flag)
+                decoder = aircraft.Decoder(cancelled=lambda: self.stop_flag,
+                                           receiver=reference or self._aircraft_position())
             else:
                 decoder = aircraft_sources.TrafficDecoder(s.aircraft_source, cancelled=lambda: self.stop_flag)
             try:
@@ -2842,6 +2863,8 @@ class Engine(threading.Thread):
                 return
             self._aircraft_decoder = decoder
             with self.lock:
+                if s.aircraft_snapshot is not None:
+                    self._retain_aircraft()
                 s.aircraft_snapshot = None
                 s.aircraft_status = "Receiving %s - waiting for decoded aircraft" % source.tuning
         decoder = self._aircraft_decoder
@@ -2876,9 +2899,16 @@ class Engine(threading.Thread):
         with self.lock:
             if s.aircraft_dwell_s and not s.aircraft_dwell_until:
                 s.aircraft_dwell_until = time.monotonic() + s.aircraft_dwell_s
-            if s.aircraft_retained and time.monotonic() - s.aircraft_retained.updated_at > aircraft.AIRCRAFT_TTL:
-                s.aircraft_retained = None
+            # A dwell or pause can outlast the decoder's own 60 s table.
+            # Save each new document as it arrives, including the last fix
+            # before a pause. Multiple I/Q blocks can share one document.
+            old, retained = s.aircraft_snapshot, s.aircraft_retained
             s.aircraft_snapshot = snapshot
+            if (s.aircraft_dwell_s and snapshot.aircraft
+                    and (old is None or old.source_time != snapshot.source_time)):
+                self._retain_aircraft()
+            elif retained and time.monotonic() - retained.updated_at > aircraft.AIRCRAFT_TTL + retained.scan_period:
+                s.aircraft_retained = None
             s.aircraft_status = "Receiving %s - %s" % (source.tuning, source.program)
             if s.aircraft_source == "glider" and receiver is None:
                 s.aircraft_status = "Glider needs GPS or manual RX coordinates"

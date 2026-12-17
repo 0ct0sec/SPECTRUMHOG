@@ -409,6 +409,40 @@ def rf_packet(message):
 
 @unittest.skipUnless(shutil.which("readsb"), "native readsb is optional")
 class NativeDecoderTests(unittest.TestCase):
+    def test_short_visit_plots_cpr_pair_with_coarse_receiver_reference(self):
+        from hog.app import App
+        from hog.engine import configure_start
+        from hog.radios import AIOV2_PROFILE
+
+        # Airborne position example from https://mode-s.org/1090mhz/.
+        samples = np.random.default_rng(1090).integers(-1, 2, (aircraft.SAMPLE_RATE, 2), dtype=np.int8)
+        for offset, frame in ((500, "8D40621D58C382D690C8AC2863A7"), (240500, "8D40621D58C386435CC412692AD6")):
+            samples[offset:offset + 288] = rf_packet(frame)
+        app = App(lambda: None, headless=True, size=(80, 24))
+        self.addCleanup(app.scr.out.close)
+        s = app.state
+        s.profile = AIOV2_PROFILE
+        configure_start(s, "fm", "ADSB")
+        s.connected = True
+        s.aircraft_receiver = (52.2134, 4.0123)
+        decoder = aircraft.Decoder(receiver=s.aircraft_receiver)
+        self.addCleanup(decoder.close)
+        decoder.start()
+        self.assertIn("--lat=52.2", decoder._process.args)
+        self.assertIn("--lon=4.0", decoder._process.args)
+        self.assertIn("--json-location-accuracy=0", decoder._process.args)
+        for start in range(0, len(samples), aircraft.BLOCK_SAMPLES):
+            block = samples[start:start + aircraft.BLOCK_SAMPLES]
+            decoder.feed(block.tobytes())
+            time.sleep(len(block) / aircraft.SAMPLE_RATE)
+        s.aircraft_snapshot = decoder.snapshot()
+        row, = s.aircraft_snapshot.aircraft
+        self.assertAlmostEqual(row["lat"], 52.266, delta=0.01)
+        self.assertAlmostEqual(row["lon"], 3.939, delta=0.01)
+        app.draw()
+        self.assertTrue(any(addr == "40621D" and app.scr.cells[y][x][0] == "✈"
+                            for x, y, addr in app._aircraft_targets))
+
     def test_generated_rf_decodes_callsign_velocity_and_rejects_bad_crc(self):
         # Published ADS-B examples from https://mode-s.org/1090mhz/.
         callsign = "8D4840D6202CC371C32CE0576098"

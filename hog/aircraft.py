@@ -80,6 +80,9 @@ class Snapshot:
     source: str = "1090"
     modeac: int = 0
     modeac_codes: tuple[tuple[str, int], ...] = ()
+    # Extra display time for cached reports. Decoder and replay snapshots
+    # never acquire the scan window.
+    scan_period: float = 0.0
 
 
 class MessageRate:
@@ -195,10 +198,12 @@ def normalize_snapshot(data, *, wall_time=None, monotonic=None):
                     monotonic - delay, monotonic, source_time)
 
 
-def traffic_picture(previous, current, now, *, retiring=False):
-    """Combine display reports only. Keep the receiver's document untouched."""
+def traffic_picture(previous, current, now, *, retiring=False, scan_period=None):
+    """Merge last observations without extending their timestamps on each retune."""
     if previous is None and not retiring:
         return current
+    if scan_period is None:
+        scan_period = previous.scan_period if previous is not None else 0.0
     contacts = {}
     for document in (previous, current):
         if document is None:
@@ -206,14 +211,17 @@ def traffic_picture(previous, current, now, *, retiring=False):
         elapsed = max(0.0, now - document.updated_at)
         for report in document.aircraft:
             age = report["seen"] + elapsed
-            if age > AIRCRAFT_TTL:
+            allowance = scan_period if retiring or report.get("_retained") else 0.0
+            if age > AIRCRAFT_TTL + allowance:
                 continue
             row = dict(report, seen=age)
             if "seen_pos" in row:
                 row["seen_pos"] += elapsed
-                if row["seen_pos"] > POSITION_TTL:
-                    for field in ("lat", "lon", "seen_pos"):
+                if row["seen_pos"] > POSITION_TTL + allowance:
+                    for field in ("lat", "lon", "seen_pos", "_retained_position", "_fix_track"):
                         row.pop(field, None)
+                elif retiring:
+                    row["_retained_position"] = True
             if retiring:
                 row["_retained"] = True
                 row.pop("voice_channel", None)
@@ -226,17 +234,22 @@ def traffic_picture(previous, current, now, *, retiring=False):
             key = row["hex"].upper()
             old = contacts.get(key)
             if old is not None:
-                if old["seen"] < age:
+                # Prefer the live copy on a tie. readsb rounds message
+                # ages to tenths and fix ages to milliseconds.
+                if old["seen"] + 0.1 < age:
                     row, old = old, row
-                if old.get("seen_pos", math.inf) < row.get("seen_pos", math.inf):
+                if old.get("seen_pos", math.inf) + 0.001 < row.get("seen_pos", math.inf):
                     for field in ("lat", "lon", "seen_pos"):
                         row[field] = old[field]
-                    row["_retained_position"] = old.get("_retained", False)
+                    row["_retained_position"] = old.get("_retained_position", False)
+                    # Orient the marker as observed at the fix. Never publish
+                    # this borrowed track as current decoder telemetry.
+                    row["_fix_track"] = old.get("_fix_track", old.get("track"))
             contacts[key] = row
     if not contacts and retiring:
         return None
     return Snapshot(tuple(contacts.values()), updated_at=now,
-                    source=current.source if current else "1090")
+                    source=current.source if current else "1090", scan_period=scan_period)
 
 
 def fresh_snapshot(snapshot, now=None):
@@ -413,8 +426,9 @@ class IQDecoder:
 class Decoder(IQDecoder):
     """Keep anonymous 16-bit Mode A/C replies apart from addressed traffic."""
 
-    def __init__(self, cancelled=None, executable="readsb", write_timeout=0.5):
+    def __init__(self, cancelled=None, executable="readsb", write_timeout=0.5, *, receiver=None):
         super().__init__(cancelled, executable, write_timeout)
+        self.receiver = receiver
         self._reset()
 
     def _reset(self):
@@ -428,9 +442,15 @@ class Decoder(IQDecoder):
             raise HogError("Aircraft detection needs readsb on PATH; install readsb with ifile support")
         self._reset()
         self._directory = tempfile.TemporaryDirectory(prefix="hog-aircraft-")
-        return [executable, "--device-type", "ifile", "--ifile=-", "--iformat=UC8",
+        args = [executable, "--device-type", "ifile", "--ifile=-", "--iformat=UC8",
                 "--write-json=" + self._directory.name, "--write-json-every=0.5",
                 "--modeac", "--raw", "--no-fix"]
+        if self.receiver is not None:
+            # readsb can resolve compact position reports during short visits.
+            # Only a coarse reference belongs in a subprocess command line.
+            lat, lon = self.receiver
+            args.extend(("--lat=%.1f" % lat, "--lon=%.1f" % lon, "--json-location-accuracy=0"))
+        return args
 
     def consume(self, line):
         # AVR format. Ignore Mode S frames, which arrive through aircraft.json.

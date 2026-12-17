@@ -331,7 +331,7 @@ def _main(argv, startup, prog, doc_root):
         print(markdown(a.keys, command=command), end="")
         return 0
     from .proto import C5Radio, HogError, clean_text, validate_survey
-    from .radios import AC1200_PROFILE, AIOV2_PROFILE, C5_PROFILE
+    from .radios import AC1200_PROFILE, AIOV2_PROFILE, C5_PROFILE, FM_MIN_MHZ, FM_MAX_MHZ
     if a.elrs_baud is not None and a.elrs_port is None:
         ap.error("--elrs-baud requires --elrs-port")
     elrs_transport = a.elrs_transport or "module-bridge"
@@ -564,8 +564,8 @@ def _main(argv, startup, prog, doc_root):
         if not protocol(round(a.frequency, profile.frequency_digits)):
             ap.error(BANDS)
     if mode == "FM":
-        if a.frequency is not None and not 88 <= a.frequency <= 108:
-            ap.error("--frequency must be 88-108 MHz with --mode FM")
+        if a.frequency is not None and not FM_MIN_MHZ <= a.frequency <= FM_MAX_MHZ:
+            ap.error("--frequency must be %g-%g MHz with --mode FM" % (FM_MIN_MHZ, FM_MAX_MHZ))
         if a.frequency is None:
             a.frequency = 98.0
     if mode in ("NFM", "AM", "USB", "LSB", "CW", "TETRA"):

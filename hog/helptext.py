@@ -123,7 +123,7 @@ AIO_NOTES = (
     "FM: mono, 50 us de-emphasis; RDS decoded; no stereo audio.",
     "AM/NFM: analog voice only; no digital or encrypted speech. Tunes 29.05-1740 MHz.",
     "USB/LSB/CW tune 0.35-1740 MHz, so the 250 kHz LO offset stays inside 0.1-1740. They skip 28.8 up to 29.05 MHz, where that offset would change the HF path. The path follows the dial. USB and LSB pass 300-2700 Hz on one side of the dial. CW hears the dial carrier as a 700 Hz tone in a 500 Hz filter. Carrier tracking stays on AM and NFM.",
-    "Broadcast FM uses 88-108 MHz.",
+    "Broadcast FM audio uses 87.5-108 MHz. P opens Krakow presets. Names are saved labels.",
     "--airband MHz sets the aircraft-mode listening channel at startup.",
     "NFM: a CTCSS tone under the speech is shown when detected (no DCS).",
     "0.1-1740 MHz; HF uses direct sampling below 28.8 MHz.",
@@ -463,7 +463,7 @@ def _reference_contexts(profile, wifi_enabled):
     ordinary = [('features', 'PANO'), ('feature_search', 'PANO'), ('signals', 'LIVE'), ('signal_info', 'LIVE'),
                 ('log', 'LIVE'), ('radio', 'LIVE'), ('capture', 'LIVE'), ('elrs', 'LIVE'), ('about', 'LIVE'),
                 ('badge', 'LIVE'), ('help', 'LIVE')]
-    ordinary += ([('rds', 'FM'), ('aircraft', 'ADSB'), ('aircraft_search', 'ADSB'),
+    ordinary += ([('rds', 'FM'), ('presets', 'PANO'), ('aircraft', 'ADSB'), ('aircraft_search', 'ADSB'),
                   ('aircraft_source', 'ADSB'), ('aircraft_stats', 'ADSB'), ('airband', 'ADSB')]
                  if profile.key == 'aiov2' else [('survey', 'WIFI'), ('aps', 'WIFI'), ('channels', 'LIVE'), ('vtx', 'VTX')])
     if wifi_enabled:

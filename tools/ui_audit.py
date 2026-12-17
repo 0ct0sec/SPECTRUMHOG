@@ -583,6 +583,9 @@ def scenarios():
         add(kind, "nav", "DOWN", "DOWN", "DOWN", "PGDN")
         add(kind, "end", "END")
     add("aio/FM", "rds", "R")
+    add("aio/PANO", "presets", "P")
+    add("aio/PANO", "presets-nfm", "P", "RIGHT")
+    add("aio/PANO", "presets-am", "P", "LEFT", "END")
     for kind in ("aio/ADSB", "aio/ADSB/rx"):
         add(kind, "aircraft", "ENTER")
         add(kind, "sources", "u", "DOWN")

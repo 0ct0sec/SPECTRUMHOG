@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Named AM listening channels, with separate published channel labels.
+"""Named listening channels, with separate published airband channel labels.
 
 Frequencies are actual SDR carriers in MHz. A published 8.33 kHz channel
 designator is display metadata and never changes the tuned frequency.
@@ -11,6 +11,8 @@ import json
 import math
 import os
 from pathlib import Path
+
+from .radios import FM_MIN_MHZ, FM_MAX_MHZ
 
 
 MAX_CHANNELS = 256
@@ -57,7 +59,7 @@ def _label(value, field, *, optional=False, limit=80):
     return value.strip()
 
 
-def _read_channels(path: Path) -> ChannelList:
+def _read_channels(path: Path, low=29.05, high=1740) -> ChannelList:
     try:
         with path.open("rb") as stream:
             raw = stream.read(MAX_FILE_BYTES + 1)
@@ -77,9 +79,9 @@ def _read_channels(path: Path) -> ChannelList:
                 raise ValueError("%s must be an object" % field)
             label = _label(entry.get("name"), field + ".name")
             frequency = entry.get("frequency_mhz")
-            if (type(frequency) not in (int, float) or not 29.05 <= frequency <= 1740
+            if (type(frequency) not in (int, float) or not low <= frequency <= high
                     or not math.isfinite(frequency)):
-                raise ValueError("%s.frequency_mhz must be a finite number from 29.05 to 1740 MHz" % field)
+                raise ValueError("%s.frequency_mhz must be a finite number from %g to %g MHz" % (field, low, high))
             channel = _label(entry.get("channel", ""), field + ".channel", optional=True, limit=24)
             channels.append(Channel(label, round(float(frequency), 6), channel))
         return ChannelList(name, tuple(channels), path)
@@ -87,8 +89,14 @@ def _read_channels(path: Path) -> ChannelList:
         raise ChannelConfigError(path, str(exc)) from None
 
 
-def bundled_channels() -> ChannelList:
+def bundled_channels(mode="AM") -> ChannelList:
     """Read the shipped list without consulting the user's configuration."""
+    if mode == "FM":
+        return _read_channels(BUNDLED_PATH.with_name("fm-channels.json"), FM_MIN_MHZ, FM_MAX_MHZ)
+    if mode == "NFM":
+        return _read_channels(BUNDLED_PATH.with_name("repeater-channels.json"))
+    if mode != "AM":
+        raise ValueError("No listening presets for %s" % mode)
     return _read_channels(BUNDLED_PATH)
 
 

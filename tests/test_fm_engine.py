@@ -136,7 +136,7 @@ class FMEngineTests(unittest.TestCase):
         self.assertEqual((e.state.mode, e.state.centre_mhz), ("FM", 101.7))
         e._apply("tune", (125.5,))
         self.assertEqual((e.state.mode, e.state.centre_mhz), ("FM", 101.7))
-        self.assertIn("88 to 108", e.state.error)
+        self.assertIn("87.5 to 108", e.state.error)
 
     def test_wav_note_uses_the_fix_at_close_and_gps_failure_preserves_audio(self):
         fix = gps.Fix(52.2296756, 21.0122287, 3, 100.0)
@@ -222,8 +222,9 @@ class FMEngineTests(unittest.TestCase):
                         e._fm_next_candidate()
                 self.assertEqual(len(visited), len(set(visited)))
                 self.assertEqual(len(visited), e.state.fm_scan_total)
-                self.assertTrue(all(88 <= f <= 108 and abs(f - 107.975) >= .15 for f in visited))
-                self.assertEqual(visited[0], 107.8 if direction < 0 else 88)
+                self.assertTrue(all(87.5 <= f <= 108 and abs(f - 107.975) >= .15 for f in visited))
+                self.assertIn(87.8, visited)
+                self.assertEqual(visited[0], 107.8 if direction < 0 else 87.5)
                 self.assertEqual(e.state.centre_mhz, 107.975)
                 self.assertIn("No station found", e.state.fm_status)
                 e._fm_once()
@@ -292,7 +293,7 @@ class FMEngineTests(unittest.TestCase):
                 e.radio.set_freq.assert_called_once_with(97.75)
 
     def test_tuning_at_band_limits_preserves_audio_stream_and_peak(self):
-        for mhz, key in ((88.0, "LEFT"), (88.0, "HOME"),
+        for mhz, key in ((87.5, "LEFT"), (87.5, "HOME"),
                          (108.0, "RIGHT"), (108.0, "END")):
             with self.subTest(mhz=mhz, key=key):
                 e = self.engine(centre_mhz=mhz)

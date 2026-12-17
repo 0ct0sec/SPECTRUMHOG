@@ -10,7 +10,7 @@ import math
 import textwrap
 import time
 
-from . import actions, airband_view, aircraft, aircraft_history, aircraft_sources, aircraft_view, user_config, helptext, navigation, theme, ui_controls, widgets
+from . import actions, airband_view, aircraft, aircraft_history, aircraft_sources, aircraft_view, user_config, helptext, listen_channels, navigation, theme, ui_controls, widgets
 from .mediatek import LONG_SAMPLES
 from .mesh_nodes import age_text, field_label, field_value
 
@@ -1180,6 +1180,74 @@ class ListPanel(Panel):
             super().handle_mouse(btn, col, row, down)
 
 
+class PresetsPanel(ListPanel):
+    """Browse named audio channels without disturbing the current stream."""
+    kind = "presets"
+    invalidates_on_change = True
+    modes = ("FM", "NFM", "AM")
+
+    def on_open(self):
+        self.lists = {
+            "FM": listen_channels.bundled_channels("FM"),
+            "NFM": listen_channels.bundled_channels("NFM"),
+            "AM": self.app.listen_channels,
+        }
+        self.group = self.mode if self.mode in self.modes else "AM" if self.mode == "ADSB" else "FM"
+        self._select_group()
+
+    def _select_group(self):
+        self.view.invalidate_pointer()
+        self.items = self.lists[self.group].channels
+        self.view.selectable = bool(self.items)
+        self.view.select_min = 1 if self.items else 0
+        self.view.scroll = 0
+        state = self.app.state
+        self.view.selected = next((i for i, item in enumerate(self.items, 1)
+                                   if self.group == state.mode and item.frequency_mhz == state.centre_mhz),
+                                  self.view.select_min)
+
+    def change_group(self, step):
+        self.group = self.modes[(self.modes.index(self.group) + step) % len(self.modes)]
+        self._select_group()
+        self.refresh()
+
+    def refresh(self):
+        from .engine import airband_frequency
+        view = self.view
+        view.width = min(60 if self.group == "AM" else 46, self.app.scr.w - 4)
+        view.title = self.lists[self.group].name[:view.width - 6]
+        tabs = "  ".join("[%s]" % mode if mode == self.group else " %s " % mode for mode in self.modes)
+        view.lines = ["    MHz    " + tabs]
+        if not self.items:
+            view.lines.append("No saved channels")
+        for item in self.items:
+            mhz = item.frequency_mhz
+            if self.group == "AM":
+                dial = airband_frequency(mhz)
+            else:
+                dial = "%.1f" % mhz if self.group == "FM" else "%.4f" % mhz
+            tuned = self.group == self.app.state.mode and mhz == self.app.state.centre_mhz
+            compact = self.group == "AM" and view.width < 40
+            prefix = ("%s%7s " if compact else "%s%8s  ") % ("*" if tuned else " ", dial)
+            label = item.name
+            if item.channel and view.width >= 56:
+                label += "  (ch %s)" % item.channel
+            room = view.width - 4 - len(prefix)
+            if len(label) > room:
+                label = label[:room - 1] + "…"
+            view.lines.append((prefix + label, theme.VALUE if tuned else theme.OVERLAY_FG))
+        super().refresh()
+
+    def tune(self):
+        item = self.selected_item
+        if item is None:
+            return
+        command = ("mode", (self.group, item.frequency_mhz))
+        if self.app._post_mode_commands(self.group, (command,)):
+            self.close("action")
+            self.app.say("%s  %s  %s" % (self.group, widgets.fmt_mhz(item.frequency_mhz, 6), item.name))
+
+
 class NetworksPanel(ListPanel):
     """The network list over a spectrum: the C5's survey, or the AC1200 companion's.
 
@@ -1814,7 +1882,7 @@ class AirbandPanel(Panel):
 
 PANEL_TYPES = {cls.kind: cls for cls in (
     FeaturePanel, FeatureSearchPanel, HelpPanel, LogPanel, RadioPanel, SurveyPanel, CapturePanel, TriggerPanel,
-    RDSPanel, NetworksPanel, SignalsPanel, ChannelsPanel, AircraftPanel, AircraftSourcePanel, AircraftSearchPanel,
+    RDSPanel, PresetsPanel, NetworksPanel, SignalsPanel, ChannelsPanel, AircraftPanel, AircraftSourcePanel, AircraftSearchPanel,
     AircraftStatsPanel, VideoPanel, AirbandPanel, MeshPanel, ElrsPanel, AboutPanel, BadgePanel,
 )}
 

@@ -30,6 +30,7 @@ from hog import fm, rfauto, voice  # noqa: E402
 from hog.__main__ import device_serial, frequency_correction  # noqa: E402
 from hog.aiov2 import AIOV2Radio  # noqa: E402
 from hog.proto import HogError  # noqa: E402
+from hog.radios import FM_MIN_MHZ, FM_MAX_MHZ  # noqa: E402
 
 MODES = ("FM", "AM", "NFM")
 
@@ -140,8 +141,8 @@ def main(argv=None):
         parser.error("--seconds must be between 0 and 120")
     if not math.isfinite(args.mhz) or not 29.05 <= args.mhz <= 1740:
         parser.error("frequency must be 29.05 to 1740 MHz")
-    if args.mode == "FM" and not 88 <= args.mhz <= 108:
-        parser.error("FM needs 88 to 108 MHz")
+    if args.mode == "FM" and not FM_MIN_MHZ <= args.mhz <= FM_MAX_MHZ:
+        parser.error("FM needs %g to %g MHz" % (FM_MIN_MHZ, FM_MAX_MHZ))
     radio = AIOV2Radio(args.device, serial=args.serial, ppm=args.ppm)
     try:
         info = radio.open()

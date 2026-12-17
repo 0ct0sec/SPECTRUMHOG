@@ -320,7 +320,7 @@ def owners(*names):
     return lambda c: c.owner in names
 
 
-ORDINARY_PANELS = ("help", "log", "radio", "survey", "capture", "trigger", "rds", "aps", "signals",
+ORDINARY_PANELS = ("help", "log", "radio", "survey", "capture", "trigger", "rds", "presets", "aps", "signals",
                   "channels", "signal_info", "aircraft", "aircraft_source", "aircraft_stats", "details", "elrs", "about", "badge",
                   "mesh", "mesh_read", "mesh_nodes", "mesh_node", "mesh_report")
 
@@ -798,8 +798,13 @@ MAIN_ACTIONS = (
               lambda app, key: app.browse_trace(key), eligible=_live, visible=never,
               footer=(hint("↑↓", lambda c: "hist" if c.width < 42 else "trace", -1, lambda c: _live(c) and c.paused),
                       hint("Bksp", "latest", 2.6, lambda c: _live(c) and c.paused))),
+    ActionDef("presets", ("P",), "Audio", 2.4, "Krakow presets",
+              "Browse FM stations, amateur repeaters and airband. Enter tunes the selected mode and carrier.",
+              panel("presets"), eligible=lambda c: main(c) and c.aio, visible=lambda c: main(c) and c.aio,
+              footer=(hint("P", "presets", lambda c: 17.5 if c.audio else 2.8,
+                           lambda c: main(c) and c.aio and c.mode in ("PANO", "FM", "NFM", "AM")),)),
     ActionDef("mode.fm", ("4",), "Audio", 0, "FM broadcast audio",
-              "Listen to 88-108 MHz mono FM; requires aplay.", _mode("FM"),
+              "Listen to 87.5-108 MHz mono FM. Requires aplay.", _mode("FM"),
               eligible=lambda c: main(c) and "FM" in c.profile.modes,
               visible=lambda c: main(c) and c.aio, active=lambda c: c.mode == "FM", launch=True),
     ActionDef("mode.nfm", ("5",), "Audio", 1, "NFM voice",
@@ -1188,7 +1193,7 @@ MAIN_ACTIONS = (
     ActionDef("tune.page", ("PGUP", "PGDN", "HOME", "END"), "Receiver", 11, "Tune page / band edges",
               lambda c: "Page keys step 100 kHz and skip 28.8 up to 29.05 MHz; Home/End choose 0.35 / 1740 MHz." if c.mode in _SIDEBAND else
               "Page keys step 1 MHz; Home/End choose 29.05 / 1740 MHz." if c.mode in ("NFM", "AM", "TETRA") else
-              "Page keys step 1 MHz; Home/End choose 88 / 108 MHz." if c.mode == "FM" else
+              "Page keys step 1 MHz. Home/End choose 87.5 / 108 MHz." if c.mode == "FM" else
               "Page keys step 20 MHz; Home/End choose panorama band or receiver-window edges.",
               control, eligible=lambda c: _ordinary(c) and c.mode != "DATA", visible=never),
     ActionDef("display.style", ("V",), "Display", 0,
@@ -1420,6 +1425,16 @@ def _panel_actions():
                   panel_hint("Esc", "", 2, when=owners("signals")),
                   panel_hint("Esc", "signals", 99, when=owners("signal_info")),
                panel_hint("Esc", "Back", 0, when=owners(*ordinary), surface="header_navigation"),)),
+        ActionDef("presets.group", ("LEFT", "RIGHT", "TAB"), "Audio", 0, "Change preset group",
+                  "Left goes back. Right or Tab advances through FM, NFM and AM.",
+                  lambda app, key: app.panel.change_group(-1 if key == "LEFT" else 1),
+                  eligible=owners("presets"), visible=never,
+                  panel_footer=(panel_hint("←→", "group", 0, when=owners("presets")),)),
+        ActionDef("presets.tune", ("ENTER",), "Audio", 1, "Tune preset",
+                  "Start listening on the highlighted carrier in the indicated mode.",
+                  lambda app, key: app.panel.tune(), eligible=owners("presets"), visible=never,
+                  panel_footer=(panel_hint("Enter", "tune", 1, when=owners("presets")),
+                                panel_hint("Esc", "back", 2, when=owners("presets")))),
         ActionDef("aircraft.source.choose", ("ENTER",), "Aircraft", 0, "Use source",
                   "Retune the AIO and remember this source for the next launch.",
                   lambda app, key: app.panel.choose(), eligible=owners("aircraft_source"), visible=never,

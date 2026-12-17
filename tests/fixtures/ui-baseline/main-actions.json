@@ -4004,7 +4004,6 @@
           "M",
           "N",
           "O",
-          "P",
           "Q",
           "R",
           "S",
@@ -4014,6 +4013,17 @@
           "commands": [],
           "changed": {},
           "panel": "",
+          "pending": null
+        }
+      },
+      {
+        "keys": [
+          "P"
+        ],
+        "effect": {
+          "commands": [],
+          "changed": {},
+          "panel": "presets",
           "pending": null
         }
       },
@@ -5073,7 +5083,6 @@
           "M",
           "N",
           "O",
-          "P",
           "Q",
           "R",
           "S",
@@ -5083,6 +5092,17 @@
           "commands": [],
           "changed": {},
           "panel": "",
+          "pending": null
+        }
+      },
+      {
+        "keys": [
+          "P"
+        ],
+        "effect": {
+          "commands": [],
+          "changed": {},
+          "panel": "presets",
           "pending": null
         }
       },
@@ -6167,13 +6187,23 @@
           "M",
           "N",
           "O",
-          "P",
           "Q"
         ],
         "effect": {
           "commands": [],
           "changed": {},
           "panel": "",
+          "pending": null
+        }
+      },
+      {
+        "keys": [
+          "P"
+        ],
+        "effect": {
+          "commands": [],
+          "changed": {},
+          "panel": "presets",
           "pending": null
         }
       },
@@ -7286,7 +7316,6 @@
           "M",
           "N",
           "O",
-          "P",
           "Q",
           "R",
           "S",
@@ -7296,6 +7325,17 @@
           "commands": [],
           "changed": {},
           "panel": "",
+          "pending": null
+        }
+      },
+      {
+        "keys": [
+          "P"
+        ],
+        "effect": {
+          "commands": [],
+          "changed": {},
+          "panel": "presets",
           "pending": null
         }
       },
@@ -8385,7 +8425,6 @@
           "M",
           "N",
           "O",
-          "P",
           "Q",
           "R",
           "S",
@@ -8395,6 +8434,17 @@
           "commands": [],
           "changed": {},
           "panel": "",
+          "pending": null
+        }
+      },
+      {
+        "keys": [
+          "P"
+        ],
+        "effect": {
+          "commands": [],
+          "changed": {},
+          "panel": "presets",
           "pending": null
         }
       },
@@ -9484,7 +9534,6 @@
           "M",
           "N",
           "O",
-          "P",
           "Q",
           "R",
           "S",
@@ -9494,6 +9543,17 @@
           "commands": [],
           "changed": {},
           "panel": "",
+          "pending": null
+        }
+      },
+      {
+        "keys": [
+          "P"
+        ],
+        "effect": {
+          "commands": [],
+          "changed": {},
+          "panel": "presets",
           "pending": null
         }
       },
@@ -10583,7 +10643,6 @@
           "M",
           "N",
           "O",
-          "P",
           "Q",
           "R",
           "S",
@@ -10593,6 +10652,17 @@
           "commands": [],
           "changed": {},
           "panel": "",
+          "pending": null
+        }
+      },
+      {
+        "keys": [
+          "P"
+        ],
+        "effect": {
+          "commands": [],
+          "changed": {},
+          "panel": "presets",
           "pending": null
         }
       },
@@ -11682,7 +11752,6 @@
           "M",
           "N",
           "O",
-          "P",
           "Q",
           "R",
           "S",
@@ -11692,6 +11761,17 @@
           "commands": [],
           "changed": {},
           "panel": "",
+          "pending": null
+        }
+      },
+      {
+        "keys": [
+          "P"
+        ],
+        "effect": {
+          "commands": [],
+          "changed": {},
+          "panel": "presets",
           "pending": null
         }
       },
@@ -12814,7 +12894,6 @@
         "keys": [
           "N",
           "O",
-          "P",
           "Q",
           "R"
         ],
@@ -12822,6 +12901,17 @@
           "commands": [],
           "changed": {},
           "panel": "",
+          "pending": null
+        }
+      },
+      {
+        "keys": [
+          "P"
+        ],
+        "effect": {
+          "commands": [],
+          "changed": {},
+          "panel": "presets",
           "pending": null
         }
       },

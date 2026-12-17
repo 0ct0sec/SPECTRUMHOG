@@ -6,7 +6,7 @@
 ║> Spectrum     6  │   FM panorama                                           1 ║
 ║  Audio        6  │   Next panorama preset                                  2 ║
 ║  Aircraft     1  │>* Live spectrum                                         3 ║
-║  Decoders     1  │   Signals                                               s ║
+║  Decoders     2  │   Signals                                               s ║
 ║  Receiver     9  │   Span occupancy                                        o ║
 ║  Display     11  │   Single-shot trigger                                   ! ║
 ║  Session      9  │                                                           ║

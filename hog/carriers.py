@@ -158,7 +158,7 @@ RULES = (
          centre_tol_mhz=0.03),
     Rule("aprs", "APRS?",
          "APRS packet frequency: 1200 baud AFSK bursts on the regional calling channel.",
-         ((144.0, 146.0),), caveat="Any NFM traffic on the channel fits; packets are not decoded.",
+         ((144.0, 146.0),), caveat="Any NFM traffic on the channel fits. Try I in the signal list for AX.25.",
          width=(None, 0.016), occupied=(None, 0.03),
          centres=(("APRS Region 1", 144.800), ("APRS North America", 144.390),
                   ("APRS Japan", 144.640), ("APRS Australia", 145.175)),
@@ -168,7 +168,7 @@ RULES = (
          ((144.0, 148.0),), width=(None, 0.016), occupied=(None, 0.03), raster=(144.0, 0.0125)),
     Rule("ais", "AIS?",
          "AIS ship reports: GMSK bursts on one of the two AIS channels.",
-         ((161.95, 162.05),), caveat="Marine voice on the same frequency fits; nothing is decoded.",
+         ((161.95, 162.05),), caveat="Marine voice also fits. Try I in the signal list for both AIS channels.",
          width=(None, 0.02), occupied=(None, 0.03),
          centres=(("AIS 1", 161.975), ("AIS 2", 162.025)), centre_tol_mhz=0.005),
     Rule("marine", "Marine?",
@@ -318,6 +318,16 @@ def _nearest_centre(mhz: float, centres: tuple, tolerance: float) -> Optional[tu
     if abs(offset) > tolerance + _EPS_MHZ:
         return None
     return name, centre, offset
+
+
+def packet_frequency(mhz: float) -> float:
+    """Use the nominal packet channel when the measured peak is within its tolerance."""
+    for rule in RULES:
+        if rule.key in ("aprs", "ais"):
+            match = _nearest_centre(mhz, rule.centres, rule.centre_tol_mhz)
+            if match:
+                return match[1]
+    return round(mhz, 6)
 
 
 def _usable(peak: Peak, bin_mhz: float, f0: float, f1: float) -> bool:

@@ -1260,6 +1260,17 @@ class SignalsPanel(ListPanel):
         if self.selected_item is not None:
             self.app.open_overlay("vtx", self.selected_item.mhz)
 
+    def data(self):
+        from . import carriers, packet_radio
+        if self.selected_item is None:
+            return
+        mhz = carriers.packet_frequency(self.selected_item.mhz)
+        if not packet_radio.protocol(mhz):
+            self.app.say(packet_radio.BANDS)
+            return
+        self.close("action")
+        self.app._post_mode_commands("DATA", (("mode", ("DATA",)), ("centre", (mhz,))))
+
     def tetra(self):
         from .engine import voice_tune_error, voice_tune_ok
         item = self.selected_item

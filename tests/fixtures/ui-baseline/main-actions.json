@@ -3998,7 +3998,6 @@
       {
         "keys": [
           "H",
-          "I",
           "J",
           "K",
           "L",
@@ -4016,6 +4015,24 @@
           "changed": {},
           "panel": "",
           "pending": null
+        }
+      },
+      {
+        "keys": [
+          "I"
+        ],
+        "effect": {
+          "commands": [
+            [
+              "mode",
+              [
+                "DATA"
+              ]
+            ]
+          ],
+          "changed": {},
+          "panel": "",
+          "pending": "DATA"
         }
       },
       {
@@ -5050,7 +5067,6 @@
       {
         "keys": [
           "H",
-          "I",
           "J",
           "K",
           "L",
@@ -5068,6 +5084,24 @@
           "changed": {},
           "panel": "",
           "pending": null
+        }
+      },
+      {
+        "keys": [
+          "I"
+        ],
+        "effect": {
+          "commands": [
+            [
+              "mode",
+              [
+                "DATA"
+              ]
+            ]
+          ],
+          "changed": {},
+          "panel": "",
+          "pending": "DATA"
         }
       },
       {
@@ -6127,7 +6161,6 @@
       {
         "keys": [
           "H",
-          "I",
           "J",
           "K",
           "L",
@@ -6165,6 +6198,24 @@
           "changed": {},
           "panel": "",
           "pending": null
+        }
+      },
+      {
+        "keys": [
+          "I"
+        ],
+        "effect": {
+          "commands": [
+            [
+              "mode",
+              [
+                "DATA"
+              ]
+            ]
+          ],
+          "changed": {},
+          "panel": "",
+          "pending": "DATA"
         }
       },
       {
@@ -7229,7 +7280,6 @@
       {
         "keys": [
           "H",
-          "I",
           "J",
           "K",
           "L",
@@ -7247,6 +7297,24 @@
           "changed": {},
           "panel": "",
           "pending": null
+        }
+      },
+      {
+        "keys": [
+          "I"
+        ],
+        "effect": {
+          "commands": [
+            [
+              "mode",
+              [
+                "DATA"
+              ]
+            ]
+          ],
+          "changed": {},
+          "panel": "",
+          "pending": "DATA"
         }
       },
       {
@@ -8311,7 +8379,6 @@
       {
         "keys": [
           "H",
-          "I",
           "J",
           "K",
           "L",
@@ -8329,6 +8396,24 @@
           "changed": {},
           "panel": "",
           "pending": null
+        }
+      },
+      {
+        "keys": [
+          "I"
+        ],
+        "effect": {
+          "commands": [
+            [
+              "mode",
+              [
+                "DATA"
+              ]
+            ]
+          ],
+          "changed": {},
+          "panel": "",
+          "pending": "DATA"
         }
       },
       {
@@ -9393,7 +9478,6 @@
       {
         "keys": [
           "H",
-          "I",
           "J",
           "K",
           "L",
@@ -9411,6 +9495,24 @@
           "changed": {},
           "panel": "",
           "pending": null
+        }
+      },
+      {
+        "keys": [
+          "I"
+        ],
+        "effect": {
+          "commands": [
+            [
+              "mode",
+              [
+                "DATA"
+              ]
+            ]
+          ],
+          "changed": {},
+          "panel": "",
+          "pending": "DATA"
         }
       },
       {
@@ -10475,7 +10577,6 @@
       {
         "keys": [
           "H",
-          "I",
           "J",
           "K",
           "L",
@@ -10493,6 +10594,24 @@
           "changed": {},
           "panel": "",
           "pending": null
+        }
+      },
+      {
+        "keys": [
+          "I"
+        ],
+        "effect": {
+          "commands": [
+            [
+              "mode",
+              [
+                "DATA"
+              ]
+            ]
+          ],
+          "changed": {},
+          "panel": "",
+          "pending": "DATA"
         }
       },
       {
@@ -11557,7 +11676,6 @@
       {
         "keys": [
           "H",
-          "I",
           "J",
           "K",
           "L",
@@ -11575,6 +11693,24 @@
           "changed": {},
           "panel": "",
           "pending": null
+        }
+      },
+      {
+        "keys": [
+          "I"
+        ],
+        "effect": {
+          "commands": [
+            [
+              "mode",
+              [
+                "DATA"
+              ]
+            ]
+          ],
+          "changed": {},
+          "panel": "",
+          "pending": "DATA"
         }
       },
       {
@@ -12630,7 +12766,6 @@
       },
       {
         "keys": [
-          "I",
           "J",
           "K"
         ],
@@ -12710,6 +12845,24 @@
           "changed": {},
           "panel": "",
           "pending": null
+        }
+      },
+      {
+        "keys": [
+          "I"
+        ],
+        "effect": {
+          "commands": [
+            [
+              "mode",
+              [
+                "DATA"
+              ]
+            ]
+          ],
+          "changed": {},
+          "panel": "",
+          "pending": "DATA"
         }
       },
       {

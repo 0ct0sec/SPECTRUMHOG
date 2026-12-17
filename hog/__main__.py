@@ -13,7 +13,7 @@ from .badge_proto import PORT as BADGE_PORT
 
 # Modes that can start from the command line; VTX is entered from
 # the running UI only, so a receiver's mode list is filtered by this.
-MODE_CHOICES = ("PANO", "LIVE", "BLE", "FM", "NFM", "AM", "USB", "LSB", "CW", "ADSB", "TETRA", "WIFI")
+MODE_CHOICES = ("PANO", "LIVE", "BLE", "FM", "NFM", "AM", "USB", "LSB", "CW", "ADSB", "TETRA", "DATA", "WIFI")
 
 
 def positive_int(text):
@@ -201,7 +201,7 @@ def _parser(command, doc_root):
     radio.add_argument("--mode", choices=list(MODE_CHOICES),
                        help="defaults to PANO, LIVE with --frequency, or WIFI on AC1200. "
                             "With --radio auto, WIFI selects AC1200. AIO v2 adds FM, NFM, AM, USB, LSB, "
-                            "CW, ADSB (aircraft) and TETRA (hog-tetra-rx).")
+                            "CW, ADSB (aircraft), TETRA (hog-tetra-rx) and DATA (APRS, AIS, rtl_433).")
     radio.add_argument("--frequency", type=frequency_mhz, metavar="MHz",
                        help="tune in MHz. Required for NFM, AM, USB, LSB, CW and TETRA.")
     radio.add_argument("--band", choices=["2.4", "5", "6", "5lo", "5hi", "fm", "air", "2m", "70cm", "ism"],
@@ -559,6 +559,10 @@ def _main(argv, startup, prog, doc_root):
         if a.frequency is not None and a.frequency != spec.mhz:
             ap.error("--frequency must be %s for --aircraft-source %s" % (spec.tuning, source))
         a.frequency = spec.mhz
+    if mode == "DATA" and a.frequency is not None:
+        from .packet_radio import BANDS, protocol
+        if not protocol(round(a.frequency, profile.frequency_digits)):
+            ap.error(BANDS)
     if mode == "FM":
         if a.frequency is not None and not 88 <= a.frequency <= 108:
             ap.error("--frequency must be 88-108 MHz with --mode FM")

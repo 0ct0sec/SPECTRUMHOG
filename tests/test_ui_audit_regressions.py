@@ -494,6 +494,41 @@ class StatusRowTests(AuditCase):
         app.scr.resize((124, 27))
         self.assertIn("ESP32-C5 on /dev/ttyACM0 │ hog 0.2.0 xiao-esp32c5", self.rows(app)[-2])
 
+    def test_offline_trace_keeps_peak_and_error_but_drops_stale_rates_until_reconnect(self):
+        for kind in ("c5/PANO", "c5/LIVE", "c5/WIFI", "aio/LIVE", "mt/LIVE"):
+            for size in ((40, 12), (80, 24), (124, 27)):
+                with self.subTest(kind=kind, size=size):
+                    app = ui_audit.make(kind, size)
+                    self.addCleanup(app.scr.out.close)
+                    before = self.rows(app)
+                    app.state.connected, app.state.error = False, "USB disconnected"
+                    rows = self.rows(app)
+                    self.assertIn("OFFLINE  last trace", rows[1])
+                    self.assertEqual(app.scr.cells[1][rows[1].index("OFFLINE")][2], theme.SELECT_BG)
+                    self.assertEqual(rows[-3], before[-3])
+                    self.assertIn("PEAK", rows[-3])
+                    self.assertIn("USB disconnected", rows[-2])
+                    for unit in ("fps", "sweeps/s", "kB/s", "°C"):
+                        self.assertNotIn(unit, rows[-2])
+                    app.state.connected, app.state.error = True, ""
+                    after = self.rows(app)
+                    self.assertNotIn("OFFLINE", after[1])
+                    self.assertEqual(after[-2], before[-2])
+
+    def test_offline_trace_retains_the_pause_indicator(self):
+        app = ui_audit.make("c5/LIVE", (40, 12))
+        self.addCleanup(app.scr.out.close)
+        app.state.connected, app.state.paused = False, True
+        self.assertIn("OFFLINE  PAUSED", self.rows(app)[1])
+
+        app = ui_audit.make("c5/LIVE", (40, 12))
+        self.addCleanup(app.scr.out.close)
+        ui_audit.apply_step(app, "trigger:hit")
+        ui_audit.apply_step(app, "offline")
+        self.assertIn("OFFLINE  TRIGGERED -30 dB", self.rows(app)[1])
+        app.handle_key("UP")
+        self.assertIn("OFFLINE  PRE-HIT 31/32", self.rows(app)[1])
+
     def test_short_status_keeps_source_and_measurement_without_hiding_errors_or_handoffs(self):
         app = ui_audit.make("c5/LIVE", (40, 12))
         self.addCleanup(app.scr.out.close)

@@ -391,7 +391,8 @@ def context_lines(context):
                   "144-148 MHz selects 1200 baud AX.25 UI. Try 144.8 MHz for APRS.",
                   "161.975, 162 or 162.025 MHz reads both marine AIS channels together.",
                   "310-320, 433-435, 863-870 and 902-928 MHz use rtl_433 for sensors.",
-                  "Reports stay in RAM. Space pauses for reading. Retuning clears the list."]
+                  "Space pauses reception. Scroll with Up/Down or the wheel. Backspace returns to the newest report.",
+                  "Reports stay in RAM. Retuning clears the list."]
     elif context.mode == 'TETRA':
         lines += ["A CRC-valid sync burst supplies the network codes. SYSINFO can supply the main downlink.",
                   "Tune one downlink with f. Only confirmed clear speech on this carrier reaches the speaker.",

@@ -177,8 +177,9 @@ MHz or `3` for the live spectrum. The sensor presets need
 Our test thermometer reported 21.5 °C and 56% humidity. Lovely weather
 inside that Python script.
 
-The newest report appears first. Press Space to pause and use Down to
-read older lines. [Presets, decoded fields and limits](docs/operator-manual.md#aprs-ais-and-weather-sensors)
+The newest report appears first. Press Space to pause, then use Down
+or the wheel to read older lines. Backspace takes you back to the top.
+[Presets, decoded fields and limits](docs/operator-manual.md#aprs-ais-and-weather-sensors)
 
 ### Keep a recording
 

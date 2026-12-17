@@ -87,6 +87,17 @@ class PacketTests(unittest.TestCase):
         self.assertEqual(decode(162.025, signed(signal(AIS, 25000, corrupt=True))), [])
         self.assertEqual(decode(162.0, signed(signal(AIS, 0))), [])
 
+    def test_ais_reception_order_is_independent_of_read_boundaries(self):
+        # All three reports fit in one 100 ms AIO read. The second A is a
+        # real repeat, and must be the newest row even when B is decoded last.
+        a, b = signal(AIS, -25000), signal(AIS, 25000)
+        iq = signed(np.concatenate((a, b, a)))
+        decoder = radio.Decoder(162)
+        self.addCleanup(decoder.close)
+        rows = decoder.feed(iq)
+        self.assertEqual([row[:5] for row in rows], ["AIS A", "AIS B", "AIS A"])
+        self.assertEqual(rows, decode(162, iq))
+
     def test_no_packet_can_bridge_a_stream_gap(self):
         iq = signed(signal(AIS, -25000))
         cut = len(iq) // 4 * 2

@@ -1244,15 +1244,19 @@ stays on one preset until you move it. To start directly on AIS, run
 
 **Reading the list.** Each row starts with the local reception time.
 The count includes all reports since tuning. The newest 64 stay in RAM.
-Space pauses reception so Up/Down can scroll through wrapped lines.
-Backspace returns to the newest. Space resumes with a fresh decoder.
+AIS reports from both channels share one list, newest completed packet
+first. Several reports can show the same second.
+
+Press Space to pause reception. Up/Down and the wheel scroll one line
+at a time, including wrapped lines. The wheel leaves the preset alone.
+Backspace returns to the newest report. Space resumes with a fresh decoder.
 Changing frequency, leaving DATA or reconnecting clears the list.
 Press `3` for LIVE. A running stream with zero reports tells you samples
 are arriving. A question mark over a spectrum peak still means a guess.
 
 **What earns a row.** The AIO supplies continuous signed I/Q at 2.4 MS/s.
 Hog checks the HDLC flags, bit stuffing and frame checksum for both
-packet decoders. A pause, capture, gain change or other interruption
+packet decoders. A pause, capture, manual gain change or other interruption
 discards any incomplete packet.
 
 * **APRS** uses 1200 baud AFSK with 1200 and 2200 Hz tones. Hog accepts
@@ -1281,7 +1285,8 @@ discards any incomplete packet.
 
 **Offline check.** Run `./tools/check.py host 'test_packet*.py'`.
 The tests supply synthetic I/Q, including two simultaneous AIS signals,
-a damaged checksum and an APRS position. With `rtl_433` on PATH, the
+alternating AIS channels split across reads, a damaged checksum and an
+APRS position. With `rtl_433` on PATH, the
 [Nexus](https://github.com/merbanan/rtl_433/blob/22.11/src/devices/nexus.c)
 fixture should report 21.5 °C and 56% humidity. Without the helper that
 test skips. On air, compare a nearby known sensor with its display.

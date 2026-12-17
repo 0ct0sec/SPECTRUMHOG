@@ -2517,7 +2517,7 @@ class App(WorkspaceViews):
             title = "%s %s" % (kind, widgets.fmt_mhz(centre, profile.frequency_digits))
         if mode == "TETRA":
             title = "TETRA %s" % widgets.fmt_mhz(centre, profile.frequency_digits)
-        if mode == "FM" and fm_rds is not None and fm_rds.ps:
+        if connected and mode == "FM" and fm_rds is not None and fm_rds.ps:
             title += "  " + clean_text(fm_rds.ps, 8)
         if mode == "ADSB" and aircraft_listen:
             scan_title = "  SPEECH" if aircraft_scan_speech else "  SCAN"
@@ -2555,13 +2555,24 @@ class App(WorkspaceViews):
             details.append("%d sig" % len(self.signals))
         if profile.key == "mediatek" and mode in ("PANO", "LIVE"):
             details.append(self._lora_text(lora_summary))
-        # A dropped link can leave the last sweep or trace on screen. Keep
-        # review context, but do not present old telemetry as current.
-        offline_trace = not connected and spec is not None and mode in ("PANO", "LIVE", "WIFI")
-        if offline_trace:
+        ix, iy, iw, ih = 1, 2, scr.w - 2, scr.h - 5
+        # Audio reserves at least one status row above a nine-row plot.
+        show_spectrum = (not list_view and mode in ("PANO", "LIVE", "WIFI")) or (mode in AUDIO_MODES and ih >= 10)
+        # A controller scanning for Bluetooth devices has its own link.
+        # A receiver still starting up has neither an error nor old data.
+        offline = (not connected and not (list_view and mode == "BLE")
+                   and bool(err or spec is not None or (list_view and wifi_monitor)))
+        if offline:
             # Review captions separate the optional position or time offset
             # with two spaces. Drop that tail before losing PRE-HIT or TRIGGERED.
-            details = right.split("  ") if paused or trigger_db is not None else ["last trace"]
+            if review is not None or trigger_db is not None:
+                details = right.split("  ")
+            elif paused:
+                details = ["PAUSED"]
+            elif spec is not None and show_spectrum:
+                details = ["last trace"]
+            else:
+                details = []
             right = "OFFLINE"
         # Reserve a complete mode and operating state before repeating the
         # header frequency or adding the running sweep/trace count.
@@ -2588,8 +2599,7 @@ class App(WorkspaceViews):
             elif mode == "LIVE":
                 activity = "TRACE %d" % live_rows
         widgets.draw_receiver_frame(scr, frame_title, right, activity,
-                                    paused or trigger_db is not None or offline_trace)
-        ix, iy, iw, ih = 1, 2, scr.w - 2, scr.h - 5
+                                    paused or trigger_db is not None or offline)
         if list_view and mode == "BLE":
             self._wf_pending = self._wf_pending_time = None
             self._draw_bluetooth(ix, iy, iw, ih, devices, bt_status, ble_packets)
@@ -2675,11 +2685,11 @@ class App(WorkspaceViews):
                 # the plot does not move when the squelch or a tone changes
                 # the wording. Clauses stay whole; trailing ones go first.
                 status_lines = widgets.pack_clauses(status, iw - 2)
-                if ih >= 10:
+                if show_spectrum:
                     reserved = 1 if iw - 2 >= (104 if mode in VOICE_MODES else 72) else 2
                     reserved = max(1, min(reserved, ih - 9))
                     status_lines = (status_lines + [""] * reserved)[:reserved]
-                if (mode == "FM" and fm_rds is not None and fm_rds.rt and not paused
+                if (connected and mode == "FM" and fm_rds is not None and fm_rds.rt and not paused
                         and not fm_seeking and ih >= 12):
                     # Radiotext on its own row; a short panel keeps the spectrum.
                     status_lines.append("RT " + clean_text(fm_rds.rt, iw - 5))
@@ -2692,7 +2702,7 @@ class App(WorkspaceViews):
                                      centre, peak_hold, connected, err, acquisition, wf_acquired_at, waiting,
                                      row_current=(spec is not None and measurement is not None and
                                                   wf_acquired_at == measurement.acquired_at),
-                                     visible=(mode not in AUDIO_MODES or ih >= 9), trigger_db=trigger_db)
+                                     visible=show_spectrum, trigger_db=trigger_db)
         # status + key bars. Trailing fields are dropped by the bar when the line is short.
         # Each mode reports the measurement it is actually taking. A survey is
         # not a packet count, and the catcher is not the live FFT.
@@ -2735,29 +2745,26 @@ class App(WorkspaceViews):
             extra = bw + extra if mode in ("LIVE", *AUDIO_MODES) else extra + bw
         else:
             extra += " │ bw %s" % ("wide" if mode == "VTX" or not bandwidth else "%d MHz" % bandwidth)
-        rightbar = "%s%s │ %.0f kB/s │ %s │ ui %.0f fps" % (rates, extra, bytes_per_s / 1000.0,
-                                                           "%.1f°C" % temperature if temperature is not None else "--°C", self.fps)
         # A connected receiver keeps its current measurement ahead of the
         # firmware version. Errors and receiver handoffs own the full line.
-        left = err or "connecting..."
+        left, rightbar = "connecting...", ""
+        companion = "Wi-Fi " + self._wifi_status_text() if wifi_enabled else ""
         if connected:
+            sensor = "%.1f°C" % temperature if temperature is not None else "--°C"
+            rightbar = "%s%s │ %.0f kB/s │ %s │ ui %.0f fps" % (rates, extra, bytes_per_s / 1000.0, sensor, self.fps)
             room = scr.w - len(rates) - 4
             source = device or "no device"
             if len(source) > room:
                 source = source.partition(" on ")[0]
             left = join_fit([source, fw], room, sep=" │ ")
-        elif offline_trace:
-            rightbar = ""
         if profile.key == "ac1200":
-            left = (device or "AC1200") if connected else (err or "connecting to AC1200...")
+            left = (device or "AC1200") if connected else "connecting to AC1200..."
             rightbar = ("passive Bluetooth LE | controller RSSI (dBm)" if mode == "BLE"
                         else "frames via %s | receiver level (dBm)" % (wifi_monitor.get("source") or "monitor capture")
                         if profile.monitor_hop and mode == "WIFI" else "passive Wi-Fi | driver RSSI (dBm)")
         elif wifi_enabled:
             receiver_name = "AIO v2" if profile.key == "aiov2" else profile.key.upper()
-            left = "%s | Wi-Fi %s" % (receiver_name if connected else receiver_name + " offline", self._wifi_status_text())
-            if not connected and err:
-                rightbar = clean_text(err, 200)
+            left = "%s | %s" % (receiver_name if connected else receiver_name + " offline", companion)
         if len(receiver_profiles) > 1 or profile.key == "mediatek":
             inactive = ",".join(p.key for p in receiver_profiles if p.key != profile.key)
             status_text = receiver_status or ("active" if connected else "connecting")
@@ -2770,8 +2777,7 @@ class App(WorkspaceViews):
             elif wifi_enabled:
                 # The survey companion still reports beside the tuned receiver;
                 # a narrow bar names it before the receivers F3 would reach.
-                left = "%s | Wi-Fi %s" % (left if scr.w >= 60 else left.split(" | idle ")[0],
-                                          self._wifi_status_text())
+                left = "%s | %s" % (left if scr.w >= 60 else left.split(" | idle ")[0], companion)
             if profile.key == "mediatek":
                 rightbar = "%g MS/s snapshots; gaps | %s" % (
                     profile.rates[rate] / 1_000_000, profile.level_reference)
@@ -2781,9 +2787,17 @@ class App(WorkspaceViews):
                     rightbar = "passive Bluetooth LE | controller RSSI (dBm)"
                 elif mode == "VTX":
                     rightbar = "410 us captures | line sync and sampled lines, no picture"
-            if not connected and err:
-                rightbar = clean_text(err, 200)
-        show_spectrum = (not list_view and mode in ("PANO", "LIVE", "WIFI")) or (mode in AUDIO_MODES and ih >= 9)
+        if not connected and err:
+            # A failure takes priority over idle receivers and a companion
+            # scan. Keep an in-progress handoff in view.
+            left, rightbar = clean_text(err, 200), companion
+            if receiver_status.startswith(("switching", "handoff failed")):
+                left, rightbar = join_fit([receiver_status, left], scr.w - 2), ""
+            elif companion or len(receiver_profiles) > 1:
+                name = {"aiov2": "AIO v2", "mediatek": "AC1200"}.get(profile.key, profile.key.upper())
+                label = name + " offline | " + left
+                if len(label) <= scr.w - 2:
+                    left = label
         if show_spectrum:
             scr.shadow_floor = scr.h - 3   # keep the peak strip legible under a short panel
             unit = "dBFS" if "dBFS" in profile.level_reference else "dB"
@@ -3198,8 +3212,10 @@ class App(WorkspaceViews):
                 bar = "█" * max(0, min(8, int((d.get("rssi", -90) + 90) / 6)))
                 scr.put(x + w - 10, y + 2 + i, bar, theme.LIME if age < 2 else theme.DIM)
         gain_txt = "gain held at %d while catching" % gain if default_gain else "gain %d" % gain
-        foot = join_fit(["channel %d (%d MHz, %s)" % (channel, BLE_ADV[channel], "locked" if not hop else "hopping"),
-                         "packets %d" % packets, "devices %d" % len(rows), gain_txt], w - 2, "  ")
+        state = (", hopping" if hop else ", locked") if connected else ""
+        channel_txt = "channel %d (%d MHz%s)" % (channel, BLE_ADV[channel], state)
+        foot = join_fit([channel_txt, "packets %d" % packets, "devices %d" % len(rows),
+                         gain_txt if connected else ""], w - 2, "  ")
         scr.put(x + 1, y + h - 1, foot, theme.DIM, None, maxw=w - 2)
 
     # ------------------------------------------------------------ main loop

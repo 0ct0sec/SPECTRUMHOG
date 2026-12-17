@@ -68,6 +68,17 @@ SOURCES = {
 DECODER_RATES = frozenset(s.rate_key for s in SOURCES.values() if s.rate_key)
 
 
+def registration_only(source, retained):
+    """Keep the normal table and map controls while addressed traffic remains."""
+    if not SOURCES[source].registration_only:
+        return False
+    if retained is None:
+        return True
+    elapsed = time.monotonic() - retained.updated_at
+    return not any(not row["hex"].startswith("@") and row["seen"] + elapsed <= aircraft.AIRCRAFT_TTL
+                   for row in retained.aircraft)
+
+
 def executable(source):
     name = source.program
     if name == "readsb":

@@ -1219,8 +1219,16 @@ are included with the clips.
 Press **`7` then `u`** on AIO v2. Highlight a source with Up/Down and press
 Enter to switch. Esc leaves reception alone. The asterisk marks the active
 preset. Each preset uses one continuous I/Q stream. Channels inside its
-passband run together. Switching sources stops the previous decoder and
-starts a fresh live list. Use `[` to review earlier reports.
+passband run together. Switching sources stops the previous decoder.
+The list keeps each contact for 60 seconds after its last report. The map
+keeps its last fix for 60 seconds from that fix, even if a newer message
+has no coordinates. Retuning restarts neither clock. The same address
+gets one row across presets. ACARS registrations match other registrations
+only. A shared callsign alone never joins two aircraft.
+
+Message counts and rates follow the current decoder. Retained contacts
+cannot trigger alerts or tune a voice assignment. Use `[` to review
+the original reports.
 
 For **Scan all**, press **`u` then End**. Left/Right cycles through
 10, 30, 60 and 120 seconds per preset. Press Enter to start. The scan
@@ -1266,8 +1274,9 @@ in the sighting log. A `~` prefix marks a non-ICAO address. When available,
 the log includes the observed report types in `sources`.
 
 The two ACARS presets show the channel count and frequency range in the
-picker. Their reports carry registrations and flight IDs, so the list
-replaces the map. Press `s` to sort by registration, age or signal strength.
+picker. While earlier addressed contacts remain, press `m` to switch
+between the map and the combined list. Once only ACARS remains, the
+list shows registrations, flight IDs and channels. Press `s` to sort by registration, age or signal strength.
 Press `f` to switch between all reports and watched registrations. A wider
 list also shows the signal in dBFS. At 40 columns, press Enter to see it.
 Position filters and the map return when you switch back to a source that

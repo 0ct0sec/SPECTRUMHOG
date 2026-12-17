@@ -34,6 +34,7 @@ class Snapshot:
     bandwidth: object = None
     centre_mhz: float = 0.0
     aircraft_source: str = "1090"
+    mixed_traffic: bool = False
     search_history: bool = False
     radio_caps: frozenset = field(default_factory=frozenset)
     continuous: bool = False
@@ -67,6 +68,10 @@ class Snapshot:
     @property
     def aircraft_radio(self):
         return aircraft_sources.SOURCES[self.aircraft_source]
+
+    @property
+    def registration_only(self):
+        return self.aircraft_radio.registration_only and not self.mixed_traffic
 
     @property
     def routed(self):
@@ -153,6 +158,8 @@ def snapshot(app, *, owner="main"):
         return Snapshot.from_state(
             app.state, mode=mode, owner=owner, width=app.scr.w,
             aircraft_source=app._aircraft_view_source(owner=owner),
+            mixed_traffic=(app._aircraft_replay_at is None and app.state.aircraft_retained is not None
+                           and not app._registration_only()),
             search_history=owner == "aircraft_search" and panel is not None and panel.history,
             spectrum_style=app.spectrum_style, labels=app.show_labels,
             map_mode=app._aircraft_map_mode, altitude_colours=app._aircraft_altitude_colours,
@@ -580,10 +587,10 @@ def _zoom(app, key):
 
 def _aircraft_order(app, key):
     from . import aircraft_view
-    radio = aircraft_sources.SOURCES[app._aircraft_view_source()]
-    sort, mode = app._aircraft_ordering(radio)
+    registration_only = app._registration_only()
+    sort, mode = app._aircraft_ordering(registration_only)
     if key == "s":
-        if radio.registration_only:
+        if registration_only:
             modes = aircraft_view.ACARS_SORT_MODES
         else:
             receiver = (app._aircraft_history.frame(app._aircraft_replay_at).receiver
@@ -591,17 +598,17 @@ def _aircraft_order(app, key):
             modes = tuple(m for m in aircraft_view.SORT_MODES if m != "range" or receiver is not None)
         index = modes.index(sort) if sort in modes else -1
         app._aircraft_sort = modes[(index + 1) % len(modes)]
-        label = "registration" if radio.registration_only and app._aircraft_sort == "address" else app._aircraft_sort
+        label = "registration" if registration_only and app._aircraft_sort == "address" else app._aircraft_sort
         app.say("Aircraft sort: " + label)
     else:
-        modes = aircraft_view.ACARS_FILTER_MODES if radio.registration_only else aircraft_view.FILTER_MODES
+        modes = aircraft_view.ACARS_FILTER_MODES if registration_only else aircraft_view.FILTER_MODES
         if not app.aircraft_watch.addresses:
-            if radio.registration_only:
+            if registration_only:
                 app.say("Watch a registration with * first", status=True)
                 return
             modes = tuple(m for m in modes if m != "watched")
         # A filter already in use must remain escapable after the last report expires.
-        if (not radio.registration_only and mode != "military"
+        if (not registration_only and mode != "military"
                 and not (app.aircraft_db and app.aircraft_db.prefixes)
                 and not any("dbFlags" in row for row in app._aircraft_rows(filtered=False))):
             modes = tuple(m for m in modes if m != "military")
@@ -631,7 +638,7 @@ def _aircraft_select(app, key):
         return
     index = next((i for i, row in enumerate(rows) if row["hex"] == app._aircraft_selected), 0)
     page = max(1, app.scr.h - 9)
-    if app._aircraft_map_mode and not aircraft_sources.SOURCES[app._aircraft_view_source()].registration_only:
+    if app._aircraft_map_mode and not app._registration_only():
         _, sidebar_rows = aircraft_map.sidebar_size(app.scr.w - 4, app.scr.h - 8)
         page = sidebar_rows or page
     step = {"UP": -1, "DOWN": 1, "PGUP": -page, "PGDN": page,
@@ -886,11 +893,11 @@ MAIN_ACTIONS = (
               "Switch between the aircraft map and telemetry list.", _aircraft_map, eligible=_aircraft, visible=_aircraft,
               footer=(hint("m", lambda c: "list" if c.map_mode else "map", 6, _aircraft),)),
     ActionDef("aircraft.sort", ("s",), "Aircraft", 4, "Sort aircraft",
-              lambda c: "Cycle registration, age or signal order." if c.aircraft_radio.registration_only else
+              lambda c: "Cycle registration, age or signal order." if c.registration_only else
               "Cycle address, age, altitude, range or signal order.", _aircraft_order, eligible=_aircraft, visible=_aircraft,
               footer=(hint("s", "sort", 8, _aircraft),)),
     ActionDef("aircraft.filter", ("f",), "Aircraft", 5, "Filter aircraft",
-              lambda c: "Show all or watched registrations." if c.aircraft_radio.registration_only else
+              lambda c: "Show all or watched registrations." if c.registration_only else
               "Cycle all, positioned, airborne, ground, watched (if saved) and military (with DB).",
               _aircraft_order, eligible=_aircraft, visible=_aircraft,
               footer=(hint("f", "filter", 9, _aircraft),)),
@@ -1735,7 +1742,7 @@ def available(action, context):
         return False
     if (context.mode == "ADSB" and identity in ("aircraft.map", "aircraft.zoom_in", "aircraft.zoom_out",
                                                "aircraft.labels", "aircraft.coverage", "aircraft.altitude")
-            and context.aircraft_radio.registration_only):
+            and context.registration_only):
         return False
     if identity.startswith("panorama.") and "PANO" not in profile.modes and not context.routed:
         return False

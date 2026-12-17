@@ -576,6 +576,21 @@ class AircraftViewTests(unittest.TestCase):
         self.assertGreaterEqual(find(picture, "131.525", first, inverse=True), 0)
         self.assertNotIn("map", keys(picture))
 
+    def test_acars_dwell_keeps_previous_map_and_selected_contact(self):
+        state, _, head = self.aircraft(count=1)
+        head.frame()
+        head.key(bp.BUTTON_B)
+        selected = head.selected
+        state.aircraft_retained = aircraft.traffic_picture(
+            None, state.aircraft_snapshot, time.monotonic(), retiring=True)
+        state.aircraft_source = "acars"
+        state.aircraft_snapshot = None
+        picture = head.frame()
+        self.assertIn("list", keys(picture))
+        self.assertEqual(head.selected, selected)
+        head.key(bp.BUTTON_B)
+        self.assertIn("map", keys(head.frame()))
+
     def test_aircraft_scan_shows_the_configured_dwell_on_the_badge(self):
         state, _, head = self.aircraft()
         state.aircraft_dwell_s = 120

@@ -169,6 +169,52 @@ class SourceSelectionTests(unittest.TestCase):
         self.app.gps_endpoint = None
         self.app._aircraft_audio = Mock()
 
+    def test_retunes_keep_selection_and_age_position_separately_from_contact(self):
+        app, s = self.app, self.app.state
+        s.connected = True
+        s.aircraft_receiver = (50, 20)
+        original = dict(hex="ABC123", seen=1, lat=50.01, lon=20.01, seen_pos=5, squawk="7700")
+        s.aircraft_snapshot = aircraft.Snapshot((original,), 1, 100, 100, 1000, 90)
+        with patch("time.monotonic", return_value=100) as clock:
+            app.draw()
+            app.engine._apply("aircraft_source", ("acars",))
+            app.draw()
+            self.assertIsNone(s.aircraft_snapshot)
+            self.assertIsNone(app._aircraft_table)
+            self.assertEqual(app._aircraft_selected, "ABC123")
+            self.assertIsNotNone(actions.resolve(actions.snapshot(app), "m"))
+            self.assertIsNone(aircraft_view.alert(app._aircraft_rows()[0]))
+            clock.return_value = 110
+            registration = dict(hex="@ABC123", r="ABC123", type="acars", seen=0)
+            s.aircraft_snapshot = aircraft.Snapshot((registration,), 1, 110, 110, 1010, 105, "acars")
+            app.handle_key("m")
+            app.draw()
+            self.assertEqual(set(app._aircraft_table[-1]), {"ABC123", "@ABC123"})
+            app.engine._apply("aircraft_source", ("vdl2",))
+            clock.return_value = 120
+            update = dict(hex="ABC123", seen=0, type="vdl2", flight="LOT123")
+            s.aircraft_snapshot = aircraft.Snapshot((update,), 1, 120, 120, 1020, 115, "vdl2")
+            app.aircraft_log = Mock()
+            app.draw()
+            logged = app.aircraft_log.observe.call_args.args[0]
+            self.assertEqual([r["hex"] for r in logged], ["ABC123"])
+            self.assertNotIn("lat", logged[0])
+            rows = app._aircraft_rows()
+            self.assertEqual(len(rows), 2)
+            row = next(r for r in rows if r["hex"] == "ABC123")
+            self.assertEqual((row["flight"], row["_age"], row["_position_age"]), ("LOT123", 0, 25))
+            self.assertIn("_range_nm", row)
+            self.assertNotIn("squawk", row)
+            self.assertNotIn("lat", update)
+            self.assertEqual(original["seen_pos"], 5)
+            app.engine._apply("aircraft_source", ("uat",))
+            clock.return_value = 156
+            self.assertTrue(all("lat" not in r for r in app._aircraft_rows()))
+            clock.return_value = 171
+            self.assertEqual([r["hex"] for r in app._aircraft_rows()], ["ABC123"])
+            clock.return_value = 181
+            self.assertEqual(app._aircraft_rows(), [])
+
     def test_picker_distinguishes_acars_bands_and_checks_readsb_on_path(self):
         app = self.app
         with patch.object(sources.shutil, "which", side_effect=lambda path: path if "/" in path else None):

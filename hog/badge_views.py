@@ -28,7 +28,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from . import VERSION, aircraft_map_data, aircraft_sources, aircraft_view, badge_proto as bp, bluetooth, dot11, logo, power, remoteid, rfauto, widgets
+from . import VERSION, aircraft, aircraft_map_data, aircraft_sources, aircraft_view, badge_proto as bp, bluetooth, dot11, logo, power, remoteid, rfauto, widgets
 from .ac1200 import frequency_channel
 from .badge_canvas import BITMAP6, BLACK, CELL_H, CELL_W, WHITE, WIDTH, Canvas, fit, text_width
 from .engine import BLE_ADV
@@ -73,7 +73,7 @@ _FIELDS = (
     "pano", "pano_peak", "pano_f0", "pano_f1", "live", "live_peak", "live_f0", "live_f1",
     "frames_per_s", "sweeps_per_s", "fm_status", "fm_seeking", "fm_snr_db", "fm_volume", "fm_muted",
     "voice_squelch_db", "voice_squelch_open", "fm_rds", "voice_tone_hz", "voice_tone_last_hz", "rf_denoise",
-    "aircraft_source", "aircraft_dwell_s", "aircraft_snapshot", "aircraft_status", "aircraft_error",
+    "aircraft_source", "aircraft_dwell_s", "aircraft_snapshot", "aircraft_retained", "aircraft_status", "aircraft_error",
     "aircraft_receiver", "aircraft_listen",
     "aircraft_comms_mhz", "aircraft_scan", "aircraft_scan_holding", "aircraft_scan_position",
     "aircraft_scan_total", "aircraft_scan_hits",
@@ -413,7 +413,9 @@ class BadgeHead:
             self.rows.appendleft((held, now))
 
     def aircraft_rows(self, snap):
-        return aircraft_view.rows(snap.aircraft_snapshot, receiver=snap.position)
+        now = time.monotonic()
+        picture = aircraft.traffic_picture(snap.aircraft_retained, snap.aircraft_snapshot, now)
+        return aircraft_view.rows(picture, now, receiver=snap.position)
 
     # ---------------------------------------------------------------- keys
     def key(self, button, kind=bp.PRESS, count=1):
@@ -547,7 +549,7 @@ class BadgeHead:
             if self.selected is not None:
                 self.overlay, self.overlay_scroll = "detail", 0
         elif button == bp.BUTTON_B:
-            if aircraft_sources.SOURCES[snap.aircraft_source].registration_only:
+            if aircraft_sources.registration_only(snap.aircraft_source, snap.aircraft_retained):
                 self.say("ACARS reports have no positions")
             elif not self.map and snap.position is None:
                 self.say("The map needs the receiver's position")
@@ -643,7 +645,7 @@ class BadgeHead:
                          for profile in snap.receiver_profiles)
         if snap.mode == "ADSB":
             items.append(("Airband listening", ("listen",), bool(snap.aircraft_listen)))
-            if not aircraft_sources.SOURCES[snap.aircraft_source].registration_only:
+            if not aircraft_sources.registration_only(snap.aircraft_source, snap.aircraft_retained):
                 items.append(("Map range %d NM" % RANGES_NM[self.range_index], ("range",), None))
         if kind in ("spectrum", "audio"):
             items.append(("Peak hold", ("peak",), bool(snap.peak_hold)))
@@ -1026,14 +1028,14 @@ class BadgeHead:
 
     # ............................................................ aircraft
     @staticmethod
-    def _aircraft_line(row, address_width=6) -> str:
-        if row.get("type") == "acars":
+    def _aircraft_line(row, address_width=6, registration_only=True) -> str:
+        if registration_only and row.get("type") == "acars":
             return aircraft_view.acars_line(row, TEXT_COLUMNS - 1)
         altitude = aircraft_view.column_value(row, aircraft_view.altitude_key(row), 6, "%.0f")
         if altitude != "--" and len(altitude) < 7:
             altitude += aircraft_view.trend(row)
         return "%-*s %-8s %7s %5s %6s %3s %4s" % (
-            address_width, aircraft_view.value(row, "hex").upper(), aircraft_view.value(row, "flight")[:8], altitude,
+            address_width, aircraft_view.value(row, "hex").lstrip("@").upper(), aircraft_view.value(row, "flight")[:8], altitude,
             aircraft_view.column_value(row, "gs", 5, "%.0f"), aircraft_view.column_value(row, "_range_nm", 6, "%.1f"),
             aircraft_view.column_value(row, "_bearing_deg", 3, "%.0f"), aircraft_view.column_value(row, "_age", 4, "%.0f"))
 
@@ -1048,8 +1050,9 @@ class BadgeHead:
         self._frame(c, source.title + dwell, "%d aircraft" % len(rows))
         if snap.position is None:
             self.map = False
-        keys = ("details", "" if source.registration_only else "list" if self.map else "map", "menu")
-        if self.map and not source.registration_only:
+        registration_only = aircraft_sources.registration_only(snap.aircraft_source, snap.aircraft_retained)
+        keys = ("details", "" if registration_only else "list" if self.map else "map", "menu")
+        if self.map and not registration_only:
             self._draw_map(c, snap, rows)
             return keys
         if not rows:
@@ -1067,10 +1070,10 @@ class BadgeHead:
                                     IN_W - 2))
             y += LIST_PITCH
         # A non-ICAO address needs all six digits after its leading tilde.
-        address_width = 7 if any(address.startswith("~") for address in addresses) else 6
-        header = (aircraft_view.acars_line(width=TEXT_COLUMNS - 1) if source.registration_only else
+        address_width = max(6, max(len(address.lstrip("@")) for address in addresses))
+        header = (aircraft_view.acars_line(width=TEXT_COLUMNS - 1) if registration_only else
                   "%-*s %-8s %7s %5s %6s %3s %4s" % (
-                      address_width, "ID" if address_width == 7 else "ICAO",
+                      address_width, "ID" if address_width == 7 or any(a.startswith("@") for a in addresses) else "ICAO",
                       "CALLSIGN", "ALT ft", "GS kt", "RNG NM", "BRG", "AGE"))
         c.text(IN_X + 1 + CELL_W, y, header)
         y += LIST_PITCH + 1
@@ -1085,7 +1088,7 @@ class BadgeHead:
             line_y = y + offset * LIST_PITCH
             chosen = self.list_scroll + offset == index
             c.text(IN_X + 1, line_y, (">" if chosen else "!" if aircraft_view.alert(row) else " ")
-                   + fit(self._aircraft_line(row, address_width), IN_W - CELL_W - 2))
+                   + fit(self._aircraft_line(row, address_width, registration_only), IN_W - CELL_W - 2))
             if chosen:
                 c.invert(IN_X, line_y - 1, IN_W, LIST_PITCH)
         c.text(IN_X + 1, IN_B - CELL_H, fit("%d/%d | %d messages%s" % (

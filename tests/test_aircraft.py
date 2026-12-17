@@ -20,6 +20,27 @@ def document(*rows, now=1000.0, messages=10):
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_retunes_match_address_namespaces_and_drop_old_voice_assignments(self):
+        old = aircraft.Snapshot((
+            dict(hex="ABC123", seen=1, flight="SAME", lat=50, lon=20, seen_pos=3),
+            dict(hex="~ABC123", seen=2, flight="SAME"),
+            dict(hex="@ABC123", seen=3, flight="SAME"),
+            dict(hex="ABC124", seen=1, voice_channel=127.835, seen_voice=2),
+        ), updated_at=100, source="vdl2")
+        retained = aircraft.traffic_picture(None, old, 110, retiring=True)
+        new = aircraft.Snapshot((
+            dict(hex="abc123", seen=0, lat=51, lon=21, seen_pos=1),
+            dict(hex="@ABC123", seen=2, flight="NEW"),
+        ), updated_at=115)
+        picture = aircraft.traffic_picture(retained, new, 117)
+        self.assertEqual(len(picture.aircraft), 4)
+        rows = {r["hex"].upper(): r for r in picture.aircraft}
+        self.assertEqual((rows["ABC123"]["lat"], rows["ABC123"]["seen_pos"]), (51, 3))
+        self.assertEqual(rows["~ABC123"]["seen"], 19)
+        self.assertEqual(rows["@ABC123"]["flight"], "NEW")
+        self.assertNotIn("voice_channel", rows["ABC124"])
+        self.assertIn("voice_channel", old.aircraft[-1])
+
     def test_database_flags_require_an_icao_address_and_an_unsigned_integer(self):
         for flags in (0, 1, 2, 9, 65535, 65537, -1, True, 1.0, "1", [], None):
             with self.subTest(flags=flags):

@@ -91,6 +91,8 @@ def alert(row):
     transponder sent; neither is verified here. IDENT (SPI) is the pilot's
     identification pulse, normally requested by ATC, and only lasts seconds.
     """
+    if row.get("_retained"):
+        return None
     squawk, emergency = row.get("squawk"), row.get("emergency")
     if isinstance(squawk, str) and squawk in EMERGENCY_SQUAWKS:
         return "emergency", "squawk " + describe(squawk, SQUAWK_MEANINGS)

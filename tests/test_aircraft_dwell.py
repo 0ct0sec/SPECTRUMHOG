@@ -38,6 +38,20 @@ class AircraftDwellTests(unittest.TestCase):
         self.assertEqual((n, rate), (aircraft.BLOCK_SAMPLES, spec.rate_key))
         return Capture(n, spec.rate, spec.mhz, bytes(n * 2))
 
+    def test_scan_retains_contacts_without_putting_them_in_next_decoder(self):
+        e, s = self.engine, self.state
+        self.adsb.snapshot.return_value = aircraft.Snapshot(
+            (dict(hex="ABC123", seen=2),), 1, 100, 100, 1000)
+        e._apply("aircraft_source", ("all", 10))
+        e._aircraft_once()
+        self.clock.return_value = 110
+        e._aircraft_once()
+        self.assertEqual(s.aircraft_snapshot.source, "vdl2")
+        self.assertEqual(s.aircraft_snapshot.aircraft, ())
+        self.assertEqual(s.aircraft_retained.aircraft[0]["seen"], 12)
+        e._apply("mode", ("LIVE",))
+        self.assertIsNone(s.aircraft_retained)
+
     def test_visit_every_preset_in_order_from_first_good_block_and_wrap(self):
         e, s = self.engine, self.state
         s.aircraft_receiver = (50.0, 20.0)

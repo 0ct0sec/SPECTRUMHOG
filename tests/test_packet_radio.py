@@ -30,6 +30,10 @@ def message(kind, size, fields):
     return int("".join(bits), 2).to_bytes(size // 8, "big")
 
 
+def text(value):
+    return "".join(f"{ord(c) & 63:06b}" for c in value)
+
+
 def symbols(payload, aprs, corrupt=False):
     # Independent reflected X.25 reference, least significant bit first.
     crc = 65535
@@ -44,10 +48,11 @@ def symbols(payload, aprs, corrupt=False):
     return np.cumprod([1 if b == "1" else -1 for b in bits])
 
 
-def signal(payload, offset, aprs=False, corrupt=False):
+def signal(payload, offset, aprs=False, corrupt=False, baud=1200):
     levels = symbols(payload, aprs, corrupt)
     if aprs:
-        tones = np.repeat(np.where(levels > 0, 1200, 2200), 2000)
+        boundaries = np.rint(np.arange(len(levels) + 1) * (2400000 / baud)).astype(int)
+        tones = np.repeat(np.where(levels > 0, 1200, 2200), np.diff(boundaries))
         deviation = 2500 * np.sin(np.cumsum(tones) * (2 * np.pi / 2400000))
     else:
         # GMSK with BT=0.4. Shape at 10 samples per bit before interpolation.
@@ -79,6 +84,26 @@ class PacketTests(unittest.TestCase):
         self.assertEqual(decode(144.8, iq), ["AX.25  N0CALL-1>APRS,WIDE1-1  49.05833N 72.02917W Test station"])
         self.assertEqual(decode(144.8, iq + iq), decode(144.8, iq) * 2)
         self.assertEqual(decode(144.8, signed(signal(APRS, 0, True, True))), [])
+
+    def test_aprs_tracks_symbol_drift_across_reads_without_relaxing_crc(self):
+        for baud in (1194, 1206):
+            with self.subTest(baud=baud):
+                iq = signed(signal(APRS, 700, True, baud=baud))
+                self.assertEqual(decode(144.8, iq), ["AX.25  " + packets.ax25(APRS)])
+        self.assertEqual(decode(144.8, signed(signal(APRS, 700, True, True, baud=1194))), [])
+
+    def test_long_aprs_frames_and_identical_repeats_across_short_reads(self):
+        payload = APRS[:23] + b"> " + b"Long text. " * 18
+        levels = symbols(payload, True)
+        for baud in (1199, 1200, 1201):
+            edges = np.rint(np.arange(len(levels) + 1) * (9600 / baud)).astype(int)
+            samples = np.tile(np.repeat(levels, np.diff(edges)), 2)
+            for block in (31, len(samples)):
+                with self.subTest(baud=baud, block=block):
+                    hdlc = radio._Channel(0, True).hdlc
+                    result = [p for i in range(0, len(samples), block)
+                              for _, p in hdlc.process(samples[i:i + block])]
+                    self.assertEqual(result, [payload, payload])
 
     def test_ais_channels_coexist_without_phase_duplicates(self):
         both = signal(AIS, -25000 + 1250) + signal(AIS, 25000 - 1250)
@@ -131,6 +156,44 @@ class PacketTests(unittest.TestCase):
             self.assertTrue(packets.ax25(APRS[:23] + data).endswith(data.decode()))
         self.assertIn("152355z 49.05833N", packets.ax25(APRS.replace(b"!", b"/152355z")))
 
+    def test_mic_e_uses_both_destination_and_information_field(self):
+        # Chapter 10 longitude and motion example. The path and SSID stay visible.
+        report = address("T4SQPP", 0xe4) + APRS[7:23] + b'`(_fn"Oj/Bench\x1b[2J'
+        self.assertEqual(decode(144.8, signed(signal(report, 500, True))),
+                         ['AX.25  N0CALL-1>T4SQPP-2,WIDE1-1  Mic-E 44.51667N 112.12900W '
+                          '20 kn course 251 deg In Service Bench?[2J'])
+        for motion in (b"t]z", b"$Yz"):
+            report = address("F2D123", 0xe0) + APRS[7:23] + b"'(_f" + motion + b">\\"
+            self.assertTrue(packets.ax25(report).endswith(
+                "Mic-E 52.52050S 12.12900E 86 kn course 194 deg Custom-2"))
+
+    def test_mic_e_longitude_wraps_and_nonprinting_zero_fields(self):
+        header = address("S32UVT", 0xe0) + APRS[7:23]
+        for code, longitude in ((b"v", 0), (b"\x7f", 9), (b"l", 100), (b"u", 109), (b"k", 179)):
+            report = header + b"`" + code + b"X" + b"\x1c" * 4 + b">/"
+            self.assertTrue(packets.ax25(report).endswith(
+                "Mic-E 33.42733N %d.00000W 0 kn Returning" % longitude))
+        # Ambiguity, invalid latitude, truncation, bad symbol, minutes or course.
+        info = b'`(_fn"Oj/'
+        for dest, data in (("T4SQZZ", info), ("T4VQPP", info), ("Y1PQPP", info),
+                           ("S32UVT", info[:-1]), ("S32UVT", info[:-1] + b"?"),
+                           ("S32UVT", b"`(bfn!Oj/"), ("S32UVT", b"`(_fn$Oj/")):
+            with self.subTest(dest=dest, data=data):
+                row = packets.ax25(address(dest, 0xe0) + APRS[7:23] + data)
+                self.assertTrue(row.endswith(data.decode()), row)
+
+    def test_aprs_objects_and_items_preserve_state_timestamp_and_comment(self):
+        plain, compressed = APRS[24:], b"/5L!!<*e7>7P[Test"
+        for prefix, field, expected in (
+                (b";Field Day*152355z", plain, "object Field Day live 152355z 49.05833N 72.02917W Test station"),
+                (b";Relay    _093000h", compressed,
+                 "object Relay removed 093000h 49.50000N 72.75000W course 88 deg 36.2 kn Test"),
+                (b")Hill top!", compressed, "item Hill top live 49.50000N 72.75000W course 88 deg 36.2 kn Test"),
+                (b")RPT_", plain, "item RPT removed 49.05833N 72.02917W Test station")):
+            self.assertTrue(packets.ax25(APRS[:23] + prefix + field).endswith(expected))
+        for bad in (b")ab!", b")0123456789!", b";short*152355z", b";Field Day*", b";Field Day*xxxxxxz"):
+            self.assertTrue(packets.ax25(APRS[:23] + bad + plain).endswith((bad + plain).decode()))
+
     def test_ais_station_binary_headers_acknowledgements_and_slots(self):
         fix = [(61, f"{9:05b}{42:06b}{5:06b}"), (79, f"{1200000:028b}{(1<<27)-600000:027b}")]
         station = message(4, 168, fix)
@@ -148,9 +211,6 @@ class PacketTests(unittest.TestCase):
             self.assertIsNone(packets.ais(invalid))
 
     def test_ais_static_text_and_unavailable_fields(self):
-        def text(value):
-            return "".join(f"{ord(c) & 63:06b}" for c in value)
-
         static = message(5, 424, [(70, text("TEST")), (112, text("BLUE PIG")), (302, text("PORT"))])
         self.assertEqual(packets.ais(static), "123456789  type 5  BLUE PIG  TEST  to PORT")
         self.assertIn("HOG", packets.ais(message(24, 160, [(40, text("HOG"))])))
@@ -161,6 +221,54 @@ class PacketTests(unittest.TestCase):
         self.assertIn("HOG", packets.ais(message(19, 312, empty + [(143, text("HOG"))])))
         for invalid in (b"", AIS[:-1], static[:-1], message(24, 168, [(38, "11")]), bytes(21)):
             self.assertIsNone(packets.ais(invalid))
+
+    def test_ais_sar_and_long_range_have_different_units(self):
+        fix = f"{(1 << 28) - 1800000:028b}{28800000:027b}"
+        sar = message(9, 168, [(38, f"{300:012b}{123:010b}"), (61, fix + f"{456:012b}")])
+        coarse = f"{(1 << 18) - 1800:018b}{(1 << 17) - 28500:017b}"
+        distant = message(27, 96, [(44, coarse + f"{62:06b}{359:09b}")])
+        iq = signed(np.concatenate((signal(sar, -25000), signal(distant, 25000))))
+        self.assertEqual(decode(162, iq), [
+            "AIS A  123456789  type 9  SAR aircraft  alt 300 m  48.00000,-3.00000  123 kn  COG 45.6 deg",
+            "AIS B  123456789  type 27  long range  -47.500,-3.000  62+ kn  COG 359 deg"])
+        unavailable = [(61, f"{181*600000:028b}{91*600000:027b}{3600:012b}")]
+        self.assertEqual(packets.ais(message(9, 168, unavailable + [(38, "1" * 22)])),
+                         "123456789  type 9  SAR aircraft")
+        capped = [(38, f"{4094:012b}{1022:010b}")]
+        self.assertIn("alt 4094+ m  1022+ kn", packets.ais(message(9, 168, unavailable + capped)))
+        empty = f"{181*600:018b}{91*600:017b}" + "1" * 15
+        self.assertEqual(packets.ais(message(27, 96, [(44, empty)])), "123456789  type 27  long range")
+        self.assertIn("fix >5 s old", packets.ais(message(27, 96, [(44, coarse), (94, "1")])))
+
+    def test_ais_navigation_aid_name_extension_and_position_flags(self):
+        name = "TEST HARBOUR CHANNEL"
+        buoy = [(38, f"{24:05b}" + text(name)), (164, f"{1200000:028b}{(1<<27)-600000:027b}"),
+                (253, f"{59:06b}1"), (272, text(" EAST"))]
+        frame = message(21, 304, buoy)
+        self.assertEqual(decode(162, signed(signal(frame, 25000))), [
+            "AIS B  123456789  type 21  navigation aid  TEST HARBOUR CHANNEL EAST  -1.00000,2.00000  off position"])
+        self.assertEqual(decode(162, signed(signal(frame, 25000, corrupt=True))), [])
+        for update in ([(253, "111100")], [(38, "00101")]):
+            self.assertNotIn("off position", packets.ais(message(21, 304, buoy + update)))
+        virtual = [(43, text("MARK")), (269, "1")]
+        self.assertIn("virtual aid  MARK", packets.ais(message(21, 272, virtual)))
+        self.assertNotIn("TAIL", packets.ais(message(21, 296, virtual + [(272, text("TAIL"))])))
+
+    def test_ais_addressed_text_utc_request_and_length_guards(self):
+        dest = [(40, f"{987654321:030b}")]
+        request = message(10, 72, dest)
+        safety = message(12, 104, dest + [(72, text("TEST!"))])
+        iq = signed(np.concatenate((signal(request, 25000), signal(safety, -25000))))
+        self.assertEqual(decode(162, iq), [
+            "AIS B  123456789  type 10  UTC request to 987654321",
+            "AIS A  123456789  type 12  safety to 987654321  TEST!"])
+        for kind, size in ((9, 160), (9, 176), (10, 64), (10, 80), (12, 72), (12, 1016),
+                           (21, 264), (21, 368), (27, 88), (27, 104)):
+            fields = dest if kind in (10, 12) and size >= 72 else []
+            self.assertIsNone(packets.ais(message(kind, size, fields)), (kind, size))
+        for kind, size in ((6, 88), (10, 72), (12, 80)):
+            for recipient in (0, 1000000000):
+                self.assertIsNone(packets.ais(message(kind, size, [(40, f"{recipient:030b}")])))
 
     def test_weather_helper_is_optional_and_json_is_bounded(self):
         with patch("shutil.which", return_value=None):

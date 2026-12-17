@@ -1231,7 +1231,7 @@ may already be over.
 
 | What to read | Enter with `f` in MHz | What can appear |
 | --- | --- | --- |
-| APRS on 2 m | 144–148 | AX.25 source, destination, path and information field. Unambiguous station positions show decimal degrees. |
+| APRS on 2 m | 144–148 | AX.25 source, destination, path and information field. Unambiguous station, object and item positions show decimal degrees. |
 | Marine AIS | 161.975, 162 or 162.025 | Both channels together, marked A or B. MMSI, report type and the fields present in that report. |
 | Weather sensors | 310–320, 433–435, 863–870 or 902–928 | Model and fields supplied by `rtl_433`, such as channel, temperature, humidity and battery status. |
 
@@ -1261,19 +1261,34 @@ Hog checks the HDLC flags, bit stuffing and frame checksum for both
 packet decoders. A pause, capture, manual gain change or other interruption
 discards any incomplete packet.
 
-* **APRS** uses 1200 baud AFSK with 1200 and 2200 Hz tones. Hog accepts
+* **APRS** uses 1200 baud AFSK with 1200 and 2200 Hz tones. Hog tracks
+  the timing of tone changes alongside its fixed sampling phases. A long
+  packet can drift past one sampling point and still pass the checksum.
+  Several good reads of the same closing flag earn one row. Hog accepts
   [AX.25](https://files.tapr.org/tech_docs/AX25/AX25.2.2.pdf) UI frames
   with PID `F0`. A `*` marks a used relay. Hog reads ordinary and
-  compressed [APRS](https://www.aprs.org/doc/APRS101.PDF) station
-  positions and preserves their timestamps and comments. Compressed
-  reports can include motion, wind, altitude or radio range. Other
-  information fields, including Mic-E, appear as printable text where possible.
+  compressed [APRS](https://www.aprs.org/doc/APRS101.PDF) positions
+  and preserves timestamps and comments. Objects and items show their
+  names and whether the sender marked them `live` or `removed`.
+  Compressed reports can include motion, wind, altitude or radio range.
+  **Mic-E** puts half the fix in the destination address. Hog reads the
+  latitude and hemisphere flags there and the longitude in the packet
+  body. You get position, speed, course when known and
+  message status. Ambiguous positions and unsupported information fields
+  stay as printable text where possible.
 * **AIS** uses one passband centred at 162 MHz and two 9600 baud
   channels at 161.975 and 162.025 MHz. [Message types](https://gpsd.gitlab.io/gpsd/AIVDM.html)
   1–3, 18 and 19 can give position, speed in knots and course over
-  ground. Types 5 and 24 can supply a name or callsign, type 5 a
-  destination, and type 14 broadcast text. Types 4 and 11 show station
-  positions and UTC, 7 and 13 acknowledgements, and 20 slot reservations.
+  ground. Type 9 adds altitude in metres for search and rescue aircraft.
+  Long-range type 27 uses coarser coordinates and whole degrees for
+  course. Its [latency flag](https://www.itu.int/dms_pubrec/itu-r/rec/m/R-REC-M.1371-6-202602-I%21%21PDF-E.pdf#page=147)
+  can mark a fix over five seconds old. A trailing `+` on speed or
+  altitude means at least that much.
+  Types 5 and 24 can supply a name or callsign and type 5 a destination.
+  Type 21 identifies navigation aids, including virtual ones, and joins
+  extended names. Types 4 and 11 show station positions and UTC, 10 a
+  UTC request, 12 addressed safety text and 14 broadcast text. Types 7
+  and 13 show acknowledgements and 20 shows slot reservations.
   For binary messages (6 and 8) hog identifies the application by its
   DAC/FID codes and shows the destination when addressed. It leaves the
   application payload undecoded. Unavailable position, speed and course
@@ -1287,8 +1302,9 @@ discards any incomplete packet.
 
 **Offline check.** Run `./tools/check.py host 'test_packet*.py'`.
 The tests supply synthetic I/Q, including two simultaneous AIS signals,
-alternating AIS channels split across reads, a damaged checksum and an
-APRS position. With `rtl_433` on PATH, the
+alternating AIS channels split across reads, a damaged checksum, Mic-E
+and APRS packets at 1194 and 1206 baud. These are fixture speeds. The
+receiver still listens for 1200 baud. With `rtl_433` on PATH, the
 [Nexus](https://github.com/merbanan/rtl_433/blob/22.11/src/devices/nexus.c)
 fixture should report 21.5 °C and 56% humidity. Without the helper that
 test skips. On air, compare a nearby known sensor with its display.

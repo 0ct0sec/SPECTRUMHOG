@@ -139,6 +139,20 @@ class BadgeSidebandControlsTests(unittest.TestCase):
 
 
 class BadgeControlStateTests(unittest.TestCase):
+    def test_aircraft_scan_settings_refresh_promptly_but_automatic_hops_wait(self):
+        state, _, head = session("ADSB")
+        held = head.control_state()
+        state.aircraft_dwell_s = 30
+        scanning = head.control_state()
+        self.assertNotEqual(scanning, held)
+        state.aircraft_source, state.centre_mhz = "vdl2", 136.8
+        self.assertEqual(head.control_state(), scanning)
+        state.aircraft_dwell_s = 60
+        self.assertNotEqual(head.control_state(), scanning)
+        state.aircraft_dwell_s = 0
+        self.assertNotEqual(head.control_state(), held)
+        self.assertNotEqual(head.control_state(), scanning)
+
     def test_manual_controls_change_the_state_but_received_telemetry_does_not(self):
         state, _, head = session()
         before = head.control_state()

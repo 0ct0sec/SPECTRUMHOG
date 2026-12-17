@@ -1343,41 +1343,68 @@ class AircraftSourcePanel(ListPanel):
     invalidates_on_change = True
 
     def freeze(self):
-        return aircraft_sources.SOURCES
+        return (*aircraft_sources.SOURCES, "all")
 
     def on_open(self):
-        self.view.selected = 1 + self.items.index(self.app.state.aircraft_source)
+        state = self.app.state
+        self.dwell = state.aircraft_dwell_s or aircraft_sources.DEFAULT_DWELL_S
+        self.view.selected = 1 + self.items.index("all" if state.aircraft_dwell_s else state.aircraft_source)
         self.installed = {name for name, spec in aircraft_sources.SOURCES.items()
                           if aircraft_sources.executable(spec)}
 
     def valid(self):
         return super().valid() and self.app._input_mode() == "ADSB"
 
+    def adjust(self, key):
+        if self.selected_item == "all":
+            times = aircraft_sources.DWELL_SECONDS
+            step = 1 if key == "RIGHT" else -1
+            self.dwell = times[(times.index(self.dwell) + step) % len(times)]
+        else:
+            self.view.selected = len(self.items)
+        self.refresh()
+
     def refresh(self):
         active = self.app.state.aircraft_source
-        selected = aircraft_sources.SOURCES[self.selected_item]
+        dwell = self.app.state.aircraft_dwell_s
+        self.view.title = self.title + (" | Scan all %d s" % dwell if dwell else " | End → Scan all")
+        selected = aircraft_sources.SOURCES.get(self.selected_item)
         self.view.width = min(72, self.app.scr.w - 4)
-        self.view.lines = [selected.picker_detail if self.view.width < 64 else
-                           "One tuner   * current source   Frequencies show tuner centres"]
+        heading = "One tuner   * current source   MHz shows the tuner centre"
+        if self.view.width < 64:
+            heading = selected.picker_detail if selected else "* tuned   Skip missing decoders"
+        self.view.lines = [heading]
         for name, spec in aircraft_sources.SOURCES.items():
             status = "" if name in self.installed else "missing"
             line = "%s %-19s %s" % ("*" if name == active else " ", spec.title, status)
             if self.view.width >= 64 and not status:
                 line += spec.picker_detail
             self.view.lines.append(line)
+        scan = "  Scan all  %3d s each" % self.dwell
+        if self.view.width >= 64:
+            scan += "  Installed only   Glider needs RX fix"
+        self.view.lines.append(scan)
         super().refresh()
 
     def choose(self):
         name = self.selected_item
-        if name not in self.installed:
+        if name == "all" and not self.installed:
+            self.app.say("Install readsb or run python3 tools/build_aircraft.py")
+            return
+        if name != "all" and name not in self.installed:
             self.app.say("Install readsb" if name == "1090" else "Run python3 tools/build_aircraft.py")
             return
         self.close("action")
         self.app._aircraft_replay_at = None
-        self.app.engine.post("aircraft_source", name)
+        if name == "all":
+            self.app.engine.post("aircraft_source", name, self.dwell)
+            value = {"source": name, "dwell_s": self.dwell}
+        else:
+            self.app.engine.post("aircraft_source", name)
+            value = name
         if not self.app.headless:
             try:
-                user_config.write_json(user_config.config_path("aircraft-source.json"), name)
+                user_config.write_json(user_config.config_path("aircraft-source.json"), value)
             except OSError:
                 self.app.say("Source changed for this run only. Could not save aircraft-source.json")
 
@@ -1568,6 +1595,18 @@ class AircraftPanel(Panel):
         self.app._seek_aircraft(key)
         self.refresh()
 
+    def listen(self):
+        app = self.app
+        # A dwell, expiry or replay seek can replace the displayed document.
+        row = app._aircraft_detail_row()
+        if not row or "voice_channel" not in row or app._aircraft_status_label() != "LIVE":
+            app.say("No live assignment. Esc then L for AM")
+            return
+        if row["voice_channel"] != self.displayed_voice_channel:
+            app.say("New channel. Check before L")
+            return
+        app.open_overlay("airband", row["_voice_mhz"])
+
     def select_aircraft(self, key):
         app = self.app
         rows = app._aircraft_rows()
@@ -1647,6 +1686,7 @@ class AirbandPanel(Panel):
 
     def __init__(self, app, **options):
         super().__init__(app, **options)
+        self.initial_mhz = options.get("mhz")
         self.view = airband_view.AirbandOverlay()
         self.painted = {}
 
@@ -1665,6 +1705,8 @@ class AirbandPanel(Panel):
 
     def on_open(self):
         app = self.app
+        if self.initial_mhz is not None:
+            app.engine.post("aircraft_comms", self.initial_mhz)
         app.engine.post("aircraft_listen", True)
         app._airband_help = False
         app._airband_saved = False

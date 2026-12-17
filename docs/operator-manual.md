@@ -1222,6 +1222,26 @@ preset. Each preset uses one continuous I/Q stream. Channels inside its
 passband run together. Switching sources stops the previous decoder and
 starts a fresh live list. Use `[` to review earlier reports.
 
+For **Scan all**, press **`u` then End**. Left/Right cycles through
+10, 30, 60 and 120 seconds per preset. Press Enter to start. The scan
+begins on the current preset and visits the table below in order, wrapping
+back to the top. Pick any named source and press Enter to hold it indefinitely.
+Selecting the one already tuned keeps its stream running.
+
+The title counts down from the first good block of I/Q. A quiet channel
+gets the same time as a busy one. Retuning and decoder startup take extra
+time. With seven working presets at the default 30 seconds, allow just
+over 3½ minutes per lap. While the tuner is away it misses transmissions.
+Press `H` to search up to five minutes of earlier reports across presets.
+Pausing, listening to airband or losing the receiver interrupts the dwell.
+Reception resumes with a full dwell on the same preset if it's still available.
+
+The scan skips missing programs and skips Glider without a receiver position.
+If a decoder fails, `l` shows the reason and the scan continues without it.
+Press `7` to retry failed decoders. With one usable preset the stream stays
+open. With no installed decoders or only Glider waiting for a fix, hog waits
+for one to become available. You can still press `u` to change the selection.
+
 | Preset | Tuner centre | Sample rate | Local reception |
 | --- | --- | --- | --- |
 | `1090` | 1090 MHz | 2.4 MS/s | Mode S, ADS-B, ADS-R, TIS-B and anonymous Mode A/C replies through [readsb](https://github.com/wiedehopf/readsb) |
@@ -1235,9 +1255,10 @@ starts a fresh live list. Use `[` to review earlier reports.
 VDL2 monitors 136.675 through 136.975 MHz in 50 kHz steps. ACARS monitors
 130.825, 130.850, 131.125, 131.475, 131.525, 131.550, 131.725, 131.825
 and 131.850 MHz. The lower preset covers 129.125, 129.350, 130.025,
-130.425 and 130.450 MHz. Enter on a contact shows the actual channel.
-The two VHF decoders ignore ground senders. Only aircraft metadata enters
-the list, history and optional sighting log. Message bodies are discarded.
+130.425 and 130.450 MHz. Enter on a contact shows the received data channel.
+Only aircraft transmissions create contacts. A VDL2 ground message can
+supply a [voice assignment](#listen-to-airband) for a matching contact.
+Message bodies are discarded. The optional sighting log omits assignments.
 When the same ACARS block arrives on several channels within 200 ms, the
 list counts one message and shows the channel with the strongest signal.
 ACARS contacts use `@REGISTRATION` in the watchlist and have a null `hex`
@@ -1276,6 +1297,7 @@ libglib2.0-dev and zlib1g-dev available.
 ```sh
 python3 tools/build_aircraft.py
 .venv/bin/python -m hog --radio aiov2 --mode ADSB --aircraft-source vdl2
+.venv/bin/python -m hog --radio aiov2 --mode ADSB --aircraft-source all --aircraft-dwell 30
 ```
 
 Only the explicit build fetches missing pinned sources from GitHub.
@@ -1288,8 +1310,11 @@ No aircraft feeds, remote lookups or decoder services are needed.
 The interactive launcher remembers the choice in
 `$XDG_CONFIG_HOME/spectrumhog/aircraft-source.json`, under `~/.config`
 by default. A missing or unreadable choice falls back to 1090 MHz.
-`--aircraft-source` overrides startup for one run. Headless runs default
-to `1090` independently of the saved choice. If a helper is missing,
+Scan all saves the interval and starts the next session at the top of
+the table. `--aircraft-source` overrides startup for one run.
+`--aircraft-dwell` requires `--aircraft-source all`. Omit `--frequency`
+when scanning in ADSB mode. Headless runs default to `1090` independently
+of the saved choice. If a helper is missing,
 press `u` to choose another source or build the helpers and press `7` to retry.
 
 **Verification**
@@ -1306,6 +1331,17 @@ option. Check the same preset returns. Try each preset with a suitable
 antenna and check the rate, fresh telemetry and received fields. A fresh
 empty list confirms the stream only. It cannot confirm on-air decoding.
 
+Repeat with `u`, End, Left, Enter for a 10-second scan. Verify the countdown
+and centre change, then open `L` during VDL2. Esc should restart VDL2 with
+10 seconds. Check a fresh launch restores scanning, then select a named
+preset and relaunch to verify the hold. For a synthetic voice assignment
+and the compact picker, run the following check.
+
+```sh
+.venv/bin/python tools/ui_audit.py --sizes 40x12,80x24,124x27 \
+    --only 'aio/ADSB*+scan*' --only 'aio/ADSB*+assignment'
+```
+
 #### Listen to airband
 
 To hear **pilot and controller voice** from the aircraft view, press `L`.
@@ -1315,6 +1351,27 @@ other audio modes. Cached aircraft keep aging while the listening panel is
 open, and the rewind history records a reception gap. Esc or `L` closes
 the panel and restarts the selected decoder from a fresh stream.
 Aircraft reappear as new messages arrive.
+
+**When a controller assigns a voice channel**, the VDL2 view can show
+**Voice** beside an aircraft address. Select that aircraft to see the
+channel, press Enter to check its age, then **`L` in telemetry** to listen.
+For example, channel 127.835 tunes the AM carrier at 127.833333 MHz.
+If the assignment changes between the last screen update and your
+keypress, Hog stays in telemetry. Check the new channel and press `L`
+again to listen.
+From the main list or map, `L` keeps your own listening frequency.
+
+Hog accepts immediate [CPDLC CONTACT and MONITOR instructions, UM117 and
+UM120](https://www.icao.int/sites/default/files/APAC/APAC-APANPIRG/Report/apanpirg24rpt.pdf#page=471)
+decoded by dumpvdl2. The ground message must address an aircraft heard
+on the same VDL2 stream. The aircraft report and the assignment each
+expire after 60 seconds. Conditional handoffs, free text and the frequency
+of the data packet cannot set the dial. Replayed, paused or stale telemetry
+cannot tune it either. An assignment doesn't prove the pilot changed
+frequency or identify a voice on a shared channel.
+
+ADS-B alone supplies no voice channel. If you miss the handoff, try
+`L` then `p` for saved channels, `s` for activity or `v` for speech.
 
 Airband listening continuously keeps the latest **five minutes of received
 audio** in a rolling RAM buffer, enabled by default. `B` toggles this buffer;
@@ -1361,7 +1418,8 @@ with `Tab` for the next help page on small terminals.
 Left/Right and the wheel step 25 kHz, Up/Down step 8.33 kHz, PgUp/PgDn step 1 MHz, Home/End
 select 118.000/136.975 MHz, and `f` enters a frequency. Enter 8.33 kHz
 channels by carrier frequency, for example `127.833333` for the channel
-labelled 127.830. `-`/`+` set volume, `m` mutes, `,`/`.` adjust squelch,
+labelled 127.835. The [EUROCONTROL channel table](https://www.eurocontrol.int/archive_download/all/node/10364#page=89)
+shows the spacing. `-`/`+` set volume, `m` mutes, `,`/`.` adjust squelch,
 `e` toggles noise reduction, `C` records the audio, `g`/`G`/`a` set gain and
 Space pauses. The default channel is 121.500 MHz,
 the published aeronautical emergency frequency, so routine traffic there is
@@ -3179,7 +3237,8 @@ settings:
   gain, pause or audio controls at the uConsole also request a picture
   promptly. If the display is busy, it finishes that update and then gets
   the newest state. Spectrum data and automatic seek or scan steps keep
-  the chosen interval.
+  the chosen interval. In aircraft mode `SCAN 30s` shows the configured
+  dwell. The terminal carries the live countdown.
 * **Sleep between pictures** off, 1, 5, 15 or 60 min. A minute after the
   last button the badge switches off, wakes on its clock for one picture
   that many minutes later, to the second, and switches off again; any

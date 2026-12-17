@@ -30,7 +30,7 @@ class AircraftLaunchTests(unittest.TestCase):
     def test_explicit_and_saved_aircraft_source(self):
         for args, selected, freq in (([], "glider", 868.3), (["--frames", "1"], "1090", 1090),
                                      (["--aircraft-source", "uat"], "uat", 978)):
-            with self.subTest(args=args), mock.patch("hog.aircraft_sources.load_source", return_value="glider"), \
+            with self.subTest(args=args), mock.patch("hog.aircraft_sources.load_selection", return_value=("glider", 0)), \
                     mock.patch("hog.app.App", return_value=mock.Mock(state=State())) as app:
                 self.assertEqual(main(["--radio", "aiov2", "--mode", "ADSB", "--no-wifi", *args]), 0)
                 self.assertEqual(app.return_value.state.centre_mhz, freq)

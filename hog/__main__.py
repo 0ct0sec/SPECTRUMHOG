@@ -270,8 +270,11 @@ def _main(argv, startup, prog, doc_root):
                          "(AIO v2 only; default: 121.5)")
     ap.add_argument("--airband-channels", type=path_argument, metavar="FILE",
                     help="JSON list of named AM listening channels (AIO v2; default: user config or bundled Krakow list)")
-    ap.add_argument("--aircraft-source", choices=tuple(aircraft_sources.SOURCES),
-                    help="local AIO aircraft decoder for this run (7 or --mode ADSB)")
+    ap.add_argument("--aircraft-source", choices=(*aircraft_sources.SOURCES, "all"),
+                    help="hold one AIO aircraft source or scan all for this run (7 or --mode ADSB)")
+    ap.add_argument("--aircraft-dwell", type=int, choices=aircraft_sources.DWELL_SECONDS,
+                    help="seconds per source with --aircraft-source all (default %d)"
+                         % aircraft_sources.DEFAULT_DWELL_S)
     ap.add_argument("--aircraft-log", type=path_argument, metavar="FILE",
                     help="append one JSON line per aircraft sighting when it leaves the live list (AIO v2)")
     ap.add_argument("--band", choices=["2.4", "5", "6", "5lo", "5hi", "fm", "air", "2m", "70cm", "ism"],
@@ -335,6 +338,7 @@ def _main(argv, startup, prog, doc_root):
                      ("--squelch", a.squelch is not None), ("--airband", a.airband is not None),
                      ("--airband-channels", a.airband_channels is not None),
                      ("--aircraft-source", a.aircraft_source is not None),
+                     ("--aircraft-dwell", a.aircraft_dwell is not None),
                      ("--aircraft-log", a.aircraft_log is not None),
                      ("--survey", a.survey), ("--survey-band", a.survey_band != "all"),
                      ("--survey-dwell", a.survey_dwell != 120), ("--survey-channel", a.survey_channel != 0),
@@ -376,6 +380,8 @@ def _main(argv, startup, prog, doc_root):
         return 0
     if (a.receiver_lat is None) != (a.receiver_lon is None):
         ap.error("--receiver-lat and --receiver-lon must be supplied together")
+    if a.aircraft_dwell is not None and a.aircraft_source != "all":
+        ap.error("--aircraft-dwell requires --aircraft-source all")
     survey_band = {"all": 0, "2.4": 2, "5": 5, "6": 6}[a.survey_band]
     headless = a.frames is not None
     if not headless and not (sys.stdin.isatty() and sys.stdout.isatty()):
@@ -535,15 +541,21 @@ def _main(argv, startup, prog, doc_root):
     if mode not in profile.modes:
         ap.error("--mode %s is unavailable on %s; choose %s" % (
             mode, selected, ", ".join(name for name in profile.modes if name in MODE_CHOICES)))
-    source = a.aircraft_source or "1090"
+    source, dwell = "1090", 0
     source_warning = ""
-    if session_aio and not headless and not a.aircraft_source:
+    if a.aircraft_source == "all":
+        dwell = a.aircraft_dwell or aircraft_sources.DEFAULT_DWELL_S
+    elif a.aircraft_source:
+        source = a.aircraft_source
+    elif session_aio and not headless:
         try:
-            source = aircraft_sources.load_source()
+            source, dwell = aircraft_sources.load_selection()
         except (OSError, ValueError, RecursionError):
             source_warning = "Cannot read aircraft-source.json. Using 1090 MHz"
     if mode == "ADSB":
         spec = aircraft_sources.SOURCES[source]
+        if dwell and a.frequency is not None:
+            ap.error("--frequency needs a single --aircraft-source in ADSB mode")
         if a.frequency is not None and a.frequency != spec.mhz:
             ap.error("--frequency must be %s for --aircraft-source %s" % (spec.tuning, source))
         a.frequency = spec.mhz
@@ -733,6 +745,7 @@ def _main(argv, startup, prog, doc_root):
     if a.receiver_lat is not None:
         app.state.aircraft_receiver = (a.receiver_lat, a.receiver_lon)
     app.state.aircraft_source = source
+    app.state.aircraft_dwell_s = dwell
     if source_warning:
         app.say(source_warning)
     configure_start(app.state, band, mode)

@@ -1822,17 +1822,20 @@ class App(WorkspaceViews):
                 return "WAITING"
             return "LIVE" if aircraft_view.source_is_fresh(snapshot) else "STALE"
 
-    def _refresh_aircraft_overlay(self):
+    def _aircraft_detail_row(self):
         # A pinned detail must survive landing or position expiry even if
         # that change removes its row from the current table filter.
         rows = self._aircraft_rows(filtered=False)
-        row = next((row for row in rows if row["hex"] == self._aircraft_detail), None)
+        return next((row for row in rows if row["hex"] == self._aircraft_detail), None)
+
+    def _refresh_aircraft_overlay(self):
+        row = self._aircraft_detail_row()
         if row and self.aircraft_db:
             self.aircraft_db.annotate([row])
         self.overlay.width = min(self.scr.w - 4, 82)
         star = "*" if self._aircraft_detail in self.aircraft_watch.addresses else ""
-        self.overlay.title = "AIRCRAFT %s%s | %s" % (
-            star, self._aircraft_detail.upper(), self._aircraft_status_label())
+        status = self._aircraft_status_label()
+        self.overlay.title = "AIRCRAFT %s%s | %s" % (star, self._aircraft_detail.upper(), status)
         replay_lines = []
         if self._aircraft_replay_at is not None:
             frame = self._aircraft_history.frame(self._aircraft_replay_at)
@@ -1841,7 +1844,14 @@ class App(WorkspaceViews):
                 "Replay -%02d:%02d | %s" % (*divmod(age, 60),
                     "recorded telemetry" if frame.available else "reception gap; cached telemetry")
             ], self.overlay.width - 4) + [""]
-        self.overlay.lines = replay_lines + aircraft_view.detail_lines(row, self.overlay.width - 4)
+        voice = []
+        self.panel.displayed_voice_channel = None
+        if row and "voice_channel" in row:
+            voice.append("CPDLC voice %.3f  %.0f s ago" % (row["voice_channel"], row["_voice_age"]))
+            if status == "LIVE":
+                self.panel.displayed_voice_channel = row["voice_channel"]
+                voice.append("L listen %s AM" % airband_text(row["_voice_mhz"]))
+        self.overlay.lines = replay_lines + voice + aircraft_view.detail_lines(row, self.overlay.width - 4)
 
     def _observe_live_aircraft(self, rows, snapshot, now, available, rate):
         """Feed live rows to the alert, statistics and sighting trackers; never replay rows.
@@ -1955,8 +1965,19 @@ class App(WorkspaceViews):
             options = [(text, named(w - 5 - len(text))) for text in (summary, "%s aircraft" % count)]
             summary, alert = next((option for option in options if option[1] not in (None, label)),
                                   next((option for option in options if option[1] is not None), (summary, None)))
+        voice_hint = ""
+        if not replay and live_available and source == "vdl2" and alert is None:
+            assigned = [row for row in rows if "voice_channel" in row]
+            if assigned:
+                selected = next((r for r in assigned if r["hex"] == self._aircraft_selected), None)
+                voice_hint = ("Voice %.3f  Enter" % selected["voice_channel"] if selected else
+                              "Voice " + assigned[0]["hex"])
+                if len(summary) + len(voice_hint) + 4 > w:
+                    summary = "%s aircraft" % count
         self.scr.put(x + 1, y, summary, theme.CYAN, maxw=w - 2)
-        if alert is None and len(summary) + 12 <= w - 2:
+        if voice_hint:
+            self.scr.put(x + w - 1 - len(voice_hint), y, voice_hint, theme.YELLOW)
+        elif alert is None and len(summary) + 12 <= w - 2:
             self.scr.put(x + w - 9, y, "u source", theme.YELLOW)
         if alert is not None:
             self.scr.put(x + 1 + len(summary) + 3, y, alert, colour, bold=True, maxw=w - 5 - len(summary))
@@ -2313,6 +2334,7 @@ class App(WorkspaceViews):
             aircraft_snapshot, aircraft_status = s.aircraft_snapshot, s.aircraft_status
             aircraft_source = s.aircraft_source
             aircraft_radio = aircraft_sources.SOURCES[aircraft_source]
+            aircraft_dwell, aircraft_deadline = s.aircraft_dwell_s, s.aircraft_dwell_until
             aircraft_error = s.aircraft_error
             aircraft_receiver = s.aircraft_receiver
             aircraft_listen, aircraft_comms = s.aircraft_listen, s.aircraft_comms_mhz
@@ -2460,6 +2482,12 @@ class App(WorkspaceViews):
                          "BLE": "BLUETOOTH" if list_view else "BLE", "VTX": "ANALOG VIDEO", "ADSB": aircraft_radio.label,
                          "FM": "FM AUDIO", "NFM": "NFM VOICE", "AM": "AM VOICE",
                          "USB": "USB VOICE", "LSB": "LSB VOICE", "CW": "CW"}.get(mode, mode)
+        if mode == "ADSB" and aircraft_dwell and not aircraft_listen:
+            countdown = ""
+            if aircraft_deadline and connected and not paused:
+                countdown = " %ds" % max(0, math.ceil(aircraft_deadline - time.monotonic()))
+            title += "  SCAN ALL" + countdown
+            compact_title += " SCAN" + countdown
         # The accent, padding and gap between fields take eight cells.
         # A long recording timer can leave room only for the mode abbreviation.
         room = scr.w - 8

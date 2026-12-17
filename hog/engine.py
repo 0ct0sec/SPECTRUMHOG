@@ -421,6 +421,8 @@ class State:
     # Each decoder supplies timed snapshots so the
     # UI can age telemetry even while acquisition is paused or disconnected.
     aircraft_source: str = "1090"
+    aircraft_dwell_s: int = 0  # Zero holds this source. The tuner always has a real preset.
+    aircraft_dwell_until: float = 0.0  # Monotonic, armed by the first good block.
     aircraft_snapshot: Optional[aircraft.Snapshot] = None
     aircraft_status: str = ""
     aircraft_error: str = ""
@@ -540,6 +542,7 @@ class Engine(threading.Thread):
         self._tetra_playback = None
         self._aircraft_decoder = None
         self._aircraft_streaming = False
+        self._aircraft_failed_sources = set()
         self._aircraft_acquisition_error = ""  # receiver failure a fresh block/window can clear
         self._airband_scan_index = 0
         self._airband_scan_generation = 0
@@ -1284,21 +1287,19 @@ class Engine(threading.Thread):
             if cmd == "aircraft_source":
                 if s.mode != "ADSB" or "ADSB" not in s.profile.modes or s.aircraft_listen:
                     return False
-                source = aircraft_sources.SOURCES.get(args[0])
-                if source is None:
+                name, dwell = args[0], 0
+                if name == "all":
+                    name = s.aircraft_source
+                    dwell = args[1] if len(args) > 1 else aircraft_sources.DEFAULT_DWELL_S
+                    if type(dwell) is not int or dwell not in aircraft_sources.DWELL_SECONDS:
+                        raise HogError("Unknown aircraft dwell time")
+                elif name not in aircraft_sources.SOURCES:
                     raise HogError("Unknown aircraft source")
-                if args[0] == s.aircraft_source and not s.aircraft_error:
-                    return False
-                self._stop_aircraft()
+                self._aircraft_failed_sources.clear()
                 with self.lock:
-                    if s.error in (s.aircraft_error, self._aircraft_acquisition_error):
-                        s.error = ""
-                    self._aircraft_acquisition_error = s.aircraft_error = ""
-                    s.aircraft_source = args[0]
-                    s.centre_mhz = source.mhz
-                    s.aircraft_snapshot = None
-                    s.aircraft_status = "Starting " + source.program
-                return True
+                    s.aircraft_dwell_s = dwell
+                    s.aircraft_dwell_until = 0.0
+                return self._switch_aircraft_source(name)
             if cmd in ("aircraft_listen", "aircraft_comms", "aircraft_comms_step",
                        "aircraft_buffer", "aircraft_replay"):
                 if "ADSB" not in s.profile.modes:
@@ -1627,6 +1628,8 @@ class Engine(threading.Thread):
             if cmd == "mode":
                 if voice_limits(args[0]) and not voice_tune_ok(args[0], s.centre_mhz):
                     raise HogError("%s; enter a frequency in LIVE first" % voice_tune_error(args[0]))
+                if args[0] == "ADSB":
+                    self._aircraft_failed_sources.clear()
                 if s.mode != args[0]:
                     if s.mode == "ADSB":
                         self._cancel_airband_replay()
@@ -2705,6 +2708,9 @@ class Engine(threading.Thread):
 
     def _stop_aircraft(self):
         """End decoding at an I/Q discontinuity; never join unrelated frames."""
+        if self.state.aircraft_dwell_until:
+            with self.lock:
+                self.state.aircraft_dwell_until = 0.0
         decoder, self._aircraft_decoder = self._aircraft_decoder, None
         active, self._aircraft_streaming = self._aircraft_streaming, False
         if decoder is not None:
@@ -2718,9 +2724,73 @@ class Engine(threading.Thread):
                 self._needs_sync = True
                 self.log("Aircraft stream stop failed: %s" % exc)
 
+    def _switch_aircraft_source(self, name):
+        s = self.state
+        if name == s.aircraft_source and not s.aircraft_error:
+            return False
+        self._stop_aircraft()
+        source = aircraft_sources.SOURCES[name]
+        with self.lock:
+            if s.error in (s.aircraft_error, self._aircraft_acquisition_error):
+                s.error = ""
+            self._aircraft_acquisition_error = s.aircraft_error = ""
+            s.aircraft_source = name
+            s.centre_mhz = source.mhz
+            s.aircraft_snapshot = None
+            s.aircraft_status = "Starting " + source.program
+        return True
+
+    def _aircraft_position(self):
+        if self.state.aircraft_receiver is not None:
+            return self.state.aircraft_receiver
+        fix = self._receiver_fix()
+        return fix.receiver if fix else None
+
+    def _aircraft_dwell_ready(self):
+        """Check installed helpers at a dwell boundary, including the first start."""
+        s = self.state
+        if time.monotonic() < s.aircraft_dwell_until:
+            return True
+        names = tuple(aircraft_sources.SOURCES)
+        # A stopped stream resumes the current preset. An expired dwell starts
+        # with its successor and wraps back to itself if it's the only receiver.
+        index = names.index(s.aircraft_source) + int(bool(s.aircraft_dwell_until))
+        waiting_for_fix = False
+        for name in names[index:] + names[:index]:
+            if (name in self._aircraft_failed_sources
+                    or not aircraft_sources.executable(aircraft_sources.SOURCES[name])):
+                continue
+            if name == "glider" and self._aircraft_position() is None:
+                waiting_for_fix = True
+                continue
+            self._switch_aircraft_source(name)
+            with self.lock:
+                s.aircraft_dwell_until = 0.0
+            return True
+
+        self._stop_aircraft()
+        with self.lock:
+            s.aircraft_snapshot = None
+            if waiting_for_fix:
+                s.aircraft_status = "Glider needs GPS or manual RX coordinates"
+            elif self._aircraft_failed_sources:
+                s.aircraft_error = "All available aircraft decoders failed. See log (l)"
+                s.aircraft_status = "Press 7 to retry | " + s.aircraft_error
+                if not s.error:
+                    s.error = s.aircraft_error
+            else:
+                s.aircraft_status = "Waiting for aircraft decoders | u sources"
+        return False
+
     def _aircraft_failed(self, exc):
         """A missing/failed decoder does not imply a disconnected receiver."""
         self._stop_aircraft()
+        if self.state.aircraft_dwell_s:
+            name = self.state.aircraft_source
+            self._aircraft_failed_sources.add(name)
+            self.log("Aircraft scan skipping %s until 7: %s" % (name, exc))
+            self._aircraft_dwell_ready()
+            return
         with self.lock:
             self.state.aircraft_error = str(exc)
             self.state.aircraft_status = "%s; press 7 to retry" % exc
@@ -2735,6 +2805,14 @@ class Engine(threading.Thread):
         if s.aircraft_error:
             self._drain_cmds(0.1)
             return
+        if s.aircraft_dwell_s:
+            if not self._aircraft_dwell_ready():
+                # Poll for a new GPS fix or a newly installed helper without
+                # blocking a source selection, mode change or quit.
+                self._drain_cmds(1.0)
+                return
+            if self._needs_sync:
+                return  # A failed stream stop goes through the normal resync path.
         source = aircraft_sources.SOURCES[s.aircraft_source]
         starting = self._aircraft_decoder is None
         previous_error = self._aircraft_acquisition_error
@@ -2775,12 +2853,13 @@ class Engine(threading.Thread):
                 or self._aircraft_decoder is not decoder):
             return
         self._rf_gain_update(cap)
-        receiver = s.aircraft_receiver
         try:
             if s.aircraft_source == "glider":
-                if receiver is None:
-                    fix = self._receiver_fix()
-                    receiver = fix.receiver if fix else None
+                receiver = self._aircraft_position()
+                if s.aircraft_dwell_s and receiver is None:
+                    # The fix can expire, or Scan all can be selected during this read.
+                    self._stop_aircraft()
+                    return
                 decoder.feed(cap.iq, receiver=receiver)
             else:
                 decoder.feed(cap.iq)
@@ -2791,6 +2870,8 @@ class Engine(threading.Thread):
             self._aircraft_failed(exc)
             return
         with self.lock:
+            if s.aircraft_dwell_s and not s.aircraft_dwell_until:
+                s.aircraft_dwell_until = time.monotonic() + s.aircraft_dwell_s
             s.aircraft_snapshot = snapshot
             s.aircraft_status = "Receiving %s - %s" % (source.tuning, source.program)
             if s.aircraft_source == "glider" and receiver is None:

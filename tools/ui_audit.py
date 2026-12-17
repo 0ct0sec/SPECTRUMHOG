@@ -556,6 +556,8 @@ def scenarios():
     add("c5/LIVE", "sarge-ear", "sarge:ear")
     add("c5/LIVE", "sarge-nap", "sarge:nap")
     add("c5/LIVE", "sarge-fedora", "sarge:fedora")
+    add("c5/LIVE", "sarge-sniff", "sarge:sniff")
+    add("c5/LIVE", "sarge-moonwalk", "sarge:moonwalk")
     add("c5/LIVE", "sarge-close", "sarge:close")
     add("c5/LIVE", "sarge-far", "sarge:far")
     add("c5/LIVE", "sarge-right", "sarge:right")
@@ -687,7 +689,7 @@ def apply_step(app, step):
             app.sarge.idle_since = now - 7
             app.sarge.visit(now, True)
             app.sarge.comment(app, now)
-            app.sarge.since = now - 1.4  # Land after the initial jump.
+            app.sarge.since = now - 1.15  # Land after the jump, before the double sniff.
         else:
             app.handle_key("O")
             if step == "sarge:ear":
@@ -697,6 +699,12 @@ def apply_step(app, step):
             elif step == "sarge:fedora":
                 app.sarge.care.look = 3
                 app.sarge.press("l", now - .55)
+            elif step == "sarge:sniff":
+                app.sarge.say(now - .35, "Content", "Content", "hungry")
+            elif step == "sarge:moonwalk":
+                app.sarge.care.bond = 25
+                app.sarge.trick = 2
+                app.sarge.press("t", now - .85)
             elif step == "sarge:close":
                 app.sarge.press("l", now - 1.1)
             elif step in ("sarge:far", "sarge:right", "sarge:left"):

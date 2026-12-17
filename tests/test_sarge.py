@@ -153,10 +153,10 @@ class VisitTests(unittest.TestCase):
         self.now += 7
         app.draw()
         self.assertIsNone(app.panel)
-        self.assertIn("SGT. WARHOG", app.scr.dump_text())
+        self.assertIn("O SARGE Esc", app.scr.dump_text())
         self.now += 8
         app.draw()
-        self.assertNotIn("SGT. WARHOG", app.scr.dump_text())
+        self.assertNotIn("O SARGE Esc", app.scr.dump_text())
         self.assertTrue(120 <= self.pet.next_visit - self.now <= 240)
         self.now = self.pet.next_visit
         app.draw()
@@ -305,24 +305,54 @@ class VisitTests(unittest.TestCase):
                 self.assertIsNone(pet.bubble)
                 self.assertIsNone(pet.layout)
 
-    def test_speech_and_picture_share_one_frame_at_all_sizes(self):
+    def test_half_size_square_keeps_full_size_speech_in_both_modes(self):
+        app, pet = self.app, self.pet
+        app.scr.resize((124, 27))
+        app.scr.sixel, app.scr.cell_px = True, (10, 22)
+        # Compare with the original LCD silhouette for this same two-line reply.
+        for visiting, size, original in ((True, (15, 7), (145, 93)), (False, (20, 9), (216, 137))):
+            pet.open(self.now)
+            pet.arrived_at = None
+            pet.until = self.now + 8 if visiting else None
+            pet.say(self.now, "Content", "Content", "peak", "2445.320 MHz")
+            pet.line = "Tea at 2445.320 MHz? I'll bring the biscuits."
+            app.scr.clear()
+            with patch("hog.sarge_view.sixel.encode", side_effect=lambda image, palette: image):
+                sarge_view.draw(app, self.now)
+            yy, xx = np.nonzero(app.scr.images[0][4] == 8)
+            self.assertAlmostEqual(np.ptp(xx) + 1, original[0] / 2, delta=1)
+            self.assertAlmostEqual(np.ptp(yy) + 1, original[1] / 2, delta=1)
+            x, y, w, h = pet.bounds
+            self.assertEqual((w, h), size)
+            self.assertEqual(pet.picture, (x + 1, y + 1, w - 2, h - 2))
+            self.assertEqual(pet.bubble[2:], (28, 4))
+            self.assertEqual(pet.layout[2][3], ["Tea at 2445.320 MHz?", "I'll bring the biscuits."])
+            if visiting:
+                self.assertEqual(set(pet.targets.values()), {"O", "ESC"})
+                self.assertTrue(all(pet.contains(*pt) for pt in pet.targets))
+
+    def test_speech_clears_the_picture_and_status_bars_at_all_sizes(self):
         app, pet = self.app, self.pet
         app.handle_key("O")
         self.now += 1
-        for size in ((40, 12), (40, 24), (60, 16), (80, 24), (124, 27)):
+        for size, square in (((40, 12), (13, 6)), ((60, 16), (13, 6)), ((40, 17), (13, 6)),
+                             ((40, 24), (16, 8)), ((80, 24), (16, 8)), ((124, 27), (18, 9))):
             app.scr.resize(size)
             app.draw()
             portrait = pet.bounds
+            self.assertEqual(portrait[2:], square)
             for key in ("e", "p", "p", "n", "l"):
                 app.handle_key(key)
                 app.draw()
                 self.assertEqual(pet.bounds, portrait)
                 x, y, w, h = portrait
                 bx, by, bw, bh = pet.bubble
-                self.assertTrue(x < bx and bx + bw < x + w)
-                self.assertTrue(y < by and by + bh < y + h)
+                if size[1] < 17:
+                    self.assertEqual(bx, x + w)
+                else:
+                    self.assertEqual(by + bh, y)
                 px, py, pw, ph = pet.picture
-                self.assertTrue(px + pw <= bx or by + bh <= py)
+                self.assertEqual(pet.picture, (x + 1, y + 1, w - 2, h - 2))
                 for left, top, width, height in (portrait, pet.bubble):
                     self.assertGreaterEqual(left, 1)
                     self.assertGreaterEqual(top, 3)
@@ -410,7 +440,7 @@ class VisitTests(unittest.TestCase):
         pet.comment(app, 600)
         self.assertIn(pet.line, [line.format(caption="AIS x21") for line in LINES["AIS"]])
 
-    def test_speech_points_inside_the_frame_and_tracks_the_head(self):
+    def test_speech_points_into_the_square_and_tracks_the_head(self):
         app, pet = self.app, self.pet
         app.scr.resize((124, 31))
         app.scr.cell_px = (10, 22)
@@ -422,8 +452,8 @@ class VisitTests(unittest.TestCase):
             _, box, side, tip, colour, _, asleep = paint.call_args.args
             x, y, w, h = pet.bounds
             self.assertEqual(side, "above")
-            self.assertEqual(box[1], y + 1)
-            self.assertEqual(box[1] + box[3], pet.picture[1])
+            self.assertEqual(box[1] + box[3], y)
+            self.assertEqual(pet.picture[1], y + 1)
             self.assertTrue(x + 1 <= tip[0] < x + w - 1 and y + 1 <= tip[1] < y + h - 1)
             self.assertEqual(colour, sarge_view.ink(pet.care.look, 0))
             self.assertFalse(asleep)
@@ -465,23 +495,21 @@ class VisitTests(unittest.TestCase):
                 heights.append(by)
                 widths.add((bx, bw, bh))
                 self.assertGreaterEqual(by, 3)
-                self.assertEqual(by + bh, pet.picture[1])
-                self.assertEqual(pet.picture[1] + pet.picture[3], y + h - 1)
+                self.assertIn(by + bh, (y, y - 1))
+                self.assertEqual(pet.picture, (x + 1, y + 1, w - 2, h - 2))
                 if pixels:
                     self.assertTrue(any(image[:4] == pet.picture for image in app.scr._shown))
             self.assertEqual(len(boxes), 1)
             self.assertEqual(len(widths), 1)
-            self.assertEqual(heights[0], y + 1)
-            self.assertLess(heights[6], y)
+            self.assertEqual(heights[0] + bh, y)
+            self.assertEqual(heights[6] + bh, y - 1)
             self.assertEqual(heights[-1], heights[0])
             self.assertEqual(heights[:7], heights[32:25:-1])
             self.assertLessEqual(max(abs(np.diff(heights))), 1)
             for routine in ("Far", "Hop", "Enter", "Stroll", "FieldNap", "Look"):
                 pet.say(self.now, routine, "Happy", "ear")
                 app.draw()
-                self.assertGreaterEqual(pet.bubble[1], y + 1)
-                if routine == "Far":
-                    self.assertGreater(pet.bubble[1], y + 1)
+                self.assertEqual(pet.bubble[1] + pet.bubble[3], y)
             app.handle_key("ESC")
 
     def test_short_reply_travels_with_the_pig_without_losing_the_picture(self):
@@ -500,9 +528,13 @@ class VisitTests(unittest.TestCase):
                 app.draw()
                 bx, by, bw, bh = pet.bubble
                 x, y, w, h = pet.bounds
-                self.assertTrue(x < bx and bx + bw < x + w)
-                self.assertTrue(y < by and by + bh == pet.picture[1])
+                self.assertTrue(1 <= bx and bx + bw < app.scr.w)
+                self.assertEqual(by + bh, y)
                 self.assertIn("Honk.", app.scr.dump_text())
+                if tick == 30:
+                    self.assertIsNone(pet.pointer)
+                elif tick in (21, 42):
+                    self.assertIsNotNone(pet.pointer)
                 positions.append((bx, by))
                 if cell:
                     self.assertTrue(any(img[:4] == pet.picture for img in app.scr._shown))
@@ -511,8 +543,8 @@ class VisitTests(unittest.TestCase):
                     self.assertEqual((bottom[bx][0], bottom[bx + bw - 1][0]), ("╰", "╯"))
             # Exit right, disappear, re-enter left. Avoid snapping back to
             # the top middle when the last visible pixel walks off screen.
-            self.assertGreater(positions[21][0], x + w // 2)
-            self.assertLess(positions[46][0] + bw, x + w // 2)
+            self.assertGreater(positions[21][0] + bw // 2, x + w // 2)
+            self.assertLess(positions[42][0] + bw // 2, x + w // 2)
             steps = np.abs(np.diff(positions, axis=0))
             self.assertLessEqual(steps[:, 0].max(), 2)
             self.assertLessEqual(steps[:, 1].max(), 1)
@@ -681,6 +713,46 @@ class VisitTests(unittest.TestCase):
             np.testing.assert_array_equal(sarge_art.raster(step, 0, "Stroll", tick),
                                           step["scene"] & 15)
         self.assertEqual(frame.tobytes(), original)
+
+    def test_idle_double_sniff_uses_only_the_original_nostrils(self):
+        for name in ("Content", "Happy", "Working", "Excited"):
+            for scene in sarge_view.clip(name).reshape(4, -1):
+                for tick in (2, 3, 5, 7, 9):
+                    frame = scene[tick]
+                    sniff = sarge_art.raster(frame, 0, name, tick)
+                    changed = sniff != (frame["scene"] & 15)
+                    nose = sarge_art.expression(frame["pose"], tick, name)[3:5]
+                    self.assertEqual(nose, "oo" if tick in (3, 7) else "00")
+                    self.assertEqual(changed.any(), nose == "oo")
+                    changed[43:57, 80:102] = False
+                    self.assertFalse(changed.any())
+
+    def test_fedora_tip_keeps_the_whole_brim_and_settles_on_the_turn(self):
+        heights = []
+        for tick, frame in enumerate(sarge_view.clip("Look")):
+            mask = frame["scene"] & (1 << 4) != 0
+            bare = sarge_art.raster(frame, 0)
+            tipped = sarge_art.raster(frame, 4, "Look", tick)
+            self.assertEqual((bare != tipped).sum(), mask.sum())
+            heights.append(np.nonzero(bare != tipped)[0].min())
+            if tick == 0 or tick >= 10:
+                np.testing.assert_array_equal(tipped, sarge_art.raster(frame, 4))
+        self.assertEqual(heights[:6], heights[10:4:-1])
+        self.assertLess(heights[5], heights[0])
+
+    def test_moonwalk_lights_alternate_underneath_the_original_hooves(self):
+        for tick in (2, 8, 14, 20, 24):
+            frame = sarge_view.clip("Moonwalk")[tick]
+            original = frame["scene"] & 15
+            lit = sarge_art.raster(frame, 0, "Moonwalk", tick)
+            y, x = np.nonzero(lit != original)
+            if tick == 24:
+                self.assertFalse(len(x))
+                continue
+            self.assertGreaterEqual(y.min(), 76)
+            self.assertTrue(np.all(original[y, x] <= 4))
+            self.assertTrue(np.all(lit[y, x] == 7))
+            self.assertEqual(x.mean() < frame["pose"][7], tick in (2, 14))
 
     def test_sleep_reuses_the_recorded_z_without_changing_the_pig(self):
         for tick in (4, 12, 20, 21, 44):

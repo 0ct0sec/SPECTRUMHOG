@@ -507,18 +507,22 @@ Browsing the menu sends no receiver commands.
 
 Press uppercase **`O`** in a main view, or press F7 and find `pet`.
 [Sarge](https://github.com/0ct0sec/SGTWARHOG) comes into focus a few
-pixels at a time. His first line appears letter by letter inside the
-square. Just before he blinks, one of his question-mark ears twitches.
-Scratch it with `e` and a small heart floats up.
+pixels at a time. We halved the width and height of his window.
+His opinions still come in full size, letter by letter above him.
+At 40×12 the bubble sits beside him.
 
-![Sarge offering tea at 2445.320 MHz inside his window on the demo receiver](warhog-sarge.png)
+![Sarge in a small square with a bubble above him offering tea at 2445.320 MHz on the demo receiver](warhog-sarge.png)
+
+Watch the two zeroes on his snout. Two quick sniffs, then a blink.
+Scratch an ear with `e` and a small heart floats up. Cycle through his
+looks with `l` and catch him tipping the fedora. At bond 25, try the
+moonwalk and watch the paving stones under his feet.
 
 The short point follows his head. When he walks to the edge, the words
-go with him. The point disappears while he's out of sight. For a close-up
-he nudges the bubble over the top of the frame. It settles back as he
-steps away. At 40×12 the words sit beside him inside the same window.
-He tries to leave the cursor, loudest peak, alerts and selected rows
-visible. Esc gives you the whole view back.
+go with him. The point disappears while he's out of sight. The bubble
+lifts a row for a close-up and settles back as he steps away. He tries
+to leave the cursor, loudest peak, alerts and selected rows visible.
+Esc gives you the whole view back.
 
 He calls in for eight seconds, first after 25–45 seconds and then at
 intervals of two to four minutes after he leaves. He waits for six
@@ -4089,22 +4093,24 @@ The demo uses the C5 profile. Use the offline audit for the other receivers.
 ### Checking Sarge
 
 Run `./tools/check.py host test_sarge.py`. Compare `+sarge-arrival` with
-`+sarge-visit` for the mosaic and the finished picture. Check that the
-words sit inside the square and the header and status bars stay
-readable. Compare the original single-ink face and scenery in Foot
-and text mode. At 80×24 press `l` from Classic and watch the bubble
-lift over the top edge in `+sarge-close`. It should settle inside again
-without moving the frame. Click the words in care, then the picture.
-Only the picture should earn an ear scratch.
+`+sarge-visit` for the mosaic and the finished picture. At 124×27 in
+Foot with 10×22 pixel cells, expect a 15×7 visit and a 20×9 care
+window. The offer of tea takes two lines above the square. Check the
+header and status bars, then compare the single-ink face in Foot and
+text mode. At 80×24 press `l` from Classic. In `+sarge-close` check
+that the bubble lifts one row and settles back without moving the frame.
+Click the words in care, then the picture. Only the picture should
+earn an ear scratch.
 
 Compare `+sarge-left`, `+sarge-right` and `+sarge-far` at 124×27 in
 pixels and text. Look for “Honk.” near the pig, a short point aimed
 at him and two intact bottom corners. At 40×12 the point should come
 from the left edge of the bubble. In `+sarge-ear` the pointer should
 follow his head as the heart rises.
-Compare `+sarge-nap` and `+sarge-fedora` at 40×12. Look for the closed
-eye under the Z and the full brim of the hat. We gave the hat its own
-fitting after the first close-up came back with two splendid nostrils.
+Compare `+sarge-nap`, `+sarge-sniff` and `+sarge-fedora` at 40×12. Look
+for the closed eye under the Z, the smaller `oo` and the full tilted
+brim. In `+sarge-moonwalk` check the bright step under the right
+hoof at 124×27. At 40×12 in text mode he lifts a foot instead.
 In `+sarge-hunt` look for all three patches in the bottom bar. In
 `+sarge-latched` check the trigger threshold above the pig.
 

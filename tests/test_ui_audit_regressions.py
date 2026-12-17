@@ -212,6 +212,17 @@ class TableFooterTests(AuditCase):
         self.assertNotIn("page", lines[7])
         self.assertTrue(app.engine.cmds.empty())
 
+    def test_catcher_wheel_pages_without_locking_a_channel(self):
+        app = ui_audit.make("c5/BLE", (40, 12))
+        self.addCleanup(app.scr.out.close)
+        self.assertIn("1-3 of 25", self.rows(app)[7])
+        for button, page in ((65, "4-6"), (64, "1-3")):
+            app._handle_mouse(button, 13, 6, True)
+            self.assertIn(page + " of 25", self.rows(app)[7])
+            self.assertTrue(app.engine.cmds.empty())
+        app.handle_key("LEFT")
+        self.assertEqual(app.engine.cmds.get_nowait(), ("control", ("LEFT",)))
+
     def test_catcher_age_and_last_channel_align_even_with_long_pdu_names(self):
         app = ui_audit.make("c5/BLE", (124, 27))
         self.addCleanup(app.scr.out.close)
@@ -660,6 +671,26 @@ class AircraftRowTests(AuditCase):
         app.draw()
         app.toast = ""
         self.assertEqual(self.rows(app)[3].strip("║ "), "MANUAL RX | Receiving")
+
+    def test_frequency_entry_leaves_only_complete_status_fields(self):
+        for kind, width, kept in (("aio/TETRA", 40, "Synced"),
+                                  ("aio/NFM", 80, "SQL 8 dB OPEN | Squelch open - playing")):
+            with self.subTest(kind=kind):
+                app = ui_audit.make(kind, (width, 12))
+                self.addCleanup(app.scr.out.close)
+                for key in "f123.4":
+                    app.handle_key(key)
+                row = self.rows(app)[2]
+                self.assertIn("tune 123.4_ MHz", row)
+                self.assertEqual(row.partition("tune")[0].strip("║ "), kept)
+
+    def test_notice_hides_the_cut_channel_flag_but_keeps_its_neighbour(self):
+        app = ui_audit.make("c5/PANO", (40, 12))
+        self.addCleanup(app.scr.out.close)
+        row = self.rows(app)[2]
+        self.assertIn("ble37", row)
+        self.assertIn("survey: 36 networks", row)
+        self.assertNotIn(" c survey", row)
 
     def test_notice_takes_the_clause_it_cuts_with_it(self):
         app = self.aircraft((48, 14))

@@ -30,6 +30,22 @@ class TetraUITests(unittest.TestCase):
                 self.assertEqual((self.app.state.mode, self.app.state.centre_mhz), ("TETRA", 420.01875))
                 self.assertFalse(self.app.state.fm_seeking)
 
+    def test_tuning_is_visible_and_searchable_without_leaving_the_decoder(self):
+        app = self.app
+        app.engine._drain_cmds()
+        app.draw()
+        frame = app.scr.dump_text()
+        for hint in ("←→ 6.25kHz", "f MHz", "Space pause"):
+            self.assertIn(hint, frame)
+        app.handle_key("F7")
+        app.handle_key("f")
+        app.draw()
+        self.assertEqual(app.overlay.action.identity, "frequency")
+        app.handle_key("ENTER")
+        self.assertIsNotNone(app.tune_entry)
+        self.assertEqual(app.state.mode, "TETRA")
+        self.assertTrue(app.engine.cmds.empty())
+
     def test_compact_frame_shows_voice_clipping_and_cell_diagnostics(self):
         self.app.engine._drain_cmds()
         self.app.state.tetra_snapshot = tetra.Snapshot(
@@ -40,7 +56,7 @@ class TetraUITests(unittest.TestCase):
         )
         self.app.draw()
         frame = self.app.scr.dump_text()
-        for reading in ("MCC 260", "MNC 1", "Colour 7", "420.06250 MHz", "-4312 Hz",
+        for reading in ("f MHz", "MCC 260", "MNC 1", "Colour 7", "420.06250 MHz", "-4312 Hz",
                         "Voice frames 42", "CRC errors 1", "4.25%", "g lowers gain",
                         "Sync 1234567", "SYSINFO 2345678", "Alloc 3456789"):
             self.assertIn(reading, frame)

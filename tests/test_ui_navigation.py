@@ -52,6 +52,61 @@ class FeatureNavigationTests(unittest.TestCase):
                 self.assertFalse(app.quit)
                 self.assertTrue(app.engine.cmds.empty())
 
+    def test_click_through_menu_search_and_help_keeps_the_query_and_selection(self):
+        for size in ((40, 12), (80, 24), (124, 27)):
+            with self.subTest(size=size):
+                app = self.app(AIOV2_PROFILE, size, "LIVE")
+
+                def click(label):
+                    app.draw()
+                    for row, line in enumerate(app.scr.dump_text().splitlines(), 1):
+                        if label in line:
+                            app._handle_mouse(0, line.index(label) + len(label), row, True)
+                            return
+                    self.fail("Missing " + label)
+
+                click("Menu")
+                app.handle_key("DOWN")
+                selected = app.overlay.action
+                click("F7 Find")
+                self.assertEqual(app.overlay_kind, "feature_search")
+                for key in "log":
+                    app.handle_key(key)
+                click("F1 Help")
+                self.assertEqual(app.overlay_kind, "help")
+                click("Esc Back")
+                self.assertEqual(app.overlay.query, "log")
+                click("Esc Back")
+                self.assertEqual(app.overlay.action, selected)
+                click("h Help")
+                self.assertEqual(app.overlay_kind, "help")
+                click("F10 Quit")
+                self.assertFalse(app.quit)
+                click("Esc Back")
+                click("Esc Back")
+                self.assertIsNone(app.panel)
+                self.assertTrue(app.engine.cmds.empty())
+
+    def test_header_clicks_cannot_stop_video_or_close_an_unpainted_panel(self):
+        app = self.app()
+        app.open_overlay("vtx")
+        app.draw()
+        before = list(app.engine.cmds.queue)
+        x = app.scr.dump_text().splitlines()[0].index("Back") + 1
+        app._handle_mouse(0, x, 1, True)
+        self.assertEqual(app.overlay_kind, "vtx")
+        self.assertEqual(list(app.engine.cmds.queue), before)
+        app.handle_key("ESC")
+        app.open_overlay("features")
+        app.draw()
+        app.handle_key("F7")
+        app._handle_mouse(0, x, 1, True)
+        self.assertEqual(app.overlay_kind, "feature_search")
+        app.draw()
+        app.scr.resize((40, 12))
+        app._handle_mouse(0, x, 1, True)
+        self.assertEqual(app.overlay_kind, "feature_search")
+
     def test_header_only_accepts_current_painted_navigation(self):
         app = self.app(AIOV2_PROFILE, mode="LIVE")
         app.draw()

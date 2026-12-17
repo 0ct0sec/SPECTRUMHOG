@@ -519,9 +519,13 @@ class SplashTests(unittest.TestCase):
         name_top = y + rows + 1                                            # one row between mark and name
         name = theme.LOGO if size[0] >= len(theme.LOGO[0]) + 2 else theme.LOGO_SMALL
         dump = app.scr.dump_text().splitlines()
-        self.assertIn(name[0].strip()[8:32], dump[name_top])               # a 40-column screen cuts the name's ends
+        if size[0] < max(map(len, name)) + 2:
+            self.assertIn("SPECTRUMHOG", dump[name_top + 2])
+        else:
+            self.assertIn(name[0].strip(), dump[name_top])
         self.assertEqual(dump[name_top - 1].strip(), "")
-        self.assertEqual(self.rows_with(app, "for the uConsole"), [name_top + 7])
+        self.assertIn("for the uConsole", " ".join(dump[name_top + 6:name_top + 8]))
+        self.assertIn("AIO v2 RTL-SDR  ·  v" + VERSION, dump[name_top + 7])
         self.assertEqual(self.rows_with(app, "demo radio, no hardware"), [name_top + 9])
         # The whole block is centred and inside the screen.
         self.assertLessEqual(abs(y - (size[1] - 1 - (name_top + 9))), 1)
@@ -604,9 +608,15 @@ class SplashTests(unittest.TestCase):
         for profile, name in ((AIOV2_PROFILE, "AIO v2 RTL-SDR"), (C5_PROFILE, "XIAO ESP32-C5 radio"),
                               (AC1200_PROFILE, "HackerGadgets AC1200 Wi-Fi")):
             with self.subTest(receiver=profile.key):
-                app = self.app((124, 27), profile)
-                app.splash()
-                self.assertIn("%s  ·  v%s" % (name, VERSION), app.scr.dump_text())
+                for width in (40, 48, 54, 55, 60, 80, 124):
+                    app = self.app((width, 12), profile)
+                    app.splash()
+                    text = app.scr.dump_text()
+                    self.assertIn("%s  ·  v%s" % (name, VERSION), text)
+                    self.assertIn("spectrum hog for the uConsole", text)
+                    if width < 55:
+                        self.assertIn("SPECTRUMHOG", text)
+                    self.assertIn("demo radio, no hardware", text)
 
     def test_the_terminals_answer_ends_the_wait_for_it(self):
         app = self.app((124, 31))

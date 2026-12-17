@@ -58,6 +58,7 @@ class FeatureMenu(widgets.Overlay):
 
     def invalidate_pointer(self):
         super().invalidate_pointer()
+        self._find_target = None
         self._targets = []
         self._group_targets = []
         self._size = None
@@ -121,6 +122,8 @@ class FeatureMenu(widgets.Overlay):
         if (self._painted_screen is None or self._painted_cells is not self._painted_screen.cells
                 or (size is not None and size != self._size)):
             return
+        if self._find_target and row == self._find_target[0] and col in self._find_target[1]:
+            return "F7"
         for x, y, w, group in self._group_targets:
             if y == row and x <= col < x + w:
                 self.change_group(group - self.group)
@@ -134,6 +137,7 @@ class FeatureMenu(widgets.Overlay):
         ax, body = x + 2 + rail, w - 4
         if self.find_hint:
             scr.put(x + 2, y, " " + self.find_hint + " ", theme.MENU_HOT, theme.OVERLAY_BG, True)
+            self._find_target = y, range(x + 3, x + 3 + len(self.find_hint))
         self._group_targets = []
         if rail:
             start = max(0, min(self.group - rows + 1, len(self.groups) - rows))

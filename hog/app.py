@@ -492,11 +492,20 @@ class App(WorkspaceViews):
         painted = self._header_pointer
         if painted is None:
             return
-        cells, profile, mode, targets = painted
-        if cells is not self.scr.cells or profile is not self.state.profile or mode != self._input_mode():
+        cells, profile, mode, panel, targets = painted
+        if (cells is not self.scr.cells or profile is not self.state.profile
+                or mode != self._input_mode() or panel is not self.panel):
             return
         key = next((key for key, columns in targets.items() if col in columns), None)
-        if key in ("/", "F7", "h"):
+        if panel is not None:
+            # Only navigate. Closing an editor can discard a draft and
+            # closing a live dashboard can stop or retune the receiver.
+            if key in ("h", "F1"):
+                self.handle_key(key)
+            elif key == "Esc" and panel.kind in (*actions.ORDINARY_PANELS, "features",
+                                                  "feature_search", "aircraft_search"):
+                self.handle_key("ESC")
+        elif key in ("/", "F7", "h"):
             self.handle_key(key)
         elif key:
             # The first shortcut in a group identifies its workflow. Browse
@@ -516,19 +525,21 @@ class App(WorkspaceViews):
             if (cells is self.scr.cells and left <= x - 1 < left + width
                     and top <= y - 1 < top + height):
                 return
-        if self.panel is not None and self.tune_entry is None and down:
-            self.panel.handle_mouse(btn, x - 1, y - 1, down)
-            return
-        if self.overlay is not None or self.tune_entry is not None or not down:
+        if self.tune_entry is not None or not down:
             return
         kind = btn & ~0b11100  # drop shift, alt, ctrl
         if y == 1 and kind == 0:
             self._click_header(x - 1)
             return
-        if self._input_mode() == "ADSB":
-            if kind in (64, 65):
-                self.handle_key("UP" if kind == 64 else "DOWN")
-            elif kind in (0, 32):
+        if self.panel is not None:
+            self.panel.handle_mouse(btn, x - 1, y - 1, down)
+            return
+        mode = self._input_mode()
+        if kind in (64, 65) and (mode in ("ADSB", "BLE") or self._list_view(mode=mode)):
+            self.handle_key("UP" if kind == 64 else "DOWN")
+            return
+        if mode == "ADSB":
+            if kind in (0, 32):
                 col, row = x - 1, y - 1
                 timeline = self._aircraft_timeline
                 if timeline and row == timeline[1] and timeline[0] <= col < timeline[0] + timeline[2]:
@@ -544,10 +555,7 @@ class App(WorkspaceViews):
                     if abs(nearest[0] - col) <= 2 and abs(nearest[1] - row) <= 1:
                         self._aircraft_selected = nearest[2]
             return
-        if self._list_view():
-            if kind in (64, 65):
-                self.handle_key("UP" if kind == 64 else "DOWN")
-                return
+        if self._list_view(mode=mode):
             # A resize, panel or queued view change can leave old row bounds
             # behind. Only the table actually painted in this context owns
             # coordinates; keyboard and wheel navigation remain relative.
@@ -2176,10 +2184,19 @@ class App(WorkspaceViews):
     def _draw_size_warning(self):
         if self.scr.w >= 40 and self.scr.h >= 12:
             return False
-        self.scr.put(0, 0, "SPECTRUMHOG", theme.TITLE, bold=True)
-        self.scr.put(0, 2, "Resize to at least 40x12", theme.TEXT)
-        self.scr.put(0, 4, "q quit", theme.DIM)
-        self.scr.flush()
+        scr = self.scr
+        if scr.h == 1:
+            scr.put(0, 0, "40x12  q quit" if scr.w >= 13 else "40x12 q", theme.TEXT)
+        else:
+            choices = ("Resize to at least 40x12", "Resize to 40x12", "Min 40x12")
+            message = next((text for text in choices if len(text) <= scr.w), "40x12")
+            title = scr.h >= 3 and scr.w >= len("SPECTRUMHOG")
+            step = 2 if scr.h >= 5 else 1
+            if title:
+                scr.put(0, 0, "SPECTRUMHOG", theme.TITLE, bold=True)
+            scr.put(0, step if title else 0, message, theme.TEXT)
+            scr.put(0, 2 * step if title else step, "q quit" if scr.w >= 6 else "q", theme.DIM)
+        scr.flush()
         return True
 
     def _range(self, data: Optional[np.ndarray], peak: Optional[np.ndarray] = None):
@@ -2260,14 +2277,21 @@ class App(WorkspaceViews):
         The notice covers the right of its row. When the row's text runs on
         underneath it, what is left of that clause goes too: the "3" of
         "30 aircraft" read as a count of emergencies, and a "--" lost the
-        unit that explained it. Earlier clauses stay. Plot flags and grid
-        cells are not text and are left alone.
+        unit that explained it. Earlier clauses and whole plot flags stay.
         """
         cells = self.scr.cells[row]
+        # Plot flags use bold black letters on a solid strip. Remove the
+        # exposed prefix when the notice cuts through a flag like "ch6".
+        _, fg, bg, bold = cells[left]
+        if bold and fg == theme.BLACK and bg != theme.BG:
+            start = left
+            while start > 1 and cells[start - 1][1:] == (fg, bg, bold):
+                start -= 1
+            return start
 
         def plain(x):
             glyph, _, background, _ = cells[x]
-            return background == theme.BG and (glyph.isalnum() or glyph in " .,:;%/+-|()~?!'*")
+            return background == theme.BG and (glyph.isalnum() or glyph in " .,:;%/+-|·()~?!'*")
 
         if not any(cells[x][0] != " " and plain(x) for x in range(left, min(self.scr.w - 1, left + width))):
             return left
@@ -2275,7 +2299,7 @@ class App(WorkspaceViews):
         while start > 1 and plain(start - 1):
             start -= 1
         text = "".join(cells[x][0] for x in range(start, left))
-        separator = text.rfind(" | ")
+        separator = max(text.rfind(" | "), text.rfind(" · "))
         if separator >= 0:
             return start + separator
         # No clause boundary to return to: only a word cut in two goes.
@@ -2497,14 +2521,14 @@ class App(WorkspaceViews):
             if hint_width + len(cursor_txt) + 3 > scr.w:
                 tail_items = [item for item in tail_items if item[0] not in ("h", "F1")]
         readouts, spare_readouts = self._header_readouts(cursor_txt)
-        header_targets = {} if header_context.owner == "main" else None
-        find = actions.panel_keybar(header_context, "find") if header_targets is not None else ()
+        header_targets = {}
+        find = actions.panel_keybar(header_context, "find") if header_context.owner == "main" else ()
         widgets.draw_menu_bar(scr, 0, mode_items, right=cursor_txt, right_fg=theme.VALUE,
                               tail_items=tail_items, gap=1 if scr.w < 60 else 2,
                               active_key=active_key, right_options=readouts, spare_options=spare_readouts,
                               spare_items=find, targets=header_targets)
-        if header_targets is not None:
-            self._header_pointer = (scr.cells, profile, mode, header_targets)
+        if self.tune_entry is None:
+            self._header_pointer = (scr.cells, profile, mode, self.panel, header_targets)
         title = {"PANO": "%s PANORAMA" % profile.bands[band]["name"], "LIVE": "LIVE %s" % widgets.fmt_mhz(centre, max(1, profile.frequency_digits)),
                  "BLE": "BLE ADVERTISING CATCHER", "WIFI": "WI-FI SURVEY", "VTX": "ANALOG VIDEO", "ADSB": aircraft_radio.title,
                  "FM": "FM AUDIO %s" % widgets.fmt_mhz(centre, profile.frequency_digits)}.get(mode, mode)
@@ -2601,6 +2625,7 @@ class App(WorkspaceViews):
                 activity = "TRACE %d" % live_rows
         widgets.draw_receiver_frame(scr, frame_title, right, activity,
                                     paused or trigger_db is not None or offline)
+        extra_audio_hints = False
         if list_view and mode == "BLE":
             self._wf_pending = self._wf_pending_time = None
             self._draw_bluetooth(ix, iy, iw, ih, devices, bt_status, ble_packets)
@@ -2626,7 +2651,9 @@ class App(WorkspaceViews):
             lines = tetra.display_lines(tetra_snapshot, tetra_status, paused, connected, err)
             if tetra_audio_error:
                 lines.insert(0, tetra_audio_error)
-            for row, line in enumerate(wrap_lines(lines, iw - 2)[:ih]):
+            status_lines = wrap_lines(lines, iw - 2)
+            extra_audio_hints = len(status_lines) < ih
+            for row, line in enumerate(status_lines[:ih]):
                 self.scr.put(ix + 1, iy + row, line, theme.VALUE if row == 0 else theme.DIM, maxw=iw - 2)
         elif mode == "ADSB":
             self._wf_pending = None
@@ -2695,6 +2722,7 @@ class App(WorkspaceViews):
                     # Radiotext on its own row; a short panel keeps the spectrum.
                     status_lines.append("RT " + clean_text(fm_rds.rt, iw - 5))
                 status_lines = status_lines[:max(1, ih - 2)]
+                extra_audio_hints = not show_spectrum
                 for offset, line in enumerate(status_lines):
                     scr.put(ix + 1, iy + offset, line, theme.YELLOW if fm_seeking else theme.CYAN, maxw=iw - 2)
                 iy, ih = iy + len(status_lines), ih - len(status_lines)
@@ -2841,9 +2869,9 @@ class App(WorkspaceViews):
             if trigger_db is not None:
                 active.add("!")
         shown = widgets.draw_menu_bar(scr, scr.h - 1, keys, active_keys=active)
-        if mode in AUDIO_MODES and not show_spectrum and self.panel is None and self.tune_entry is None:
-            # Compact audio leaves two rows below the status. Keep one blank
-            # and continue the footer with missing pause and tuning controls.
+        if extra_audio_hints and self.panel is None and self.tune_entry is None:
+            # Continue the footer in spare space below the audio status.
+            # A full set of decoder readings takes precedence.
             x, y = 2, scr.h - 4
             for key, label in keys:
                 if key not in ("Space", "←→", "f") or key in shown:
@@ -2856,7 +2884,10 @@ class App(WorkspaceViews):
                 x = end + 2
         if self.tune_entry is not None:
             t = " tune %s MHz " % widgets.frequency_entry(self.tune_entry, self.tune_cursor)
-            scr.put(max(2, scr.w - 2 - len(t)), 2, t, theme.BLACK, theme.YELLOW, True, maxw=scr.w - 4)
+            left = max(2, scr.w - 2 - len(t))
+            cut = self._notice_cut(2, left, len(t))
+            scr.fill(cut, 2, left - cut, 1)
+            scr.put(left, 2, t, theme.BLACK, theme.YELLOW, True, maxw=scr.w - 4)
             for row, line in enumerate(wrap_lines([self.tune_error], scr.w - 6), 3):
                 if row >= scr.h - 3:
                     break
@@ -3249,7 +3280,12 @@ class App(WorkspaceViews):
             widgets.draw_mark(scr, (scr.w - logo.columns(rows, scr.cell_px)) // 2, top, rows)
             top += rows + 1
         widgets.draw_logo(scr, top, small=False)
-        sub = "spectrum hog for the uConsole  ·  %s  ·  v%s" % (receiver_name(self.state.profile), VERSION)
+        tagline = "spectrum hog for the uConsole"
+        receiver = "%s  ·  v%s" % (receiver_name(self.state.profile), VERSION)
+        sub = tagline + "  ·  " + receiver
+        if len(sub) > scr.w - 2:
+            scr.put((scr.w - len(tagline)) // 2, top + name_h + 1, tagline, theme.DIM)
+            sub = receiver
         scr.put((scr.w - len(sub)) // 2, top + name_h + 2, sub, theme.CYAN)
         tip = "connecting to the radio..." if not self.demo else "demo radio, no hardware"
         scr.put((scr.w - len(tip)) // 2, top + name_h + 4, tip, theme.DIM)

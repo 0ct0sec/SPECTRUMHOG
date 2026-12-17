@@ -458,6 +458,16 @@ class AppTests(unittest.TestCase):
         self.assertIsNotNone(app._plot)
         self.assertIsNone(app.state.wf_acc)
 
+    def test_resize_warning_keeps_the_target_and_quit_key_on_short_screens(self):
+        app = self.app()
+        for size in ((20, 6), (15, 3), (9, 2), (6, 2), (13, 1), (7, 1), (100, 1)):
+            with self.subTest(size=size):
+                app.scr.resize(size)
+                app.draw()
+                text = app.scr.dump_text()
+                self.assertIn("40x12", text)
+                self.assertIn("q", text)
+
     def test_tiny_terminal_splash_and_modes_remain_clipped(self):
         app = self.app()
         for size in ((1, 1), (25, 8), (100, 5)):

@@ -1200,6 +1200,11 @@ class MarkOverlay(Overlay):
 
 def draw_logo(scr: Screen, y: int, small: bool = False):
     rows = theme.LOGO_SMALL if small or scr.w < len(theme.LOGO[0]) + 2 else theme.LOGO
+    if max(map(len, rows)) > scr.w - 2:
+        # Keep the name legible below the width of the block lettering.
+        name = "▁▂▅▇▃▂▁  SPECTRUMHOG  ▁▂▃▇▅▂▁"
+        scr.put((scr.w - len(name)) // 2, y + 2, name, theme.TITLE, theme.BG, True)
+        return
     lut = theme.TRACE_LUT
     # Centre the block, not each row: rows of unequal length would otherwise
     # shift against each other by a cell on every other terminal width.

@@ -83,7 +83,6 @@
           "L",
           "M",
           "N",
-          "O",
           "P",
           "Q",
           "R",
@@ -722,6 +721,17 @@
           ],
           "changed": {},
           "panel": "",
+          "pending": null
+        }
+      },
+      {
+        "keys": [
+          "O"
+        ],
+        "effect": {
+          "commands": [],
+          "changed": {},
+          "panel": "sarge",
           "pending": null
         }
       }
@@ -809,7 +819,6 @@
           "L",
           "M",
           "N",
-          "O",
           "P",
           "Q",
           "R",
@@ -1448,6 +1457,17 @@
           ],
           "changed": {},
           "panel": "",
+          "pending": null
+        }
+      },
+      {
+        "keys": [
+          "O"
+        ],
+        "effect": {
+          "commands": [],
+          "changed": {},
+          "panel": "sarge",
           "pending": null
         }
       }
@@ -1523,7 +1543,6 @@
           "L",
           "M",
           "N",
-          "O",
           "P",
           "Q",
           "R",
@@ -2162,6 +2181,17 @@
           ],
           "changed": {},
           "panel": "",
+          "pending": null
+        }
+      },
+      {
+        "keys": [
+          "O"
+        ],
+        "effect": {
+          "commands": [],
+          "changed": {},
+          "panel": "sarge",
           "pending": null
         }
       }
@@ -2249,7 +2279,6 @@
           "L",
           "M",
           "N",
-          "O",
           "P",
           "Q",
           "R",
@@ -2888,6 +2917,17 @@
           ],
           "changed": {},
           "panel": "",
+          "pending": null
+        }
+      },
+      {
+        "keys": [
+          "O"
+        ],
+        "effect": {
+          "commands": [],
+          "changed": {},
+          "panel": "sarge",
           "pending": null
         }
       }
@@ -2963,7 +3003,6 @@
           "L",
           "M",
           "N",
-          "O",
           "P",
           "Q",
           "R",
@@ -3602,6 +3641,17 @@
           ],
           "changed": {},
           "panel": "",
+          "pending": null
+        }
+      },
+      {
+        "keys": [
+          "O"
+        ],
+        "effect": {
+          "commands": [],
+          "changed": {},
+          "panel": "sarge",
           "pending": null
         }
       }
@@ -4003,7 +4053,6 @@
           "L",
           "M",
           "N",
-          "O",
           "Q",
           "R",
           "S",
@@ -4676,6 +4725,17 @@
           "commands": [],
           "changed": {},
           "panel": "",
+          "pending": null
+        }
+      },
+      {
+        "keys": [
+          "O"
+        ],
+        "effect": {
+          "commands": [],
+          "changed": {},
+          "panel": "sarge",
           "pending": null
         }
       }
@@ -5082,7 +5142,6 @@
           "L",
           "M",
           "N",
-          "O",
           "Q",
           "R",
           "S",
@@ -5755,6 +5814,17 @@
           "commands": [],
           "changed": {},
           "panel": "",
+          "pending": null
+        }
+      },
+      {
+        "keys": [
+          "O"
+        ],
+        "effect": {
+          "commands": [],
+          "changed": {},
+          "panel": "sarge",
           "pending": null
         }
       }
@@ -6186,7 +6256,6 @@
           "L",
           "M",
           "N",
-          "O",
           "Q"
         ],
         "effect": {
@@ -6881,6 +6950,17 @@
           "panel": "",
           "pending": null
         }
+      },
+      {
+        "keys": [
+          "O"
+        ],
+        "effect": {
+          "commands": [],
+          "changed": {},
+          "panel": "sarge",
+          "pending": null
+        }
       }
     ],
     "NFM": [
@@ -7315,7 +7395,6 @@
           "L",
           "M",
           "N",
-          "O",
           "Q",
           "R",
           "S",
@@ -7988,6 +8067,17 @@
           "commands": [],
           "changed": {},
           "panel": "",
+          "pending": null
+        }
+      },
+      {
+        "keys": [
+          "O"
+        ],
+        "effect": {
+          "commands": [],
+          "changed": {},
+          "panel": "sarge",
           "pending": null
         }
       }
@@ -8424,7 +8514,6 @@
           "L",
           "M",
           "N",
-          "O",
           "Q",
           "R",
           "S",
@@ -9097,6 +9186,17 @@
           "commands": [],
           "changed": {},
           "panel": "",
+          "pending": null
+        }
+      },
+      {
+        "keys": [
+          "O"
+        ],
+        "effect": {
+          "commands": [],
+          "changed": {},
+          "panel": "sarge",
           "pending": null
         }
       }
@@ -9533,7 +9633,6 @@
           "L",
           "M",
           "N",
-          "O",
           "Q",
           "R",
           "S",
@@ -10206,6 +10305,17 @@
           "commands": [],
           "changed": {},
           "panel": "",
+          "pending": null
+        }
+      },
+      {
+        "keys": [
+          "O"
+        ],
+        "effect": {
+          "commands": [],
+          "changed": {},
+          "panel": "sarge",
           "pending": null
         }
       }
@@ -10642,7 +10752,6 @@
           "L",
           "M",
           "N",
-          "O",
           "Q",
           "R",
           "S",
@@ -11315,6 +11424,17 @@
           "commands": [],
           "changed": {},
           "panel": "",
+          "pending": null
+        }
+      },
+      {
+        "keys": [
+          "O"
+        ],
+        "effect": {
+          "commands": [],
+          "changed": {},
+          "panel": "sarge",
           "pending": null
         }
       }
@@ -11751,7 +11871,6 @@
           "L",
           "M",
           "N",
-          "O",
           "Q",
           "R",
           "S",
@@ -12424,6 +12543,17 @@
           "commands": [],
           "changed": {},
           "panel": "",
+          "pending": null
+        }
+      },
+      {
+        "keys": [
+          "O"
+        ],
+        "effect": {
+          "commands": [],
+          "changed": {},
+          "panel": "sarge",
           "pending": null
         }
       }
@@ -12893,7 +13023,6 @@
       {
         "keys": [
           "N",
-          "O",
           "Q",
           "R"
         ],
@@ -13441,6 +13570,17 @@
           "commands": [],
           "changed": {},
           "panel": "",
+          "pending": null
+        }
+      },
+      {
+        "keys": [
+          "O"
+        ],
+        "effect": {
+          "commands": [],
+          "changed": {},
+          "panel": "sarge",
           "pending": null
         }
       }

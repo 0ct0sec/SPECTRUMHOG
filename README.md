@@ -47,6 +47,11 @@ put the history behind the trace. [Compare the two views](docs/operator-manual.m
 3. **Find your way back.** Esc closes the overlay, `h` shows the controls
    for the current view and `F10` quits from anywhere.
 
+Press **`O`** for [Sgt. Warhog](docs/operator-manual.md#sgt-warhog).
+He drops in occasionally to comment on reception. We gave him a
+three-patch truffle hunt and he immediately found something underground
+with better signal strength. Press `v` in his window for a quiet shift.
+
 [Read a carrier label](wiki/Reading-the-Evidence.md) · [Listen to FM](#put-the-fm-radio-on) · [Rewind aircraft reports](#aircraft-and-airband-on-one-tuner)
 
 ### Install the Debian package
@@ -397,10 +402,11 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, BLE, vtx | `SPACE` | Pause reception | Pause or resume receiver acquisition. |
 | PANO, LIVE, BLE, WIFI | `c` | Capture I/Q | Review then save one I/Q snapshot (SigMF); briefly stops streams. |
 | PANO, LIVE, BLE, WIFI | `l` | Event log | Inspect recent receiver events and errors. |
-| PANO, LIVE, BLE, WIFI, mesh, mesh_read, mesh_radio, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), trigger, features, signals, signal_info, log, radio, capture, elrs, about, badge, survey, aps, channels, vtx | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
+| PANO, LIVE, BLE, WIFI, sarge, mesh, mesh_read, mesh_radio, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), trigger, features, signals, signal_info, log, radio, capture, elrs, about, badge, survey, aps, channels, vtx | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
 | PANO, LIVE, BLE, WIFI | `q` | Quit | Close the application and release the receiver. |
 | PANO, LIVE, BLE, WIFI | `F8` | ELRS drone setup | Open Air65 II bench setup and telemetry for a CRSF module bridge or Pocket USB trainer. |
 | PANO, LIVE, BLE, WIFI | `F6` | Meshtastic messages | Read and send mesh text or configure the LoRa node. |
+| PANO, LIVE, BLE, WIFI | `O` | Sgt. Warhog pet | Visit Sarge, feed the pig or switch surprise visits off and on. |
 | PANO, LIVE, BLE, WIFI | `F4` | About SPECTRUMHOG | Show the logo, the version, the session's receivers and the licence. |
 | PANO, LIVE, BLE, WIFI | `F5` | Badger 2040 W badge | Show the e-paper badge's link, battery and settings; start or stop the link. |
 | All contexts | `F10` / `CTRL-C` | Quit from any context | Close the application, including from panels and frequency entry. |
@@ -418,7 +424,17 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | BLE | `t` | Stop channel hopping | Toggle hopping across advertising channels 37-39. |
 | BLE | `a` | Default BLE gain | Hold a fixed gain while catching. Restore AGC after the catch. |
 | WIFI | `SPACE` | Pause reception | Pause/resume the returning view; the survey still finishes. |
-| mesh, mesh_read, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), trigger, signals, signal_info, log, radio, capture, elrs, about, badge, survey, aps, channels | `ESC` / `q` | Close panel | Return to the underlying view. |
+| sarge, mesh, mesh_read, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), trigger, signals, signal_info, log, radio, capture, elrs, about, badge, survey, aps, channels | `ESC` / `q` | Close panel | Return to the underlying view. |
+| sarge | `f` | Feed | Fill chow. |
+| sarge | `p` | Play | Start or cancel a truffle hunt. Needs two energy. Full spirit gives free practice. |
+| sarge | `1` / `2` / `3` | Pick a patch | Follow the snout. A find fills spirit, costs one energy and adds a truffle if the tin has room. |
+| sarge | `n` | Nap | Restore all five energy bars. |
+| sarge | `s` | Snack | Spend a truffle for up to two chow and one energy. |
+| sarge | `e` | Scratch an ear | Bring low spirit up to three. Clicking Sarge does the same. |
+| sarge | `SPACE` | Poke | Test the sergeant's patience. |
+| sarge | `t` | Show a trick | Cycle learned tricks at 3, 10 and 25 bond. |
+| sarge | `l` | Restyle | Cycle all eight looks. The choice sticks. |
+| sarge | `v` | Toggle visits | Turn surprise visits off or on. O always works from the main view. |
 | mesh | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Browse messages with the arrows or page keys. Home follows the latest arrival. |
 | mesh | `TAB` | Switch inbox and link details | View the TCP endpoint, node status and active channels. Tab returns to the inbox. |
 | mesh | `ENTER` | Read selected message | Open the full message and its addressing details. |
@@ -557,10 +573,11 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA, airband | `SPACE` | Pause reception | Pause or resume receiver acquisition. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA | `c` | Capture I/Q | Review then save one I/Q snapshot (SigMF); briefly stops streams. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA | `l` | Event log | Inspect recent receiver events and errors. |
-| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA, mesh, mesh_read, mesh_radio, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), trigger, features, signals, signal_info, log, radio, capture, elrs, about, badge, rds, presets, aircraft, aircraft_source, aircraft_stats | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA, sarge, mesh, mesh_read, mesh_radio, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), trigger, features, signals, signal_info, log, radio, capture, elrs, about, badge, rds, presets, aircraft, aircraft_source, aircraft_stats | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA | `q` | Quit | Close the application and release the receiver. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA | `F8` | ELRS drone setup | Open Air65 II bench setup and telemetry for a CRSF module bridge or Pocket USB trainer. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA | `F6` | Meshtastic messages | Read and send mesh text or configure the LoRa node. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA | `O` | Sgt. Warhog pet | Visit Sarge, feed the pig or switch surprise visits off and on. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA | `F4` | About SPECTRUMHOG | Show the logo, the version, the session's receivers and the licence. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA | `F5` | Badger 2040 W badge | Show the e-paper badge's link, battery and settings; start or stop the link. |
 | All contexts | `F10` / `CTRL-C` | Quit from any context | Close the application, including from panels and frequency entry. |
@@ -612,7 +629,17 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | ADSB | `LEFT` / `RIGHT` | Tune frequency | The aircraft receiver stays at 1090 MHz. |
 | DATA | `LEFT` / `RIGHT` / `PGUP` / `PGDN` / `HOME` / `END` | Change data preset | Left/Right or page keys cycle presets. Home/End go to the first/last. |
 | DATA | `UP` / `DOWN` / `BACKSPACE` | Read paused reports | Pause with Space. Up/Down scroll the text and Backspace returns to the newest report. |
-| mesh, mesh_read, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), trigger, signals, signal_info, log, radio, capture, elrs, about, badge, rds, presets, aircraft, aircraft_source, aircraft_stats | `ESC` / `q` | Close panel | Return to the underlying view. |
+| sarge, mesh, mesh_read, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), trigger, signals, signal_info, log, radio, capture, elrs, about, badge, rds, presets, aircraft, aircraft_source, aircraft_stats | `ESC` / `q` | Close panel | Return to the underlying view. |
+| sarge | `f` | Feed | Fill chow. |
+| sarge | `p` | Play | Start or cancel a truffle hunt. Needs two energy. Full spirit gives free practice. |
+| sarge | `1` / `2` / `3` | Pick a patch | Follow the snout. A find fills spirit, costs one energy and adds a truffle if the tin has room. |
+| sarge | `n` | Nap | Restore all five energy bars. |
+| sarge | `s` | Snack | Spend a truffle for up to two chow and one energy. |
+| sarge | `e` | Scratch an ear | Bring low spirit up to three. Clicking Sarge does the same. |
+| sarge | `SPACE` | Poke | Test the sergeant's patience. |
+| sarge | `t` | Show a trick | Cycle learned tricks at 3, 10 and 25 bond. |
+| sarge | `l` | Restyle | Cycle all eight looks. The choice sticks. |
+| sarge | `v` | Toggle visits | Turn surprise visits off or on. O always works from the main view. |
 | mesh | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Browse messages with the arrows or page keys. Home follows the latest arrival. |
 | mesh | `TAB` | Switch inbox and link details | View the TCP endpoint, node status and active channels. Tab returns to the inbox. |
 | mesh | `ENTER` | Read selected message | Open the full message and its addressing details. |

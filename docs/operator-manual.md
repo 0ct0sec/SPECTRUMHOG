@@ -16,7 +16,8 @@ will cheerfully vouch for a cable with no data wires.
 | Get started | [Quick start](#quick-start) · [Debian package](#debian-package) · [Application menu](#python-environment-for-the-application-menu) · [Switch radios](#switching-aio-c5-and-ac1200) |
 | Read the display | [First controls](#first-controls) · [Menu and search](#feature-menu-and-search) · [Status bars](#reading-the-header-and-status-bars) · [Help](#moving-around-help) · [Themes](#colour-themes) |
 | Measure a signal | [Spectrum views](#flat-and-isometric-views) · [Trigger](#catch-a-burst-in-live) · [Frozen traces](#review-the-last-32-traces) · [Carrier labels](#carrier-labels) |
-| Use the AIO v2 | [Setup](#aio-v2-rtl-sdr) · [FM and RDS](#fm-broadcast-audio) · [Voice](#analog-amnfm-voice) · [Sideband and CW](#usb-lsb-and-cw-audio) · [Recording](#audio-recording) · [TETRA](#tetra-downlink) |
+| Keep a result | [I/Q captures and saved settings](#recordings-and-saved-settings) · [WAV audio](#audio-recording) · [Aircraft sightings](#sighting-log) |
+| Use the AIO v2 | [Setup](#aio-v2-rtl-sdr) · [FM and RDS](#fm-broadcast-audio) · [Voice](#analog-amnfm-voice) · [Sideband and CW](#usb-lsb-and-cw-audio) · [TETRA](#tetra-downlink) |
 | Watch aircraft | [Airband](#aircraft-and-airband) · [Sources](#offline-aircraft-sources) · [Find and watch](#find-and-watch-aircraft) · [Map and rewind](#aircraft-map-and-rewind) · [Sighting log](#sighting-log) |
 | Use the C5 | [Receiver limits](#c5-receiver-limits) · [Firmware](#building-the-firmware) · [Controls](#running-the-ui) · [Bluetooth LE](#c5-bluetooth-le-table) · [Analog video](#analog-vtx-video) · [Fusion video](#fusion-video) |
 | Survey Wi-Fi | [Companion scans](#independent-wi-fi-companion) · [Standalone card](#standalone-wi-fi-view) · [Experimental snapshots](#ac1200-workspace) · [Build and rollback](#snapshot-build-and-rollback) |
@@ -72,6 +73,10 @@ explains what keeps running.
 | Standalone live monitor for the whole run | `/usr/bin/python3 -m hog --radio ac1200 --monitor` |
 | RTL-SDR device list | `/usr/bin/python3 -m hog --list-devices` |
 | Wi-Fi interface list | `/usr/bin/python3 -m hog --list-wifi` |
+
+Run either list command on its own. It prints the devices and exits.
+Put options such as `--device`, `--wifi-interface` and `--theme` on the
+command that starts the receiver.
 
 ### Debian package
 
@@ -157,8 +162,8 @@ same environment.
 | Any view | F9 | Switch and save the [colour theme](#colour-themes), even in the demo. |
 | Any view | F10 or Ctrl-C | Quit. In the main view, `q` also quits. |
 
-The wheel scrolls panels and selects rows in lists. In the airband
-listening panel it tunes the channel.
+The wheel scrolls panels, selects rows in lists and pages through the
+C5 Bluetooth table. In the airband listening panel it tunes the channel.
 
 Click a signal, Wi-Fi network or channel row to select it, then press Enter
 to tune. On the AC1200, Enter on a network opens its details and `t` scans
@@ -190,6 +195,49 @@ to 200 entries. It retains the full text of brief interface notices, marked
 `UI:`, so messages remain readable after they disappear or another replaces them.
 Scrolling freezes the displayed history so new events cannot move the text
 under the cursor. End loads the latest events and resumes following.
+
+### Recordings and saved settings
+
+Start hog in a writable directory. It creates `captures/` there when you
+record. In the main view, press lowercase `l` for the event log to check
+the filename or read a save error.
+
+| What to keep | Keys | Files |
+| --- | --- | --- |
+| One fresh I/Q snapshot | In the spectrum view, press `c`, check the frequency and sample rate, then Enter. Esc cancels. | Keep the `.sigmf-meta` file with its matching `.cs8` samples (AIO v2 or C5) or `.cs16` samples ([experimental AC1200](#ac1200-workspace)). |
+| [Demodulated audio](#audio-recording) | On AIO v2 in FM, AM, NFM, USB, LSB, CW or airband listening, press `C` to start and `C` again to stop. | Each uninterrupted stream gets its own 48 kHz mono `.wav`. Muting the speaker leaves the recorder running. |
+
+The I/Q panel updates as queued controls take effect. Enter confirms the
+settings last shown. Later adjustments leave that request alone. Each
+capture briefly interrupts streaming, then the receiver returns to the
+selected frequency. You can queue several captures. A [trigger](#catch-a-burst-in-live)
+freezes a spectrum in memory. Pressing `c` then Enter takes new samples
+even if you're looking at an older trace.
+
+**Before sharing a recording**, check the metadata. A fresh GPS fix can
+put the receiver's coordinates in AIO v2 SigMF metadata and WAV comments.
+Start with `--no-gps` to omit the fix from new recordings. The aircraft
+map also stops using gpsd for that run.
+
+**After a restart**, interactive sessions read the files below from
+`~/.config/spectrumhog/`. If `$XDG_CONFIG_HOME` is an absolute path,
+look in `$XDG_CONFIG_HOME/spectrumhog/` instead.
+
+| Choice | File | How to change it |
+| --- | --- | --- |
+| [Colour theme](#colour-themes) | `theme` | F9 saves a choice. Use `--theme NAME` to preview one for a single run. |
+| [Aircraft source and scan interval](#offline-aircraft-sources) | `aircraft-source.json` | Press `7`, then `u`, choose a source or Scan all and press Enter. |
+| [Aircraft watchlist](#find-and-watch-aircraft) | `aircraft-watch.json` | Press `*` on an aircraft to add or remove its address. |
+| [Airband presets](#saved-listening-channels) | `airband-channels.json` | Copy and edit the bundled list, then press `R` in the listening panel to reload. |
+| [Badge display](#in-hogs-terminal) | `badge.json` | Press F5 to change the picture interval or background. The badge itself remembers its sleep setting. |
+
+Keep the separate [pairing file](#badge-installation) `badge-network.json`
+private. It contains the password for the badge network.
+
+[F3](#switching-aio-c5-and-ac1200) remembers each receiver's tuning while
+hog runs. Quitting clears that tuning, the event log, the frozen traces
+and the five-minute aircraft and airband histories. To keep a summary of
+aircraft sightings, start with [`--aircraft-log FILE`](#sighting-log).
 
 ## What it does
 
@@ -1146,7 +1194,9 @@ From the `s` signal list, `T` starts the decoder at the highlighted peak.
 A `TETRA?` label gets you a frequency to try. The first CRC-valid sync burst
 gives you the mobile country code (MCC), network code (MNC) and cell colour
 code. When the cell broadcasts SYSINFO, the screen also shows its advertised
-main downlink. The tuner stays where you put it.
+main downlink. The tuner stays where you put it. To change it while
+decoding, press `f` or choose **Receiver → Enter frequency** in the menu.
+Left and Right step by 6.25 kHz.
 
 To open the decoder directly, use your channel frequency in MHz. This one
 advertised itself as the main downlink on our AIO v2 bench.
@@ -2502,9 +2552,9 @@ The three-eyed pig sits above the name at startup. A terminal with sixel
 graphics (Foot on the uConsole) draws the picture with smooth edges.
 Other terminals draw six pixels per cell with sextant characters. The
 pig starts in the text colour of the selected theme.
-The mark is as tall as the screen has rows to spare, 8 to 14; a terminal
-with fewer than 21 rows shows the name alone. The first key ends the start
-screen and is acted on.
+The mark takes 8 to 14 rows. With fewer than 21 rows, the pig sits this
+one out. Below 55 columns the name switches to a single line. The first
+key ends the start screen and runs its command.
 
 Press `F4` for About. A wave of colour travels round the pig's contours
 and through the third eye every four seconds. Grayscale does it in shades
@@ -2568,9 +2618,10 @@ group. Where the menu needs a key for navigation, the row shows Enter.
 For example, `q` closes the menu. To quit from the menu, select Quit and
 press Enter, or use F10.
 
-Press F7 in the main view or menu to find an action across all available
-groups. Try `gain`, `log` or `F6`. Search matches the beginnings of words
-in action names, descriptions and groups. Try `freq` for frequency,
+Press F7 in the main view or menu to search all available groups. You can
+also click **F7 Find** in the menu's top border. Try `gain`, `log` or `F6`.
+Search matches the beginnings of words in action names, descriptions and
+groups. Try `freq` for frequency,
 `iq` for I/Q capture or `adsb` for ADS-B on the AIO. Both `wifi` and
 `wi fi` find Wi-Fi. You can use `ble` or `bluetooth` on either the C5 or
 the AC1200.
@@ -2614,8 +2665,11 @@ first internal Linux battery by name and refresh every five seconds, including
 while reception is paused or disconnected. On narrow terminals, watts, then
 the battery readout, then the clock yield to the current workflow, essential
 shortcuts and frequency.
-Inside a panel, the header shows Esc to return and F10 to quit; the panel
-provides its own controls. Frequency entry shows Enter to tune and Esc to cancel.
+When the header shows **Help**, click it for the panel's controls. Click
+**Back** to return from help with your selection or search intact.
+Use Esc on the keyboard to discard a message draft or LoRa settings edit,
+or to leave video or airband listening. F10 quits from any panel.
+Frequency entry uses Enter to tune and Esc to cancel.
 The bottom bar prioritizes actions for the current view: tuning and pause for
 spectrum work, channel and hopping controls for BLE, and seek, volume, mute or
 squelch for audio. Pause/resume, mute/unmute and BLE hop/hold hints describe
@@ -2647,8 +2701,8 @@ where you left it. The gain number is a table index. With `a` selected, the
 catcher holds index 60 within the receiver's limits and restores automatic
 gain after each catch. Use `g` and `G` for manual gain.
 
-Up and Down page through devices, strongest first. Press Space to pause
-if the order keeps changing. From 54 columns, **CH** and **AGE** tell you
+Use Up, Down or the wheel to page through devices, strongest first. Press
+Space to pause if the order keeps changing. From 54 columns, **CH** and **AGE** tell you
 where and how long ago the last packet in each row arrived. The header
 can already be on the next channel. A dash in NAME means no name was
 decoded. An ellipsis marks a name shortened to fit.
@@ -2730,10 +2784,7 @@ late after a stall starts a fresh cadence. The help panel re-chooses one or
 two columns when the terminal is resized, and a long notice is cut inside the
 frame.
 
-The capture panel refreshes its frequency and sample rate as queued controls
-take effect. Enter saves the settings last shown for that request; later
-controls do not change it. Multiple confirmed captures remain queued, and
-the receiver returns to the selected frequency after each completed capture.
+Press `c` for a [fresh I/Q snapshot](#recordings-and-saved-settings).
 
 For the C5, survey settings apply to key `5` and to `--survey` at
 startup. Open `S` to cycle the band with `b`, the dwell with `d`, and the
@@ -3687,7 +3738,9 @@ The demo uses the C5 profile. Use the offline audit for the other receivers.
    opens. Esc returns to the receiver. Typing `q` in search finds Quit.
    It takes Enter to run the selected result. At 124×27 click Decoders
    in the header. Check that the menu opens on Decoders and reception
-   stays in the same mode. Close it and click Find to open search.
+   stays in the same mode. Click F7 Find on the menu, type `log`, then
+   click Help and Back. Check the query still reads `log`. Click Back
+   again to return to Decoders. Close the menu and click Find in the header.
 3. In LIVE press `h`. Check that the first command is `3` for Live
    spectrum. Press Shift-Tab. Notes should be in view. Widen the terminal
    to 124 columns and check the column indicator. Tab wraps to the first
@@ -3698,8 +3751,8 @@ The demo uses the C5 profile. Use the offline audit for the other receivers.
    result, its group and its main-view shortcut. Compare `acm/WIFI` and
    `ac/BLE` at 40 and 124 columns. Long names should end in `…` until
    the full name fits.
-5. At 40×12 compare `c5/BLE` and `c5/BLE+page`. Down moves from rows 1–3
-   to 4–6. The header and channel line both show 2402 MHz. At 80×24
+5. At 40×12 compare `c5/BLE` and `c5/BLE+page`. Down or one wheel step
+   moves from rows 1–3 to 4–6. The header and channel line both show 2402 MHz. At 80×24
    check the last channel and age beside each packet count.
 6. In `aiow/LIVE+offline`, `c5/PANO+offline` and `aio/FM+offline`, check
    for OFFLINE and the retained peak wherever a plot fits. At 40×12
@@ -3708,6 +3761,9 @@ The demo uses the C5 profile. Use the offline audit for the other receivers.
    `acm/WIFI+offline` with `acm/BLE+offline`. The Wi-Fi hop and rates
    should disappear while the separate Bluetooth controller still
    shows LISTENING.
+7. Check `aio/TETRA` at 40×12 for both the SYSINFO counts and `f MHz`.
+   Compare `aio/TETRA+find` and `aio/TETRA+entry`. Searching for `f`
+   and pressing Enter should open frequency entry and keep TETRA selected.
 
 ### Logo and About
 
@@ -3715,6 +3771,9 @@ Run `./tools/check.py host test_logo.py` and
 `.venv/bin/python tools/make_logo.py --check` to check the source drawing,
 terminal layouts, animation loop, badge artwork and both guides' shared SVG.
 If a copy is stale, run `.venv/bin/python tools/make_logo.py` and check again.
+Start the demo at 40×12 and check for the complete name, receiver and
+version. Shrink to 20×6 and check for `40x12` and `q quit`. Enlarge the
+terminal to resume.
 
 At 80×24 or larger, try both runs below. In each, press `F4` and watch
 the rings for four seconds. The lettering and snout should stay still.

@@ -1561,7 +1561,7 @@ def _panel_actions():
         ActionDef("menu.find", ("F7",), "Navigation", 4, "Find an action",
                   "Search the current receiver's menu by name, group, shortcut or description.",
                   panel("feature_search"), eligible=owners("main", "features"), visible=never,
-                  panel_footer=(panel_hint("F7", "Find", 0, when=owners("features"), surface="find"),)),
+                  panel_footer=(panel_hint("F7", "Find", 0, when=owners("main", "features"), surface="find"),)),
         ActionDef("menu.back", ("ESC", "F7"), "Navigation", 0, "Cancel search",
                   "Return to the menu or main view without running an action.",
                   lambda app, key: app.panel.close("user"), eligible=owners("feature_search"), visible=never,

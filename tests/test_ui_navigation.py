@@ -34,6 +34,44 @@ class FeatureNavigationTests(unittest.TestCase):
         for hint in ("/ Menu", "h Help", "q Quit", "1739.123456 MHz"):
             self.assertIn(hint, bar)
 
+    def test_header_clicks_open_workflows_and_navigation_without_running_actions(self):
+        app = self.app(AIOV2_PROFILE, mode="LIVE")
+        for label, panel, group in (("Menu", "features", "Spectrum"), ("Audio", "features", "Audio"),
+                                    ("7 Aircraft", "features", "Aircraft"), ("TETRA", "features", "Decoders"),
+                                    ("Help", "help", None), ("F7 Find", "feature_search", None),
+                                    ("Quit", "", None), ("MHz", "", None)):
+            with self.subTest(label=label):
+                app.draw()
+                bar = app.scr.dump_text().splitlines()[0]
+                app._handle_mouse(0, bar.index(label) + 1, 1, True)
+                self.assertEqual(app.overlay_kind, panel)
+                if group:
+                    self.assertEqual(app.overlay.group_name, group)
+                if panel:
+                    app.handle_key("ESC")
+                self.assertFalse(app.quit)
+                self.assertTrue(app.engine.cmds.empty())
+
+    def test_header_only_accepts_current_painted_navigation(self):
+        app = self.app(AIOV2_PROFILE, mode="LIVE")
+        app.draw()
+        x = app.scr.dump_text().splitlines()[0].index("Find") + 1
+        app.scr.resize((40, 12))
+        app.scr.resize((124, 27))
+        app._handle_mouse(0, x, 1, True)
+        self.assertIsNone(app.panel)
+        app.draw()
+        app.handle_key("h")
+        app.draw()
+        self.assertNotIn("F7 Find", app.scr.dump_text().splitlines()[0])
+        app.handle_key("ESC")
+        app._handle_mouse(0, x, 1, True)
+        self.assertIsNone(app.panel)
+        app.draw()
+        app.handle_key("7")
+        app._handle_mouse(0, x, 1, True)
+        self.assertIsNone(app.panel)
+
     def test_browsing_and_closing_preserve_receiver_and_last_group(self):
         app = self.app()
         app.handle_key("/")

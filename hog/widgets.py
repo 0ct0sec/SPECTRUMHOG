@@ -600,7 +600,7 @@ def draw_receiver_frame(scr, title, state, activity="", highlight=False):
 def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=None, fg=None, hot=None,
                   right: str = "", right_fg=None, tail_items: Sequence[tuple] = (), gap: int = 2,
                   active_key=None, right_options: Sequence = (), spare_options: Sequence = (),
-                  active_keys=()):
+                  active_keys=(), spare_items=(), targets=None):
     """Paint (hotkey, label) pairs and return the set of keys that fit.
 
     `right` keeps a readout on the spare end of a wide bar. Items stop before
@@ -611,7 +611,9 @@ def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=None, fg=None,
     order before falling back to `right`. They preserve the active workflow
     whenever it fits beside the fallback readout. `spare_options` are longer
     readouts of the same kind for room that is going spare: the first one
-    that leaves every item the bar shows without it where it is."""
+    that leaves every item the bar shows without it where it is.
+    Only then try `spare_items` before the tail. Record the painted column
+    ranges in `targets` when the caller supports pointer navigation."""
     bg = theme.MENU_BG if bg is None else bg
     fg = theme.MENU_FG if fg is None else fg
     hot = theme.MENU_HOT if hot is None else hot
@@ -643,13 +645,13 @@ def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=None, fg=None,
         if sum(len(text) for text, _ in option) + protected_width + 3 <= scr.w:
             segments = option
             break
-    def placed(segments):
+    def placed(segments, extras=()):
         """The items that fit beside this readout, as (column, key, label)."""
         width = sum(len(text) for text, _ in segments)
         limit = scr.w - width - 2 if width else scr.w - 1
         body_limit = limit - tail_width - gap if tail_items else limit
         x, found = 1, []
-        for group, end in ((items, body_limit), (tail_items, limit)):
+        for group, end in ((items, body_limit), (extras, body_limit), (tail_items, limit)):
             for item in group:
                 if x + item_width(item) > end:
                     break
@@ -662,8 +664,12 @@ def draw_menu_bar(scr: Screen, y: int, items: Sequence[tuple], bg=None, fg=None,
         if placed(option) == shown:
             segments = option
             break
+    if spare_items:
+        shown = placed(segments, spare_items)
     right_width = sum(len(text) for text, _ in segments)
     for x, key, label in shown:
+        if targets is not None:
+            targets[key] = range(x, x + len(key) + 1 + len(label))
         active = key == active_key or key in active_keys
         item_bg = theme.SELECT_BG if active else bg
         item_fg = theme.SELECT_FG if active else fg

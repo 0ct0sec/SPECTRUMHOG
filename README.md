@@ -143,6 +143,10 @@ before trying it.
 
 ### Put the FM radio on
 
+In Kraków, press **`P`** on the AIO v2 main screen. From the opening
+panorama, **Enter** tunes Radio Kraków at 101.6 MHz. Left/Right switches
+between [FM stations, amateur repeaters and airband](docs/operator-manual.md#kraków-presets).
+
 Pick a local FM frequency in place of 98.0. To survey Wi-Fi while you
 listen, plug in the AC1200 before starting hog.
 
@@ -507,7 +511,8 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA | `3` | Live spectrum | Inspect the spectrum at the cursor frequency. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, TETRA, DATA | `ENTER` | Live spectrum | Inspect the spectrum at the cursor frequency. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, TETRA | `s` | Signals | Inspect carrier candidates; Enter tunes, i explains. |
-| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA | `4` | FM broadcast audio | Listen to 88-108 MHz mono FM; requires aplay. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA | `P` | Krakow presets | Browse FM stations, amateur repeaters and airband. Enter tunes the selected mode and carrier. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA | `4` | FM broadcast audio | Listen to 87.5-108 MHz mono FM. Requires aplay. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA | `5` | NFM voice | Listen to analog narrowband FM; requires aplay. Voice tunes 29.05-1740 MHz. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA | `6` | AM voice | Listen to analog AM voice; requires aplay. Voice tunes 29.05-1740 MHz. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA | `8` | USB voice | Listen to upper sideband, 300-2700 Hz above the dial frequency; requires aplay. Tunes 0.35-1740 MHz, except 28.8 up to 29.05 MHz. The 250 kHz LO offset stays on one HF path. |
@@ -552,7 +557,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA, airband | `SPACE` | Pause reception | Pause or resume receiver acquisition. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA | `c` | Capture I/Q | Review then save one I/Q snapshot (SigMF); briefly stops streams. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA | `l` | Event log | Inspect recent receiver events and errors. |
-| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA, mesh, mesh_read, mesh_radio, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), trigger, features, signals, signal_info, log, radio, capture, elrs, about, badge, rds, aircraft, aircraft_source, aircraft_stats | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA, mesh, mesh_read, mesh_radio, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), trigger, features, signals, signal_info, log, radio, capture, elrs, about, badge, rds, presets, aircraft, aircraft_source, aircraft_stats | `h` / `?` / `F1` | Keyboard help | Read shortcuts and measurement limitations. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA | `q` | Quit | Close the application and release the receiver. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA | `F8` | ELRS drone setup | Open Air65 II bench setup and telemetry for a CRSF module bridge or Pocket USB trainer. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA | `F6` | Meshtastic messages | Read and send mesh text or configure the LoRa node. |
@@ -570,7 +575,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | FM, NFM, AM, USB, LSB, CW, airband | `C` | Record audio | Write the audio to captures/*.wav; voice modes skip closed squelch. |
 | FM | `R` | RDS station data | Programme service, radiotext, type, clock and alternative frequencies. |
 | FM | `LEFT` / `RIGHT` | Tune frequency | Step the cursor or centre by 100 kHz. |
-| FM | `PGUP` / `PGDN` / `HOME` / `END` | Tune page / band edges | Page keys step 1 MHz; Home/End choose 88 / 108 MHz. |
+| FM | `PGUP` / `PGDN` / `HOME` / `END` | Tune page / band edges | Page keys step 1 MHz. Home/End choose 87.5 / 108 MHz. |
 | NFM, AM, USB, LSB, CW, airband | `e` | Noise reduction on | Spectral noise reduction of the voice audio. AM and NFM still track the carrier. |
 | NFM, AM, TETRA | `LEFT` / `RIGHT` | Tune frequency | Step the cursor or centre by 6.25 kHz. |
 | NFM, AM, TETRA | `PGUP` / `PGDN` / `HOME` / `END` | Tune page / band edges | Page keys step 1 MHz; Home/End choose 29.05 / 1740 MHz. |
@@ -607,7 +612,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | ADSB | `LEFT` / `RIGHT` | Tune frequency | The aircraft receiver stays at 1090 MHz. |
 | DATA | `LEFT` / `RIGHT` / `PGUP` / `PGDN` / `HOME` / `END` | Change data preset | Left/Right or page keys cycle presets. Home/End go to the first/last. |
 | DATA | `UP` / `DOWN` / `BACKSPACE` | Read paused reports | Pause with Space. Up/Down scroll the text and Backspace returns to the newest report. |
-| mesh, mesh_read, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), trigger, signals, signal_info, log, radio, capture, elrs, about, badge, rds, aircraft, aircraft_source, aircraft_stats | `ESC` / `q` | Close panel | Return to the underlying view. |
+| mesh, mesh_read, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), trigger, signals, signal_info, log, radio, capture, elrs, about, badge, rds, presets, aircraft, aircraft_source, aircraft_stats | `ESC` / `q` | Close panel | Return to the underlying view. |
 | mesh | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Browse messages with the arrows or page keys. Home follows the latest arrival. |
 | mesh | `TAB` | Switch inbox and link details | View the TCP endpoint, node status and active channels. Tab returns to the inbox. |
 | mesh | `ENTER` | Read selected message | Open the full message and its addressing details. |
@@ -616,7 +621,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | mesh | `d` | Disconnect the mesh node | Release the TCP connection and keep this session's messages. |
 | mesh | `m` | Write a mesh message | Compose a channel broadcast or a direct message to a node ID. |
 | mesh | `r` | LoRa radio settings | Review or edit the connected node's region, modem preset, hop limit, transmit switch and power. |
-| mesh_read, mesh_message, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), signals, signal_info, radio, capture, elrs, about, badge, help, rds, aircraft, aircraft_search, aircraft_source, aircraft_stats | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row. |
+| mesh_read, mesh_message, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), signals, signal_info, radio, capture, elrs, about, badge, help, rds, presets, aircraft, aircraft_search, aircraft_source, aircraft_stats | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row. |
 | mesh_read | `m` | Reply to message | Open a draft addressed to the same channel or direct-message peer. |
 | mesh_message, mesh_radio | `ESC` | Discard edits | Return to messages. |
 | mesh_message | `F1` | Message help | Show message controls and keep the current draft. |
@@ -663,6 +668,8 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | help | `ESC` / `q` | Close panel | Restore the retained parent panel, or return to the main view. Help keys do not nest help. |
 | help | `ENTER` | Close panel | Restore the retained parent panel, or return to the main view. |
 | help | `TAB` / `SHIFT-TAB` | Jump between help sections | Tab jumps to the next heading. Shift-Tab goes back. Both wrap around. |
+| presets | `LEFT` / `RIGHT` / `TAB` | Change preset group | Left goes back. Right or Tab advances through FM, NFM and AM. |
+| presets | `ENTER` | Tune preset | Start listening on the highlighted carrier in the indicated mode. |
 | aircraft | `[` / `]` / `{` / `}` / `\` | Replay aircraft history | [ / ] move -/+10 seconds; { / } move -/+60 seconds; \ returns to live aircraft reports. |
 | aircraft | `SPACE` | Pause / resume reception | Pause or resume acquisition while inspecting this aircraft. |
 | aircraft | `LEFT` / `RIGHT` | Previous / next aircraft | Inspect the previous or next aircraft in the current ordering. |

@@ -226,6 +226,11 @@ def aio_filter_detail(mode, selected, *, bypass=False):
     return "%s, a nominal tuner step. Next is %s." % (_aio_filter_name(programmed), nxt)
 
 
+# Audio covers the full European broadcast band. The panorama still sweeps
+# twenty whole MHz and keeps its 98 MHz starting cursor.
+FM_MIN_MHZ, FM_MAX_MHZ = 87.5, 108.0
+
+
 AIOV2_PROFILE = RadioProfile(
     key="aiov2",
     bands={"fm": _rtl_band("FM broadcast", 88, 108),

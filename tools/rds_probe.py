@@ -25,6 +25,7 @@ from hog import fm, rds, rfauto  # noqa: E402
 from hog.__main__ import device_serial, frequency_correction  # noqa: E402
 from hog.aiov2 import AIOV2Radio  # noqa: E402
 from hog.proto import HogError  # noqa: E402
+from hog.radios import FM_MIN_MHZ, FM_MAX_MHZ  # noqa: E402
 
 
 def probe(radio, mhz, gains, *, seconds=10.0, gain=None, clock=time.monotonic, out=None):
@@ -99,7 +100,7 @@ def gain_argument(text):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("mhz", type=float, help="station frequency in MHz (88 to 108)")
+    parser.add_argument("mhz", type=float, help="station frequency in MHz (%g to %g)" % (FM_MIN_MHZ, FM_MAX_MHZ))
     parser.add_argument("--seconds", type=float, default=10.0, help="stream time (default 10)")
     parser.add_argument("--gain", type=gain_argument, default=None, help="'auto' (default) or a tuner gain index")
     parser.add_argument("--device", type=int, default=0, help="RTL-SDR device index (default 0)")
@@ -108,8 +109,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not (math.isfinite(args.seconds) and 0 < args.seconds <= 300):
         parser.error("--seconds must be between 0 and 300")
-    if not math.isfinite(args.mhz) or not 88 <= args.mhz <= 108:
-        parser.error("frequency must be 88 to 108 MHz")
+    if not FM_MIN_MHZ <= args.mhz <= FM_MAX_MHZ:
+        parser.error("frequency must be %g to %g MHz" % (FM_MIN_MHZ, FM_MAX_MHZ))
     radio = AIOV2Radio(args.device, serial=args.serial, ppm=args.ppm)
     try:
         info = radio.open()

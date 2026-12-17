@@ -1,0 +1,16 @@
+{
+  "name": "Kraków NFM repeaters",
+  "checked": "2026-12-17",
+  "sources": [
+    "https://mapy73.pl/repeaters-list/pl/fm/2m/",
+    "https://mapy73.pl/repeaters-list/pl/fm/70cm/"
+  ],
+  "channels": [
+    {"name": "SR9P Koskowa Góra", "frequency_mhz": 145.6625},
+    {"name": "SR9DV Węgrzce", "frequency_mhz": 438.325},
+    {"name": "SR9TM Kudłacze", "frequency_mhz": 438.5125},
+    {"name": "SR9AE Lubomir", "frequency_mhz": 438.825},
+    {"name": "SR9PC Koskowa Góra", "frequency_mhz": 438.850},
+    {"name": "SR9KS Siercza", "frequency_mhz": 438.900}
+  ]
+}

@@ -24126,7 +24126,6 @@
           "M",
           "N",
           "O",
-          "P",
           "Q"
         ],
         "effect": {
@@ -24140,6 +24139,25 @@
             "user_scrolled": false,
             "group": "Audio",
             "key": "5"
+          },
+          "restored": false,
+          "statistics_reset": false,
+          "pending": null
+        }
+      },
+      {
+        "keys": [
+          "P"
+        ],
+        "effect": {
+          "opening": [],
+          "commands": [],
+          "changed": {},
+          "panel": "presets",
+          "view": {
+            "selected": 1,
+            "scroll": null,
+            "user_scrolled": false
           },
           "restored": false,
           "statistics_reset": false,
@@ -24591,7 +24609,7 @@
           "changed": {},
           "panel": "features",
           "view": {
-            "selected": 13,
+            "selected": 14,
             "scroll": 12,
             "user_scrolled": false,
             "group": "Audio",

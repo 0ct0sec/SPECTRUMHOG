@@ -17,7 +17,7 @@ will cheerfully vouch for a cable with no data wires.
 | Read the display | [First controls](#first-controls) · [Menu and search](#feature-menu-and-search) · [Status bars](#reading-the-header-and-status-bars) · [Help](#moving-around-help) · [Themes](#colour-themes) |
 | Measure a signal | [Spectrum views](#flat-and-isometric-views) · [Trigger](#catch-a-burst-in-live) · [Frozen traces](#review-the-last-32-traces) · [Carrier labels](#carrier-labels) |
 | Keep a result | [I/Q captures and saved settings](#recordings-and-saved-settings) · [WAV audio](#audio-recording) · [Aircraft sightings](#sighting-log) |
-| Use the AIO v2 | [Setup](#aio-v2-rtl-sdr) · [FM and RDS](#fm-broadcast-audio) · [Voice](#analog-amnfm-voice) · [Sideband and CW](#usb-lsb-and-cw-audio) · [DATA](#aprs-ais-and-weather-sensors) · [TETRA](#tetra-downlink) |
+| Use the AIO v2 | [Setup](#aio-v2-rtl-sdr) · [Kraków presets](#kraków-presets) · [FM and RDS](#fm-broadcast-audio) · [Voice](#analog-amnfm-voice) · [Sideband and CW](#usb-lsb-and-cw-audio) · [DATA](#aprs-ais-and-weather-sensors) · [TETRA](#tetra-downlink) |
 | Watch aircraft | [Airband](#aircraft-and-airband) · [Sources](#offline-aircraft-sources) · [Find and watch](#find-and-watch-aircraft) · [Map and rewind](#aircraft-map-and-rewind) · [Sighting log](#sighting-log) |
 | Use the C5 | [Receiver limits](#c5-receiver-limits) · [Firmware](#building-the-firmware) · [Controls](#running-the-ui) · [Bluetooth LE](#c5-bluetooth-le-table) · [Analog video](#analog-vtx-video) · [Fusion video](#fusion-video) |
 | Survey Wi-Fi | [Companion scans](#independent-wi-fi-companion) · [Standalone card](#standalone-wi-fi-view) · [Experimental snapshots](#ac1200-workspace) · [Build and rollback](#snapshot-build-and-rollback) |
@@ -1057,6 +1057,34 @@ to move it. The marker stays through band and mode changes. Its reading
 returns when the frequency comes back into view. You can use it in
 panorama, LIVE and the spectrum beneath the audio modes.
 
+### Kraków presets
+
+Press uppercase **`P`** on an AIO main screen or use F7 and type `krakow`.
+Left/Right or Tab changes the group. Up/Down, the wheel or a click
+selects a row. **Enter** tunes the carrier and selects the audio mode.
+**Esc** closes the list without touching the dial. Lowercase `p` still
+toggles peak hold on the spectrum.
+
+| Group | Bundled channels | Try it from the opening FM panorama |
+| --- | --- | --- |
+| [FM](../hog/data/fm-channels.json) | 24 Kraków broadcast stations | `P` then Enter for Radio Kraków at 101.6 MHz, or Down before Enter for RMF Classic at 87.8 MHz |
+| [NFM](../hog/data/repeater-channels.json) | Six analog amateur repeater outputs on 2 m and 70 cm | `P`, Right, Enter for SR9P on Koskowa Góra at 145.6625 MHz |
+| [AM](../hog/data/airband-channels.json) | 11 airband channels around Kraków | `P`, Left, Enter for Balice Tower at 123.250 MHz |
+
+We set the bottom of the FM dial to 88 MHz. RMF Classic had been
+waiting 200 kHz downstairs.
+
+The lists ship with hog and work offline. An asterisk marks a matching
+mode and frequency. The names come from the lists. Check `R` in FM for
+what the station sends over RDS. A repeater may be quiet or out of range.
+Each file links to its sources. Assignments can change.
+
+In FM, NFM or AM the picker opens on that group. From aircraft mode it
+opens on AM. Enter leaves aircraft decoding for ordinary AM audio.
+For a quick listen with a return to aircraft decoding, use **`7`, `L`, `p`**
+instead. Both menus use the same [saved airband list](#saved-listening-channels),
+including your own file if configured.
+
 ### FM broadcast audio
 
 ![Synthetic AIO FM receiver at 98 MHz showing playback and the peak near the dial](warhog-fm.png)
@@ -1066,8 +1094,9 @@ panorama, LIVE and the spectrum beneath the audio modes.
 estimate. The only thing the announcer guarantees will go up on Monday is
 the price of a mattress.
 
-Press `4` for FM broadcast audio at the cursor (88–108 MHz); from another
-band it starts at 98 MHz. `--mode FM --frequency 98.0` starts listening
+Press `4` for FM broadcast audio at the cursor (87.5–108 MHz). Outside
+that range it starts at 98 MHz. The FM panorama still spans 88–108 MHz.
+`--mode FM --frequency 98.0` starts listening
 directly. Audio uses the default ALSA output through `aplay`, supplied by
 Debian's `alsa-utils` package. Install it with `sudo apt install alsa-utils`
 if needed. The spectrum and waterfall continue from the same I/Q stream.
@@ -1075,7 +1104,7 @@ if needed. The spectrum and waterfall continue from the same I/Q stream.
 In FM audio mode, `j` seeks the previous station and `k` seeks the next,
 wrapping through the broadcast band once. `Esc` stops seeking; manual tuning
 also stops a seek. Left/Right and the wheel tune by 100 kHz, Home/End select
-88/108 MHz, and `f` enters a frequency. `-`/`+` adjusts volume, `m` toggles
+87.5/108 MHz, and `f` enters a frequency. `-`/`+` adjusts volume, `m` toggles
 mute, `C` records the audio (see [audio recording](#audio-recording)), and
 Space pauses audio and acquisition. Press `3` for live spectrum
 or `1` for the FM panorama. Seeking mutes audio while probing frequencies;
@@ -1666,8 +1695,9 @@ larger terminals. The compact list also fits a 40×12 terminal; `?` shows all
 shortcuts, including controls omitted to fit the screen.
 
 The bundled [Kraków/Balice list](../hog/data/airband-channels.json) contains Tower,
-three Approach channels, Ground, Delivery, ATIS and both Kraków Information
-sectors. Its source links and verification date are saved with the entries.
+three Approach channels, Ground, Delivery, ATIS, both Kraków Information
+sectors, Pobiednik Radio and Czyżyny Radio. The file includes source links
+and the check date.
 Names are saved labels, not identifications from received audio; assignments
 are not updated automatically. Wider panels show the published channel beside
 the carrier. For example, Tower's channel **123.255** tunes **123.250 MHz**.

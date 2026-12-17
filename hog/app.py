@@ -32,7 +32,7 @@ from .engine import (AUDIO_MODES, BLE_ADV, Engine, SIDEBAND_MODES, State, VOICE_
                      VOICE_MODES, WIFI24, ble_default_gain, continuous_params, rx_tunable, voice_tune_error, voice_tune_ok)
 from .mediatek import LONG_SAMPLES, sample_rate as snapshot_rate
 from .proto import clean_text
-from .radios import aio_direct_sampling, aio_filter_diagnostics, aio_programmed_bandwidth, bandwidth_text
+from .radios import FM_MIN_MHZ, FM_MAX_MHZ, aio_direct_sampling, aio_filter_diagnostics, aio_programmed_bandwidth, bandwidth_text
 from .screen import Screen
 
 WF_ROW_S = 0.2          # waterfall advance; rows between pushes are max-held
@@ -669,13 +669,14 @@ class App(WorkspaceViews):
         """Release cue playback before any command can change receiver mode."""
         if mode != "ADSB" and not self._aircraft_audio.cancel(wait=True):
             self.say("Aircraft sound output still closing; retry the mode change")
-            return
+            return False
         # State can still describe the previous view while the receiver stops
         # streaming. Retire this intent by acknowledgement, not by matching a
         # mode value: a queued round trip can end at the already visible mode.
         for command, args in commands:
             done = self.engine.post(command, *args)
         self._mode_request = (mode, done)
+        return True
 
     # ------------------------------------------------------------ actions
     def set_theme(self, name):
@@ -1517,8 +1518,8 @@ class App(WorkspaceViews):
         # that lands in the HF path gap. A different receiver opens LIVE.
         mode = self._input_mode()
         if destination.key == source_key:
-            if mode == "FM" and not 88 <= mhz <= 108:
-                self.say("FM audio tunes 88 to 108 MHz")
+            if mode == "FM" and not FM_MIN_MHZ <= mhz <= FM_MAX_MHZ:
+                self.say("FM audio tunes %g to %g MHz" % (FM_MIN_MHZ, FM_MAX_MHZ))
                 return False
             if mode == "DATA" and not packet_radio.protocol(mhz):
                 self.say(packet_radio.BANDS)

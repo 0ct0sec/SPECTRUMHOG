@@ -50,7 +50,7 @@ class FMUITests(unittest.TestCase):
         self.assertTrue(self.app.engine.cmds.empty())
         self.assertEqual(self.app.state.centre_mhz, 98.0)
         self.app.draw()
-        self.assertIn("88 to 108 MHz", self.app.scr.dump_text())
+        self.assertIn("87.5 to 108 MHz", self.app.scr.dump_text())
         self.assertTrue(self.app._tune_mhz(99.7))
         self.assertEqual(self.app.engine.cmds.get_nowait(), ("tune", (99.7,)))
 
@@ -218,7 +218,7 @@ class FMUITests(unittest.TestCase):
 
 class FMLaunchTests(unittest.TestCase):
     def test_launch_defaults_to_broadcast_centre_even_with_another_panorama_band(self):
-        for frequency in (None, "99.7"):
+        for frequency in (None, "87.8", "99.7"):
             with self.subTest(frequency=frequency):
                 app = mock.Mock(state=State())
                 args = ["--frames", "1", "--radio", "aiov2", "--mode", "FM", "--band", "air"]
@@ -227,11 +227,11 @@ class FMLaunchTests(unittest.TestCase):
                 with mock.patch("hog.app.App", return_value=app):
                     self.assertEqual(main(args), 0)
                 self.assertEqual(app.state.mode, "FM")
-                self.assertEqual(app.state.centre_mhz, 99.7 if frequency else 98.0)
+                self.assertEqual(app.state.centre_mhz, float(frequency) if frequency else 98.0)
 
     def test_unsupported_receiver_and_out_of_band_fm_fail_before_open(self):
         for args in (["--radio", "c5", "--mode", "FM"],
-                     ["--radio", "aiov2", "--mode", "FM", "--frequency", "87.9"],
+                     ["--radio", "aiov2", "--mode", "FM", "--frequency", "87.499999"],
                      ["--radio", "aiov2", "--mode", "FM", "--frequency", "108.1"]):
             with self.subTest(args=args), mock.patch("hog.app.App") as app, \
                     contextlib.redirect_stderr(io.StringIO()):

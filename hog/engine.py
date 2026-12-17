@@ -41,7 +41,7 @@ from . import (airband, aircraft, aircraft_sources, audio_buffer, audiorec, ble,
 from .ac1200 import covered_channels, credit_busy, credit_listen, monitor_hop_plan as stock_hop_plan
 from .fft import spectrum_db
 from .proto import HogCancelled, HogError, HogProtocolError, HogTimeout, RATE_HZ, SURVEY_CHANNELS, clean_text
-from .radios import (C5_PROFILE, HF_SWITCH_MHZ, RadioProfile, ReceiverRegistry,
+from .radios import (C5_PROFILE, FM_MIN_MHZ, FM_MAX_MHZ, HF_SWITCH_MHZ, RadioProfile, ReceiverRegistry,
                     aio_bandwidth_choices, aio_direct_sampling, aio_programmed_bandwidth, bandwidth_text)
 
 # Compatibility aliases for C5 callers and existing integrations.
@@ -1150,8 +1150,8 @@ class Engine(threading.Thread):
                 return "centre", tuned_mhz(low if key == "HOME" else high if key == "END" else value, s.profile)
             if s.mode == "FM":
                 step = {"LEFT": -0.1, "RIGHT": 0.1, "PGUP": -1, "PGDN": 1}.get(key, 0)
-                value = max(88.0, min(108.0, s.centre_mhz + step))
-                return "centre", round(88.0 if key == "HOME" else 108.0 if key == "END" else value, 3)
+                value = max(FM_MIN_MHZ, min(FM_MAX_MHZ, s.centre_mhz + step))
+                return "centre", round(FM_MIN_MHZ if key == "HOME" else FM_MAX_MHZ if key == "END" else value, 3)
             if s.mode == "BLE" and key in ("LEFT", "RIGHT"):
                 order = (37, 38, 39)
                 index = order.index(s.ble_channel) if s.ble_channel in order else 0
@@ -1523,11 +1523,12 @@ class Engine(threading.Thread):
                 direction = -1 if args and args[0] < 0 else 1
                 self._stop_streams()
                 origin = s.centre_mhz
-                channels = [n / 10 for n in range(880, 1081)]
+                channels = [n / 10 for n in range(round(FM_MIN_MHZ * 10), round(FM_MAX_MHZ * 10) + 1)]
+                cycle_mhz = len(channels) / 10
                 # Skip the current channel and its immediate shoulder. Seeking
                 # should find another station rather than re-detect this one.
                 channels = [f for f in channels if abs(f - origin) >= 0.15]
-                channels.sort(key=lambda f: ((f - origin) * direction) % 20.1)
+                channels.sort(key=lambda f: ((f - origin) * direction) % cycle_mhz)
                 self._fm_scan_plan = collections.deque(channels)
                 self._fm_seek_origin = origin
                 self._fm_candidate = False
@@ -1692,7 +1693,18 @@ class Engine(threading.Thread):
                     self._clear_video()
                 return True
             if cmd == "mode":
-                if voice_limits(args[0]) and not voice_tune_ok(args[0], s.centre_mhz):
+                # A preset supplies its own carrier. Validate before stopping
+                # the stream, even when the previous dial was on HF.
+                preset = len(args) > 1 and args[0] in ("FM", "NFM", "AM")
+                dial = args[1] if preset else s.centre_mhz
+                if preset:
+                    if not s.profile.supports_frequency(dial):
+                        raise HogError("frequency is outside the receiver")
+                    if args[0] == "FM" and not FM_MIN_MHZ <= dial <= FM_MAX_MHZ:
+                        raise HogError("FM audio tunes %g to %g MHz" % (FM_MIN_MHZ, FM_MAX_MHZ))
+                    if s.mode == args[0]:
+                        return self._apply("centre", (dial,))
+                if voice_limits(args[0]) and not voice_tune_ok(args[0], dial):
                     raise HogError("%s; enter a frequency in LIVE first" % voice_tune_error(args[0]))
                 if args[0] == "ADSB":
                     self._aircraft_failed_sources.clear()
@@ -1783,7 +1795,9 @@ class Engine(threading.Thread):
                         # peak bins cannot survive an exit, even via panorama.
                         s.live = s.live_peak = s.live_measurement = None
                     if s.mode in AUDIO_MODES:
-                        if s.mode == "FM" and not 88 <= s.centre_mhz <= 108:
+                        if preset:
+                            s.centre_mhz = tuned_mhz(dial, s.profile)
+                        elif s.mode == "FM" and not FM_MIN_MHZ <= s.centre_mhz <= FM_MAX_MHZ:
                             s.centre_mhz = 98.0
                         s.fm_status = "Starting %s audio" % s.mode
                         s.fm_snr_db = None
@@ -1834,9 +1848,8 @@ class Engine(threading.Thread):
                     return False
                 if not s.profile.supports_frequency(float(args[0])):
                     raise HogError("frequency is outside the receiver")
-                if s.mode == "FM":
-                    if not 88 <= float(args[0]) <= 108:
-                        raise HogError("FM audio tunes 88 to 108 MHz")
+                if s.mode == "FM" and not FM_MIN_MHZ <= float(args[0]) <= FM_MAX_MHZ:
+                    raise HogError("FM audio tunes %g to %g MHz" % (FM_MIN_MHZ, FM_MAX_MHZ))
                 mhz = tuned_mhz(args[0], s.profile)
                 if voice_limits(s.mode) and not voice_tune_ok(s.mode, mhz):
                     raise HogError(voice_tune_error(s.mode))
@@ -3573,8 +3586,8 @@ class Engine(threading.Thread):
         mode = s.mode
         if mode not in AUDIO_MODES or mode not in s.profile.modes:
             raise HogError("Audio needs an AIO v2 audio mode")
-        if mode == "FM" and not 88 <= s.centre_mhz <= 108:
-            raise HogError("FM audio needs AIO v2 tuned from 88 to 108 MHz")
+        if mode == "FM" and not FM_MIN_MHZ <= s.centre_mhz <= FM_MAX_MHZ:
+            raise HogError("FM audio needs AIO v2 tuned from %g to %g MHz" % (FM_MIN_MHZ, FM_MAX_MHZ))
         if voice_limits(mode) and not voice_tune_ok(mode, s.centre_mhz):
             raise HogError(voice_tune_error(mode))
         key = (mode, s.centre_mhz, s.gain, aio_programmed_bandwidth(mode, s.bandwidth))

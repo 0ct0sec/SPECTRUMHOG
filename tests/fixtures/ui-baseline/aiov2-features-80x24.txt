@@ -4,7 +4,7 @@
 ╔═ F7 Find ════════════════════════ FEATURES ══════════════════════════════════╗
 ║ WORKFLOWS        │ Spectrum                                 * active     3/6 ║
 ║> Spectrum     6  │   FM panorama                                           1 ║
-║  Audio        6  │   Next panorama preset                                  2 ║
+║  Audio        7  │   Next panorama preset                                  2 ║
 ║  Aircraft     1  │>* Live spectrum                                         3 ║
 ║  Decoders     2  │   Signals                                               s ║
 ║  Receiver     9  │   Span occupancy                                        o ║

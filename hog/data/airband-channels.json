@@ -1,11 +1,13 @@
 {
   "name": "Krakow / Balice",
-  "checked": "2026-11-02",
-  "effective": "2026-10-29",
+  "checked": "2026-12-17",
+  "balice_effective": "2026-10-29",
   "sources": [
-    "https://docs.pansa.pl/ais/eaipifr/AIRAC%20AMDT%2011-26_2026_10_29/documents/PDF/AD%202%20EPKK%201.pdf",
-    "https://docs.pansa.pl/ais/eaipvfr/AIRAC%20AMDT%20VFR%2011-26_2026_10_29/eAIP/GEN%204.1-en-GB.html",
-    "https://www.eurocontrol.int/archive_download/all/node/10364"
+    "https://docs.pansa.pl/ais/eaipifr/AIRAC%20AMDT%2011-26_2026_10_29/eAIP/AD%202%20EPKK%201-en-GB.html",
+    "https://www.ais.pansa.pl/vfr/pliki/EP_GEN_4_1_en.pdf#page=3",
+    "https://www.eurocontrol.int/archive_download/all/node/10364",
+    "https://www.aeroklubkrakowski.pl/lotnisko/",
+    "https://muzeumlotnictwa.pl/ladowisko/"
   ],
   "channels": [
     {"name": "Balice Tower", "frequency_mhz": 123.250, "channel": "123.255"},
@@ -16,6 +18,8 @@
     {"name": "Balice Delivery", "frequency_mhz": 121.975, "channel": "121.980"},
     {"name": "Balice ATIS", "frequency_mhz": 126.125, "channel": "126.130"},
     {"name": "Krakow Information west", "frequency_mhz": 119.275, "channel": "119.275"},
-    {"name": "Krakow Information east", "frequency_mhz": 119.950, "channel": "119.950"}
+    {"name": "Krakow Information east", "frequency_mhz": 119.950, "channel": "119.950"},
+    {"name": "Pobiednik Radio", "frequency_mhz": 118.600, "channel": "118.605"},
+    {"name": "Czyżyny Radio", "frequency_mhz": 135.175, "channel": "135.180"}
   ]
 }

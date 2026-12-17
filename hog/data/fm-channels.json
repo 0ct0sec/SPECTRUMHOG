@@ -1,0 +1,34 @@
+{
+  "name": "Kraków FM",
+  "checked": "2026-12-17",
+  "sources": [
+    "https://radiopolska.pl/wykaz/fm",
+    "https://radiomap.eu/pl/krakow"
+  ],
+  "channels": [
+    {"name": "Radio Kraków", "frequency_mhz": 101.6},
+    {"name": "RMF Classic", "frequency_mhz": 87.8},
+    {"name": "ESKA2 Kraków", "frequency_mhz": 88.8},
+    {"name": "PR1 Jedynka", "frequency_mhz": 89.4},
+    {"name": "Radio Maryja", "frequency_mhz": 90.6},
+    {"name": "Złote Przeboje", "frequency_mhz": 92.5},
+    {"name": "Chillizet", "frequency_mhz": 93.7},
+    {"name": "Radio WNET", "frequency_mhz": 95.2},
+    {"name": "RMF FM", "frequency_mhz": 96.0},
+    {"name": "RMF MAXX Kraków", "frequency_mhz": 96.7},
+    {"name": "Polskie Radio 24", "frequency_mhz": 97.2},
+    {"name": "ESKA Kraków", "frequency_mhz": 97.7},
+    {"name": "PR3 Trójka", "frequency_mhz": 99.4},
+    {"name": "Radio FAMKA", "frequency_mhz": 100.5},
+    {"name": "Antyradio", "frequency_mhz": 101.0},
+    {"name": "Meloradio Kraków", "frequency_mhz": 101.3},
+    {"name": "PR2 Dwójka", "frequency_mhz": 102.0},
+    {"name": "Radio Pogoda", "frequency_mhz": 102.4},
+    {"name": "TOK FM", "frequency_mhz": 102.9},
+    {"name": "KISS FM Kraków", "frequency_mhz": 103.8},
+    {"name": "Radio ZET", "frequency_mhz": 104.1},
+    {"name": "Eska ROCK", "frequency_mhz": 104.9},
+    {"name": "Radio Plus Kraków", "frequency_mhz": 106.1},
+    {"name": "VOX FM", "frequency_mhz": 107.0}
+  ]
+}

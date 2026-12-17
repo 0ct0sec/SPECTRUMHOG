@@ -600,6 +600,11 @@ def _aircraft_order(app, key):
                 app.say("Watch a registration with * first", status=True)
                 return
             modes = tuple(m for m in modes if m != "watched")
+        # A filter already in use must remain escapable after the last report expires.
+        if (not radio.registration_only and mode != "military"
+                and not (app.aircraft_db and app.aircraft_db.prefixes)
+                and not any("dbFlags" in row for row in app._aircraft_rows(filtered=False))):
+            modes = tuple(m for m in modes if m != "military")
         app._aircraft_filter = modes[(modes.index(mode) + 1) % len(modes)]
         app.say("Aircraft filter: " + app._aircraft_filter, status=True)
     app._select_aircraft(app._aircraft_rows())
@@ -886,12 +891,13 @@ MAIN_ACTIONS = (
               footer=(hint("s", "sort", 8, _aircraft),)),
     ActionDef("aircraft.filter", ("f",), "Aircraft", 5, "Filter aircraft",
               lambda c: "Show all or watched registrations." if c.aircraft_radio.registration_only else
-              "Cycle all, positioned, airborne, ground and watched (when saved).", _aircraft_order, eligible=_aircraft, visible=_aircraft,
+              "Cycle all, positioned, airborne, ground, watched (if saved) and military (with DB).",
+              _aircraft_order, eligible=_aircraft, visible=_aircraft,
               footer=(hint("f", "filter", 9, _aircraft),)),
     ActionDef("aircraft.search", ("F",), "Aircraft", 5.1, "Find aircraft",
               "Find a callsign or address. Tab opens the watchlist.",
               panel("aircraft_search"), eligible=_aircraft, visible=_aircraft,
-              notes="You can also search by registration, type or squawk.",
+              notes="Search by registration, type or squawk. MIL finds military database flags.",
               footer=(hint("F", "find", 12, _aircraft),)),
     ActionDef("aircraft.history", ("H",), "Aircraft", 5.15, "Search aircraft history",
               "Find a report from the last five minutes. Enter replays the selected frame.",

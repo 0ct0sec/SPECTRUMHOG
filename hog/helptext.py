@@ -143,6 +143,7 @@ AIRCRAFT_NOTES = (
     "History shows the latest matching frame per contact and source. -TIME is the replay offset. Enter jumps there.",
     "Tab in history shows only watched reports. Press \\ in replay to return to live reception.",
     "DB marks registration and type from a local tar1090 database. These labels may be out of date.",
+    "MIL means a database flagged this ICAO address as military. Enter shows the source. Search F or H for MIL.",
     "* toggles a watch on the selected address. With no matches, type a full address and press * to watch it.",
     "Watched addresses survive restart. The l log records LIVE WATCH arrivals even during replay.",
     "Squawk 7500/7600/7700, a broadcast emergency status and IDENT are highlighted and logged as sent.",

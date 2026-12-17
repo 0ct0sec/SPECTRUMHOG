@@ -10,7 +10,7 @@ from collections import deque
 from dataclasses import dataclass, replace
 import time
 
-from .aircraft import Snapshot, SOURCE_TTL, AIRCRAFT_TTL, POSITION_TTL
+from .aircraft import Snapshot, SOURCE_TTL, AIRCRAFT_TTL, POSITION_TTL, database_flags
 from .aircraft_view import SEARCH_FIELDS, number, rows, valid_position
 
 HISTORY_SECONDS = 300.0
@@ -96,8 +96,8 @@ class SearchIndex:
                 seen = row.get("seen")
                 if not number(seen) or not 0 <= seen + elapsed <= AIRCRAFT_TTL:
                     continue
-                # A decoder description also affects eligibility for local DB labels.
-                key = (snapshot.source, *map(row.get, SEARCH_FIELDS), bool(row.get("desc")))
+                # Both the identity and explicit decoder flags can override local labels.
+                key = (snapshot.source, *map(row.get, SEARCH_FIELDS), bool(row.get("desc")), database_flags(row))
                 self._entries[key] = (frame, row)
         for key in [key for key, (frame, _) in self._entries.items() if frame.at < oldest]:
             del self._entries[key]

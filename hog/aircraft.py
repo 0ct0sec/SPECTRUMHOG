@@ -47,6 +47,14 @@ def valid_address(value):
     return isinstance(value, str) and _ADDRESS.fullmatch(value) is not None
 
 
+def database_flags(row):
+    """readsb database metadata. Zero is an explicit value, distinct from missing."""
+    flags = row.get("dbFlags")
+    if type(flags) is int and 0 <= flags <= 0xffff:
+        return flags
+    return None
+
+
 def valid_contact(value):
     """ACARS carries a registration, never manufacture an ICAO address for it."""
     return valid_address(value) or (
@@ -150,6 +158,9 @@ def normalize_snapshot(data, *, wall_time=None, monotonic=None):
         if not number(seen) or seen < 0 or seen + delay > AIRCRAFT_TTL:
             continue
         row = {"hex": address.upper(), "seen": float(seen)}
+        flags = database_flags(raw)
+        if flags is not None and not address.startswith("~"):
+            row["dbFlags"] = flags
         for key in _NUMBER_FIELDS:
             value = raw.get(key)
             if number(value):

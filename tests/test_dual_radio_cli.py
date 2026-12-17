@@ -166,12 +166,14 @@ class DualRadioLaunchTests(unittest.TestCase):
                     discovery.assert_not_called()
 
     def test_combined_keyboard_reference_does_not_discover_hardware(self):
-        with patch("hog.key_reference.markdown", return_value="# Combined keys\n") as reference, \
-                patch("hog.ac1200.find_interface") as discovery, \
+        with patch("hog.ac1200.find_interface") as discovery, \
                 patch("hog.app.App") as app, contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(main(["--keys", "aiov2-wifi"]), 0)
-        reference.assert_called_once_with("aiov2-wifi")
-        self.assertEqual(output.getvalue(), "# Combined keys\n")
+        text = output.getvalue()
+        self.assertIn("AIO v2 + AC1200 keyboard reference", text)
+        self.assertIn("`python3 -m hog --keys aiov2-wifi`", text)
+        self.assertRegex(text, r"`f` \| Filter aircraft \| .*military")
+        self.assertRegex(text, r"`F` \| Find aircraft \| .*MIL")
         discovery.assert_not_called()
         app.assert_not_called()
 

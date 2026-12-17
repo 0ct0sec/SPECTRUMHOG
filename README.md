@@ -190,6 +190,11 @@ that address. Next time it turns up, check `l` for `LIVE WATCH`.
 Already gone? Press `H` to search the last five minutes across the sources
 you used. Enter jumps to the matching recording. Press `\` to return to live.
 
+Press `f` until you see `military` to show reports with a **MIL** database
+flag. You can also search for `mil` in `F` or `H`. Enter on the aircraft
+shows [where the flag came from](docs/operator-manual.md#military-aircraft).
+A blank there tells you nothing about who operates it.
+
 With a GPS fix or manual receiver coordinates, the map can plot aircraft
 that report a position. In the aircraft view, press `L` to listen to
 airband AM. Esc returns to the selected aircraft source.
@@ -511,8 +516,8 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | ADSB | `L` | Listen to airband | Listen to AM. Esc resumes aircraft decoding. |
 | ADSB | `m` | Show aircraft map | Switch between the aircraft map and telemetry list. |
 | ADSB | `s` | Sort aircraft | Cycle address, age, altitude, range or signal order. |
-| ADSB | `f` | Filter aircraft | Cycle all, positioned, airborne, ground and watched (when saved). |
-| ADSB | `F` | Find aircraft | Find a callsign or address. Tab opens the watchlist. You can also search by registration, type or squawk. |
+| ADSB | `f` | Filter aircraft | Cycle all, positioned, airborne, ground, watched (if saved) and military (with DB). |
+| ADSB | `F` | Find aircraft | Find a callsign or address. Tab opens the watchlist. Search by registration, type or squawk. MIL finds military database flags. |
 | ADSB | `H` | Search aircraft history | Find a report from the last five minutes. Enter replays the selected frame. |
 | ADSB, aircraft, aircraft_search | `*` | Watch or unwatch aircraft | Save or remove this address. The log shows live arrivals. |
 | ADSB, aircraft | `M` | Mute aircraft cues | Toggle arrival/departure callouts; shares the audio mute and volume. |

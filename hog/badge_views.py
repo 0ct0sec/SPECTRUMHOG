@@ -1028,16 +1028,17 @@ class BadgeHead:
 
     # ............................................................ aircraft
     @staticmethod
-    def _aircraft_line(row, address_width=6, registration_only=True) -> str:
+    def _aircraft_line(row, address_width=6, registration_only=True, age_width=4) -> str:
         if registration_only and row.get("type") == "acars":
             return aircraft_view.acars_line(row, TEXT_COLUMNS - 1)
         altitude = aircraft_view.column_value(row, aircraft_view.altitude_key(row), 6, "%.0f")
         if altitude != "--" and len(altitude) < 7:
             altitude += aircraft_view.trend(row)
-        return "%-*s %-8s %7s %5s %6s %3s %4s" % (
-            address_width, aircraft_view.value(row, "hex").lstrip("@").upper(), aircraft_view.value(row, "flight")[:8], altitude,
+        return "%-*s %-8s %7s %5s %6s %3s %*s" % (
+            address_width, aircraft_view.value(row, "hex").upper(), aircraft_view.value(row, "flight")[:8], altitude,
             aircraft_view.column_value(row, "gs", 5, "%.0f"), aircraft_view.column_value(row, "_range_nm", 6, "%.1f"),
-            aircraft_view.column_value(row, "_bearing_deg", 3, "%.0f"), aircraft_view.column_value(row, "_age", 4, "%.0f"))
+            aircraft_view.column_value(row, "_bearing_deg", 3, "%.0f"),
+            age_width, aircraft_view.column_value(row, "_age", age_width, "%.0f"))
 
     def _draw_aircraft(self, c, snap, now):
         rows = self.aircraft_rows(snap)
@@ -1069,12 +1070,13 @@ class BadgeHead:
             c.text(IN_X + 1, y, fit("! %s %s: %s" % (kind.upper(), aircraft_view.value(row, "hex").upper(), reason),
                                     IN_W - 2))
             y += LIST_PITCH
-        # A non-ICAO address needs all six digits after its leading tilde.
-        address_width = max(6, max(len(address.lstrip("@")) for address in addresses))
+        # Three digits cover the longest scan window (900 s), leaving room for @ and a full registration.
+        address_width = max(6, max(map(len, addresses)))
+        age_width = 3 if address_width == 8 else 4
+        label = "ID" if any(a.startswith(("@", "~")) for a in addresses) else "ICAO"
         header = (aircraft_view.acars_line(width=TEXT_COLUMNS - 1) if registration_only else
-                  "%-*s %-8s %7s %5s %6s %3s %4s" % (
-                      address_width, "ID" if address_width == 7 or any(a.startswith("@") for a in addresses) else "ICAO",
-                      "CALLSIGN", "ALT ft", "GS kt", "RNG NM", "BRG", "AGE"))
+                  "%-*s %-8s %7s %5s %6s %3s %*s" % (
+                      address_width, label, "CALLSIGN", "ALT ft", "GS kt", "RNG NM", "BRG", age_width, "AGE"))
         c.text(IN_X + 1 + CELL_W, y, header)
         y += LIST_PITCH + 1
         visible = (IN_B - LIST_PITCH - y) // LIST_PITCH
@@ -1088,7 +1090,7 @@ class BadgeHead:
             line_y = y + offset * LIST_PITCH
             chosen = self.list_scroll + offset == index
             c.text(IN_X + 1, line_y, (">" if chosen else "!" if aircraft_view.alert(row) else " ")
-                   + fit(self._aircraft_line(row, address_width, registration_only), IN_W - CELL_W - 2))
+                   + fit(self._aircraft_line(row, address_width, registration_only, age_width), IN_W - CELL_W - 2))
             if chosen:
                 c.invert(IN_X, line_y - 1, IN_W, LIST_PITCH)
         c.text(IN_X + 1, IN_B - CELL_H, fit("%d/%d | %d messages%s" % (

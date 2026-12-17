@@ -766,10 +766,13 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         show_flags = any(aircraft_view.military_source(row) for row in shown)
         age_width = 3 if show_flags else 4
         header = " CALLSIGN ICAO    ALT ft AGE  DB" if show_flags else "CALLSIGN  ICAO     ALT ft AGE s"
+        if any(row["hex"].startswith(("@", "~")) for row in shown):
+            header = header.replace("ICAO", "ID  ")
         scr.put(sx, y + 1, header, theme.DIM, maxw=sidebar)
         for i, row in enumerate(shown):
             chosen = row["hex"] == selected
-            line = "%s%-8s%s%-7s %6s %*s" % (
+            # Only ACARS needs the eighth cell, and it has no altitude.
+            line = "%s%-8s%s%-8s%6s %*s" % (
                 ">" if chosen else " ", aircraft_view.value(row, "flight")[:8],
                 "*" if row["hex"] in watched else " ", row["hex"],
                 aircraft_view.column_value(row, aircraft_view.altitude_key(row), 6, "%.0f"),

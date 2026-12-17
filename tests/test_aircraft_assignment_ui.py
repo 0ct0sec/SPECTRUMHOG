@@ -71,6 +71,15 @@ class AssignmentUITests(unittest.TestCase):
         self.assertTrue(self.s.aircraft_listen)
         self.assertEqual(self.s.aircraft_comms_mhz, 123.25)
 
+    def test_badge_opening_airband_first_keeps_manual_dial_and_reports_mismatch(self):
+        self.press("ENTER")
+        self.app.engine.post("aircraft_listen", True)
+        self.press("L")
+        self.assertIn("Airband already open", self.app.toast)
+        self.assertEqual(self.s.aircraft_comms_mhz, 121.5)
+        self.press("RIGHT")
+        self.assertEqual(self.s.aircraft_comms_mhz, 121.525)
+
     def test_replay_is_informational_and_stale_assignment_cannot_tune(self):
         self.app._aircraft_replay_at = 100
         self.clock.return_value = 101
@@ -107,9 +116,75 @@ class AssignmentUITests(unittest.TestCase):
         self.assertTrue(self.s.aircraft_listen)
         self.assertEqual(self.s.aircraft_comms_mhz, 126.525)
 
+    def test_scrolling_and_buffered_keys_cannot_arm_an_unseen_channel(self):
+        self.press("ENTER")
+        row = dict(self.s.aircraft_snapshot.aircraft[0], voice_channel=126.525)
+        self.s.aircraft_snapshot = replace(self.s.aircraft_snapshot, aircraft=(row,))
+        self.press("END", "L")
+        self.assertFalse(self.s.aircraft_listen)
+        self.press("L")
+        self.assertFalse(self.s.aircraft_listen)
+        self.assertIn("CPDLC voice 126.525", self.press("HOME"))
+        self.press("L")
+        self.assertTrue(self.s.aircraft_listen)
+        self.assertEqual(self.s.aircraft_comms_mhz, 126.525)
+
     def test_source_change_after_draw_invalidates_listen_target(self):
         self.press("ENTER")
         self.app.engine._apply("aircraft_source", ("acars",))
         self.press("L")
         self.assertFalse(self.s.aircraft_listen)
         self.assertEqual(self.s.aircraft_comms_mhz, 121.5)
+
+    def test_interrupted_stream_cannot_tune_before_next_document(self):
+        original = self.s.aircraft_snapshot
+        for cmd in ("paused", "aircraft_listen"):
+            with self.subTest(cmd=cmd):
+                self.s.aircraft_snapshot = original
+                self.press("ENTER")
+                self.app.engine._apply(cmd, (True,))
+                self.app.engine._apply(cmd, (False,))
+                text = self.press("L")
+                self.assertFalse(self.s.aircraft_listen)
+                self.assertEqual(self.s.aircraft_comms_mhz, 121.5)
+                self.assertIn("LAST HEARD", text)
+                self.assertNotIn("L listen", text)
+                self.press("ESC")
+
+    def test_reassignment_while_releasing_audio_keeps_telemetry_open(self):
+        self.press("ENTER")
+
+        def reassign(wait=False):
+            if not wait:
+                return True
+            row = dict(self.s.aircraft_snapshot.aircraft[0], voice_channel=126.525)
+            self.s.aircraft_snapshot = replace(self.s.aircraft_snapshot, aircraft=(row,))
+            return True
+
+        self.app._aircraft_audio.cancel.side_effect = reassign
+        text = self.press("L")
+        self.assertIn("CPDLC voice 126.525", text)
+        self.assertFalse(self.s.aircraft_listen)
+        self.assertEqual(self.s.aircraft_comms_mhz, 121.5)
+
+    def test_queued_tune_rechecks_channel_stream_and_age_at_handover(self):
+        original = self.s.aircraft_snapshot
+        row = dict(original.aircraft[0], voice_channel=126.525)
+        for change in (dict(aircraft=(row,)), dict(decoder_started_at=99),
+                       dict(aircraft=(original.aircraft[1],)), dict(updated_at=94)):
+            with self.subTest(change=change):
+                self.s.aircraft_snapshot = original
+                self.press("ENTER")
+                self.app.handle_key("L")
+                self.app.handle_key("RIGHT")
+                self.app.panel.handle_mouse(65, 1, 1, True)
+                self.app.handle_key("f")
+                self.s.aircraft_snapshot = replace(original, **change)
+                self.app.engine._drain_cmds()
+                self.app.handle_key("UP")
+                self.app.draw()
+                self.assertIsNone(self.app.tune_entry)
+                self.assertFalse(self.s.aircraft_listen)
+                self.assertEqual(self.s.aircraft_comms_mhz, 121.5)
+                self.assertEqual(self.app.overlay_kind, "aircraft")
+                self.press("ESC")

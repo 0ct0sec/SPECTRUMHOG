@@ -157,9 +157,7 @@ def snapshot(app, *, owner="main"):
         mode = app._input_mode()
         return Snapshot.from_state(
             app.state, mode=mode, owner=owner, width=app.scr.w,
-            aircraft_source=app._aircraft_view_source(owner=owner),
-            mixed_traffic=(app._aircraft_replay_at is None and app.state.aircraft_retained is not None
-                           and not app._registration_only()),
+            **app._aircraft_controls(owner=owner),
             search_history=owner == "aircraft_search" and panel is not None and panel.history,
             spectrum_style=app.spectrum_style, labels=app.show_labels,
             map_mode=app._aircraft_map_mode, altitude_colours=app._aircraft_altitude_colours,
@@ -1875,13 +1873,13 @@ def mode_keys(profile_key, mode, *, wifi_enabled=False, receiver_profiles=(), pr
 
 
 def context_keys(profile_key, mode, *, spectrum_style="flat", show_spectrum=True,
-                 airband=False, aircraft_source="1090", map_mode=False, width=124, paused=False,
+                 airband=False, aircraft_source="1090", mixed_traffic=False, map_mode=False, width=124, paused=False,
                  muted=False, ble_hop=True, continuous=False, recording=False, wifi_enabled=False,
                  receiver_profiles=(), profile=None, wifi_view="networks", survey_channel=0):
     context = Snapshot(profile=profile if profile is not None else _profile(profile_key), mode=mode,
                        owner="airband" if mode == "ADSB" and airband else "vtx" if mode == "VTX" else "main",
                        spectrum_style=spectrum_style, show_spectrum=show_spectrum, map_mode=map_mode,
-                       aircraft_source=aircraft_source,
+                       aircraft_source=aircraft_source, mixed_traffic=mixed_traffic,
                        width=width, paused=paused, muted=muted, ble_hop=ble_hop,
                        continuous=continuous, recording=recording, wifi_enabled=wifi_enabled,
                        receiver_profiles=receiver_profiles, wifi_view=wifi_view,

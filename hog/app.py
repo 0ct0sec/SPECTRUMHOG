@@ -23,6 +23,7 @@ import numpy as np
 from . import VERSION
 from . import actions, activity, aircraft, aircraft_alerts, aircraft_audio, aircraft_history, aircraft_map, aircraft_map_data, aircraft_sources, aircraft_stats, aircraft_view, audiorec, badge_link, carriers, gps, helptext, listen_channels, logo, measure, navigation, power, panels, spectrum_view, tetra, theme, ui_controls, video, widgets
 from .ac1200 import busy_summary, covered_channels
+from .aircraft_voice import ListenTarget
 from .aircraft_watch import Watchlist
 from .bluetooth import quiet_seconds as bluetooth_quiet_seconds
 from .wifi_monitor import bad_checksum_text
@@ -985,7 +986,8 @@ class App(WorkspaceViews):
             return
         self._workspace_pointer = None
         if self.panel is not None:
-            if kind == "help" or (kind == "feature_search" and self.panel.kind == "features"):
+            if (kind == "help" or (kind == "feature_search" and self.panel.kind == "features")
+                    or (kind == "airband" and self.panel.kind == "aircraft")):
                 candidate.parent = self.panel
             else:
                 self.panel.close("replace")
@@ -997,14 +999,14 @@ class App(WorkspaceViews):
         # pending mode acknowledgements. Capture every label from one snapshot.
         with self.lock:
             s = actions.Snapshot.from_state(self.state, spectrum_style=self.spectrum_style,
-                                           aircraft_source=self._aircraft_view_source(),
+                                           **self._aircraft_controls(),
                                            labels=self.show_labels, map_mode=self._aircraft_map_mode,
                                            altitude_colours=self._aircraft_altitude_colours,
                                            coverage=self._aircraft_coverage)
         hf_bypass = aio_direct_sampling(s.mode, s.centre_mhz, s.radio_caps)
         signature = (s.profile.key, s.mode, s.band, s.paused, s.muted, s.peak_hold, s.recording, s.denoise,
                      s.continuous, s.gain is None, s.bandwidth, hf_bypass, s.ble_hop, s.spectrum_style,
-                     s.labels, s.aircraft_source, s.map_mode, s.altitude_colours, s.coverage, s.wifi_enabled,
+                     s.labels, s.aircraft_source, s.mixed_traffic, s.map_mode, s.altitude_colours, s.coverage, s.wifi_enabled,
                      bool(s.survey_channel), s.trigger_db is not None)
         if signature != self._feature_signature:
             self._feature_catalogue = navigation.feature_groups(
@@ -1672,6 +1674,15 @@ class App(WorkspaceViews):
         retained = self.state.aircraft_retained if self._aircraft_replay_at is None else None
         return aircraft_sources.registration_only(self._aircraft_view_source(), retained)
 
+    def _aircraft_controls(self, live=None, retained=None, *, owner="main"):
+        """Dispatch, menu and key hints share the displayed source and its map eligibility."""
+        if live is None:
+            live, retained = self.state.aircraft_source, self.state.aircraft_retained
+        source = self._aircraft_view_source(live, owner=owner)
+        mixed = (self._aircraft_replay_at is None and aircraft_sources.SOURCES[source].registration_only
+                 and not aircraft_sources.registration_only(source, retained))
+        return dict(aircraft_source=source, mixed_traffic=mixed)
+
     def _aircraft_ordering(self, registration_only=None):
         # Leave the operator's position-based preferences intact while
         # displaying registration-only reports, including during rewind.
@@ -1842,7 +1853,7 @@ class App(WorkspaceViews):
         self.overlay.width = min(self.scr.w - 4, 82)
         star = "*" if self._aircraft_detail in self.aircraft_watch.addresses else ""
         status = self._aircraft_status_label()
-        if row and row.get("_retained"):
+        if row and row.get("_retained") and status in ("LIVE", "WAITING", "STALE"):
             status = "LAST HEARD"
         self.overlay.title = "AIRCRAFT %s%s | %s" % (star, self._aircraft_detail.upper(), status)
         replay_lines = []
@@ -1854,11 +1865,11 @@ class App(WorkspaceViews):
                     "recorded telemetry" if frame.available else "reception gap; cached telemetry")
             ], self.overlay.width - 4) + [""]
         voice = []
-        self.panel.displayed_voice_channel = None
+        self.panel.voice_target = None
         if row and "voice_channel" in row:
             voice.append("CPDLC voice %.3f  %.0f s ago" % (row["voice_channel"], row["_voice_age"]))
             if status == "LIVE":
-                self.panel.displayed_voice_channel = row["voice_channel"]
+                self.panel.voice_target = ListenTarget(row["hex"], row["voice_channel"], row["_voice_session"])
                 voice.append("L listen %s AM" % airband_text(row["_voice_mhz"]))
         self.overlay.lines = replay_lines + voice + aircraft_view.detail_lines(row, self.overlay.width - 4)
 
@@ -2076,14 +2087,17 @@ class App(WorkspaceViews):
             self._draw_aircraft_timeline(x + 1, y + h - 1, w - 2, now)
             return
         show_flags = not registration_only and any(aircraft_view.military_source(row) for row in rows)
-        table_width = w - 2 - (4 if show_flags else 0)
+        # A registration can use all seven characters after its @. Reserve
+        # that extra column before choosing the layout and placing watch stars.
+        address_width = 8 if not registration_only and any(len(row["hex"]) == 8 for row in rows) else 7
+        table_width = w - 2 - (4 if show_flags else 0) - (address_width - 7)
         header = aircraft_view.table_header(table_width, receiver=receiver is not None)
         if show_flags:
             header += " DB"
         if registration_only:
             header = aircraft_view.acars_line(width=w - 2)
-        elif radio.label in ("Glider", "P3I") or any(r["hex"].startswith("@") for r in rows):
-            header = header.replace("ICAO", "ID  ")
+        elif radio.label in ("Glider", "P3I") or any(r["hex"].startswith(("@", "~")) for r in rows):
+            header = "ID".ljust(address_width) + header[7:]
         self.scr.put(x + 1, y + 2, header, theme.LABEL, maxw=w - 2)
         visible = max(1, h - 4)
         index = next((i for i, row in enumerate(rows) if row["hex"] == self._aircraft_selected), 0)
@@ -2113,12 +2127,13 @@ class App(WorkspaceViews):
                 self.scr.fill(x + 1, y + 3 + i, w - 2, 1, " ", fg, bg)
                 self.scr.put(x, y + 3 + i, ">", fg, bg, True)
             text = (aircraft_view.acars_line(row, w - 2) if registration_only else
-                    aircraft_view.table_row(row, table_width, receiver=receiver is not None))
+                    aircraft_view.table_row(row, table_width, receiver=receiver is not None,
+                                            address_width=address_width))
             if show_flags and aircraft_view.military_source(row):
                 text += " MIL"
             self.scr.put(x + 1, y + 3 + i, text, fg, bg, maxw=w - 2)
             if row["hex"] in watched:
-                self.scr.put(x + 8, y + 3 + i, "*", fg, bg, True)
+                self.scr.put(x + 1 + address_width, y + 3 + i, "*", fg, bg, True)
         sort_label = "reg" if registration_only and sort == "address" else sort
         footer = "s:%s f:%s" % (sort_label, filter_mode)
         if rows and len(rows) > visible:
@@ -2746,7 +2761,7 @@ class App(WorkspaceViews):
             keys = ui_controls.context_keys(
                 profile.key, mode, spectrum_style=self.spectrum_style, show_spectrum=show_spectrum,
                 airband=self.overlay is not None and self.overlay_kind == "airband",
-                aircraft_source=self._aircraft_view_source(aircraft_source, owner=self.overlay_kind),
+                **self._aircraft_controls(aircraft_source, aircraft_retained, owner=self.overlay_kind),
                 map_mode=self._aircraft_map_mode, width=scr.w, paused=paused,
                 muted=fm_muted, ble_hop=ble_hop, continuous=continuous, recording=recording,
                 wifi_enabled=wifi_enabled, receiver_profiles=receiver_profiles, profile=profile,

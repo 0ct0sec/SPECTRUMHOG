@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from hog import aircraft_sources as sources, user_config
+from hog import actions, aircraft, aircraft_sources as sources, user_config
 from hog.__main__ import main
 from hog.app import App
 from hog.engine import State, configure_start
@@ -78,6 +78,32 @@ class ScanPickerTests(unittest.TestCase):
         self.app.engine._drain_cmds()
         self.assertEqual(self.app.state.aircraft_dwell_s, 0)
         self.assertEqual(self.launch(), ("vdl2", 0, 136.8))
+
+    def test_acars_map_controls_follow_retained_addresses_and_replay(self):
+        app, s = self.app, self.app.state
+        app.scr.resize((124, 27))
+        s.connected = True
+        s.aircraft_receiver = (50, 20)
+        fix = dict(hex="ABC123", seen=0, lat=50.1, lon=20.1, seen_pos=0)
+        s.aircraft_snapshot = aircraft.Snapshot((fix,), 1, 100, 100, 1000, 90)
+
+        def check_map(expected):
+            app.draw()
+            keys = {a.key for _, group in app._feature_groups() for a in group}
+            self.assertEqual("m" in keys, expected)
+            self.assertEqual("m list" in app.scr.dump_text().splitlines()[-1], expected)
+            self.assertEqual(actions.resolve(actions.snapshot(app), "m") is not None, expected)
+
+        with patch("time.monotonic", return_value=100) as clock:
+            app.engine._apply("aircraft_source", ("acars",))
+            s.aircraft_snapshot = aircraft.Snapshot((), 0, 100, 100, 1000, 100, "acars")
+            check_map(True)
+            app._aircraft_replay_at = 100
+            check_map(False)
+            app._aircraft_replay_at = None
+            check_map(True)
+            clock.return_value = 161
+            check_map(False)
 
     def test_scan_can_skip_missing_preset_and_still_run_if_save_fails(self):
         self.app.headless = False

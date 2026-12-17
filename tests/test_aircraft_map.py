@@ -17,6 +17,20 @@ from hog.screen import Screen
 
 
 class MapGeometryTests(unittest.TestCase):
+    def test_sidebar_keeps_full_registration_and_three_digit_age_beside_db_flags(self):
+        scr = Screen(out=io.StringIO())
+        self.addCleanup(scr.out.close)
+        scr.resize((92, 18))
+        rows = [dict(hex="@SP-XYZA", flight="TEST1234", _age=899),
+                dict(hex="ABC123", dbFlags=1, _age=101)]
+        aircraft_map.draw(scr, 0, 0, 92, 18, receiver=None, rows=rows,
+                          selected="@SP-XYZA", watched={"@SP-XYZA"})
+        header, acars, icao = ("".join(cell[0] for cell in line[-32:]) for line in scr.cells[1:4])
+        self.assertIn(" ID ", header)
+        self.assertIn("*@SP-XYZA", acars)
+        self.assertEqual(acars.index("899"), header.index("AGE"))
+        self.assertEqual(icao.index("101 MIL"), header.index("AGE"))
+
     def test_sidebar_keeps_age_aligned_when_decoder_altitude_exceeds_its_column(self):
         for width in (92, 124):
             for altitude, expected in ((33000, "33000"), ("ground", "ground"),

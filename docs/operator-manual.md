@@ -1222,6 +1222,8 @@ preset. Each preset uses one continuous I/Q stream. Channels inside its
 passband run together. Switching sources stops the previous decoder.
 The same address gets one row across presets. ACARS registrations match
 other registrations only. A shared callsign alone never joins two aircraft.
+In a mixed list, `@ABC123` is a registration and `ABC123` is a transponder
+address. The terminal and badge keep the `@` so you can tell them apart.
 
 On a held source, a contact and its position each expire after 60 seconds.
 **Scan all** adds seven dwell times to that window, even if some presets
@@ -1233,6 +1235,8 @@ are unavailable. At 10 seconds per preset the map keeps the last fix for
 it count from the fix. The list age counts from the last message. A new
 message without coordinates can update the row while the marker stays put.
 Retuning restarts neither clock. A new fix moves the marker.
+Increasing the dwell extends the window for reports and fixes still on
+screen. Anything that already expired stays gone.
 
 Message counts and rates follow the current decoder. Retained contacts
 cannot trigger alerts or tune a voice assignment. Use `[` to review
@@ -1369,15 +1373,17 @@ listening channel and plays AM audio through the same `aplay` output as the
 other audio modes. Cached aircraft keep aging while the listening panel is
 open, and the rewind history records a reception gap. Esc or `L` closes
 the panel and restarts the selected decoder from a fresh stream.
-Aircraft reappear as new messages arrive.
+After listening or pausing, telemetry says **LAST HEARD** for a cached
+contact until the decoder hears it again or the report expires.
 
 **When a controller assigns a voice channel**, the VDL2 view can show
 **Voice** beside an aircraft address. Select that aircraft to see the
 channel, press Enter to check its age, then **`L` in telemetry** to listen.
 For example, channel 127.835 tunes the AM carrier at 127.833333 MHz.
-If the assignment changes between the last screen update and your
-keypress, Hog stays in telemetry. Check the new channel and press `L`
-again to listen.
+If the assignment changes before the tuner switches, Hog stays in
+telemetry and leaves the AM dial alone. Press Home if you've scrolled
+down, check the new channel and press `L` again to listen. A pause or
+stream restart clears the assignment.
 From the main list or map, `L` keeps your own listening frequency.
 
 Hog accepts immediate [CPDLC CONTACT and MONITOR instructions, UM117 and

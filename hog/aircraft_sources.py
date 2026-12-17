@@ -302,6 +302,9 @@ class TrafficDecoder(aircraft.IQDecoder):
         if len(self._assignments) >= 1024:
             self._assignments.pop(next(iter(self._assignments)))
         self._assignments[address] = channel, time.monotonic()
+        if address in self._tracks:
+            # Do not keep offering the previous channel for half a second.
+            self._snapshot = None
 
     def consume(self, line):
         row = report(self.source, line, on_assignment=self._assign_voice)

@@ -591,6 +591,25 @@ class AircraftViewTests(unittest.TestCase):
         head.key(bp.BUTTON_B)
         self.assertIn("map", keys(head.frame()))
 
+    def test_mixed_list_prevents_registration_collisions_and_leaves_room_for_age(self):
+        state, _, head = self.aircraft()
+        registrations = tuple(dict(hex="@" + reg, r=reg, type="acars", seen=0)
+                              for reg in ("ABC123", "SP-XYZA"))
+        prior = aircraft.Snapshot(registrations, updated_at=100, source="acars")
+        state.aircraft_retained = aircraft.traffic_picture(None, prior, 100, retiring=True, scan_period=840)
+        state.aircraft_snapshot = aircraft.Snapshot((dict(hex="ABC123", seen=0),), 1, 999, 999, 1000)
+        with mock.patch("time.monotonic", return_value=999):
+            picture = head.frame()
+        first = bv.IN_Y + 2 + bv.LIST_PITCH
+        x = bv.IN_X + 1 + bc.CELL_W
+        age = find(picture, "AGE", bv.IN_Y + 1)
+        self.assertGreater(age, x)
+        self.assertEqual(read(picture, x, bv.IN_Y + 1, 2), "ID")
+        for i, address in enumerate(("@ABC123", "@SP-XYZA", "ABC123")):
+            y = first + i * bv.LIST_PITCH
+            self.assertEqual(read(picture, x, y, 8, inverse=i == 0), address.ljust(8))
+            self.assertEqual(read(picture, age, y, 3, inverse=i == 0), "899" if i < 2 else "  0")
+
     def test_aircraft_scan_shows_the_configured_dwell_on_the_badge(self):
         state, _, head = self.aircraft()
         state.aircraft_dwell_s = 120

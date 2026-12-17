@@ -1300,7 +1300,7 @@ class Engine(threading.Thread):
                 with self.lock:
                     s.aircraft_dwell_s = dwell
                     s.aircraft_dwell_until = 0.0
-                    if s.aircraft_retained and name == s.aircraft_source:
+                    if s.aircraft_retained or dwell:
                         self._retain_aircraft()
                 return self._switch_aircraft_source(name)
             if cmd in ("aircraft_listen", "aircraft_comms", "aircraft_comms_step",
@@ -1326,11 +1326,18 @@ class Engine(threading.Thread):
                 listen = (not s.aircraft_listen) if not args else bool(args[0])
                 if listen == s.aircraft_listen:
                     return False
+                carrier = None
+                if listen and len(args) > 1:
+                    # Check the displayed assignment after earlier queued commands.
+                    # Reject it without touching either the stream or the AM dial.
+                    carrier = args[1].live_carrier(s)
+                    if carrier is None:
+                        return False
                 if not listen:
                     self._cancel_airband_replay()
                 # Either direction is an acquisition gap: readsb must not join
                 # two RF timelines, and audio DSP must not bridge a retune.
-                self._stop_streams()
+                self._stop_streams(keep_aircraft=listen)
                 with self.lock:
                     # Retrying this receiver/audio path resolves its own
                     # failure state. A capture-save or rejected control
@@ -1348,6 +1355,8 @@ class Engine(threading.Thread):
                     s.voice_squelch_open = False
                     s.aircraft_error = ""
                     if listen:
+                        if carrier is not None:
+                            s.aircraft_comms_mhz = tuned_mhz(carrier, s.profile)
                         s.fm_status = "Starting airband audio"
                         s.aircraft_status = airband_listening_status(s.aircraft_comms_mhz, s.aircraft_source)
                     else:
@@ -2503,13 +2512,15 @@ class Engine(threading.Thread):
         return False
 
     # ------------------------------------------------------------ modes
-    def _stop_streams(self):
+    def _stop_streams(self, *, keep_aircraft=None):
         # Invalidate an in-flight sweep even if queued commands restore the
         # same settings, e.g. pause/resume or changing gain and changing back.
         self._airband_scan_generation += 1
         self._rf_gain_pending = None
         self._stop_fm()
-        self._stop_aircraft()
+        if keep_aircraft is None:
+            keep_aircraft = self.state.aircraft_listen
+        self._stop_aircraft(keep_snapshot=keep_aircraft)
         self._stop_tetra()
 
     # ------------------------------------------------------------ automatic RF
@@ -2710,11 +2721,17 @@ class Engine(threading.Thread):
                 # commands drained during the read can report a newer error.
                 s.error = ""
 
-    def _stop_aircraft(self):
+    def _stop_aircraft(self, *, keep_snapshot=False):
         """End decoding at an I/Q discontinuity; never join unrelated frames."""
-        if self.state.aircraft_dwell_until:
+        s = self.state
+        if s.aircraft_dwell_until or s.aircraft_snapshot is not None:
             with self.lock:
-                self.state.aircraft_dwell_until = 0.0
+                s.aircraft_dwell_until = 0.0
+                # Airband may display the last document while listening.
+                # Retire it before resuming so it cannot become live again.
+                if s.aircraft_snapshot is not None and not keep_snapshot:
+                    self._retain_aircraft()
+                    s.aircraft_snapshot = None
         decoder, self._aircraft_decoder = self._aircraft_decoder, None
         active, self._aircraft_streaming = self._aircraft_streaming, False
         if decoder is not None:
@@ -2745,10 +2762,8 @@ class Engine(threading.Thread):
             if s.error in (s.aircraft_error, self._aircraft_acquisition_error):
                 s.error = ""
             self._aircraft_acquisition_error = s.aircraft_error = ""
-            self._retain_aircraft()
             s.aircraft_source = name
             s.centre_mhz = source.mhz
-            s.aircraft_snapshot = None
             s.aircraft_status = "Starting " + source.program
         return True
 
@@ -2782,9 +2797,6 @@ class Engine(threading.Thread):
 
         self._stop_aircraft()
         with self.lock:
-            if s.aircraft_snapshot is not None:
-                self._retain_aircraft()
-            s.aircraft_snapshot = None
             if waiting_for_fix:
                 s.aircraft_status = "Glider needs GPS or manual RX coordinates"
             elif self._aircraft_failed_sources:

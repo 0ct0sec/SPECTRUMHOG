@@ -66,6 +66,7 @@ class AircraftEngineTests(unittest.TestCase):
     @patch("hog.engine.aircraft_sources.TrafficDecoder")
     def test_glider_follows_fresh_gps_or_manual_reference_and_uses_its_own_rate(self, factory):
         engine = self.engine()
+        factory.return_value.snapshot.return_value = aircraft.Snapshot(source="glider")
         engine._apply("aircraft_source", ("glider",))
         iq = bytes(2 * aircraft.BLOCK_SAMPLES)
         engine.radio.read_stream.return_value = Capture(aircraft.BLOCK_SAMPLES, 1000000, 868.3, iq)

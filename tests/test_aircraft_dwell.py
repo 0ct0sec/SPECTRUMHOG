@@ -138,6 +138,42 @@ class AircraftDwellTests(unittest.TestCase):
         row, = aircraft_view.rows(picture, 166)
         self.assertEqual((row["lon"], row["_position_age"]), (22, 61))
 
+    def test_longer_dwell_cannot_revive_expired_reports_or_fixes(self):
+        e, s = self.engine, self.state
+        s.aircraft_snapshot = aircraft.Snapshot((
+            dict(hex="ABC100", seen=59),
+            dict(hex="ABC101", seen=1, lat=50, lon=20, seen_pos=59),
+            dict(hex="ABC102", seen=0, lat=51, lon=21, seen_pos=1),
+        ), updated_at=100)
+        e._apply("aircraft_source", ("vdl2",))
+        self.clock.return_value = 102
+        e._apply("aircraft_source", ("all", 10))
+        first, second = s.aircraft_retained.aircraft
+        self.assertEqual((first["hex"], first["seen"]), ("ABC101", 3))
+        self.assertNotIn("lat", first)
+        self.assertEqual((second["hex"], second["seen_pos"]), ("ABC102", 3))
+        self.clock.return_value = 230
+        e._apply("aircraft_source", ("all", 30))
+        last, = s.aircraft_retained.aircraft
+        self.assertEqual((last["hex"], last["seen"]), ("ABC102", 130))
+        self.assertNotIn("lat", last)
+
+    def test_enabling_scan_caches_only_still_visible_parts_of_current_document(self):
+        e, s = self.engine, self.state
+        s.aircraft_snapshot = aircraft.Snapshot((
+            dict(hex="ABC100", seen=59),
+            dict(hex="ABC101", seen=1, lat=50, lon=20, seen_pos=59),
+        ), updated_at=100)
+        self.clock.return_value = 102
+        e._apply("aircraft_source", ("all", 10))
+        e._apply("paused", (True,))
+        self.clock.return_value = 163
+        e._apply("paused", (False,))
+        e._aircraft_once()
+        row, = s.aircraft_retained.aircraft
+        self.assertEqual(row["hex"], "ABC101")
+        self.assertNotIn("lat", row)
+
     def test_visit_every_preset_in_order_from_first_good_block_and_wrap(self):
         e, s = self.engine, self.state
         s.aircraft_receiver = (50.0, 20.0)

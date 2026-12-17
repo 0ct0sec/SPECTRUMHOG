@@ -1586,6 +1586,14 @@ class AircraftPanel(Panel):
 
     def on_open(self):
         self.app._aircraft_detail = self.app._aircraft_selected
+        self.listen_target = None
+
+    def draw(self):
+        super().draw()
+        # A refresh can run between buffered keys without painting anything.
+        # Only arm a channel the operator has seen on this contact.
+        if self.view.scroll == 0:
+            self.listen_target = self.voice_target
 
     def valid(self):
         return super().valid() and self.app._input_mode() == "ADSB"
@@ -1594,17 +1602,24 @@ class AircraftPanel(Panel):
         self.app._seek_aircraft(key)
         self.refresh()
 
-    def listen(self):
+    def can_listen(self):
         app = self.app
         # A dwell, expiry or replay seek can replace the displayed document.
+        if (app._aircraft_replay_at is None and self.listen_target is not None
+                and self.voice_target == self.listen_target):
+            with app.lock:
+                if self.listen_target.live_carrier(app.state) is not None:
+                    return True
         row = app._aircraft_detail_row()
-        if not row or "voice_channel" not in row or app._aircraft_status_label() != "LIVE":
+        if row and "voice_channel" in row and app._aircraft_status_label() == "LIVE":
+            app.say("New channel. Home to check before L" if self.view.scroll else "New channel. Check before L")
+        else:
             app.say("No live assignment. Esc then L for AM")
-            return
-        if row["voice_channel"] != self.displayed_voice_channel:
-            app.say("New channel. Check before L")
-            return
-        app.open_overlay("airband", row["_voice_mhz"])
+        return False
+
+    def listen(self):
+        if self.can_listen():
+            self.app.open_overlay("airband")
 
     def select_aircraft(self, key):
         app = self.app
@@ -1681,11 +1696,10 @@ class VideoPanel(Panel):
 class AirbandPanel(Panel):
     kind = "airband"
     invalidates_on_change = True
-    renderer = "_refresh_airband_overlay"
 
     def __init__(self, app, **options):
         super().__init__(app, **options)
-        self.initial_mhz = options.get("mhz")
+        self.listen_ack = None
         self.view = airband_view.AirbandOverlay()
         self.painted = {}
 
@@ -1700,13 +1714,15 @@ class AirbandPanel(Panel):
         if not app._aircraft_audio.cancel(wait=True):
             app.say("Aircraft sound output still closing; press L to retry")
             return False
-        return True
+        # Releasing the sound output can take up to a second.
+        return app.overlay_kind != "aircraft" or app.panel.can_listen()
 
     def on_open(self):
         app = self.app
-        if self.initial_mhz is not None:
-            app.engine.post("aircraft_comms", self.initial_mhz)
-        app.engine.post("aircraft_listen", True)
+        if self.parent is not None:
+            self.listen_ack = app.engine.post("aircraft_listen", True, self.parent.listen_target)
+        else:
+            app.engine.post("aircraft_listen", True)
         app._airband_help = False
         app._airband_saved = False
         app._airband_page = 0
@@ -1714,18 +1730,38 @@ class AirbandPanel(Panel):
         app.toast = ""
 
     def valid(self):
-        return super().valid() and (self.app.state.mode == "ADSB" or self.app._input_mode() == "ADSB")
+        if not super().valid() or (self.app.state.mode != "ADSB" and self.app._input_mode() != "ADSB"):
+            return False
+        return self.listen_ack is None or not self.listen_ack.is_set() or self.app.state.aircraft_listen
 
     def on_close(self, reason):
+        if self.parent is not None:
+            if reason == "invalid" and self.parent.valid():
+                self.app.panel = self.parent
+                self.app.say("Assignment changed. Check before L")
+                return
+            self.parent.close(reason)
         if reason in ("user", "replace"):
             self.app.engine.post("aircraft_listen", False)
 
-    def refresh_footer(self):
-        pass
+    def refresh(self):
+        if self.listen_ack is not None and self.listen_ack.is_set() and self.app.state.aircraft_listen:
+            # The badge may have opened airband first on the operator's dial.
+            if self.app.state.aircraft_comms_mhz != self.parent.listen_target.carrier:
+                self.app.say("Airband already open. Check the frequency")
+            self.parent.close("replace")
+            self.parent = self.listen_ack = None
+        self.app._refresh_airband_overlay()
+
+    def handle_key(self, key):
+        # A buffered key or wheel event must not change the dial if the
+        # engine rejects the assignment and restores the telemetry panel.
+        if self.listen_ack is None or key in ("ESC", "q", "L"):
+            return super().handle_key(key)
 
     def handle_mouse(self, btn, col, row, down):
         app = self.app
-        if not down:
+        if not down or self.listen_ack is not None:
             return
         wheel = btn & ~0b11100
         if wheel == 0:

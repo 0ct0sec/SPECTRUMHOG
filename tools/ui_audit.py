@@ -419,6 +419,8 @@ def make(kind, size):
     if prof in ("aio", "aiow"):
         s.gain_values = tuple(range(0, 500, 17))
         s.rf_gain_index, s.rf_level_dbfs, s.freq_correction_ppm = 12, -14.2, 0
+    if prof == "mt":
+        s.radio_caps = frozenset({"SNAPSHOT_ABI2"})
     if prof in ("ac", "acm") or (prof == "mt" and mode in ("WIFI", "BLE")):
         monitor = prof != "ac"
         s.device = "AC1200 on wlan1 (mt7921u)"

@@ -33,6 +33,8 @@ one; modules built for another kernel release are refused before any change.
 The state directory must survive a reboot: a session interrupted by one leaves
 the patched firmware on disk until ``stop`` restores the saved file. A
 successful start validates neither RF coverage nor any automatic route.
+A stock-only marker in the default state directory blocks driver replacement
+on hosts where a live driver swap is unsafe. Status and rollback still work.
 """
 from __future__ import annotations
 
@@ -60,6 +62,7 @@ except ImportError:  # Direct script execution.
 from hog import hci_helper
 
 DEFAULT_STATE = Path("/var/lib/spectrumhog/mediatek-session")
+STOCK_ONLY = DEFAULT_STATE / "stock-only"
 # Module names in unload order; MODULE_FILES is the load order.
 UNLOAD = ("mt7921u", "mt7921_common", "mt792x_usb", "mt792x_lib", "mt76_connac_lib", "mt76_usb", "mt76")
 SNAPSHOT_PARAMETER = Path("/sys/module/mt7921_common/parameters/iq_snapshot_only")
@@ -232,13 +235,23 @@ def iq_holders(proc_root=None):
     return sorted(holders)
 
 
+def _publish(temporary, destination):
+    """Persist the rename before proceeding to the next hardware change."""
+    temporary.replace(destination)
+    directory = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
 def _save(state_dir, state):
     temporary = state_dir / "state.json.tmp"
     with temporary.open("w") as stream:
         stream.write(json.dumps(state, indent=2, sort_keys=True) + "\n")
         stream.flush()
         os.fsync(stream.fileno())
-    temporary.replace(state_dir / "state.json")
+    _publish(temporary, state_dir / "state.json")
 
 
 def _load(state_dir):
@@ -257,10 +270,10 @@ def _install(source, destination):
     data = Path(source).read_bytes()
     with temporary.open("wb") as stream:
         stream.write(data)
+        os.fchmod(stream.fileno(), 0o644)
         stream.flush()
         os.fsync(stream.fileno())
-    os.chmod(temporary, 0o644)
-    temporary.replace(destination)
+    _publish(temporary, destination)
     return sha256(data)
 
 
@@ -285,6 +298,8 @@ def start(interface, build, state_dir, owner=None, log=lambda message: None, *, 
     monitor mode and the IQ node's owner are applied to the adapter that
     exists once the controller answers. ``--no-bluetooth`` avoids the bind.
     """
+    if STOCK_ONLY.exists():
+        raise SessionError("stock-only mode (%s) blocks driver replacement. Use --radio ac1200." % STOCK_ONLY)
     if not is_root():
         raise SessionError("start needs root (modules, firmware and interface mode)")
     build, state_dir = Path(build), Path(state_dir)
@@ -302,6 +317,9 @@ def start(interface, build, state_dir, owner=None, log=lambda message: None, *, 
     if built_for:
         raise SessionError("the build is for kernel %s and this is %s; build the driver for this kernel"
                            % (", ".join(built_for), platform.release()))
+    if (state_dir / "state.json.tmp").exists():
+        raise SessionError("unfinished session update in %s. Check status and the saved firmware before a new start"
+                           % state_dir)
     previous = _load(state_dir)
     if previous is not None and previous.get("phase") != "restored":
         raise SessionError("a session is recorded as %s in %s; run stop first" % (previous.get("phase"), state_dir))
@@ -508,6 +526,7 @@ def status(state_dir):
     """Recorded state beside what the system shows now; changes nothing."""
     state = _load(Path(state_dir))
     result = {"state_directory": str(state_dir), "recorded": state,
+              "stock_only": STOCK_ONLY.exists(), "pending_update": (Path(state_dir) / "state.json.tmp").exists(),
               "snapshot_driver_loaded": snapshot_driver_loaded(), "iq_holders": []}
     try:
         result["iq_holders"] = iq_holders()

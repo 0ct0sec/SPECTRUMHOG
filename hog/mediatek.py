@@ -14,7 +14,7 @@ and follow bits clear, cursor 0, the sequence number after the last block,
 sometimes with producer-defined bit 15 set); those are accepted after full
 coverage, a late one from an earlier generation is skipped, and nothing else
 may follow the ring. RAW80 carries two lanes of
-signed 14-bit I/Q; one selected lane is exported as CS16, without adopting
+signed 14-bit I/Q; export either lane or the pair as CS16, without adopting
 the ESP32's Q inversion.
 
 No coverage is certified by this module. A route must be separately validated
@@ -22,7 +22,7 @@ on its adapter before automatic selection is enabled; explicit ``--radio
 mediatek`` is the operator's admission of the route for one session. Levels are uncalibrated
 14-bit dBFS. Snapshot timestamps are MCU submission ticks, not an RF clock or
 a promise of continuity between captures. A saved capture is exactly one
-frozen ring (8192 samples of one lane, about 102 microseconds) as CS16; there
+frozen ring (8192 or 32768 samples per lane) as CS16; there
 is no continuous recording.
 """
 from __future__ import annotations
@@ -33,6 +33,7 @@ import fcntl
 import math
 import os
 from pathlib import Path
+from typing import Literal
 import re
 import select
 import stat
@@ -52,6 +53,8 @@ FORMAT_RAW = 0
 TUNE_RING256 = 1 << 4
 TUNE_PRIMARY_SHIFT = 8
 MAX_RING_BYTES = 262144
+LONG_SAMPLES = MAX_RING_BYTES // 8  # two complex CS16 lanes
+FFT_SIZES = (256, 512, 1024, 2048, 4096, 8192, 16384, 32768)
 RING_BYTES = (16384, 32768, 65536, 131072, 262144)
 IQB2 = struct.Struct("<IHHIIIIII")
 META = struct.Struct("<IIIII")
@@ -78,7 +81,7 @@ MEDIATEK_PROFILE = RadioProfile(
     rates={0: SAMPLE_RATE_HZ}, rx_windows=((2422, 2462), (5035, 5965)), bandwidths=(0,),
     default_band="5", tune_step=5.0, frequency_digits=3, modes=("PANO", "LIVE", "BLE", "WIFI", "VTX"),
     continuous=False, live_period_s=0.2,
-    capture_description="SPECTRUMHOG capture from AC1200 MT7921 RAW80 (one frozen snapshot, signed 14-bit "
+    capture_description="SPECTRUMHOG capture from AC1200 MT7921 RAW80/RAW (one frozen snapshot, signed 14-bit "
                         "I/Q in 16-bit words, standard orientation, uncalibrated level under AGC)",
     capture_samples=8192,
     snapshot_samples=8192, fft_bin_centres=True,
@@ -88,6 +91,10 @@ MEDIATEK_PROFILE = RadioProfile(
     video_window=(5040.0, 5960.0), monitor_hop=True,
 )
 PROFILE = MEDIATEK_PROFILE
+
+
+def sample_rate(width):
+    return SAMPLE_RATE_HZ if width == 80 else NARROW_SAMPLE_RATE_HZ
 
 
 def tuning_supported(khz, width):
@@ -152,7 +159,7 @@ class Snapshot:
     sample_rate_hz: int
     stop_word: int
     ring_bytes: int
-    lane: int
+    lane: int | Literal["both"]
     iq: bytes
     t0_us: int
     elapsed_us: int = 0
@@ -161,8 +168,12 @@ class Snapshot:
     bandwidth_mhz: int = 80
 
     @property
+    def channels(self):
+        return 2 if self.lane == "both" else 1
+
+    @property
     def samples(self):
-        return len(self.iq) // 4
+        return len(self.iq) // (4 * self.channels)
 
     @property
     def duration_s(self):
@@ -183,10 +194,10 @@ class SnapshotAssembler:
             raise ValueError("snapshot generation must be uint32")
         if type(bandwidth_mhz) is not int or not tuning_supported(frequency_khz, bandwidth_mhz):
             raise ValueError("snapshot frequency is outside the driver's tuning plan")
-        if type(lane) is not int or lane not in (0, 1):
-            raise ValueError("snapshot lane must be 0 or 1")
+        if lane != "both" and (type(lane) is not int or lane not in (0, 1)):
+            raise ValueError("snapshot lane must be 0, 1 or both")
         if sample_rate_hz is None:
-            sample_rate_hz = SAMPLE_RATE_HZ if bandwidth_mhz == 80 else NARROW_SAMPLE_RATE_HZ
+            sample_rate_hz = sample_rate(bandwidth_mhz)
         if type(sample_rate_hz) is not int or sample_rate_hz <= 0:
             raise ValueError("snapshot sample rate must be a positive integer")
         self.generation = generation
@@ -254,7 +265,9 @@ class SnapshotAssembler:
             fmt = flags >> 4 & 15
             ring_code = flags >> 1 & 7
             if flags & ~0xFE or ring_code > 4 or fmt not in (self.sample_format, 15):
-                self._fail("unsupported format, flags or ring size")
+                self._fail("unsupported format, flags or ring size (flags %#x, expected format %d, "
+                           "generation %d/%d, seq %d, length %d)" %
+                           (flags, self.sample_format, generation, self.generation, seq, length))
             if length <= 0 or length > MAX_RING_BYTES or length % 4:
                 self._fail("invalid payload length")
             if fmt == 15 and length != META.size:
@@ -305,7 +318,11 @@ class SnapshotAssembler:
         if np.any(words & 0xC000C000):
             self._fail("invalid bits in signed 14-bit samples")
         start = ((self._stop + 4) & ~3) % len(words)
-        words = np.concatenate((words[start:], words[:start]))[self.lane::2]
+        # Rotate both lanes together. In paired exports the original word
+        # order already gives SigMF sample order I0 Q0 I1 Q1.
+        words = np.concatenate((words[start:], words[:start]))
+        if self.lane != "both":
+            words = words[self.lane::2]
         iq = np.empty((len(words), 2), dtype="<i2")
         for column, shift in ((0, 16), (1, 0)):
             component = ((words >> shift) & 0x3FFF).astype(np.int32)
@@ -330,8 +347,8 @@ class SnapshotAssembler:
 
 def snapshot_spectrum(snapshot, nfft, navg):
     """Hann-windowed power in 14-bit dBFS, fftshift bin centres at k * fs/N."""
-    if type(nfft) is not int or nfft not in (256, 512, 1024):
-        raise HogError("MediaTek FFT size must be 256, 512 or 1024")
+    if type(nfft) is not int or nfft not in FFT_SIZES:
+        raise HogError("MediaTek FFT size must be a power of two from 256 to 32768")
     if type(navg) is not int or not 1 <= navg <= 32 or nfft * navg > snapshot.samples:
         raise HogError("MediaTek averages exceed this snapshot's samples")
     if (snapshot.sample_format != "ci16_le" or snapshot.valid_bits != 14
@@ -448,7 +465,7 @@ class LinuxSnapshotTransport:
         self.width, self.flags = width, flags
         return frequency / 1000
 
-    def snapshot(self):
+    def snapshot(self, *, lane=0):
         if self.frequency_khz is None:
             raise HogError("MediaTek snapshot receiver is not tuned")
         if self.cancelled():
@@ -460,7 +477,7 @@ class LinuxSnapshotTransport:
                     or generation == self._generation):
                 raise HogProtocolError("MediaTek trigger returned stale generation or tuning")
             self._generation = generation
-            assembler = SnapshotAssembler(generation, frequency, bandwidth_mhz=width)
+            assembler = SnapshotAssembler(generation, frequency, lane=lane, bandwidth_mhz=width)
             deadline = started + self.timeout
             while not assembler.complete:
                 if self.cancelled():
@@ -512,7 +529,7 @@ class LinuxSnapshotTransport:
 
 
 class MediaTekRadio:
-    """Engine-compatible snapshot spectrum backend with no continuous/raw API.
+    """Engine-compatible spectrum and I/Q snapshots with no continuous API.
 
     LIVE takes one snapshot per frame; PANO retunes through a bounded list of
     centres and takes one snapshot at each, which the engine stitches like the
@@ -530,6 +547,7 @@ class MediaTekRadio:
         self.cancelled = lambda: False
         self.log = lambda message: None
         self.mhz = 5500.0
+        self.spectrum_lane = 0
         self.long_ring = False
         self._wifi_tuning = None    # (MHz, width, control subchannel) the frame receiver is pointed at
         self.info = DeviceInfo(family="AC1200 MT7921", protocol=1, mode="snapshot",
@@ -545,7 +563,12 @@ class MediaTekRadio:
         self.transport.cancelled = lambda: self.cancelled()
         self.transport.open()
         abi = getattr(self.transport, "abi", 1)
-        self.info.fwopt = "snapshot-only ABI %d" % (abi if type(abi) is int and abi else 1)
+        abi = abi if type(abi) is int and abi else 1
+        self.info.fwopt = "snapshot-only ABI %d" % abi
+        self.info.max_samples = LONG_SAMPLES if abi >= 2 else self.profile.snapshot_samples
+        self.info.caps.discard("SNAPSHOT_ABI2")
+        if abi >= 2:
+            self.info.caps.add("SNAPSHOT_ABI2")
         return self.info
 
     def close(self):
@@ -616,52 +639,58 @@ class MediaTekRadio:
     def spec(self, rate, nfft, navg):
         if rate != 0:
             raise HogError("MediaTek snapshot rate must be RAW80 (0)")
-        if (type(nfft) is not int or nfft not in (256, 512, 1024)
-                or type(navg) is not int or not 1 <= navg <= 16
-                or nfft * navg > self.profile.snapshot_samples):
+        limit = self.info.max_samples if self.long_ring else self.profile.snapshot_samples
+        if (type(nfft) is not int or nfft not in FFT_SIZES
+                or type(navg) is not int or not 1 <= navg <= 32 or nfft * navg > limit):
             raise HogError("invalid MediaTek snapshot FFT settings")
-        snapshot = self.snapshot()
+        snapshot = self.snapshot(lane=self.spectrum_lane)
         spectrum = snapshot_spectrum(snapshot, nfft, navg)
         self.last_snapshot = snapshot
         return spectrum
 
-    def snapshot(self):
+    def snapshot(self, *, lane=0):
         """One frozen ring at the current tuning, for the host's own analysis."""
-        snapshot = self.transport.snapshot()
+        snapshot = self.transport.snapshot(lane=lane) if lane != 0 else self.transport.snapshot()
         if self.cancelled():
             raise HogCancelled()
         if snapshot.frequency_khz != round(self.mhz * 1000):
             raise HogProtocolError("MediaTek snapshot belongs to an obsolete tuning")
+        if snapshot.lane != lane:
+            raise HogProtocolError("MediaTek snapshot belongs to a different lane")
         return snapshot
 
-    def capture(self, n, rate):
-        """One complete frozen ring of the selected lane as CS16; never a stream."""
+    def capture(self, n, rate, *, lane=0, width=80):
+        """One whole ring, with samples counted per lane, from a single trigger."""
         if rate != 0:
-            raise HogError("MediaTek snapshot rate must be RAW80 (0)")
-        if n != self.profile.capture_samples:
-            raise HogError("a MediaTek capture is one whole %d-sample snapshot" % self.profile.capture_samples)
-        if self.long_ring:
-            # A saved capture is always the standard 64 KiB ring, whatever
-            # ring the running view analyses.
-            self.transport.configure(self.mhz)
-        try:
-            snapshot = self.transport.snapshot()
-        finally:
-            if self.long_ring:
-                self.transport.configure(self.mhz, 80, long_ring=True)
-        if self.cancelled():
-            raise HogCancelled()
-        if snapshot.frequency_khz != round(self.mhz * 1000):
-            raise HogProtocolError("MediaTek snapshot belongs to an obsolete tuning")
+            raise HogError("MediaTek snapshot rate is set by the channel width")
+        long_ring = n == LONG_SAMPLES
+        if type(n) is not int or (n != self.profile.capture_samples and not long_ring):
+            raise HogError("a MediaTek capture must save one whole ring")
+        if type(width) is not int or width not in (20, 40, 80):
+            raise HogError("MediaTek capture width must be 20, 40 or 80 MHz")
+        if (long_ring or width != 80) and "SNAPSHOT_ABI2" not in self.info.caps:
+            raise HogError("long or narrow MediaTek captures need snapshot ABI 2")
+        if lane != "both" and (type(lane) is not int or lane not in (0, 1)):
+            raise HogError("MediaTek capture lane must be 0, 1 or both")
+        changed = width != 80 or long_ring != self.long_ring
+        if changed:
+            self.transport.configure(self.mhz, width, long_ring=long_ring)
+        snapshot = self.snapshot(lane=lane)
+        # Restore the spectrum tuning only after a confirmed stop.
+        if changed:
+            self.set_freq(self.mhz)
         if (snapshot.sample_format != "ci16_le" or snapshot.valid_bits != 14
-                or snapshot.samples != n or len(snapshot.iq) != n * 4):
-            raise HogProtocolError("MediaTek snapshot is not one complete CS16 ring")
+                or snapshot.sample_rate_hz != sample_rate(width) or snapshot.bandwidth_mhz != width
+                or snapshot.ring_bytes != n * 8
+                or len(snapshot.iq) != n * 4 * snapshot.channels):
+            raise HogProtocolError("MediaTek snapshot is not the requested complete CS16 ring")
         self.last_snapshot = snapshot
+        source = "Lanes 0 and 1 interleaved I0 Q0 I1 Q1" if lane == "both" else "Lane %d" % lane
         return Capture(n, snapshot.sample_rate_hz, snapshot.frequency_khz / 1000, snapshot.iq,
-                       snapshot.elapsed_us, snapshot.t0_us, datatype="ci16_le",
-                       note="Lane %d, driver generation %d, capture %d, %.1f us of RF; 14 valid bits per "
-                            "component; snapshots are not contiguous." % (
-                                snapshot.lane, snapshot.generation, snapshot.capture_id,
+                       snapshot.elapsed_us, snapshot.t0_us, datatype="ci16_le", channels=snapshot.channels,
+                       note="%s, %d MHz width, driver generation %d, capture %d, %.1f us of RF; "
+                            "14 valid bits per component; snapshots are not contiguous." % (
+                                source, width, snapshot.generation, snapshot.capture_id,
                                 snapshot.duration_s * 1e6))
 
     def sweep(self, f0, f1, step, rate, nfft, navg, on_step=None):
@@ -675,7 +704,7 @@ class MediaTekRadio:
             raise HogError("MediaTek sweep has too many snapshots")
         centres = [f0 + index * step for index in range(count)]
         if not all(self.profile.supports_frequency(centre) for centre in centres):
-            raise HogError("MediaTek sweep centres must be 5 MHz steps from 5035 to 5965 MHz")
+            raise HogError("MediaTek sweep centres must be 5 MHz steps within 2422-2462 or 5035-5965 MHz")
         out = []
         for centre in centres:
             if self.cancelled():

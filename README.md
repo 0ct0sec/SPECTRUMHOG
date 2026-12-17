@@ -130,7 +130,11 @@ controller. [AC1200 setup](docs/operator-manual.md#standalone-wi-fi-view)
 A C5 spectrum peak can tell you there's something at a frequency even when
 nobody's supplied a name. “Big bastard, just there” is a fair reading of a
 trace. For raw 2.4/5 GHz I/Q from the AC1200 itself, explicitly select its
-experimental driver and firmware. [MediaTek build and rollback](docs/operator-manual.md#snapshot-build-and-rollback)
+experimental driver and firmware. In the [snapshot workspace](docs/operator-manual.md#ac1200-workspace),
+`L` changes the spectrum lane, `n` changes LIVE resolution and `c` can save
+both lanes from the same trigger. Read the
+[driver replacement warning and rollback procedure](docs/operator-manual.md#snapshot-build-and-rollback)
+before trying it.
 
 ## At the keyboard
 

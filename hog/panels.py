@@ -11,6 +11,7 @@ import textwrap
 import time
 
 from . import actions, airband_view, aircraft, aircraft_history, aircraft_sources, aircraft_view, user_config, helptext, navigation, theme, ui_controls, widgets
+from .mediatek import LONG_SAMPLES
 from .mesh_nodes import age_text, field_label, field_value
 
 
@@ -1086,14 +1087,33 @@ class CapturePanel(Panel):
             return False
         return True
 
+    def on_open(self):
+        self.samples = self.app.state.profile.capture_samples
+        self.lane = self.app.state.snapshot_lane if self.profile_key == "mediatek" else 0
+        self.width_mhz = 80
+
+    def change(self, key):
+        if key == "l":
+            self.lane = {0: 1, 1: "both", "both": 0}[self.lane]
+        elif key == "b":
+            self.width_mhz = {80: 40, 40: 20, 20: 80}[self.width_mhz]
+        elif key == "n":
+            short = self.app.state.profile.capture_samples
+            self.samples = LONG_SAMPLES if self.samples == short else short
+        self.refresh()
+
     def refresh(self):
-        self.view.lines = self.app._capture_lines()
+        if "SNAPSHOT_ABI2" not in self.app.state.radio_caps:
+            self.samples = self.app.state.profile.capture_samples
+            self.width_mhz = 80
+        self.view.lines = self.app._capture_lines(self.samples, self.lane, self.width_mhz)
         self.refresh_footer()
 
     def capture(self):
         app = self.app
         if app.state.connected:
-            app.engine.post("capture", app.state.profile.capture_samples, *app._capture_settings)
+            options = (self.lane, self.width_mhz) if self.lane != 0 or self.width_mhz != 80 else ()
+            app.engine.post("capture", self.samples, *app._capture_settings, *options)
             app.say("capturing...")
         else:
             app.say("no radio to capture from")

@@ -30,6 +30,7 @@ from .wifi_monitor import bad_checksum_text
 from .workspace_views import WorkspaceViews, age_text, bw_colours, ellipsize, fit_clauses, join_fit, table_field
 from .engine import (AUDIO_MODES, BLE_ADV, Engine, SIDEBAND_MODES, State, VOICE_MAX_MHZ, VOICE_MIN_MHZ,
                      VOICE_MODES, WIFI24, ble_default_gain, continuous_params, rx_tunable, voice_tune_error, voice_tune_ok)
+from .mediatek import LONG_SAMPLES, sample_rate as snapshot_rate
 from .proto import clean_text
 from .radios import aio_direct_sampling, aio_filter_diagnostics, aio_programmed_bandwidth, bandwidth_text
 from .screen import Screen
@@ -771,6 +772,7 @@ class App(WorkspaceViews):
             s = self.state
             connected, device, fw, temperature = s.connected, s.device, s.fw, s.temperature
             caps, status = s.radio_caps, dict(s.radio_status)
+            lane = s.snapshot_lane
             updated, error, led = s.radio_status_time, s.radio_status_error, s.led_on
             profile, gain_values = s.profile, s.gain_values
             ppm = s.freq_correction_ppm
@@ -815,7 +817,8 @@ class App(WorkspaceViews):
                      "Acquisition: frozen-ring snapshots; gaps between captures",
                      "Sample rate: %g MS/s" % (profile.rates[0] / 1_000_000),
                      "Levels: %s" % profile.level_reference,
-                     "Format: CS16, 14 valid bits; one receive lane",
+                     "Format: CS16, 14 valid bits. Spectrum lane %d. Save either or both." % lane,
+                     "Max FFT: %d points" % (LONG_SAMPLES if "SNAPSHOT_ABI2" in caps else profile.snapshot_samples),
                      "Bands: 2.4 GHz (2402-2482, needs driver ABI 2) and 5 GHz (5035-5935)",
                      "Interface: %s" % status.get("interface", "--"),
                      "Snapshot: %s" % status.get("snapshot", "waiting for capture"),
@@ -963,7 +966,7 @@ class App(WorkspaceViews):
         self.overlay.title = "RDS  " + name if name else "RDS"
         self.overlay.lines = self._rds_lines()
 
-    def _capture_lines(self):
+    def _capture_lines(self, samples, lane, width):
         with self.lock:
             profile = self.state.profile
             rate = 0 if self.state.mode in (*AUDIO_MODES, "ADSB", "TETRA") else self.state.rate
@@ -971,11 +974,20 @@ class App(WorkspaceViews):
                 rate = aircraft_sources.SOURCES[self.state.aircraft_source].rate_key
             self._capture_settings = (round(self.state.centre_mhz, profile.frequency_digits), rate)
         centre, rate = self._capture_settings
-        lines = ["Snapshot at %s, rate %g MS/s" % (widgets.fmt_mhz(centre, profile.frequency_digits), profile.rates.get(rate, rate) / 1_000_000),
-                 "%d samples -> captures/*.%s + .sigmf-meta" % (
-                     profile.capture_samples, "cs16" if profile.key == "mediatek" else "cs8")]
+        frequency = widgets.fmt_mhz(centre, profile.frequency_digits)
         if profile.key == "mediatek":
-            lines.append("One frozen ring (about 102 us), not a continuous recording")
+            hz = snapshot_rate(width)
+            extended = "SNAPSHOT_ABI2" in self.state.radio_caps
+            lines = ["%s at %g MS/s" % (frequency, hz / 1e6),
+                     "l lane %s   %s%d MHz" % (lane, "b " if extended else "", width),
+                     "%s%d samples%s, %.1f us" % ("n " if extended else "", samples,
+                                                   "/lane" if lane == "both" else "", samples * 1e6 / hz),
+                     "captures/*.cs16 + .sigmf-meta"]
+            if self.scr.h > 12:
+                lines.append("One ring, not a continuous recording")
+        else:
+            lines = ["Snapshot at %s, rate %g MS/s" % (frequency, profile.rates.get(rate, rate) / 1_000_000),
+                     "%d samples -> captures/*.cs8 + .sigmf-meta" % samples]
         return wrap_lines(lines, max(20, self.scr.w - 10))
 
     def _about_lines(self):
@@ -2434,6 +2446,7 @@ class App(WorkspaceViews):
             peak_hold, connected = s.peak_hold, s.connected
             device, fw = s.device, s.fw
             rate, nfft, navg = s.rate, s.nfft, s.navg
+            lane = s.snapshot_lane
             continuous, bandwidth = s.continuous, s.bandwidth
             bytes_per_s, temperature = s.bytes_per_s, s.temperature
             sweeps_per_s, frames_per_s = s.sweeps_per_s, s.frames_per_s
@@ -2808,7 +2821,10 @@ class App(WorkspaceViews):
                 # a narrow bar names it before the receivers F3 would reach.
                 left = "%s | %s" % (left if scr.w >= 60 else left.split(" | idle ")[0], companion)
             if profile.key == "mediatek":
-                rightbar = "%g MS/s snapshots; gaps | %s" % (
+                rightbar = "L%d" % lane
+                if mode == "LIVE":
+                    rightbar += " %dx%d │ %.2f kHz/bin" % (nfft, navg, profile.rates[rate] / nfft / 1000)
+                rightbar += " │ %g MS/s snapshots; gaps │ %s" % (
                     profile.rates[rate] / 1_000_000, profile.level_reference)
                 if mode == "WIFI":
                     rightbar = "frames via %s | receiver level (dBm)" % (wifi_monitor.get("source") or "monitor capture")

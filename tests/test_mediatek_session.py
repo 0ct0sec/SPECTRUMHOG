@@ -92,6 +92,7 @@ class Fixture:
     def patched_system(self):
         with contextlib.ExitStack() as stack:
             for target, name, value in (
+                    (session, "STOCK_ONLY", self.root / "stock-only"),
                     (session, "run", self.run), (session, "is_root", lambda: True),
                     (session, "sha256", lambda data: PATCHED_SHA256 if data == b"patched" else sha256(data)),
                     (session, "snapshot_driver_loaded", lambda: self.loaded),
@@ -147,6 +148,34 @@ class SessionTests(unittest.TestCase):
             self.assertEqual(fx.commands, [])
             session.start("wlan9", fx.build, fx.state)   # a restored record can be replaced
             self.assertEqual(fx.phase(), "active")
+
+    def test_stock_only_blocks_start_and_run_but_never_rollback(self):
+        with tempfile.TemporaryDirectory() as tmp, Fixture(tmp).patched_system() as fx:
+            session.start("wlan9", fx.build, fx.state)
+            session.STOCK_ONLY.touch()
+            session.stop(fx.state)
+            self.assertTrue(session.status(fx.state)["stock_only"])
+            self.assertEqual(fx.phase(), "restored")
+            fx.commands.clear()
+            with self.assertRaisesRegex(session.SessionError, "stock-only"):
+                session.run_command("wlan9", fx.build, fx.state, ["true"])
+            with self.assertRaisesRegex(session.SessionError, "stock-only"):
+                session.start("wlan9", fx.build, fx.root / "different-state")
+            self.assertEqual(fx.commands, [])
+            self.assertEqual(fx.firmware.read_bytes(), ORIGINAL)
+
+    def test_an_interrupted_update_does_not_get_overwritten_by_the_next_start(self):
+        with tempfile.TemporaryDirectory() as tmp, Fixture(tmp).patched_system() as fx:
+            session.start("wlan9", fx.build, fx.state)
+            session.stop(fx.state)
+            fx.commands.clear()
+            pending = fx.state / "state.json.tmp"
+            pending.write_text('{"phase":"prepared"}')
+            self.assertTrue(session.status(fx.state)["pending_update"])
+            with self.assertRaisesRegex(session.SessionError, "unfinished session update"):
+                session.start("wlan9", fx.build, fx.state)
+            self.assertEqual(fx.commands, [])
+            self.assertEqual(pending.read_text(), '{"phase":"prepared"}')
 
     def test_refusals_change_nothing(self):
         with tempfile.TemporaryDirectory() as tmp, Fixture(tmp).patched_system() as fx:

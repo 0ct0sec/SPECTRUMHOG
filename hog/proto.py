@@ -181,6 +181,7 @@ class Capture:
     t0_us: int = 0
     datatype: str = "ci8"  # SigMF core:datatype; "ci16_le" for 16-bit receivers
     note: str = ""         # receiver-specific context appended to the description
+    channels: int = 1      # interleaved complex channels; n counts samples per channel
 
 
 def find_port(*, espressif_only: bool = False) -> Optional[str]:

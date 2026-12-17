@@ -1120,6 +1120,10 @@ MAIN_ACTIONS = (
               "Cycle the live spectrum sample rate.", control,
               visible=lambda c: main(c) and c.mode == "LIVE",
               footer=(hint("r", "rate", 33, lambda c: main(c) and c.mode == "LIVE"),)),
+    ActionDef("snapshot.lane", ("L",), "Receiver", 5.5, "Switch I/Q lane",
+              "Switch between lane 0 and 1 for LIVE and panorama. Clears traces and trigger.",
+              post("snapshot_lane"), eligible=_spectrum, visible=_spectrum,
+              footer=(hint("L", "lane", 33, _spectrum),)),
     ActionDef("fft_size", ("n",), "Receiver", 6, "FFT size",
               lambda c: "Ignored during aircraft reception." if c.mode == "ADSB" else
               "Cycle the live spectrum FFT size.", control,
@@ -1154,7 +1158,8 @@ MAIN_ACTIONS = (
               lambda c: "The aircraft receiver stays at " + c.aircraft_radio.tuning + "." if c.mode == "ADSB" else
               "Step the cursor or centre by " + ("1 kHz." if c.mode in _SIDEBAND else
                           "100 kHz." if c.mode == "FM" else "6.25 kHz."
-                          if c.mode in ("NFM", "AM", "TETRA") else "10 kHz." if c.aio else "1 MHz."),
+                          if c.mode in ("NFM", "AM", "TETRA") else "10 kHz." if c.aio else
+                          "5 MHz." if c.profile.key == "mediatek" else "1 MHz."),
               control, eligible=lambda c: main(c) and c.mode != "BLE", visible=never,
               footer=(hint("←→", _tuning_label, lambda c: 16 if c.audio else 0, _tunable),)),
     ActionDef("tune.page", ("PGUP", "PGDN", "HOME", "END"), "Receiver", 11, "Tune page / band edges",
@@ -1666,6 +1671,17 @@ def _panel_actions():
                   lambda app, key: app.panel.scan(), eligible=owners("survey"), visible=never,
               panel_footer=(panel_hint("Enter", lambda c: "listen" if c.profile.monitor_hop else "scan",
                                        0, when=owners("survey")),)),
+        ActionDef("capture.lane", ("l",), "Session", 1, "I/Q lane",
+                  "Save lane 0, lane 1 or both interleaved from the same ring.",
+                  lambda app, key: app.panel.change(key),
+                  eligible=owners("capture"), visible=never,
+                  panel_footer=(panel_hint("l", "lane", 1, 2, owners("capture")),)),
+        ActionDef("capture.ring", ("n", "b"), "Session", 2, "Ring length and bandwidth",
+                  "n switches 8192/32768 samples per lane. b cycles 80/40/20 MHz. Requires snapshot ABI 2.",
+                  lambda app, key: app.panel.change(key),
+                  eligible=owners("capture"), visible=never,
+                  panel_footer=(panel_hint("n", "length", 2, 3, owners("capture")),
+                                panel_hint("b", "width", 3, 3, owners("capture")))),
         ActionDef("capture.confirm", ("ENTER",), "Session", 0, "Capture I/Q",
                   "Save one I/Q snapshot at the displayed settings (SigMF).",
                   lambda app, key: app.panel.capture(), eligible=owners("capture"), visible=never,
@@ -1769,6 +1785,10 @@ def available(action, context):
         return False    # a pass over every preset takes a second; there is no dwell to choose
     if identity.startswith("gain.") and not profile.gain_control:
         return False
+    if identity == "snapshot.lane":
+        return profile.key == "mediatek" and context.mode in ("LIVE", "PANO")
+    if identity in ("capture.lane", "capture.ring"):
+        return profile.key == "mediatek" and (identity == "capture.lane" or "SNAPSHOT_ABI2" in context.radio_caps)
     if identity in ("capture", "capture.confirm") and not profile.raw_capture:
         return False
     if profile.key == "mediatek":

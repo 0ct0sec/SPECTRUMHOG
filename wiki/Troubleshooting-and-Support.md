@@ -9,23 +9,37 @@ up there, you can reproduce it with the cable in the drawer.
 
 | Symptom | First check |
 | --- | --- |
-| Display clipped | Enlarge the terminal. Note the font and the size in columns × rows. |
-| Demo works, receiver missing | Check power, a known USB data cable and a direct connection. Run the device check below. |
+| Display clipped | Run `stty size` in the same terminal. It prints rows first. Hog needs at least 12 rows and 40 columns. |
+| Demo works, receiver missing | Check power and try a known USB data cable. Then [check the receiver](#check-the-receiver). |
 | Receiver listed, signal missing | Check the selected radio, band and antenna against a known source you're authorised to measure. Change one thing at a time. |
 | Unexpected label | Open the [evidence panel](Reading-the-Evidence.md). Record the measurements and keep the question mark. |
 
-Run `spectrumhog --list-devices` with the Debian package. From the
-checkout, use this command.
+## Check the receiver
 
-```sh
-/usr/bin/python3 -m hog --list-devices
-```
+We spent a while waiting for the C5 to turn up in the RTL-SDR list.
+It's been remarkably consistent about being a C5.
+
+| Receiver | Run with the Debian package | Look for |
+| --- | --- | --- |
+| AIO v2 | `spectrumhog --list-devices` | An RTL-SDR index. If the list is empty, check the SDR power rail. |
+| AC1200 | `spectrumhog --list-wifi` | An interface and driver. Check USB power and `mt7921u` if the card is missing. |
+| XIAO ESP32-C5 | `/usr/bin/python3 -m serial.tools.list_ports 303A:1001` | An Espressif serial port. Several boards share that USB ID. Unplug the C5 with hog closed and check which port goes away. |
+
+From the checkout, replace `spectrumhog` with `/usr/bin/python3 -m hog`.
+The serial port command works unchanged. A listing tells you what USB
+can see. To check reception, reconnect the board, start hog and look for
+a fresh reading on the [right receiver](The-Bench.md).
+
+For a busy receiver, failed scan or silent speaker, see the
+[operator manual](../docs/operator-manual.md#troubleshooting).
 
 ## Report a problem
 
 Include these details in a [GitHub issue](https://github.com/0ct0sec/SPECTRUMHOG/issues).
 
-- Version or commit, operating system, terminal and receiver.
+- Host version from `F4`, operating system, terminal and receiver.
+  Add `dpkg-query -W spectrumhog` for the installed package or
+  `git rev-parse --short HEAD` for a checkout.
 - Shortest steps that reproduce the fault, including whether the demo does it.
 - Expected result and what appeared instead.
 

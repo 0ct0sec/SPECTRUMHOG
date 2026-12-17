@@ -6,7 +6,7 @@
 
 Spectrum analyser, radio receiver and Wi-Fi survey terminal for the ClockworkPi uConsole.
 
-[Demo](#quick-start) · [Radios](#the-radios-on-the-bench) · [Keys](#keyboard-reference) · [Field guide](wiki/Home.md) · [Manual](docs/operator-manual.md)
+[Demo](#quick-start) · [Install](#install-the-debian-package) · [Radios](#the-radios-on-the-bench) · [Keys](#keyboard-reference) · [Field guide](wiki/Home.md) · [Manual](docs/operator-manual.md)
 
 </div>
 
@@ -23,8 +23,7 @@ installed, run `spectrumhog --demo`. From a checkout on Debian with Python
 3.11 or later, run these commands at the repository root.
 
 ```sh
-sudo apt install python3-numpy \
-    python3-serial
+sudo apt install python3-numpy python3-serial
 /usr/bin/python3 -m hog --demo
 ```
 
@@ -51,28 +50,32 @@ put the history behind the trace. [Compare the two views](docs/operator-manual.m
 
 ### Install the Debian package
 
-On Debian 12 or later, download the `.deb` and `SHA256SUMS` from
-[Releases](https://github.com/0ct0sec/SPECTRUMHOG/releases).
-Open a terminal in the download directory and run
+**From a release.** On Debian 12 or later, download the `.deb` and
+`SHA256SUMS` together from [v0.2.0](https://github.com/0ct0sec/SPECTRUMHOG/releases/tag/v0.2.0).
+In the download directory, run the two commands together. A failed
+checksum stops the install.
 
 ```sh
-sha256sum -c SHA256SUMS
-sudo apt install ./spectrumhog_0.2.0-1_all.deb
-spectrumhog --demo
+sha256sum -c SHA256SUMS &&
+    sudo apt install ./spectrumhog_0.2.0-1_all.deb
 ```
 
-To build the same host app from a Git checkout, run
+**From a Git checkout.** To include the latest guide and command-line
+help, build the local revision at the repository root.
 
 ```sh
-./tools/build_deb.sh
-sudo apt install ./dist/spectrumhog_0.2.0-1_all.deb
-spectrumhog --demo
+./tools/build_deb.sh &&
+    sudo apt install ./dist/spectrumhog_0.2.0-2_all.deb
 ```
 
-Run `spectrumhog` to use your receivers, or open **SPECTRUMHOG** from the
-application menu. An existing per-user launcher takes precedence over the
-packaged menu entry. The [operator manual](docs/operator-manual.md#debian-package)
-covers the optional mesh and speech dependencies.
+After either install, try `spectrumhog --demo`. For the receiver commands
+below, replace `/usr/bin/python3 -m hog` with `spectrumhog`. The app and
+the [offline guides](docs/operator-manual.md#debian-package) work from
+any directory.
+
+An existing per-user **SPECTRUMHOG** menu entry takes precedence over the
+packaged one. If the menu still launches your checkout, run `spectrumhog`
+in a terminal to use the installed copy.
 
 ## The radios on the bench
 
@@ -80,7 +83,7 @@ Plug in the receivers before you start `spectrumhog` or run
 `/usr/bin/python3 -m hog` from the checkout. Hog prefers the AIO v2,
 then the C5, then the AC1200. With none attached it waits for the AIO.
 Press `F3` in the main view to cycle through the receivers it found.
-Each one remembers its settings.
+Each one keeps its settings while you switch.
 
 | What you want to do | Receiver | Start here |
 | --- | --- | --- |
@@ -267,8 +270,9 @@ action. Esc takes you back. Press `h` in the main view for help and Tab to
 jump between sections. Press `F4` to see the pig reach enlightenment.
 We got as far as figuring out which bloody USB socket works.
 
-To print a receiver's whole layout, run `/usr/bin/python3 -m hog --keys c5`. You can
-also ask for `aiov2`, `aiov2-wifi`, `ac1200` or `mediatek`. The two lists
+To print a receiver's whole layout, run `spectrumhog --keys c5` or, from
+the checkout, `/usr/bin/python3 -m hog --keys c5`. You can also ask for
+`aiov2`, `aiov2-wifi`, `ac1200` or `mediatek`. The two lists
 below come straight from hog. Take any dispute over what a key does up with
 the executable. It has prepared a lengthy statement.
 

@@ -9,8 +9,7 @@ installed, run `spectrumhog --demo`. From the checkout on Debian with
 Python 3.11 or later, run the following at the repository root.
 
 ```sh
-sudo apt install python3-numpy \
-    python3-serial
+sudo apt install python3-numpy python3-serial
 /usr/bin/python3 -m hog --demo
 ```
 

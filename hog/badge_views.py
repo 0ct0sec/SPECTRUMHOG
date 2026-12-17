@@ -73,7 +73,8 @@ _FIELDS = (
     "pano", "pano_peak", "pano_f0", "pano_f1", "live", "live_peak", "live_f0", "live_f1",
     "frames_per_s", "sweeps_per_s", "fm_status", "fm_seeking", "fm_snr_db", "fm_volume", "fm_muted",
     "voice_squelch_db", "voice_squelch_open", "fm_rds", "voice_tone_hz", "voice_tone_last_hz", "rf_denoise",
-    "aircraft_source", "aircraft_snapshot", "aircraft_status", "aircraft_error", "aircraft_receiver", "aircraft_listen",
+    "aircraft_source", "aircraft_dwell_s", "aircraft_snapshot", "aircraft_status", "aircraft_error",
+    "aircraft_receiver", "aircraft_listen",
     "aircraft_comms_mhz", "aircraft_scan", "aircraft_scan_holding", "aircraft_scan_position",
     "aircraft_scan_total", "aircraft_scan_hits",
     "wifi_enabled", "wifi_connected", "wifi_error", "survey_time", "survey_running", "survey_channel",
@@ -337,7 +338,7 @@ class BadgeHead:
             return (state.profile.key, state.mode, state.band, state.gain, state.paused, state.peak_hold,
                     state.fm_volume, state.fm_muted, state.voice_squelch_db, state.rf_denoise, state.aircraft_listen,
                     state.aircraft_scan, state.survey_band, state.survey_channel, state.ble_hop,
-                    centre, airband, ble_channel, state.aircraft_source)
+                    centre, airband, ble_channel, state.aircraft_dwell_s or state.aircraft_source)
 
     def _row(self, row, acquired_at):
         """Engine thread, state lock held: keep the strongest level of every column."""
@@ -1043,7 +1044,8 @@ class BadgeHead:
             self.selected = addresses[0] if addresses else None
         messages = snap.aircraft_snapshot.messages if snap.aircraft_snapshot is not None else 0
         source = aircraft_sources.SOURCES[snap.aircraft_source]
-        self._frame(c, source.title, "%d aircraft" % len(rows))
+        dwell = "  SCAN %ds" % snap.aircraft_dwell_s if snap.aircraft_dwell_s else ""
+        self._frame(c, source.title + dwell, "%d aircraft" % len(rows))
         if snap.position is None:
             self.map = False
         keys = ("details", "" if source.registration_only else "list" if self.map else "map", "menu")

@@ -576,6 +576,13 @@ class AircraftViewTests(unittest.TestCase):
         self.assertGreaterEqual(find(picture, "131.525", first, inverse=True), 0)
         self.assertNotIn("map", keys(picture))
 
+    def test_aircraft_scan_shows_the_configured_dwell_on_the_badge(self):
+        state, _, head = self.aircraft()
+        state.aircraft_dwell_s = 120
+        picture = head.frame()
+        self.assertEqual(title(picture), "ADS-B 1090 MHz  SCAN 120s")
+        self.assertGreaterEqual(find(picture, "12 aircraft", bv.TITLE_Y), 0)
+
     def test_the_list_shows_range_and_alerts_and_follows_the_selection(self):
         state, engine, head = self.aircraft()
         picture = head.frame()

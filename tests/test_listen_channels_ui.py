@@ -180,7 +180,7 @@ class ListenChannelUITests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "local airfields.json"
             path.write_text(json.dumps({"name": "Changed", "channels": [
-                {"name": "New approach", "frequency_mhz": 127.833333, "channel": "127.830"}
+                {"name": "New approach", "frequency_mhz": 127.833333, "channel": "127.835"}
             ]}), encoding="utf-8")
             app.listen_channels_path = path
             app.handle_key("p")

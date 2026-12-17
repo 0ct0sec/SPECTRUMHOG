@@ -11,10 +11,12 @@ import shutil
 import struct
 import time
 
-from . import aircraft, user_config
+from . import aircraft, aircraft_voice, user_config
 from .proto import HogError, clean_text
 
 HELPERS = Path.home() / ".local/lib/spectrumhog/aircraft"
+DEFAULT_DWELL_S = 30
+DWELL_SECONDS = (10, 30, 60, 120)
 
 
 @dataclass(frozen=True)
@@ -73,7 +75,8 @@ def executable(source):
     return shutil.which(str(HELPERS / name)) or shutil.which(name)
 
 
-def load_source():
+def load_selection():
+    """Return a real starting preset and seconds per visit (zero holds it)."""
     try:
         with user_config.config_path("aircraft-source.json").open("rb") as stream:
             raw = stream.read(129)
@@ -81,10 +84,19 @@ def load_source():
                 raise ValueError("Invalid aircraft source file")
             value = json.loads(raw)
     except FileNotFoundError:
-        return "1090"
+        return "1090", 0
+    if isinstance(value, dict) and value.get("source") == "all":
+        dwell = value.get("dwell_s")
+        if type(dwell) is not int or dwell not in DWELL_SECONDS:
+            raise ValueError("Unknown aircraft dwell time")
+        return "1090", dwell
     if not isinstance(value, str) or value not in SOURCES:
         raise ValueError("Unknown aircraft source")
-    return value
+    return value, 0
+
+
+def load_source():
+    return load_selection()[0]
 
 
 def _identity(data):
@@ -199,14 +211,20 @@ def _uat(line):
     return row
 
 
-def report(source, line):
-    """Allowlist aircraft metadata. Discard all text bodies and ground traffic."""
+def report(source, line, *, on_assignment=None):
+    """Only aircraft reports create tracks. Pass voice assignments separately."""
     if source == "uat":
         return _uat(line)
     try:
         data = json.loads(line)
         if source == "vdl2":
-            return _vdl2(data.get("vdl2", {}))
+            frame = data.get("vdl2", {})
+            row = _vdl2(frame)
+            if row is None and on_assignment is not None:
+                assignment = aircraft_voice.assignment(frame)
+                if assignment:
+                    on_assignment(*assignment)
+            return row
         if source in ("acars", "acars-low"):
             if not re.fullmatch("[0-9]", data.get("block_id", "")):
                 return None
@@ -239,6 +257,7 @@ class TrafficDecoder(aircraft.IQDecoder):
 
     def command(self):
         self._tracks = {}
+        self._assignments = {}
         self._messages = 0
         self._snapshot = None
         program = executable(self.spec)
@@ -264,8 +283,16 @@ class TrafficDecoder(aircraft.IQDecoder):
             header = struct.pack("=dd", *(receiver or (91, 181)))
         super().feed(iq, header=header)
 
+    def _assign_voice(self, address, channel):
+        # A ground uplink may arrive first. Never count it or refresh a
+        # contact's age, and never carry it across a stream discontinuity.
+        self._assignments.pop(address, None)
+        if len(self._assignments) >= 1024:
+            self._assignments.pop(next(iter(self._assignments)))
+        self._assignments[address] = channel, time.monotonic()
+
     def consume(self, line):
-        row = report(self.source, line)
+        row = report(self.source, line, on_assignment=self._assign_voice)
         if row is None:
             return
         now = time.monotonic()
@@ -304,6 +331,8 @@ class TrafficDecoder(aircraft.IQDecoder):
         now = time.monotonic()
         if self._snapshot and now - self._snapshot.updated_at < 0.5:
             return self._snapshot
+        self._assignments = {addr: item for addr, item in self._assignments.items()
+                             if now - item[1] <= aircraft.AIRCRAFT_TTL}
         rows = []
         for address, fields in list(self._tracks.items()):
             age = now - fields["hex"][1]
@@ -312,6 +341,9 @@ class TrafficDecoder(aircraft.IQDecoder):
                 continue
             row = {k: v for k, (v, at) in fields.items() if now - at <= aircraft.AIRCRAFT_TTL}
             row["seen"] = age
+            if address in self._assignments:
+                row["voice_channel"], assigned_at = self._assignments[address]
+                row["seen_voice"] = now - assigned_at
             if "lat" in row:
                 row["seen_pos"] = now - fields["lat"][1]
             rows.append(row)

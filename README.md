@@ -181,7 +181,14 @@ the choice. The default 1090 MHz view includes Mode S and ADS-B, with
 anonymous Mode A/C counts in `S`. For VDL2, either VHF ACARS band,
 FLARM/OGN/ADS-L, PilotAware or 978 MHz UAT, build the
 [local decoders](docs/operator-manual.md#offline-aircraft-sources) once
-with `python3 tools/build_aircraft.py`. One preset runs at a time.
+with `python3 tools/build_aircraft.py`.
+
+Want the lot? Press **`u` then End** for **Scan all**. Left/Right sets
+10, 30, 60 or 120 seconds per source. Press Enter to save. The countdown
+starts when the first block arrives. Pick a named source to stay there.
+One tuner visits the presets in turn. At 30 seconds apiece
+with all seven available, we give 1090 MHz a full three minutes to do
+something interesting while we're away.
 
 Looking for the one callsign you managed to read before the list shuffled?
 Press `F`, type the bit you remember and press Enter. Press `*` to watch
@@ -197,10 +204,13 @@ A blank there tells you nothing about who operates it.
 
 With a GPS fix or manual receiver coordinates, the map can plot aircraft
 that report a position. In the aircraft view, press `L` to listen to
-airband AM. Esc returns to the selected aircraft source.
+airband AM. Try `p` for saved channels or `s` for activity. ADS-B doesn't
+tell you where the pilot is talking. If VDL2 picks up a
+[voice assignment](docs/operator-manual.md#listen-to-airband), select the
+aircraft marked **Voice** and press **Enter then `L`** to tune it.
+Esc returns to the selected aircraft source with a fresh dwell if scanning.
 Press `[` to step back ten seconds in the aircraft history. The gap marks
 the time you spent listening. Press `\` to return to live reports.
-We opened a second terminal and counted again. Still one tuner.
 
 ![Five-minute history search for EARLY with two results from different sources](docs/warhog-history.png)
 
@@ -511,7 +521,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | NFM, AM, TETRA | `PGUP` / `PGDN` / `HOME` / `END` | Tune page / band edges | Page keys step 1 MHz; Home/End choose 29.05 / 1740 MHz. |
 | USB, LSB, CW | `LEFT` / `RIGHT` | Tune frequency | Step the cursor or centre by 1 kHz. |
 | USB, LSB, CW | `PGUP` / `PGDN` / `HOME` / `END` | Tune page / band edges | Page keys step 100 kHz and skip 28.8 up to 29.05 MHz; Home/End choose 0.35 / 1740 MHz. |
-| ADSB | `u` | Aircraft source | Choose 1090 MHz, VDL2, ACARS, FLARM / OGN / ADS-L, PilotAware or 978 MHz UAT. |
+| ADSB | `u` | Aircraft source | Hold one source or scan all. Left/Right sets the dwell time. |
 | ADSB | `ENTER` | Aircraft telemetry | Inspect the selected aircraft's received telemetry. |
 | ADSB | `L` | Listen to airband | Listen to AM. Esc resumes aircraft decoding. |
 | ADSB | `m` | Show aircraft map | Switch between the aircraft map and telemetry list. |
@@ -598,11 +608,13 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | aircraft | `[` / `]` / `{` / `}` / `\` | Replay aircraft history | [ / ] move -/+10 seconds; { / } move -/+60 seconds; \ returns to live aircraft reports. |
 | aircraft | `SPACE` | Pause / resume reception | Pause or resume acquisition while inspecting this aircraft. |
 | aircraft | `LEFT` / `RIGHT` | Previous / next aircraft | Inspect the previous or next aircraft in the current ordering. |
+| aircraft | `L` | Listen to assigned channel | Tune AM to this aircraft's recent VDL2 voice assignment from live telemetry. |
 | aircraft_search | `ESC` | Cancel aircraft search | Return to the list or map without jumping to a result. |
 | aircraft_search | `TAB` | Switch watchlist | Switch between all and watched contacts. In history only recorded matches appear. |
 | aircraft_search | `LEFT` / `RIGHT` | Search frame or history | Left searches the displayed frame. Right searches five minutes across all recorded sources. |
 | aircraft_search | `ENTER` | Select search result | Enter selects the address and opens the recorded frame for a history result. |
 | aircraft_source | `ENTER` | Use source | Retune the AIO and remember this source for the next launch. |
+| aircraft_source | `LEFT` / `RIGHT` | Scan all | Select Scan all and change the seconds spent on each available source. |
 | aircraft_stats | `x` | Reset session statistics | Clear the session's accumulated aircraft statistics. |
 | airband | `p` | Saved channels | Switch between saved channels and recent scan hits. |
 | airband | `s` | Activity scan | Scan 118-137 MHz for channels above squelch; toggle scan off. |

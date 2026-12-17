@@ -4,7 +4,7 @@ import math
 import textwrap
 import time
 
-from . import theme
+from . import aircraft_voice, theme
 from .proto import clean_text
 from .aircraft import (AIRCRAFT_TTL, POSITION_TTL, SOURCE_TTL, database_flags, number,
                        valid_address, valid_contact)
@@ -247,6 +247,15 @@ def rows(snapshot, now=None, *, receiver=None, sort="address", filter_mode="all"
             continue
         row = dict(source)
         row["_age"] = seen + elapsed
+        if "voice_channel" in row:
+            age = row.get("seen_voice")
+            carrier = aircraft_voice.carrier_mhz(row["voice_channel"])
+            if (snapshot.source == "vdl2" and carrier is not None
+                    and number(age) and 0 <= age <= AIRCRAFT_TTL - elapsed):
+                row["_voice_age"] = age + elapsed
+                row["_voice_mhz"] = carrier
+            else:
+                row.pop("voice_channel")
         seen_pos = row.get("seen_pos")
         position_age = seen_pos + elapsed if number(seen_pos) and seen_pos >= 0 else None
         row["_position_age"] = position_age
@@ -505,7 +514,7 @@ def _details(row):
     if source:
         lines.append("Military flag: " + source)
     if "channel" in row:
-        lines.append("Channel: " + value(row, "channel", "%.3f", " MHz"))
+        lines.append("Data channel: " + value(row, "channel", "%.3f", " MHz"))
     if "alt_reported" in row:
         lines.append("XID altitude: " + value(row, "alt_reported", "%.0f", " ft"))
     for key, label in (("r", "Registration"), ("t", "Aircraft type"), ("desc", "Description")):

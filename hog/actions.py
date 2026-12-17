@@ -1434,7 +1434,7 @@ def _panel_actions():
               ("feed", ("f",), "Feed", "Fill chow."),
               ("play", ("p",), "Play", "Start or cancel a truffle hunt. Needs two energy. Full spirit gives free practice."),
               ("patch", ("1", "2", "3"), "Pick a patch", "Follow the snout. A find fills spirit, costs one energy and adds a truffle if the tin has room."),
-              ("nap", ("n",), "Nap", "Restore all five energy bars."),
+              ("nap", ("n",), "Nap", "Restore all five energy points."),
               ("snack", ("s",), "Snack", "Spend a truffle for up to two chow and one energy."),
               ("ear", ("e",), "Scratch an ear", "Bring low spirit up to three. Clicking Sarge does the same."),
               ("poke", ("SPACE",), "Poke", "Test the sergeant's patience."),

@@ -526,8 +526,7 @@ class App(WorkspaceViews):
         if down:
             self.sarge.idle_since = time.monotonic()
             if self.sarge.until is not None:
-                left, top, width, height = self.sarge.bounds
-                if left <= x - 1 < left + width and top <= y - 1 < top + height:
+                if self.sarge.contains(x - 1, y - 1):
                     if btn & ~0b11100 == 0:
                         self.handle_key(self.sarge.targets.get((x - 1, y - 1), "O"))
                     return
@@ -2260,7 +2259,7 @@ class App(WorkspaceViews):
             self.resized = False
             self.scr.resize()
             self.sarge.targets.clear()
-            self.sarge.bounds = None
+            self.sarge.bounds = self.sarge.bubble = self.sarge.layout = None
             if self.sarge.until is not None:
                 self.sarge.close(time.monotonic())
             self._plot = None

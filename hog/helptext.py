@@ -353,8 +353,8 @@ def context_lines(context):
         lines += control_lines(replace(context, owner='help'), headings=False)
     lines += [('NOTES', theme.OVERLAY_TITLE)]
     if context.owner == 'sarge':
-        lines += ["F is food, J is joy (spirit), E is energy, T is the truffle tin and B is bond.",
-                  "Fill a need at two bars or lower to earn bond. Only time in the window drains needs.",
+        lines += ["Sarge asks for care in his speech bubble. Only time in the window drains needs.",
+                  "Tending a need at two points or lower earns bond. Ear scratches are free.",
                   "During a hunt, pick 1, 2 or 3, or press p to cancel. Esc closes the window."]
     elif context.owner == 'elrs':
         if context.elrs_transport == 'pocket-usb':

@@ -74,7 +74,8 @@ class Sarge:
         self.next_visit = float("inf")  # no visits or file access in dumps and fixtures
         self.idle_since = 0
         self.until = None
-        self.bounds = None
+        self.bounds = self.bubble = self.layout = None
+        self.arrived_at = None
         self.targets = {}
         self.picture = 0
         self.last_tick = None
@@ -88,7 +89,11 @@ class Sarge:
         self.routine = self.mood = "Content"
         self.since = self.next_line = self.next_check = 0
         self.topic = ""
-        self.previous = {}
+        self.observed = None
+        self.observed_at = 0
+        self.rng = random.Random()
+        self.decks = {}
+        self.last_phrase = {}
         self.saved_until = 0
 
     def start(self, now):
@@ -141,18 +146,20 @@ class Sarge:
 
     def open(self, now):
         if self.until is None:
+            self.arrived_at = now
             self.reload()
             self.next_line = self.next_check = 0
             # Alternate a low-need reminder with a receiver observation.
             self.topic = "care" if self.topic == "care" else "arrival"
         self.until = None
-        self.bounds = None
+        self.bounds = self.bubble = self.layout = None
         self.targets.clear()
         self.last_tick = now
 
     def close(self, now):
         self.tick(now)
-        self.last_tick = self.until = self.bounds = self.hunt = None
+        self.last_tick = self.until = self.hunt = self.arrived_at = None
+        self.bounds = self.bubble = self.layout = None
         self.targets.clear()
         if self.next_visit != float("inf"):
             self.next_visit = now + random.uniform(120, 240)
@@ -173,6 +180,14 @@ class Sarge:
             return True
         return False
 
+    def contains(self, col, row):
+        for box in (self.bounds, self.bubble):
+            if box:
+                x, y, w, h = box
+                if x <= col < x + w and y <= row < y + h:
+                    return True
+        return False
+
     def key(self, key, now):
         self.idle_since = now
         if self.until is not None and key != "O":
@@ -180,12 +195,27 @@ class Sarge:
             return key == "ESC"
         return False
 
-    def say(self, now, routine, mood, line, caption="", seconds=6):
-        self.routine, self.mood, self.line, self.caption = routine, mood, line, caption
+    def phrase(self, topic):
+        """Shuffle each topic independently, including across short visits."""
+        from .sarge_dialogue import LINES
+
+        deck = self.decks.setdefault(topic, [])
+        if not deck:
+            deck.extend(LINES[topic])
+            self.rng.shuffle(deck)
+            if deck[-1] == self.last_phrase.get(topic):
+                deck[0], deck[-1] = deck[-1], deck[0]
+        self.last_phrase[topic] = deck.pop()
+        return self.last_phrase[topic]
+
+    def say(self, now, routine, mood, topic, caption="", *, seconds=6, way="", before=""):
+        self.line = self.phrase(topic).format(caption=caption, way=way, before=before)
+        self.routine, self.mood, self.caption = routine, mood, caption
         self.since = now
         self.next_line = self.next_check = now + seconds
 
     def press(self, key, now):
+        self.arrived_at = None  # Give a care action its full animation immediately.
         self.tick(now)
         c = self.care
         if key in ("1", "2", "3"):
@@ -193,59 +223,58 @@ class Sarge:
                 return
             if int(key) != self.hunt:
                 way = "right" if int(key) < self.hunt else "left"
-                self.say(now, "TrackScent", "Working", f"Just dirt. Snout says {way}.")
+                self.say(now, "TrackScent", "Working", "miss", way=way)
                 return
             self.hunt = None
             if c.spirit == 5:
-                self.say(now, "HuntTruffle", "Happy", "Practice find. We put it back. Allegedly.")
+                self.say(now, "HuntTruffle", "Happy", "practice")
                 return
             if c.energy < 2:
-                self.say(now, "Weary", "Weary", "Need two energy. Try a nap.")
+                self.say(now, "Weary", "Weary", "too_tired")
                 return
             c.reward(c.spirit)
             c.spirit, c.energy = 5, c.energy - 1
             full = c.tin == 3
             c.tin = min(c.tin + 1, 3)
-            self.say(now, "HuntTruffle", "Excited", "Tin full. Evidence eaten." if full else
-                     "One truffle. My nose will take the written exam now.")
+            self.say(now, "HuntTruffle", "Excited", "tin_full" if full else "find")
         elif key == "p":
             if self.hunt:
                 self.hunt = None
-                self.say(now, "Look", "Content", "Search called off. Dirt reinstated.")
+                self.say(now, "Look", "Content", "cancel")
             elif c.energy < 2:
-                self.say(now, "Yawn", "Weary", "Need two energy. Try a nap.")
+                self.say(now, "Yawn", "Weary", "too_tired")
             else:
                 self.hunt = random.randint(1, 3)
-                self.say(now, "Dig", "Working", "Practice hunt. Pick a patch." if c.spirit == 5 else
-                         "One truffle. Three patches. Pick one.", "Truffle hunt")
+                self.say(now, "Dig", "Working", "practice_hunt" if c.spirit == 5 else "hunt", "Truffle hunt")
             return
         elif self.hunt is not None:
             return
         elif key == "f":
             if c.chow == 5:
-                self.say(now, "Shake", "Happy", "Full. We tried more gain. Still full.")
+                just_ate = self.routine == "EatRation" and now < self.next_line
+                self.say(now, "Shake", "Happy", "again" if just_ate else "full")
                 return
             c.reward(c.chow)
             c.chow = 5
-            self.say(now, "EatRation", "Happy", "One field biscuit. Two bites. Filed as a sandwich.")
+            self.say(now, "EatRation", "Happy", "feed")
         elif key == "n":
             if c.energy == 5:
-                self.say(now, "Wake", "Happy", "Fully charged. Sadly, this only covers the pig.")
+                self.say(now, "Wake", "Happy", "awake")
                 return
             c.reward(c.energy)
             c.energy = 5
-            self.say(now, "FieldNap", "Sleepy", "Wake me when the noise floor needs sweeping.")
+            self.say(now, "FieldNap", "Sleepy", "sleep")
         elif key == "s":
             if not c.tin or (c.energy == 5 and c.chow == 5):
-                self.say(now, "Sniff", "Content", "Tin empty. Try a truffle hunt." if not c.tin else
-                         "Chow and energy full. Saving it for later.")
+                self.say(now, "Sniff", "Content", "empty" if not c.tin else "save_snack")
                 return
             c.reward(c.chow)
             c.chow, c.energy, c.tin = min(5, c.chow + 2), min(5, c.energy + 1), c.tin - 1
-            self.say(now, "EatRation", "Happy", "One less in the tin. One more in the pig.")
+            self.say(now, "EatRation", "Happy", "snack")
         elif key == "e":
             c.spirit = max(c.spirit, 3)
-            self.say(now, "EarScritch", "Happy", "The other ear has filed a request.")
+            again = self.routine == "EarScritch" and now < self.next_line
+            self.say(now, "EarScritch", "Happy", "other_ear" if again else "ear")
         elif key == "SPACE":
             if self.routine == "Hide" and now < self.next_line:
                 return
@@ -253,42 +282,36 @@ class Sarge:
             self.poked_at = now
             if self.pokes >= 7:
                 self.pokes = 0
-                self.say(now, "Hide", "Angry", "Rate limit exceeded. Retry after one dignity.", seconds=16)
+                self.say(now, "Hide", "Angry", "hide", seconds=16)
             elif self.pokes >= 4:
-                self.say(now, "PokeAnnoyed", "Angry", "I'm not a stress ball. I'm a stressed ball.")
+                self.say(now, "PokeAnnoyed", "Angry", "annoyed")
             elif self.mood == "Sleepy":
-                self.say(now, "WakeStartled", "Excited", "I was resting my one eye.")
+                self.say(now, "WakeStartled", "Excited", "startled")
             else:
-                self.say(now, random.choice(("PokeHappy", "PokeStartled")), "Happy",
-                         random.choice(("Morale up. Skills unchanged.", "Boop registered. Snout recalibrated.")))
+                self.say(now, random.choice(("PokeHappy", "PokeStartled")), "Happy", "poke")
             return
         elif key == "l":
             c.look = (c.look + 1) % len(LOOKS)
-            self.say(now, "CloseUp", "Happy", (
-                "Factory pink. 0xF92A.", "Rose. Pink with a skincare routine.", "Thermally throttled.",
-                "24 karat RGB565. 16-bit bling.", "M'network.", "I'm a walking gamer keyboard.",
-                "Three stars. Out of a possible two.", "Ascended. Still no antenna gain.")[c.look], LOOKS[c.look])
+            self.say(now, "CloseUp", "Happy", LOOKS[c.look], LOOKS[c.look])
         elif key == "t":
             tricks = [name for need, _, name in TRICKS if c.bond >= need]
             if not tricks:
-                self.say(now, "Drill", "Working", "Salute at bond 3. Fill a need at two or less.")
+                self.say(now, "Drill", "Working", "learning")
             else:
                 name = tricks[self.trick % len(tricks)]
                 self.trick += 1
-                self.say(now, name, "Happy", {"Salute": "Present ears.", "TailChase": "Routing loop. Almost had it.",
-                         "Moonwalk": "Walking backwards. Like my career."}[name], name)
+                self.say(now, name, "Happy", name, name)
             return
         elif key == "v":
             c.visits = not c.visits
-            self.say(now, "Peek" if c.visits else "Stare", "Content",
-                     "Visits on. I'll drop in between shifts." if c.visits else "Visits off. O still opens my door.")
+            self.say(now, "Peek" if c.visits else "Stare", "Content", "visits_on" if c.visits else "visits_off")
         else:
             return
         self.save()
 
     def comment(self, app, now):
-        """Take only a reading, never hold the receiver lock while drawing."""
-        from .sarge_lines import reaction
+        """React to a change once, then rotate lines about the current view."""
+        from .sarge_lines import follow_up, reaction
 
         if self.hunt is not None or now < self.next_check:
             return
@@ -296,30 +319,28 @@ class Sarge:
         if self.topic != "care" and now >= self.next_line and min(c.chow, c.energy, c.spirit) <= 1:
             self.topic = "care"
             if c.energy <= min(c.chow, c.spirit):
-                self.say(now, "Yawn", "Weary", "My eyelid's on overtime. Nap?", "Low energy")
+                self.say(now, "Yawn", "Weary", "tired", "Low energy")
             elif c.chow <= c.spirit:
-                self.say(now, "Sniff", "Sad", "I can hear a biscuit tin through two walls.", "Low chow")
+                self.say(now, "Sniff", "Sad", "hungry", "Low chow")
             else:
-                self.say(now, "Dig", "Sad", "Got a spare finger? Right behind the ear.", "Low spirit")
+                self.say(now, "Dig", "Sad", "lonely", "Low spirit")
             return
         battery = app._battery.snapshot()
         with app.lock:
-            caption, routine, mood, *lines = reaction(
-                app.state, now, app.signals, app._aircraft_replay_at is not None, battery, now < self.saved_until)
-        # Keep frequencies and counts out of the rotation key.
-        topic = lines[0]
-        if self.topic == topic and now < self.next_line:
+            reading = reaction(app.state, now, app.signals, app._aircraft_replay_at is not None,
+                               battery, now < self.saved_until)
+        topic, routine = reading.topic, reading.routine
+        # A fluttering squelch or changing count shouldn't strobe the balloon.
+        urgent = topic in ("latched", "paused", "error", "ble_error", "offline")
+        if now < self.next_line and (self.topic == topic or (not urgent and now - self.since < 3)):
             self.next_check = now + .5
             return
-        if topic in self.previous and len(lines) == 1:
-            lines += ["One O. Two zeroes. I'm 60% punctuation.",
-                      "I asked for a corner office. This thing has four.",
-                      "I'm in parentheses. I'm an aside."]
-        index = (self.previous.get(topic, -1) + 1) % len(lines)
-        if index:
-            routine = random.choice(("Stroll", "Look", "Hop", "Sneeze", "Wrap", "Trip", "Far",
-                                     "Stare", "Stargaze", "Enter", "CloseUp", "Sniff"))
-        self.previous[topic] = index
+        old = self.observed if now - self.observed_at < 300 else None
+        reply = follow_up(old, reading)
+        if self.topic == topic and reading.mood in ("Happy", "Content", "Excited", "Working"):
+            routine = self.rng.choice(("Stroll", "Look", "Hop", "Sneeze", "Wrap", "Trip", "Far",
+                                       "Stare", "Stargaze", "Enter", "CloseUp", "Sniff"))
+        self.observed, self.observed_at = reading, now
         self.topic = topic
-        self.say(now, routine, mood, lines[index], caption, seconds=9)
+        self.say(now, routine, reading.mood, reply, reading.caption, before=old.caption if old else "", seconds=9)
         self.next_check = now + .5

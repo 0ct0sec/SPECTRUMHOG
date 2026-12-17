@@ -550,12 +550,14 @@ def scenarios():
             add(kind, "entry", "f", "1", "2", "3", ".", "4")
             add(kind, "entryerr", "f", "9", "9", "9", "9", "9", "ENTER")
             add(kind, "iso", "V")
-    add("c5/LIVE", "sarge", "O")
-    add("c5/LIVE", "sarge-hunt", "O", "p")
-    add("aio/LIVE", "sarge-latched", "trigger:hit", "O")
-    add("aio/DATA", "sarge", "O")
-    add("aio/DATA/ais", "sarge", "O")
-    add("ac/WIFI", "sarge", "O")
+    add("c5/LIVE", "sarge-arrival", "sarge:arrival")
+    add("c5/LIVE", "sarge-visit", "sarge:visit")
+    add("c5/LIVE", "sarge", "sarge:care")
+    add("c5/LIVE", "sarge-hunt", "sarge:care", "p")
+    add("aio/LIVE", "sarge-latched", "trigger:hit", "sarge:care")
+    add("aio/DATA", "sarge", "sarge:care")
+    add("aio/DATA/ais", "sarge", "sarge:care")
+    add("ac/WIFI", "sarge", "sarge:care")
     add("c5/BLE", "page", "DOWN")
     add("aio/DATA/ais", "paused")
     add("aio/DATA/ais", "scroll", "DOWN", "DOWN")
@@ -668,6 +670,18 @@ def apply_step(app, step):
                 s.live_history.append(LiveFrame(latest.db - 12 - 5 * np.sin(age), measurement))
             s.live_history.append(latest)
             s.live_rows = len(s.live_history)
+    elif step.startswith("sarge:"):
+        # Freeze the entrance or a settled visit without sleeping between frames.
+        app.toast_until = 0
+        app.sarge.rng.seed(31)
+        now = time.monotonic()
+        if step == "sarge:visit":
+            app.sarge.next_visit = now
+            app.sarge.idle_since = now - 7
+            app.sarge.visit(now, True)
+        else:
+            app.handle_key("O")
+        app.sarge.arrived_at = now - .22 if step == "sarge:arrival" else None
     elif step == "offline":
         app.state.connected, app.state.error = False, "USB disconnected"
     elif step.startswith("open:"):

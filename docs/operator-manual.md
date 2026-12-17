@@ -506,23 +506,36 @@ Browsing the menu sends no receiver commands.
 ### Sgt. Warhog
 
 Press uppercase **`O`** in a main view, or press F7 and find `pet`.
-[Sarge](https://github.com/0ct0sec/SGTWARHOG) has moved into a square
-window on the uConsole. He's brought all eight outfits and one biscuit.
+[Sarge](https://github.com/0ct0sec/SGTWARHOG) comes into focus a few
+pixels at a time. He gets the square, the care keys get the bottom bar
+and his speech bubble breaks through the frame. The first line appears
+letter by letter. When he nods off, look for the little thought bubbles.
 
-![Sarge inspecting a synthetic 2445.320 MHz peak in the C5 LIVE view, with care controls below](warhog-sarge.png)
+![Sarge visiting the demo receiver and offering tea at 2445.320 MHz above the frame](warhog-sarge.png)
+
+The pointer follows his head as he moves. Each new line can put the
+bubble above him or out to one side. He tries to leave the cursor,
+loudest peak, alerts and selected rows visible. A busy table at 40×12
+leaves very little room for a pig. Esc gives you the whole view back.
 
 He calls in for eight seconds, first after 25–45 seconds and then at
 intervals of two to four minutes after he leaves. He waits for six
 seconds without input and stays out of panels, frequency entry, notices,
-pause, LIVE triggers, recording and aircraft replay. Click his window or
-press `O` to stay for care. Esc dismisses a visit. Other keys go straight
-to the receiver, so Space still pauses it. Press **`v`** in care to turn
-visits off or back on. You can always call him with `O`.
+pause, LIVE triggers, recording and aircraft replay. Click his window
+or his bubble, or press `O`, to stay for care. Esc dismisses a visit.
+Other keys go straight to the receiver, so Space still pauses it.
+Press **`v`** in care to turn visits off or back on. You can always
+call him with `O`.
 
-He reads the current view. An FM station can supply its name, a packet
-decoder can count reports and LIVE can latch a trigger. The pig gets a
-line about it. His comments are snapshots. For measurements, read the
-instrument. He gets no say in tuning, logging or audio.
+He has 600 lines and shuffles each topic separately. Let him see an armed
+trigger, then watch what he says when it trips. Come back on a different
+FM frequency and he might remember the last one. Give him a second
+biscuit straight away and he remembers that too.
+
+He compares readings less than five minutes apart. This memory stays in
+RAM for the session. He never quotes message text, identifiers or file
+paths. His comments are snapshots. Read the instrument for measurements.
+He gets no say in tuning, logging or audio.
 
 | In care | What happens |
 | --- | --- |
@@ -535,11 +548,12 @@ instrument. He gets no say in tuning, logging or audio.
 | `l` | Cycle Classic, Rose, Ice, Gold, Fedora, Hype, Star Crown and Ascended. The whole wardrobe is open here. |
 | `?` / Esc | Show all controls or leave care. Reception continues behind the window. |
 
-At 40×12 read `F J E T B` as food, joy, energy, truffles and bond.
-Chow, spirit and energy lose one bar every 8, 12 and 16 minutes
-respectively **while his window is visible**. Tending a need at two bars
-or below earns bond. Ear scratches are free. Close the window for a week
-and he'll be exactly as hungry as you left him.
+Sarge asks for a biscuit, a nap or company when he runs low. Chow,
+spirit and energy each hold up to five points. They lose one
+every 8, 12 and 16 minutes respectively **while his window is visible**.
+Tending a need at two points or below earns bond. Ear scratches are
+free. Close the window for a week and he'll be exactly as hungry as
+you left him.
 
 Interactive launches, including the demo, share care, look and visits in
 `$XDG_CONFIG_HOME/spectrumhog/sarge.json` (normally
@@ -4072,17 +4086,24 @@ The demo uses the C5 profile. Use the offline audit for the other receivers.
 
 ### Checking Sarge
 
-Run `./tools/check.py host test_sarge.py`. Inspect the square, the three
-patches and the trigger line in the offline fixtures.
+Run `./tools/check.py host test_sarge.py`. Compare `+sarge-arrival` with
+`+sarge-visit` for the mosaic and the finished picture. Check that the
+words sit outside the square, the tail reaches inside it and the
+header and status bars stay readable.
+In `+sarge-hunt` look for all three patches in the bottom bar. In
+`+sarge-latched` check the trigger threshold above the pig.
 
 ```sh
 .venv/bin/python tools/ui_audit.py --only '*+sarge*' --sizes 40x12,80x24,124x27
 ```
 
 With a temporary `XDG_CONFIG_HOME`, open `.venv/bin/python -m hog --demo`.
-Let Sarge arrive, press `O`, then `f`, `l`, `v` and F10. Launch again
-using the same directory and press `O`. Check for full chow, Rose, bond
-one and quiet visits. Repeat with `SPECTRUMHOG_SIXEL=0` for the text path.
+Let Sarge arrive and click his bubble. Press `f`, `p`, find the truffle,
+then press `l`, `v` and F10. Check `spectrumhog/sarge.json` in the
+temporary directory for chow 5, spirit 5, energy 3, bond 1, tin 1,
+look 1 and visits false. Launch again using the same directory. Press
+`O` and check for Rose and quiet visits. Press `s` and check that he
+eats the saved truffle. Repeat with `SPECTRUMHOG_SIXEL=0` for text.
 
 The bundled scenes need only NumPy. To verify the original poses, build
 the sampler with a C++17 compiler and a local checkout of
@@ -4244,7 +4265,7 @@ screens follow the [display](#warhog-display-standard) and
 [trigger](#live-trigger-and-frozen-trace-checks) checks above.
 
 ```sh
-SPECTRUMHOG_SIXEL=1 .venv/bin/python tools/ui_audit.py --hold 10 --show c5/LIVE+sarge
+SPECTRUMHOG_SIXEL=1 .venv/bin/python tools/ui_audit.py --hold 10 --show c5/LIVE+sarge-visit
 .venv/bin/python tools/ui_audit.py --hold 10 --show c5/LIVE+features
 .venv/bin/python tools/ui_audit.py --hold 10 --show c5/LIVE+siginfo
 .venv/bin/python tools/ui_audit.py --hold 10 --show aio/FM

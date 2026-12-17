@@ -405,7 +405,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | sarge | `f` | Feed | Fill chow. |
 | sarge | `p` | Play | Start or cancel a truffle hunt. Needs two energy. Full spirit gives free practice. |
 | sarge | `1` / `2` / `3` | Pick a patch | Follow the snout. A find fills spirit, costs one energy and adds a truffle if the tin has room. |
-| sarge | `n` | Nap | Restore all five energy bars. |
+| sarge | `n` | Nap | Restore all five energy points. |
 | sarge | `s` | Snack | Spend a truffle for up to two chow and one energy. |
 | sarge | `e` | Scratch an ear | Bring low spirit up to three. Clicking Sarge does the same. |
 | sarge | `SPACE` | Poke | Test the sergeant's patience. |
@@ -610,7 +610,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | sarge | `f` | Feed | Fill chow. |
 | sarge | `p` | Play | Start or cancel a truffle hunt. Needs two energy. Full spirit gives free practice. |
 | sarge | `1` / `2` / `3` | Pick a patch | Follow the snout. A find fills spirit, costs one energy and adds a truffle if the tin has room. |
-| sarge | `n` | Nap | Restore all five energy bars. |
+| sarge | `n` | Nap | Restore all five energy points. |
 | sarge | `s` | Snack | Spend a truffle for up to two chow and one energy. |
 | sarge | `e` | Scratch an ear | Bring low spirit up to three. Clicking Sarge does the same. |
 | sarge | `SPACE` | Poke | Test the sergeant's patience. |

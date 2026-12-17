@@ -9,13 +9,14 @@ from unittest.mock import patch
 
 import numpy as np
 
-from hog import aircraft, sarge_view, tetra
+from hog import aircraft, sarge_view, tetra, theme
 from hog.app import App
 from hog.engine import State
 from hog.measure import Peak
 from hog.power import BatteryStatus
 from hog.sarge import Care, Sarge
-from hog.sarge_lines import reaction
+from hog.sarge_dialogue import LINES
+from hog.sarge_lines import FOLLOW_UP, reaction
 
 
 class CareTests(unittest.TestCase):
@@ -244,8 +245,11 @@ class VisitTests(unittest.TestCase):
             for key in ("f", "n", "s", "e", "t", "l", "v", "SPACE"):
                 app.handle_key(key)
                 app.draw()
-                for row in app.scr.cells[y + 1:y + h - 1]:
-                    self.assertEqual((row[x][0], row[x + w - 1][0]), ("║", "║"))
+                # A side balloon may open the rail where its pointer crosses.
+                for side in (x, x + w - 1):
+                    edge = [row[side][0] for row in app.scr.cells[y + 1:y + h - 1]]
+                    self.assertGreaterEqual(edge.count("║"), len(edge) - 1)
+                    self.assertFalse(set(edge) - set("║━○·"))
         app.handle_key("ESC")
         app.draw()
         self.assertNotIn("SGT. WARHOG", app.scr.dump_text())
@@ -275,6 +279,209 @@ class VisitTests(unittest.TestCase):
         state.tetra_snapshot = tetra.Snapshot(sync=True, received_at=100, slot_encryption=(True,))
         self.assertIn("Encrypted", caption())
         self.assertNotIn("Encrypted", reaction(state, 500, (), False, BatteryStatus())[0])
+
+    def test_arrival_resolves_once_in_pixels_and_text(self):
+        for pixels in (True, False):
+            with self.subTest(pixels=pixels):
+                app, pet = self.app, self.pet
+                app.scr.sixel = pixels
+                app.scr.cell_px = (10, 22) if pixels else None
+                app.handle_key("O")
+                frames = []
+                for t in (0, .25, .48, .7):
+                    self.now = pet.arrived_at + t
+                    app.draw()
+                    x, y, w, h = pet.bounds
+                    if pixels:
+                        frames.append(next(img[4] for img in app.scr._shown if img[:2] == (x+1, y+1)))
+                    else:
+                        frames.append(app.scr.dump_text())
+                    self.assertEqual(pet.bubble is None, t < sarge_view.REVEAL)
+                self.assertEqual(len(set(frames)), 4)
+                self.now += 10
+                app.draw()
+                self.assertIsNotNone(pet.bubble)
+                app.handle_key("ESC")
+                app.draw()
+                self.assertIsNone(pet.bubble)
+                self.assertIsNone(pet.layout)
+
+    def test_clean_portrait_external_speech_and_footer_at_all_sizes(self):
+        app, pet = self.app, self.pet
+        app.handle_key("O")
+        self.now += 1
+        for size in ((40, 12), (40, 24), (60, 16), (80, 24), (124, 27)):
+            app.scr.resize(size)
+            app.draw()
+            portrait = pet.bounds
+            for key in ("e", "p", "p", "n", "l"):
+                app.handle_key(key)
+                app.draw()
+                self.assertEqual(pet.bounds, portrait)
+                x, y, w, h = portrait
+                bx, by, bw, bh = pet.bubble
+                # The last row of the balloon can cross the top of the frame.
+                self.assertTrue(bx + bw <= x or x + w <= bx or by + bh == y + 1)
+                for left, top, width, height in (portrait, pet.bubble):
+                    self.assertGreaterEqual(left, 1)
+                    self.assertGreaterEqual(top, 3)
+                    self.assertLess(left + width, size[0])
+                    self.assertLessEqual(top + height, size[1] - 3)
+                for row in app.scr.cells[y:y+h]:
+                    window = "".join(cell[0] for cell in row[x:x+w])
+                    self.assertNotRegex(window, r"Bond|Chow|Joy|Rest|Tin|Feed|Nap|F\d J\d|▰|▱")
+                for words in pet.layout[2][3]:
+                    self.assertIn(words, app.scr.dump_text())
+                self.assertEqual({row for col, row in pet.targets}, {size[1] - 1})
+                if pet.hunt:
+                    self.assertTrue({"1", "2", "3", "p"} <= set(pet.targets.values()))
+        app.say("WATCH ALERT", log=False)
+        app.draw()
+        self.assertIn("WATCH ALERT", app.scr.dump_text())
+        self.assertFalse(pet.targets)
+
+    def test_bubble_click_promotes_visit_and_cannot_reach_the_plot(self):
+        app, pet = self.app, self.pet
+        pet.next_visit = 99
+        app.draw()
+        self.now += 1
+        app.draw()
+        x, y, w, h = pet.bubble
+        arrival, line = pet.arrived_at, pet.line
+        app._plot = (0, 0, 80, 24, 2400., 2500.)
+        app._handle_mouse(0, x + w // 2 + 1, y + h // 2 + 1, True)
+        app.draw()
+        self.assertEqual(app.overlay_kind, "sarge")
+        self.assertEqual((pet.arrived_at, pet.line), (arrival, line))
+        self.assertIsNotNone(pet.bubble)
+        self.assertTrue(app.engine.cmds.empty())
+
+    def test_balloon_prefers_free_space_and_stays_put_between_lines(self):
+        app, pet = self.app, self.pet
+        app.scr.resize((124, 27))
+        pet.line = "Can I sit here?"
+        app._plot = (0, 3, 124, 21, 2400., 2523.)
+        app.state.centre_mhz = 2462.
+        app.signals = [Peak(2472, -20, 1, 40, -60)]
+        pet.bounds, first, side, _ = sarge_view._layout(app, False)
+        for x, y, w, h in (pet.bounds, first):
+            self.assertFalse(x <= 62 < x + w or x <= 72 < x + w)
+        app.scr.fill(*first, bg=theme.SELECT_BG)
+        self.assertEqual(sarge_view._layout(app, False)[1], first)
+        pet.line = "How about here?"
+        portrait, second, _, _ = sarge_view._layout(app, False)
+        self.assertEqual(portrait, pet.bounds)
+        x, y, w, h = first
+        bx, by, bw, bh = second
+        self.assertTrue(bx + bw <= x or x + w <= bx or by + bh <= y or y + h <= by)
+
+    def test_follow_up_uses_recent_observations_and_holds_a_readable_line(self):
+        pet, app = self.pet, self.app
+        app.state.mode = "LIVE"
+        app.state.trigger_db = -25
+        pet.open(100)
+        pet.comment(app, 100)
+        app.state.paused = True
+        pet.comment(app, 101)
+        self.assertIn(pet.line, LINES["caught"])
+        app.state = State(connected=True, mode="DATA", centre_mhz=162.)
+        pet.comment(app, 102)
+        self.assertIn(pet.line, LINES["caught"])
+        pet.comment(app, 105)
+        app.state.data_count = 1
+        app.state.data_reports = (("12:31", "PRIVATE"),)
+        pet.comment(app, 109)
+        self.assertIn(pet.line, [line.format(caption="AIS x1") for line in LINES["first_report"]])
+        previous = pet.line
+        app.state.data_count = 20
+        pet.comment(app, 113)
+        self.assertEqual(pet.line, previous)
+        pet.comment(app, 118)
+        self.assertIn(pet.line, [line.format(before="AIS x1", caption="AIS x20") for line in LINES["more"]])
+        self.assertNotIn("PRIVATE", repr(pet.observed))
+        pet.close(119)
+        pet.open(600)
+        app.state.data_count = 21
+        pet.comment(app, 600)
+        self.assertIn(pet.line, [line.format(caption="AIS x21") for line in LINES["AIS"]])
+
+    def test_speech_points_inside_the_frame_and_tracks_the_head(self):
+        app, pet = self.app, self.pet
+        app.scr.resize((124, 31))
+        app.scr.cell_px = (10, 22)
+        app.scr.sixel = True
+        app.handle_key("O")
+        pet.press("e", self.now)
+        with patch("hog.sarge_view._pixel_balloon", wraps=sarge_view._pixel_balloon) as paint:
+            app.draw()
+            _, box, side, tip, colour, _, asleep = paint.call_args.args
+            x, y, w, h = pet.bounds
+            self.assertEqual(side, "above")
+            self.assertEqual(box[1] + box[3], y + 1)
+            self.assertTrue(x + 1 <= tip[0] < x + w - 1 and y + 1 <= tip[1] < y + h - 1)
+            self.assertEqual(colour, sarge_view.ink(pet.care.look, 0))
+            self.assertFalse(asleep)
+            self.assertTrue(any(img[1] < y < img[1] + img[3] for img in app.scr._shown))
+            pet.press("n", self.now)
+            app.draw()
+            self.assertTrue(paint.call_args.args[-1])
+        frame = sarge_view.clip("Content")[0]
+        scene = sarge_view.raster(frame["scene"], 0)
+        pose = frame["pose"].copy()
+        stage = x + 1, y + 1, w - 2, h - 2
+        right = sarge_view._head(pose, scene, stage, "above", app.scr.cell_px)
+        pose[6] = 0
+        left = sarge_view._head(pose, scene, stage, "above", app.scr.cell_px)
+        self.assertLess(left[0], x + w / 2)
+        self.assertGreater(right[0], x + w / 2)
+        hop = sarge_view.clip("Hop")[0]
+        high = sarge_view._head(hop["pose"], sarge_view.raster(hop["scene"], 0),
+                                stage, "above", app.scr.cell_px)
+        self.assertLess(high[1], right[1])
+
+    def test_arrival_letters_keep_their_final_positions(self):
+        app, pet = self.app, self.pet
+        app.handle_key("O")
+        app.draw()
+        self.now += sarge_view.REVEAL + .08
+        app.draw()
+        bx, by, bw, bh = pet.bubble
+        early = {(col, row): app.scr.cells[row][col][0]
+                 for row in range(by + 1, by + bh - 1) for col in range(bx + 1, bx + bw - 1)
+                 if app.scr.cells[row][col][0].isalnum()}
+        self.assertGreater(len(early), 0)
+        self.assertLessEqual(len(early), 3)
+        self.now += 2
+        app.draw()
+        for (col, row), letter in early.items():
+            self.assertEqual(app.scr.cells[row][col][0], letter)
+        for words in pet.layout[2][3]:
+            self.assertIn(words, app.scr.dump_text())
+
+    def test_shuffled_dialogue_fits_the_smallest_balloon_and_never_echoes(self):
+        pet = self.pet
+        pet.rng.seed(9)
+        self.assertTrue(set(FOLLOW_UP.values()) <= LINES.keys())
+        for topic, lines in LINES.items():
+            with self.subTest(topic=topic):
+                first = [pet.phrase(topic) for _ in lines]
+                self.assertEqual(set(first), set(lines))
+                self.assertNotEqual(first[-1], pet.phrase(topic))
+                for template in lines:
+                    caption = "Sensors x1234567890" if topic in ("more", "Sensors") else "Latched -99 dB"
+                    words = template.format(caption=caption, before=caption, way="right")
+                    for width, height in ((17, 4), (32, 3)):
+                        rows = sarge_view._speech(words, width)
+                        self.assertLessEqual(len(rows), height, words)
+                        self.assertTrue(all(len(row) <= width for row in rows))
+                        self.assertEqual("".join(rows).replace(" ", ""), words.replace(" ", ""))
+
+    def test_second_biscuit_and_other_ear_get_their_own_replies(self):
+        for t, (key, topic) in enumerate((("f", "feed"), ("f", "again"), ("f", "full"),
+                                           ("e", "ear"), ("e", "other_ear"), ("n", "sleep"),
+                                           ("SPACE", "startled"))):
+            self.pet.press(key, t)
+            self.assertIn(self.pet.line, LINES[topic])
 
     def test_bundle_contains_original_faces_all_routines_and_accessories(self):
         with np.load(sarge_view.ART) as gallery:

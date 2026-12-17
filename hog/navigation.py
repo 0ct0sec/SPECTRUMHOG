@@ -9,6 +9,8 @@ from .features import Action, feature_groups
 
 class FeatureMenu(widgets.Overlay):
     """Task rail on wide terminals, paged groups on compact terminals."""
+    key_column = len("  Main key")
+
     def __init__(self, groups, group=0):
         super().__init__("FEATURES", [], selectable=True)
         self.groups = groups
@@ -85,6 +87,12 @@ class FeatureMenu(widgets.Overlay):
     def _rail_width(self, w):
         return 19 if w >= 72 else 0
 
+    def _placement(self, scr, capacity, overhead):
+        # Anchor the workflow column even when a longer list expands below it.
+        rows = min(max(len(self.groups), len(self.actions)), capacity)
+        height = max(len(items) for _, items in self.groups) + 6
+        return rows, max(1, (scr.h - max(height, rows + overhead)) // 2)
+
     def _layout(self, scr):
         body = self.body_width(scr)
         # Keep the list still while moving between actions. Long descriptions
@@ -100,9 +108,9 @@ class FeatureMenu(widgets.Overlay):
         # Leave the top bar and notice row free. A floating dialog also
         # leaves the entire receiver status line visible below its shadow.
         limit = scr.h - (2 if w == scr.w else 3)
-        rows = min(max(len(self.groups), len(self.actions)), max(1, limit - detail_rows - 4))
-        h = rows + detail_rows + 4
-        return w, h, rows, detail_rows, rail
+        overhead = detail_rows + 4
+        rows, y = self._placement(scr, max(1, limit - overhead), overhead)
+        return w, rows + overhead, rows, detail_rows, rail, y
 
     def page_rows(self, scr):
         return self._layout(scr)[2]
@@ -154,17 +162,14 @@ class FeatureMenu(widgets.Overlay):
         if any(action.active for action in self.actions):
             scr.put(x + w - (18 if rail else 13), y + 1, "* active", theme.MENU_FG)
 
-    def _row_hint(self, action, width):
-        if action.key in self.reserved_keys:
-            return "Enter"
-        return action.key if len(action.key) == 1 else action.key.title()
+    def _row_hints(self, action, width):
+        key = action.key if len(action.key) == 1 else action.key.title()
+        return "", "Enter" if action.key in self.reserved_keys else key
 
     def draw(self, scr):
         self.invalidate_pointer()
-        w, h, rows, detail_rows, rail = self._layout(scr)
-        # Anchor the workflow column even when a longer list expands below it.
-        height = max(len(items) for _, items in self.groups) + 6
-        x, y = (scr.w - w) // 2, max(1, (scr.h - max(height, h)) // 2)
+        w, h, rows, detail_rows, rail, y = self._layout(scr)
+        x = (scr.w - w) // 2
         body = w - 4
         ax, aw = x + 2 + rail, body - rail
         scr.clear_gutter(x, y, h)
@@ -179,8 +184,8 @@ class FeatureMenu(widgets.Overlay):
         self._targets = []
         for offset, action in enumerate(self.actions[self.scroll:self.scroll + rows]):
             index = self.scroll + offset
-            hint = self._row_hint(action, aw)
-            room = aw - len(hint) - 4
+            group, hint = self._row_hints(action, aw)
+            room = aw - (len(group) + self.key_column if group else len(hint)) - 4
             label = action.label if len(action.label) <= room else action.label[:room - 3] + "..."
             selected = index == self.selected
             fg, bg = ((theme.SELECT_FG, theme.SELECT_BG) if selected
@@ -191,6 +196,9 @@ class FeatureMenu(widgets.Overlay):
             if action.active:
                 scr.put(ax, y + 2 + offset, "*", fg if selected else theme.VALUE, bg, True)
             scr.put(ax + 2, y + 2 + offset, label, fg, bg, selected)
+            if group:
+                scr.put(ax + aw - self.key_column - len(group), y + 2 + offset, group,
+                        fg if selected else theme.DIM, bg)
             if hint:
                 scr.put(ax + aw - len(hint), y + 2 + offset, hint,
                         fg if selected else theme.CYAN, bg, True)
@@ -221,6 +229,7 @@ class FeatureMenu(widgets.Overlay):
 class FeatureSearch(FeatureMenu):
     """Filter the same rendered actions, without changing the browser's group."""
     limit = 64
+    group_width = 48  # label, workflow and main-view shortcut all fit
 
     def __init__(self, groups, shortcuts):
         self._shortcuts = shortcuts
@@ -276,23 +285,36 @@ class FeatureSearch(FeatureMenu):
     def _rail_width(self, w):
         return 0
 
-    def _row_hint(self, action, width):
-        return self._workflows[action.identity] if width >= 46 else ""
+    def _placement(self, scr, capacity, overhead):
+        # Grow down from a fixed query row. Leave the mode line visible on
+        # taller screens and enough room for hints when there are no results.
+        top = 2 if scr.h >= 14 else 1
+        return min(max(3, len(self.actions)), capacity - (top - 1)), top
+
+    def _row_hints(self, action, width):
+        group = self._workflows[action.identity] if width >= self.group_width else ""
+        key = action.key if len(action.key) == 1 else action.key.title()
+        return group, key
 
     def _heading(self, scr, x, y, w, rows, rail):
         prefix = "Find  "
         # Compact results need the full line for the action label. Show the
         # selected workflow beside the query instead.
-        workflow = self._workflows[self.action.identity] if self.action and w - 4 < 46 else ""
-        limit = w - 5 - len(prefix) - (len(workflow) + 2 if workflow else 0)
+        headings = ""
+        if self.action:
+            headings = ("Group  Main key" if w - 4 >= self.group_width else
+                        self._workflows[self.action.identity] + "  Key")
+        limit = w - 5 - len(prefix) - (len(headings) + 2 if headings else 0)
         text = self.query if len(self.query) <= limit else "…" + self.query[1 - limit:]
         scr.fill(x + 1, y + 1, w - 2, 1, bg=theme.MENU_BG)
         scr.put(x + 2, y + 1, prefix, theme.MENU_FG, theme.MENU_BG)
         scr.put(x + 2 + len(prefix), y + 1, text + "▏", theme.MENU_HOT, theme.MENU_BG, True)
-        if workflow:
-            scr.put(x + w - 2 - len(workflow), y + 1, workflow, theme.MENU_FG, theme.MENU_BG)
+        if headings:
+            scr.put(x + w - 2 - len(headings), y + 1, headings, theme.MENU_FG, theme.MENU_BG)
         if not self.actions:
-            prompt = ("No matching actions." if self.query.strip() else
-                      "Type an action, group or shortcut.")
-            scr.put(x + 2, y + 3, prompt, theme.OVERLAY_FG)
-            scr.put(x + 2, y + 4, "Try log or F6.", theme.MENU_FG)
+            if self.query.strip():
+                prompt, example = "No matching actions.", "Backspace to shorten the search."
+            else:
+                prompt, example = "Type an action, group or shortcut.", "Try log, Session or F6."
+            scr.put(x + 2, y + 3, prompt, theme.OVERLAY_TITLE, bold=True)
+            scr.put(x + 2, y + 4, example, theme.MENU_FG)

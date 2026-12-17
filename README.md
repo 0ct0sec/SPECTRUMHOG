@@ -318,7 +318,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, BLE, WIFI, vtx | `f` | Enter frequency | Type a frequency in MHz; Enter tunes, Esc cancels. |
 | PANO, LIVE, BLE, WIFI, vtx | `g` | Gain down | Lower receiver gain by one step. |
 | PANO, LIVE, BLE, WIFI, vtx | `G` | Gain up | Raise receiver gain by one step. |
-| PANO, LIVE, BLE, WIFI, vtx | `a` | Automatic gain | Enable the receiver's automatic gain control. |
+| PANO, LIVE, WIFI, vtx | `a` | Automatic gain | Enable the receiver's automatic gain control. |
 | PANO, LIVE, BLE, WIFI | `b` | Analog bandwidth | Cycle analog bandwidth; zero selects the widest. |
 | PANO, LIVE, BLE, WIFI | `r` | Sample rate | Cycle the live spectrum sample rate. |
 | PANO, LIVE, BLE, WIFI | `n` | FFT size | Cycle the live spectrum FFT size. |
@@ -358,7 +358,9 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | LIVE | `UP` / `DOWN` / `BACKSPACE` | Review paused traces | While paused, Up goes older, Down newer and Backspace returns to the latest trace. Click a bar in the peak strip to jump to that trace. |
 | BLE | `LEFT` | Previous BLE channel | Lock to the previous advertising channel. |
 | BLE | `RIGHT` | Next BLE channel | Lock to the next advertising channel. |
+| BLE | `UP` / `DOWN` | Page through BLE devices | Up and Down page by signal level. Pause to keep the order steady. |
 | BLE | `t` | Stop channel hopping | Toggle hopping across advertising channels 37-39. |
+| BLE | `a` | Default BLE gain | Hold a fixed gain while catching. Restore AGC after the catch. |
 | WIFI | `SPACE` | Pause reception | Pause/resume the returning view; the survey still finishes. |
 | mesh, mesh_read, mesh_nodes, mesh_node, mesh_report, elrs (Pocket USB), trigger, signals, signal_info, log, radio, capture, elrs, about, badge, survey, aps, channels | `ESC` / `q` | Close panel | Return to the underlying view. |
 | mesh | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Browse messages with the arrows or page keys. Home follows the latest arrival. |

@@ -214,7 +214,8 @@ class UiLayoutRegressions(unittest.TestCase):
                     app.state.mode = mode
                     app.draw()
                     row = app.scr.dump_text().splitlines()[0]
-                    for hint in ("/ Menu", "h Help", "q Quit", "2437 MHz"):
+                    frequency = "2402 MHz" if mode == "BLE" else "2437 MHz"
+                    for hint in ("/ Menu", "h Help", "q Quit", frequency):
                         self.assertIn(hint, row)
                     if width >= 60:
                         self.assertIn(label, row)

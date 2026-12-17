@@ -2604,6 +2604,20 @@ receiver's current measurement takes priority over its firmware version.
 The mode and operating state keep their places in the title as extra details
 drop away.
 
+### C5 Bluetooth LE table
+
+Press `4` on the C5. The header follows the advertising channel. Left and
+Right lock to a channel, and `t` resumes hopping. The spectrum cursor stays
+where you left it. The gain number is a table index. With `a` selected, the
+catcher holds index 60 within the receiver's limits and restores automatic
+gain after each catch. Use `g` and `G` for manual gain.
+
+Up and Down page through devices, strongest first. Press Space to pause
+if the order keeps changing. From 54 columns, **CH** and **AGE** tell you
+where and how long ago the last packet in each row arrived. The header
+can already be on the next channel. A dash in NAME means no name was
+decoded. An ellipsis marks a name shortened to fit.
+
 ### Moving around help
 
 The first short-screen edition put the instructions for leaving Help
@@ -3647,7 +3661,11 @@ The demo uses the C5 profile. Use the offline audit for the other receivers.
 4. In the audit frames, check `aio/PANO` for the whole PANORAMA title
    and sweep rate, `aio/FM` for tuning and pause hints, and `ac/WIFI+features`
    for at least three action rows. Check `aio/LIVE+find` for the selected
-   result, its group and its main-view shortcut. Long names can still end at their column boundary.
+   result, its group and its main-view shortcut. Long names can still
+   end at their column boundary.
+5. At 40×12 compare `c5/BLE` and `c5/BLE+page`. Down moves from rows 1–3
+   to 4–6. The header and channel line both show 2402 MHz. At 80×24
+   check the last channel and age beside each packet count.
 
 ### Logo and About
 

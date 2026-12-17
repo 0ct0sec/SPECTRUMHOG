@@ -1068,6 +1068,10 @@ MAIN_ACTIONS = (
     ActionDef("ble.next", ("RIGHT",), "Decoders", 3, "Next BLE channel",
               "Lock to the next advertising channel.", control,
               eligible=lambda c: main(c) and c.mode == "BLE", visible=lambda c: main(c) and c.mode == "BLE"),
+    ActionDef("ble.page", ("UP", "DOWN"), "Decoders", 3.5, "Page through BLE devices",
+              "Up and Down page by signal level. Pause to keep the order steady.",
+              lambda app, key: app.page_catcher(key),
+              eligible=lambda c: main(c) and c.mode == "BLE" and c.profile.key == "c5", visible=never),
     ActionDef("ble.hop", ("t",), "Decoders", 4,
               lambda c: "Stop channel hopping" if c.ble_hop else "Start channel hopping",
               "Toggle hopping across advertising channels 37-39.", control,
@@ -1086,13 +1090,15 @@ MAIN_ACTIONS = (
               footer=(hint("g/G", "gain", 30, _receiver),),
               panel_footer=(panel_hint("g/G", "gain", 7, 5, lambda c: c.owner == "vtx" and c.width >= 80),)),
     ActionDef("gain.up", ("G",), "Receiver", 2, "Gain up", "Raise receiver gain by one step.", control, eligible=_receiver),
-    ActionDef("gain.auto", ("a",), "Receiver", 3, "Automatic gain",
-              lambda c: "Tuner gain is bypassed in HF direct sampling. The selection returns with the tuner."
+    ActionDef("gain.auto", ("a",), "Receiver", 3,
+              lambda c: "Default BLE gain" if c.mode == "BLE" else "Automatic gain",
+              lambda c: "Hold a fixed gain while catching. Restore AGC after the catch." if c.mode == "BLE" else
+              "Tuner gain is bypassed in HF direct sampling. The selection returns with the tuner."
               if _filter_bypass(c) else
               "AIO: hog steps the tuner gain on audio and aircraft streams; hardware AGC elsewhere."
               if c.aio else "Enable the receiver's automatic gain control.", post("gain", None),
               eligible=_receiver, active=lambda c: c.gain is None,
-              footer=(hint("a", lambda c: "auto" if c.aio else "agc", 31, _receiver),)),
+              footer=(hint("a", lambda c: "auto" if c.aio else "default" if c.mode == "BLE" else "agc", 31, _receiver),)),
     ActionDef("bandwidth", ("b",), "Receiver", 4, _if_filter_label, _if_filter_detail, control,
               eligible=lambda c: main(c) and (not c.aio or c.mode in ("LIVE", "ADSB", *_LISTENING)),
               visible=lambda c: main(c) and ((not c.aio and c.mode in ("PANO", "LIVE", "WIFI"))

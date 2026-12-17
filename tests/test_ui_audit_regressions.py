@@ -137,6 +137,67 @@ class TableFooterTests(AuditCase):
         narrow._wifi_view = "networks"
         self.assertTrue(self.rows(narrow)[4].strip("║ ").endswith("SSID             1/33"))
 
+    def test_catcher_tracks_channel_and_clamped_gain_without_moving_the_spectrum_cursor(self):
+        app = self.app(C5_PROFILE, "BLE", (40, 12))
+        s = app.state
+        s.gain_range = (1, 49, 3)
+        centre = s.centre_mhz
+        for channel, frequency in ((37, 2402), (38, 2426), (39, 2480)):
+            s.ble_channel = channel
+            lines = self.rows(app)
+            self.assertIn("%d MHz" % frequency, lines[0])
+            self.assertIn("channel %d (%d MHz" % (channel, frequency), lines[8])
+            self.assertIn("gain 49", lines[1])
+            self.assertIn("Waiting for BLE packets", lines[5])
+        self.assertIsNone(s.gain)
+        self.assertEqual(s.centre_mhz, centre)
+        s.gain, s.ble_hop = 40, False
+        self.assertIn("gain 40", self.rows(app)[1])
+        self.assertIn("Press t to hop", self.rows(app)[5])
+        s.paused = True
+        self.assertIn("PAUSED", self.rows(app)[1])
+        self.assertIn("Space resumes", self.rows(app)[5])
+        s.connected = s.paused = False
+        self.assertIn("OFFLINE", self.rows(app)[1])
+        self.assertIn("Waiting for the receiver", self.rows(app)[5])
+
+    def test_catcher_pages_by_level_through_resize_and_expiry_without_retuning(self):
+        app = ui_audit.make("c5/BLE", (40, 12))
+        self.addCleanup(app.scr.out.close)
+        self.assertIn("1-3 of 25", self.rows(app)[7])
+        app.handle_key("DOWN")
+        lines = self.rows(app)
+        self.assertIn("4-6 of 25", lines[7])
+        self.assertIn("00:03", lines[4])
+        self.assertIn("…", lines[4])
+        app.scr.resize((80, 24))
+        self.assertIn("1-15 of 25", self.rows(app)[19])
+        app.scr.resize((40, 12))
+        self.assertIn("4-6 of 25", self.rows(app)[7])
+        for _ in range(10):
+            app.handle_key("DOWN")
+        self.assertIn("25-25 of 25", self.rows(app)[7])
+        self.assertIn("00:18", self.rows(app)[4])
+        app.handle_key("UP")
+        self.assertIn("22-24 of 25", self.rows(app)[7])
+        app.state.ble_devices = {0: app.state.ble_devices[0]}
+        lines = self.rows(app)
+        self.assertIn("00:00", lines[4])
+        self.assertNotIn("page", lines[7])
+        self.assertTrue(app.engine.cmds.empty())
+
+    def test_catcher_age_and_last_channel_align_even_with_long_pdu_names(self):
+        app = ui_audit.make("c5/BLE", (124, 27))
+        self.addCleanup(app.scr.out.close)
+        for width in (54, 80, 98, 124):
+            app.scr.resize((width, 27))
+            lines = self.rows(app)
+            header, row = lines[2], lines[5]
+            self.assertEqual(row.index("Galaxy"), header.index("NAME"))
+            self.assertEqual(row.index("38"), header.index("CH"))
+            self.assertEqual(row[header.index("AGE") + 2], "s")
+            self.assertIn("2402 MHz", lines[0])
+
     def test_ble_catcher_footer_drops_whole_fields(self):
         for size, expected in (((40, 12), "channel 37 (2402 MHz, hopping)"),
                                ((80, 24), "channel 37 (2402 MHz, hopping)  packets 1234567  devices 0"),

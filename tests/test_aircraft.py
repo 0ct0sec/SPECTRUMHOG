@@ -230,8 +230,8 @@ class DecoderTests(unittest.TestCase):
             chunks.append(bytes(data[:2]))
             return min(2, len(data))
 
-        with patch("hog.aircraft.select.select", return_value=([], [42], [])), \
-                patch("hog.aircraft.os.write", side_effect=write):
+        with patch("hog.iq_decoder.select.select", return_value=([], [42], [])), \
+                patch("hog.iq_decoder.os.write", side_effect=write):
             decoder.feed(bytes((128, 255, 0, 127)))
         self.assertEqual(b"".join(chunks), bytes((0, 127, 128, 255)))
         with self.assertRaisesRegex(HogError, "complete signed I/Q"):
@@ -309,8 +309,8 @@ class DecoderTests(unittest.TestCase):
         process.poll.return_value = None
         process.stderr.read.return_value = b""
         with patch("hog.aircraft.shutil.which", return_value="/test/readsb"), \
-                patch("hog.aircraft.subprocess.Popen", return_value=process), \
-                patch("hog.aircraft.os.set_blocking"), \
+                patch("hog.iq_decoder.subprocess.Popen", return_value=process), \
+                patch("hog.iq_decoder.os.set_blocking"), \
                 patch("hog.aircraft.time.monotonic", return_value=10), \
                 patch("hog.aircraft.time.time", return_value=1000):
             decoder.start()
@@ -379,8 +379,8 @@ class DecoderTests(unittest.TestCase):
         process = decoder._process = Mock()
         process.poll.return_value = None
         process.stdin.fileno.return_value = 42
-        with patch("hog.aircraft.select.select", return_value=([], [42], [])), \
-                patch("hog.aircraft.os.write", side_effect=BrokenPipeError("closed")):
+        with patch("hog.iq_decoder.select.select", return_value=([], [42], [])), \
+                patch("hog.iq_decoder.os.write", side_effect=BrokenPipeError("closed")):
             with self.assertRaisesRegex(HogError, "input failed"):
                 decoder.feed(b"\x00\x00")
         process.wait.side_effect = (subprocess.TimeoutExpired("readsb", 0.3), None)

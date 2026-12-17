@@ -140,7 +140,7 @@ def aio_programmed_bandwidth(mode, selected):
     scan's digital offset inside one window. Audio modes widen a narrower
     selection so the offset channel is not sitting on the analog skirt.
     """
-    if mode in ("PANO", "ADSB", "TETRA"):
+    if mode in ("PANO", "ADSB", "TETRA", "DATA"):
         return 0
     if mode in ("FM", "NFM", "AM", "USB", "LSB", "CW") and selected and selected < AIO_AUDIO_MIN_HZ:
         return AIO_AUDIO_MIN_HZ
@@ -189,7 +189,7 @@ def aio_filter_diagnostics(mode, selected, *, bypass=False):
         if not programmed:
             return "IF filter: bypassed until the tuner path returns"
         return "IF filter: bypassed; %s returns with the tuner" % bandwidth_text(AIOV2_PROFILE, programmed)
-    if mode in ("PANO", "ADSB", "TETRA"):
+    if mode in ("PANO", "ADSB", "TETRA", "DATA"):
         return "IF filter: automatic; this mode uses the sample-rate width"
     if mode in ("FM", "NFM", "AM", "USB", "LSB", "CW") and selected and programmed != selected:
         return "IF filter: %s; %s stays for live spectrum" % (
@@ -236,7 +236,7 @@ AIOV2_PROFILE = RadioProfile(
     rates={0: 2_400_000, 1: 2_048_000, 2: 1_024_000},
     rx_windows=((0.1, 1740),), bandwidths=AIO_IF_BANDWIDTHS, default_band="fm",
     tune_step=0.01, frequency_digits=6,
-    modes=("PANO", "LIVE", "FM", "NFM", "AM", "USB", "LSB", "CW", "ADSB", "TETRA"), continuous=False,
+    modes=("PANO", "LIVE", "FM", "NFM", "AM", "USB", "LSB", "CW", "ADSB", "TETRA", "DATA"), continuous=False,
     capture_description="SPECTRUMHOG capture from AIO v2 RTL-SDR (signed I/Q, standard orientation)",
     live_period_s=0.04,
     fft_bin_centres=True, level_reference="uncalibrated dBFS (CS8)",

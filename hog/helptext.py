@@ -130,7 +130,7 @@ AIO_NOTES = (
     "HF direct sampling bypasses tuner gain and the tuner IF filter; the selected filter returns with the tuner.",
     "b steps the tuner IF filter in live spectrum: auto, 350 kHz, 700 kHz, 1.2, 1.7 and 2.43 MHz. Auto follows the sample rate. These are nominal R820T/R860 steps, not calibrated widths.",
     "FM, AM, NFM, USB, LSB and CW start at 1.2 MHz, because the LO sits 250 kHz off the channel. A narrower live step is kept and restored with the live spectrum. Panorama, aircraft decoding and the airband scan stay on the sample-rate filter.",
-    "Auto gain: hog steps the tuner from the I/Q level on audio and aircraft streams (the title shows auto xx dB); snapshot modes use the hardware AGC.",
+    "Auto gain: hog steps the tuner from the I/Q level on continuous streams (the title shows auto xx dB); snapshot modes use the hardware AGC.",
     "AFC: AM and NFM tune digitally onto their carrier. USB, LSB and CW keep a fixed offset and do not track a carrier. Measured offsets estimate the receiver's ppm error, shown in radio diagnostics.",
     "Voice WAV recordings skip closed squelch.",
     "o is the fraction of bins at or above the noise floor + 8 dB over eight seconds. Levels stay uncalibrated dBFS.",
@@ -386,6 +386,12 @@ def context_lines(context):
         lines += list(AIRBAND_NOTES)
     elif context.mode == 'ADSB' or context.owner in ('aircraft', 'aircraft_stats'):
         lines += list(AIRCRAFT_NOTES)
+    elif context.mode == 'DATA':
+        lines += ["I opens DATA. Left/Right changes preset and f enters MHz.",
+                  "144-148 MHz selects 1200 baud AX.25 UI. Try 144.8 MHz for APRS.",
+                  "161.975, 162 or 162.025 MHz reads both marine AIS channels together.",
+                  "310-320, 433-435, 863-870 and 902-928 MHz use rtl_433 for sensors.",
+                  "Reports stay in RAM. Space pauses for reading. Retuning clears the list."]
     elif context.mode == 'TETRA':
         lines += ["A CRC-valid sync burst supplies the network codes. SYSINFO can supply the main downlink.",
                   "Tune one downlink with f. Only confirmed clear speech on this carrier reaches the speaker.",

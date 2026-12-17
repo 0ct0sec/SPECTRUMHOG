@@ -37,7 +37,7 @@ class FeatureNavigationTests(unittest.TestCase):
     def test_header_clicks_open_workflows_and_navigation_without_running_actions(self):
         app = self.app(AIOV2_PROFILE, mode="LIVE")
         for label, panel, group in (("Menu", "features", "Spectrum"), ("Audio", "features", "Audio"),
-                                    ("7 Aircraft", "features", "Aircraft"), ("TETRA", "features", "Decoders"),
+                                    ("7 Aircraft", "features", "Aircraft"), ("T/I Data", "features", "Decoders"),
                                     ("Help", "help", None), ("F7 Find", "feature_search", None),
                                     ("Quit", "", None), ("MHz", "", None)):
             with self.subTest(label=label):

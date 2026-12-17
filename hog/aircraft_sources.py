@@ -12,6 +12,7 @@ import struct
 import time
 
 from . import aircraft, aircraft_voice, user_config
+from .iq_decoder import IQDecoder
 from .proto import HogError, clean_text
 
 HELPERS = Path.home() / ".local/lib/spectrumhog/aircraft"
@@ -259,8 +260,10 @@ def report(source, line, *, on_assignment=None):
     return None
 
 
-class TrafficDecoder(aircraft.IQDecoder):
+class TrafficDecoder(IQDecoder):
     """Convert sparse downlinks to half-second snapshots with independent field ages."""
+
+    label = "Aircraft decoder"
 
     def __init__(self, source, cancelled=None):
         self.source = source

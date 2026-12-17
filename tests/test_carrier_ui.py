@@ -145,6 +145,27 @@ class CarrierUITests(unittest.TestCase):
                 self.assertNotIn("LoRa/ELRS?", app.scr.dump_text())
                 self.assertIn("new settings", app.scr.dump_text())
 
+    def test_data_uses_packet_channels_and_keeps_unsupported_selection_open(self):
+        for peak, expected in ((144.797, 144.8), (161.978, 161.975), (162.022, 162.025),
+                               (433.92, "measured"), (98, None)):
+            with self.subTest(peak=peak):
+                app = self.app()
+                app.state.centre_mhz = round(peak, 1)
+                self.acquire(app, [(peak, 0.008, -25)])
+                app.handle_key("s")
+                app.draw()
+                self.assertIn("I DATA", app.scr.dump_text())
+                measured = app.panel.selected_item.mhz
+                app.handle_key("I")
+                app.engine._drain_cmds()
+                if expected is None:
+                    self.assertEqual(app.overlay_kind, "signals")
+                    self.assertEqual(app.state.mode, "LIVE")
+                else:
+                    self.assertIsNone(app.overlay)
+                    self.assertEqual(app.state.mode, "DATA")
+                    self.assertEqual(app.state.centre_mhz, round(measured, 6) if expected == "measured" else expected)
+
     def test_tetra_uses_selected_aio_signal_and_preserves_usb_shortcut(self):
         for profile in (AIOV2_PROFILE, C5_PROFILE):
             with self.subTest(profile=profile.key):

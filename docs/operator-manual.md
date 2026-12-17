@@ -17,7 +17,7 @@ will cheerfully vouch for a cable with no data wires.
 | Read the display | [First controls](#first-controls) · [Menu and search](#feature-menu-and-search) · [Status bars](#reading-the-header-and-status-bars) · [Help](#moving-around-help) · [Themes](#colour-themes) |
 | Measure a signal | [Spectrum views](#flat-and-isometric-views) · [Trigger](#catch-a-burst-in-live) · [Frozen traces](#review-the-last-32-traces) · [Carrier labels](#carrier-labels) |
 | Keep a result | [I/Q captures and saved settings](#recordings-and-saved-settings) · [WAV audio](#audio-recording) · [Aircraft sightings](#sighting-log) |
-| Use the AIO v2 | [Setup](#aio-v2-rtl-sdr) · [FM and RDS](#fm-broadcast-audio) · [Voice](#analog-amnfm-voice) · [Sideband and CW](#usb-lsb-and-cw-audio) · [TETRA](#tetra-downlink) |
+| Use the AIO v2 | [Setup](#aio-v2-rtl-sdr) · [FM and RDS](#fm-broadcast-audio) · [Voice](#analog-amnfm-voice) · [Sideband and CW](#usb-lsb-and-cw-audio) · [DATA](#aprs-ais-and-weather-sensors) · [TETRA](#tetra-downlink) |
 | Watch aircraft | [Airband](#aircraft-and-airband) · [Sources](#offline-aircraft-sources) · [Find and watch](#find-and-watch-aircraft) · [Map and rewind](#aircraft-map-and-rewind) · [Sighting log](#sighting-log) |
 | Use the C5 | [Receiver limits](#c5-receiver-limits) · [Firmware](#building-the-firmware) · [Controls](#running-the-ui) · [Bluetooth LE](#c5-bluetooth-le-table) · [Analog video](#analog-vtx-video) · [Fusion video](#fusion-video) |
 | Survey Wi-Fi | [Companion scans](#independent-wi-fi-companion) · [Standalone card](#standalone-wi-fi-view) · [Experimental snapshots](#ac1200-workspace) · [Build and rollback](#snapshot-build-and-rollback) |
@@ -140,6 +140,7 @@ same environment.
 | --- | --- |
 | AC1200 Wi-Fi survey | `sudo apt install iw`; working `mt7921u` driver and scan privileges ([setup below](#ac1200-wi-fi-survey)) |
 | AIO v2 spectra and I/Q capture | `sudo apt install librtlsdr0` |
+| [DATA](#aprs-ais-and-weather-sensors) on AIO v2 | APRS and AIS use NumPy. For weather sensors add `sudo apt install rtl-433`. |
 | FM, AM/NFM, USB/LSB/CW or aircraft cue playback | `sudo apt install alsa-utils` for `aplay` |
 | Airband speech-follow scan | Optional `webrtcvad-wheels` in the Python environment running hog; [setup below](#airband-speech-follow) |
 | Meshtastic messages and settings | Meshtastic Python client and a node with a reachable TCP API. [LoRa setup](#meshtastic-messages-and-lora-settings) |
@@ -271,7 +272,8 @@ aircraft sightings, start with [`--aircraft-log FILE`](#sighting-log).
 ### AIO v2 spectrum and audio
 
 The AIO uses the same tuner for [spectrum](#spectrum-views-and-tuning),
-[aircraft and airband](#aircraft-and-airband) and these audio modes.
+[DATA](#aprs-ais-and-weather-sensors), [aircraft and airband](#aircraft-and-airband)
+and these audio modes.
 
 * **Broadcast FM audio with RDS**: station name, programme type, radiotext,
   clock time and alternative frequencies decoded from the station's own
@@ -857,7 +859,7 @@ frequencies; the driver applies the correction to the receiver clocks.
 
 With the gain left on `a` (automatic, the default), hog runs its own gain
 loop on continuous AIO tuner streams: broadcast FM, AM/NFM, USB/LSB/CW,
-airband listening and aircraft decoding. HF direct sampling
+airband listening, aircraft decoding, DATA and TETRA. HF direct sampling
 bypasses the tuner and leaves its remembered gain unchanged. Each 100 ms
 block's peak and clipped sample count set the tuner gain so the 8-bit ADC
 keeps a few dB of headroom: the gain rises by about 2 dB after half a second with more than
@@ -1212,6 +1214,78 @@ In the aircraft `L` listening panel, `C` also enables automatic saving across
 channel changes and scan hits. It starts off; once enabled, each received
 transmission is saved without another key press. This WAV setting is separate
 from the rolling playback buffer below.
+
+### APRS, AIS and weather sensors
+
+Press uppercase **`I`** in the AIO main view or search for `aprs` with
+F7. DATA keeps the dial if it falls in a supported range. Otherwise it
+starts on 144.8 MHz. Lowercase `i` still opens radio diagnostics.
+
+From the `s` signal list, highlight a peak and press `I`. Hog uses
+the nominal APRS or AIS channel within the [carrier rule](#rules)
+tolerance and the measured frequency elsewhere. An unsupported peak
+leaves the list open. Decoding starts on fresh samples, so a short burst
+may already be over.
+
+| What to read | Enter with `f` in MHz | What can appear |
+| --- | --- | --- |
+| APRS on 2 m | 144–148 | AX.25 source, destination, path and information field. Unambiguous station positions show decimal degrees. |
+| Marine AIS | 161.975, 162 or 162.025 | Both channels together, marked A or B. MMSI, report type and the fields present in that report. |
+| Weather sensors | 310–320, 433–435, 863–870 or 902–928 | Model and fields supplied by `rtl_433`, such as channel, temperature, humidity and battery status. |
+
+Use Left/Right or PgUp/PgDn to cycle through 144.8, 162, 433.92, 868.3,
+915, 315, 144.39, 144.64 and 145.175 MHz. Home and End take you to the
+first and last presets. Pick the channel used in your area. One tuner
+stays on one preset until you move it. To start directly on AIS, run
+
+```sh
+/usr/bin/python3 -m hog --radio aiov2 --mode DATA --frequency 162
+```
+
+**Reading the list.** Each row starts with the local reception time.
+The count includes all reports since tuning. The newest 64 stay in RAM.
+Space pauses reception so Up/Down can scroll through wrapped lines.
+Backspace returns to the newest. Space resumes with a fresh decoder.
+Changing frequency, leaving DATA or reconnecting clears the list.
+Press `3` for LIVE. A running stream with zero reports tells you samples
+are arriving. A question mark over a spectrum peak still means a guess.
+
+**What earns a row.** The AIO supplies continuous signed I/Q at 2.4 MS/s.
+Hog checks the HDLC flags, bit stuffing and frame checksum for both
+packet decoders. A pause, capture, gain change or other interruption
+discards any incomplete packet.
+
+* **APRS** uses 1200 baud AFSK with 1200 and 2200 Hz tones. Hog accepts
+  [AX.25](https://files.tapr.org/tech_docs/AX25/AX25.2.2.pdf) UI frames
+  with PID `F0`. A `*` marks a used relay. Hog reads ordinary and
+  compressed [APRS](https://www.aprs.org/doc/APRS101.PDF) station
+  positions and preserves their timestamps and comments. Compressed
+  reports can include motion, wind, altitude or radio range. Other
+  information fields, including Mic-E, appear as printable text where possible.
+* **AIS** uses one passband centred at 162 MHz and two 9600 baud
+  channels at 161.975 and 162.025 MHz. [Message types](https://gpsd.gitlab.io/gpsd/AIVDM.html)
+  1–3, 18 and 19 can give position, speed in knots and course over
+  ground. Types 5 and 24 can supply a name or callsign, type 5 a
+  destination, and type 14 broadcast text. Types 4 and 11 show station
+  positions and UTC, 7 and 13 acknowledgements, and 20 slot reservations.
+  For binary messages (6 and 8) hog identifies the application by its
+  DAC/FID codes and shows the destination when addressed. It leaves the
+  application payload undecoded. Unavailable position, speed and course
+  fields are omitted. Use this display for observation only.
+* **Sensors** use the default device decoders in the installed
+  [rtl_433](https://github.com/merbanan/rtl_433). Hog sends 240 kS/s
+  through a local pipe with configuration files disabled. Support and
+  integrity checks vary by model. A wideband or off-frequency sensor
+  may be missed. If the helper stops, check `l` for the error and press
+  uppercase `I` to retry. APRS and AIS work without the helper.
+
+**Offline check.** Run `./tools/check.py host 'test_packet*.py'`.
+The tests supply synthetic I/Q, including two simultaneous AIS signals,
+a damaged checksum and an APRS position. With `rtl_433` on PATH, the
+[Nexus](https://github.com/merbanan/rtl_433/blob/22.11/src/devices/nexus.c)
+fixture should report 21.5 °C and 56% humidity. Without the helper that
+test skips. On air, compare a nearby known sensor with its display.
+Change presets and check that its old reading disappears.
 
 ### TETRA downlink
 
@@ -2668,7 +2742,7 @@ You can also paste one line of up to 64 ASCII characters.
 | --- | --- |
 | Spectrum | Panoramas, live spectrum, signal candidates and AIO v2 span occupancy |
 | Wi-Fi | AC1200: run/configure a passive survey and inspect networks; with `--monitor`, listen continuously and inspect stations. C5: also compare FFT-derived channel occupancy |
-| Decoders | BLE and analog video on supported receivers, TETRA on AIO v2 |
+| Decoders | BLE and analog video on supported receivers, DATA and TETRA on AIO v2 |
 | Audio (AIO) | FM, AM, NFM, USB, LSB and CW listening, volume, mute, station seek and voice squelch |
 | Aircraft (AIO) | ADS-B, airband listening, telemetry, sorting/filtering, map and history |
 | Receiver | Frequency, gain, acquisition settings for the current mode, and radio diagnostics |

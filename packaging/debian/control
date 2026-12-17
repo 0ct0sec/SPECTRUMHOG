@@ -6,7 +6,7 @@ Priority: optional
 Maintainer: 0ct0 <0ct0sec@users.noreply.github.com>
 Depends: python3 (>= 3.11), python3-numpy, python3-serial
 Recommends: alsa-utils, iproute2, iw, librtlsdr0, python3-dbus, python3-pil
-Suggests: gpsd, python3-venv, tcpdump | wireshark-common
+Suggests: gpsd, python3-venv, rtl-433, tcpdump | wireshark-common
 Description: Terminal spectrum analyser and radio receiver for the uConsole
  Survey the spectrum with an ESP32-C5, an AIO v2 RTL-SDR or an AC1200
  Wi-Fi adapter. The terminal interface includes waterfalls, broadcast

@@ -21,7 +21,7 @@ from typing import Optional
 import numpy as np
 
 from . import VERSION
-from . import actions, activity, aircraft, aircraft_alerts, aircraft_audio, aircraft_history, aircraft_map, aircraft_map_data, aircraft_sources, aircraft_stats, aircraft_view, audiorec, badge_link, carriers, gps, helptext, listen_channels, logo, measure, navigation, power, panels, spectrum_view, tetra, theme, ui_controls, video, widgets
+from . import actions, activity, aircraft, aircraft_alerts, aircraft_audio, aircraft_history, aircraft_map, aircraft_map_data, aircraft_sources, aircraft_stats, aircraft_view, audiorec, badge_link, carriers, gps, helptext, listen_channels, logo, measure, navigation, packet_radio, power, panels, spectrum_view, tetra, theme, ui_controls, video, widgets
 from .ac1200 import busy_summary, covered_channels
 from .aircraft_voice import ListenTarget
 from .aircraft_watch import Watchlist
@@ -111,6 +111,7 @@ def wrap_lines(lines, width):
 class App(WorkspaceViews):
     def __init__(self, radio_factory, demo: bool = False, size=None, headless: bool = False):
         self.state = State()
+        self._data_scroll = 0
         self.lock = threading.Lock()
         self.engine = Engine(radio_factory, self.state, self.lock)
         self.engine.gps_status = self._gps_fix
@@ -866,7 +867,7 @@ class App(WorkspaceViews):
                     gain_label(gain, gain_values, auto_index), "airband" if mode == "ADSB" else mode,
                     "%.1f dBFS" % level if level is not None else "--")
             elif gain is None:
-                gain_line = "Gain: hardware AGC; hog steps the tuner on audio and aircraft streams"
+                gain_line = "Gain: hardware AGC for snapshots. Hog steps the tuner on continuous streams."
             else:
                 gain_line = "Gain: %s (manual; a returns to automatic)" % gain_label(gain, gain_values)
             if estimate is None:
@@ -969,7 +970,7 @@ class App(WorkspaceViews):
     def _capture_lines(self, samples, lane, width):
         with self.lock:
             profile = self.state.profile
-            rate = 0 if self.state.mode in (*AUDIO_MODES, "ADSB", "TETRA") else self.state.rate
+            rate = 0 if self.state.mode in (*AUDIO_MODES, "ADSB", "TETRA", "DATA") else self.state.rate
             if self.state.mode == "ADSB":
                 rate = aircraft_sources.SOURCES[self.state.aircraft_source].rate_key
             self._capture_settings = (round(self.state.centre_mhz, profile.frequency_digits), rate)
@@ -1518,6 +1519,9 @@ class App(WorkspaceViews):
         if destination.key == source_key:
             if mode == "FM" and not 88 <= mhz <= 108:
                 self.say("FM audio tunes 88 to 108 MHz")
+                return False
+            if mode == "DATA" and not packet_radio.protocol(mhz):
+                self.say(packet_radio.BANDS)
                 return False
             if not voice_tune_ok(mode, mhz):
                 self.say(voice_tune_error(mode))
@@ -2433,6 +2437,8 @@ class App(WorkspaceViews):
             recording, record_seconds = s.audio_record, s.audio_record_seconds
             tetra_snapshot, tetra_status = s.tetra_snapshot, s.tetra_status
             tetra_audio_error = s.tetra_audio_error
+            data_reports, data_count = s.data_reports, s.data_count
+            data_running, data_error = s.data_running, s.data_error
             aircraft_retained = s.aircraft_retained
             aircraft_snapshot, aircraft_status = s.aircraft_snapshot, s.aircraft_status
             aircraft_source = s.aircraft_source
@@ -2553,6 +2559,8 @@ class App(WorkspaceViews):
         if mode in VOICE_MODES:
             kind = "CW" if mode == "CW" else "%s VOICE" % mode
             title = "%s %s" % (kind, widgets.fmt_mhz(centre, profile.frequency_digits))
+        if mode == "DATA":
+            title = "DATA  %s  %g MHz" % (packet_radio.protocol(centre), centre)
         if mode == "TETRA":
             title = "TETRA %s" % widgets.fmt_mhz(centre, profile.frequency_digits)
         if connected and mode == "FM" and fm_rds is not None and fm_rds.ps:
@@ -2587,7 +2595,7 @@ class App(WorkspaceViews):
             if recording and mode != "TETRA":
                 right += "  REC " + audiorec.duration_text(record_seconds)
         details = []
-        if peak_hold and not paused and not list_view and mode not in ("VTX", "ADSB", "TETRA", "BLE", *AUDIO_MODES):
+        if peak_hold and not paused and not list_view and mode not in ("VTX", "ADSB", "TETRA", "DATA", "BLE", *AUDIO_MODES):
             details.append("peak")   # the packet catcher draws no trace to hold
         if self.signals and mode in ("PANO", "LIVE", "WIFI") and not list_view:
             details.append("%d sig" % len(self.signals))
@@ -2618,6 +2626,8 @@ class App(WorkspaceViews):
                          "BLE": "BLUETOOTH" if list_view else "BLE", "VTX": "ANALOG VIDEO", "ADSB": aircraft_radio.label,
                          "FM": "FM AUDIO", "NFM": "NFM VOICE", "AM": "AM VOICE",
                          "USB": "USB VOICE", "LSB": "LSB VOICE", "CW": "CW"}.get(mode, mode)
+        if mode == "DATA":
+            compact_title = "DATA " + (packet_radio.protocol(centre) or "")
         if mode == "ADSB" and aircraft_dwell and not aircraft_listen:
             countdown = ""
             if aircraft_deadline and connected and not paused:
@@ -2659,6 +2669,11 @@ class App(WorkspaceViews):
             self._wf_pending_time = None
             self._draw_ble(ix, iy, iw, ih, devices, ble_channel, ble_packets, ble_hop,
                            catcher_gain, gain is None, connected, paused)
+        elif mode == "DATA":
+            self._wf_pending = self._wf_pending_time = None
+            error = "I to retry. " + data_error if data_error and connected else err
+            self._draw_data(ix + 1, iy, iw - 2, ih, centre, paused, connected, data_running,
+                            error, data_reports, data_count)
         elif mode == "TETRA":
             self._wf_pending = self._wf_pending_time = None
             lines = tetra.display_lines(tetra_snapshot, tetra_status, paused, connected, err)
@@ -2771,6 +2786,8 @@ class App(WorkspaceViews):
             extra = " │ %g MS/s %s" % (aircraft_radio.rate / 1e6, aircraft_radio.program)
             if aircraft_listen:
                 rates, extra = "airband AM", " │ 2.4 MS/s 48 kHz mono"
+        elif mode == "DATA":
+            rates, extra = "DATA", " │ 2.4 MS/s"
         elif mode == "TETRA":
             rates, extra = "TETRA downlink", " │ 2.4 MS/s"
         else:
@@ -3197,6 +3214,45 @@ class App(WorkspaceViews):
         with self.lock:
             total = len(self.state.ble_devices)
         self._catcher_window(total, -1 if key == "UP" else 1)
+
+    def scroll_data(self, key):
+        if not self.state.paused:
+            self.say("Pause with Space to read earlier reports", log=False)
+            return
+        if key == "BACKSPACE":
+            self._data_scroll = 0
+        else:
+            self._data_scroll = max(0, self._data_scroll + (1 if key == "DOWN" else -1))
+
+    def _draw_data(self, x, y, w, h, centre, paused, connected, running, error, reports, count):
+        kind = packet_radio.protocol(centre)
+        source = {"APRS": "AX.25 1200 baud", "AIS": "AIS A+B 161.975 / 162.025",
+                  "Sensors": "rtl_433 240 kS/s"}.get(kind, "Select a preset")
+        status = ("Offline" if not connected else "Paused" if paused else
+                  "Receiving" if running else "Stopped" if error else "Starting")
+        total = "1 report" if count == 1 else "%d reports" % count
+        header = join_fit([status, total, source], w, sep="  ")
+        self.scr.put(x, y, header, theme.VALUE, maxw=w)
+        lines = []
+        if error:
+            lines += wrap_lines([(clean_text(error, 200), theme.YELLOW)], w)
+        if not reports:
+            self._data_scroll = 0
+            lines += [(source, theme.DIM)] if source not in header else []
+            lines += [("Waiting for a decoded report" if running else "No reports yet", theme.DIM),
+                      ("", theme.DIM), ("Left/Right changes the preset", theme.VALUE),
+                      ("144.8 APRS  162 AIS  433.92 sensors", theme.DIM),
+                      ("f tunes MHz    3 returns to LIVE", theme.DIM)]
+        else:
+            if not paused:
+                self._data_scroll = 0
+            for index, (stamp, text) in enumerate(reports):
+                lines.extend(wrap_lines([(stamp + "  " + text, theme.VALUE if index == 0 else theme.DIM)], w))
+                if len(lines) >= self._data_scroll + h - 1:
+                    break
+            self._data_scroll = min(self._data_scroll, max(0, len(lines) - h + 1))
+        for row, (line, colour) in enumerate(lines[self._data_scroll:self._data_scroll + h - 1]):
+            self.scr.put(x, y + row + 1, line, colour, maxw=w)
 
     def _draw_ble(self, x, y, w, h, devices, channel, packets, hop, gain, default_gain, connected, paused):
         def count_text(value, columns):

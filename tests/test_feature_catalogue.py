@@ -26,7 +26,7 @@ class FeatureCatalogueTests(unittest.TestCase):
                 self.assertNotIn("Aircraft", groups)
 
     def test_audio_controls_follow_the_active_demodulator(self):
-        for mode in ("PANO", "LIVE", "FM", "NFM", "AM", "USB", "LSB", "CW", "ADSB", "TETRA"):
+        for mode in ("PANO", "LIVE", "FM", "NFM", "AM", "USB", "LSB", "CW", "ADSB", "TETRA", "DATA"):
             with self.subTest(mode=mode):
                 _, groups = self.groups(AIOV2_PROFILE, mode)
                 keys = self.keys(groups["Audio"])
@@ -34,10 +34,10 @@ class FeatureCatalogueTests(unittest.TestCase):
                 self.assertEqual({"-", "+", "m"}.issubset(keys), mode in ("FM", "NFM", "AM", "USB", "LSB", "CW", "TETRA"))
                 self.assertEqual({"j", "k", "ESC"}.issubset(keys), mode == "FM")
                 self.assertEqual({",", "."}.issubset(keys), mode in ("NFM", "AM", "USB", "LSB", "CW"))
-                self.assertEqual("o" in self.keys(groups["Spectrum"]), mode not in ("ADSB", "TETRA"))
+                self.assertEqual("o" in self.keys(groups["Spectrum"]), mode not in ("ADSB", "TETRA", "DATA"))
                 self.assertFalse(keys.intersection(self.keys(groups["Receiver"])))
                 self.assertNotIn("Wi-Fi", groups)
-                self.assertEqual(self.keys(groups["Decoders"]), {"T"})
+                self.assertEqual(self.keys(groups["Decoders"]), {"T", "I"})
 
     def test_aircraft_controls_stay_with_aircraft_and_follow_map_view(self):
         _, groups = self.groups(AIOV2_PROFILE, "LIVE")

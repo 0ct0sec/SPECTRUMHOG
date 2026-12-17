@@ -714,7 +714,7 @@ def _spectrum(c):
 
 
 def _tunable(c):
-    return main(c) and (c.spectrum or c.mode == "TETRA")
+    return main(c) and (c.spectrum or c.mode in ("TETRA", "DATA"))
 
 
 def _live(c):
@@ -769,7 +769,8 @@ MAIN_ACTIONS = (
     ActionDef("mode.live", ("3",), "Spectrum", 2, "Live spectrum",
               "Inspect the spectrum at the cursor frequency.", _mode("LIVE"),
               active=lambda c: c.mode == "LIVE", launch=True,
-              footer=(hint("3", "live", 2, _aircraft), hint("3", "live", 18, lambda c: main(c) and c.audio))),
+              footer=(hint("3", "live", 2.5, lambda c: main(c) and c.mode == "DATA"),
+                      hint("3", "live", 2, _aircraft), hint("3", "live", 18, lambda c: main(c) and c.audio))),
     ActionDef("mode.live.enter", ("ENTER",), "Spectrum", 2, "Live spectrum",
               "Inspect the spectrum at the cursor frequency.", _mode("LIVE"),
               eligible=_ordinary, visible=never),
@@ -1054,6 +1055,19 @@ MAIN_ACTIONS = (
               _mode("TETRA"), eligible=lambda c: main(c) and "TETRA" in c.profile.modes,
               visible=lambda c: main(c) and c.aio, active=lambda c: c.mode == "TETRA", launch=True,
               notes="T retries after a decoder or playback error."),
+    ActionDef("mode.data", ("I",), "Decoders", 1, "APRS, AIS and sensors",
+              "Read AX.25 packets, marine AIS or weather sensors (rtl_433).",
+              _mode("DATA"), eligible=lambda c: main(c) and "DATA" in c.profile.modes,
+              visible=lambda c: main(c) and c.aio, active=lambda c: c.mode == "DATA", launch=True,
+              notes="Left/Right changes preset. I retries a stopped decoder."),
+    ActionDef("data.preset", ("LEFT", "RIGHT", "PGUP", "PGDN", "HOME", "END"), "Decoders", 2,
+              "Change data preset", "Left/Right or page keys cycle presets. Home/End go to the first/last.",
+              control, eligible=lambda c: main(c) and c.mode == "DATA", visible=never,
+              footer=(hint("←→", "preset", 0, lambda c: main(c) and c.mode == "DATA"),)),
+    ActionDef("data.scroll", ("UP", "DOWN", "BACKSPACE"), "Decoders", 3, "Read paused reports",
+              "Pause with Space. Up/Down scroll the text and Backspace returns to the newest report.",
+              lambda app, key: app.scroll_data(key), eligible=lambda c: main(c) and c.mode == "DATA", visible=never,
+              footer=(hint("↑↓", "read", -1, lambda c: main(c) and c.mode == "DATA" and c.paused),)),
     ActionDef("mode.ble", ("4",), "Decoders", 0,
               lambda c: "Bluetooth LE devices" if c.workspace else "BLE advertising",
               lambda c: "List advertisers heard by the card's own Bluetooth controller; a passive scan."
@@ -1102,7 +1116,7 @@ MAIN_ACTIONS = (
               lambda c: "Hold a fixed gain while catching. Restore AGC after the catch." if c.mode == "BLE" else
               "Tuner gain is bypassed in HF direct sampling. The selection returns with the tuner."
               if _filter_bypass(c) else
-              "AIO: hog steps the tuner gain on audio and aircraft streams; hardware AGC elsewhere."
+              "On AIO, hog steps the tuner gain on continuous streams. Snapshots use hardware AGC."
               if c.aio else "Enable the receiver's automatic gain control.", post("gain", None),
               eligible=_receiver, active=lambda c: c.gain is None,
               footer=(hint("a", lambda c: "auto" if c.aio else "default" if c.mode == "BLE" else "agc", 31, _receiver),)),
@@ -1160,14 +1174,15 @@ MAIN_ACTIONS = (
                           "100 kHz." if c.mode == "FM" else "6.25 kHz."
                           if c.mode in ("NFM", "AM", "TETRA") else "10 kHz." if c.aio else
                           "5 MHz." if c.profile.key == "mediatek" else "1 MHz."),
-              control, eligible=lambda c: main(c) and c.mode != "BLE", visible=never,
-              footer=(hint("←→", _tuning_label, lambda c: 16 if c.audio else 0, _tunable),)),
+              control, eligible=lambda c: main(c) and c.mode not in ("BLE", "DATA"), visible=never,
+              footer=(hint("←→", _tuning_label, lambda c: 16 if c.audio else 0,
+                           lambda c: _tunable(c) and c.mode != "DATA"),)),
     ActionDef("tune.page", ("PGUP", "PGDN", "HOME", "END"), "Receiver", 11, "Tune page / band edges",
               lambda c: "Page keys step 100 kHz and skip 28.8 up to 29.05 MHz; Home/End choose 0.35 / 1740 MHz." if c.mode in _SIDEBAND else
               "Page keys step 1 MHz; Home/End choose 29.05 / 1740 MHz." if c.mode in ("NFM", "AM", "TETRA") else
               "Page keys step 1 MHz; Home/End choose 88 / 108 MHz." if c.mode == "FM" else
               "Page keys step 20 MHz; Home/End choose panorama band or receiver-window edges.",
-              control, eligible=_ordinary, visible=never),
+              control, eligible=lambda c: _ordinary(c) and c.mode != "DATA", visible=never),
     ActionDef("display.style", ("V",), "Display", 0,
               lambda c: "Show flat spectrum" if c.spectrum_style == "isometric" else "Show isometric history",
               "Switch flat spectrum/waterfall and isometric history.", _style, visible=_spectrum,
@@ -1204,7 +1219,7 @@ MAIN_ACTIONS = (
               lambda c: "Pause/resume the returning view; the survey still finishes." if c.mode == "WIFI" else
               "Pause or resume receiver acquisition.", control, eligible=_receiver, active=lambda c: c.paused,
               footer=(hint("Space", lambda c: "resume" if c.paused else "pause",
-                           lambda c: -2 if _live(c) and c.paused else 5 if c.owner == "airband" or c.mode == "ADSB" else
+                           lambda c: -2 if (_live(c) or c.mode == "DATA") and c.paused else 5 if c.owner == "airband" or c.mode == "ADSB" else
                            2 if c.owner == "vtx" or c.mode == "BLE" or not c.audio else 15, _receiver),),
               button=lambda c, key, wide, variant: "Resume" if c.paused else "Pause", button_active=lambda c, key: c.paused, pointer=pointer_toggle("paused", "paused"), panel_footer=(panel_hint("Space", lambda c: "resume" if c.paused else "pause", 2, 0, owners("vtx")),)),
     ActionDef("capture", ("c",), "Session", 1, "Capture I/Q",
@@ -1626,6 +1641,11 @@ def _panel_actions():
                   lambda app, key: app.panel.tetra(), eligible=lambda c: c.owner == "signals" and c.aio and c.has_selection,
                   visible=never, panel_footer=(panel_hint("T", "TETRA", 3, 2,
                       lambda c: c.owner == "signals" and c.aio and c.has_selection),)),
+        ActionDef("signal.data", ("I",), "Decoders", 2, "Read data at signal",
+                  "Try APRS, AIS or sensor decoding on the selected channel.",
+                  lambda app, key: app.panel.data(), eligible=lambda c: c.owner == "signals" and c.aio and c.has_selection,
+                  visible=never, panel_footer=(panel_hint("I", "DATA", 4, 3,
+                      lambda c: c.owner == "signals" and c.aio and c.has_selection),)),
         ActionDef("signal.video", ("6",), "Decoders", 1, "Video at selected signal",
                   "Open video at the selected signal's frequency; requires C5.",
                   lambda app, key: app.panel.video(), eligible=lambda c: c.owner == "signals" and c.has_selection, visible=never,
@@ -1763,6 +1783,10 @@ def available(action, context):
         return True
     identity = action.identity
     profile = context.profile
+    if context.mode == "DATA" and main(context) and (
+            identity.startswith(("audio.", "fm.", "voice.", "display.")) or
+            identity in ("signals", "span.occupancy", "sample_rate", "fft_size", "averages", "continuous")):
+        return False
     if identity == "mesh" or identity.startswith("mesh."):
         return True
     if identity == "elrs.bind" and not context.elrs_bind:
@@ -1899,8 +1923,8 @@ def mode_keys(profile_key, mode, *, wifi_enabled=False, receiver_profiles=(), pr
     workflow = active_workflow(profile_key, mode, profile)
     active = next(item for item in groups if item[1] == workflow)
     ordered = [active, *(item for item in groups if item != active)]
-    # A single decoder can name itself and leave room for the badge battery.
-    items = [(keys, "TETRA" if keys == "T" else group) for keys, group in ordered]
+    # Leave room for both power readouts on the uConsole.
+    items = [(keys, "Data" if keys == "T/I" else group) for keys, group in ordered]
     return [("/", "Menu"), *items], active[0]
 
 

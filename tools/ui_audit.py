@@ -71,7 +71,7 @@ PROFILES = {"c5": C5_PROFILE, "c5w": C5_PROFILE, "aio": AIOV2_PROFILE, "aiow": A
             "ac": AC1200_PROFILE, "acm": AC1200_MONITOR_PROFILE, "mt": MEDIATEK_PROFILE}
 MAIN = ("c5/PANO", "c5/LIVE", "c5/BLE", "c5/WIFI", "c5w/LIVE",
         "aio/PANO", "aio/LIVE", *("aio/" + mode for mode in AUDIO_MODES),
-        "aio/TETRA", "aio/ADSB", "aio/ADSB/rx", "aiow/LIVE", "aiow/ADSB",
+        "aio/TETRA", "aio/DATA", "aio/ADSB", "aio/ADSB/rx", "aiow/LIVE", "aiow/ADSB",
         "ac/WIFI", "ac/BLE", "acm/WIFI", "acm/WIFI/stations", "acm/WIFI/handshakes", "acm/BLE",
         "mt/PANO", "mt/LIVE", "mt/WIFI", "mt/BLE")
 PANELS = {
@@ -452,6 +452,11 @@ def make(kind, size):
         s.rf_afc_hz = -420.0
     if mode == "NFM":
         s.voice_tone_hz = 88.5
+    if mode == "DATA":
+        s.data_running = True
+        s.data_reports = (("12:34:56", "AX.25  N0CALL-1>APRS,WIDE1-1  49.05833N 72.02917W Test station"),
+                          ("12:34:49", "AX.25  N0CALL-2>APRS  >Weather station online"))
+        s.data_count = len(s.data_reports)
     if mode == "TETRA":
         s.centre_mhz = 420.0625
         s.tetra_snapshot = tetra.Snapshot(sync=True, mcc=1, mnc=1, colour_code=7, frames=42,

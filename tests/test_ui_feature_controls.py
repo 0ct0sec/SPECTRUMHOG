@@ -130,10 +130,10 @@ class FeatureControlsTests(unittest.TestCase):
         profiles = {
             "c5": ({("1/2/3", "Spectrum"), ("5", "Wi-Fi"), ("4/6", "Decoders")},
                    {"PANO": "1/2/3", "LIVE": "1/2/3", "WIFI": "5", "BLE": "4/6", "VTX": "4/6"}),
-            "aiov2": ({("1/2/3", "Spectrum"), ("4/5/6/8/9/0", "Audio"), ("7", "Aircraft"), ("T", "TETRA")},
+            "aiov2": ({("1/2/3", "Spectrum"), ("4/5/6/8/9/0", "Audio"), ("7", "Aircraft"), ("T/I", "Data")},
                       {"PANO": "1/2/3", "LIVE": "1/2/3", "FM": "4/5/6/8/9/0", "NFM": "4/5/6/8/9/0",
                        "AM": "4/5/6/8/9/0", "USB": "4/5/6/8/9/0", "LSB": "4/5/6/8/9/0",
-                       "CW": "4/5/6/8/9/0", "ADSB": "7", "TETRA": "T"}),
+                       "CW": "4/5/6/8/9/0", "ADSB": "7", "TETRA": "T/I", "DATA": "T/I"}),
         }
         for profile, (expected_groups, modes) in profiles.items():
             for mode, expected_active in modes.items():
@@ -149,7 +149,7 @@ class FeatureControlsTests(unittest.TestCase):
         self.assertEqual(mode_keys("c5", "LIVE")[0],
                          [("/", "Menu"), ("1/2/3", "Spectrum"), ("5", "Wi-Fi"), ("4/6", "Decoders")])
         self.assertEqual(mode_keys("aiov2", "PANO")[0],
-                         [("/", "Menu"), ("1/2/3", "Spectrum"), ("4/5/6/8/9/0", "Audio"), ("7", "Aircraft"), ("T", "TETRA")])
+                         [("/", "Menu"), ("1/2/3", "Spectrum"), ("4/5/6/8/9/0", "Audio"), ("7", "Aircraft"), ("T/I", "Data")])
 
     def test_pause_hint_names_next_action_for_every_workflow(self):
         for profile, modes in (("c5", ("PANO", "LIVE", "WIFI", "BLE", "VTX")),

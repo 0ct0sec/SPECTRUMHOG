@@ -557,6 +557,9 @@ def scenarios():
     add("c5/LIVE", "sarge-nap", "sarge:nap")
     add("c5/LIVE", "sarge-fedora", "sarge:fedora")
     add("c5/LIVE", "sarge-close", "sarge:close")
+    add("c5/LIVE", "sarge-far", "sarge:far")
+    add("c5/LIVE", "sarge-right", "sarge:right")
+    add("c5/LIVE", "sarge-left", "sarge:left")
     add("c5/LIVE", "sarge-hunt", "sarge:care", "p")
     add("aio/LIVE", "sarge-latched", "trigger:hit", "sarge:care")
     add("aio/DATA", "sarge", "sarge:care")
@@ -696,6 +699,12 @@ def apply_step(app, step):
                 app.sarge.press("l", now - .55)
             elif step == "sarge:close":
                 app.sarge.press("l", now - 1.1)
+            elif step in ("sarge:far", "sarge:right", "sarge:left"):
+                # The shortest reply used to leave a long diagonal to either edge.
+                routine, tick = {"sarge:far": ("Far", 20), "sarge:right": ("Wrap", 21),
+                                 "sarge:left": ("Wrap", 42)}[step]
+                app.sarge.say(now - tick / 10, routine, "Happy", "poke")
+                app.sarge.line = "Honk."
         app.sarge.arrived_at = now - .22 if step == "sarge:arrival" else None
     elif step == "offline":
         app.state.connected, app.state.error = False, "USB disconnected"

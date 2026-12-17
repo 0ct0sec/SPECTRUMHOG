@@ -479,8 +479,84 @@ class VisitTests(unittest.TestCase):
             for routine in ("Far", "Hop", "Enter", "Stroll", "FieldNap", "Look"):
                 pet.say(self.now, routine, "Happy", "ear")
                 app.draw()
-                self.assertEqual(pet.bubble[1], y + 1)
+                self.assertGreaterEqual(pet.bubble[1], y + 1)
+                if routine == "Far":
+                    self.assertGreater(pet.bubble[1], y + 1)
             app.handle_key("ESC")
+
+    def test_short_reply_travels_with_the_pig_without_losing_the_picture(self):
+        app, pet = self.app, self.pet
+        app.scr.resize((124, 27))
+        for cell in (None, (10, 22)):
+            app.scr.sixel, app.scr.cell_px = bool(cell), cell
+            app.handle_key("O")
+            pet.arrived_at = None
+            pet.say(self.now, "Wrap", "Content", "poke")
+            pet.line = "Honk."
+            start = self.now
+            positions = []
+            for tick in range(50):
+                self.now = start + tick / 10 + .001
+                app.draw()
+                bx, by, bw, bh = pet.bubble
+                x, y, w, h = pet.bounds
+                self.assertTrue(x < bx and bx + bw < x + w)
+                self.assertTrue(y < by and by + bh == pet.picture[1])
+                self.assertIn("Honk.", app.scr.dump_text())
+                positions.append((bx, by))
+                if cell:
+                    self.assertTrue(any(img[:4] == pet.picture for img in app.scr._shown))
+                else:
+                    bottom = app.scr.cells[by + bh - 1]
+                    self.assertEqual((bottom[bx][0], bottom[bx + bw - 1][0]), ("╰", "╯"))
+            # Exit right, disappear, re-enter left. Avoid snapping back to
+            # the top middle when the last visible pixel walks off screen.
+            self.assertGreater(positions[21][0], x + w // 2)
+            self.assertLess(positions[46][0] + bw, x + w // 2)
+            steps = np.abs(np.diff(positions, axis=0))
+            self.assertLessEqual(steps[:, 0].max(), 2)
+            self.assertLessEqual(steps[:, 1].max(), 1)
+            app.handle_key("ESC")
+
+    def test_point_stays_short_and_leans_toward_the_speaker(self):
+        box = (20, 6, 9, 4)
+        for cell in ((10, 22), (8, 24), (12, 16)):
+            for side, head in (("above", (4, 18)), ("above", (44, 18)),
+                               ("right", (4, 4)), ("right", (4, 16))):
+                (sx, sy), (tx, ty) = sarge_view._tail(box, side, head, cell)
+                if side == "above":
+                    self.assertEqual(sy, 10)
+                    self.assertTrue(23 <= sx <= 26)
+                else:
+                    self.assertEqual(sx, 20)
+                    self.assertTrue(6 < sy < 10)
+                # Check the whole diagonal in physical pixels, not each axis alone.
+                length = np.hypot((tx - sx) * cell[0], (ty - sy) * cell[1])
+                self.assertAlmostEqual(length, 3.5 * cell[0])
+                self.assertGreater((tx - sx) * (head[0] - sx), 0)
+                self.assertAlmostEqual((tx - sx) * (head[1] - sy), (ty - sy) * (head[0] - sx))
+
+    def test_point_stops_outside_the_silhouette_at_the_frame_edges(self):
+        app, pet = self.app, self.pet
+        app.handle_key("O")
+        pet.arrived_at = None
+        for size, routine, tick in (((40, 12), "Peek", 12), ((40, 18), "CloseUp", 6)):
+            app.scr.resize(size)
+            app.scr.sixel, app.scr.cell_px = True, (10, 22)
+            pet.say(self.now, routine, "Happy", "poke")
+            self.now += tick / 10 + .001
+            app.scr.clear()
+            with patch("hog.sarge_view.sixel.encode", side_effect=lambda image, palette: image):
+                sarge_view.draw(app, self.now)
+            # Compare the actual ink on both transparent layers before encoding.
+            occupied = []
+            for x, y, w, h, image, _ in app.scr.images:
+                mask = np.zeros((size[1] * 22, size[0] * 10), dtype=bool)
+                mask[y * 22:(y + h) * 22, x * 10:(x + w) * 10] = image > 0 if occupied else image == 8
+                occupied.append(mask)
+            self.assertEqual(len(occupied), 2)
+            self.assertTrue(all(layer.any() for layer in occupied))
+            self.assertFalse((occupied[0] & occupied[1]).any())
 
     def test_reading_the_bubble_does_not_scratch_an_ear(self):
         app, pet = self.app, self.pet

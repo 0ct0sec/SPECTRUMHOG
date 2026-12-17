@@ -513,9 +513,10 @@ Scratch it with `e` and a small heart floats up.
 
 ![Sarge offering tea at 2445.320 MHz inside his window on the demo receiver](warhog-sarge.png)
 
-The speech bubble follows his head. When he leans in for a close-up,
-he nudges it over the top of the frame. It settles back as he steps
-away. At 40×12 the words sit beside him inside the same window.
+The short point follows his head. When he walks to the edge, the words
+go with him. The point disappears while he's out of sight. For a close-up
+he nudges the bubble over the top of the frame. It settles back as he
+steps away. At 40×12 the words sit beside him inside the same window.
 He tries to leave the cursor, loudest peak, alerts and selected rows
 visible. Esc gives you the whole view back.
 
@@ -4096,7 +4097,11 @@ lift over the top edge in `+sarge-close`. It should settle inside again
 without moving the frame. Click the words in care, then the picture.
 Only the picture should earn an ear scratch.
 
-In `+sarge-ear` the pointer should follow his head as the heart rises.
+Compare `+sarge-left`, `+sarge-right` and `+sarge-far` at 124×27 in
+pixels and text. Look for “Honk.” near the pig, a short point aimed
+at him and two intact bottom corners. At 40×12 the point should come
+from the left edge of the bubble. In `+sarge-ear` the pointer should
+follow his head as the heart rises.
 Compare `+sarge-nap` and `+sarge-fedora` at 40×12. Look for the closed
 eye under the Z and the full brim of the hat. We gave the hat its own
 fitting after the first close-up came back with two splendid nostrils.

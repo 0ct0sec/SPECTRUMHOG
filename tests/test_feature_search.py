@@ -80,6 +80,41 @@ class FeatureSearchTests(unittest.TestCase):
         self.assertFalse(app.quit)
         self.assertTrue(app.engine.cmds.empty())
 
+    def test_result_columns_teach_main_keys_without_changing_search_input(self):
+        for width in (40, 51, 52, 80, 124):
+            with self.subTest(width=width):
+                app = self.app(AIOV2_PROFILE, size=(width, 12))
+                app.handle_key("F7")
+                self.type_query(app, "gain")
+                app.draw()
+                lines = app.scr.dump_text().splitlines()
+                for (x, y, span, _), (label, key) in zip(app.overlay._targets[:2],
+                                                         (("Gain down", "g"), ("Gain up", "G")), strict=True):
+                    row = lines[y][x:x + span]
+                    self.assertIn(label, row)
+                    self.assertTrue(row.rstrip().endswith(" " + key), row)
+                    self.assertIn("Receiver", row if width >= 52 else lines[2])
+                self.type_query(app, "q")
+                app.draw()
+                self.assertIn("Quit", app.scr.dump_text())
+                self.assertFalse(app.quit)
+                self.assertTrue(app.engine.cmds.empty())
+
+    def test_query_row_stays_put_as_results_grow_shrink_and_clear(self):
+        app = self.app(size=(124, 27))
+        app.handle_key("F7")
+        for size in ((124, 27), (80, 24), (40, 12)):
+            app.scr.resize(size)
+            positions = set()
+            for query in ("", "s", "session", "log", "nosuchaction"):
+                self.type_query(app, query)
+                app.draw()
+                lines = app.scr.dump_text().splitlines()
+                positions.add(next(i for i, line in enumerate(lines) if "▏" in line))
+            self.assertEqual(len(positions), 1)
+            self.assertIn("Backspace", app.scr.dump_text())
+            self.assertNotIn("Enter run", app.scr.dump_text())
+
     def test_invalid_paste_leaves_selection_and_query_intact(self):
         app = self.app()
         app.handle_key("F7")

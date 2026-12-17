@@ -2551,7 +2551,9 @@ groups. Try `gain`, `log` or `F6`. Search matches the beginnings of words
 in action names, descriptions and groups. You can type `freq` for frequency.
 Words ignore case. A one-letter shortcut keeps its case, so
 `g` and `G` put different gain controls first. Up/Down selects a result.
-Enter runs it. While searching, `q` and `h` are letters. Use F1 for help,
+The last column shows the shortcut to use back in the main view.
+On a narrow screen the selected group sits beside your query.
+Press Enter to run the selection. While searching, `q` and `h` are letters. Use F1 for help,
 Backspace to correct a letter, Ctrl-U to clear the query and Esc to return.
 You can also paste one line of up to 64 ASCII characters.
 
@@ -3639,7 +3641,7 @@ The demo uses the C5 profile. Use the offline audit for the other receivers.
 4. In the audit frames, check `aio/PANO` for the whole PANORAMA title
    and sweep rate, `aio/FM` for tuning and pause hints, and `ac/WIFI+features`
    for at least three action rows. Check `aio/LIVE+find` for the selected
-   result and its group. Long names can still end at their column boundary.
+   result, its group and its main-view shortcut. Long names can still end at their column boundary.
 
 ### Logo and About
 

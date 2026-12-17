@@ -169,6 +169,36 @@ class SourceSelectionTests(unittest.TestCase):
         self.app.gps_endpoint = None
         self.app._aircraft_audio = Mock()
 
+    def test_mixed_list_keeps_registration_prefix_and_watch_marker(self):
+        app, s = self.app, self.app.state
+        s.connected = True
+        s.aircraft_receiver = (50, 20)
+        app._aircraft_map_mode = False
+        app.aircraft_watch.toggle("@SP-XYZA")
+        registrations = tuple(dict(hex="@" + reg, r=reg, type="acars", flight="TEST1234", seen=0)
+                              for reg in ("ABC123", "SP-XYZA"))
+        prior = aircraft.Snapshot(registrations, updated_at=100, source="acars")
+        s.aircraft_retained = aircraft.traffic_picture(None, prior, 100, retiring=True, scan_period=840)
+        s.aircraft_snapshot = aircraft.Snapshot(
+            (dict(hex="ABC123", seen=0, flight="TEST1234", dbFlags=1),), 1, 999, 999, 1000)
+        for size in ((40, 12), (80, 24), (124, 27)):
+            with self.subTest(size=size), patch("time.monotonic", return_value=999):
+                app.scr.resize(size)
+                app.draw()
+                lines = app.scr.dump_text().splitlines()
+                x, y, _, addresses = app._aircraft_table
+                self.assertEqual(addresses, ("@ABC123", "@SP-XYZA", "ABC123"))
+                header = lines[y - 1]
+                self.assertEqual(header[x:x + 2], "ID")
+                age = header.index("AGE s")
+                for i, address in enumerate(addresses):
+                    line = lines[y + i]
+                    self.assertEqual(line[x:x + 8].rstrip(), address)
+                    self.assertEqual(line[x + 8], "*" if address == "@SP-XYZA" else " ")
+                    self.assertEqual(line.index("TEST1234"), header.index("CALLSIGN"))
+                    self.assertEqual(line[age:age + 5], "899.0" if address.startswith("@") else "  0.0")
+                self.assertIn(" MIL", lines[y + 2])
+
     def test_retunes_keep_selection_and_age_position_separately_from_contact(self):
         app, s = self.app, self.app.state
         s.connected = True
@@ -190,6 +220,7 @@ class SourceSelectionTests(unittest.TestCase):
             app.handle_key("m")
             app.draw()
             self.assertEqual(set(app._aircraft_table[-1]), {"ABC123", "@ABC123"})
+            self.assertIn("@ABC123", app.scr.dump_text())
             app.engine._apply("aircraft_source", ("vdl2",))
             clock.return_value = 120
             update = dict(hex="ABC123", seen=0, type="vdl2", flight="LOT123")

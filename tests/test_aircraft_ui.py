@@ -374,6 +374,7 @@ class AircraftUITests(unittest.TestCase):
         s = self.app.state
         s.aircraft_snapshot = replace(s.aircraft_snapshot, updated_at=100,
                                      received_at=100, source_time=1000)
+        original = s.aircraft_snapshot
         with patch("hog.app.time.monotonic", return_value=100):
             self.app.draw()
             self.press("ENTER", "SPACE")
@@ -396,6 +397,12 @@ class AircraftUITests(unittest.TestCase):
             self.app.draw()
             self.assertFalse(s.paused)
             self.assertEqual(self.app.overlay_kind, "aircraft")
+            self.assertIn("LAST HEARD", self.app.overlay.title)
+            self.assertFalse(self.app._aircraft_history.frame(102).available)
+            s.aircraft_snapshot = replace(original, updated_at=102, received_at=102,
+                                          source_time=1002, decoder_started_at=102)
+            self.app.draw()
+            self.assertTrue(self.app._aircraft_history.frame(102).available)
             self.assertIn("LIVE", self.app.overlay.title)
 
     def test_undersized_terminal_preserves_airband_reception_gap(self):

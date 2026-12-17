@@ -209,15 +209,17 @@ def traffic_picture(previous, current, now, *, retiring=False, scan_period=None)
         if document is None:
             continue
         elapsed = max(0.0, now - document.updated_at)
+        # A longer scan may extend a visible observation, never revive one
+        # that already expired. Decoder documents have no extra allowance.
+        allowance = min(document.scan_period, scan_period)
         for report in document.aircraft:
             age = report["seen"] + elapsed
-            allowance = scan_period if retiring or report.get("_retained") else 0.0
-            if age > AIRCRAFT_TTL + allowance:
+            if age > AIRCRAFT_TTL + (allowance if report.get("_retained") else 0):
                 continue
             row = dict(report, seen=age)
             if "seen_pos" in row:
                 row["seen_pos"] += elapsed
-                if row["seen_pos"] > POSITION_TTL + allowance:
+                if row["seen_pos"] > POSITION_TTL + (allowance if row.get("_retained_position") else 0):
                     for field in ("lat", "lon", "seen_pos", "_retained_position", "_fix_track"):
                         row.pop(field, None)
                 elif retiring:
@@ -249,7 +251,15 @@ def traffic_picture(previous, current, now, *, retiring=False, scan_period=None)
     if not contacts and retiring:
         return None
     return Snapshot(tuple(contacts.values()), updated_at=now,
+                    decoder_started_at=current.decoder_started_at if current else 0.0,
                     source=current.source if current else "1090", scan_period=scan_period)
+
+
+def source_is_fresh(snapshot, now=None):
+    now = time.monotonic() if now is None else now
+    return (snapshot is not None and number(now) and number(snapshot.source_time)
+            and snapshot.source_time > 0 and number(snapshot.updated_at)
+            and 0 <= now - snapshot.updated_at <= SOURCE_TTL)
 
 
 def fresh_snapshot(snapshot, now=None):

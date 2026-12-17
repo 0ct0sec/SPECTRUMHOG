@@ -2,7 +2,38 @@
 """VHF channel assignments from structured CPDLC uplinks in dumpvdl2 JSON."""
 from __future__ import annotations
 
+from dataclasses import dataclass
+import time
+
 from . import aircraft
+
+
+@dataclass(frozen=True)
+class ListenTarget:
+    """The channel shown in telemetry belongs to one aircraft on one stream."""
+    address: str
+    channel: float
+    session: float
+
+    @property
+    def carrier(self):
+        return carrier_mhz(self.channel)
+
+    def live_carrier(self, state):
+        snapshot = state.aircraft_snapshot
+        now = time.monotonic()
+        if (state.mode != "ADSB" or state.aircraft_source != "vdl2" or not state.connected
+                or state.paused or state.aircraft_error or state.aircraft_listen
+                or not aircraft.source_is_fresh(snapshot, now) or snapshot.source != "vdl2"
+                or snapshot.decoder_started_at != self.session):
+            return None
+        row = next((r for r in snapshot.aircraft if r["hex"] == self.address), None)
+        if row is None or row.get("_retained") or row.get("voice_channel") != self.channel:
+            return None
+        remaining = aircraft.AIRCRAFT_TTL - (now - snapshot.updated_at)
+        if all(aircraft.number(row.get(k)) and 0 <= row[k] <= remaining for k in ("seen", "seen_voice")):
+            return self.carrier
+        return None
 
 
 def carrier_mhz(channel_mhz):

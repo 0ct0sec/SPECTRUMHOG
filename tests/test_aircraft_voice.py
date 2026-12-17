@@ -151,3 +151,14 @@ class DecoderAssignmentTests(unittest.TestCase):
         self.downlink()
         row, = self.decoder.snapshot().aircraft
         self.assertNotIn("voice_channel", row)
+
+    def test_reassignment_invalidates_half_second_cache_for_known_aircraft(self):
+        self.downlink()
+        self.receive(atn_uplink())
+        first = self.decoder.snapshot()
+        self.clock.return_value += 0.25
+        self.receive(fans_uplink())
+        current = self.decoder.snapshot()
+        self.assertEqual(first.aircraft[0]["voice_channel"], 127.835)
+        self.assertEqual(current.aircraft[0]["voice_channel"], 126.525)
+        self.assertEqual((current.messages, current.aircraft[0]["seen"]), (1, 0.25))

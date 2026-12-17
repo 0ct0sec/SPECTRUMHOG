@@ -6,7 +6,7 @@ import time
 
 from . import aircraft_voice, theme
 from .proto import clean_text
-from .aircraft import (AIRCRAFT_TTL, POSITION_TTL, SOURCE_TTL, database_flags, number,
+from .aircraft import (AIRCRAFT_TTL, POSITION_TTL, database_flags, number, source_is_fresh,
                        valid_address, valid_contact)
 
 
@@ -174,13 +174,6 @@ def look_angle(distance_nm, altitude_ft):
     return math.degrees(math.atan2(up, across)), math.hypot(across, up)
 
 
-def source_is_fresh(snapshot, now=None):
-    now = time.monotonic() if now is None else now
-    return (snapshot is not None and number(now) and number(snapshot.source_time)
-            and snapshot.source_time > 0 and number(snapshot.updated_at)
-            and 0 <= now - snapshot.updated_at <= SOURCE_TTL)
-
-
 def valid_position(lat, lon):
     return number(lat) and number(lon) and -90 <= lat <= 90 and -180 <= lon <= 180
 
@@ -257,6 +250,7 @@ def rows(snapshot, now=None, *, receiver=None, sort="address", filter_mode="all"
                     and number(age) and 0 <= age <= AIRCRAFT_TTL - elapsed):
                 row["_voice_age"] = age + elapsed
                 row["_voice_mhz"] = carrier
+                row["_voice_session"] = snapshot.decoder_started_at
             else:
                 row.pop("voice_channel")
         seen_pos = row.get("seen_pos")
@@ -455,7 +449,7 @@ def table_header(width, receiver=False):
     return _COMPACT_HEADER
 
 
-def table_row(row, width, receiver=False):
+def table_row(row, width, receiver=False, *, address_width=7):
     def cell(key, columns, fmt="%g"):
         return column_value(row, key, columns, fmt)
 
@@ -465,20 +459,21 @@ def table_row(row, width, receiver=False):
         # Narrow layouts have no vertical-rate column; the arrow stays
         # inside the altitude column so the age column keeps its place.
         altitude += trend(row)
-    base = (value(row, "hex").lstrip("@").upper()[:7], value(row, "flight")[:8], altitude)
+    address = value(row, "hex").upper()[:8].ljust(address_width)
+    base = (address, value(row, "flight")[:8], altitude)
     age = cell("_age", 5, "%.1f")
     if receiver and header == _RANGE_COMPACT_HEADER:
-        return "%-7s %-8s %8s %8s %7s %5s" % (
+        return "%s %-8s %8s %8s %7s %5s" % (
             *base, cell("_range_nm", 8, "%.1f"), cell("_bearing_deg", 7, "%.0f"), age)
     if header in (_MOTION_HEADER, _RANGE_MOTION_HEADER):
-        line = "%-7s %-8s %8s %7s %7s" % (
+        line = "%s %-8s %8s %7s %7s" % (
             *base, cell("gs", 7, "%.1f"), cell("track", 7, "%.0f"))
         if header == _RANGE_MOTION_HEADER:
             line += " %8s %7s" % (cell("_range_nm", 8, "%.1f"), cell("_bearing_deg", 7, "%.0f"))
         return line + " %5s" % age
     if "GS kt" in header:
         vertical = cell("baro_rate" if number(row.get("baro_rate")) else "geom_rate", 9, "%+.0f")
-        line = "%-7s %-8s %8s %7s %7s %9s %6s %5s" % (
+        line = "%s %-8s %8s %7s %7s %9s %6s %5s" % (
             *base, cell("gs", 7, "%.1f"), cell("track", 7, "%.0f"),
             vertical, cell("squawk", 6), age)
         if receiver:
@@ -486,7 +481,7 @@ def table_row(row, width, receiver=False):
         if "LAT deg" in header:
             line += " %10s %11s" % (cell("lat", 10, "%.5f"), cell("lon", 11, "%.5f"))
         return line
-    return "%-7s %-8s %8s %5s" % (*base, age)
+    return "%s %-8s %8s %5s" % (*base, age)
 
 
 def detail_lines(row, width):

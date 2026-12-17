@@ -37,8 +37,37 @@ class LaunchTests(unittest.TestCase):
                                         capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(f"usage: {command} ", result.stdout)
+                self.assertIn(f"{command} --demo --frames 12 --size 124x27 --dump /tmp/hog-frame.txt", result.stdout)
+                self.assertIn(f"{command} --keys c5", result.stdout)
+                for section, option in (("Receiver and tuning", "--frequency"),
+                                        ("Display and headless runs", "--frames"),
+                                        ("AIO v2 aircraft and GPS", "--aircraft-source"),
+                                        ("Wi-Fi surveys and Bluetooth", "--survey")):
+                    options = result.stdout.partition(f"\n{section}:")[2].partition("\n\n")[0]
+                    self.assertIn(f"\n  {option} ", options)
                 for page in ("wiki/Home.md", "docs/operator-manual.md"):
                     self.assertIn(prefix + page, result.stdout)
+
+    def test_usage_errors_leave_room_for_the_command_on_a_small_terminal(self):
+        for prog, command in (("hog", "python3 -m hog"), ("spectrumhog", "spectrumhog")):
+            with self.subTest(prog=prog), mock.patch.dict(os.environ, COLUMNS="80"), \
+                    contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as raised:
+                main(["--frames", "0"], prog=prog)
+            self.assertEqual(raised.exception.code, 2)
+            usage, diagnostic = err.getvalue().splitlines()
+            self.assertIn(f"usage: {command} ", usage)
+            self.assertIn("--help", usage)
+            self.assertLessEqual(len(usage), 80)
+            self.assertIn("--frames", diagnostic)
+            self.assertIn("positive whole number", diagnostic)
+
+    def test_reference_and_listing_errors_name_all_conflicts_once(self):
+        for options in (["--keys", "c5"], ["--list-devices"], ["--list-wifi"]):
+            with self.subTest(options=options), contextlib.redirect_stderr(io.StringIO()) as err, \
+                    self.assertRaises(SystemExit) as raised:
+                main([*options, "--frames", "1", "--frames=2", "--dump", "/tmp/unused"])
+            self.assertEqual(raised.exception.code, 2)
+            self.assertTrue(err.getvalue().endswith(f"{options[0]} cannot be used with --frames, --dump\n"))
 
     def test_invalid_options_fail_before_the_app_starts(self):
         cases = [

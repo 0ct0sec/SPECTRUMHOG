@@ -142,9 +142,10 @@ https://github.com/0ct0sec/SGTWARHOG/tree/ef7dc21c50fb00749de50939baf09f568737d6
 tools/import_sarge.py and tools/sample_sarge.cpp sample warhog_ui's
 companion, scenery and accessories without its speech balloon. hog/sarge.py
 adapts warhog_core's care model. hog/sarge_dialogue.py includes lines
-adapted from the companion. hog/sarge_view.py uses the original Classic
-inks and poses and draws the companion's speech and thought balloons
-at terminal resolution. The renderer includes
+adapted from the companion. hog/sarge_art.py draws a new sprite using
+the sampled poses, scenery and accessories. hog/sarge_view.py uses
+the original Classic inks and draws the compact portrait, speech and
+thought balloons at terminal resolution. The sampled renderer includes
 M5PORKCHOP's avatar (MIT, copyright 2025 0ct0, a634cc2d3c10034c9189169b89244b6031ccdd8c)
 and the Adafruit bitmap font (BSD, copyright 2012 Adafruit Industries).
 See licenses/SARGE.txt for all three notices.

@@ -509,7 +509,8 @@ Press uppercase **`O`** in a main view, or press F7 and find `pet`.
 [Sarge](https://github.com/0ct0sec/SGTWARHOG) comes into focus a few
 pixels at a time. He gets the square, the care keys get the bottom bar
 and his speech bubble breaks through the frame. The first line appears
-letter by letter. When he nods off, look for the little thought bubbles.
+letter by letter. Scratch an ear with `e` and watch the heart float up.
+When he nods off, look for the little thought bubbles.
 
 ![Sarge visiting the demo receiver and offering tea at 2445.320 MHz above the frame](warhog-sarge.png)
 
@@ -4089,12 +4090,19 @@ The demo uses the C5 profile. Use the offline audit for the other receivers.
 Run `./tools/check.py host test_sarge.py`. Compare `+sarge-arrival` with
 `+sarge-visit` for the mosaic and the finished picture. Check that the
 words sit outside the square, the tail reaches inside it and the
-header and status bars stay readable.
+header and status bars stay readable. In Foot, check the tusks and brass
+tag against the darker scenery. In `+sarge-ear` the pointer should follow
+his head as the heart rises. Compare `+sarge-nap` and `+sarge-fedora` at
+40×12 in text mode. Look for closed eyes under the Z and both eyes
+under the brim. We gave the hat its own fitting after the first
+close-up came back with two splendid nostrils.
 In `+sarge-hunt` look for all three patches in the bottom bar. In
 `+sarge-latched` check the trigger threshold above the pig.
 
 ```sh
 .venv/bin/python tools/ui_audit.py --only '*+sarge*' --sizes 40x12,80x24,124x27
+SPECTRUMHOG_SIXEL=1 .venv/bin/python tools/ui_audit.py --show c5/LIVE+sarge-ear
+SPECTRUMHOG_SIXEL=0 .venv/bin/python tools/ui_audit.py --show c5/LIVE+sarge-fedora
 ```
 
 With a temporary `XDG_CONFIG_HOME`, open `.venv/bin/python -m hog --demo`.

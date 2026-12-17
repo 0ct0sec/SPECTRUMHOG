@@ -9,12 +9,12 @@ from unittest.mock import patch
 
 import numpy as np
 
-from hog import aircraft, sarge_view, tetra, theme
+from hog import aircraft, sarge_art, sarge_view, tetra, theme
 from hog.app import App
 from hog.engine import State
 from hog.measure import Peak
 from hog.power import BatteryStatus
-from hog.sarge import Care, Sarge
+from hog.sarge import ACCESSORIES, LOOKS, Care, Sarge
 from hog.sarge_dialogue import LINES
 from hog.sarge_lines import FOLLOW_UP, reaction
 
@@ -426,7 +426,7 @@ class VisitTests(unittest.TestCase):
             app.draw()
             self.assertTrue(paint.call_args.args[-1])
         frame = sarge_view.clip("Content")[0]
-        scene = sarge_view.raster(frame["scene"], 0)
+        scene = sarge_art.raster(frame, 0)
         pose = frame["pose"].copy()
         stage = x + 1, y + 1, w - 2, h - 2
         right = sarge_view._head(pose, scene, stage, "above", app.scr.cell_px)
@@ -435,7 +435,7 @@ class VisitTests(unittest.TestCase):
         self.assertLess(left[0], x + w / 2)
         self.assertGreater(right[0], x + w / 2)
         hop = sarge_view.clip("Hop")[0]
-        high = sarge_view._head(hop["pose"], sarge_view.raster(hop["scene"], 0),
+        high = sarge_view._head(hop["pose"], sarge_art.raster(hop, 0),
                                 stage, "above", app.scr.cell_px)
         self.assertLess(high[1], right[1])
 
@@ -457,6 +457,96 @@ class VisitTests(unittest.TestCase):
             self.assertEqual(app.scr.cells[row][col][0], letter)
         for words in pet.layout[2][3]:
             self.assertIn(words, app.scr.dump_text())
+
+    def test_compact_portrait_keeps_both_eyes_snout_and_care_cues(self):
+        app, pet = self.app, self.pet
+        app.scr.resize((40, 12))
+        app.handle_key("O")
+
+        def picture():
+            app.draw()
+            x, y, w, h = pet.bounds
+            return ["".join(c[0] for c in row[x + 1:x + w - 1])
+                    for row in app.scr.cells[y + 1:y + h - 1]]
+
+        app.handle_key("e")
+        self.now += .55
+        rows = picture()
+        self.assertIn("♥", rows[0])
+        self.assertIn("-▐••▌-", rows[2])
+        app.handle_key("n")
+        self.assertIn("z", picture()[0])
+        self.now += .55
+        self.assertIn("Z", picture()[0])
+        for look in range(1, len(LOOKS)):
+            app.handle_key("l")
+            rows = picture()
+            if look in ACCESSORIES:
+                self.assertIn({4: "▆▆▆", 6: "✶", 7: "◊"}[look], rows[0])
+                self.assertIn("O▐••▌O", rows[2])
+
+    def test_wardrobe_preview_shows_the_whole_accessory(self):
+        pet = self.pet
+        for look in range(1, len(LOOKS)):
+            pet.press("l", self.now)
+            self.assertEqual(pet.care.look, look)
+            if look in ACCESSORIES:
+                for frame in sarge_view.clip(pet.routine):
+                    with_hat = sarge_art.raster(frame, look)
+                    added = with_hat != sarge_art.raster(frame, 0)
+                    self.assertTrue(added.any(), LOOKS[look])
+                    self.assertFalse(added[0].any(), LOOKS[look])
+
+    def test_floating_heart_rises_without_moving_the_speech_pointer(self):
+        frame = sarge_view.clip("EarScritch")
+        heights = []
+        for current in (frame[4], frame[8]):
+            scene = sarge_art.raster(current, 0)
+            heart = scene == sarge_art.HEART
+            heights.append(np.nonzero(heart)[0].min())
+            self.assertFalse(sarge_art.silhouette(scene)[heart].any())
+            box = (2, 4, 30, 12)
+            before = sarge_view._head(current["pose"], scene, box, "above", (10, 22))
+            scene[heart] = 0
+            self.assertEqual(sarge_view._head(current["pose"], scene, box, "above", (10, 22)), before)
+        self.assertLess(heights[1], heights[0])
+
+    def test_footsteps_and_ear_flick_leave_the_recorded_pose_untouched(self):
+        frame = sarge_view.clip("Content")[0]
+        original = frame.tobytes()
+        still = sarge_art.raster(frame, 0)
+        flick = sarge_art.raster(frame, 0, "Content", 11)
+        self.assertFalse(np.array_equal(flick[:40], still[:40]))
+        np.testing.assert_array_equal(flick[40:], still[40:])
+        for tick in (1, 3):
+            step = sarge_art.raster(frame, 0, "Stroll", tick)
+            np.testing.assert_array_equal(step[:64], still[:64])
+            self.assertFalse(np.array_equal(step[64:], still[64:]))
+        self.assertEqual(frame.tobytes(), original)
+
+    def test_distance_zoom_and_wrap_clip_at_the_edges(self):
+        def extent(frame):
+            scene = sarge_art.raster(frame, 0)
+            columns = np.flatnonzero(sarge_art.silhouette(scene).any(axis=0))
+            return (int(columns[0]), int(columns[-1])) if len(columns) else None
+
+        for frame in sarge_view.clip("Far"):
+            if frame["pose"][8] == 71:
+                left, right = extent(frame)
+                self.assertLess(right - left, 40)
+        self.assertEqual(extent(sarge_view.clip("CloseUp")[10]), (0, 159))
+        wrap = sarge_view.clip("Wrap")
+        self.assertGreater(extent(wrap[21])[0], 120)
+        self.assertIsNone(extent(wrap[30]))
+        self.assertLess(extent(wrap[42])[1], 40)
+
+    def test_grayscale_applies_to_backdrop_effects_and_every_look(self):
+        self.addCleanup(theme.apply, theme.current)
+        theme.apply("grayscale")
+        for look in range(len(LOOKS)):
+            palette = sarge_art.palette(sarge_view.ink(look, 1.8))
+            self.assertTrue(all(r == g == b for r, g, b in palette))
+            self.assertGreater(len(set(palette)), 8)
 
     def test_shuffled_dialogue_fits_the_smallest_balloon_and_never_echoes(self):
         pet = self.pet
@@ -491,7 +581,7 @@ class VisitTests(unittest.TestCase):
                 scene = gallery[name]["scene"]
                 self.assertEqual(scene.shape[1:], (80, 160))
                 self.assertTrue(np.all(scene & 15 <= 8))
-            variants = {sarge_view.raster(gallery["Content"]["scene"][0], look).tobytes()
+            variants = {sarge_art.raster(gallery["Content"][0], look).tobytes()
                         for look in (0, 4, 6, 7)}
             self.assertEqual(len(variants), 4)
 

@@ -553,6 +553,9 @@ def scenarios():
     add("c5/LIVE", "sarge-arrival", "sarge:arrival")
     add("c5/LIVE", "sarge-visit", "sarge:visit")
     add("c5/LIVE", "sarge", "sarge:care")
+    add("c5/LIVE", "sarge-ear", "sarge:ear")
+    add("c5/LIVE", "sarge-nap", "sarge:nap")
+    add("c5/LIVE", "sarge-fedora", "sarge:fedora")
     add("c5/LIVE", "sarge-hunt", "sarge:care", "p")
     add("aio/LIVE", "sarge-latched", "trigger:hit", "sarge:care")
     add("aio/DATA", "sarge", "sarge:care")
@@ -679,8 +682,17 @@ def apply_step(app, step):
             app.sarge.next_visit = now
             app.sarge.idle_since = now - 7
             app.sarge.visit(now, True)
+            app.sarge.comment(app, now)
+            app.sarge.since = now - 1.4  # Land after the initial jump.
         else:
             app.handle_key("O")
+            if step == "sarge:ear":
+                app.sarge.press("e", now - .55)
+            elif step == "sarge:nap":
+                app.sarge.press("n", now - 1.2)
+            elif step == "sarge:fedora":
+                app.sarge.care.look = 3
+                app.sarge.press("l", now - .55)
         app.sarge.arrived_at = now - .22 if step == "sarge:arrival" else None
     elif step == "offline":
         app.state.connected, app.state.error = False, "USB disconnected"

@@ -6,7 +6,7 @@ import textwrap
 
 import numpy as np
 
-from . import graphics, sixel, theme, widgets
+from . import graphics, sarge_art, sixel, theme, widgets
 
 ART = Path(__file__).with_name("data") / "sarge.npz"
 # Classic RGB565 inks from warhog_ui/include/warhog/palette.hpp.
@@ -143,11 +143,10 @@ def _head(pose, scene, box, side, cell):
     right, px = map(int, pose[6:8])
     px = px if px < 224 else px - 256
     width = scene.shape[1]
-    # The bright ink belongs to Sarge and his hat. Find the silhouette
-    # immediately over the snout, even when he crouches or jumps.
+    # Aim above the snout, ignoring scenery and floating effects.
     cx = px - (160 - width) // 2
     head = max(0, min(width - 1, cx + (18 if right else -18)))
-    yy, xx = np.nonzero(scene == 8)
+    yy, xx = np.nonzero(sarge_art.silhouette(scene))
     if len(xx):
         near = yy[abs(xx - head) <= 5]
         top = int(near.min() if len(near) else yy.min())
@@ -189,7 +188,7 @@ def _pixel_balloon(scr, box, side, tip, colour, paper, sleepy):
     border[(dx < pen) | (dy < pen) | (dx + dy < cw + pen)] = 1
     border[dx + dy < cw] = 3
     if side == "above":
-        base = max(bx + 2 * cw, min(bx + bw - 2 * cw, tx - 2 * cw))
+        base = max(bx + 3 * cw, min(bx + bw - 3 * cw, tx + 2 * cw))
         edge, end, across = by + bh - pen, ty, tx
         layer = sheet
     else:
@@ -223,7 +222,7 @@ def _pixel_balloon(scr, box, side, tip, colour, paper, sleepy):
 
 def _balloon(scr, box, side, rows, tip, colour, sleepy, pixels, visible):
     x, y, w, h = box
-    paper = tuple(c // 8 for c in colour)
+    paper = tuple((c + 6 * b) // 9 for c, b in zip(colour, theme.OVERLAY_BG))
     scr.fill(x, y, w, h, bg=paper)
     for i, words in enumerate(rows):
         # Reserve the whole line so the lettering never shifts while he speaks.
@@ -254,7 +253,7 @@ def _balloon(scr, box, side, rows, tip, colour, sleepy, pixels, visible):
                 for col in range(round(2 * (centre - radius)), round(2 * (centre + radius)) + 1):
                     masks[col // 2] = masks.get(col // 2, 0) | 1 << (sub * 2 + col % 2)
             for col, mask in masks.items():
-                scr.cell(col, row, graphics.sextant(mask), colour, theme.BLACK, True)
+                scr.cell(col, row, graphics.sextant(mask), colour, bold=True)
         return
     length = max(abs(tx - sx), abs(ty - sy), 1)
     for step in range(length + 1):
@@ -268,7 +267,7 @@ def _balloon(scr, box, side, rows, tip, colour, sleepy, pixels, visible):
             mark = "◂" if side == "right" else "▸"
         else:
             mark = "━"
-        scr.cell(col, row, mark, colour, theme.BLACK, True)
+        scr.cell(col, row, mark, colour, bold=True)
 
 
 def _controls(app, now):
@@ -301,20 +300,15 @@ def _materialize(scene, age):
         return scene
     block = (16, 10, 8, 5, 4, 2)[int(age / REVEAL * 6)]
     tiles = scene.reshape(80 // block, block, 160 // block, block)
-    levels = np.rint(tiles.mean(axis=(1, 3))).astype(np.uint8)
+    # Palette indices aren't brightness levels. Sample a real pixel from
+    # each tile, so a patch of pink never averages to scenery or a hoof.
+    levels = tiles[:, block // 2, :, block // 2].copy()
     y, x = np.indices(levels.shape)
     levels[(x * 37 + y * 17 + x * y * 3) % 31 > 9 + age * 55] = 0
     return levels.repeat(block, axis=0).repeat(block, axis=1)
 
 
-def raster(scene, look):
-    levels = scene & 15
-    if look in (4, 6, 7):
-        levels[(scene & (1 << look)) != 0] = 8
-    return levels
-
-
-def pixels(scr, x, y, w, h, scene, colour):
+def pixels(scr, x, y, w, h, scene, palette):
     cw, ch = scr.cell_px
     width = scene.shape[1]
     scale = min(w * cw / width, h * ch / 80)
@@ -327,44 +321,70 @@ def pixels(scr, x, y, w, h, scene, colour):
     image = np.zeros((ch * h, cw * w), dtype=np.uint8)
     top, left = (ch * h - ph) // 2, (cw * w - pw) // 2
     image[top:top + ph, left:left + pw] = shades
-    palette = [tuple(round(c * step / 8) for c in colour) for step in range(1, 9)]
-    return scr.image(x, y, w, h, sixel.encode(image, palette), spill=sixel.rows_covered(image, ch) - h)
+    return scr.image(x, y, w, h, sixel.encode(image, palette[1:]), spill=sixel.rows_covered(image, ch) - h)
 
 
-def blocks(scr, x, y, w, h, scene, colour):
+def blocks(scr, x, y, w, h, scene, palette):
     """Two inks per sextant cell keep the snout distinct from the scenery."""
     yy = ((np.arange(h * 3) + .5) * 80 / (h * 3)).astype(int)
     xx = ((np.arange(w * 2) + .5) * scene.shape[1] / (w * 2)).astype(int)
     samples = scene[yy[:, None], xx].reshape(h, 3, w, 2).transpose(0, 2, 1, 3).reshape(h, w, 6)
-    high, low = samples.max(axis=2), samples.min(axis=2)
-    masks = ((samples * 2 >= (high + low)[:, :, None]) * (1 << np.arange(6))).sum(axis=2)
-    palette = [tuple(round(c * step / 8) for c in colour) for step in range(9)]
-    for row, col in zip(*np.nonzero(high)):
+    # Cluster by luminance, independent of the order of the colours.
+    light = (np.array(palette) @ [3, 6, 1])[samples]
+    mid = light.max(axis=2) + light.min(axis=2)
+    masks = ((light * 2 >= mid[:, :, None]) * (1 << np.arange(6))).sum(axis=2)
+    high = np.take_along_axis(samples, light.argmax(axis=2, keepdims=True), axis=2)[:, :, 0]
+    low = np.take_along_axis(samples, light.argmin(axis=2, keepdims=True), axis=2)[:, :, 0]
+    for row, col in zip(*np.nonzero(high | low)):
         scr.cell(x + col, y + row, graphics.sextant(int(masks[row, col])),
                  palette[high[row, col]], palette[low[row, col]])
 
 
-def glyphs(scr, x, y, w, h, pose, colour, look):
-    ears, eye, nose, tail = (bytes(pose[a:b]).decode("ascii") for a, b in ((0, 2), (2, 3), (3, 5), (5, 6)))
+def glyphs(scr, x, y, w, h, pose, colour, look, frame):
+    """Fit Sarge and his hat in 13×4, with room on either side for speech."""
+    face = sarge_art.expression(pose, frame)
+    ears, eye, nose, tail = face[:2], face[2], face[3:5], face[5]
     right, px, py = map(int, pose[6:9])
-    # Gags take him off the edge of the LCD. Tuck him inside the text frame.
+    # Some entrances start outside the LCD. Keep even a high hop on the stage.
     px = px if px < 224 else px - 256
-    cx = x + max(6, min(w - 6, round(px * w / 160)))
+    py = py if py < 224 else py - 256
+    cx = x + max(6, min(w - 7, round(px * (w - 1) / 160)))
+    bg = scr.cells[y][x][2]
+    tint = theme.DIM if theme.current == "grayscale" else theme.WHITE
+    blush = tuple((c + light) // 2 for c, light in zip(colour, tint))
+    shade = tuple((c + dark) // 2 for c, dark in zip(colour, bg))
+    hat = {4: "▂▆▆▆▂", 6: "⋆ ✶ ⋆", 7: "◦═◊═◦"}.get(look)
     ground = y + h - 1
     if h >= 5:
-        dim = tuple(c // 2 for c in colour)
-        scr.hline(x, ground, w, "─", dim)
-        scr.put(x + 2, y + 1, "·  +", dim)
-        scr.put(x + w - 5, y, "· *", dim)
+        scr.put(cx - 4, ground, "▔" * 9, shade, bg)
         ground -= 1
-    base = max(y + 2, ground - max(0, 74 - py) * h // 80)
-    if look in (4, 6, 7) and base - 3 >= y:
-        scr.put(cx - 3, base - 3, "▄███▄" if look == 4 else "* * *", colour)
-    scr.put(cx - 3, base - 2, ears[0] + "    " + ears[1], colour, theme.BLACK, True)
-    face = f" {eye}  {nose} " if right else f" {nose}  {eye} "
-    scr.put(cx - 4, base - 1, face.center(8), theme.BLACK, colour, True)
-    scr.put(cx - 4, base, "▀██████▀", colour, theme.BLACK)
-    scr.put(cx - 5 if right else cx + 4, base, tail, colour, theme.BLACK)
+    lift = round(max(0, 74 - py) * h / 80)
+    base = max(y + (3 if hat else 2), ground - lift)
+    if hat:
+        scr.put(cx - 2, base - 3, hat, theme.WHITE, bg)
+    if ears == "/^" and not hat and base >= y + 3:
+        scr.cell(cx - 2, base - 3, "♥", colour, bg, True)
+    elif ears == "vv":
+        scr.cell(cx - 5, y, "zZ"[frame // 5 % 2], theme.WHITE, bg, True)
+    elif h >= 6:
+        scr.cell(x + 2, y + 1, "·", shade, bg)
+        scr.cell(x + w - 3, y, "+", blush, bg)
+
+    # Perk up the ears, then set the eyes and lighter snout a half-cell off centre.
+    tips = "▄▄" if ears in ("vv", "..") else "▟▙"
+    if ears.startswith("/"):
+        tips = "▄▙"
+    scr.put(cx - 4, base - 2, tips[0] + "█▄▄▄▄▄█" + tips[1], colour, bg)
+    scr.cell(cx - 3, base - 2, "▘", blush, colour)
+    scr.cell(cx + 3, base - 2, "▝", blush, colour)
+    eye = {"o": "●", "@": "✦"}.get(eye, eye)
+    face = f" {eye}    {eye} "
+    scr.put(cx - 4, base - 1, " " + face if right else face + " ", theme.BLACK, colour, True)
+    scr.cell(cx - 2 + right, base - 1, "▐", blush, colour)
+    scr.cell(cx + 1 + right, base - 1, "▌", blush, colour)
+    scr.put(cx - 1 + right, base - 1, nose.replace("0", "•"), theme.BLACK, blush, True)
+    scr.put(cx - 4, base, "▝▀█▀▀▀█▀▘", colour, bg)
+    scr.cell(cx + (-4 if right else 4), base, "~" if tail == "~" else "∞", colour, bg, True)
     return cx, base
 
 
@@ -377,14 +397,16 @@ def draw(app, now):
     age = REVEAL if pet.arrived_at is None else max(0., now - pet.arrived_at)
     elapsed = max(0., now - pet.since)
     colour = ink(c.look, elapsed)
-    frames = clip(pet.routine)
+    routine = pet.routine
+    frames = clip(routine)
     frame = int(elapsed * 10)
-    if pet.routine == pet.mood:
+    if routine == pet.mood:
         frames = frames.reshape(4, -1)[0]
     elif frame >= len(frames):
         frame -= len(frames)
         biome = frames[-1]["pose"][9]
-        frames = clip(pet.mood).reshape(4, -1)[biome]
+        routine = pet.mood
+        frames = clip(routine).reshape(4, -1)[biome]
     current = frames[frame % len(frames)]
     pet.bounds, bubble, side, rows = _layout(app, visiting, current["pose"][6])
     x, y, w, h = pet.bounds
@@ -394,24 +416,25 @@ def draw(app, now):
     scr.box(x, y, w, h, theme.OVERLAY_BORDER, bg, title="" if side == "above" else title,
             title_fg=theme.OVERLAY_TITLE)
     room, picture = w - 2, h - 2
-    scr.fill(x + 1, y + 1, room, picture, bg=theme.BLACK)
-    scene = _materialize(raster(current["scene"], c.look), age)
+    palette = sarge_art.palette(colour)
+    scr.fill(x + 1, y + 1, room, picture, bg=palette[0])
+    scene = _materialize(sarge_art.raster(current, c.look, routine, frame), age)
     # Frame the pig closely in the square, keeping the wide stage for
     # routines that actually use its edges.
-    if pet.routine not in ("Stroll", "Lurk", "Peek", "Wrap", "CloseUp", "Far", "Hide"):
+    if routine not in ("Stroll", "Lurk", "Peek", "Wrap", "CloseUp", "Far", "Hide"):
         scene = scene[:, 28:-28]
     stage = x + 1, y + 1, room, picture
-    pixel_art = scr.sixel and scr.cell_px and pixels(scr, *stage, scene, colour)
+    pixel_art = scr.sixel and scr.cell_px and pixels(scr, *stage, scene, palette)
     if pixel_art or age < REVEAL or (room >= 20 and picture >= 9):
         if not pixel_art:
-            blocks(scr, *stage, scene, colour)
+            blocks(scr, *stage, scene, palette)
         tip = _head(current["pose"], scene, stage, side, scr.cell_px if pixel_art else None)
     else:
-        cx, base = glyphs(scr, *stage, current["pose"], colour, c.look)
+        cx, base = glyphs(scr, *stage, current["pose"], colour, c.look, frame)
         if side == "above":
-            tip = cx + (2 if current["pose"][6] else -2), max(y + 1, base - 4)
+            tip = cx + (5 if current["pose"][6] else -5), max(y + 1, base - 4)
         else:
-            tip = cx + (4 if side == "right" else -5), base - 1
+            tip = cx + (5 if side == "right" else -5), base - 1
     pet.picture = picture
     bottom = y + h - 1
     if pet.warning:
@@ -419,8 +442,8 @@ def draw(app, now):
         scr.put(x + (w - len(warning)) // 2, bottom, warning, theme.YELLOW, bg, True)
     elif visiting:
         hint = " O Care  Esc " if w < 20 else " O Care  Esc Back "
-        if side == "above" and w >= 27:
-            hint = " " + title + "  O Care  Esc "
+        if side == "above" and w >= 22:
+            hint = " " + (title if w >= 27 else "Sarge") + "  O Care  Esc "
         left = x + (w - len(hint)) // 2
         scr.put(left, bottom, hint, theme.OVERLAY_TITLE, bg, True)
         for i in range(len(hint)):

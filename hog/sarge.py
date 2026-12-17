@@ -11,6 +11,7 @@ import random
 from . import user_config
 
 LOOKS = ("Classic", "Rose", "Ice", "Gold", "Fedora", "Hype", "Star Crown", "Ascended")
+ACCESSORIES = (4, 6, 7)  # Extra layers in the sampled LCD scenes.
 TRICKS = ((3, "Mess Mate", "Salute"), (10, "Bunk Mate", "TailChase"), (25, "Old Guard", "Moonwalk"))
 VISIT_SECONDS = 8
 
@@ -292,7 +293,9 @@ class Sarge:
             return
         elif key == "l":
             c.look = (c.look + 1) % len(LOOKS)
-            self.say(now, "CloseUp", "Happy", LOOKS[c.look], LOOKS[c.look])
+            # A close-up of the snout cuts the whole hat out of the picture.
+            routine = "Look" if c.look in ACCESSORIES else "CloseUp"
+            self.say(now, routine, "Happy", LOOKS[c.look], LOOKS[c.look])
         elif key == "t":
             tricks = [name for need, _, name in TRICKS if c.bond >= need]
             if not tricks:

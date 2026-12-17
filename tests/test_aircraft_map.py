@@ -502,6 +502,16 @@ class AircraftMapUITests(unittest.TestCase):
         with patch("hog.app.time.monotonic", return_value=at):
             self.app.handle_key(key)
 
+    def test_first_distant_fix_fits_but_manual_zoom_stays_put(self):
+        self.draw(99)
+        self.report(100, lat=51.3)
+        self.assertIn("N ↑  100 NM", self.app.scr.dump_text())
+        self.assertIn("1 in view", self.app.scr.dump_text())
+        self.press("+", 100)
+        self.report(101, lat=51.3)
+        self.assertIn("N ↑  50 NM", self.app.scr.dump_text())
+        self.assertIn("Offscreen", self.app.scr.dump_text())
+
     def test_auto_map_toggle_zoom_and_small_layout(self):
         self.report(100)
         self.assertTrue(self.app._aircraft_map_mode)

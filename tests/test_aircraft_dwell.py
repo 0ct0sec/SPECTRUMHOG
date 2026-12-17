@@ -4,7 +4,8 @@ import threading
 import unittest
 from unittest.mock import Mock, call, patch
 
-from hog import aircraft, aircraft_sources as sources
+from hog import aircraft, aircraft_map, aircraft_sources as sources, aircraft_view
+from hog.app import App
 from hog.engine import Engine, State
 from hog.proto import Capture, HogError
 from hog.radios import AIOV2_PROFILE
@@ -51,6 +52,91 @@ class AircraftDwellTests(unittest.TestCase):
         self.assertEqual(s.aircraft_retained.aircraft[0]["seen"], 12)
         e._apply("mode", ("LIVE",))
         self.assertIsNone(s.aircraft_retained)
+
+    def test_marker_survives_full_scan_until_a_new_fix_or_its_own_expiry(self):
+        app = App(lambda: None, headless=True, size=(80, 24))
+        self.addCleanup(app.scr.out.close)
+        e, s = self.engine, self.state
+        app.state, app.engine, app.lock = s, e, e.lock
+        s.aircraft_receiver = (50, 20)
+        fix = dict(hex="ABC123", seen=0, lat=50.2, lon=20.1, seen_pos=1, track=90, gs=310)
+        self.adsb.snapshot.return_value = aircraft.Snapshot((fix,), 1, 100, 100, 1000)
+        e._apply("aircraft_source", ("all", 10))
+        e._aircraft_once()
+
+        def marker():
+            app.draw()
+            return {(x, y) for x, y, addr in app._aircraft_targets if addr == "ABC123"
+                    and app.scr.cells[y][x][0] in aircraft_map.ARROW_GLYPHS[1:]}
+
+        self.adsb.snapshot.return_value = aircraft.Snapshot()
+        previous = None
+        for source in (*tuple(sources.SOURCES)[1:], "1090"):
+            self.clock.return_value += 11
+            e._aircraft_once()
+            self.assertEqual(s.aircraft_source, source)
+            cells = marker()
+            self.assertTrue(cells, source)
+            if previous is not None:
+                self.assertEqual(cells, previous)
+            previous = cells
+            self.assertIn("LAST FIX", app.scr.dump_text())
+        self.assertEqual(self.clock.return_value, 177)
+        self.assertIn("LAST FIX 78s ago", app.scr.dump_text())
+        self.adsb.snapshot.return_value = aircraft.Snapshot(
+            (dict(hex="ABC123", seen=0, flight="NEW"),), 1, 177, 177, 1077)
+        e._aircraft_once()
+        self.assertEqual(marker(), previous)
+        row, = app._aircraft_rows()
+        self.assertEqual((row["_age"], row["_position_age"]), (0, 78))
+        self.assertNotIn("track", row)
+        self.assertIn("Position age: 78.0 s (last fix)", aircraft_view.detail_lines(row, 80))
+        self.clock.return_value = 230
+        self.assertFalse(marker())
+        self.assertEqual([r["hex"] for r in app._aircraft_rows()], ["ABC123"])
+
+    def test_long_dwell_keeps_early_position_and_replaces_it_on_return(self):
+        e, s = self.engine, self.state
+        s.aircraft_receiver = (50, 20)
+        fix = dict(hex="ABC123", seen=0, lat=50.2, lon=20.1, seen_pos=0)
+        self.adsb.snapshot.return_value = aircraft.Snapshot((fix,), 1, 100, 100, 1000)
+        e._apply("aircraft_source", ("all", 120))
+        e._aircraft_once()
+        self.clock.return_value = 161
+        self.adsb.snapshot.return_value = aircraft.Snapshot((), 1, 161, 161, 1061)
+        e._aircraft_once()
+        for i in range(1, 8):
+            self.clock.return_value = 100 + 121 * i
+            e._aircraft_once()
+        now = self.clock.return_value
+        self.assertEqual(s.aircraft_source, "1090")
+
+        def display():
+            picture = aircraft.traffic_picture(s.aircraft_retained, s.aircraft_snapshot, now)
+            return aircraft_view.rows(picture, now)
+
+        old, = display()
+        self.assertEqual(old["_position_age"], 847)
+        self.adsb.snapshot.return_value = aircraft.Snapshot(
+            (dict(fix, lat=50.4),), 1, now, now, 2000)
+        e._aircraft_once()
+        new, = display()
+        self.assertEqual((new["lat"], new["_position_age"]), (50.4, 0))
+        self.assertNotIn("_retained_position", new)
+
+    def test_paused_scan_keeps_the_final_fix_when_live_telemetry_expires(self):
+        e, s = self.engine, self.state
+        e._apply("aircraft_source", ("all", 10))
+        for at, lon in ((100, 21), (105, 22)):
+            self.clock.return_value = at
+            fix = dict(hex="ABC123", seen=0, lat=50, lon=lon, seen_pos=0)
+            self.adsb.snapshot.return_value = aircraft.Snapshot((fix,), 1, at, at, at + 1000)
+            e._aircraft_once()
+        e._apply("paused", (True,))
+        self.clock.return_value = 166
+        picture = aircraft.traffic_picture(s.aircraft_retained, s.aircraft_snapshot, 166)
+        row, = aircraft_view.rows(picture, 166)
+        self.assertEqual((row["lon"], row["_position_age"]), (22, 61))
 
     def test_visit_every_preset_in_order_from_first_good_block_and_wrap(self):
         e, s = self.engine, self.state

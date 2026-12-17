@@ -1135,11 +1135,13 @@ class BadgeHead:
                 if str(row.get("hex", "")) == self.selected:
                     chosen = marks[-1]
         for x, y, row in marks:
-            self._plane(c, x, y, row.get("track"))
+            self._plane(c, x, y, row.get("_fix_track", row.get("track")))
             taken.append((x - 5, y - 5, x + 6, y + 6))
         for x, y, row in sorted(marks, key=lambda mark: mark is not chosen):
             name = aircraft_view.value(row, "flight")
             name = name if name != "--" else aircraft_view.value(row, "hex").upper()
+            if row.get("_retained_position"):
+                name += " %.0fs" % row["_position_age"]
             for dx, dy in ((7, -3), (7, 4), (-7 - text_width(name), -3), (7, -11)):
                 if label(x + dx, y + dy, name, inverse=chosen is not None and row is chosen[2]):
                     break
@@ -1152,6 +1154,9 @@ class BadgeHead:
                 aircraft_view.value(row, "flight"), aircraft_view.column_value(row, aircraft_view.altitude_key(row), 6, "%.0f"),
                 aircraft_view.column_value(row, "gs", 5, "%.0f"), aircraft_view.column_value(row, "track", 3, "%.0f"),
                 aircraft_view.column_value(row, "_range_nm", 6, "%.1f"))
+            if row.get("_retained_position"):
+                text = " %s  LAST FIX %.0fs ago  %s NM " % (
+                    row["hex"], row["_position_age"], aircraft_view.value(row, "_range_nm", "%.1f"))
             c.text(IN_X + 1, IN_B - CELL_H, fit(text, IN_W - 2), BLACK, WHITE)
 
     @staticmethod

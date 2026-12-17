@@ -245,7 +245,8 @@ def rows(snapshot, now=None, *, receiver=None, sort="address", filter_mode="all"
     result = []
     for source in snapshot.aircraft:
         seen = source.get("seen")
-        if not number(seen) or not 0 <= seen + elapsed <= MAX_AGE_S:
+        lifetime = MAX_AGE_S + (snapshot.scan_period if source.get("_retained") else 0)
+        if not number(seen) or not 0 <= seen + elapsed <= lifetime:
             continue
         row = dict(source)
         row["_age"] = seen + elapsed
@@ -261,7 +262,8 @@ def rows(snapshot, now=None, *, receiver=None, sort="address", filter_mode="all"
         seen_pos = row.get("seen_pos")
         position_age = seen_pos + elapsed if number(seen_pos) and seen_pos >= 0 else None
         row["_position_age"] = position_age
-        if (position_age is None or position_age > POSITION_TTL
+        fix_lifetime = POSITION_TTL + (snapshot.scan_period if row.get("_retained_position") else 0)
+        if (position_age is None or position_age > fix_lifetime
                 or not valid_position(row.get("lat"), row.get("lon"))):
             row.pop("lat", None)
             row.pop("lon", None)
@@ -507,7 +509,11 @@ def _details(row):
     position = ("%s, %s" % (value(row, "lat", "%.6f"), value(row, "lon", "%.6f"))
                 if number(row.get("lat")) and number(row.get("lon")) else "--")
     pos_age = row.get("_position_age")
-    position_age = "%.1f s%s" % (pos_age, " (expired)" if pos_age > POSITION_TTL else "") if number(pos_age) else "--"
+    position_age = value(row, "_position_age", "%.1f", " s")
+    if row.get("_retained_position") and position != "--":
+        position_age += " (last fix)"
+    elif number(pos_age) and pos_age > POSITION_TTL:
+        position_age += " (expired)"
     lines = [
         "Address: %s%s" % (value(row, "hex").upper(), " (non-ICAO)" if str(row.get("hex", "")).startswith("~") else ""),
         "Callsign: " + value(row, "flight"),

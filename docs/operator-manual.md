@@ -1220,11 +1220,19 @@ Press **`7` then `u`** on AIO v2. Highlight a source with Up/Down and press
 Enter to switch. Esc leaves reception alone. The asterisk marks the active
 preset. Each preset uses one continuous I/Q stream. Channels inside its
 passband run together. Switching sources stops the previous decoder.
-The list keeps each contact for 60 seconds after its last report. The map
-keeps its last fix for 60 seconds from that fix, even if a newer message
-has no coordinates. Retuning restarts neither clock. The same address
-gets one row across presets. ACARS registrations match other registrations
-only. A shared callsign alone never joins two aircraft.
+The same address gets one row across presets. ACARS registrations match
+other registrations only. A shared callsign alone never joins two aircraft.
+
+On a held source, a contact and its position each expire after 60 seconds.
+**Scan all** adds seven dwell times to that window, even if some presets
+are unavailable. At 10 seconds per preset the map keeps the last fix for
+130 seconds. At 30 seconds it keeps it for 270. We used to give a fix
+60 seconds to survive a 70-second lap.
+
+**LAST FIX** marks an observed position held on the map. The seconds beside
+it count from the fix. The list age counts from the last message. A new
+message without coordinates can update the row while the marker stays put.
+Retuning restarts neither clock. A new fix moves the marker.
 
 Message counts and rates follow the current decoder. Retained contacts
 cannot trigger alerts or tune a voice assignment. Use `[` to review
@@ -1342,8 +1350,10 @@ empty list confirms the stream only. It cannot confirm on-air decoding.
 
 Repeat with `u`, End, Left, Enter for a 10-second scan. Verify the countdown
 and centre change, then open `L` during VDL2. Esc should restart VDL2 with
-10 seconds. Check a fresh launch restores scanning, then select a named
-preset and relaunch to verify the hold. For a synthetic voice assignment
+10 seconds. With an RX fix and a positioned 1090 contact, watch its marker
+through a full lap. Check the LAST FIX age keeps increasing until a new
+position arrives. Check a fresh launch restores scanning, then select a
+named preset and relaunch to verify the hold. For a synthetic voice assignment
 and the compact picker, run the following check.
 
 ```sh
@@ -1627,8 +1637,16 @@ not start gpsd, configure its serial device, or switch GPS power on.
 and `--no-gps` disables the watcher. These options require the AIO receiver.
 A lost or stale fix is shown explicitly; no receiver position is invented.
 
-Press `m` to switch between map and list. On the map, `-`/`+` changes the
-range from 5 to 200 nautical miles, and `w` toggles labels.
+For short 1090 MHz visits, hog gives readsb a GPS or manual receiver
+reference rounded to 0.1° in the local process arguments. It tells readsb
+to omit that location from its JSON output. If GPS locks after decoding
+starts, hog restarts readsb once with the reference and keeps the dwell
+clock running. The map uses the full receiver fix.
+
+Press `m` to switch between map and list. The chart starts at 50 NM and
+widens up to 200 NM if the first positioned contacts are farther away.
+Press `-`/`+` to pick a range from 5 to 200 NM. Your choice sticks for the
+session. Press `w` to toggle labels.
 Up/Down selects aircraft, Enter opens telemetry, and clicking an aircraft
 or its caption selects it. Solid triangle arrows point along the exact
 on-screen direction of the reported ground track; captions show callsign (or
@@ -1900,9 +1918,9 @@ wider vertical-rate and squawk layout. The vertical rate uses barometric
 climb when present and geometric climb otherwise. With a receiver reference,
 range and bearing take priority. Motion columns appear when space permits.
 Signal level is relative dBFS, not calibrated dBm. `--` means unavailable;
-a detected transponder need not provide a position or a callsign. Aircraft
-and positions older than 60 seconds are removed from the current view;
-message and position ages are shown separately. Field meanings follow
+a detected transponder need not provide a position or a callsign. The
+[retention window](#offline-aircraft-sources) depends on the scan setting.
+Message and position ages are shown separately. Field meanings follow
 [readsb's telemetry format](https://github.com/wiedehopf/readsb/blob/dev/README-json.md).
 
 Wide terminals also show the number of aircraft with an unexpired position

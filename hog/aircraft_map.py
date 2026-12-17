@@ -454,6 +454,8 @@ def _coverage(canvas, points):
 
 
 def _telemetry_caption(row):
+    if row.get("_retained_position"):
+        return "LAST FIX %.0fs" % row["_position_age"]
     altitude = "GND" if row.get("alt_baro") == "ground" else aircraft_view.value(row, aircraft_view.altitude_key(row), "%.0f") + "ft"
     altitude += aircraft_view.trend(row)
     track = row.get("track")
@@ -536,6 +538,8 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         kind = alert_kind(row)
         if kind is not None:
             return theme.ALERT if kind == "emergency" else theme.PINK
+        if row.get("_retained_position"):
+            return theme.CYAN
         if altitude_colours:
             return aircraft_view.altitude_colour(row) or color
         return color
@@ -605,7 +609,7 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
             continue
         chosen = row["hex"] == selected
         ink = row_ink(row)
-        angle = _track_angle(receiver, pos, row.get("track"))
+        angle = _track_angle(receiver, pos, row.get("_fix_track", row.get("track")))
         image = None
         if overlay and angle is not None:
             cells, image = _overlay_plane(p, angle, mw, mh, reserved, scr.cell_px, ink)
@@ -627,7 +631,7 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         if image is None:
             glyph_cells.update(cells)
         elif glyph_cells.intersection(cells):
-            angle = _track_angle(receiver, pos, row.get("track"))
+            angle = _track_angle(receiver, pos, row.get("_fix_track", row.get("track")))
             cells, image = _overlay_plane(p, angle, mw, mh, reserved | glyph_cells, scr.cell_px, ink)
             # Cropping its top changes the sixel band alignment, so even a
             # smaller footprint can spill farther down than the original.
@@ -677,14 +681,15 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         px, py = _cell(p)
         chosen = row["hex"] == selected
         emergency = alert_kind(row) == "emergency"
-        badge = "!" if emergency else "~" if pos.estimated else ""
+        last_fix = row.get("_retained_position")
+        badge = "!" if emergency else "~" if pos.estimated else "L" if last_fix else ""
         name = aircraft_view.value(row, "flight") if row.get("flight") else row["hex"]
         star = "*" if row["hex"] in watched else ""
         name = ("!" if emergency else "") + ("~" if pos.estimated else "") + star + name[:8]
         if aircraft_view.military_source(row):
             name += " MIL"
         if not labels:
-            name = ("!" if emergency else "") + ("~EST" if pos.estimated else "")
+            name = ("!" if emergency else "") + ("~EST" if pos.estimated else "LAST" if last_fix else "")
         if not name:
             continue
         telemetry = _telemetry_caption(row)
@@ -787,6 +792,10 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
     elif not any(row["hex"] == selected for row, *_ in visible):
         hint = "- zoom out" if radius_nm < RANGES_NM[-1] else "m list"
         info = "%s | Offscreen; %s" % (chosen["hex"], hint)
+    elif chosen.get("_retained_position"):
+        info = "%s | LAST FIX %.0fs ago" % (chosen["hex"], chosen["_position_age"])
+        if w >= 50:
+            info += " | OBS RNG NM " + aircraft_view.value(chosen, "_range_nm", "%.1f")
     else:
         info = "%s %s | ALT ft %s | OBS RNG NM %s | AGE s %s" % (
             chosen["hex"], aircraft_view.value(chosen, "flight"),

@@ -75,7 +75,8 @@ def registration_only(source, retained):
     if retained is None:
         return True
     elapsed = time.monotonic() - retained.updated_at
-    return not any(not row["hex"].startswith("@") and row["seen"] + elapsed <= aircraft.AIRCRAFT_TTL
+    lifetime = aircraft.AIRCRAFT_TTL + retained.scan_period
+    return not any(not row["hex"].startswith("@") and row["seen"] + elapsed <= lifetime
                    for row in retained.aircraft)
 
 

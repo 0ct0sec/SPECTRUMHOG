@@ -14,11 +14,11 @@ will cheerfully vouch for a cable with no data wires.
 | At the bench | Go to |
 | --- | --- |
 | Get started | [Quick start](#quick-start) · [Debian package](#debian-package) · [Application menu](#python-environment-for-the-application-menu) · [Switch radios](#switching-aio-c5-and-ac1200) |
-| Read the display | [Menu and search](#feature-menu-and-search) · [Status bars](#reading-the-header-and-status-bars) · [Help](#moving-around-help) · [Themes](#colour-themes) |
+| Read the display | [First controls](#first-controls) · [Menu and search](#feature-menu-and-search) · [Status bars](#reading-the-header-and-status-bars) · [Help](#moving-around-help) · [Themes](#colour-themes) |
 | Measure a signal | [Spectrum views](#flat-and-isometric-views) · [Trigger](#catch-a-burst-in-live) · [Frozen traces](#review-the-last-32-traces) · [Carrier labels](#carrier-labels) |
 | Use the AIO v2 | [Setup](#aio-v2-rtl-sdr) · [FM and RDS](#fm-broadcast-audio) · [Voice](#analog-amnfm-voice) · [Sideband and CW](#usb-lsb-and-cw-audio) · [Recording](#audio-recording) · [TETRA](#tetra-downlink) |
 | Watch aircraft | [Airband](#aircraft-and-airband) · [Sources](#offline-aircraft-sources) · [Find and watch](#find-and-watch-aircraft) · [Map and rewind](#aircraft-map-and-rewind) · [Sighting log](#sighting-log) |
-| Use the C5 | [Receiver limits](#c5-receiver-limits) · [Firmware](#building-the-firmware) · [Controls](#running-the-ui) · [Analog video](#analog-vtx-video) · [Fusion video](#fusion-video) |
+| Use the C5 | [Receiver limits](#c5-receiver-limits) · [Firmware](#building-the-firmware) · [Controls](#running-the-ui) · [Bluetooth LE](#c5-bluetooth-le-table) · [Analog video](#analog-vtx-video) · [Fusion video](#fusion-video) |
 | Survey Wi-Fi | [Companion scans](#independent-wi-fi-companion) · [Standalone card](#standalone-wi-fi-view) · [Experimental snapshots](#ac1200-workspace) · [Build and rollback](#snapshot-build-and-rollback) |
 | Connect the rest | [Meshtastic and LoRa](#meshtastic-messages-and-lora-settings) · [Badger](#badger-2040-w-remote-head) · [Badge installation](#badge-installation) · [Desktop power](#aio-v2-desktop-power-controls) |
 | Check a setup | [Tests](#checks) · [Display checks](#repeatable-checks) · [ELRS bench setup](#elrs-drone-setup-and-telemetry) · [Pocket USB](#pocket-usb-bench-checks) |
@@ -42,6 +42,15 @@ Use `/usr/bin/python3` so an active virtual environment cannot hide the
 Debian packages. With the [Debian package](#debian-package) installed,
 you can run `spectrumhog --demo` from any directory.
 
+Give the terminal at least 40 columns and 12 rows. In the demo, move the
+cursor with Left/Right. The frequency above the waterfall follows you.
+The `PEAK` line still reports the loudest bin in each sweep.
+[Read your first sweep](../wiki/First-Session.md#read-one-sweep).
+Press `F10` to quit before starting a real receiver.
+
+For a script or shell without a terminal, [save the last demo frame](#checks)
+with `--demo --frames 12 --size 124x27 --dump /tmp/hog-frame.txt`.
+
 ### Choose a receiver
 
 Run `/usr/bin/python3 -m hog` for automatic selection. Hog looks for the
@@ -57,15 +66,17 @@ explains what keeps running.
 | Start with | Command from the checkout |
 | --- | --- |
 | AIO v2, retrying if powered off | `/usr/bin/python3 -m hog --radio aiov2` |
+| XIAO ESP32-C5 | `/usr/bin/python3 -m hog --radio c5` |
 | AIO v2 with a specific C5 port and detected AC1200 | `/usr/bin/python3 -m hog --radio aiov2 --port /dev/ttyACM0` |
 | Standalone Wi-Fi survey | `/usr/bin/python3 -m hog --radio ac1200` |
 | Standalone live monitor for the whole run | `/usr/bin/python3 -m hog --radio ac1200 --monitor` |
+| RTL-SDR device list | `/usr/bin/python3 -m hog --list-devices` |
 | Wi-Fi interface list | `/usr/bin/python3 -m hog --list-wifi` |
 
 ### Debian package
 
 After [installing the package](../README.md#install-the-debian-package),
-use `spectrumhog` wherever a receiver example starts with `python3 -m hog`.
+replace `/usr/bin/python3 -m hog` or `python3 -m hog` with `spectrumhog`.
 Start in a writable directory if you want to save recordings under
 `captures/`. To check the installed display without a receiver, run
 
@@ -137,13 +148,17 @@ same environment.
 
 ### First controls
 
-Press `h` for controls, `q` to quit the main view, or F10 / Ctrl-C to quit
-from any panel. Ctrl-L redraws the screen while preserving the current view
-and input. F9 switches the [colour theme](#colour-themes).
+| From | Press | Result |
+| --- | --- | --- |
+| Main view | `/` or F2 | Browse the [feature menu](#feature-menu-and-search). |
+| Main view or menu | F7 | Find an action by name or shortcut. Enter runs it, Esc cancels. |
+| Main view | `h`, `?` or F1 | Open [help for the current mode](#moving-around-help). In search or a message draft, use F1. |
+| Any view | Ctrl-L | Redraw the screen and keep your place and input. |
+| Any view | F9 | Switch and save the [colour theme](#colour-themes), even in the demo. |
+| Any view | F10 or Ctrl-C | Quit. In the main view, `q` also quits. |
 
 The wheel scrolls panels and selects rows in lists. In the airband
-listening panel it tunes the channel. For scripts or a shell without
-a terminal, use `--demo --frames 12 --size 124x27 --dump /tmp/hog-frame.txt`.
+listening panel it tunes the channel.
 
 Click a signal, Wi-Fi network or channel row to select it, then press Enter
 to tune. On the AC1200, Enter on a network opens its details and `t` scans
@@ -157,12 +172,18 @@ hints. Help keeps your reading position when the terminal width changes.
 Menu, airband and workspace table clicks wait for a redraw after a
 resize; menus and tables also discard old targets when a panel covers them.
 
-Invalid frequency entries stay open for correction. Left/Right and
-Home/End move the cursor; Backspace/Delete erase beside it. Ctrl-U clears the
-entry and Esc cancels. On terminals supporting bracketed paste, pasting one
-MHz value inserts it at the cursor; surrounding whitespace is ignored and
-Enter still tunes. Pastes containing multiple values or other text leave the
-entry unchanged. Pasted text outside frequency entry is ignored.
+**Frequency entry.** Press `f` in the spectrum view, type a value in MHz
+and press Enter to tune. Invalid entries stay open for correction.
+Left/Right and Home/End move the cursor. Backspace/Delete erase beside it.
+Ctrl-U clears the entry and Esc cancels.
+
+**Bracketed paste.** If your terminal supports it, paste one MHz value
+at the cursor, then press Enter to tune. Hog trims surrounding whitespace
+and rejects multiple values or other text. You can also paste into
+[action search](#feature-menu-and-search),
+[aircraft search](#find-and-watch-aircraft) and the
+[mesh message editor](#meshtastic-messages-and-lora-settings).
+Hog ignores bracketed pastes everywhere else.
 
 The event log (`l` from the main view) follows the latest events and keeps up
 to 200 entries. It retains the full text of brief interface notices, marked
@@ -2460,19 +2481,20 @@ UndefinedBehaviorSanitizer. Install Node.js for the VFM/GFSK vector checks.
 [Themes](#colour-themes) · [Menu and search](#feature-menu-and-search) · [Status bars](#reading-the-header-and-status-bars) · [Help](#moving-around-help) · [Waterfall](#reading-the-spectrum-and-waterfall)
 
 ```sh
-python3 -m hog                          # AIO v2 plus detected AC1200 companion
-python3 -m hog --radio ac1200            # onboard Wi-Fi survey
-python3 -m hog --radio c5 --survey       # Wi-Fi survey at start (network labels)
+python3 -m hog                          # prefer AIO v2, then C5, then AC1200
+python3 -m hog --radio ac1200           # standalone Wi-Fi survey
+python3 -m hog --radio c5 --survey      # Wi-Fi survey at start (network labels)
 python3 -m hog --radio c5 --survey --survey-band 5 --survey-channel 36 --survey-dwell 250
-python3 -m hog --radio c5 --band 5       # 5150 to 5910 MHz, cursor in that span
-python3 -m hog --radio c5 --band 5lo     # 5150 to 5350 MHz
-python3 -m hog --radio c5 --band 5hi     # 5470 to 5910 MHz
-python3 -m hog --demo          # synthetic signals, no hardware
+python3 -m hog --radio c5 --band 5      # 5150 to 5910 MHz, cursor in that span
+python3 -m hog --radio c5 --band 5lo    # 5150 to 5350 MHz
+python3 -m hog --radio c5 --band 5hi    # 5470 to 5910 MHz
+python3 -m hog --demo                   # synthetic signals, no hardware
 ```
 
-Needs Python 3.11 with `pyserial` and `numpy` (both in Debian) and a
-truecolor terminal (falls back to 256 colours). If a receiver is absent or
-stops answering, hog reports the failure and retries the selected type.
+Use Python 3.11 or later with [pyserial and NumPy](#quick-start).
+Hog uses truecolour where available and falls back to 256 colours.
+If a receiver is absent or stops answering, hog reports the failure and
+retries the selected type.
 The spectrum receivers restore their gain and bandwidth after reconnect.
 A command the C5 firmware rejects is shown and does not reconnect.
 

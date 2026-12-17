@@ -6,7 +6,7 @@
 
 Spectrum analyser, radio receiver and Wi-Fi survey terminal for the ClockworkPi uConsole.
 
-[Demo](#quick-start) · [Install](#install-the-debian-package) · [Radios](#the-radios-on-the-bench) · [Keys](#keyboard-reference) · [Field guide](wiki/Home.md) · [Manual](docs/operator-manual.md)
+[Demo](#quick-start) · [Install](#install-the-debian-package) · [Radios](#the-radios-on-the-bench) · [Keys](#keyboard-reference) · [Troubleshooting](#when-the-screen-is-a-little-too-quiet) · [Field guide](wiki/Home.md) · [Manual](docs/operator-manual.md)
 
 </div>
 
@@ -18,9 +18,10 @@ soldering iron and have a problem accepting help.
 
 ## Quick start
 
-**No radio required.** With the [Debian package](#install-the-debian-package)
-installed, run `spectrumhog --demo`. From a checkout on Debian with Python
-3.11 or later, run these commands at the repository root.
+**No radio required.** Open a terminal at least 40 columns wide and 12
+rows high. With the [Debian package](#install-the-debian-package) installed,
+run `spectrumhog --demo`. From a checkout on Debian with Python 3.11 or
+later, run these commands at the repository root.
 
 ```sh
 sudo apt install python3-numpy python3-serial
@@ -82,8 +83,10 @@ in a terminal to use the installed copy.
 Plug in the receivers before you start `spectrumhog` or run
 `/usr/bin/python3 -m hog` from the checkout. Hog prefers the AIO v2,
 then the C5, then the AC1200. With none attached it waits for the AIO.
-Press `F3` in the main view to cycle through the receivers it found.
-Each one keeps its settings while you switch.
+In an AIO or C5 session, press `F3` in the main view to
+[switch receivers](docs/operator-manual.md#switching-aio-c5-and-ac1200).
+Each one keeps its settings. Missing one?
+[Check what USB can see](wiki/Troubleshooting-and-Support.md#check-the-receiver).
 
 | What you want to do | Receiver | Start here |
 | --- | --- | --- |
@@ -154,9 +157,12 @@ Switch away from the card to restore managed mode.
 
 ### Send a mesh message while the tuner is busy
 
-The AIO v2 has an SX1262 with its own antenna. Power the LoRa rail, start
-the board's configured `meshtasticd` and press `F6` for the inbox.
-The FM station keeps playing while you type.
+The AIO v2 has an SX1262 with its own antenna. Fit the antenna, power
+the LoRa rail and start the board's configured `meshtasticd`. Install the
+Meshtastic client for the [Debian package](docs/operator-manual.md#debian-package)
+or [checkout](docs/operator-manual.md#python-environment-for-the-application-menu).
+From the checkout, use `.venv/bin/python` in the FM command above.
+Press `F6` for the inbox. The FM station keeps playing while you type.
 
 | From | Press | Result |
 | --- | --- | --- |
@@ -176,8 +182,9 @@ The FM station keeps playing while you type.
     --radio aiov2 --mode ADSB
 ```
 
-Press `7` then `u` to pick an offline aircraft source. Enter saves
-the choice. The default 1090 MHz view includes Mode S and ADS-B, with
+Already running the AIO? Press `7` to open the same view. Press `u`
+to pick an offline source and Enter to save it.
+The default 1090 MHz view includes Mode S and ADS-B, with
 anonymous Mode A/C counts in `S`. For VDL2, either VHF ACARS band,
 FLARM/OGN/ADS-L, PilotAware or 978 MHz UAT, build the
 [local decoders](docs/operator-manual.md#offline-aircraft-sources) once
@@ -279,10 +286,15 @@ PAL still needs a hardware check. [Video controls and coverage limits](docs/oper
 
 ## Keyboard reference
 
-Press `/` to browse the menu. If you remember the job and we've buried the
-key, press `F7` and type `gain`, `log` or `mesh`. Enter runs the selected
-action. Esc takes you back. Press `h` in the main view for help and Tab to
-jump between sections. Press `F4` to see the pig reach enlightenment.
+Press `/` or `F2` to browse the [menu](docs/operator-manual.md#feature-menu-and-search).
+If you remember the job and we've buried the key, press `F7` and type
+`gain`, `log` or `mesh`. Enter runs the selected action. Esc takes you back.
+
+Press `h` in the main view for [help](docs/operator-manual.md#moving-around-help)
+on the current mode. Tab and Shift-Tab jump between sections. In search,
+use `F1` for help. Typing `h` there adds a letter to your query.
+
+Back in the main view, press `F4` to see the pig reach enlightenment.
 We got as far as figuring out which bloody USB socket works.
 
 To print a receiver's whole layout, run `spectrumhog --keys c5` or, from

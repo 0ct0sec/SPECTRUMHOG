@@ -85,7 +85,9 @@ Plug in the receivers before you start `spectrumhog` or run
 then the C5, then the AC1200. With none attached it waits for the AIO.
 In an AIO or C5 session, press `F3` in the main view to
 [switch receivers](docs/operator-manual.md#switching-aio-c5-and-ac1200).
-Each one keeps its settings. Missing one?
+Each one keeps its settings for the session.
+[See what survives a restart](docs/operator-manual.md#recordings-and-saved-settings).
+Missing a receiver?
 [Check what USB can see](wiki/Troubleshooting-and-Support.md#check-the-receiver).
 
 | What you want to do | Receiver | Start here |
@@ -132,7 +134,7 @@ experimental driver and firmware. [MediaTek build and rollback](docs/operator-ma
 
 ## At the keyboard
 
-[FM](#put-the-fm-radio-on) · [Mesh](#send-a-mesh-message-while-the-tuner-is-busy) · [Aircraft](#aircraft-and-airband-on-one-tuner) · [5 GHz](#measure-that-suspicious-lump-at-5-ghz) · [All keys](#keyboard-reference)
+[FM](#put-the-fm-radio-on) · [Record](#keep-a-recording) · [Mesh](#send-a-mesh-message-while-the-tuner-is-busy) · [Aircraft](#aircraft-and-airband-on-one-tuner) · [5 GHz](#measure-that-suspicious-lump-at-5-ghz) · [All keys](#keyboard-reference)
 
 ### Put the FM radio on
 
@@ -154,6 +156,20 @@ The AIO keeps playing. For live monitoring, let the scan finish, close the list
 with Esc and press `F3` until the AC1200 is selected. That stops FM.
 Switch away from the card to restore managed mode.
 [Wi-Fi companion controls](docs/operator-manual.md#independent-wi-fi-companion)
+
+### Keep a recording
+
+We muted the mattress advert. It came out beautifully on the recording.
+
+* **Audio** — Press uppercase `C` in FM to start a WAV and `C` again to
+  stop. The recorder takes the audio before volume and mute.
+* **I/Q** — In the AIO or C5 spectrum view, press lowercase `c`, check
+  the frequency and sample rate, then press Enter for one fresh snapshot.
+  Esc cancels. Even on a frozen trace, the samples come from the next read.
+
+Look in `captures/` under the directory you started hog from. Press
+lowercase `l` in the main view for the filename or any error.
+[Files, GPS metadata and saved settings](docs/operator-manual.md#recordings-and-saved-settings)
 
 ### Send a mesh message while the tuner is busy
 

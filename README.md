@@ -1,28 +1,38 @@
+# ![SPECTRUMHOG](docs/cover.svg)
+
 <div align="center">
 
-<img src="docs/logo.svg" width="156" alt="The three-eyed SPECTRUMHOG sitting in the lotus position">
+**A spectrum analyser and radio receiver for the ClockworkPi uConsole.**
+Survey 2.4 and 5 GHz Wi-Fi, tune FM or follow aircraft from a terminal.
 
-# SPECTRUMHOG
-
-Spectrum analyser, radio receiver and Wi-Fi survey terminal for the ClockworkPi uConsole.
-
-[Install](#install-the-debian-package) · [First sweep](#read-your-first-sweep) · [Radios](#the-radios-on-the-bench) · [Keys](#keyboard-reference) · [Trouble](#when-the-screen-is-a-little-too-quiet) · [Field guide](wiki/Home.md) · [Manual](docs/operator-manual.md)
+**[Demo](#quick-start)** · [Install](#install-the-debian-package) · [Radios](#the-radios-on-the-bench) · [Keys](#keyboard-reference) · [Guide](wiki/Home.md) · [Manual](docs/operator-manual.md)
 
 </div>
 
-“Could you put the radio on?”
+| [Read a sweep](#read-your-first-sweep) · ESP32-C5 | [3D history](docs/operator-manual.md#flat-and-isometric-views) · ESP32-C5 |
+| :---: | :---: |
+| ![2.4 GHz panorama with a yellow cursor at 2437 MHz and the strongest bin to its left](docs/warhog-sweep.png) | ![Older traces receding behind the latest spectrum reading](docs/warhog-isometric.png) |
+| **[Listen to FM](#put-the-fm-radio-on) · RTL-SDR** | **[Track aircraft](#aircraft-and-airband-on-one-tuner) · RTL-SDR** |
+| ![FM receiver tuned to 98 MHz](docs/warhog-fm.png) | ![Aircraft map, contact list and replay timeline](docs/warhog-map.png) |
 
-We did. Then we wanted to see the station, measure the lump next door
-and find out what was making that noise every eight seconds. By the
-time we got the speaker working the programme had finished.
-
-![Synthetic C5 panorama with a yellow cursor at 2437 MHz and the strongest bin to its left](docs/warhog-sweep.png)
+*All four screens use synthetic signals. Open a picture at full size to read the terminal.*
 
 ## Quick start
 
-**Already installed?** Run `spectrumhog --demo` in a terminal at least
-40 columns wide and 12 rows high. The demo supplies a synthetic ESP32-C5
-and every signal in the picture. [Try the controls](#read-your-first-sweep).
+**No receiver required.** The demo supplies an ESP32-C5 and a whole
+neighbourhood of synthetic signals. We even put the interference back in.
+
+After [installing the Debian package](#install-the-debian-package), open
+a terminal at least 40 columns wide and 12 rows high.
+
+```sh
+spectrumhog --demo
+```
+
+Look for `DEMO` and a moving waterfall. Press **Left** or **Right** to tune,
+**V** for isometric history and **F10** to quit.
+
+[Read your first sweep](#read-your-first-sweep) · [Run from source](docs/operator-manual.md#run-from-a-checkout) · [Troubleshooting](#when-the-screen-is-a-little-too-quiet)
 
 ### Install the Debian package
 
@@ -73,7 +83,7 @@ After installation, run **`spectrumhog --demo`**. Use
 
 ### Read your first sweep
 
-1. **Move Left or Right.** In the picture the yellow cursor reads −13 dB
+1. **Move Left or Right.** In the [first picture](docs/warhog-sweep.png) the yellow cursor reads −13 dB
    at 2437 MHz. `PEAK` reads −9.73 dB at 2432.890625 MHz. One follows
    your hand. The other follows the loudest bin. Press `V` to put the
    [history behind the trace](docs/operator-manual.md#flat-and-isometric-views).
@@ -139,6 +149,12 @@ substitute `/usr/bin/python3 -m hog` or `.venv/bin/python -m hog` for
 [FM](#put-the-fm-radio-on) · [DATA](#read-a-data-stream) · [Record](#keep-a-recording) · [Mesh](#send-a-mesh-message-while-the-tuner-is-busy) · [Aircraft](#aircraft-and-airband-on-one-tuner) · [5 GHz](#measure-that-suspicious-lump-at-5-ghz)
 
 ### Put the FM radio on
+
+“Could you put the radio on?”
+
+We did. Then we wanted to see the station, measure the lump next door
+and find out what was making that noise every eight seconds. By the
+time we got the speaker working the programme had finished.
 
 Use a local station in place of `98.0`. Plug in the AC1200 as well if
 you want a Wi-Fi survey while you listen.
@@ -731,6 +747,8 @@ The code still boots without one, which is more than we can say for its
 authors.
 
 ## Greetz and licence
+
+<img align="right" src="docs/logo.svg" width="88" alt="The three-eyed hog in the lotus position">
 
 SPECTRUMHOG by [0ct0](https://github.com/0ct0sec).
 

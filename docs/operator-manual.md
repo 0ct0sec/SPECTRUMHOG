@@ -1,108 +1,137 @@
 # SPECTRUMHOG operator manual
 
-[README](../README.md) · [Field guide](../wiki/Home.md) · [Keys](../README.md#keyboard-reference) · [Troubleshooting](#troubleshooting)
+[README](../README.md) · [Field guide](../wiki/Home.md) · [Install](#debian-package) · [Keys](../README.md#keyboard-reference) · [Troubleshooting](#troubleshooting)
 
 **The Cable Marked GOOD** · Service edition · [0ct0](https://github.com/0ct0sec)
 
-The screen is on. The pig is on. The little red light is on. Before
-you call the power company to thank them, [check which receiver turned
-up](../wiki/Troubleshooting-and-Support.md#check-the-receiver). The LED
-will cheerfully vouch for a cable with no data wires.
+The red light came on, the pig appeared and the waterfall started
+moving. We signed the cable off. Then we found `--demo` in the command
+line. Here's how to check each part of the receiver separately.
 
 ## Find a procedure
 
-| At the bench | Go to |
-| --- | --- |
-| Get started | [Quick start](#quick-start) · [Debian package](#debian-package) · [Application menu](#python-environment-for-the-application-menu) · [Switch radios](#switching-aio-c5-and-ac1200) |
-| Read the display | [First controls](#first-controls) · [Menu and search](#feature-menu-and-search) · [Sarge](#sgt-warhog) · [Status bars](#reading-the-header-and-status-bars) · [Help](#moving-around-help) · [Themes](#colour-themes) |
-| Measure a signal | [Spectrum views](#flat-and-isometric-views) · [Trigger](#catch-a-burst-in-live) · [Frozen traces](#review-the-last-32-traces) · [Carrier labels](#carrier-labels) |
-| Keep a result | [I/Q captures and saved settings](#recordings-and-saved-settings) · [WAV audio](#audio-recording) · [Aircraft sightings](#sighting-log) |
-| Use the AIO v2 | [Setup](#aio-v2-rtl-sdr) · [Kraków presets](#kraków-presets) · [FM and RDS](#fm-broadcast-audio) · [Voice](#analog-amnfm-voice) · [Sideband and CW](#usb-lsb-and-cw-audio) · [DATA](#aprs-ais-and-weather-sensors) · [TETRA](#tetra-downlink) |
-| Watch aircraft | [Airband](#aircraft-and-airband) · [Sources](#offline-aircraft-sources) · [Find and watch](#find-and-watch-aircraft) · [Map and rewind](#aircraft-map-and-rewind) · [Sighting log](#sighting-log) |
-| Use the C5 | [Receiver limits](#c5-receiver-limits) · [Firmware](#building-the-firmware) · [Controls](#running-the-ui) · [Bluetooth LE](#c5-bluetooth-le-table) · [Analog video](#analog-vtx-video) · [Fusion video](#fusion-video) |
-| Survey Wi-Fi | [Companion scans](#independent-wi-fi-companion) · [Standalone card](#standalone-wi-fi-view) · [Experimental snapshots](#ac1200-workspace) · [Build and rollback](#snapshot-build-and-rollback) |
-| Connect the rest | [Meshtastic and LoRa](#meshtastic-messages-and-lora-settings) · [Badger](#badger-2040-w-remote-head) · [Badge installation](#badge-installation) · [Desktop power](#aio-v2-desktop-power-controls) |
-| Check a setup | [Tests](#checks) · [Display checks](#repeatable-checks) · [ELRS bench setup](#elrs-drone-setup-and-telemetry) · [Pocket USB](#pocket-usb-bench-checks) |
+| Job | Start here | Go further |
+| --- | --- | --- |
+| Get a picture | [Quick start](#quick-start) · [Package](#debian-package) · [Source](#run-from-a-checkout) | [Extras](#receiver-dependencies) · [Application menu](#python-environment-for-the-application-menu) · [Upgrade or remove](#upgrade-or-remove) |
+| Drive the terminal | [First controls](#first-controls) · [Search](#feature-menu-and-search) · [Help](#moving-around-help) | [Status bars](#reading-the-header-and-status-bars) · [Themes](#colour-themes) · [Sarge](#sgt-warhog) |
+| Measure a signal | [Switch radios](#switching-aio-c5-and-ac1200) · [Read a sweep](#reading-the-spectrum-and-waterfall) · [Flat and isometric](#flat-and-isometric-views) | [Trigger](#catch-a-burst-in-live) · [Frozen traces](#review-the-last-32-traces) · [Carrier labels](#carrier-labels) |
+| Save evidence | [I/Q and settings](#recordings-and-saved-settings) · [WAV audio](#audio-recording) | [Aircraft sightings](#sighting-log) · [GPS and recordings](#recordings-and-saved-settings) |
+| Tune the AIO v2 | [Setup](#aio-v2-rtl-sdr) · [Kraków presets](#kraków-presets) · [FM and RDS](#fm-broadcast-audio) | [AM and NFM](#analog-amnfm-voice) · [Sideband and CW](#usb-lsb-and-cw-audio) · [DATA](#aprs-ais-and-weather-sensors) · [TETRA](#tetra-downlink) |
+| Follow aircraft | [Sources](#offline-aircraft-sources) · [Map and rewind](#aircraft-map-and-rewind) · [Find and watch](#find-and-watch-aircraft) | [Airband](#listen-to-airband) · [Channels](#saved-listening-channels) · [Speech follow](#airband-speech-follow) |
+| Use the C5 | [Limits](#c5-receiver-limits) · [Firmware](#building-the-firmware) · [Start a survey](#running-the-ui) | [Bluetooth LE](#c5-bluetooth-le-table) · [Analog video](#analog-vtx-video) · [Fusion](#fusion-video) |
+| Survey Wi-Fi | [Companion](#independent-wi-fi-companion) · [Standalone card](#standalone-wi-fi-view) | [Channel activity](#channel-activity) · [Experimental snapshots](#ac1200-workspace) · [Rollback](#snapshot-build-and-rollback) |
+| Connect a second device | [Meshtastic](#meshtastic-messages-and-lora-settings) · [Badger](#badger-2040-w-remote-head) · [Pair a badge](#badge-installation) | [Desktop power](#aio-v2-desktop-power-controls) · [ELRS bench setup](#elrs-drone-setup-and-telemetry) · [Pocket USB](#pocket-usb-bench-checks) |
+| Check a build | [Offline tests](#checks) · [Display checks](#repeatable-checks) | [AIO measurements](#hardware-validation) · [C5 measurements](#hardware-validation-history) · [Recreate the illustrations](#recreate-the-illustrations) |
 
-All eight screen examples use the C5 demo or synthetic fixtures in Foot
-at 1280×720. [Recreate the illustrations](#recreate-the-illustrations)
-to compare them with your own display.
+The illustrations come from the C5 demo or synthetic fixtures in Foot at
+1280×720. The hardware measurements have their own test conditions.
 
 ## Quick start
 
-Run the checkout commands from the repository root with Python 3.11 or
-later. On Debian, install the base dependencies once and try the demo
-with the receivers in the drawer.
-
-```sh
-sudo apt install python3-numpy python3-serial
-/usr/bin/python3 -m hog --demo
-```
-
-Use `/usr/bin/python3` so an active virtual environment cannot hide the
-Debian packages. With the [Debian package](#debian-package) installed,
-you can run `spectrumhog --demo` from any directory.
-
-Give the terminal at least 40 columns and 12 rows. In the demo, move the
-cursor with Left/Right. The frequency above the waterfall follows you.
-The `PEAK` line still reports the loudest bin in each sweep.
-[Read your first sweep](../wiki/First-Session.md#read-one-sweep).
-Press `F10` to quit before starting a real receiver.
-
-For a script or shell without a terminal, [save the last demo frame](#checks)
-with `--demo --frames 12 --size 124x27 --dump /tmp/hog-frame.txt`.
-
-### Choose a receiver
-
-Run `/usr/bin/python3 -m hog` for automatic selection. Hog looks for the
-AIO v2, then the C5, then the AC1200. If none are present, it waits for
-the AIO. Discovery lists USB devices and opens each tuner only when you
-select it. A detected C5 and AC1200 can join the AIO session.
-
-On the AIO, press `W` for the AC1200 list, then `r` to scan. To switch
-to live monitoring, let the scan finish, close the list and press `F3`
-until the AC1200 is selected. [Switching radios](#switching-aio-c5-and-ac1200)
-explains what keeps running.
-
-| Start with | Command from the checkout |
-| --- | --- |
-| AIO v2, retrying if powered off | `/usr/bin/python3 -m hog --radio aiov2` |
-| XIAO ESP32-C5 | `/usr/bin/python3 -m hog --radio c5` |
-| AIO v2 with a specific C5 port and detected AC1200 | `/usr/bin/python3 -m hog --radio aiov2 --port /dev/ttyACM0` |
-| Standalone Wi-Fi survey | `/usr/bin/python3 -m hog --radio ac1200` |
-| Standalone live monitor for the whole run | `/usr/bin/python3 -m hog --radio ac1200 --monitor` |
-| RTL-SDR device list | `/usr/bin/python3 -m hog --list-devices` |
-| Wi-Fi interface list | `/usr/bin/python3 -m hog --list-wifi` |
-
-Run either list command on its own. It prints the devices and exits.
-Put options such as `--device`, `--wifi-interface` and `--theme` on the
-command that starts the receiver.
+1. **Check the display.** Install the [Debian package](#debian-package)
+   and run `spectrumhog --demo` in a terminal at least 40 columns wide
+   and 12 rows high. Or [run the demo from source](#run-from-a-checkout).
+   Look for `DEMO` in the status line and a moving 2.4 GHz waterfall.
+2. **Check the controls.** Press Left or Right. The cursor frequency
+   moves. `PEAK` still follows the loudest bin. Press `V` to turn the
+   history on end. Press `F10` to quit. [Read one sweep](../wiki/First-Session.md#read-one-sweep)
+   explains the numbers. For a script, [dump a frame](#dump-a-frame).
+3. **Check USB.** Power the receiver and [list the devices](#choose-a-receiver).
+   A listing shows what Linux can see. Another program can still own the tuner.
+4. **Check reception.** Start the receiver without `--demo`. Look for a fresh
+   sweep, a new scan time or a decoded frame. A retained trace marked
+   `OFFLINE` shows what you heard before the link failed. Press lowercase
+   `l` for the log if the screen stops updating.
 
 ### Debian package
 
-After [installing the package](../README.md#install-the-debian-package),
-replace `/usr/bin/python3 -m hog` or `python3 -m hog` with `spectrumhog`.
-Start in a writable directory if you want to save recordings under
-`captures/`. To check the installed display without a receiver, run
+**Debian 12 or later.** The [README install block](../README.md#install-the-debian-package)
+offers a desktop download and a single terminal command for the
+[published release](https://github.com/0ct0sec/SPECTRUMHOG/releases/tag/v0.2.0).
+If you already downloaded the package and `SHA256SUMS`, put them together
+in an empty directory. From there run
 
 ```sh
-spectrumhog --demo --frames 12 --size 124x27 --dump /tmp/hog-frame.txt &&
-    cat /tmp/hog-frame.txt
+sha256sum -c SHA256SUMS &&
+    sudo apt install ./spectrumhog_0.2.0-1_all.deb
 ```
 
-The [field guide](../wiki/Home.md) starts at
-`/usr/share/doc/spectrumhog/wiki/Home.md`. This manual lives at
-`/usr/share/doc/spectrumhog/docs/operator-manual.md`. Both work offline.
+Expect the package name followed by `OK`. On a mismatch, discard the
+download and check the release and filename before trying again.
 
-Press `F4` for the host version. Run `dpkg-query -W spectrumhog` for the
-Debian revision too. From `0.2.0-2` onwards, `spectrumhog --version` prints
-the host version without opening a receiver and `spectrumhog --help` lists
-both guide paths.
+**Build this version from Git.** Use a trusted checkout on Debian with
+Git, Bash, Python 3.11 or later and `dpkg-deb`. A host build needs no
+firmware submodules.
 
-For F6 Meshtastic messages and airband speech detection, install the
-optional Python dependencies once as your usual desktop user. Both the
-packaged menu entry and the terminal command use this environment on the
-next launch.
+* **Desktop.** In the checkout folder open **Install SPECTRUMHOG**
+  (`Install.desktop`). Choose **Execute** if prompted. Keep the launcher
+  with the checkout. The terminal stays open for the result.
+* **Terminal.** From the repository root run the same build and install
+  command.
+
+```sh
+./tools/build_deb.sh --install
+```
+
+The builder copies tracked files from the working tree, including local
+edits, and checks the links and illustrations in the staged guides.
+Only the APT step uses `sudo` as needed. APT resolves dependencies and
+stops if it would need to remove packages. Review its proposed changes.
+
+To build for another machine, omit `--install`. Copy the resulting
+`.deb` and its `.deb.sha256` file from `dist/` together. In the directory
+containing those two files on the destination, run
+
+```sh
+sha256sum -c spectrumhog_0.2.0-3_all.deb.sha256 &&
+    sudo apt install ./spectrumhog_0.2.0-3_all.deb
+```
+
+**Which copy is running?** Press `F4` for the host version. Both builds
+say `0.2.0`. We printed the same number on two boxes and put the useful
+bit on the receipt. Run `dpkg-query -W spectrumhog` to see the revision.
+
+| Debian revision | What to expect |
+| --- | --- |
+| `0.2.0-1` | Published release. Use its bundled manual and `spectrumhog --keys c5` or `spectrumhog --keys aiov2` for its controls. |
+| `0.2.0-2` and later | `spectrumhog --version` works without a receiver. `spectrumhog --help` lists both offline guides. |
+| `0.2.0-3` | This checkout, including DATA, aircraft Scan all, Kraków presets and Sgt. Warhog. Desktops that show launcher actions also offer **Try the demo without a receiver**. |
+
+Run `spectrumhog` in a terminal from any directory. The menu entry
+opens a terminal and starts automatic receiver selection. A per-user
+`~/.local/share/applications/spectrumhog.desktop` can take precedence
+over the packaged entry. If the menu still runs a checkout, use
+`/usr/bin/spectrumhog` for the installed copy. Keep any local power
+wrapper you rely on. The package leaves your radio power policy alone.
+
+| Installed file | Purpose |
+| --- | --- |
+| `/usr/share/doc/spectrumhog/wiki/Home.md` | [Field guide](../wiki/Home.md) for a first session |
+| `/usr/share/doc/spectrumhog/docs/operator-manual.md` | Procedures for that build, with local links and images |
+| `/usr/share/spectrumhog/hog/data/` | Bundled data, including channel lists |
+| `/usr/share/spectrumhog/requirements.txt` | Optional Python packages |
+
+The package installs the host. Use a checkout to build aircraft helpers
+or the TETRA decoder, flash the C5, provision a Badger or run `tools/`.
+
+#### Upgrade or remove
+
+For a newer checkout, run `./tools/build_deb.sh --install` again. It picks
+the file it just built even if `dist/` holds older packages. It reinstalls
+the same revision when the source has changed. For a newer published
+release, follow its checksum and install instructions. A local `.deb`
+adds no update repository.
+
+Quit hog before removing the package with `sudo apt remove spectrumhog`.
+Your [settings and captures](#recordings-and-saved-settings), any separate
+checkout, local menu overrides and optional Python environment remain in
+your home directory or the working directory where you saved them.
+
+#### Optional Python dependencies
+
+For **F6 Meshtastic** and **airband speech follow**, run this once as
+your regular desktop user after installing the package. The launcher
+uses this environment on the next start. No shell activation is needed.
 
 ```sh
 sudo apt install python3-venv python3-pil python3-dbus
@@ -112,45 +141,92 @@ hog_venv="${XDG_DATA_HOME:-$HOME/.local/share}/spectrumhog/venv"
 "$hog_venv/bin/python" -m pip check
 ```
 
-The package contains the host application. Use the checkout for C5 firmware,
-Badger provisioning and the optional TETRA decoder build. See
-[receiver dependencies](#receiver-dependencies) for the hardware-specific packages.
+To update those dependencies, repeat the two pip commands with
+`hog_venv` set as above. If `bin/python` there is missing or not
+executable, the launcher uses `/usr/bin/python3`.
+
+### Run from a checkout
+
+If you already have this checkout, open its root directory. Otherwise
+use Git to get the main branch. Check that the README there describes
+the features and installation options you want. Older revisions can
+share a host version.
+
+```sh
+git clone https://github.com/0ct0sec/SPECTRUMHOG.git
+cd SPECTRUMHOG
+```
+
+On Debian with Python 3.11 or later, install the two base dependencies
+and run the demo in place.
+
+```sh
+sudo apt install python3-numpy python3-serial
+/usr/bin/python3 -m hog --demo
+```
+
+Use `/usr/bin/python3` to see the Debian modules even inside an active
+virtual environment. In the receiver examples below, replace
+`spectrumhog` with `/usr/bin/python3 -m hog` or `.venv/bin/python -m hog`.
+Commands beginning with `tools/` or `.venv/` already assume a checkout.
 
 ### Python environment for the application menu
 
-From the checkout root, install the Python dependencies for every receiver
-and panel into one environment. The venv can use Debian's NumPy, serial,
-Pillow and D-Bus packages directly.
+For a checkout with the full set of Python dependencies, use a local
+environment. It shares Debian's NumPy, serial, Pillow and D-Bus modules.
 
 ```sh
 sudo apt install python3-venv python3-numpy python3-serial python3-pil python3-dbus
 /usr/bin/python3 -m venv --system-site-packages .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python -m pip check
+.venv/bin/python -m hog --demo
 ```
 
-In the **SPECTRUMHOG** desktop entry, set `Path` to the checkout and use
-the absolute path to `.venv/bin/python` before `-m hog` on the `Exec` line.
-From a terminal in the checkout, run `.venv/bin/python -m hog` to use the
-same environment.
+For a custom **SPECTRUMHOG** desktop entry, set `Path` to the checkout
+and use the absolute path to `.venv/bin/python` before `-m hog` on the
+`Exec` line. The packaged entry has its [own environment](#optional-python-dependencies).
+
+### Choose a receiver
+
+Plug in the radios before starting `spectrumhog`. Automatic selection
+tries AIO v2 first, then C5, then AC1200. With none attached it waits
+for the AIO. Detection runs at startup. Each tuner opens when selected.
+
+| Receiver | Check USB first | Start this receiver |
+| --- | --- | --- |
+| AIO v2 | `spectrumhog --list-devices` | `spectrumhog --radio aiov2` retries even if the SDR is off. |
+| XIAO ESP32-C5 | `/usr/bin/python3 -m serial.tools.list_ports 303A:1001` | `spectrumhog --radio c5` uses the detected port. |
+| Stock AC1200 | `spectrumhog --list-wifi` | `spectrumhog --radio ac1200` starts a survey. Add `--monitor` for a dedicated live monitor. |
+
+Run each listing on its own. Put `--device`, `--wifi-interface`,
+`--theme` and other launch options on the receiver command.
+
+For AIO with a specific C5 port and any detected AC1200, run
+`spectrumhog --radio aiov2 --port /dev/ttyACM0`. Press `W` then `r`
+to scan with the card while the AIO keeps receiving. To monitor live
+frames, let the scan finish, press Esc and use `F3` to select the card.
+[Switching receivers](#switching-aio-c5-and-ac1200) stops the current
+tuned stream.
 
 ### Receiver dependencies
 
-| Optional function | Additional dependency |
+APT normally installs the recommended playback, RTL-SDR, Wi-Fi, Pillow
+and D-Bus packages. If you skipped recommendations or run a checkout,
+pick the rows you need.
+
+| Job | What to add |
 | --- | --- |
-| AC1200 Wi-Fi survey | `sudo apt install iw`; working `mt7921u` driver and scan privileges ([setup below](#ac1200-wi-fi-survey)) |
-| AIO v2 spectra and I/Q capture | `sudo apt install librtlsdr0` |
-| [DATA](#aprs-ais-and-weather-sensors) on AIO v2 | APRS and AIS use NumPy. For weather sensors add `sudo apt install rtl-433`. |
-| FM, AM/NFM, USB/LSB/CW or aircraft cue playback | `sudo apt install alsa-utils` for `aplay` |
-| Airband speech-follow scan | Optional `webrtcvad-wheels` in the Python environment running hog; [setup below](#airband-speech-follow) |
-| Meshtastic messages and settings | Meshtastic Python client and a node with a reachable TCP API. [LoRa setup](#meshtastic-messages-and-lora-settings) |
-| Aircraft decoding | [wiedehopf/readsb on `PATH`](#aircraft-and-airband) |
-| Aircraft GPS position | A working [gpsd service and receiver fix](#aircraft-map-and-rewind); manual coordinates also work |
-| Aircraft sighting log | None; `--aircraft-log FILE` writes [JSON lines](#sighting-log) |
-| RDS, CTCSS and audio recording | None; see [FM audio](#fm-broadcast-audio), [analog voice](#analog-amnfm-voice) and [audio recording](#audio-recording) |
-| C5 reception | [Build and flash the C5 firmware](#building-the-firmware) |
-| C5 video feed for Fusion Console | `sudo apt install python3-pil`; [capture profile and launch guide](#fusion-video) |
-| Badger 2040 W e-paper head (`--badge`) | A Pimoroni Badger 2040 W paired over USB; NetworkManager and `sudo apt install python3-dbus` for hog's own Wi-Fi network, so that no other network is needed; [install and controls](#badge-installation) |
+| [AIO spectra and I/Q](#aio-v2-rtl-sdr) | `sudo apt install librtlsdr0` and power the SDR rail. |
+| [Audio](#fm-broadcast-audio) and [aircraft cues](#aircraft-and-airband) | `sudo apt install alsa-utils` supplies `aplay`. RDS, CTCSS and WAV recording need no extra decoder. |
+| [APRS, AIS and weather](#aprs-ais-and-weather-sensors) | APRS and AIS use NumPy. For sensors run `sudo apt install rtl-433`. |
+| [TETRA](#tetra-downlink) | Build `hog-tetra-rx` from a checkout. |
+| [Aircraft](#offline-aircraft-sources) | For 1090 MHz put `wiedehopf/readsb` on `PATH`. Build local helpers for other sources. [Sighting logs](#sighting-log) need no extra package. |
+| [Receiver position](#aircraft-map-and-rewind) | Supply both coordinates or use `gpsd` with a working fix. |
+| [Speech follow](#airband-speech-follow) and [Meshtastic](#meshtastic-messages-and-lora-settings) | [Optional Python dependencies](#optional-python-dependencies) for WebRTC VAD and the Meshtastic client. Mesh also needs a reachable node with a TCP API. |
+| [AC1200 survey](#ac1200-wi-fi-survey) | `sudo apt install iw iproute2`, stock `mt7921u` driver and scan privileges. |
+| [C5](#building-the-firmware) | Build and flash the receive-only firmware. For [Fusion video](#fusion-video) add `sudo apt install python3-pil`. |
+| [Badger 2040 W](#badge-installation) | Pair over USB. For hog's own network use NetworkManager and `sudo apt install python3-dbus`. |
 
 ### First controls
 
@@ -163,20 +239,19 @@ same environment.
 | Any view | F9 | Switch and save the [colour theme](#colour-themes), even in the demo. |
 | Any view | F10 or Ctrl-C | Quit. In the main view, `q` also quits. |
 
-The wheel scrolls panels, selects rows in lists and pages through the
-C5 Bluetooth table. In the airband listening panel it tunes the channel.
+**Move around.** The `>` points to the selected row. An asterisk in
+the menu marks an active setting. PgUp/PgDn jump a page. Home/End reach
+the ends of a list. Help holds your reading position across a resize.
+After resizing, wait for the screen to redraw before clicking a row.
 
-Click a signal, Wi-Fi network or channel row to select it, then press Enter
-to tune. On the AC1200, Enter on a network opens its details and `t` scans
-or holds its channel.
+**Check what the wheel controls.** It scrolls panels, selects rows and
+pages through the C5 Bluetooth table. In [airband](#listen-to-airband)
+it tunes the radio. In [DATA](#aprs-ais-and-weather-sensors), press
+Space first to scroll through paused reports.
 
-List panels, workspace tables and the feature menu mark the selected row
-with `>`. The menu's `*` still marks an active mode or setting. Feature menus show
-PgUp/PgDn navigation at every supported width, plus Home/End when space permits.
-List headings stay visible while scrolling; long panels show position and PgUp/PgDn
-hints. Help keeps your reading position when the terminal width changes.
-Menu, airband and workspace table clicks wait for a redraw after a
-resize; menus and tables also discard old targets when a panel covers them.
+Click a signal, network or channel row to select it. Enter tunes from
+the signal list. On the AC1200, Enter opens network details and `t`
+scans or holds the selected channel.
 
 **Frequency entry.** Press `f` in the spectrum view, type a value in MHz
 and press Enter to tune. Invalid entries stay open for correction.
@@ -230,6 +305,7 @@ look in `$XDG_CONFIG_HOME/spectrumhog/` instead.
 | [Aircraft source and scan interval](#offline-aircraft-sources) | `aircraft-source.json` | Press `7`, then `u`, choose a source or Scan all and press Enter. |
 | [Aircraft watchlist](#find-and-watch-aircraft) | `aircraft-watch.json` | Press `*` on an aircraft to add or remove its address. |
 | [Airband presets](#saved-listening-channels) | `airband-channels.json` | Copy and edit the bundled list, then press `R` in the listening panel to reload. |
+| [Sgt. Warhog](#sgt-warhog) | `sarge.json` | Press `O` for care, `l` for his look and `v` for visits. Interactive demos share the same pig. |
 | [Badge display](#in-hogs-terminal) | `badge.json` | Press F5 to change the picture interval or background. The badge itself remembers its sleep setting. |
 
 Keep the separate [pairing file](#badge-installation) `badge-network.json`
@@ -237,599 +313,581 @@ private. It contains the password for the badge network.
 
 [F3](#switching-aio-c5-and-ac1200) remembers each receiver's tuning while
 hog runs. Quitting clears that tuning, the event log, the frozen traces
-and the five-minute aircraft and airband histories. To keep a summary of
-aircraft sightings, start with [`--aircraft-log FILE`](#sighting-log).
-
-## What it does
-
-### AC1200 Wi-Fi and Bluetooth
-
-* **Passive Wi-Fi survey** on the frequencies enabled by the Linux driver and
-  current regulatory settings, including 2.4, 5 and 6 GHz where available.
-* **Network list** with SSID, BSSID, frequency, received signal level and
-  advertised channel width. The view keeps the last successful scan until
-  another completes; its timestamp distinguishes saved observations from a
-  running scan.
-* **Scan controls** for band and channel, with interface, driver and scan
-  diagnostics. The driver times its own scans and does not use a requested
-  dwell; the dwell setting times the live monitor's hop. Frequencies
-  identify networks across bands; channel 1 alone does not.
-* **Network details**: security (WPA2, WPA3, PMF, WPS), Wi-Fi generation and
-  streams, the station count and airtime a network reports about itself,
-  country, uptime, vendor. Enter opens them for the highlighted row.
-* **Bluetooth LE devices** (`4`) heard by the card's own controller in a
-  passive scan: address type, level, name, vendor and what the advertisement
-  is (iBeacon, Find My, Fast Pair, Swift Pair, Remote ID, an Auracast or
-  other LE Audio broadcast with its name and ID, trackers, mesh). An
-  extended advertisement's details add its advertising set, the PHYs it
-  used and the interval of a periodic train it announces; hog does not
-  follow the train.
-* In a **snapshot session** (experimental driver, below) the same card is a
-  workspace: 2.4 and 5 GHz panoramas and live spectrum, the stations seen
-  with each network, analog video line sync on the 5.8 GHz presets, and
-  LoRa chirp evidence for ELRS-like links on 2.4 GHz.
-
-### AIO v2 spectrum and audio
-
-The AIO uses the same tuner for [spectrum](#spectrum-views-and-tuning),
-[DATA](#aprs-ais-and-weather-sensors), [aircraft and airband](#aircraft-and-airband)
-and these audio modes.
-
-* **Broadcast FM audio with RDS**: station name, programme type, radiotext,
-  clock time and alternative frequencies decoded from the station's own
-  data channel.
-* **AM and NFM voice** with squelch, automatic frequency correction, noise
-  reduction and CTCSS tone detection.
-* **USB, LSB and CW audio**, including HF direct sampling, with squelch and
-  noise reduction. These modes keep a fixed frequency offset.
-* **Audio recording** of any listening mode to WAV files.
-
-### C5 spectrum and video
-
-* **Panorama** of 2400 to 2520 MHz and 5150 to 5910 MHz from on-device
-  snapshot FFTs (`SWEEP`), stitched on the uConsole, with peak hold and a
-  waterfall of past sweeps. `5lo` is 5150 to 5350 MHz and `5hi` is 5470 to
-  5910 MHz.
-* **Live view** at one centre frequency: 80 MS/s snapshot spectra or the
-  continuous 4 to 10 MS/s engine, with a waterfall.
-* **BLE** advertising packets decoded from the raw I/Q (GFSK catcher), listed
-  by address, RSSI and name.
-* **Wi-Fi survey**: access points from a passive Wi-Fi driver scan, used to
-  label the panorama with network names. Select both bands, one band, or a
-  single channel, with 20–1500 ms dwell per channel.
-* **Radio diagnostics**: firmware identity, temperature, uptime, free/minimum
-  heap and largest free block, plus control of the XIAO LED.
-* **Signals**: peaks above the noise floor, marked on the axis and listed
-  with level and width. Candidate type labels (`Wi-Fi?`, `BT/BLE?`,
-  `Zigbee?`, `LoRa/ELRS?`, `VTX?`; on the AIO v2 also `FM bcast?`,
-  `Airband?`, `DAB?`, `TETRA?`, `GSM?`, `PMR446?` and more) appear when band,
-  width, channel grid, peak shape and presence fit; `?` means unconfirmed.
-  Wi-Fi channel power, and how often each channel was busy over the last
-  8 seconds.
-* **Analog VTX**: PAL/NTSC sync detection, a grayscale video overlay, and
-  decoder telemetry. Tune inside the overlay, scan common 5.8 GHz A/B/E/F/R
-  channels with adjustable dwell, or find the next signal after a detection.
-  The telemetry shows the line delivery rate while a preset is still reaching
-  sync, and a scan keeps the strongest RF carrier it measured so a live
-  channel is not lost when its dwell ends without a lock. That carrier is a
-  measured level, not a video detection: a digital link or any other occupant
-  of the channel shows there too.
-* **I/Q capture** to file for offline analysis.
-* **Delta marker** in every spectrum view: `d` references the cursor
-  frequency, and the readout then shows the cursor's offset and level
-  difference from it.
-
-## C5 receiver limits
-
-The ESP32-C5 receiver locks from about 2130 to 2730 MHz and 4790 to 5990 MHz.
-Nothing below 2.1 GHz is receivable (no ADS-B, GNSS, 433/868 MHz). Raw I/Q
-comes in bursts of up to 32,704 samples; the continuous spectrum engine covers
-about 90 to 96 % of the signal. It is receive only. Gain is an uncalibrated
-PHY table index, so levels are relative, not dBm. The stock XIAO antenna is a
-2.4 GHz part; use a dual-band antenna on the U.FL connector for 5 GHz work.
-
-## ELRS drone setup and telemetry
-
-Press `F8` for the Air65 II Champion bench-link panel, or launch it with
-`/usr/bin/python3 -m hog --demo --elrs` to inspect setup without hardware.
-With an external 2.4 GHz ELRS transmitter and compatible bidirectional CRSF
-bridge, `--elrs-port PATH` configures binding and telemetry. The panel opens
-the bridge only when you press `c`; `b` requests transmitter binding and `d`
-disconnects. Output stays at minimum throttle with all auxiliary channels
-low. Remove props and verify AETR/AUX1-high arming before connecting.
-
-For the RadioMaster Pocket Crush, select `--elrs-transport pocket-usb` with
-`--elrs-port /dev/serial/by-id/POCKET_DEVICE`. This uses one cable to the top
-USB-C data port and requires custom EdgeTX CRSF trainer firmware; joystick
-mode does not provide trainer input. The Pocket path sends only the fixed
-bench channels at 50 Hz, uses 115200 USB line coding and leaves binding to the
-handset. Verify a physical hold-to-enable trainer switch and ARM ownership:
-low AUX requests do not override every model's physical ARM switch. Preview
-it with `--demo --elrs --elrs-transport pocket-usb`. See the
-[firmware review and setup recipe](#pocket-usb-bench-checks) before hardware
-bring-up. Host writes and optional telemetry do not prove trainer acceptance.
-
-The C5 and AC1200 chips can transmit their supported Wi-Fi/Bluetooth signals,
-but their current project interfaces cannot transmit ELRS. The stock drone
-also lacks the sensing needed for reliable automatic takeoff and landing;
-this feature does not arm or fly it. `--demo` rejects a real ELRS serial port.
+and the five-minute aircraft and airband histories. DATA reports clear
+on retune or exit. To keep a summary of aircraft sightings, start with [`--aircraft-log FILE`](#sighting-log).
 
 [Back to the procedure index](#find-a-procedure)
 
-## AC1200 Wi-Fi survey
+## What it does
 
-[Switch radios](#switching-aio-c5-and-ac1200) · [Companion](#independent-wi-fi-companion) · [Standalone](#standalone-wi-fi-view) · [Snapshots](#ac1200-workspace)
+A peak, a packet and a name can all land on the same line. We used to
+give the name credit for the whole performance. Check which receiver
+supplied each piece.
 
-The network list had been beautifully quiet for three hours. We were
-about to recommend the neighbourhood to a friend when we spotted the
-age of the scan. In the AC1200 scan list, press `r` for fresh results.
-The [live monitor](#standalone-wi-fi-view) updates as it hears frames.
+### AIO v2 spectrum and audio
 
-The [HackerGadgets AC1200](https://hackergadgets.com/products/ac1200-usb-c-wifi-card)
-uses a MediaTek MT7921AUN. The installed card was identified as USB
-`0e8d:7961`, with Linux driver `mt7921u`. The manufacturer lists Wi-Fi 6E
-and monitor-mode support. On the stock driver hog uses passive
-managed-interface scans through `iw` and the card's Bluetooth controller; it
-needs no C5 firmware and leaves the interface in managed mode. The
-[AC1200 workspace](#ac1200-workspace) below needs the experimental snapshot
-driver for one session.
+One RTL-SDR tuner feeds the [spectrum](#spectrum-views-and-tuning),
+[packet decoders](#aprs-ais-and-weather-sensors), [TETRA](#tetra-downlink)
+or [aircraft](#aircraft-and-airband). Retuning costs you reception on the
+old channel. [Meshtastic](#meshtastic-messages-and-lora-settings) has its
+own radio and can stay connected.
 
-### Switching AIO, C5 and AC1200
-
-`F3` cycles the registered receivers from the main view; the feature menu
-also lists **Next receiver**. Each receiver remembers its mode, cursor,
-gain, bandwidth, spectrum settings and pause state. The current stream
-stops before the next receiver opens. Frequency entry (`f`) and band
-selection can also choose a receiver with matching coverage. With AIO and
-C5 connected, `f` → `5880` → Enter selects C5; `6` then opens video.
-`Esc` closes video before another main-view receiver switch. With the
-AC1200 attached, `F3` also reaches its live Wi-Fi and Bluetooth tables:
-monitor mode lasts only while that receiver is selected, and managed mode
-returns when you leave. Band key `2` walks the session's bands in turn; a
-2.4, 5 or 6 GHz landing on the AC1200 narrows its hop, and the next step
-can return to AIO or C5.
-
-`--radio` selects the initial receiver. `--port` alone starts on C5;
-`--radio aiov2 --port /dev/ttyACM0` starts on AIO and registers that C5
-even if it is temporarily disconnected. Automatic detection uses the
-Espressif USB identity, never an arbitrary serial port. If no AIO is
-present, C5 takes precedence over the standalone Wi-Fi view. An automatic
-launch with a C5-only frequency, band or mode starts on the detected C5.
-Discovered C5 routes resolve the Espressif port again when connecting, so a
-USB reconnect can change its tty name. An explicit `--port` stays fixed.
-An explicit AIO `--serial` or `--device` keeps automatic startup on that AIO
-while it is disconnected; an explicit `--port` or C5-only launch setting can
-still start C5 with the configured AIO registered for a later switch.
-`--demo` stays isolated from real receivers.
-
-The AC1200 survey companion can run beside AIO or C5, and the same card is
-also a switchable receiver behind `F3` (see
-[Independent Wi-Fi companion](#independent-wi-fi-companion)). Its
-experimental I/Q route is enabled only by an explicit `--radio mediatek`
-session with the required driver and exact interface. That session also
-registers detected AIO/C5 receivers; `--port` names a C5 explicitly. One
-tuned route acquires at a time: switching from AC1200 LoRa observation to
-C5 video pauses those LoRa observations and clears their old evidence.
-
-The host Bluetooth observer can keep receiving while C5 is selected. Its
-device list, dBm levels and packet count stay separate from the C5 BLE
-catcher's dBFS observations. Switching back selects the corresponding list.
-An AIO registered beside C5 also loads saved listening channels and prepares
-aircraft map data at startup, ready for a later receiver switch.
-Its receiver, listening-channel, GPS and aircraft-log options also apply when
-C5 or MediaTek starts first. In those sessions, `--serial` or `--device`
-registers an AIO route even while that receiver is disconnected; the other
-AIO options need a detected or explicitly selected AIO. Airband frequencies
-keep their precision regardless of which receiver starts first. For example:
-
-```sh
-/usr/bin/python3 -m hog --radio c5 --serial YOUR_SERIAL --ppm -2 \
-  --airband 126.525 --airband-channels /path/to/channels.json --no-gps
-```
-
-Returning to an AIO audio mode retries playback if its previous audio output
-failed. A restarted host Bluetooth scan discards unfinished advertisement
-fragments and expired devices before accepting reports from the new scan.
-During a continuous scan, an address returning after its observation expires
-also starts a fresh entry, without inheriting the old identity or fragments.
-
-The snapshot route detects **LoRa-like chirps and possible ELRS hopping**.
-Stock AC1200 Wi-Fi scans cannot detect ELRS, and this adapter has no
-implemented ELRS transmit path. ExpressLRS uses dedicated Semtech radio
-hardware ([ExpressLRS FAQ](https://www.expresslrs.org/faq/)); a Wi-Fi
-transmit function is not an ELRS transmitter. No binding or control packets
-are sent by this workspace.
-
-### Independent Wi-Fi companion
-
-With both receivers connected, plain `hog` or `--radio aiov2` uses the AIO
-for spectrum, audio or ADS-B and adds the AC1200 twice: as an independent
-survey companion, and as a switchable receiver behind `F3`. The companion
-stays idle until requested, and everything it does is in one place: `W`
-opens its network list over whatever the AIO is showing. In the list `r`
-scans again, `S` opens the scan scope (band, channel, dwell), `t` scans
-only the selected network's channel until `t` widens it again, and Enter
-opens that network's details, from which Esc returns to the list. The AIO
-view itself has no other Wi-Fi key: `S` there stays the aircraft
-statistics in ADS-B and `5` still selects NFM. The AIO keeps its mode,
-frequency and stream while scans and Wi-Fi panels run; nothing in the list
-retunes it.
-
-To switch from a companion scan to live monitoring, let the scan finish
-and press Esc to close the network list. From the main view, press `F3`
-until the AC1200 is selected. The AIO stream stops, the companion releases
-the interface and the card enters monitor mode. The tables now fill with
-networks and stations across 2.4, 5 and 6 GHz (`t` holds a channel,
-`Tab` shows stations). Leaving that receiver, or quitting, restores
-managed mode and NetworkManager state. Spectrum and video remain the snapshot
-session's job. `--monitor` is only for a standalone AC1200 run that stays
-in monitor mode for the whole session.
-
-```sh
-/usr/bin/python3 -m hog
-/usr/bin/python3 -m hog --radio aiov2 --wifi-interface wlan1
-/usr/bin/python3 -m hog --radio aiov2 --mode FM --frequency 98.0 --survey
-/usr/bin/python3 -m hog --radio aiov2 --mode ADSB --survey-band 6
-/usr/bin/python3 -m hog --radio aiov2 --no-wifi  # AIO alone; no AC1200 route
-```
-
-Discovery runs at startup. `--wifi-interface` selects an exact companion
-and receiver, and `--survey` requests a startup scan and enables the
-companion even when temporarily absent; its worker retries without
-restarting the AIO. Wi-Fi errors and reconnects belong to the Wi-Fi status
-and leave the primary receiver running. Use `--no-wifi` to leave the card
-out of the session entirely. `--band` still selects the AIO panorama;
-`--survey-band` and `--survey-channel` control the companion independently.
-
-The experimental snapshot path is selected explicitly, after following
-the [build, backup and validation procedure](#snapshot-build-and-rollback):
-
-```sh
-/usr/bin/python3 -m hog --radio mediatek --wifi-interface IFACE                   # 5 GHz panorama
-/usr/bin/python3 -m hog --radio mediatek --wifi-interface IFACE --frequency 5500  # one 80 MHz snapshot
-```
-
-`tools/mediatek_session.py` brings the built driver up around one command and
-always rolls the system back afterwards (saved firmware, distribution modules,
-managed mode, NetworkManager and the card's Bluetooth function); the command
-runs as the calling user:
-
-```sh
-sudo tools/mediatek_session.py run --interface IFACE --build /path/to/mtk79-build \
-    -- /usr/bin/python3 -m hog --radio mediatek --wifi-interface IFACE
-```
-
-This path refuses the stock driver before opening an I/Q node. Its initial
-code range is 5035–5965 MHz on a 5 MHz grid, with 80,003,200 samples/s,
-uncalibrated 14-bit levels and gaps between snapshots. This is an experimental
-code range, not validated board coverage. The panorama stitches fifteen 60 MHz
-tiles, one snapshot each, from 5035 to 5935 MHz; LIVE shows one snapshot and
-flags the 20 MHz Wi-Fi channels it contains. The default `c` save is one
-frozen snapshot (8192 samples, about 102 microseconds) as `captures/*.cs16`
-with SigMF metadata. There is no continuous recording or manual gain. The
-[workspace](#ac1200-workspace) section describes the 2.4 GHz band and the
-Wi-Fi, Bluetooth and video views of this session. With an AIO v2 detected, or named with
-`--device` or `--serial`, the explicit session registers both receivers:
-frequency entry and the band keys (`1`, `2`) select the receiver, and the
-previous one stops before the next starts. Automatic launches never register
-the MediaTek route; Wi-Fi scan coverage and the presence of an I/Q device
-node do not admit it either.
-
-### AC1200 workspace
-
-```sh
-sudo tools/mediatek_session.py run --interface wlan1 --build /path/to/mtk79-build
-```
-
-Without a command the session tool runs `hog --radio mediatek` on the
-adapter and rolls everything back when hog exits. `--build` is a built
-tree or the copy `tools/mediatek_snapshot.py keep --source <tree>` puts in
-`~/.local/share/spectrumhog/mediatek-build/<kernel release>/`; keep one,
-because a tree staged on a temporary filesystem is gone after a reboot.
-The start takes about six seconds, or about twenty when the card's
-Bluetooth half is reset on the way (below); it gives up, and rolls back,
-after forty seconds of waiting for that half. The driver patch in this
-repository provides snapshot ABI 2; an older build (ABI 1) still gives the
-5 GHz views and says which views need the rebuild. The keys follow the C5
-layout:
-
-| Key | View | What it shows |
-| --- | --- | --- |
-| `1` | 2.4 GHz panorama | 2402 to 2482 MHz from two captures, with Wi-Fi channel flags, the BLE advertising channels and labels of the networks heard |
-| `2` | next band | the 5 GHz panorama, then the AIO v2 bands when that receiver is present |
-| `3` | live | one 80 MHz capture at the cursor, about four per second on 2.4 GHz and five on 5 GHz |
-| `4` | Bluetooth | advertisers heard by the card's own controller |
-| `5` | Wi-Fi | networks and, with `Tab`, stations, from frames received on the hopped control channel |
-| `6` | video | 5.8 GHz preset scan for line sync, then one carrier's evidence |
-
-**Spectrum lanes and resolution.** Press uppercase `L` in LIVE or panorama
-to switch the displayed I/Q lane. The status bar shows `L0` or `L1`. Changing
-lanes clears the old traces, peak hold history and trigger. The lanes can
-give very different levels. Neither one comes with a calibrated antenna
-label. Video keeps using lane 0.
-
-In LIVE, `n` cycles the FFT size and `v` changes the number of averages.
-Read `L1 8192x4` as four 8192-point FFTs on lane 1, all from one snapshot.
-Increasing the FFT size cuts the average count when necessary. ABI 1 stops
-at 8192 points. With ABI 2 and a 256 KiB ring, the largest FFT is 32768
-points, giving about 2.44 kHz between bins at 80.0032 MS/s. A longer ring
-can slow the update rate. Gaps remain between captures.
-
-**Save I/Q.** Press `c` to review one fresh snapshot. Each review starts
-with 8192 samples at 80 MHz width. If you pressed `L` just before `c`,
-the preview follows the spectrum lane as the switch completes. Press
-lowercase `l` to choose a lane for this save. Enter takes the snapshot
-with the settings last shown. Esc cancels.
-
-| Key | Choice |
+| To hear | Controls and evidence |
 | --- | --- |
-| `l` (lowercase L) | Lane 0, lane 1 or both from the same trigger |
-| `n` (ABI 2) | 8192 or 32768 complex samples per lane |
-| `b` (ABI 2) | 80, 40 or 20 MHz channel width at the same centre |
+| [Broadcast FM](#fm-broadcast-audio) | `4` plays mono audio. `R` shows RDS station name, programme type, text, clock and alternative frequencies when received. |
+| [AM or narrow FM](#analog-amnfm-voice) | Set squelch and noise reduction, check frequency correction and look for CTCSS tones on NFM. |
+| [USB, LSB or CW](#usb-lsb-and-cw-audio) | Tune with a fixed offset, including on the HF direct sampling path. |
+| [Airband](#listen-to-airband) | `7` then `L` gives the tuner to AM voice. Esc resumes aircraft decoding. |
 
-At 80 MHz the sample rate is 80.0032 MS/s per lane. At 40 and 20 MHz the
-rate is 40.0016 MS/s, giving up to 819.2 microseconds per trigger. The
-panel shows the rate and duration before the save. Keep the SigMF metadata
-beside the signed little-endian CS16 file. A paired file has
-[`core:num_channels`](https://sigmf.org/#num_channels) set to 2 with
-`I0 Q0 I1 Q1` for each instant. Choose one lane for software that expects
-one I/Q stream. Levels have 14 valid bits per component.
+Press `C` to [record audio](#audio-recording) in these listening modes.
 
-**Wi-Fi.** The engine hops the 2.4 and 5 GHz control channels (120 ms each by
-default; `S` sets band, channel and dwell) while a reader takes frames from
-the monitor interface through `dumpcap` (unprivileged where it has file
-capabilities, as in Debian's `wireshark` group) or `sudo -n tcpdump`. The
-table lists each network with security, Wi-Fi generation and the number of
-stations seen with it; the two rows under the table describe the highlighted
-network. `Tab` switches to the stations: address, level, network, frames,
-vendor, the furthest EAPOL exchange heard and the names a station probed for. A station whose level is `--` was
-only addressed by its network and never heard itself. `Enter` opens
-everything decoded about the highlighted row, including a network's
-stations. `t` holds the hop on the highlighted row's channel, which is how
-one network's stations fill in quickly; `t` again resumes the scope that was
-hopping. A station is listed with a network once it exchanges frames with
-it; a probe response alone is not membership. From a spectrum view `W`
-lists the networks and `Enter` tunes to one; a 2.4 GHz channel beyond the
-capture centres (1, 2, 12 to 14) is shown from the nearest centre.
-A 5 GHz channel is tuned as its 80 MHz block with that channel as
-the control subchannel, so 20, 40 and 80 MHz frames can all be received.
-Under the table, [channel activity](#channel-activity) shows the frames
-decoded per second of listening on each channel, with a waterfall of the
-last minutes.
-Frames with a failed checksum are never used, payloads are never inspected,
-and 6 GHz is outside this driver's tuning plan (the stock-driver survey
-covers it).
+### C5 spectrum and video
 
-**Bluetooth.** A passive LE scan on the card's own controller starts with
-the session (a scan-only stock driver waits until `4` opens; a stock
-monitor listen starts the scan with the listen), and the list keeps
-filling while other views are open.
-The scan runs in `hog/hci_helper.py`, a standard-library relay started with
-`sudo -n python3 -I`; it sets passive scan parameters (extended scanning on
-1M and Coded PHY where the controller has it), copies report events to hog
-and switches the scan off when hog exits. Nothing is paired, connected or
-asked: only advertisements are listed, so the two ends of a connection are
-not visible, and a phone's private address changes every few minutes.
-`Enter` shows the decoded advertisement; `r` restarts the scan after an
-error. `--bluetooth hciN` names another controller and `--bluetooth off`
-disables the scan; another controller is never taken implicitly. The same
-view works on the stock driver (`--radio ac1200`). On a controller whose
-host was already scanning (for its paired devices), the relay takes the scan
-over and leaves a host-style scan running when it exits.
+The C5 stitches snapshot FFTs into panoramas from 2400 to 2520 MHz
+and 5150 to 5910 MHz. `5lo` covers 5150–5350 MHz and `5hi` covers
+5470–5910 MHz. In LIVE, choose 80 MS/s snapshots or the continuous
+4 to 10 MS/s engine. Use `d` to mark a reference and read frequency
+and level differences as you move the cursor.
 
-The card's controller has a habit worth knowing: left idle for about two
-minutes it stops answering commands, and Linux recovers it by resetting the
-whole USB device, Wi-Fi included. The relay waits for the controller to
-return and asks again (about six seconds on the stock driver). A snapshot
-session cannot afford that reset, which is why its scan starts at once and
-keeps the controller busy; with `--bluetooth off` nothing is sent to it.
-The controller has also gone silent right after the session bound it, so
-the session tool waits until it answers before it sets the receiver up:
-those resets then cost seconds at the start instead of the session. And
-once, the reports stopped half a minute into a scan. The relay sends the
-controller nothing after its scan is up, since a command to a silent
-controller is what triggers the reset; after 20 s without a report the
-view reads `QUIET <n> s` instead of `LISTENING`. If devices are near, the
-scan has stopped, and ending the session and starting it again is the way
-to get it back. A place with no advertisers reads the same.
+* `s` lists peaks and their widths. `i` on a row opens the
+  [evidence](#carrier-labels) behind a candidate such as `Zigbee?`.
+  `o` shows Wi-Fi channel power and activity over eight seconds.
+* `4` catches [BLE advertisements](#c5-bluetooth-le-table) from I/Q.
+  `5` runs a passive Wi-Fi survey. A matching name on the panorama
+  comes from the survey. Dwell runs from 20 to 1500 ms per channel.
+* `6` checks [analog video](#analog-vtx-video) sync and builds a grayscale
+  preview. A strong carrier can survive a scan without a single line of
+  video. Check sync and fresh row counts.
+* `i` in the main view shows firmware, temperature, uptime, heap,
+  minimum free heap and largest block. Check the board LED there.
+  Use `c` on the spectrum to [save I/Q](#recordings-and-saved-settings).
 
-**Video.** `6` opens scanning: five tunings hold all 39 presets, and every
-preset whose band rises above the noise is demodulated and searched for
-horizontal sync pulses of the right width with blanking on both sides. Two
-pulses one line apart give the standard (64.000 us PAL, 63.556 us NTSC); a
-carrier is reported after three agreeing captures of the last eight. The
-view then watches that carrier: captures with sync, measured line period,
-sync-tip and blanking offsets, band level, and the lines sampled, newest
-last. It is not a picture. A capture lasts 410 microseconds (six lines) and
-carries no usable capture time, so a line's position in the frame is
-unknown; the transport cannot stream continuously over USB 2.0. `s` scans
-again, `n` finds the next carrier upwards from the one being watched (and
-wraps), the arrows choose presets and single megahertz, `f` enters any
-frequency from 5040 to 5960 MHz.
+### AC1200 Wi-Fi and Bluetooth
 
-**ELRS-like links.** Every 2.4 GHz capture is tested for LoRa chirps at the
-ELRS bandwidth (812.5 kHz, spreading factors 5 to 9): a narrow signal that
-turns into steady tones when the expected frequency ramp is removed. The
-title shows `LoRa SF6 chirps x3` for chirps, and `ELRS? LoRa SF6 hopping
-12/80 ch (250 Hz mode fits)` once chirps were seen on four or more of the 80
-ELRS 2.4 GHz channels within 30 seconds. The count is how much of the hop
-plan was observed, so it doubles as control-link evidence: a link that keeps
-running eventually visits all 80 channels, while a few channels is a fixed
-link, a short capture, or a reduced hop set such as a bind session, and the
-three are not told apart here. The spreading factor fixes the ExpressLRS
-packet rate when it maps to one (SF5 500 Hz, SF6 250 Hz, SF7 150 Hz, SF8 50
-Hz); the chirp and its spreading factor are measured, while that the link is
-ELRS, binding, or controlling anything is inference. Nothing is demodulated,
-no bind phrase or control channel is recovered, and ELRS's FLRC modes are
-not LoRa and are not detected. On 868 MHz the AIO v2's `LoRa/ELRS?` label
-still applies.
+The [stock card](#standalone-wi-fi-view) lists networks on enabled
+2.4, 5 and 6 GHz channels. A scan supplies SSID, BSSID, frequency, RSSI
+and advertised width. Enter opens security, Wi-Fi generation, streams,
+country, uptime, vendor and any advertised station count and airtime.
+Check the age of the last successful scan before drawing conclusions.
 
-**Remote ID.** ASTM F3411 broadcasts are decoded where they appear: in
-Bluetooth advertisements (rows marked `RID`) and in Wi-Fi beacons. The
-details show the identifier, aircraft type, status, position, height and
-operator fields the sender broadcasts; nothing authenticates them.
+Press `4` to see LE advertisements from the card's Bluetooth controller.
+Details can include address type, name, vendor, level, advertising set,
+PHYs and the announced periodic interval. Hog recognises iBeacon, Find
+My, Fast Pair, Swift Pair, Remote ID, Auracast and other LE Audio,
+trackers and mesh. It does not follow a periodic advertising train.
 
-### Standalone Wi-Fi view
+For a fresh network scan press `r`. For frames as they arrive, see
+[live monitoring](#standalone-wi-fi-view). The [snapshot workspace](#ac1200-workspace)
+uses separate experimental firmware for short I/Q captures.
 
-```sh
-sudo apt install iw
-/usr/bin/python3 -m hog --list-wifi
-/usr/bin/python3 -m hog --radio ac1200
-/usr/bin/python3 -m hog --mode WIFI       # selects AC1200 even with AIO connected
-/usr/bin/python3 -m hog --radio ac1200 --wifi-interface wlan1
-/usr/bin/python3 -m hog --radio ac1200 --survey-band 5 --survey-channel 36
-/usr/bin/python3 -m hog --radio ac1200 --survey-band 6
-```
+[Back to the procedure index](#find-a-procedure)
 
-`--radio ac1200` or `--mode WIFI` explicitly opens the standalone Wi-Fi
-view. With automatic selection, `--wifi-interface` and `--survey` add Wi-Fi
-to an available AIO; without an AIO they select the standalone AC1200.
-Use `--radio c5 --survey` for the legacy panorama-label workflow.
+## Running the UI
 
-Use the interface reported by `--list-wifi`; `wlan1` is the name on the
-validated uConsole, not a naming guarantee. Discovery checks USB identity and
-driver rather than taking the first wireless interface. On this machine,
-`wlan0` is the existing network connection and `wlan1` is the AC1200.
-The scanner does not change interface mode, disconnect a connection, stop
-NetworkManager or alter the regulatory domain. The selected interface must
-already be up and usable by its driver.
+[Themes](#colour-themes) · [Menu and search](#feature-menu-and-search) · [Sarge](#sgt-warhog) · [Status bars](#reading-the-header-and-status-bars) · [Help](#moving-around-help) · [Waterfall](#reading-the-spectrum-and-waterfall)
 
-A scan needs root or `CAP_NET_ADMIN`. Hog first tries `iw` as the current user;
-on a permission error it retries through `sudo -n iw`, which never asks for a
-password inside the TUI. If sudo authorization is missing, establish it in the
-shell with `sudo -v` before starting hog, or use your existing administrator
-policy for `iw`. Hog does not install a sudo rule or grant capabilities.
+**Pick one start.** `spectrumhog --demo` supplies a synthetic C5.
+For hardware, run `spectrumhog` for [automatic selection](#choose-a-receiver)
+or name the receiver. These examples use a flashed C5.
 
-The standalone AC1200 opens its Wi-Fi view and scans once. Each thing the
-view can do has one key, named once in the key bar: `r` scans again with
-the saved scope, `S` sets that scope (band, channel, dwell), `t` scans
-only the highlighted network's channel until `t` widens it again, Enter
-opens the highlighted row's details, `4` is the Bluetooth device list and
-`i` the interface and scan diagnostics. `5` is the Wi-Fi view's mode key:
-it comes back from Bluetooth (scanning once on the way) and orders nothing
-while the table is already shown. The table is the network list, so there
-is no separate list panel. The view is
-a table in the same style as the aircraft list: BSSID, frequency, channel,
-driver RSSI, advertised width, security, Wi-Fi generation and the station
-count the network reports (marked `*`), strongest first, with level bars on
-wide terminals and the width column in the spectrum views' 20/40/80/160
-colours. Up/Down, Page keys, Home/End, the wheel or a click select a row;
-the position in the list is shown on the rule under the column heading.
-Below the rows, when the terminal is tall enough, bars count the
-networks per 20 MHz channel in the selected network's band; they count decoded
-advertisements, not channel power. The list shows access points received
-during the last successful scan, with its age; a failed scan keeps those
-observations and reports the error. It is not a continuous RF trace.
+| Opening view | Command |
+| --- | --- |
+| Label a panorama with a Wi-Fi scan | `spectrumhog --radio c5 --survey` |
+| Scan channel 36 for 250 ms | `spectrumhog --radio c5 --survey --survey-band 5 --survey-channel 36 --survey-dwell 250` |
+| Full 5 GHz panorama, 5150–5910 MHz | `spectrumhog --radio c5 --band 5` |
+| Lower section, 5150–5350 MHz | `spectrumhog --radio c5 --band 5lo` |
+| Upper section, 5470–5910 MHz | `spectrumhog --radio c5 --band 5hi` |
 
-For the continuous version in a default AIO/C5 session, press `F3` until the
-AC1200 is selected: the companion releases the interface, the card enters
-monitor mode, and the same tables fill live. That open also starts the
-card's passive Bluetooth scan, and the scan keeps running after you leave,
-because an idle controller is reset by Linux after about two minutes and
-the reset drops the USB device. A session that never selects the card
-sends the controller nothing. Leaving the receiver restores managed mode. A standalone session that stays in monitor mode for the whole
-run still uses `--radio ac1200 --monitor`. Either path hops the enabled
-2.4, 5 and 6 GHz channels (80 MHz blocks where they exist, about 15 ms per
-retune); `t` holds the selected channel as the control frequency inside
-its block, `Tab` moves through networks, stations and handshakes (the
-first row names the three and highlights the one shown), and Enter shows
-each sender's two antenna-chain levels and last PHY. There is no scan key
-here, because the table listens all the time. The interface must be unassociated; hog
-refuses an associated one, takes NetworkManager off the card, and restores
-managed mode and NetworkManager state when the monitor ends. The frame
-reader stops before that restore. Nothing is transmitted. This is the stock driver's frame
-capture, so stations no longer need the snapshot session; spectrum and
-video still do.
+Hog uses truecolour where available and falls back to 256 colours.
+If a receiver is absent or stops answering, hog reports the failure and
+retries the selected type.
+The spectrum receivers restore their gain and bandwidth after reconnect.
+A command the C5 firmware rejects is shown and does not reconnect.
 
-The live monitor also reads what the driver measures beside the frames.
-After each dwell it takes the chip's receiver-busy counter and shows the
-share for the selected network's tuning (`channel 1.3 % busy`), in the
-network's details and, for the busiest tunings, in the radio panel (`i`).
-The counter follows real airtime, including transmissions the receiver
-cannot decode, on 5 and 6 GHz; it does not run on 2.4 GHz, where nothing
-is shown. The radio panel also has the chip temperature and how many
-delivered frames failed their checksum. A beacon's reduced neighbor report
-is listed as the 6 GHz (or other) access points it points to, the networks
-a beacon carries for others (multiple BSSID) get rows of their own, and a
-drone sending Remote ID in Wi-Fi NAN frames appears under `Tab` as a
-station marked Remote ID. One caveat is worth keeping in mind. There is an unconfirmed report says this chip radiates a short burst when
-it retunes in monitor mode, and holding a channel with `t` avoids retunes.
+The three-eyed pig sits above the name at startup. A terminal with sixel
+graphics (Foot on the uConsole) draws the picture with smooth edges.
+Other terminals draw six pixels per cell with sextant characters. The
+pig starts in the text colour of the selected theme.
+The mark takes 8 to 14 rows. With fewer than 21 rows, the pig sits this
+one out. Below 55 columns the name switches to a single line. The first
+key ends the start screen and runs its command.
 
-#### Channel activity
+Press `F4` for About. A wave of colour travels round the pig's contours
+and through the third eye every four seconds. Grayscale does it in shades
+of grey. The panel also shows the version, `0ct0/0ct0sec.github.com`, the
+session's receivers, the theme and the licence. At 40×12 you get the text
+alone. Use the arrows to scroll and Esc to close.
 
-While the card listens, the lower part of the Wi-Fi view is its activity by
-channel, laid out like a spectrum view. One bar per 20 MHz channel of the
-highlighted row's band shows the frames decoded there per second of
-listening, on a logarithmic scale that tops out at 1000 frames a second
-(ten beacons a second from one quiet network is a third of the way up).
-Under the bars a waterfall keeps one row a second, newest on top, in the
-same colours as the spectrum waterfall, with ages in the left margin. The
-rule above the bars names the band and, for the highlighted row's channel,
-its current rate and the chip's busy share. The lit band behind the channel
-numbers marks the channels being listened to at this moment, so the hop is
-visible as it moves; a hold keeps it still.
+The mark is the project's logo, kept as its pixels in
+`hog/data/logo.png`: two tones, the ground and the hog
+([NOTICE](../NOTICE) records where it came from). `hog/logo.py` draws every
+size from those pixels, and the Badger 2040 W shows the same hog on its
+start screen, in its menu's About page and as its launcher icon.
+`tools/make_logo.py --from IMAGE` accepts ink on a transparent background
+or a light drawing on a dark one. Importing needs `python3-pil`. Without
+arguments the tool redraws the badge icon, its start screen and the
+[transparent logo](logo.svg) in the README and field guide. It traces the
+pixel edges once for both page colours. Light pages get dark ink and dark
+pages get cream.
 
-The rate is frames divided by listening time, both counted per channel, so
-it does not depend on how the hop divides its time. A frame is counted on
-its network's channel when it was sent by or to a listed network or one of
-its stations on a channel the tuning listens on; any other frame, and every
-2.4 GHz frame, is counted where the receiver was tuned. Frames decoded
-while the hop is paused are not measured, and the history starts again
-after another view or receiver was shown. This is decoded traffic and
-not channel power: a channel that was listened to and gave nothing is drawn
-faintly, and one the hop has stopped visiting (during a hold, or after the
-scope was narrowed) goes blank instead of keeping an old value. A scan-only
-session has no frames to count; there the bars are networks per channel
-and there is no waterfall.
+### Colour themes
 
-The band selector includes 2.4, 5 and 6 GHz. Channel numbers need a band:
-`--survey-band 6 --survey-channel 1` means 5955 MHz, while 2.4 GHz channel 1
-means 2412 MHz. Available frequencies come from the driver and current
-regulatory settings. A request for a disabled or unavailable channel fails
-with an explanation; hog does not enable it. Empty results mean no access
-points were observed in that scan's scope.
+| Theme | Look |
+| --- | --- |
+| WarHog (`warhog`, the default) | Dark teal panels, a cream trace, coral selections and a blue-to-salmon waterfall with yellow at the top |
+| DOS cyan (`dos-cyan`) | The EGA cyan of DOS menus on a dark teal screen, with a black-on-cyan status bar and selection, cyan frames and dimmed accents |
+| Neon (`neon`) | Saturated cyan, magenta, lime and yellow on near-black |
+| Grayscale (`grayscale`) | No hue. Near-black ground, light grey text, and black on light grey for the status bar, selection and cursor. Alerts are white and warnings the step under them. Altitude bands and map features stay separate greys; the legend still names the bands |
 
-`--survey-dwell` sets 20-1500 ms per tuning for the live monitor's hop
-(default 120 ms). A scan does not use it: this driver sends its firmware no
-dwell at all. A one-channel scan takes about 0.2 s whatever is asked, and
-the 27 enabled 5 GHz channels took 1.8 s. The scan's scope line reports
-how long the scan took. A busy scanner
-gets a bounded retry, then a visible error. Closing hog cancels its waiting
-process; a scan already handed to the kernel may finish naturally.
+F9 switches themes from any view, panel or frequency entry. The display
+repaints while reception continues. Look for F9, Ctrl-L and F10 in the
+keyboard help. These global keys stay out of the feature menu.
 
-RSSI is the driver's received level for Wi-Fi frames, and width comes from
-access-point advertisements. Neither is a calibrated spectrum measurement.
-The scan backend provides no raw I/Q, FFTs or occupancy measurements, so
-spectrum and video sync need the
-[workspace session](#ac1200-workspace); stations come from that session
-or from `--monitor` above. Use the AIO v2 for its supported
-spectrum/audio bands.
+F9 saves your choice for the next session in `~/.config/spectrumhog/theme`
+or under `$XDG_CONFIG_HOME` when it holds an absolute path. `--theme NAME`
+sets the starting palette for one run. Pressing F9 still saves the new
+choice, even in the demo.
+
+In DOS cyan and Neon, warnings stay orange and alerts stay red. The cursor
+and selected aircraft stay yellow. The altitude bands keep their hues. Grayscale
+keeps those roles and drops the hues. Flat spectrum columns use the theme's
+waterfall scale as a heatmap, as described under spectrum views.
+
+### Feature menu and search
+
+![Spectrum menu with Live spectrum active and selected, and F7 Find in the corner](warhog-menu.png)
+
+**Selected and active.** In this frame `>` and `*` are on the same row.
+Tap Down once. Selection moves to Signals, LIVE keeps running and the
+two witnesses finally tell different stories.
+
+Press `/` or F2 to open the feature menu. The first visit starts on the
+current workflow. Left/Right and Tab/Shift-Tab change groups. You can also
+click a group in the left column or, on a small screen, use the arrows
+beside its name. The menu remembers the last group and keeps your place in
+each list while you browse.
+
+Up/Down or a click moves `>` to an action. The `*` stays with the current
+mode or enabled setting. Read the explanation below the list and press
+Enter to run the selection. Shortcuts and aliases work within the displayed
+group. Where the menu needs a key for navigation, the row shows Enter.
+For example, `q` closes the menu. To quit from the menu, select Quit and
+press Enter, or use F10.
+
+Press F7 in the main view or menu to search all available groups. You can
+also click **F7 Find** in the menu's top border. Try `gain`, `log` or `F6`.
+Search matches the beginnings of words in action names, descriptions and
+groups. Try `freq` for frequency,
+`iq` for I/Q capture or `adsb` for ADS-B on the AIO. Both `wifi` and
+`wi fi` find Wi-Fi. You can use `ble` or `bluetooth` on either the C5 or
+the AC1200.
+Words ignore case. A one-letter shortcut keeps its case, so
+`g` and `G` put different gain controls first. Up/Down selects a result.
+The last column shows the shortcut to use back in the main view.
+On a narrow screen the selected group sits beside your query.
+Press Enter to run the selection. While searching, `q` and `h` are letters. Use F1 for help,
+Backspace to correct a letter, Ctrl-U to clear the query and Esc to return.
+You can also paste one line of up to 64 ASCII characters.
+
+| Group | Features |
+| --- | --- |
+| Spectrum | Panoramas, live spectrum, signal candidates and AIO v2 span occupancy |
+| Wi-Fi | AC1200: run/configure a passive survey and inspect networks; with `--monitor`, listen continuously and inspect stations. C5: also compare FFT-derived channel occupancy |
+| Decoders | BLE and analog video on supported receivers, DATA and TETRA on AIO v2 |
+| Audio (AIO) | FM, AM, NFM, USB, LSB and CW listening, volume, mute, station seek and voice squelch |
+| Aircraft (AIO) | ADS-B, airband listening, telemetry, sorting/filtering, map and history |
+| Receiver | Frequency, gain, acquisition settings for the current mode, and radio diagnostics |
+| Display | Spectrum style, peak hold, labels and dB range |
+| Session | Pause or resume, capture I/Q, read the event log, About (F4), Badger badge (F5), Meshtastic messages (F6), ELRS bench setup (F8), help and quit |
+
+You see the groups and actions available for the current receiver and view.
+Browsing the menu sends no receiver commands.
+
+### Sgt. Warhog
+
+Press uppercase **`O`** in a main view, or press F7 and find `pet`.
+[Sarge](https://github.com/0ct0sec/SGTWARHOG) has moved into a square
+window on the uConsole. He's brought all eight outfits and one biscuit.
+
+![Sarge inspecting a synthetic 2445.320 MHz peak in the C5 LIVE view, with care controls below](warhog-sarge.png)
+
+He calls in for eight seconds, first after 25–45 seconds and then at
+intervals of two to four minutes after he leaves. He waits for six
+seconds without input and stays out of panels, frequency entry, notices,
+pause, LIVE triggers, recording and aircraft replay. Click his window or
+press `O` to stay for care. Esc dismisses a visit. Other keys go straight
+to the receiver, so Space still pauses it. Press **`v`** in care to turn
+visits off or back on. You can always call him with `O`.
+
+He reads the current view. An FM station can supply its name, a packet
+decoder can count reports and LIVE can latch a trigger. The pig gets a
+line about it. His comments are snapshots. For measurements, read the
+instrument. He gets no say in tuning, logging or audio.
+
+| In care | What happens |
+| --- | --- |
+| `f` / `n` | Feed him to fill chow or put him down for a nap to fill energy. |
+| `p` then `1`, `2` or `3` | Hunt a truffle. Follow his left or right hint on a miss. Press `p` again to cancel. A hunt needs two energy. A find costs one, fills spirit and banks a truffle if the tin has room. At full spirit you practise for free. |
+| `s` | Spend one of up to three truffles to restore up to two chow and one energy. |
+| `e` or click the picture | Scratch an ear. Spirit comes up to three even when energy is empty. |
+| Space | Poke him. He counts. |
+| `t` | Cycle the tricks he knows. Bond 3 earns a salute, 10 a tail chase and 25 the moonwalk. |
+| `l` | Cycle Classic, Rose, Ice, Gold, Fedora, Hype, Star Crown and Ascended. The whole wardrobe is open here. |
+| `?` / Esc | Show all controls or leave care. Reception continues behind the window. |
+
+At 40×12 read `F J E T B` as food, joy, energy, truffles and bond.
+Chow, spirit and energy lose one bar every 8, 12 and 16 minutes
+respectively **while his window is visible**. Tending a need at two bars
+or below earns bond. Ear scratches are free. Close the window for a week
+and he'll be exactly as hungry as you left him.
+
+Interactive launches, including the demo, share care, look and visits in
+`$XDG_CONFIG_HOME/spectrumhog/sarge.json` (normally
+`~/.config/spectrumhog/sarge.json`). Screen dumps never load or write it.
+If you see `Care in RAM only`, check the file and directory permissions.
+A malformed record stays untouched.
+
+### Reading the header and status bars
+
+The top bar puts the active workflow first and highlights it when space
+allows. The main view keeps the menu, help, quit and cursor frequency
+visible at every supported size. Spare space goes to **F7 Find**. Click
+Menu, Find or Help to open it. Click a workflow such as Audio to browse
+its controls without switching modes. Quit stays on the keyboard.
+
+The upper bar also shows the host battery percentage, instantaneous battery
+power in watts and a local 24-hour clock. `CHG` marks power flowing into the
+battery; discharging watts measure battery draw, not the receiver alone. `FULL`
+and `IDLE` mark a full battery and a battery that is not charging. `?` marks an
+unknown charge state, and `--` marks unavailable readings. Charging watts do
+not measure total device consumption from the charger. Readings come from the
+first internal Linux battery by name and refresh every five seconds, including
+while reception is paused or disconnected. On narrow terminals, watts, then
+the battery readout, then the clock yield to the current workflow, essential
+shortcuts and frequency.
+When the header shows **Help**, click it for the panel's controls. Click
+**Back** to return from help with your selection or search intact.
+Use Esc on the keyboard to discard a message draft or LoRa settings edit,
+or to leave video or airband listening. F10 quits from any panel.
+Frequency entry uses Enter to tune and Esc to cancel.
+The bottom bar prioritizes actions for the current view: tuning and pause for
+spectrum work, channel and hopping controls for BLE, and seek, volume, mute or
+squelch for audio. Pause/resume, mute/unmute and BLE hop/hold hints describe
+the next action. Rate, FFT and averaging hints appear only in live mode.
+C5 continuous acquisition fixes FFT size and averaging, so those two controls
+appear only for snapshots; its sample rate remains adjustable. The continuous
+acquisition hint appears only on the C5.
+On a short screen without an audio plot, look just above the bottom border
+for any pause and tuning keys missing from the bar. On a narrow screen the
+receiver's current measurement takes priority over its firmware version.
+The mode and operating state keep their places in the title as extra details
+drop away. If the receiver disconnects with a spectrum still on screen,
+**OFFLINE** marks the retained trace. The peak belongs to that trace.
+The status bar gives the disconnect reason priority over companion Wi-Fi
+counts. Transfer rates and temperature disappear until the link returns.
+You can still read the Wi-Fi and BLE tables. The Wi-Fi monitor hides its
+activity plot while offline. A separate Bluetooth controller can keep
+listening.
+
+In Wi-Fi and Bluetooth tables, `…` marks a shortened name. Widen the
+terminal to see more of it. The selection stays on the same row when
+you resize.
+
+### C5 Bluetooth LE table
+
+Press `4` on the C5. The header follows the advertising channel. Left and
+Right lock to a channel, and `t` resumes hopping. The spectrum cursor stays
+where you left it. The gain number is a table index. With `a` selected, the
+catcher holds index 60 within the receiver's limits and restores automatic
+gain after each catch. Use `g` and `G` for manual gain.
+
+Use Up, Down or the wheel to page through devices, strongest first. Press
+Space to pause if the order keeps changing. From 54 columns, **CH** and **AGE** tell you
+where and how long ago the last packet in each row arrived. The header
+can already be on the next channel. A dash in NAME means no name was
+decoded. An ellipsis marks a name shortened to fit.
+
+### Moving around help
+
+The first short-screen edition put the instructions for leaving Help
+just below the bottom row. For the avoidance of doubt, it's **Esc**.
+
+Use `h`, `?` or F1 for help in the current view. In search and the message
+editor use F1. Finish or cancel frequency entry before opening help.
+Main-view help opens on your current workflow. In NFM, for example, the
+volume and squelch keys come before the other audio modes. Indented lines
+continue the previous instruction. Read wide columns down the left first,
+then down the right.
+
+At 40×12 we give you four lines of help at a time. Press Shift-Tab from the
+first section to get straight to the notes. Tab jumps to the next section,
+Shift-Tab to the previous one. The top line tracks the section and, on wide
+screens, the column to read. PgUp and PgDn still move by a page.
+
+Esc, `q` or Enter returns to the same panel and selection. Airband keeps its
+inline help. Tab pages it, and Esc/`q`/`L` ends listening. Tab still cycles
+modes in the main view.
+
+### Reading the spectrum and waterfall
+
+**Follow one frequency down the screen.** The menu bar shows the
+cursor frequency. Read its relative level on the strip above the
+waterfall. A chevron at the edge means the cursor is outside the visible
+span. Each band remembers where you left it. The left gutter marks the
+middle and oldest rows as history fills.
+
+**Check the source of a label.** A diamond marks a detected signal on
+the frequency axis. The nearest network name and RSSI come from a survey.
+Colour shows the advertised channel width of 20, 40, 80 or 160 MHz.
+Wide terminals print that key on the waterfall strip. Press `s` to
+compare frequency, candidate type, width, level and the nearest name.
+On the C5, `o` shows channel power and how often the channel was busy
+in the last eight seconds. Spectrum levels are relative.
+
+Live spectra and panoramas also show candidate type labels such as
+`FM bcast?`, `Airband?`, `DAB?`, `GSM?`, `TETRA?`, `PMR446?`, `LoRa/ELRS?`,
+`BT/BLE?`, `Zigbee?`, `Wi-Fi?` and `VTX?` above matching peaks. `w` toggles
+these labels together with the Wi-Fi labels. In the signal list, select a
+carrier and press `i` for the evidence and its limits: band, plateau and
+occupied width, channel grid offset, crest, how often the peak was present in
+the retained waterfall rows, hopping, and the other rules that also fit.
+Compact lists keep frequency and type; the information panel retains level and
+width. Esc from the evidence panel returns to the same signal list and selected
+carrier, even if reception has changed meanwhile.
+
+These are band, width, grid, shape and presence hints, not packet decoding.
+`LoRa/ELRS?` does not identify a drone or prove frequency hopping, and `GSM?`
+or `TETRA?` do not decode a cell. Weak, unresolved and edge-clipped peaks
+receive no hint. `--` means no supported match at the current resolution, not
+that the carrier is unknown to every decoder. The
+[carrier label notes](#carrier-labels) describe every rule, the evidence
+terms, measurement limits and sources.
+
+Channel occupancy is the fraction of acquired spectra that were busy in
+the trailing 8 seconds, independent of the UI frame rate. Every retained
+row in a continuous-spectrum block counts separately. The channel panel
+refreshes levels and percentages while preserving the selected channel;
+`--` means no recent applicable samples, or incomplete retained history.
+On AIO v2 the same window is the fraction of bins in the span on screen,
+still uncalibrated dBFS, and a panorama hop keeps each window's recent samples.
+Changing receiver settings while paused hides data from the old settings
+until acquisition resumes. Delayed drawing does not make a spectrum or
+waterfall row younger.
+
+The automatic dB range follows a burst and the peak-hold line at once, so
+neither clips at the top of the plot, and eases back slowly afterwards; `z`
+settles on the current data immediately. `--fps` is the drawing cadence:
+drawing time counts towards each frame, and a frame drawn early for a key or
+late after a stall starts a fresh cadence. The help panel re-chooses one or
+two columns when the terminal is resized, and a long notice is cut inside the
+frame.
+
+Press `c` for a [fresh I/Q snapshot](#recordings-and-saved-settings).
+
+For the C5, survey settings apply to key `5` and to `--survey` at
+startup. Open `S` to cycle the band with `b`, the dwell with `d`, and the
+channel with Left/Right;
+Enter starts the scan. Channel `0` means all channels. A single channel needs
+an explicit `--survey-band 2.4` or `5`; the driver may further restrict it to
+the configured country plan. Scans are passive and synchronous: spectrum
+acquisition pauses until the scan completes, and a full scan at 1500 ms
+dwell can take over a minute. The last successful scan replaces the network
+list; a failed scan preserves it and returns to the previous mode.
+
+Single-channel scans and uptime/heap diagnostics need SPECTRUMHOG firmware
+0.2.0 (`SURVEYCHAN` and `HOGSTAT` in `CAPS`). Band scans, temperature, and LED
+control work with 0.1.0. The diagnostics panel displays the time of its last
+sample; opening it or pressing `r` requests fresh data. Status and LED
+commands briefly stop a continuous-spectrum or BLE stream, then resume it.
+The selected LED state is preserved across surveys and resets at board boot.
+
+[Back to the procedure index](#find-a-procedure)
+
+## Carrier labels
+
+Press `s` to freeze the signal list, pick a row and press `i`. Reopen
+the list to refresh it. Our senior RF engineer, the question mark,
+refuses to identify a transmitter on looks alone.
+
+![C5 candidate at 2445.320312 MHz with width, offset and crest in its evidence window](warhog-carrier.png)
+
+**Why the question mark?** Here `Zigbee?` fits the channel grid and
+the flat top. `net-01` is a nearby survey result. Neither tells you
+who sent a packet. When more than one rule fits, read *Also fits* in
+the evidence panel.
+
+### Evidence
+
+Each rule names where a service lives and what its carrier looks like. A peak
+matches when every piece of evidence the current resolution can verify agrees
+with the rule. When several rules fit, the one with the most verified evidence
+is shown and the others are listed under *Also fits* in the evidence panel.
+
+| Evidence | Meaning |
+| --- | --- |
+| Band | The peak centre lies inside one of the rule's frequency ranges, within half a bin. |
+| Width | The peak picker's plateau width (about the -6 dB width). A lower bound needs at least four bins across the peak; an upper bound needs three bins to fit under it, so the narrow-channel rules need 2.4 MS/s with a 512- or 1024-point FFT. A rule with only an upper bound accepts a peak of two or three bins, which is what a narrow carrier, and also a receiver spur, looks like. |
+| Occupied width | The contiguous extent of raw bins around the strongest one that stays within 20 dB of it and above the detection threshold; a single bin below that inside a rippled block does not end it. Wider than the plateau for a carrier with sidebands. |
+| Channel grid | The centre sits on the service's channel raster within max(1 bin, step / 8). A grid whose tolerance would cover half its step is not evidence at that resolution. Named centres (DAB blocks, Wi-Fi channels, VTX presets, ACARS, APRS, AIS, satellites) use their own tolerance. |
+| Crest | The power of the strongest bin and its stronger neighbour relative to the rest of the occupied extent, in dB. A dominant carrier gives a positive crest (AM at full modulation is +3 dB), a flat OFDM or GMSK block a clearly negative one. The shape is judged only when the top clears the detection threshold by at least 10 dB and the extent is either a lone carrier of one or two bins or at least six bins wide; otherwise the panel says so and the rule proceeds without this evidence. A peak whose extent reaches a span edge or a missing bin gets no shape-based hint. |
+| Presence | The fraction of waterfall rows from the last 8 s in which the median bin of the peak's measured extent cleared the threshold, so one noise bin in a wide footprint does not count. It is judged after at least four rows spanning one second; before that the panel says the history is too short. Rows are max-held over 0.2 s. |
+| Spread | The occupied extent measured on the max-hold of those rows. One 1.7 ms capture of a modulated FM station shows a sliver of its deviation; the max-hold over a second shows all of it. |
+| Hopping | Other positions in the span where a burst of similar width appeared while this one was quiet, leaving out positions that are on the air in 70 % or more of the rows, which are neighbours rather than hops. |
+
+### Rules
+
+| Label | Where | What has to fit |
+| --- | --- | --- |
+| `FM bcast?` | 87.5–108 MHz | plateau ≤ 300 kHz, occupied ≤ 450 kHz, spread ≥ 40 kHz over the retained rows, present in at least 80 % of them; the 100 kHz grid is noted when it fits |
+| `VOR/ILS?` | 108–117.975 MHz | ≤ 30 kHz plateau, occupied ≤ 35 kHz, 50 kHz grid, crest ≥ +2 dB, present in at least 80 % of rows |
+| `ACARS?` | 129.125, 130.025, 131.525, 131.550, 131.725, 131.825 MHz (±4 kHz) | ≤ 16 kHz plateau, occupied ≤ 22 kHz, crest ≥ +2 dB |
+| `Airband?` | 118–137 MHz | ≤ 16 kHz plateau, occupied ≤ 22 kHz, crest ≥ +2 dB; the 8.33 kHz grid is noted when it fits |
+| `Wx sat?` | 137.1, 137.5, 137.62, 137.9, 137.9125 MHz (±30 kHz) | 15–200 kHz plateau |
+| `APRS?` | 144.390, 144.640, 144.800, 145.175 MHz (±4 kHz) | ≤ 16 kHz plateau, occupied ≤ 30 kHz |
+| `2m NFM?` | 144–148 MHz | ≤ 16 kHz plateau, occupied ≤ 30 kHz, 12.5 kHz grid |
+| `AIS?` | 161.975, 162.025 MHz (±5 kHz) | ≤ 20 kHz plateau, occupied ≤ 30 kHz |
+| `Marine?` | 156–162.025 MHz | ≤ 16 kHz plateau, occupied ≤ 30 kHz, 25 kHz grid |
+| `DAB?` | Band III block centres 5A–13F (±350 kHz) | 0.9–1.8 MHz plateau, occupied ≤ 2 MHz, crest ≤ −2 dB, present in at least 80 % of rows |
+| `TETRA?` | 380–400, 410–430, 450–470 MHz | 12–35 kHz plateau, occupied 18–50 kHz, 25 kHz grid with the 12.5 kHz offset, crest ≤ −2 dB; steady presence is noted, not required |
+| `LoRa/ELRS?` | 433.1–434.45, 863.275–869.575 or 903.5–926.9 MHz | 350–650 kHz plateau |
+| `LoRa/ELRS?` | 2400.4–2479.4 MHz | 550–1000 kHz plateau; hopping is noted |
+| `LoRa?` | 433.05–434.79, 863–870 or 902–925 MHz | 100–300 kHz plateau, crest ≤ −2 dB |
+| `LPD433?` | 433.075–434.775 MHz | ≤ 16 kHz plateau, occupied ≤ 30 kHz, 25 kHz grid from 433.075 MHz |
+| `ISM 433?` | 433.05–434.79 MHz | 16–400 kHz plateau |
+| `PMR446?` | 446.00625–446.19375 MHz | ≤ 16 kHz plateau, occupied ≤ 30 kHz, 12.5 kHz grid from 446.00625 MHz |
+| `FRS/GMRS?` | 462.550–462.725 or 467.550–467.725 MHz | ≤ 16 kHz plateau, occupied ≤ 30 kHz, 12.5 kHz grid from 462.550 MHz |
+| `ISM 868?` | 863–870 MHz | 10–350 kHz plateau |
+| `GSM?` | 921–960 MHz | 80–260 kHz plateau, occupied 150–800 kHz, 200 kHz grid, crest ≤ −2 dB; steady presence is noted, not required |
+| `Mode S?` | 1030 or 1090 MHz (±500 kHz) | 0.4–2.5 MHz plateau |
+| `BT/BLE?` | 2401.5–2480.5 MHz | 0.6–1.5 MHz plateau, integer-MHz grid; hopping is noted |
+| `Zigbee?` | 802.15.4 channels 11–26, 2405–2480 MHz on 5 MHz centres (±500 kHz) | 1.2–3.2 MHz plateau, crest ≤ −2 dB |
+| `Wi-Fi?` | 2.4 and 5 GHz 20 MHz channel centres (±1 MHz) | 14–23 MHz plateau, crest ≤ −2 dB |
+| `Wi-Fi 40?` | 2.4 GHz centres 2422–2462 MHz and 5 GHz 40 MHz centres (±1.5 MHz) | 30–44 MHz plateau, crest ≤ −2 dB |
+| `Wi-Fi 80?` | 5 GHz 80 MHz centres (±2 MHz) | 60–88 MHz plateau, crest ≤ −2 dB |
+| `Wi-Fi 160?` | 5 GHz 160 MHz centres (±2 MHz) | 120–170 MHz plateau, crest ≤ −2 dB |
+| `VTX?` | 5.8 GHz A/B/E/F/R presets (±1 MHz) | 0.3–12 MHz plateau, present in at least 80 % of rows |
+
+A hint also requires at least 10 dB estimated SNR and room for the entire
+peak plus one bin on either side inside the view; a peak whose occupied
+extent reaches a span edge or a missing bin gets no shape-based hint. Labels
+disappear when new receiver settings invalidate the displayed spectrum, and
+the presence history restarts with them. Pausing retains hints for the paused
+measurement. `--` means no supported match at the current resolution, not
+that the carrier is unknown to every decoder.
+
+On the AIO v2 the signal list is picked twice, once with a three-bin median
+that keeps narrow carriers and once with a median of 100 kHz or a fortieth
+of the span, whichever is narrower, that keeps rippled blocks whole;
+coarse-pass peaks at least 300 kHz wide replace the fragments inside them or
+within half that median of their edges, provided no four raw bins in a row under the coarse plateau fall
+15 dB below its level: averaged noise dips are shallow and narrow, while the
+gaps between adjacent channels are deep and wider, so a cluster of 25 kHz
+channels that the coarse median smears into one hump keeps its individual
+carriers. Without the merge, noise dips split a DAB or GSM block into pieces
+that fit no rule. Inside the FM broadcast and Band III ranges, where no narrow
+channel lives, a coarse-pass peak of 50 kHz already takes over and gaps up to
+25 dB are allowed, because a short capture of a modulated FM station is a
+ragged hump that the fine pass breaks into two or three peaks; the gap check
+still keeps a coarse hump of noise from swallowing one strong tone, and a
+coarse hump wider than 300 kHz in the FM band is two stations, which keep
+their own peaks.
+
+The measured widths are the peak picker's plateau and the raw-bin extent, not
+certified occupied-bandwidth measurements. The windows above are
+implementation tolerances around nominal channel widths. Other analog and
+digital signals can fit them. Keep the question mark when you report the result.
+
+### Sources
+
+ELRS uses LoRa configurations with nominal 500 kHz bandwidth below 1 GHz and
+800 kHz at 2.4 GHz. The selected frequency ranges come from the project's
+[hopping tables](https://github.com/ExpressLRS/ExpressLRS/blob/master/src/lib/FHSS/FHSS.cpp),
+and the bandwidths from its
+[modulation configurations](https://github.com/ExpressLRS/ExpressLRS/blob/master/src/src/common.cpp).
+The hint does not observe hopping, decode ELRS packets or distinguish ELRS from
+other links. ELRS also has other domains and modulation modes; this is not a
+complete ELRS detector. A compatible signal does not identify a drone.
+
+DAB block centres follow ETSI TS 101 756 (Band III, 5A–13F). TETRA bands and
+the 25 kHz channel follow ETSI TS 100 392-15; band membership does not imply
+exclusive TETRA allocation. GSM 900 ARFCN centres are 935.0 + 0.2 n MHz for
+the P-GSM and E-GSM downlink, which the 200 kHz grid from 925.0 MHz also
+covers for GSM-R. Wi-Fi centres are the 2.4 GHz channels 1–14 and the 5 GHz
+20/40/80/160 MHz channel plan; 802.15.4 channels 11–26 are 2405 + 5 (k − 11)
+MHz. VTX presets are the receiver's own A/B/E/F/R tables. The ACARS, APRS,
+AIS, NOAA and Meteor frequencies are the commonly published channels;
+regional plans differ. The LoRa rule stops at 925 MHz because the European
+GSM and LTE 900 downlink starts there; LTE blocks have no rule, since a
+2.4 MHz span rarely holds one whole and its scheduled resource blocks make
+a ragged top.
+
+[Back to the procedure index](#find-a-procedure)
+
+## Troubleshooting
+
+Run `spectrumhog --demo`. If the fault appears there, leave the
+receiver unplugged and start with the first table. If the demo works,
+[check USB](../wiki/Troubleshooting-and-Support.md#check-the-receiver)
+and try a cable that has actually transferred a file. Our previous
+qualification procedure involved a marker pen.
+
+### Installation and startup
+
+| Symptom | Next check |
+| --- | --- |
+| The desktop opens the package as an archive | Use the [checked terminal install](../README.md#install-the-debian-package). Opening the archive only shows its contents. |
+| The checkout launcher opens as text or cannot find the build | Open a terminal in the checkout and run `./tools/build_deb.sh --install`. Some file managers omit or shorten the launcher path. |
+| `sha256sum` reports a failure | Stop. Check the release tag, exact filename and matching checksum. Download again from the same release. |
+| The build cannot find Git files | Use a Git checkout. An extracted source archive lacks the index the builder uses. For a downloaded `.deb`, skip the build. |
+| `spectrumhog` is missing | Run `dpkg-query -W spectrumhog`. Building without `--install` only writes files to `dist/`. |
+| F4 says 0.2.0 but `I` or `O` is missing | Check the [Debian revision and launcher](#debian-package). Try `/usr/bin/spectrumhog` to bypass a checkout launcher. |
+| `No module named numpy` or `serial` | Check the [base packages](#run-from-a-checkout) and interpreter. An existing [optional environment](#optional-python-dependencies) takes priority over system Python in the package. |
+| `interactive mode needs a terminal` | Open a terminal, or supply `--frames N` for a headless run. `--dump` alone still needs a terminal. |
+
+### Reception and playback
+
+| Symptom | Next check |
+| --- | --- |
+| No RTL-SDR in `--list-devices` | Check USB and the AIO SDR power state. The app does not turn on the rail; see [receiver dependencies](#receiver-limits-and-dependencies). |
+| Receiver reports busy | Close the other SDR client or decoder service using that receiver, then let hog reconnect. USB enumeration alone does not claim the device. |
+| Wrong receiver view | Press `F3` in the main view to switch registered receivers. Discovery runs at startup; reconnect does not change the selected receiver. Use `--radio ac1200` for standalone stock Wi-Fi. |
+| No AC1200 in `--list-wifi` | Check its USB connection/power, `lsusb` for `0e8d:7961`, and the `mt7921u` driver. Interface names can change; do not assume `wlan1`. |
+| AC1200 scan fails or reports busy | Read the error in `i` or the log. Check scan privileges and retry after another Wi-Fi scan completes; hog does not disconnect NetworkManager or change interface mode. |
+| AC1200 `--monitor` refuses to start | The interface must start managed and unassociated, and mode changes need root or `sudo -n`. Read the error in the log; if a killed session left the card in monitor mode, restore it with `sudo iw dev wlan1 set type managed` (use your interface name) and restart. |
+| No 6 GHz results | Inspect the enabled frequencies in `iw phy PHY info`; use the PHY from `--list-wifi`. A supported band does not guarantee channels are enabled or that an AP was received. |
+| Audio error or silence | Check the displayed playback error, `aplay` availability and default ALSA output, then application mute/volume and AM/NFM squelch. A spectrum does not establish decoded audio. |
+| No aircraft | Check decoder status, data age and the reception filter. Fresh decoder updates with zero aircraft can mean no traffic was received; press `7` to retry a failed decoder. |
+| Aircraft map has no receiver position | Check the configured gpsd endpoint and fix, or supply both `--receiver-lat` and `--receiver-lon`. `--no-gps` disables the watcher. |
+| C5 flashing stops with `Packet content transfer stopped` | Use the [uConsole flash wrapper](#build-and-flash), which handles the CM5 USB polling quirk. |
 
 [Back to the procedure index](#find-a-procedure)
 
 ## AIO v2 RTL-SDR
 
-[Tuning](#spectrum-views-and-tuning) · [Audio](#fm-broadcast-audio) · [TETRA](#tetra-downlink) · [Aircraft](#aircraft-and-airband) · [Dependencies](#receiver-limits-and-dependencies)
+[Tuning](#spectrum-views-and-tuning) · [Audio](#fm-broadcast-audio) · [DATA](#aprs-ais-and-weather-sensors) · [TETRA](#tetra-downlink) · [Aircraft](#aircraft-and-airband) · [Dependencies](#receiver-limits-and-dependencies)
 
-The AIO v2 uses the installed `librtlsdr` driver; it needs no SPECTRUMHOG
-firmware. At startup, `hog` chooses an available AIO v2 RTL-SDR and attaches
-a detected AC1200 Wi-Fi companion. Use `--radio aiov2` to select the internal spectrum receiver
-explicitly, including when it is temporarily powered off. Use `--radio ac1200`
-for the Wi-Fi survey view. A detected C5 joins the session, or can be named
-with `--port`. `F3` switches the active receiver. Reconnects and those of
-the AC1200 survey companion are independent.
+Power the SDR rail and check `spectrumhog --list-devices`. The AIO
+uses `librtlsdr0` and needs no SPECTRUMHOG firmware. With the SDR off,
+`--radio aiov2` waits for it. If the launcher handles power for you,
+keep that wrapper when switching between a checkout and a package.
 
-```
-/usr/bin/python3 -m hog                          # auto-select; AIO starts with FM panorama
-/usr/bin/python3 -m hog --radio aiov2
-/usr/bin/python3 -m hog --radio aiov2 --band air
-/usr/bin/python3 -m hog --radio aiov2 --frequency 145.525
-/usr/bin/python3 -m hog --radio aiov2 --mode FM --frequency 98.0
-/usr/bin/python3 -m hog --radio aiov2 --mode ADSB
-/usr/bin/python3 -m hog --radio aiov2 --mode ADSB --airband 121.5   # L listens to that AM channel
-/usr/bin/python3 -m hog --radio aiov2 --device 1 --band 70cm
-/usr/bin/python3 -m hog --list-devices          # USB indices, identities and serials; no TUI
-```
+**Start with one of these commands.** The opening panorama covers the
+FM band. You can have the finest antenna in the street and still spend
+all morning waiting for a panorama to make a noise. Press `4` for audio.
+
+| First view | Command |
+| --- | --- |
+| FM panorama | `spectrumhog --radio aiov2` |
+| Airband panorama | `spectrumhog --radio aiov2 --band air` |
+| Live spectrum | `spectrumhog --radio aiov2 --frequency 145.525` |
+| Broadcast audio | `spectrumhog --radio aiov2 --mode FM --frequency 98.0` |
+| Aircraft | `spectrumhog --radio aiov2 --mode ADSB` |
+| Aircraft with an AM channel ready for `L` | `spectrumhog --radio aiov2 --mode ADSB --airband 121.5` |
+| Second USB tuner, 70 cm panorama | `spectrumhog --radio aiov2 --device 1 --band 70cm` |
+
+A detected C5 or AC1200 can join the session. Use `--port` for a
+specific C5 and `F3` to [switch](#switching-aio-c5-and-ac1200).
+The AC1200 survey companion can reconnect independently.
 
 Use `--serial SERIAL` in place of `--device N` to choose an exact USB serial
 from `--list-devices`. The serial is resolved again on every reconnect, so
@@ -849,7 +907,7 @@ centre the receiver. For example, after substituting your serial and the
 reported correction:
 
 ```
-/usr/bin/python3 -m hog --radio aiov2 --serial YOUR_SERIAL --ppm -2 --frequency 145.525
+spectrumhog --radio aiov2 --serial YOUR_SERIAL --ppm -2 --frequency 145.525
 ```
 
 Both options stay in effect after reconnect. The `i` diagnostics panel shows
@@ -1154,8 +1212,8 @@ an explicit frequency; these examples illustrate the controls and do not
 identify a local emergency service:
 
 ```
-/usr/bin/python3 -m hog --radio aiov2 --mode NFM --frequency 145.5
-/usr/bin/python3 -m hog --radio aiov2 --mode AM --frequency 121.5 --squelch 8
+spectrumhog --radio aiov2 --mode NFM --frequency 145.5
+spectrumhog --radio aiov2 --mode AM --frequency 121.5 --squelch 8
 ```
 
 Use the modulation and frequency assigned to the channel you want to hear.
@@ -1201,8 +1259,8 @@ Enter a valid frequency in live spectrum before selecting the mode, or
 start directly:
 
 ```sh
-/usr/bin/python3 -m hog --radio aiov2 --mode USB --frequency 14.2
-/usr/bin/python3 -m hog --radio aiov2 --mode CW --frequency 7.03 --squelch 0
+spectrumhog --radio aiov2 --mode USB --frequency 14.2
+spectrumhog --radio aiov2 --mode CW --frequency 7.03 --squelch 0
 ```
 
 USB and LSB pass 300-2700 Hz on their respective side of the dial; CW
@@ -1218,33 +1276,32 @@ Two takes in the same second used to be a very efficient way of owning
 one take. Look for a suffix on the second WAV. Check the event log if a
 recording stops early.
 
-Press `C` in FM, NFM, AM, USB, LSB or CW audio and in the airband listening
-panel to record what is being demodulated to
-`captures/hog_<MHz>MHz_<mode>_<time>.wav`
-(16-bit mono, 48 kHz); press it again to stop. The title shows `REC` and the
-recorded length while a file is open. Recording takes the audio before volume
-and mute, after noise reduction, so a muted radio still records. Each
-contiguous stream gets its own file: retuning, a scan hop or leaving the
-mode finishes the current file and the next transmission opens another,
-named after its frequency; a second file started within the same second
-gets a numeric suffix. Voice modes and airband listening skip blocks of
-closed squelch, so a long watch on a quiet channel yields a file holding just
-the transmissions; broadcast FM records continuously (about 5.8 MB per
-minute). A file that received no audio is removed. A storage failure ends
-the recording, finishes the file with what it holds, reports the reason and
-leaves the audio playing. Finished files are announced like I/Q captures
-and listed in the log.
+1. In FM, NFM, AM, USB, LSB, CW or the airband listening panel,
+   press uppercase `C`. Look for `REC` and the length in the title.
+2. Press `C` again to stop. Open the event log with `l` from the main
+   view. Each completed take appears there.
+3. Look in `captures/` under the directory you started in. Each file
+   follows `hog_<MHz>MHz_<mode>_<time>.wav`. The clock uses host local time.
 
-The filename uses host local time. When the file closes, an INFO comment
-names that clock and the fresh gpsd position, or says the fix is unavailable.
-That position describes the receiver at close; it does not trace its route
-during the recording. `--no-gps` disables capture positions as well as the
-aircraft GPS view.
+The recorder writes 16-bit mono at 48 kHz after noise reduction and
+before volume and mute. Muting the speaker leaves the recording running.
 
-In the aircraft `L` listening panel, `C` also enables automatic saving across
-channel changes and scan hits. It starts off; once enabled, each received
-transmission is saved without another key press. This WAV setting is separate
-from the rolling playback buffer below.
+| During the take | On disk |
+| --- | --- |
+| Broadcast FM | Continuous audio at about 5.8 MB per minute. |
+| Voice or airband with closed squelch | Quiet blocks are skipped. A file with no audio is removed. |
+| Retune, scan hop or mode change | The current file closes. The next transmission starts a new file at its own frequency. A numeric suffix separates takes started in the same second. |
+| Storage failure | Recording stops. Hog closes the file with the audio it has, reports the error and keeps playing. |
+
+**Before sharing**, check the WAV INFO comment. It names the clock
+and records a fresh GPS fix at file close if available. A single fix
+describes the receiver at that moment. Start with `--no-gps` to omit
+coordinates. That also disables GPS for the aircraft map.
+
+In the `L` listening panel, `C` enables automatic saving across channel
+changes and scan hits. It starts off. Once enabled, each transmission
+gets saved without another key press. The [rolling playback buffer](#listen-to-airband)
+works independently.
 
 ### APRS, AIS and weather sensors
 
@@ -1270,7 +1327,7 @@ first and last presets. Pick the channel used in your area. One tuner
 stays on one preset until you move it. To start directly on AIS, run
 
 ```sh
-/usr/bin/python3 -m hog --radio aiov2 --mode DATA --frequency 162
+spectrumhog --radio aiov2 --mode DATA --frequency 162
 ```
 
 **Reading the list.** Each row starts with the local reception time.
@@ -1341,10 +1398,10 @@ Change presets and check that its old reading disappears.
 
 ### TETRA downlink
 
-**From the serial, files `0x093` and `0x163`.** The decoder left the bill
-and came back a few kilohertz down the road. If you've got an old checkout
-and no `T` key, check which act you're in. In this one, a rising Sync
-count and a silent speaker can both be perfectly healthy.
+**Check the Sync count before the volume knob.** A cell can send
+valid signalling all evening without carrying clear speech. We learnt
+this with the speaker at full tilt. The next FM station came through
+beautifully in the kitchen.
 
 On the AIO v2, press `f` to tune a downlink in MHz, then uppercase `T`.
 From the `s` signal list, `T` starts the decoder at the highlighted peak.
@@ -1359,7 +1416,7 @@ To open the decoder directly, use your channel frequency in MHz. This one
 advertised itself as the main downlink on our AIO v2 bench.
 
 ```sh
-.venv/bin/python -m hog --radio aiov2 --mode TETRA --frequency 420.0625
+spectrumhog --radio aiov2 --mode TETRA --frequency 420.0625
 ```
 
 The AIO streams at 2.4 MS/s with the local oscillator 250 kHz below the dial.
@@ -1372,8 +1429,7 @@ The Sync count beside it tracks CRC-valid sync bursts.
 Left/Right moves your dial by 6.25 kHz. If the ADC clipping figure
 climbs, `g` lowers gain. Press `3` to return to the spectrum.
 
-A cell can send sync and SYSINFO all evening with the voice counter still at
-zero. Speech plays when the decoder confirms a clear speech call on this
+Speech plays when the decoder confirms a clear speech call on this
 carrier. Encrypted and unclassified calls stay silent. Use `m` to mute and
 `-` / `+` for volume. If the audio output fails, cell decoding continues
 and `T` retries playback. Retuning, pausing or reconnecting starts a fresh decode.
@@ -1405,21 +1461,23 @@ check clear speech, reacquisition after a gap, and adjacent-channel rejection.
 
 [Sources](#offline-aircraft-sources) · [Listen](#listen-to-airband) · [Channels](#saved-listening-channels) · [Map](#aircraft-map-and-rewind) · [Search](#find-and-watch-aircraft) · [Alerts](#alerts-altitude-colours-and-session-statistics)
 
-Press **`7`** or start with `--radio aiov2 --mode ADSB`. Press **`u`** to
-[choose an offline source](#offline-aircraft-sources). The default is
-1090 MHz Mode S / ADS-B. Up/Down selects an aircraft and
-clicking a list row selects the aircraft shown there. Enter opens its telemetry;
-Left/Right browses the current sorted, filtered list without closing the panel,
-Up/Down scrolls its fields, and Esc closes it. Rewind keys (`[`/`]`, `{`/`}`,
-and `\`) also work inside telemetry, keeping the same aircraft selected;
-Space pauses or resumes reception with the panel open. Replay details show
-the selected time's age and distinguish recorded reception from cached fields
-during a reception gap. Press `?` in the aircraft view
-for its controls; the help reflows when the terminal is resized. Press `3`
-or Esc from the aircraft view for live spectrum, or `1` for the FM panorama.
-Space pauses reception; `g`/`G` and `a` keep the usual gain controls.
-The telemetry panel's title shows the reception state, including pause,
-airband listening, stale data and decoder failure, while cached fields keep aging.
+Press **`7`** or run `spectrumhog --radio aiov2 --mode ADSB`. A fresh
+setup uses Mode S and ADS-B on 1090 MHz. Press `u` for the
+[decoder list](#offline-aircraft-sources). Check the source, age and
+reception status before reading a contact as live.
+
+| From | Press | Result |
+| --- | --- | --- |
+| Aircraft list | Up/Down or click, then Enter | Open telemetry for the selected contact. |
+| Telemetry | Left/Right | Visit the previous or next contact in the filtered, sorted list. Up/Down scrolls the fields. Esc closes the panel. |
+| List or telemetry | `[` / `]`, `{` / `}`, `\` | [Rewind or return to live](#aircraft-map-and-rewind) while keeping the selection. |
+| List or telemetry | Space | Pause or resume reception. A cached field keeps ageing even when the picture stands still. |
+| Aircraft view | `?` | Read the controls at the current terminal width. `g` / `G` and `a` control gain. |
+| Aircraft view | `3` or Esc, `1` | Return to LIVE with `3` or Esc. Press `1` for the FM panorama. |
+
+The telemetry title reports pause, airband listening, stale data and
+decoder failure. Replay shows the age of the selected frame and which
+fields came from cache during a reception gap.
 
 Aircraft arrivals play **"Traffic, traffic"**; departures from the live list play
 **"Clear of conflict"**, using bundled synthesized voices and the existing
@@ -1539,14 +1597,19 @@ regional frequencies and the antenna.
 
 **Installation and startup**
 
-The default uses `readsb` on PATH. The other presets need local helpers.
-From the checkout, build once with Git, build-essential, CMake, pkg-config,
-libglib2.0-dev and zlib1g-dev available.
+For 1090 MHz put `readsb` on `PATH`. Build the other helpers once
+from a [checkout](#run-from-a-checkout) as the user who runs hog.
 
 ```sh
+sudo apt install git build-essential cmake pkg-config libglib2.0-dev zlib1g-dev
 python3 tools/build_aircraft.py
-.venv/bin/python -m hog --radio aiov2 --mode ADSB --aircraft-source vdl2
-.venv/bin/python -m hog --radio aiov2 --mode ADSB --aircraft-source all --aircraft-dwell 30
+```
+
+To hold VDL2, run `spectrumhog --radio aiov2 --mode ADSB --aircraft-source vdl2`.
+To scan with 30 seconds per preset, run
+
+```sh
+spectrumhog --radio aiov2 --mode ADSB --aircraft-source all --aircraft-dwell 30
 ```
 
 Only the explicit build fetches missing pinned sources from GitHub.
@@ -1702,11 +1765,13 @@ Names are saved labels, not identifications from received audio; assignments
 are not updated automatically. Wider panels show the published channel beside
 the carrier. For example, Tower's channel **123.255** tunes **123.250 MHz**.
 
-To keep your own list, copy the bundled file from the repository root:
+To keep your own list, copy the bundled file. The commands below use the
+installed package. From a checkout, use `hog/data/airband-channels.json`
+as the source instead. The `-n` flag leaves an existing list alone.
 
 ```sh
 mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/spectrumhog"
-cp -n hog/data/airband-channels.json \
+cp -n /usr/share/spectrumhog/hog/data/airband-channels.json \
     "${XDG_CONFIG_HOME:-$HOME/.config}/spectrumhog/airband-channels.json"
 ```
 
@@ -1716,10 +1781,10 @@ reload reports the error and retains the last good list. `r` still clears scan
 lockouts. To use a different file:
 
 ```sh
-/usr/bin/python3 -m hog --radio aiov2 --mode ADSB --airband-channels ./my-channels.json
+spectrumhog --radio aiov2 --mode ADSB --airband-channels ./my-channels.json
 ```
 
-The file format is:
+Use this format for the channel list.
 
 ```json
 {
@@ -1797,15 +1862,11 @@ scan mode; switching between activity and speech clears the displayed hits.
 Lockouts remain until cleared or the listening panel closes.
 
 Speech follow uses [`webrtcvad-wheels`](https://github.com/daanzu/py-webrtcvad-wheels),
-included in the [application menu environment](#python-environment-for-the-application-menu).
-From the checkout, start in aircraft mode with that interpreter.
-
-```sh
-.venv/bin/python -m hog --radio aiov2 --mode ADSB
-```
-
-Use that same environment to run hog. If the package is absent, `v` reports
-the missing dependency; ordinary listening and the `s` activity scan still
+included in the [packaged extras](#optional-python-dependencies) and the
+[checkout environment](#python-environment-for-the-application-menu).
+Run `spectrumhog --radio aiov2 --mode ADSB` or start the checkout with
+`.venv/bin/python -m hog --radio aiov2 --mode ADSB`. If WebRTC VAD is
+missing, `v` reports the problem. Listening and `s` activity scans still
 work. No speech is uploaded or transcribed.
 
 Each speech-scan window captures 100 ms instead of the activity scan's 41 ms.
@@ -1849,7 +1910,7 @@ uses the modulation detector state before these output delays. Speech follow
 instead counts silence from VAD decisions on the demodulated audio.
 
 ```
-/usr/bin/python3 -m hog --radio aiov2 --mode ADSB --airband 121.5 --squelch 8
+spectrumhog --radio aiov2 --mode ADSB --airband 121.5 --squelch 8
 ```
 
 ### Aircraft map and rewind
@@ -2118,7 +2179,7 @@ degrees. This also enables the map, range and bearing. Manual coordinates take
 precedence over GPS. For example, using an illustrative location:
 
 ```
-/usr/bin/python3 -m hog --radio aiov2 --mode ADSB --receiver-lat 50.06 --receiver-lon 19.94
+spectrumhog --radio aiov2 --mode ADSB --receiver-lat 50.06 --receiver-lon 19.94
 ```
 
 Both coordinates are required; zero and negative coordinates are valid.
@@ -2174,7 +2235,7 @@ when the aircraft leaves the live list and for every open sighting when hog
 exits:
 
 ```
-/usr/bin/python3 -m hog --radio aiov2 --mode ADSB --aircraft-log ~/sightings.jsonl
+spectrumhog --radio aiov2 --mode ADSB --aircraft-log ~/sightings.jsonl
 ```
 
 ```json
@@ -2219,7 +2280,7 @@ documents these analog channels:
 | 149.900 MHz | NFM | LPR ground coordination, U02 |
 
 ```
-/usr/bin/python3 -m hog --radio aiov2 --mode NFM --frequency 169.000 --squelch 8
+spectrumhog --radio aiov2 --mode NFM --frequency 169.000 --squelch 8
 ```
 
 Documented channel assignments do not establish current traffic or reception
@@ -2264,12 +2325,11 @@ capture and an INFO comment on the WAV; without a fix the files say the
 position is unavailable. `o` on this receiver is the fraction of bins at or
 above the noise floor + 8 dB over eight seconds, still in uncalibrated dBFS.
 
-The examples use the system Python so Debian's `python3-numpy` and
-`python3-serial` packages are available even when a shell virtual environment
-is active. AIO support additionally needs `librtlsdr0`; the native library is
-loaded only when selecting or detecting RTL-SDR. If the receiver is absent,
-check its power with the installed `aiov2_ctl` helper and enable it with
-`aiov2_ctl SDR on`. See the [AIO setup guide](https://hackergadgets.com/pages/hackergadgets-uconsole-rtl-sdr-lora-gps-rtc-usb-hub-all-in-one-extension-board-setup-guide).
+Hog loads `librtlsdr0` when detecting or selecting an RTL-SDR.
+If the board uses the manufacturer's `aiov2_ctl`, check its power state
+and use `aiov2_ctl SDR on` to power the receiver for the session.
+See the [AIO setup guide](https://hackergadgets.com/pages/hackergadgets-uconsole-rtl-sdr-lora-gps-rtc-usb-hub-all-in-one-extension-board-setup-guide).
+
 If opening it reports busy, close SDR++, `readsb`, or another program using
 the RTL-SDR before retrying.
 
@@ -2356,13 +2416,10 @@ vendor's SX1262 configuration. The daemon owns the SPI radio. Hog connects
 to its TCP client API at `127.0.0.1:4403`. The RTL-SDR can keep sweeping
 or playing audio throughout. [AIO board setup](https://hackergadgets.com/pages/hackergadgets-uconsole-rtl-sdr-lora-gps-rtc-usb-hub-all-in-one-extension-board-setup-guide)
 
-The [application menu environment](#python-environment-for-the-application-menu)
-includes the Meshtastic TCP client. To open the panel directly from the
-checkout, run the same Python as the menu entry.
-
-```sh
-.venv/bin/python -m hog --mesh
-```
+Install the [packaged client dependencies](#optional-python-dependencies)
+or use the [checkout environment](#python-environment-for-the-application-menu).
+Launch directly with `spectrumhog --mesh` or, from the checkout,
+`.venv/bin/python -m hog --mesh`.
 
 For a different TCP node, add `--mesh-endpoint HOST:PORT`. Press **c**
 to connect. **Tab** switches between the inbox and link details, where
@@ -2445,18 +2502,20 @@ For an over-the-air check, select a second radio in the directory, send it a
 DM and check for **Delivered**. Reply from that radio and open the incoming
 DM on the uConsole.
 
+[Back to the procedure index](#find-a-procedure)
+
 ## AIO v2 desktop power controls
 
 The optional Waybar button opens global module power controls independently of
 the terminal UI. It matches the uConsole's neutral dark panel and shows how many
 modules are powered on. Click **AIO** to switch SDR, GPS, LoRa or internal USB.
-**Save energy** remembers the current radio settings and turns off SDR, GPS and
-LoRa. **Restore radios** reinstates those settings, including after closing the
-menu. USB is controlled separately; unmount attached drives before turning it off.
+**Save energy** remembers the current radio settings and turns off SDR,
+GPS and LoRa. **Restore radios** brings those settings back even after
+the menu closes. **Unmount attached drives before turning USB off.**
 
-Install into the current user's existing Waybar configuration:
+Install into your existing Waybar configuration from the checkout.
 
-```
+```sh
 /usr/bin/python3 tools/install_aiov2_taskbar.py
 ```
 
@@ -2488,76 +2547,582 @@ test suite. Hidden GTK integration checks can also be run in a desktop session:
 HOG_DESKTOP_TESTS=1 /usr/bin/python3 -m unittest discover -s tests -p test_aio_power_ui.py
 ```
 
-## Badger 2040 W remote head
+## AC1200 Wi-Fi survey
 
-The trick to testing e-paper is to wait for the ink. We know because
-we once started the reunion test before the two machines had met.
-See [pairing and controls](#badge-installation) for the USB installer.
+[Switch radios](#switching-aio-c5-and-ac1200) · [Companion](#independent-wi-fi-companion) · [Standalone](#standalone-wi-fi-view) · [Snapshots](#ac1200-workspace)
 
-`--badge` serves a Pimoroni Badger 2040 W over Wi-Fi as a second head. The
-badge shows what hog draws for its 296x128 e-paper (the spectrum with a
-slow waterfall, the audio channel, the aircraft list and map, the Wi-Fi
-networks, the Bluetooth devices, a menu) and its five buttons tune, select
-and switch views; the terminal and the badge follow each other, because
-both drive the same session. The menu also selects a receiver directly
-and offers USB, LSB and CW audio when the session has an AIO receiver.
-A picture goes out every two seconds by default, at once after a badge
-button, and promptly after control changes at the uConsole. Its top row
-shows the badge's battery and the uConsole's beside the clock. The badge
-has no speaker: sound stays on the uConsole.
+A scan stayed beautifully quiet for three hours. We were about to
+recommend the neighbourhood to a friend when we saw the timestamp.
 
-The terminal has the badge's side of it. `F5` opens the badge panel: whether
-the badge is connected, asleep and when it is due back, or lost; its
-address, app, signal and battery; what hog's own network is doing, or why
-it is not on the air; and the badge's settings, which the panel also
-changes (`p` picture interval, `s` sleep between pictures, `w` white
-background, `r` a clean redraw). `b` there starts and stops the link, so a
-session started without `--badge` can serve the badge later and give the
-radio back afterwards. While the link runs, the header shows the badge
-beside the uConsole's battery (`BADGE 87%`, `BADGE USB`, `BADGE asleep`,
-or `BADGE --` when none is connected) wherever that costs no mode key its
-place, and a notice says when the badge connects, goes to sleep, is lost
-or does not come back from its sleep. The picture interval, the white
-background and the map range are kept in `~/.config/spectrumhog/badge.json`
-for later sessions.
+Start with `spectrumhog --list-wifi`. On the bench the
+[HackerGadgets AC1200](https://hackergadgets.com/products/ac1200-usb-c-wifi-card)
+reported USB `0e8d:7961` and driver `mt7921u`. This MT7921AUN card
+uses its stock Linux driver for the following jobs.
 
-The two need no access point of anyone else's. hog puts a small WPA2
-network of its own on the air, through NetworkManager, on a Wi-Fi radio of
-the uConsole that has no network. An idle AC1200 is that radio, so the one
-that holds the internet can keep it; a scan, the Wi-Fi receiver or Bluetooth
-borrows the card and the network comes back when the card is free. The badge
-joins with the name, password and fixed addresses the installer gave it over
-USB. The network ends with the link: when it is stopped in the badge panel,
-and with the hog process. `--badge-ap IFACE` names the radio, which then
-leaves its network for as long as the link runs; `--badge-ap off` starts
-none, for a badge that was also given a network both are on.
+| Job | How to start | What keeps running |
+| --- | --- | --- |
+| Refresh a list while listening | `W` then `r` on the AIO | The [companion](#independent-wi-fi-companion) scans with `iw`. The AIO stays tuned. |
+| Survey with just the card | `spectrumhog --radio ac1200` | A passive scan runs once in managed mode. Check the age or press `r` to scan again. |
+| Watch frames arrive | [Dedicated monitor](#standalone-wi-fi-view) or `F3` from an AIO or C5 session | The card needs an unassociated interface. Switching to it stops the tuned stream. |
 
-| When | Command |
+Raw I/Q requires a separate [experimental session](#ac1200-workspace).
+Keep the stock driver on a machine that has locked up.
+
+### Switching AIO, C5 and AC1200
+
+`F3` cycles the registered receivers from the main view; the feature menu
+also lists **Next receiver**. Each receiver remembers its mode, cursor,
+gain, bandwidth, spectrum settings and pause state. The current stream
+stops before the next receiver opens. Frequency entry (`f`) and band
+selection can also choose a receiver with matching coverage. With AIO and
+C5 connected, `f` → `5880` → Enter selects C5; `6` then opens video.
+`Esc` closes video before another main-view receiver switch. With the
+AC1200 attached, `F3` also reaches its live Wi-Fi and Bluetooth tables:
+monitor mode lasts only while that receiver is selected, and managed mode
+returns when you leave. Band key `2` walks the session's bands in turn; a
+2.4, 5 or 6 GHz landing on the AC1200 narrows its hop, and the next step
+can return to AIO or C5.
+
+`--radio` selects the initial receiver. `--port` alone starts on C5;
+`--radio aiov2 --port /dev/ttyACM0` starts on AIO and registers that C5
+even if it is temporarily disconnected. Automatic detection uses the
+Espressif USB identity, never an arbitrary serial port. If no AIO is
+present, C5 takes precedence over the standalone Wi-Fi view. An automatic
+launch with a C5-only frequency, band or mode starts on the detected C5.
+Discovered C5 routes resolve the Espressif port again when connecting, so a
+USB reconnect can change its tty name. An explicit `--port` stays fixed.
+An explicit AIO `--serial` or `--device` keeps automatic startup on that AIO
+while it is disconnected; an explicit `--port` or C5-only launch setting can
+still start C5 with the configured AIO registered for a later switch.
+`--demo` stays isolated from real receivers.
+
+The AC1200 survey companion can run beside AIO or C5, and the same card is
+also a switchable receiver behind `F3` (see
+[Independent Wi-Fi companion](#independent-wi-fi-companion)). Its
+experimental I/Q route is enabled only by an explicit `--radio mediatek`
+session with the required driver and exact interface. That session also
+registers detected AIO/C5 receivers; `--port` names a C5 explicitly. One
+tuned route acquires at a time: switching from AC1200 LoRa observation to
+C5 video pauses those LoRa observations and clears their old evidence.
+
+The host Bluetooth observer can keep receiving while C5 is selected. Its
+device list, dBm levels and packet count stay separate from the C5 BLE
+catcher's dBFS observations. Switching back selects the corresponding list.
+An AIO registered beside C5 also loads saved listening channels and prepares
+aircraft map data at startup, ready for a later receiver switch.
+Its receiver, listening-channel, GPS and aircraft-log options also apply when
+C5 or MediaTek starts first. In those sessions, `--serial` or `--device`
+registers an AIO route even while that receiver is disconnected; the other
+AIO options need a detected or explicitly selected AIO. Airband frequencies
+keep their precision regardless of which receiver starts first. For example:
+
+```sh
+spectrumhog --radio c5 --serial YOUR_SERIAL --ppm -2 \
+  --airband 126.525 --airband-channels /path/to/channels.json --no-gps
+```
+
+Returning to an AIO audio mode retries playback if its previous audio output
+failed. A restarted host Bluetooth scan discards unfinished advertisement
+fragments and expired devices before accepting reports from the new scan.
+During a continuous scan, an address returning after its observation expires
+also starts a fresh entry, without inheriting the old identity or fragments.
+
+The snapshot route detects **LoRa-like chirps and possible ELRS hopping**.
+Stock AC1200 Wi-Fi scans cannot detect ELRS, and this adapter has no
+implemented ELRS transmit path. ExpressLRS uses dedicated Semtech radio
+hardware ([ExpressLRS FAQ](https://www.expresslrs.org/faq/)); a Wi-Fi
+transmit function is not an ELRS transmitter. No binding or control packets
+are sent by this workspace.
+
+### Independent Wi-Fi companion
+
+With both devices connected, start `spectrumhog --radio aiov2`.
+The AC1200 waits for a request. Press `W` over the AIO display. Nothing
+in that list retunes the AIO.
+
+| Inside the Wi-Fi list | Action |
 | --- | --- |
-| Once, with the badge on USB | `tools/badger_install.py --run` |
-| Start hog's network on a free radio | `/usr/bin/python3 -m hog --badge` |
-| Start on `wlan0` now, offline while the link runs | `/usr/bin/python3 -m hog --badge --badge-ap wlan0` |
-| Start later with `F5`, then `b`. Press `b` again to release `wlan0`. | `/usr/bin/python3 -m hog --badge-ap wlan0` |
+| `r` | Request another scan with the saved scope. |
+| `S` | Set band, channel and dwell. Dwell controls monitor hopping. The stock driver times its own scans. |
+| `t` | Limit the scan to the selected network's channel. Press again to widen it. |
+| Enter, Esc | Read the network details, then return to the list. |
 
-[Badge installation](#badge-installation) covers installing the app, hog's
-network and the optional shared one, the firewall rule an inbound-filtered
-uConsole needs, the buttons, the sleep setting and troubleshooting.
+Outside the list, `S` in ADS-B opens aircraft statistics and `5` on
+the AIO selects NFM.
 
-**The badge link uses TCP and UDP port 47873.** It is unencrypted and
-unauthenticated beyond the network's password.
+To switch from a companion scan to live monitoring, let the scan finish
+and press Esc to close the network list. From the main view, press `F3`
+until the AC1200 is selected. The AIO stream stops, the companion releases
+the interface and the card enters monitor mode. The tables now fill with
+networks and stations across 2.4, 5 and 6 GHz (`t` holds a channel,
+`Tab` shows stations). Leaving that receiver, or quitting, restores
+managed mode and NetworkManager state. Spectrum and video remain the snapshot
+session's job. `--monitor` is only for a standalone AC1200 run that stays
+in monitor mode for the whole session.
 
-## Layout
+```sh
+spectrumhog
+spectrumhog --radio aiov2 --wifi-interface wlan1
+spectrumhog --radio aiov2 --mode FM --frequency 98.0 --survey
+spectrumhog --radio aiov2 --mode ADSB --survey-band 6
+spectrumhog --radio aiov2 --no-wifi  # AIO alone
+```
 
-| Path | Contents |
+Discovery runs at startup. `--wifi-interface` selects an exact companion
+and receiver, and `--survey` requests a startup scan and enables the
+companion even when temporarily absent; its worker retries without
+restarting the AIO. Wi-Fi errors and reconnects belong to the Wi-Fi status
+and leave the primary receiver running. Use `--no-wifi` to leave the card
+out of the session entirely. `--band` still selects the AIO panorama;
+`--survey-band` and `--survey-channel` control the companion independently.
+
+### Standalone Wi-Fi view
+
+```sh
+sudo apt install iw iproute2
+spectrumhog --list-wifi
+spectrumhog --radio ac1200
+spectrumhog --mode WIFI       # selects AC1200 even with AIO connected
+spectrumhog --radio ac1200 --wifi-interface wlan1
+spectrumhog --radio ac1200 --survey-band 5 --survey-channel 36
+spectrumhog --radio ac1200 --survey-band 6
+```
+
+`--radio ac1200` or `--mode WIFI` explicitly opens the standalone Wi-Fi
+view. With automatic selection, `--wifi-interface` and `--survey` add Wi-Fi
+to an available AIO; without an AIO they select the standalone AC1200.
+Use `--radio c5 --survey` for the legacy panorama-label workflow.
+
+Use the interface reported by `--list-wifi`; `wlan1` is the name on the
+validated uConsole, not a naming guarantee. Discovery checks USB identity and
+driver rather than taking the first wireless interface. On this machine,
+`wlan0` is the existing network connection and `wlan1` is the AC1200.
+The scanner does not change interface mode, disconnect a connection, stop
+NetworkManager or alter the regulatory domain. The selected interface must
+already be up and usable by its driver.
+
+A scan needs root or `CAP_NET_ADMIN`. Hog first tries `iw` as the current user;
+on a permission error it retries through `sudo -n iw`, which never asks for a
+password inside the TUI. If sudo authorization is missing, establish it in the
+shell with `sudo -v` before starting hog, or use your existing administrator
+policy for `iw`. Hog does not install a sudo rule or grant capabilities.
+
+The standalone AC1200 opens its Wi-Fi view and scans once. Each thing the
+view can do has one key, named once in the key bar: `r` scans again with
+the saved scope, `S` sets that scope (band, channel, dwell), `t` scans
+only the highlighted network's channel until `t` widens it again, Enter
+opens the highlighted row's details, `4` is the Bluetooth device list and
+`i` the interface and scan diagnostics. `5` is the Wi-Fi view's mode key:
+it comes back from Bluetooth (scanning once on the way) and orders nothing
+while the table is already shown. The table is the network list, so there
+is no separate list panel. The view is
+a table in the same style as the aircraft list: BSSID, frequency, channel,
+driver RSSI, advertised width, security, Wi-Fi generation and the station
+count the network reports (marked `*`), strongest first, with level bars on
+wide terminals and the width column in the spectrum views' 20/40/80/160
+colours. Up/Down, Page keys, Home/End, the wheel or a click select a row;
+the position in the list is shown on the rule under the column heading.
+Below the rows, when the terminal is tall enough, bars count the
+networks per 20 MHz channel in the selected network's band; they count decoded
+advertisements, not channel power. The list shows access points received
+during the last successful scan, with its age; a failed scan keeps those
+observations and reports the error. It is not a continuous RF trace.
+
+For the continuous version in a default AIO/C5 session, press `F3` until the
+AC1200 is selected: the companion releases the interface, the card enters
+monitor mode, and the same tables fill live. That open also starts the
+card's passive Bluetooth scan, and the scan keeps running after you leave,
+because an idle controller is reset by Linux after about two minutes and
+the reset drops the USB device. A session that never selects the card
+sends the controller nothing. Leaving the receiver restores managed mode. A standalone session that stays in monitor mode for the whole
+run still uses `--radio ac1200 --monitor`. Either path hops the enabled
+2.4, 5 and 6 GHz channels (80 MHz blocks where they exist, about 15 ms per
+retune); `t` holds the selected channel as the control frequency inside
+its block, `Tab` moves through networks, stations and handshakes (the
+first row names the three and highlights the one shown), and Enter shows
+each sender's two antenna-chain levels and last PHY. There is no scan key
+here, because the table listens all the time. The interface must be unassociated; hog
+refuses an associated one, takes NetworkManager off the card, and restores
+managed mode and NetworkManager state when the monitor ends. The frame
+reader stops before that restore. Nothing is transmitted. This is the stock driver's frame
+capture, so stations no longer need the snapshot session; spectrum and
+video still do.
+
+The live monitor also reads what the driver measures beside the frames.
+After each dwell it takes the chip's receiver-busy counter and shows the
+share for the selected network's tuning (`channel 1.3 % busy`), in the
+network's details and, for the busiest tunings, in the radio panel (`i`).
+The counter follows real airtime, including transmissions the receiver
+cannot decode, on 5 and 6 GHz; it does not run on 2.4 GHz, where nothing
+is shown. The radio panel also has the chip temperature and how many
+delivered frames failed their checksum. A beacon's reduced neighbor report
+is listed as the 6 GHz (or other) access points it points to, the networks
+a beacon carries for others (multiple BSSID) get rows of their own, and a
+drone sending Remote ID in Wi-Fi NAN frames appears under `Tab` as a
+station marked Remote ID. One caveat is worth keeping in mind. There is an unconfirmed report says this chip radiates a short burst when
+it retunes in monitor mode, and holding a channel with `t` avoids retunes.
+
+#### Channel activity
+
+While the card listens, the lower part of the Wi-Fi view is its activity by
+channel, laid out like a spectrum view. One bar per 20 MHz channel of the
+highlighted row's band shows the frames decoded there per second of
+listening, on a logarithmic scale that tops out at 1000 frames a second
+(ten beacons a second from one quiet network is a third of the way up).
+Under the bars a waterfall keeps one row a second, newest on top, in the
+same colours as the spectrum waterfall, with ages in the left margin. The
+rule above the bars names the band and, for the highlighted row's channel,
+its current rate and the chip's busy share. The lit band behind the channel
+numbers marks the channels being listened to at this moment, so the hop is
+visible as it moves; a hold keeps it still.
+
+The rate is frames divided by listening time, both counted per channel, so
+it does not depend on how the hop divides its time. A frame is counted on
+its network's channel when it was sent by or to a listed network or one of
+its stations on a channel the tuning listens on; any other frame, and every
+2.4 GHz frame, is counted where the receiver was tuned. Frames decoded
+while the hop is paused are not measured, and the history starts again
+after another view or receiver was shown. This is decoded traffic and
+not channel power: a channel that was listened to and gave nothing is drawn
+faintly, and one the hop has stopped visiting (during a hold, or after the
+scope was narrowed) goes blank instead of keeping an old value. A scan-only
+session has no frames to count; there the bars are networks per channel
+and there is no waterfall.
+
+The band selector includes 2.4, 5 and 6 GHz. Channel numbers need a band:
+`--survey-band 6 --survey-channel 1` means 5955 MHz, while 2.4 GHz channel 1
+means 2412 MHz. Available frequencies come from the driver and current
+regulatory settings. A request for a disabled or unavailable channel fails
+with an explanation; hog does not enable it. Empty results mean no access
+points were observed in that scan's scope.
+
+`--survey-dwell` sets 20-1500 ms per tuning for the live monitor's hop
+(default 120 ms). A scan does not use it: this driver sends its firmware no
+dwell at all. A one-channel scan takes about 0.2 s whatever is asked, and
+the 27 enabled 5 GHz channels took 1.8 s. The scan's scope line reports
+how long the scan took. A busy scanner
+gets a bounded retry, then a visible error. Closing hog cancels its waiting
+process; a scan already handed to the kernel may finish naturally.
+
+RSSI is the driver's received level for Wi-Fi frames, and width comes from
+access-point advertisements. Neither is a calibrated spectrum measurement.
+The scan backend provides no raw I/Q, FFTs or occupancy measurements, so
+spectrum and video sync need the
+[workspace session](#ac1200-workspace); stations come from that session
+or from `--monitor` above. Use the AIO v2 for its supported
+spectrum/audio bands.
+
+### AC1200 workspace
+
+**Experimental driver and firmware.** Two uConsole lockups occurred
+during work involving live driver swaps. The cause is unknown. If the
+machine has frozen or a swap was interrupted, keep the stock driver.
+Use `spectrumhog --radio ac1200`. Read
+[Snapshot build and rollback](#snapshot-build-and-rollback) before any
+experiment. A host marked `stock-only` blocks session start and run.
+
+On a separate test setup with a prepared build, the session tool
+runs hog as the calling user. Substitute the verified adapter for
+`IFACE`. The first example uses the default command. The second names
+the program and requests LIVE at 5500 MHz.
+
+```sh
+sudo tools/mediatek_session.py run --interface IFACE --build /path/to/mtk79-build
+sudo tools/mediatek_session.py run --interface IFACE --build /path/to/mtk79-build \
+    -- /usr/bin/python3 -m hog --radio mediatek --wifi-interface IFACE --frequency 5500
+```
+
+On normal exit the helper attempts to restore the saved firmware,
+distribution modules, managed mode, NetworkManager and Bluetooth.
+Check `tools/mediatek_session.py status` afterwards. A crash can
+interrupt restoration.
+
+This path refuses the stock driver before opening an I/Q node. Its initial
+code range is 5035–5965 MHz on a 5 MHz grid, with 80,003,200 samples/s,
+uncalibrated 14-bit levels and gaps between snapshots. This is an experimental
+code range, not validated board coverage. The panorama stitches fifteen 60 MHz
+tiles, one snapshot each, from 5035 to 5935 MHz; LIVE shows one snapshot and
+flags the 20 MHz Wi-Fi channels it contains. The default `c` save is one
+frozen snapshot (8192 samples, about 102 microseconds) as `captures/*.cs16`
+with SigMF metadata. There is no continuous recording or manual gain.
+The controls below also cover 2.4 GHz, Wi-Fi, Bluetooth and video.
+
+With an AIO v2 detected, or named with
+`--device` or `--serial`, the explicit session registers both receivers:
+frequency entry and the band keys (`1`, `2`) select the receiver, and the
+previous one stops before the next starts. Automatic launches never register
+the MediaTek route; Wi-Fi scan coverage and the presence of an I/Q device
+node do not admit it either.
+
+`--build` points to a built tree. For a copy that survives a reboot,
+`tools/mediatek_snapshot.py keep --source <tree>` saves the build in
+`~/.local/share/spectrumhog/mediatek-build/<kernel release>/`.
+Startup takes about six seconds, or about twenty when Bluetooth resets.
+After forty seconds of waiting for Bluetooth, the helper gives up and
+attempts rollback. The driver patch in this
+repository provides snapshot ABI 2; an older build (ABI 1) still gives the
+5 GHz views and says which views need the rebuild. The keys follow the C5
+layout:
+
+| Key | View | What it shows |
+| --- | --- | --- |
+| `1` | 2.4 GHz panorama | 2402 to 2482 MHz from two captures, with Wi-Fi channel flags, the BLE advertising channels and labels of the networks heard |
+| `2` | next band | the 5 GHz panorama, then the AIO v2 bands when that receiver is present |
+| `3` | live | one 80 MHz capture at the cursor, about four per second on 2.4 GHz and five on 5 GHz |
+| `4` | Bluetooth | advertisers heard by the card's own controller |
+| `5` | Wi-Fi | networks and, with `Tab`, stations, from frames received on the hopped control channel |
+| `6` | video | 5.8 GHz preset scan for line sync, then one carrier's evidence |
+
+**Spectrum lanes and resolution.** Press uppercase `L` in LIVE or panorama
+to switch the displayed I/Q lane. The status bar shows `L0` or `L1`. Changing
+lanes clears the old traces, peak hold history and trigger. The lanes can
+give very different levels. Neither one comes with a calibrated antenna
+label. Video keeps using lane 0.
+
+In LIVE, `n` cycles the FFT size and `v` changes the number of averages.
+Read `L1 8192x4` as four 8192-point FFTs on lane 1, all from one snapshot.
+Increasing the FFT size cuts the average count when necessary. ABI 1 stops
+at 8192 points. With ABI 2 and a 256 KiB ring, the largest FFT is 32768
+points, giving about 2.44 kHz between bins at 80.0032 MS/s. A longer ring
+can slow the update rate. Gaps remain between captures.
+
+**Save I/Q.** Press `c` to review one fresh snapshot. Each review starts
+with 8192 samples at 80 MHz width. If you pressed `L` just before `c`,
+the preview follows the spectrum lane as the switch completes. Press
+lowercase `l` to choose a lane for this save. Enter takes the snapshot
+with the settings last shown. Esc cancels.
+
+| Key | Choice |
 | --- | --- |
-| `firmware/` | ESP-IDF project for the ESP32-C5, derived from [ESPsoup firmware](https://github.com/pit711/espsoup-firmware) and [ESP-SDR](https://github.com/ESPARGOS/esp-sdr) (GPL-3.0), reduced to the C5 target, plus SPECTRUMHOG additions in `firmware/main/hog/`. |
-| `hog/` | The uConsole terminal UI, AC1200 Linux Wi-Fi and AIO v2 RTL-SDR backends, plus the C5 serial client (Python 3, pyserial, numpy). |
-| `badger/` | The MicroPython app for a Pimoroni Badger 2040 W used as a second, e-paper head, and its icon. |
-| `tools/` | Bench scripts, capture helpers, the offline UI audit (`ui_audit.py`), the badge installer and link probe (`badger_install.py`, `badge_probe.py`), the logo's picture files (`make_logo.py`) and the optional AIO v2 desktop power controls. |
-| `docs/` | This manual, its terminal screenshots and the transparent project logo. |
-| `wiki/` | The [field guide](../wiki/Home.md) for a first session. |
+| `l` (lowercase L) | Lane 0, lane 1 or both from the same trigger |
+| `n` (ABI 2) | 8192 or 32768 complex samples per lane |
+| `b` (ABI 2) | 80, 40 or 20 MHz channel width at the same centre |
+
+At 80 MHz the sample rate is 80.0032 MS/s per lane. At 40 and 20 MHz the
+rate is 40.0016 MS/s, giving up to 819.2 microseconds per trigger. The
+panel shows the rate and duration before the save. Keep the SigMF metadata
+beside the signed little-endian CS16 file. A paired file has
+[`core:num_channels`](https://sigmf.org/#num_channels) set to 2 with
+`I0 Q0 I1 Q1` for each instant. Choose one lane for software that expects
+one I/Q stream. Levels have 14 valid bits per component.
+
+**Wi-Fi.** The engine hops the 2.4 and 5 GHz control channels (120 ms each by
+default; `S` sets band, channel and dwell) while a reader takes frames from
+the monitor interface through `dumpcap` (unprivileged where it has file
+capabilities, as in Debian's `wireshark` group) or `sudo -n tcpdump`. The
+table lists each network with security, Wi-Fi generation and the number of
+stations seen with it; the two rows under the table describe the highlighted
+network. `Tab` switches to the stations: address, level, network, frames,
+vendor, the furthest EAPOL exchange heard and the names a station probed for. A station whose level is `--` was
+only addressed by its network and never heard itself. `Enter` opens
+everything decoded about the highlighted row, including a network's
+stations. `t` holds the hop on the highlighted row's channel, which is how
+one network's stations fill in quickly; `t` again resumes the scope that was
+hopping. A station is listed with a network once it exchanges frames with
+it; a probe response alone is not membership. From a spectrum view `W`
+lists the networks and `Enter` tunes to one; a 2.4 GHz channel beyond the
+capture centres (1, 2, 12 to 14) is shown from the nearest centre.
+A 5 GHz channel is tuned as its 80 MHz block with that channel as
+the control subchannel, so 20, 40 and 80 MHz frames can all be received.
+Under the table, [channel activity](#channel-activity) shows the frames
+decoded per second of listening on each channel, with a waterfall of the
+last minutes.
+Frames with a failed checksum are never used, payloads are never inspected,
+and 6 GHz is outside this driver's tuning plan (the stock-driver survey
+covers it).
+
+**Bluetooth.** A passive LE scan on the card's own controller starts with
+the session (a scan-only stock driver waits until `4` opens; a stock
+monitor listen starts the scan with the listen), and the list keeps
+filling while other views are open.
+The scan runs in `hog/hci_helper.py`, a standard-library relay started with
+`sudo -n python3 -I`; it sets passive scan parameters (extended scanning on
+1M and Coded PHY where the controller has it), copies report events to hog
+and switches the scan off when hog exits. Nothing is paired, connected or
+asked: only advertisements are listed, so the two ends of a connection are
+not visible, and a phone's private address changes every few minutes.
+`Enter` shows the decoded advertisement; `r` restarts the scan after an
+error. `--bluetooth hciN` names another controller and `--bluetooth off`
+disables the scan; another controller is never taken implicitly. The same
+view works on the stock driver (`--radio ac1200`). On a controller whose
+host was already scanning (for its paired devices), the relay takes the scan
+over and leaves a host-style scan running when it exits.
+
+The card's controller has a habit worth knowing: left idle for about two
+minutes it stops answering commands, and Linux recovers it by resetting the
+whole USB device, Wi-Fi included. The relay waits for the controller to
+return and asks again (about six seconds on the stock driver). A snapshot
+session cannot afford that reset, which is why its scan starts at once and
+keeps the controller busy; with `--bluetooth off` nothing is sent to it.
+The controller has also gone silent right after the session bound it, so
+the session tool waits until it answers before it sets the receiver up:
+those resets then cost seconds at the start instead of the session. And
+once, the reports stopped half a minute into a scan. The relay sends the
+controller nothing after its scan is up, since a command to a silent
+controller is what triggers the reset; after 20 s without a report the
+view reads `QUIET <n> s` instead of `LISTENING`. If devices are near, the
+scan has stopped, and ending the session and starting it again is the way
+to get it back. A place with no advertisers reads the same.
+
+**Video.** `6` opens scanning: five tunings hold all 39 presets, and every
+preset whose band rises above the noise is demodulated and searched for
+horizontal sync pulses of the right width with blanking on both sides. Two
+pulses one line apart give the standard (64.000 us PAL, 63.556 us NTSC); a
+carrier is reported after three agreeing captures of the last eight. The
+view then watches that carrier: captures with sync, measured line period,
+sync-tip and blanking offsets, band level, and the lines sampled, newest
+last. It is not a picture. A capture lasts 410 microseconds (six lines) and
+carries no usable capture time, so a line's position in the frame is
+unknown; the transport cannot stream continuously over USB 2.0. `s` scans
+again, `n` finds the next carrier upwards from the one being watched (and
+wraps), the arrows choose presets and single megahertz, `f` enters any
+frequency from 5040 to 5960 MHz.
+
+**ELRS-like links.** Every 2.4 GHz capture is tested for LoRa chirps at the
+ELRS bandwidth (812.5 kHz, spreading factors 5 to 9): a narrow signal that
+turns into steady tones when the expected frequency ramp is removed. The
+title shows `LoRa SF6 chirps x3` for chirps, and `ELRS? LoRa SF6 hopping
+12/80 ch (250 Hz mode fits)` once chirps were seen on four or more of the 80
+ELRS 2.4 GHz channels within 30 seconds. The count is how much of the hop
+plan was observed, so it doubles as control-link evidence: a link that keeps
+running eventually visits all 80 channels, while a few channels is a fixed
+link, a short capture, or a reduced hop set such as a bind session, and the
+three are not told apart here. The spreading factor fixes the ExpressLRS
+packet rate when it maps to one (SF5 500 Hz, SF6 250 Hz, SF7 150 Hz, SF8 50
+Hz); the chirp and its spreading factor are measured, while that the link is
+ELRS, binding, or controlling anything is inference. Nothing is demodulated,
+no bind phrase or control channel is recovered, and ELRS's FLRC modes are
+not LoRa and are not detected. On 868 MHz the AIO v2's `LoRa/ELRS?` label
+still applies.
+
+**Remote ID.** ASTM F3411 broadcasts are decoded where they appear: in
+Bluetooth advertisements (rows marked `RID`) and in Wi-Fi beacons. The
+details show the identifier, aircraft type, status, position, height and
+operator fields the sender broadcasts; nothing authenticates them.
 
 [Back to the procedure index](#find-a-procedure)
+
+## Snapshot build and rollback
+
+Use stock Wi-Fi for [ordinary surveys and monitoring](#standalone-wi-fi-view).
+The experimental AC1200 path is for short I/Q snapshots. It temporarily
+replaces modules and firmware. Do not use the interface carrying your
+session or a card sharing those modules with another active device.
+
+**After a freeze or an interrupted driver change**, leave the adapter on
+the stock driver. Check `tools/mediatek_session.py status` before attempting
+another session. Two uConsole lockups occurred during testing that included
+live driver replacements. The cause was not established. A
+`/var/lib/spectrumhog/mediatek-session/stock-only` marker on the host blocks
+`start` and `run` before either can change firmware, drivers or networking.
+It leaves `status` and `stop` available. Use `--radio ac1200` for stock Wi-Fi.
+
+A `pending_update` means the session directory contains a `state.json.tmp`
+from a write in progress or an interruption. A previous `restored` record
+alone cannot verify the newer attempt. Preserve both records, check the
+firmware against the saved original and check the loaded driver and interface
+mode. Do not retry the swap on an unstable host. A new start refuses to
+overwrite that evidence.
+
+The driver patch is pinned to
+[Mtk79ICAP 358cd7f](https://github.com/MtkWifiRev/Mtk79ICAP/tree/358cd7fbd359f07c1db86c8ff9022c9658b46816).
+It adds an idle-open session and explicit one-shot RAW80 capture. Preparation,
+preflight, build, and backup commands below do not install firmware, change
+interfaces, or load modules.
+
+### Prepare exact inputs
+
+Use a clean checkout at the pinned revision and an empty output directory:
+
+```sh
+git clone https://github.com/MtkWifiRev/Mtk79ICAP.git /tmp/mtk79-source
+git -C /tmp/mtk79-source checkout --detach 358cd7fbd359f07c1db86c8ff9022c9658b46816
+```
+
+The firmware input must have SHA-256
+`b94217a951518a9c14095765f367bc5dd7698f2dc033941d6f18fc2ebd6a2ab9`.
+A matching date string is insufficient. The pinned file is available from
+[linux-firmware commit ced02591](https://gitlab.com/kernel-firmware/linux-firmware/-/blob/ced02591a80209ece29604db57ee87126293a3f0/mediatek/WIFI_RAM_CODE_MT7961_1.bin).
+Download it separately from the installed file:
+
+```sh
+curl -fL -o /tmp/mt7961-stock.bin \
+  https://gitlab.com/kernel-firmware/linux-firmware/-/raw/ced02591a80209ece29604db57ee87126293a3f0/mediatek/WIFI_RAM_CODE_MT7961_1.bin
+python3 tools/mediatek_snapshot.py prepare \
+  --source /tmp/mtk79-source --output /tmp/mtk79-build \
+  --firmware-input /tmp/mt7961-stock.bin
+```
+
+Preparation verifies the source commit, applies only this repository's patch,
+and invokes the pinned firmware patcher after checking the decompressed input.
+It verifies the resulting firmware SHA-256 is
+`df3c6bcc256458953e64a38858c833a4a794e042c175dcce920850f407aab1f3`.
+Neither stock nor patched firmware is included in this repository.
+
+Match the compiler to your kernel's GCC major version. Substitute the
+actual adapter name for `wlan1` and the compiler path for this example.
+
+```sh
+python3 tools/mediatek_snapshot.py preflight --interface wlan1 \
+  --firmware-input /tmp/mt7961-stock.bin --cc /path/to/gcc-14
+python3 tools/mediatek_snapshot.py build --source /tmp/mtk79-build \
+  --cc /path/to/gcc-14 --jobs 2
+```
+
+`--interface` must be the exact identified adapter. Preflight follows its
+sysfs USB parents and requires `0e8d:7961` and `mt7921u`; interface and PHY
+numbers are never assumed stable. A successful preflight means inputs are
+ready for a build, not that the driver or hardware is validated.
+
+A build staged on a temporary filesystem is gone after a reboot. Keep what a
+session loads, 1.6 MB of the tree, in the user's data directory:
+
+```sh
+python3 tools/mediatek_snapshot.py keep --source /tmp/mtk79-build
+```
+
+`keep` checks the tree against the pinned commit and patch, the patched
+firmware against its SHA-256, and that all seven modules name one kernel
+release in their `vermagic`. It then copies the modules and the firmware to
+`~/.local/share/spectrumhog/mediatek-build/<kernel release>/` (or `--output`)
+with a `manifest.json` of their hashes, verifying each copy, and refuses to
+overwrite an existing copy without `--replace`. Nothing is installed. The
+session tool takes that directory as `--build`, and the desktop shortcut
+looks there first.
+
+### Preserve the installed system
+
+Before any live replacement, save the existing firmware variants and all
+seven module files, with hashes and original paths. Preflight and backup
+include the firmware loader's custom path, `updates/KERNEL`, `updates`,
+`KERNEL` and ordinary firmware paths, in that order. A higher-priority file
+can override the ordinary file even when the latter has the correct hash:
+
+```sh
+python3 tools/mediatek_snapshot.py backup --interface wlan1 \
+  --output "$HOME/mt7921-backup-$(date +%Y%m%d-%H%M%S)"
+```
+
+Keep the manifest and original files together. Use the
+[session wrapper](#independent-wi-fi-companion) with the verified build.
+After it exits, compare the effective firmware and module paths and hashes
+with your backup. Check managed mode, NetworkManager ownership and the
+Bluetooth function. If the session is interrupted, including by a reboot,
+check `tools/mediatek_session.py status`. For an unfinished session,
+run `sudo tools/mediatek_session.py stop` to restore the saved files and
+driver state. Check status again before retrying. The wrapper loads
+modules directly from the build directory.
+
+[Back to the procedure index](#find-a-procedure)
+
+## C5 receiver limits
+
+The ESP32-C5 receiver locks from about 2130 to 2730 MHz and 4790 to 5990 MHz.
+Nothing below 2.1 GHz is receivable (no ADS-B, GNSS, 433/868 MHz). Raw I/Q
+comes in bursts of up to 32,704 samples; the continuous spectrum engine covers
+about 90 to 96 % of the signal. It is receive only. Gain is an uncalibrated
+PHY table index, so levels are relative, not dBm. The stock XIAO antenna is a
+2.4 GHz part; use a dual-band antenna on the U.FL connector for 5 GHz work.
 
 ## Building the firmware
 
@@ -2684,558 +3249,6 @@ UndefinedBehaviorSanitizer. Install Node.js for the VFM/GFSK vector checks.
 
 [Back to the procedure index](#find-a-procedure)
 
-## Running the UI
-
-[Themes](#colour-themes) · [Menu and search](#feature-menu-and-search) · [Sarge](#sgt-warhog) · [Status bars](#reading-the-header-and-status-bars) · [Help](#moving-around-help) · [Waterfall](#reading-the-spectrum-and-waterfall)
-
-```sh
-python3 -m hog                          # prefer AIO v2, then C5, then AC1200
-python3 -m hog --radio ac1200           # standalone Wi-Fi survey
-python3 -m hog --radio c5 --survey      # Wi-Fi survey at start (network labels)
-python3 -m hog --radio c5 --survey --survey-band 5 --survey-channel 36 --survey-dwell 250
-python3 -m hog --radio c5 --band 5      # 5150 to 5910 MHz, cursor in that span
-python3 -m hog --radio c5 --band 5lo    # 5150 to 5350 MHz
-python3 -m hog --radio c5 --band 5hi    # 5470 to 5910 MHz
-python3 -m hog --demo                   # synthetic signals, no hardware
-```
-
-Use Python 3.11 or later with [pyserial and NumPy](#quick-start).
-Hog uses truecolour where available and falls back to 256 colours.
-If a receiver is absent or stops answering, hog reports the failure and
-retries the selected type.
-The spectrum receivers restore their gain and bandwidth after reconnect.
-A command the C5 firmware rejects is shown and does not reconnect.
-
-The three-eyed pig sits above the name at startup. A terminal with sixel
-graphics (Foot on the uConsole) draws the picture with smooth edges.
-Other terminals draw six pixels per cell with sextant characters. The
-pig starts in the text colour of the selected theme.
-The mark takes 8 to 14 rows. With fewer than 21 rows, the pig sits this
-one out. Below 55 columns the name switches to a single line. The first
-key ends the start screen and runs its command.
-
-Press `F4` for About. A wave of colour travels round the pig's contours
-and through the third eye every four seconds. Grayscale does it in shades
-of grey. The panel also shows the version, `0ct0/0ct0sec.github.com`, the
-session's receivers, the theme and the licence. At 40×12 you get the text
-alone. Use the arrows to scroll and Esc to close.
-
-The mark is the project's logo, kept as its pixels in
-`hog/data/logo.png`: two tones, the ground and the hog
-([NOTICE](../NOTICE) records where it came from). `hog/logo.py` draws every
-size from those pixels, and the Badger 2040 W shows the same hog on its
-start screen, in its menu's About page and as its launcher icon.
-`tools/make_logo.py --from IMAGE` accepts ink on a transparent background
-or a light drawing on a dark one. Importing needs `python3-pil`. Without
-arguments the tool redraws the badge icon, its start screen and the
-[transparent logo](logo.svg) in the README and field guide. It traces the
-pixel edges once for both page colours. Light pages get dark ink and dark
-pages get cream.
-
-### Colour themes
-
-| Theme | Look |
-| --- | --- |
-| WarHog (`warhog`, the default) | Dark teal panels, a cream trace, coral selections and a blue-to-salmon waterfall with yellow at the top |
-| DOS cyan (`dos-cyan`) | The EGA cyan of DOS menus on a dark teal screen, with a black-on-cyan status bar and selection, cyan frames and dimmed accents |
-| Neon (`neon`) | Saturated cyan, magenta, lime and yellow on near-black |
-| Grayscale (`grayscale`) | No hue. Near-black ground, light grey text, and black on light grey for the status bar, selection and cursor. Alerts are white and warnings the step under them. Altitude bands and map features stay separate greys; the legend still names the bands |
-
-F9 switches themes from any view, panel or frequency entry. The display
-repaints while reception continues. Look for F9, Ctrl-L and F10 in the
-keyboard help. These global keys stay out of the feature menu.
-
-F9 saves your choice for the next session in `~/.config/spectrumhog/theme`
-or under `$XDG_CONFIG_HOME` when it holds an absolute path. `--theme NAME`
-sets the starting palette for one run. Pressing F9 still saves the new
-choice, even in the demo.
-
-In DOS cyan and Neon, warnings stay orange and alerts stay red. The cursor
-and selected aircraft stay yellow. The altitude bands keep their hues. Grayscale
-keeps those roles and drops the hues. Flat spectrum columns use the theme's
-waterfall scale as a heatmap, as described under spectrum views.
-
-### Feature menu and search
-
-![Spectrum menu with Live spectrum active and selected, and F7 Find in the corner](warhog-menu.png)
-
-**Selected and active.** In this frame `>` and `*` are on the same row.
-Tap Down once. Selection moves to Signals, LIVE keeps running and the
-two witnesses finally tell different stories.
-
-Press `/` or F2 to open the feature menu. The first visit starts on the
-current workflow. Left/Right and Tab/Shift-Tab change groups. You can also
-click a group in the left column or, on a small screen, use the arrows
-beside its name. The menu remembers the last group and keeps your place in
-each list while you browse.
-
-Up/Down or a click moves `>` to an action. The `*` stays with the current
-mode or enabled setting. Read the explanation below the list and press
-Enter to run the selection. Shortcuts and aliases work within the displayed
-group. Where the menu needs a key for navigation, the row shows Enter.
-For example, `q` closes the menu. To quit from the menu, select Quit and
-press Enter, or use F10.
-
-Press F7 in the main view or menu to search all available groups. You can
-also click **F7 Find** in the menu's top border. Try `gain`, `log` or `F6`.
-Search matches the beginnings of words in action names, descriptions and
-groups. Try `freq` for frequency,
-`iq` for I/Q capture or `adsb` for ADS-B on the AIO. Both `wifi` and
-`wi fi` find Wi-Fi. You can use `ble` or `bluetooth` on either the C5 or
-the AC1200.
-Words ignore case. A one-letter shortcut keeps its case, so
-`g` and `G` put different gain controls first. Up/Down selects a result.
-The last column shows the shortcut to use back in the main view.
-On a narrow screen the selected group sits beside your query.
-Press Enter to run the selection. While searching, `q` and `h` are letters. Use F1 for help,
-Backspace to correct a letter, Ctrl-U to clear the query and Esc to return.
-You can also paste one line of up to 64 ASCII characters.
-
-| Group | Features |
-| --- | --- |
-| Spectrum | Panoramas, live spectrum, signal candidates and AIO v2 span occupancy |
-| Wi-Fi | AC1200: run/configure a passive survey and inspect networks; with `--monitor`, listen continuously and inspect stations. C5: also compare FFT-derived channel occupancy |
-| Decoders | BLE and analog video on supported receivers, DATA and TETRA on AIO v2 |
-| Audio (AIO) | FM, AM, NFM, USB, LSB and CW listening, volume, mute, station seek and voice squelch |
-| Aircraft (AIO) | ADS-B, airband listening, telemetry, sorting/filtering, map and history |
-| Receiver | Frequency, gain, acquisition settings for the current mode, and radio diagnostics |
-| Display | Spectrum style, peak hold, labels and dB range |
-| Session | Pause or resume, capture I/Q, read the event log, About (F4), Badger badge (F5), Meshtastic messages (F6), ELRS bench setup (F8), help and quit |
-
-You see the groups and actions available for the current receiver and view.
-Browsing the menu sends no receiver commands.
-
-### Sgt. Warhog
-
-Press uppercase **`O`** in a main view, or press F7 and find `pet`.
-[Sarge](https://github.com/0ct0sec/SGTWARHOG) has moved into a square
-window on the uConsole. He's brought all eight outfits and one biscuit.
-
-![Sarge inspecting a synthetic 2445.320 MHz peak in the C5 LIVE view, with care controls below](warhog-sarge.png)
-
-He calls in for eight seconds, first after 25–45 seconds and then at
-intervals of two to four minutes after he leaves. He waits for six
-seconds without input and stays out of panels, frequency entry, notices,
-pause, LIVE triggers, recording and aircraft replay. Click his window or
-press `O` to stay for care. Esc dismisses a visit. Other keys go straight
-to the receiver, so Space still pauses it. Press **`v`** in care to turn
-visits off or back on. You can always call him with `O`.
-
-He reads the current view. An FM station can supply its name, a packet
-decoder can count reports and LIVE can latch a trigger. The pig gets a
-line about it. His comments are snapshots. For measurements, read the
-instrument. He gets no say in tuning, logging or audio.
-
-| In care | What happens |
-| --- | --- |
-| `f` / `n` | Feed him to fill chow or put him down for a nap to fill energy. |
-| `p` then `1`, `2` or `3` | Hunt a truffle. Follow his left or right hint on a miss. Press `p` again to cancel. A hunt needs two energy. A find costs one, fills spirit and banks a truffle if the tin has room. At full spirit you practise for free. |
-| `s` | Spend one of up to three truffles to restore up to two chow and one energy. |
-| `e` or click the picture | Scratch an ear. Spirit comes up to three even when energy is empty. |
-| Space | Poke him. He counts. |
-| `t` | Cycle the tricks he knows. Bond 3 earns a salute, 10 a tail chase and 25 the moonwalk. |
-| `l` | Cycle Classic, Rose, Ice, Gold, Fedora, Hype, Star Crown and Ascended. The whole wardrobe is open here. |
-| `?` / Esc | Show all controls or leave care. Reception continues behind the window. |
-
-At 40×12 read `F J E T B` as food, joy, energy, truffles and bond.
-Chow, spirit and energy lose one bar every 8, 12 and 16 minutes
-respectively **while his window is visible**. Tending a need at two bars
-or below earns bond. Ear scratches are free. Close the window for a week
-and he'll be exactly as hungry as you left him.
-
-Interactive launches, including the demo, share care, look and visits in
-`$XDG_CONFIG_HOME/spectrumhog/sarge.json` (normally
-`~/.config/spectrumhog/sarge.json`). Screen dumps never load or write it.
-If you see `Care in RAM only`, check the file and directory permissions.
-A malformed record stays untouched.
-
-### Reading the header and status bars
-
-The top bar puts the active workflow first and highlights it when space
-allows. The main view keeps the menu, help, quit and cursor frequency
-visible at every supported size. Spare space goes to **F7 Find**. Click
-Menu, Find or Help to open it. Click a workflow such as Audio to browse
-its controls without switching modes. Quit stays on the keyboard.
-
-The upper bar also shows the host battery percentage, instantaneous battery
-power in watts and a local 24-hour clock. `CHG` marks power flowing into the
-battery; discharging watts measure battery draw, not the receiver alone. `FULL`
-and `IDLE` mark a full battery and a battery that is not charging. `?` marks an
-unknown charge state, and `--` marks unavailable readings. Charging watts do
-not measure total device consumption from the charger. Readings come from the
-first internal Linux battery by name and refresh every five seconds, including
-while reception is paused or disconnected. On narrow terminals, watts, then
-the battery readout, then the clock yield to the current workflow, essential
-shortcuts and frequency.
-When the header shows **Help**, click it for the panel's controls. Click
-**Back** to return from help with your selection or search intact.
-Use Esc on the keyboard to discard a message draft or LoRa settings edit,
-or to leave video or airband listening. F10 quits from any panel.
-Frequency entry uses Enter to tune and Esc to cancel.
-The bottom bar prioritizes actions for the current view: tuning and pause for
-spectrum work, channel and hopping controls for BLE, and seek, volume, mute or
-squelch for audio. Pause/resume, mute/unmute and BLE hop/hold hints describe
-the next action. Rate, FFT and averaging hints appear only in live mode.
-C5 continuous acquisition fixes FFT size and averaging, so those two controls
-appear only for snapshots; its sample rate remains adjustable. The continuous
-acquisition hint appears only on the C5.
-On a short screen without an audio plot, look just above the bottom border
-for any pause and tuning keys missing from the bar. On a narrow screen the
-receiver's current measurement takes priority over its firmware version.
-The mode and operating state keep their places in the title as extra details
-drop away. If the receiver disconnects with a spectrum still on screen,
-**OFFLINE** marks the retained trace. The peak belongs to that trace.
-The status bar gives the disconnect reason priority over companion Wi-Fi
-counts. Transfer rates and temperature disappear until the link returns.
-You can still read the Wi-Fi and BLE tables. The Wi-Fi monitor hides its
-activity plot while offline. A separate Bluetooth controller can keep
-listening.
-
-In Wi-Fi and Bluetooth tables, `…` marks a shortened name. Widen the
-terminal to see more of it. The selection stays on the same row when
-you resize.
-
-### C5 Bluetooth LE table
-
-Press `4` on the C5. The header follows the advertising channel. Left and
-Right lock to a channel, and `t` resumes hopping. The spectrum cursor stays
-where you left it. The gain number is a table index. With `a` selected, the
-catcher holds index 60 within the receiver's limits and restores automatic
-gain after each catch. Use `g` and `G` for manual gain.
-
-Use Up, Down or the wheel to page through devices, strongest first. Press
-Space to pause if the order keeps changing. From 54 columns, **CH** and **AGE** tell you
-where and how long ago the last packet in each row arrived. The header
-can already be on the next channel. A dash in NAME means no name was
-decoded. An ellipsis marks a name shortened to fit.
-
-### Moving around help
-
-The first short-screen edition put the instructions for leaving Help
-just below the bottom row. For the avoidance of doubt, it's **Esc**.
-
-Use `h`, `?` or F1 for help in the current view. In search and the message
-editor use F1. Finish or cancel frequency entry before opening help.
-Main-view help opens on your current workflow. In NFM, for example, the
-volume and squelch keys come before the other audio modes. Indented lines
-continue the previous instruction. Read wide columns down the left first,
-then down the right.
-
-At 40×12 we give you four lines of help at a time. Press Shift-Tab from the
-first section to get straight to the notes. Tab jumps to the next section,
-Shift-Tab to the previous one. The top line tracks the section and, on wide
-screens, the column to read. PgUp and PgDn still move by a page.
-
-Esc, `q` or Enter returns to the same panel and selection. Airband keeps its
-inline help. Tab pages it, and Esc/`q`/`L` ends listening. Tab still cycles
-modes in the main view.
-
-### Reading the spectrum and waterfall
-
-The waterfall separator shows the level at the cursor, on the same relative
-dB scale as the axis, and the left edge of the waterfall is how far back the
-oldest row is. The menu bar keeps that frequency. When it sits outside the
-span on screen, the separator says so and a chevron marks the edge. Switching
-bands restores the cursor that band last had, and `--band 5` (also `5lo` and
-`5hi`) starts inside that span. Network labels carry the survey RSSI of the
-strongest networks in the span on screen;
-colour follows channel width (20 / 40 / 80 / 160 MHz), and that key is drawn
-on the waterfall rule when the line has room. Detected signals are diamonds
-on the frequency axis. The cursor reading moves around nearby diamonds
-when space permits. Press `s` to list frequency, candidate type, level,
-width and the nearest surveyed name. Press `o` for Wi-Fi channel power
-and how often each channel was busy over the last 8 seconds.
-The gutter marks the middle of the waterfall and the oldest row once
-those rows exist. Levels are relative and use no dBm calibration.
-
-Live spectra and panoramas also show candidate type labels such as
-`FM bcast?`, `Airband?`, `DAB?`, `GSM?`, `TETRA?`, `PMR446?`, `LoRa/ELRS?`,
-`BT/BLE?`, `Zigbee?`, `Wi-Fi?` and `VTX?` above matching peaks. `w` toggles
-these labels together with the Wi-Fi labels. In the signal list, select a
-carrier and press `i` for the evidence and its limits: band, plateau and
-occupied width, channel grid offset, crest, how often the peak was present in
-the retained waterfall rows, hopping, and the other rules that also fit.
-Compact lists keep frequency and type; the information panel retains level and
-width. Esc from the evidence panel returns to the same signal list and selected
-carrier, even if reception has changed meanwhile.
-
-These are band, width, grid, shape and presence hints, not packet decoding.
-`LoRa/ELRS?` does not identify a drone or prove frequency hopping, and `GSM?`
-or `TETRA?` do not decode a cell. Weak, unresolved and edge-clipped peaks
-receive no hint. `--` means no supported match at the current resolution, not
-that the carrier is unknown to every decoder. The
-[carrier label notes](#carrier-labels) describe every rule, the evidence
-terms, measurement limits and sources.
-
-Channel occupancy is the fraction of acquired spectra that were busy in
-the trailing 8 seconds, independent of the UI frame rate. Every retained
-row in a continuous-spectrum block counts separately. The channel panel
-refreshes levels and percentages while preserving the selected channel;
-`--` means no recent applicable samples, or incomplete retained history.
-On AIO v2 the same window is the fraction of bins in the span on screen,
-still uncalibrated dBFS, and a panorama hop keeps each window's recent samples.
-Changing receiver settings while paused hides data from the old settings
-until acquisition resumes. Delayed drawing does not make a spectrum or
-waterfall row younger.
-
-The automatic dB range follows a burst and the peak-hold line at once, so
-neither clips at the top of the plot, and eases back slowly afterwards; `z`
-settles on the current data immediately. `--fps` is the drawing cadence:
-drawing time counts towards each frame, and a frame drawn early for a key or
-late after a stall starts a fresh cadence. The help panel re-chooses one or
-two columns when the terminal is resized, and a long notice is cut inside the
-frame.
-
-Press `c` for a [fresh I/Q snapshot](#recordings-and-saved-settings).
-
-For the C5, survey settings apply to key `5` and to `--survey` at
-startup. Open `S` to cycle the band with `b`, the dwell with `d`, and the
-channel with Left/Right;
-Enter starts the scan. Channel `0` means all channels. A single channel needs
-an explicit `--survey-band 2.4` or `5`; the driver may further restrict it to
-the configured country plan. Scans are passive and synchronous: spectrum
-acquisition pauses until the scan completes, and a full scan at 1500 ms
-dwell can take over a minute. The last successful scan replaces the network
-list; a failed scan preserves it and returns to the previous mode.
-
-Single-channel scans and uptime/heap diagnostics need SPECTRUMHOG firmware
-0.2.0 (`SURVEYCHAN` and `HOGSTAT` in `CAPS`). Band scans, temperature, and LED
-control work with 0.1.0. The diagnostics panel displays the time of its last
-sample; opening it or pressing `r` requests fresh data. Status and LED
-commands briefly stop a continuous-spectrum or BLE stream, then resume it.
-The selected LED state is preserved across surveys and resets at board boot.
-
-## Carrier labels
-
-Press `s` to freeze the signal list, pick a row and press `i`. Reopen
-the list to refresh it. Our senior RF engineer, the question mark,
-refuses to identify a transmitter on looks alone.
-
-![C5 candidate at 2445.320312 MHz with width, offset and crest in its evidence window](warhog-carrier.png)
-
-**Why the question mark?** Here `Zigbee?` fits the channel grid and
-the flat top. `net-01` is a nearby survey result. Neither tells you
-who sent a packet. When more than one rule fits, read *Also fits* in
-the evidence panel.
-
-### Evidence
-
-Each rule names where a service lives and what its carrier looks like. A peak
-matches when every piece of evidence the current resolution can verify agrees
-with the rule. When several rules fit, the one with the most verified evidence
-is shown and the others are listed under *Also fits* in the evidence panel.
-
-| Evidence | Meaning |
-| --- | --- |
-| Band | The peak centre lies inside one of the rule's frequency ranges, within half a bin. |
-| Width | The peak picker's plateau width (about the -6 dB width). A lower bound needs at least four bins across the peak; an upper bound needs three bins to fit under it, so the narrow-channel rules need 2.4 MS/s with a 512- or 1024-point FFT. A rule with only an upper bound accepts a peak of two or three bins, which is what a narrow carrier, and also a receiver spur, looks like. |
-| Occupied width | The contiguous extent of raw bins around the strongest one that stays within 20 dB of it and above the detection threshold; a single bin below that inside a rippled block does not end it. Wider than the plateau for a carrier with sidebands. |
-| Channel grid | The centre sits on the service's channel raster within max(1 bin, step / 8). A grid whose tolerance would cover half its step is not evidence at that resolution. Named centres (DAB blocks, Wi-Fi channels, VTX presets, ACARS, APRS, AIS, satellites) use their own tolerance. |
-| Crest | The power of the strongest bin and its stronger neighbour relative to the rest of the occupied extent, in dB. A dominant carrier gives a positive crest (AM at full modulation is +3 dB), a flat OFDM or GMSK block a clearly negative one. The shape is judged only when the top clears the detection threshold by at least 10 dB and the extent is either a lone carrier of one or two bins or at least six bins wide; otherwise the panel says so and the rule proceeds without this evidence. A peak whose extent reaches a span edge or a missing bin gets no shape-based hint. |
-| Presence | The fraction of waterfall rows from the last 8 s in which the median bin of the peak's measured extent cleared the threshold, so one noise bin in a wide footprint does not count. It is judged after at least four rows spanning one second; before that the panel says the history is too short. Rows are max-held over 0.2 s. |
-| Spread | The occupied extent measured on the max-hold of those rows. One 1.7 ms capture of a modulated FM station shows a sliver of its deviation; the max-hold over a second shows all of it. |
-| Hopping | Other positions in the span where a burst of similar width appeared while this one was quiet, leaving out positions that are on the air in 70 % or more of the rows, which are neighbours rather than hops. |
-
-### Rules
-
-| Label | Where | What has to fit |
-| --- | --- | --- |
-| `FM bcast?` | 87.5–108 MHz | plateau ≤ 300 kHz, occupied ≤ 450 kHz, spread ≥ 40 kHz over the retained rows, present in at least 80 % of them; the 100 kHz grid is noted when it fits |
-| `VOR/ILS?` | 108–117.975 MHz | ≤ 30 kHz plateau, occupied ≤ 35 kHz, 50 kHz grid, crest ≥ +2 dB, present in at least 80 % of rows |
-| `ACARS?` | 129.125, 130.025, 131.525, 131.550, 131.725, 131.825 MHz (±4 kHz) | ≤ 16 kHz plateau, occupied ≤ 22 kHz, crest ≥ +2 dB |
-| `Airband?` | 118–137 MHz | ≤ 16 kHz plateau, occupied ≤ 22 kHz, crest ≥ +2 dB; the 8.33 kHz grid is noted when it fits |
-| `Wx sat?` | 137.1, 137.5, 137.62, 137.9, 137.9125 MHz (±30 kHz) | 15–200 kHz plateau |
-| `APRS?` | 144.390, 144.640, 144.800, 145.175 MHz (±4 kHz) | ≤ 16 kHz plateau, occupied ≤ 30 kHz |
-| `2m NFM?` | 144–148 MHz | ≤ 16 kHz plateau, occupied ≤ 30 kHz, 12.5 kHz grid |
-| `AIS?` | 161.975, 162.025 MHz (±5 kHz) | ≤ 20 kHz plateau, occupied ≤ 30 kHz |
-| `Marine?` | 156–162.025 MHz | ≤ 16 kHz plateau, occupied ≤ 30 kHz, 25 kHz grid |
-| `DAB?` | Band III block centres 5A–13F (±350 kHz) | 0.9–1.8 MHz plateau, occupied ≤ 2 MHz, crest ≤ −2 dB, present in at least 80 % of rows |
-| `TETRA?` | 380–400, 410–430, 450–470 MHz | 12–35 kHz plateau, occupied 18–50 kHz, 25 kHz grid with the 12.5 kHz offset, crest ≤ −2 dB; steady presence is noted, not required |
-| `LoRa/ELRS?` | 433.1–434.45, 863.275–869.575 or 903.5–926.9 MHz | 350–650 kHz plateau |
-| `LoRa/ELRS?` | 2400.4–2479.4 MHz | 550–1000 kHz plateau; hopping is noted |
-| `LoRa?` | 433.05–434.79, 863–870 or 902–925 MHz | 100–300 kHz plateau, crest ≤ −2 dB |
-| `LPD433?` | 433.075–434.775 MHz | ≤ 16 kHz plateau, occupied ≤ 30 kHz, 25 kHz grid from 433.075 MHz |
-| `ISM 433?` | 433.05–434.79 MHz | 16–400 kHz plateau |
-| `PMR446?` | 446.00625–446.19375 MHz | ≤ 16 kHz plateau, occupied ≤ 30 kHz, 12.5 kHz grid from 446.00625 MHz |
-| `FRS/GMRS?` | 462.550–462.725 or 467.550–467.725 MHz | ≤ 16 kHz plateau, occupied ≤ 30 kHz, 12.5 kHz grid from 462.550 MHz |
-| `ISM 868?` | 863–870 MHz | 10–350 kHz plateau |
-| `GSM?` | 921–960 MHz | 80–260 kHz plateau, occupied 150–800 kHz, 200 kHz grid, crest ≤ −2 dB; steady presence is noted, not required |
-| `Mode S?` | 1030 or 1090 MHz (±500 kHz) | 0.4–2.5 MHz plateau |
-| `BT/BLE?` | 2401.5–2480.5 MHz | 0.6–1.5 MHz plateau, integer-MHz grid; hopping is noted |
-| `Zigbee?` | 802.15.4 channels 11–26, 2405–2480 MHz on 5 MHz centres (±500 kHz) | 1.2–3.2 MHz plateau, crest ≤ −2 dB |
-| `Wi-Fi?` | 2.4 and 5 GHz 20 MHz channel centres (±1 MHz) | 14–23 MHz plateau, crest ≤ −2 dB |
-| `Wi-Fi 40?` | 2.4 GHz centres 2422–2462 MHz and 5 GHz 40 MHz centres (±1.5 MHz) | 30–44 MHz plateau, crest ≤ −2 dB |
-| `Wi-Fi 80?` | 5 GHz 80 MHz centres (±2 MHz) | 60–88 MHz plateau, crest ≤ −2 dB |
-| `Wi-Fi 160?` | 5 GHz 160 MHz centres (±2 MHz) | 120–170 MHz plateau, crest ≤ −2 dB |
-| `VTX?` | 5.8 GHz A/B/E/F/R presets (±1 MHz) | 0.3–12 MHz plateau, present in at least 80 % of rows |
-
-A hint also requires at least 10 dB estimated SNR and room for the entire
-peak plus one bin on either side inside the view; a peak whose occupied
-extent reaches a span edge or a missing bin gets no shape-based hint. Labels
-disappear when new receiver settings invalidate the displayed spectrum, and
-the presence history restarts with them. Pausing retains hints for the paused
-measurement. `--` means no supported match at the current resolution, not
-that the carrier is unknown to every decoder.
-
-On the AIO v2 the signal list is picked twice, once with a three-bin median
-that keeps narrow carriers and once with a median of 100 kHz or a fortieth
-of the span, whichever is narrower, that keeps rippled blocks whole;
-coarse-pass peaks at least 300 kHz wide replace the fragments inside them or
-within half that median of their edges, provided no four raw bins in a row under the coarse plateau fall
-15 dB below its level: averaged noise dips are shallow and narrow, while the
-gaps between adjacent channels are deep and wider, so a cluster of 25 kHz
-channels that the coarse median smears into one hump keeps its individual
-carriers. Without the merge, noise dips split a DAB or GSM block into pieces
-that fit no rule. Inside the FM broadcast and Band III ranges, where no narrow
-channel lives, a coarse-pass peak of 50 kHz already takes over and gaps up to
-25 dB are allowed, because a short capture of a modulated FM station is a
-ragged hump that the fine pass breaks into two or three peaks; the gap check
-still keeps a coarse hump of noise from swallowing one strong tone, and a
-coarse hump wider than 300 kHz in the FM band is two stations, which keep
-their own peaks.
-
-The measured widths are the peak picker's plateau and the raw-bin extent, not
-certified occupied-bandwidth measurements. The windows above are
-implementation tolerances around nominal channel widths. Other analog and
-digital signals can fit them. Keep the question mark when you report the result.
-
-### Sources
-
-ELRS uses LoRa configurations with nominal 500 kHz bandwidth below 1 GHz and
-800 kHz at 2.4 GHz. The selected frequency ranges come from the project's
-[hopping tables](https://github.com/ExpressLRS/ExpressLRS/blob/master/src/lib/FHSS/FHSS.cpp),
-and the bandwidths from its
-[modulation configurations](https://github.com/ExpressLRS/ExpressLRS/blob/master/src/src/common.cpp).
-The hint does not observe hopping, decode ELRS packets or distinguish ELRS from
-other links. ELRS also has other domains and modulation modes; this is not a
-complete ELRS detector. A compatible signal does not identify a drone.
-
-DAB block centres follow ETSI TS 101 756 (Band III, 5A–13F). TETRA bands and
-the 25 kHz channel follow ETSI TS 100 392-15; band membership does not imply
-exclusive TETRA allocation. GSM 900 ARFCN centres are 935.0 + 0.2 n MHz for
-the P-GSM and E-GSM downlink, which the 200 kHz grid from 925.0 MHz also
-covers for GSM-R. Wi-Fi centres are the 2.4 GHz channels 1–14 and the 5 GHz
-20/40/80/160 MHz channel plan; 802.15.4 channels 11–26 are 2405 + 5 (k − 11)
-MHz. VTX presets are the receiver's own A/B/E/F/R tables. The ACARS, APRS,
-AIS, NOAA and Meteor frequencies are the commonly published channels;
-regional plans differ. The LoRa rule stops at 925 MHz because the European
-GSM and LTE 900 downlink starts there; LTE blocks have no rule, since a
-2.4 MHz span rarely holds one whole and its scheduled resource blocks make
-a ragged top.
-
-## Checks
-
-[Procedure index](#find-a-procedure) · [Troubleshooting](#troubleshooting) · [Repeatable checks](#repeatable-checks)
-
-For the full offline run use `./tools/check.py`. It checks the host,
-firmware harnesses and a 124×27 demo. See [compact navigation](#repeatable-checks),
-[watchlists](#aircraft-search-and-watchlist), [display](#warhog-display-standard)
-and [trigger checks](#live-trigger-and-frozen-trace-checks) for hands-on tests.
-
-Run `./tools/check_guides.py` to check local links, headings and pictures.
-The Debian build runs the same check on the files going into the package.
-To check an installed copy from the checkout, run
-`./tools/check_guides.py /usr/share/doc/spectrumhog`.
-
-Run the host suites from the repository root; neither opens a receiver:
-
-```
-/usr/bin/python3 -m unittest discover -s tests
-/usr/bin/python3 -m unittest discover -s firmware/tests
-```
-
-`tools/ui_audit.py` draws every view and panel of each receiver from fixture
-state at eight terminal sizes, about 4,000 frames, and opens no
-receiver either. It reports, per call site, text that a width limit or the
-screen edge cut and text drawn over other text, and saves each frame as plain
-text. The summary counts cuts to fields joined by ` | ` separately.
-
-```
-/usr/bin/python3 tools/ui_audit.py                         # frames and report.txt in a new temp dir
-/usr/bin/python3 tools/ui_audit.py --sizes 60x27 --only 'acm/*'
-/usr/bin/python3 tools/ui_audit.py --sweep                 # main views at 160 sizes, for crashes
-/usr/bin/python3 tools/ui_audit.py --contrast              # also list text below 4.5:1
-/usr/bin/python3 tools/ui_audit.py --show acm/WIFI/stations ENTER   # one frame in this terminal
-```
-
-After installing firmware 0.2.0, exercise diagnostics, LED restoration,
-single-channel scans on both bands, and spectrum acquisition after scanning:
-
-```
-python3 tools/c5_radio_check.py --port /dev/ttyACM0
-```
-
-This receive-only bench check does not flash the board and restores its
-original LED state when finished.
-
-`tools/badge_probe.py` serves a Badger 2040 W from a session without the
-terminal UI and prints each connection, picture (with the time the e-paper
-took) and button; `--demo` needs no receiver, and `--ap` names the radio
-for hog's own network or switches it off. The suites above run the badge's
-own app against the server with a stand-in for its hardware, and hog's
-network against a stand-in for NetworkManager.
-
-For the AIO v2, close other SDR clients, list the receiver, and run a bounded
-live view. Replace `YOUR_SERIAL` with the receiver's exact USB serial from
-the list; use shell quotes if it contains spaces:
-
-```sh
-/usr/bin/python3 -m hog --list-devices
-/usr/bin/python3 -m hog --radio aiov2 --serial YOUR_SERIAL --frequency 98.0 \
-  --frames 60 --size 124x27 --dump /tmp/hog-live.txt
-```
-
-Inspect the saved frame for a connected receiver and a spectrum. A completed
-frame count alone is not an acquisition check: the app keeps drawing while
-waiting for absent or disconnected hardware. See [measured limits](#hardware-validation-history).
-
-To watch the automatic gain loop, AFC and the reference-error estimate on a
-live channel without the UI or a sound device, stream it for a few seconds
-with the bench probe; it prints the tuner gain, ADC peak, clipping, SNR,
-carrier offset, AFC and ppm vote per 100 ms block:
-
-```sh
-/usr/bin/python3 tools/rf_probe.py --mode FM 98.0
-/usr/bin/python3 tools/rf_probe.py --mode AM --seconds 8 126.125
-```
-
-To inspect the display without a terminal or radio, render a fixed number of
-demo frames and save the last one as text:
-
-```
-python3 -m hog --demo --frames 12 --size 124x27 --dump /tmp/hog-frame.txt
-```
-
-`--frames` takes a positive count; `--fps` takes a finite, positive frame rate
-(12 by default). `--size` needs at least 40 columns and 12 rows. Interactive
-runs need a terminal on both input and output; use `--frames` in scripts.
-If an interactive terminal shrinks below 40x12, hog shows a resize prompt
-and keeps the current view and open panel. Resize it to resume the display,
-or press `q` or Ctrl-C to quit. Other keys are ignored while the panel is hidden.
-
-## Troubleshooting
-
-Start with `--demo`. If the demo works and the board doesn't appear,
-[check the USB listing for your receiver](../wiki/Troubleshooting-and-Support.md#check-the-receiver)
-and try a cable that has actually transferred a file. Our previous
-qualification procedure involved a marker pen.
-
-| Symptom | Next check |
-| --- | --- |
-| `No module named numpy` or `serial` | Install the base dependencies above and use `/usr/bin/python3` from the repository root. |
-| No RTL-SDR in `--list-devices` | Check USB and the AIO SDR power state. The app does not turn on the rail; see [receiver dependencies](#receiver-limits-and-dependencies). |
-| Receiver reports busy | Close the other SDR client or decoder service using that receiver, then let hog reconnect. USB enumeration alone does not claim the device. |
-| Wrong receiver view | Press `F3` in the main view to switch registered receivers. Discovery runs at startup; reconnect does not change the selected receiver. Use `--radio ac1200` for standalone stock Wi-Fi. |
-| No AC1200 in `--list-wifi` | Check its USB connection/power, `lsusb` for `0e8d:7961`, and the `mt7921u` driver. Interface names can change; do not assume `wlan1`. |
-| AC1200 scan fails or reports busy | Read the error in `i` or the log. Check scan privileges and retry after another Wi-Fi scan completes; hog does not disconnect NetworkManager or change interface mode. |
-| AC1200 `--monitor` refuses to start | The interface must start managed and unassociated, and mode changes need root or `sudo -n`. Read the error in the log; if a killed session left the card in monitor mode, restore it with `sudo iw dev wlan1 set type managed` (use your interface name) and restart. |
-| No 6 GHz results | Inspect the enabled frequencies in `iw phy PHY info`; use the PHY from `--list-wifi`. A supported band does not guarantee channels are enabled or that an AP was received. |
-| `interactive mode needs a terminal` | Run in a terminal, or supply `--frames N` for a bounded headless run. `--dump` by itself does not select headless mode. |
-| Audio error or silence | Check the displayed playback error, `aplay` availability and default ALSA output, then application mute/volume and AM/NFM squelch. A spectrum does not establish decoded audio. |
-| No aircraft | Check decoder status, data age and the reception filter. Fresh decoder updates with zero aircraft can mean no traffic was received; press `7` to retry a failed decoder. |
-| Aircraft map has no receiver position | Check the configured gpsd endpoint and fix, or supply both `--receiver-lat` and `--receiver-lon`. `--no-gps` disables the watcher. |
-| C5 flashing stops with `Packet content transfer stopped` | Use the [uConsole flash wrapper](#build-and-flash), which handles the CM5 USB polling quirk. |
-
 ## Analog VTX video
 
 At 5658 MHz we got a picture clear enough to read the lettering.
@@ -3316,7 +3329,7 @@ queue repair. The normal automatic-gain path at 256 pixels held sync in
 Brief dropouts remain; this does not establish full-frame video, PAL reception
 on hardware, or sensitivity across transmitters.
 
-For a synthetic moving picture, run `python3 -m hog --demo`, tune `5880` with
+For a synthetic moving picture, run `spectrumhog --demo`, tune `5880` with
 `f`, and press `6`. The overlay labels this as demo video.
 
 `--video-port 8767` exposes fresh measured C5 rows at
@@ -3325,23 +3338,88 @@ It requires Pillow, preserves missing rows, and sends black when sync or
 fresh-row coverage is insufficient. See the [Fusion Console setup and
 validation limits](#fusion-video).
 
-## Hardware validation history
+## Fusion video
 
-These are measurements from individual sessions. For the AC1200, see
-the [stock Wi-Fi view](#standalone-wi-fi-view) and the separate
-[experimental snapshot path](#ac1200-workspace).
+Install `python3-pil` and run `spectrumhog --radio c5 --video-port 8767`.
+Press `6` for video. The bridge listens on loopback. Check
+`http://127.0.0.1:8767/status.json` for sync and fresh coverage.
+Use this profile in a separate viewer. Adjust `source` if you change ports.
 
-C5, 2026-10-22: firmware flashed and verified on the XIAO ESP32-C5 (8 MB
-flash). Measured on the uConsole over USB: 2.4 GHz panorama 26 sweeps/s, 5 GHz panorama (19 steps)
-2.8 sweeps/s, live 1024-point spectra 44 fps, continuous spectra 418 lines/s,
-BLE catcher 50 packets/s with valid CRC on one channel, Wi-Fi survey of 22
-networks in 1.5 s. See [USB flashing](#build-and-flash) for the CM5 workaround.
+```json
+{
+  "source": "http://127.0.0.1:8767/video.mjpg",
+  "backend": "any",
+  "deinterlace": "none",
+  "rotation": 0,
+  "crop": null,
+  "output_size": null,
+  "buffer_size": 1
+}
+```
 
-AIO v2 RTL-SDR, measured 2026-10-30 on the same uConsole: FM panorama (20
-steps of 1 MHz) 0.9 sweeps/s, live 1024-point snapshots paced to 25 fps.
-The default 1090 MHz preset streams at 2.4 MS/s through readsb.
+The stream uses the measured raster. Absent rows stay black. If sync
+or coverage fails, the whole picture goes black. The neighbouring rows
+that fill in for their mates in the terminal have no speaking parts here.
 
 [Back to the procedure index](#find-a-procedure)
+
+## Badger 2040 W remote head
+
+The trick to testing e-paper is to wait for the ink. We know because
+we once started the reunion test before the two machines had met.
+See [pairing and controls](#badge-installation) for the USB installer.
+
+`--badge` serves a Pimoroni Badger 2040 W over Wi-Fi as a second head. The
+badge shows what hog draws for its 296x128 e-paper (the spectrum with a
+slow waterfall, the audio channel, the aircraft list and map, the Wi-Fi
+networks, the Bluetooth devices, a menu) and its five buttons tune, select
+and switch views; the terminal and the badge follow each other, because
+both drive the same session. The menu also selects a receiver directly
+and offers USB, LSB and CW audio when the session has an AIO receiver.
+A picture goes out every two seconds by default, at once after a badge
+button, and promptly after control changes at the uConsole. Its top row
+shows the badge's battery and the uConsole's beside the clock. The badge
+has no speaker: sound stays on the uConsole.
+
+The terminal has the badge's side of it. `F5` opens the badge panel: whether
+the badge is connected, asleep and when it is due back, or lost; its
+address, app, signal and battery; what hog's own network is doing, or why
+it is not on the air; and the badge's settings, which the panel also
+changes (`p` picture interval, `s` sleep between pictures, `w` white
+background, `r` a clean redraw). `b` there starts and stops the link, so a
+session started without `--badge` can serve the badge later and give the
+radio back afterwards. While the link runs, the header shows the badge
+beside the uConsole's battery (`BADGE 87%`, `BADGE USB`, `BADGE asleep`,
+or `BADGE --` when none is connected) wherever that costs no mode key its
+place, and a notice says when the badge connects, goes to sleep, is lost
+or does not come back from its sleep. The picture interval, the white
+background and the map range are kept in `~/.config/spectrumhog/badge.json`
+for later sessions.
+
+The two need no access point of anyone else's. hog puts a small WPA2
+network of its own on the air, through NetworkManager, on a Wi-Fi radio of
+the uConsole that has no network. An idle AC1200 is that radio, so the one
+that holds the internet can keep it; a scan, the Wi-Fi receiver or Bluetooth
+borrows the card and the network comes back when the card is free. The badge
+joins with the name, password and fixed addresses the installer gave it over
+USB. The network ends with the link: when it is stopped in the badge panel,
+and with the hog process. `--badge-ap IFACE` names the radio, which then
+leaves its network for as long as the link runs; `--badge-ap off` starts
+none, for a badge that was also given a network both are on.
+
+| When | Command |
+| --- | --- |
+| Once, with the badge on USB | `tools/badger_install.py --run` |
+| Start hog's network on a free radio | `spectrumhog --badge` |
+| Start on `wlan0` now, offline while the link runs | `spectrumhog --badge --badge-ap wlan0` |
+| Start later with `F5`, then `b`. Press `b` again to release `wlan0`. | `spectrumhog --badge-ap wlan0` |
+
+[Badge installation](#badge-installation) covers installing the app, hog's
+network and the optional shared one, the firewall rule an inbound-filtered
+uConsole needs, the buttons, the sleep setting and troubleshooting.
+
+**The badge link uses TCP and UDP port 47873.** It is unencrypted and
+unauthenticated beyond the network's password.
 
 ## Badge installation
 
@@ -3393,10 +3471,10 @@ for the times the uConsole's radio is busy with something else.
    ip saddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } udp dport 47873 accept
    ```
 
-4. **hog.** Add `--badge` to the command you start hog with:
+4. **Start the host.** Add `--badge` to your usual command.
 
    ```sh
-   /usr/bin/python3 -m hog --badge
+   spectrumhog --badge
    ```
 
    The badge connects within a few seconds of either side starting, and
@@ -3409,7 +3487,7 @@ To use a different link port, set the same value on both sides:
 
 ```sh
 tools/badger_install.py --link-port 47874 --run
-/usr/bin/python3 -m hog --badge 47874
+spectrumhog --badge 47874
 ```
 
 The setting applies to hog's own network and to discovery on a shared
@@ -3687,139 +3765,38 @@ tools/badge_probe.py --seconds 120           # AIO v2, LIVE at 98 MHz
 tools/badge_probe.py --demo --ap wlan0       # hog's network on wlan0 for the run
 ```
 
-## Snapshot build and rollback
+[Back to the procedure index](#find-a-procedure)
 
-Use stock Wi-Fi for [ordinary surveys and monitoring](#standalone-wi-fi-view).
-The experimental AC1200 path is for short I/Q snapshots. It temporarily
-replaces modules and firmware. Do not use the interface carrying your
-session or a card sharing those modules with another active device.
+## ELRS drone setup and telemetry
 
-**After a freeze or an interrupted driver change**, leave the adapter on
-the stock driver. Check `tools/mediatek_session.py status` before attempting
-another session. Two uConsole lockups occurred during testing that included
-live driver replacements. The cause was not established. A
-`/var/lib/spectrumhog/mediatek-session/stock-only` marker on the host blocks
-`start` and `run` before either can change firmware, drivers or networking.
-It leaves `status` and `stop` available. Use `--radio ac1200` for stock Wi-Fi.
+**Remove the props. Verify AETR and AUX1-high arming before connecting.**
 
-A `pending_update` means the session directory contains a `state.json.tmp`
-from a write in progress or an interruption. A previous `restored` record
-alone cannot verify the newer attempt. Preserve both records, check the
-firmware against the saved original and check the loaded driver and interface
-mode. Do not retry the swap on an unstable host. A new start refuses to
-overwrite that evidence.
+Press `F8` for the Air65 II Champion bench-link panel. Use
+`spectrumhog --demo --elrs` to inspect it without hardware.
 
-The driver patch is pinned to
-[Mtk79ICAP 358cd7f](https://github.com/MtkWifiRev/Mtk79ICAP/tree/358cd7fbd359f07c1db86c8ff9022c9658b46816).
-It adds an idle-open session and explicit one-shot RAW80 capture. Preparation,
-preflight, build, and backup commands below do not install firmware, change
-interfaces, or load modules.
+With an external 2.4 GHz ELRS transmitter and compatible bidirectional CRSF
+bridge, `--elrs-port PATH` configures binding and telemetry. The panel opens
+the bridge only when you press `c`; `b` requests transmitter binding and `d`
+disconnects. Output stays at minimum throttle with all auxiliary channels
+low.
 
-### Prepare exact inputs
+For the RadioMaster Pocket Crush, select `--elrs-transport pocket-usb` with
+`--elrs-port /dev/serial/by-id/POCKET_DEVICE`. This uses one cable to the top
+USB-C data port and requires custom EdgeTX CRSF trainer firmware; joystick
+mode does not provide trainer input. The Pocket path sends only the fixed
+bench channels at 50 Hz, uses 115200 USB line coding and leaves binding to the
+handset. Verify a physical hold-to-enable trainer switch and ARM ownership:
+low AUX requests do not override every model's physical ARM switch. Preview
+it with `--demo --elrs --elrs-transport pocket-usb`. See the
+[firmware review and setup recipe](#pocket-usb-bench-checks) before hardware
+bring-up. Host writes and optional telemetry do not prove trainer acceptance.
 
-Use a clean checkout at the pinned revision and an empty output directory:
+The C5 and AC1200 chips can transmit their supported Wi-Fi/Bluetooth signals,
+but their current project interfaces cannot transmit ELRS. The stock drone
+also lacks the sensing needed for reliable automatic takeoff and landing;
+this feature does not arm or fly it. `--demo` rejects a real ELRS serial port.
 
-```sh
-git clone https://github.com/MtkWifiRev/Mtk79ICAP.git /tmp/mtk79-source
-git -C /tmp/mtk79-source checkout --detach 358cd7fbd359f07c1db86c8ff9022c9658b46816
-```
-
-The firmware input must have SHA-256
-`b94217a951518a9c14095765f367bc5dd7698f2dc033941d6f18fc2ebd6a2ab9`.
-A matching date string is insufficient. The pinned file is available from
-[linux-firmware commit ced02591](https://gitlab.com/kernel-firmware/linux-firmware/-/blob/ced02591a80209ece29604db57ee87126293a3f0/mediatek/WIFI_RAM_CODE_MT7961_1.bin).
-Download it separately from the installed file:
-
-```sh
-curl -fL -o /tmp/mt7961-stock.bin \
-  https://gitlab.com/kernel-firmware/linux-firmware/-/raw/ced02591a80209ece29604db57ee87126293a3f0/mediatek/WIFI_RAM_CODE_MT7961_1.bin
-python3 tools/mediatek_snapshot.py prepare \
-  --source /tmp/mtk79-source --output /tmp/mtk79-build \
-  --firmware-input /tmp/mt7961-stock.bin
-```
-
-Preparation verifies the source commit, applies only this repository's patch,
-and invokes the pinned firmware patcher after checking the decompressed input.
-It verifies the resulting firmware SHA-256 is
-`df3c6bcc256458953e64a38858c833a4a794e042c175dcce920850f407aab1f3`.
-Neither stock nor patched firmware is included in this repository.
-
-Match the compiler to your kernel's GCC major version. Substitute the
-actual adapter name for `wlan1` and the compiler path for this example.
-
-```sh
-python3 tools/mediatek_snapshot.py preflight --interface wlan1 \
-  --firmware-input /tmp/mt7961-stock.bin --cc /path/to/gcc-14
-python3 tools/mediatek_snapshot.py build --source /tmp/mtk79-build \
-  --cc /path/to/gcc-14 --jobs 2
-```
-
-`--interface` must be the exact identified adapter. Preflight follows its
-sysfs USB parents and requires `0e8d:7961` and `mt7921u`; interface and PHY
-numbers are never assumed stable. A successful preflight means inputs are
-ready for a build, not that the driver or hardware is validated.
-
-A build staged on a temporary filesystem is gone after a reboot. Keep what a
-session loads, 1.6 MB of the tree, in the user's data directory:
-
-```sh
-python3 tools/mediatek_snapshot.py keep --source /tmp/mtk79-build
-```
-
-`keep` checks the tree against the pinned commit and patch, the patched
-firmware against its SHA-256, and that all seven modules name one kernel
-release in their `vermagic`. It then copies the modules and the firmware to
-`~/.local/share/spectrumhog/mediatek-build/<kernel release>/` (or `--output`)
-with a `manifest.json` of their hashes, verifying each copy, and refuses to
-overwrite an existing copy without `--replace`. Nothing is installed. The
-session tool takes that directory as `--build`, and the desktop shortcut
-looks there first.
-
-### Preserve the installed system
-
-Before any live replacement, save the existing firmware variants and all
-seven module files, with hashes and original paths. Preflight and backup
-include the firmware loader's custom path, `updates/KERNEL`, `updates`,
-`KERNEL` and ordinary firmware paths, in that order. A higher-priority file
-can override the ordinary file even when the latter has the correct hash:
-
-```sh
-python3 tools/mediatek_snapshot.py backup --interface wlan1 \
-  --output "$HOME/mt7921-backup-$(date +%Y%m%d-%H%M%S)"
-```
-
-Keep the manifest and original files together. Use the
-[session wrapper](#independent-wi-fi-companion) with the verified build.
-After it exits, compare the effective firmware and module paths and hashes
-with your backup. Check managed mode, NetworkManager ownership and the
-Bluetooth function. If the session is interrupted, including by a reboot,
-check `tools/mediatek_session.py status`. For an unfinished session,
-run `sudo tools/mediatek_session.py stop` to restore the saved files and
-driver state. Check status again before retrying. The wrapper loads
-modules directly from the build directory.
-
-## Fusion video
-
-Install `python3-pil` and run `/usr/bin/python3 -m hog --radio c5 --video-port 8767`.
-Press `6` for video. The bridge listens on loopback. Check
-`http://127.0.0.1:8767/status.json` for sync and fresh coverage.
-Use this profile in a separate viewer. Adjust `source` if you change ports.
-
-```json
-{
-  "source": "http://127.0.0.1:8767/video.mjpg",
-  "backend": "any",
-  "deinterlace": "none",
-  "rotation": 0,
-  "crop": null,
-  "output_size": null,
-  "buffer_size": 1
-}
-```
-
-The stream uses the measured raster. Absent rows stay black. If sync
-or coverage fails, the whole picture goes black. The neighbouring rows
-that fill in for their mates in the terminal have no speaking parts here.
+[Back to the procedure index](#find-a-procedure)
 
 ## Pocket USB bench checks
 
@@ -3931,6 +3908,117 @@ find build-pocket -name firmware.bin -exec sha256sum '{}' \;
 Disconnect stops trainer packets. It does not land the aircraft.
 
 [Back to the procedure index](#find-a-procedure)
+
+## Layout
+
+| Path | Contents |
+| --- | --- |
+| `firmware/` | ESP-IDF project for the ESP32-C5, derived from [ESPsoup firmware](https://github.com/pit711/espsoup-firmware) and [ESP-SDR](https://github.com/ESPARGOS/esp-sdr) (GPL-3.0), reduced to the C5 target, plus SPECTRUMHOG additions in `firmware/main/hog/`. |
+| `hog/` | The uConsole terminal UI, AC1200 Linux Wi-Fi and AIO v2 RTL-SDR backends, plus the C5 serial client (Python 3, pyserial, numpy). |
+| `badger/` | The MicroPython app for a Pimoroni Badger 2040 W used as a second, e-paper head, and its icon. |
+| `tools/` | Bench scripts, capture helpers, the offline UI audit (`ui_audit.py`), the badge installer and link probe (`badger_install.py`, `badge_probe.py`), the logo's picture files (`make_logo.py`) and the optional AIO v2 desktop power controls. |
+| `docs/` | This manual, its terminal screenshots and the transparent project logo. |
+| `wiki/` | The [field guide](../wiki/Home.md) for a first session. |
+
+[Back to the procedure index](#find-a-procedure)
+
+## Checks
+
+[Procedure index](#find-a-procedure) · [Troubleshooting](#troubleshooting) · [Repeatable checks](#repeatable-checks)
+
+### Offline checks
+
+From the checkout, run `./tools/check.py`. It checks the host, firmware
+harnesses and a 124×27 demo. No receiver is needed. To narrow a failure,
+run the matching command on its own.
+
+| Check | Command |
+| --- | --- |
+| Python host | `./tools/check.py host` |
+| Firmware on the host | `./tools/check.py firmware` |
+| Synthetic terminal frame | `./tools/check.py demo` |
+| Guide links, installation examples and generated keys | `./tools/check.py host 'test_*reference.py'` |
+| Installed links and pictures | `./tools/check_guides.py /usr/share/doc/spectrumhog` |
+
+The Debian builder runs `./tools/check_guides.py` against the staged
+files. For hands-on checks see [compact navigation](#repeatable-checks),
+[watchlists](#aircraft-search-and-watchlist), [display](#warhog-display-standard)
+and [trigger checks](#live-trigger-and-frozen-trace-checks).
+
+`tools/ui_audit.py` draws every view and panel of each receiver from fixture
+state at eight terminal sizes, about 4,000 frames, and opens no
+receiver either. It reports, per call site, text that a width limit or the
+screen edge cut and text drawn over other text, and saves each frame as plain
+text. The summary counts cuts to fields joined by ` | ` separately.
+
+```
+/usr/bin/python3 tools/ui_audit.py                         # frames and report.txt in a new temp dir
+/usr/bin/python3 tools/ui_audit.py --sizes 60x27 --only 'acm/*'
+/usr/bin/python3 tools/ui_audit.py --sweep                 # main views at 160 sizes, for crashes
+/usr/bin/python3 tools/ui_audit.py --contrast              # also list text below 4.5:1
+/usr/bin/python3 tools/ui_audit.py --show acm/WIFI/stations ENTER   # one frame in this terminal
+```
+
+### Hardware checks
+
+After installing firmware 0.2.0, exercise diagnostics, LED restoration,
+single-channel scans on both bands, and spectrum acquisition after scanning:
+
+```
+python3 tools/c5_radio_check.py --port /dev/ttyACM0
+```
+
+This receive-only bench check does not flash the board and restores its
+original LED state when finished.
+
+`tools/badge_probe.py` serves a Badger 2040 W from a session without the
+terminal UI and prints each connection, picture (with the time the e-paper
+took) and button; `--demo` needs no receiver, and `--ap` names the radio
+for hog's own network or switches it off. The suites above run the badge's
+own app against the server with a stand-in for its hardware, and hog's
+network against a stand-in for NetworkManager.
+
+For the AIO v2, close other SDR clients, list the receiver, and run a bounded
+live view. Replace `YOUR_SERIAL` with the receiver's exact USB serial from
+the list; use shell quotes if it contains spaces:
+
+```sh
+spectrumhog --list-devices
+spectrumhog --radio aiov2 --serial YOUR_SERIAL --frequency 98.0 \
+  --frames 60 --size 124x27 --dump /tmp/hog-live.txt
+```
+
+Inspect the saved frame for a connected receiver and a spectrum. A completed
+frame count alone is not an acquisition check: the app keeps drawing while
+waiting for absent or disconnected hardware. See [measured limits](#hardware-validation-history).
+
+To watch the automatic gain loop, AFC and the reference-error estimate on a
+live channel without the UI or a sound device, stream it for a few seconds
+with the bench probe; it prints the tuner gain, ADC peak, clipping, SNR,
+carrier offset, AFC and ppm vote per 100 ms block:
+
+```sh
+/usr/bin/python3 tools/rf_probe.py --mode FM 98.0
+/usr/bin/python3 tools/rf_probe.py --mode AM --seconds 8 126.125
+```
+
+### Dump a frame
+
+Run this from any directory after installing the package. Check for
+`DEMO` in the saved frame. From the checkout, use `/usr/bin/python3 -m hog`
+in place of `spectrumhog`.
+
+```sh
+spectrumhog --demo --frames 12 --size 124x27 --dump /tmp/hog-frame.txt &&
+    cat /tmp/hog-frame.txt
+```
+
+`--frames` takes a positive count; `--fps` takes a finite, positive frame rate
+(12 by default). `--size` needs at least 40 columns and 12 rows. Interactive
+runs need a terminal on both input and output; use `--frames` in scripts.
+If an interactive terminal shrinks below 40x12, hog shows a resize prompt
+and keeps the current view and open panel. Resize it to resume the display,
+or press `q` or Ctrl-C to quit. Other keys are ignored while the panel is hidden.
 
 ## Repeatable checks
 
@@ -4163,6 +4251,26 @@ SPECTRUMHOG_SIXEL=1 .venv/bin/python tools/ui_audit.py --hold 10 --show c5/LIVE+
 .venv/bin/python tools/ui_audit.py --hold 10 --show aio/ADSB/rx
 .venv/bin/python tools/ui_audit.py --hold 10 --show aio/ADSB/history+history-search
 ```
+
+[Back to the procedure index](#find-a-procedure)
+
+## Hardware validation history
+
+These are measurements from individual sessions. For the AC1200, see
+the [stock Wi-Fi view](#standalone-wi-fi-view) and the separate
+[experimental snapshot path](#ac1200-workspace).
+
+C5, 2026-10-22: firmware flashed and verified on the XIAO ESP32-C5 (8 MB
+flash). Measured on the uConsole over USB: 2.4 GHz panorama 26 sweeps/s, 5 GHz panorama (19 steps)
+2.8 sweeps/s, live 1024-point spectra 44 fps, continuous spectra 418 lines/s,
+BLE catcher 50 packets/s with valid CRC on one channel, Wi-Fi survey of 22
+networks in 1.5 s. See [USB flashing](#build-and-flash) for the CM5 workaround.
+
+AIO v2 RTL-SDR, measured 2026-10-30 on the same uConsole: FM panorama (20
+steps of 1 MHz) 0.9 sweeps/s, live 1024-point snapshots paced to 25 fps.
+The default 1090 MHz preset streams at 2.4 MS/s through readsb.
+
+[Back to the procedure index](#find-a-procedure)
 
 ## Aircraft basemap data
 

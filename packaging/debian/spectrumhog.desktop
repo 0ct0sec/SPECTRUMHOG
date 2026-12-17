@@ -9,3 +9,8 @@ Icon=spectrumhog
 Terminal=true
 Categories=AudioVideo;Audio;HamRadio;
 Keywords=SDR;radio;waterfall;RTL-SDR;
+Actions=Demo;
+
+[Desktop Action Demo]
+Name=Try the demo without a receiver
+Exec=spectrumhog --demo

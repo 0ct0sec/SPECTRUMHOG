@@ -18,14 +18,26 @@ class PublicGuideTests(unittest.TestCase):
         version = re.search(r"^Version: (\S+)$", control, re.M).group(1)
         self.assertEqual(version.split("-")[0], VERSION)
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        manual = (ROOT / "docs/operator-manual.md").read_text(encoding="utf-8")
         # A local Debian revision can be newer than the published download.
         release = re.search(r"/releases/tag/v([\d.]+)\)", readme)
         self.assertIsNotNone(release, "link to the release that supplies the downloaded package")
         download = re.search(r"sha256sum -c SHA256SUMS &&\s+sudo apt install "
-                             r"\./spectrumhog_([\d.]+)-\d+_all\.deb\n", readme)
+                             r"\./spectrumhog_([\d.]+)-(\d+)_all\.deb\n", manual)
         self.assertIsNotNone(download, "check the downloaded package before installing it")
         self.assertEqual(download.group(1), release.group(1))
-        self.assertIn(f"./tools/build_deb.sh &&\n    sudo apt install ./dist/spectrumhog_{version}_all.deb\n", readme)
+        published = f"{download[1]}-{download[2]}"
+        url = (f"https://github.com/0ct0sec/SPECTRUMHOG/releases/download/v{release[1]}/"
+               f"spectrumhog_{published}_all.deb")
+        self.assertIn(f"]({url})", readme)
+        self.assertIn(f"Published release · {published}", readme)
+        self.assertRegex(readme, re.escape(url) + r' &&\s+echo "[a-f0-9]{64}  \$deb" '
+                         r'\| sha256sum -c - &&\s+sudo apt install "\$deb"')
+        for guide in (readme, manual):
+            self.assertIn("./tools/build_deb.sh --install\n", guide)
+            self.assertIn(version, guide)
+        local = f"spectrumhog_{version}_all.deb"
+        self.assertIn(f"sha256sum -c {local}.sha256 &&\n    sudo apt install ./{local}\n", manual)
 
     def test_local_links_and_anchors(self):
         self.assertEqual(list(broken_links(ROOT)), [])

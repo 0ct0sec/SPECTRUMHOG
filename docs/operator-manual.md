@@ -14,7 +14,7 @@ will cheerfully vouch for a cable with no data wires.
 | At the bench | Go to |
 | --- | --- |
 | Get started | [Quick start](#quick-start) · [Debian package](#debian-package) · [Application menu](#python-environment-for-the-application-menu) · [Switch radios](#switching-aio-c5-and-ac1200) |
-| Read the display | [First controls](#first-controls) · [Menu and search](#feature-menu-and-search) · [Status bars](#reading-the-header-and-status-bars) · [Help](#moving-around-help) · [Themes](#colour-themes) |
+| Read the display | [First controls](#first-controls) · [Menu and search](#feature-menu-and-search) · [Sarge](#sgt-warhog) · [Status bars](#reading-the-header-and-status-bars) · [Help](#moving-around-help) · [Themes](#colour-themes) |
 | Measure a signal | [Spectrum views](#flat-and-isometric-views) · [Trigger](#catch-a-burst-in-live) · [Frozen traces](#review-the-last-32-traces) · [Carrier labels](#carrier-labels) |
 | Keep a result | [I/Q captures and saved settings](#recordings-and-saved-settings) · [WAV audio](#audio-recording) · [Aircraft sightings](#sighting-log) |
 | Use the AIO v2 | [Setup](#aio-v2-rtl-sdr) · [Kraków presets](#kraków-presets) · [FM and RDS](#fm-broadcast-audio) · [Voice](#analog-amnfm-voice) · [Sideband and CW](#usb-lsb-and-cw-audio) · [DATA](#aprs-ais-and-weather-sensors) · [TETRA](#tetra-downlink) |
@@ -2686,7 +2686,7 @@ UndefinedBehaviorSanitizer. Install Node.js for the VFM/GFSK vector checks.
 
 ## Running the UI
 
-[Themes](#colour-themes) · [Menu and search](#feature-menu-and-search) · [Status bars](#reading-the-header-and-status-bars) · [Help](#moving-around-help) · [Waterfall](#reading-the-spectrum-and-waterfall)
+[Themes](#colour-themes) · [Menu and search](#feature-menu-and-search) · [Sarge](#sgt-warhog) · [Status bars](#reading-the-header-and-status-bars) · [Help](#moving-around-help) · [Waterfall](#reading-the-spectrum-and-waterfall)
 
 ```sh
 python3 -m hog                          # prefer AIO v2, then C5, then AC1200
@@ -2804,6 +2804,50 @@ You can also paste one line of up to 64 ASCII characters.
 
 You see the groups and actions available for the current receiver and view.
 Browsing the menu sends no receiver commands.
+
+### Sgt. Warhog
+
+Press uppercase **`O`** in a main view, or press F7 and find `pet`.
+[Sarge](https://github.com/0ct0sec/SGTWARHOG) has moved into a square
+window on the uConsole. He's brought all eight outfits and one biscuit.
+
+![Sarge inspecting a synthetic 2445.320 MHz peak in the C5 LIVE view, with care controls below](warhog-sarge.png)
+
+He calls in for eight seconds, first after 25–45 seconds and then at
+intervals of two to four minutes after he leaves. He waits for six
+seconds without input and stays out of panels, frequency entry, notices,
+pause, LIVE triggers, recording and aircraft replay. Click his window or
+press `O` to stay for care. Esc dismisses a visit. Other keys go straight
+to the receiver, so Space still pauses it. Press **`v`** in care to turn
+visits off or back on. You can always call him with `O`.
+
+He reads the current view. An FM station can supply its name, a packet
+decoder can count reports and LIVE can latch a trigger. The pig gets a
+line about it. His comments are snapshots. For measurements, read the
+instrument. He gets no say in tuning, logging or audio.
+
+| In care | What happens |
+| --- | --- |
+| `f` / `n` | Feed him to fill chow or put him down for a nap to fill energy. |
+| `p` then `1`, `2` or `3` | Hunt a truffle. Follow his left or right hint on a miss. Press `p` again to cancel. A hunt needs two energy. A find costs one, fills spirit and banks a truffle if the tin has room. At full spirit you practise for free. |
+| `s` | Spend one of up to three truffles to restore up to two chow and one energy. |
+| `e` or click the picture | Scratch an ear. Spirit comes up to three even when energy is empty. |
+| Space | Poke him. He counts. |
+| `t` | Cycle the tricks he knows. Bond 3 earns a salute, 10 a tail chase and 25 the moonwalk. |
+| `l` | Cycle Classic, Rose, Ice, Gold, Fedora, Hype, Star Crown and Ascended. The whole wardrobe is open here. |
+| `?` / Esc | Show all controls or leave care. Reception continues behind the window. |
+
+At 40×12 read `F J E T B` as food, joy, energy, truffles and bond.
+Chow, spirit and energy lose one bar every 8, 12 and 16 minutes
+respectively **while his window is visible**. Tending a need at two bars
+or below earns bond. Ear scratches are free. Close the window for a week
+and he'll be exactly as hungry as you left him.
+
+Interactive launches, including the demo, share care, look and visits in
+`$XDG_CONFIG_HOME/spectrumhog/sarge.json` (normally
+`~/.config/spectrumhog/sarge.json`). Screen dumps never load or write it.
+If you see `Care in RAM only`, check the file and directory permissions.
+A malformed record stays untouched.
 
 ### Reading the header and status bars
 
@@ -3938,6 +3982,26 @@ The demo uses the C5 profile. Use the offline audit for the other receivers.
    Compare `aio/TETRA+find` and `aio/TETRA+entry`. Searching for `f`
    and pressing Enter should open frequency entry and keep TETRA selected.
 
+### Checking Sarge
+
+Run `./tools/check.py host test_sarge.py`. Inspect the square, the three
+patches and the trigger line in the offline fixtures.
+
+```sh
+.venv/bin/python tools/ui_audit.py --only '*+sarge*' --sizes 40x12,80x24,124x27
+```
+
+With a temporary `XDG_CONFIG_HOME`, open `.venv/bin/python -m hog --demo`.
+Let Sarge arrive, press `O`, then `f`, `l`, `v` and F10. Launch again
+using the same directory and press `O`. Check for full chow, Rose, bond
+one and quiet visits. Repeat with `SPECTRUMHOG_SIXEL=0` for the text path.
+
+The bundled scenes need only NumPy. To verify the original poses, build
+the sampler with a C++17 compiler and a local checkout of
+[SGTWARHOG at ef7dc21](https://github.com/0ct0sec/SGTWARHOG/tree/ef7dc21c50fb00749de50939baf09f568737d6e5).
+Run `.venv/bin/python tools/import_sarge.py /path/to/SGTWARHOG --check`.
+Omit `--check` to rebuild `hog/data/sarge.npz`.
+
 ### Logo and About
 
 Run `./tools/check.py host test_logo.py` and
@@ -4092,6 +4156,7 @@ screens follow the [display](#warhog-display-standard) and
 [trigger](#live-trigger-and-frozen-trace-checks) checks above.
 
 ```sh
+SPECTRUMHOG_SIXEL=1 .venv/bin/python tools/ui_audit.py --hold 10 --show c5/LIVE+sarge
 .venv/bin/python tools/ui_audit.py --hold 10 --show c5/LIVE+features
 .venv/bin/python tools/ui_audit.py --hold 10 --show c5/LIVE+siginfo
 .venv/bin/python tools/ui_audit.py --hold 10 --show aio/FM

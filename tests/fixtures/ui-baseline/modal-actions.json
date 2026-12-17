@@ -22852,7 +22852,6 @@
           "L",
           "M",
           "N",
-          "O",
           "P",
           "Q",
           "R",
@@ -23236,6 +23235,25 @@
             "user_scrolled": false,
             "group": "Session",
             "key": "c"
+          },
+          "restored": false,
+          "statistics_reset": false,
+          "pending": null
+        }
+      },
+      {
+        "keys": [
+          "O"
+        ],
+        "effect": {
+          "opening": [],
+          "commands": [],
+          "changed": {},
+          "panel": "sarge",
+          "view": {
+            "selected": 0,
+            "scroll": 0,
+            "user_scrolled": false
           },
           "restored": false,
           "statistics_reset": false,
@@ -26817,7 +26835,6 @@
           "L",
           "M",
           "N",
-          "O",
           "P",
           "Q",
           "R",
@@ -27201,6 +27218,25 @@
             "user_scrolled": false,
             "group": "Session",
             "key": "c"
+          },
+          "restored": false,
+          "statistics_reset": false,
+          "pending": null
+        }
+      },
+      {
+        "keys": [
+          "O"
+        ],
+        "effect": {
+          "opening": [],
+          "commands": [],
+          "changed": {},
+          "panel": "sarge",
+          "view": {
+            "selected": 0,
+            "scroll": 0,
+            "user_scrolled": false
           },
           "restored": false,
           "statistics_reset": false,

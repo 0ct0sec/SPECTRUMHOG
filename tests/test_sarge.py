@@ -1,0 +1,293 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Sarge lives in the terminal. Nothing here opens a receiver or a real care file."""
+from dataclasses import asdict
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+from hog import aircraft, sarge_view, tetra
+from hog.app import App
+from hog.engine import State
+from hog.measure import Peak
+from hog.power import BatteryStatus
+from hog.sarge import Care, Sarge
+from hog.sarge_lines import reaction
+
+
+class CareTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        home = patch.dict("os.environ", XDG_CONFIG_HOME=self.temp.name)
+        home.start()
+        self.addCleanup(home.stop)
+        self.path = Path(self.temp.name) / "spectrumhog/sarge.json"
+
+    def test_original_cycle_no_penalty_between_visits_or_while_suspended(self):
+        pet = Sarge()
+        pet.open(10)
+        pet.care.seconds = 479
+        pet.tick(11)
+        self.assertEqual(pet.care, Care(chow=1, seconds=480))
+        pet.tick(999)
+        pet.close(999)
+        pet.open(2000)
+        self.assertEqual(pet.care.seconds, 480)
+        pet.care.advance(2400)
+        self.assertEqual(pet.care, Care(chow=0, spirit=0, energy=1))
+
+    def test_find_clue_free_practice_snack_and_exhaustion(self):
+        pet = Sarge()
+        pet.care.spirit = 1
+        with patch("hog.sarge.random.randint", return_value=2):
+            pet.press("p", 0)
+            pet.press("1", 0)
+            self.assertIn("right", pet.line)
+            pet.press("3", 0)
+            self.assertIn("left", pet.line)
+            self.assertEqual(pet.care, Care(spirit=1))
+            pet.press("2", 0)
+            self.assertEqual(pet.care, Care(spirit=5, energy=3, tin=1, bond=1))
+            pet.press("p", 0)
+            pet.press("2", 0)
+            self.assertIn("Practice", pet.line)
+            pet.press("s", 0)
+            self.assertEqual(pet.care, Care(chow=4, spirit=5, energy=4, bond=2))
+            pet.care.energy = pet.care.spirit = 0
+            pet.press("p", 0)
+            self.assertIsNone(pet.hunt)
+            pet.press("e", 0)
+            self.assertEqual(pet.care.spirit, 3)
+            pet.press("n", 0)
+            self.assertEqual((pet.care.energy, pet.care.bond, pet.care.rank), (5, 3, "Mess Mate"))
+            pet.press("t", 0)
+            self.assertEqual(pet.routine, "Salute")
+
+    def test_care_persists_privately_without_receiver_data(self):
+        pet = Sarge()
+        pet.start(0)
+        self.assertFalse(self.path.exists())
+        pet.open(1)
+        for key in "fflv":
+            pet.press(key, 2)
+        pet.close(3)
+        fresh = Sarge()
+        fresh.start(2000)
+        self.assertEqual(fresh.care, Care(chow=5, bond=1, seconds=2, look=1, visits=False))
+        self.assertEqual(json.loads(self.path.read_text()), asdict(fresh.care))
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        self.assertFalse(fresh.visit(9000, True))
+
+    def test_pokes_escalate_then_leave_him_in_peace(self):
+        pet = Sarge()
+        for i in range(4):
+            pet.press("SPACE", i)
+        self.assertEqual(pet.routine, "PokeAnnoyed")
+        for i in range(4, 8):
+            pet.press("SPACE", i)
+        self.assertEqual(pet.routine, "Hide")
+        pet.press("SPACE", 24)
+        self.assertIn(pet.routine, ("PokeHappy", "PokeStartled"))
+        self.assertEqual(pet.care, Care(seconds=7))
+
+    def test_bad_record_survives_and_save_failures_leave_the_pet_usable(self):
+        self.path.parent.mkdir()
+        for data in ("{", "null", '{"look": 8}', '{"chow": true}', '{"visits": "yes"}'):
+            self.path.write_text(data)
+            pet = Sarge()
+            pet.start(0)
+            pet.press("f", 0)
+            self.assertIn("RAM", pet.warning)
+            self.assertEqual(self.path.read_text(), data)
+        self.path.unlink()
+        pet = Sarge()
+        pet.start(0)
+        with patch("hog.user_config.write_json", side_effect=OSError):
+            pet.press("v", 0)
+        self.assertIn("RAM", pet.warning)
+        self.assertFalse(pet.care.visits)
+
+    def test_old_visits_cannot_undo_care_from_another_window(self):
+        visiting, manual, waiting = Sarge(), Sarge(), Sarge()
+        for pet in (visiting, manual, waiting):
+            pet.start(0)
+        self.assertTrue(visiting.visit(50, True))
+        manual.open(51)
+        manual.press("v", 52)
+        manual.press("f", 53)
+        manual.close(53)
+        visiting.close(54)
+        self.assertFalse(waiting.visit(60, True))
+        self.assertEqual(waiting.care, Care(chow=5, visits=False, bond=1, seconds=2))
+
+
+class VisitTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 100
+        clock = patch("time.monotonic", side_effect=lambda: self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+        self.app = App(lambda: None, size=(80, 24), headless=True)
+        self.addCleanup(self.app.scr.out.close)
+        self.app._battery.snapshot = BatteryStatus
+        self.app.state.connected = True
+        self.pet = self.app.sarge
+
+    def test_automatic_visit_waits_expires_and_yields_the_first_radio_key(self):
+        app = self.app
+        app.draw()
+        self.assertIsNone(self.pet.until)
+        self.pet.next_visit = 99
+        app.handle_key("f")
+        self.now += 10
+        app.draw()
+        self.assertIsNone(self.pet.until)
+        app.handle_key("ESC")
+        app.draw()
+        self.assertIsNone(self.pet.until)
+        self.now += 7
+        app.draw()
+        self.assertIsNone(app.panel)
+        self.assertIn("SGT. WARHOG", app.scr.dump_text())
+        self.now += 8
+        app.draw()
+        self.assertNotIn("SGT. WARHOG", app.scr.dump_text())
+        self.assertTrue(120 <= self.pet.next_visit - self.now <= 240)
+        self.now = self.pet.next_visit
+        app.draw()
+        app.handle_key("SPACE")
+        self.assertIsNone(self.pet.until)
+        self.assertEqual(app.engine.cmds.get_nowait(), ("control", ("SPACE",)))
+        self.assertEqual(self.pet.pokes, 0)
+
+    def test_alerts_panels_and_capture_take_precedence(self):
+        self.pet.next_visit = 99
+        app = self.app
+        app.handle_key("F7")
+        self.now += 8
+        app.draw()
+        self.assertIsNone(self.pet.until)
+        app.handle_key("ESC")
+        self.now += 8
+        app.state.audio_record = True
+        app.draw()
+        self.assertIsNone(self.pet.until)
+        app.state.audio_record = False
+        app.draw()
+        self.assertIsNotNone(self.pet.until)
+        app.say("WATCH ALERT", log=False)
+        app.draw()
+        self.assertIsNone(self.pet.until)
+        self.assertIn("WATCH ALERT", app.scr.dump_text())
+
+    def test_visit_click_never_tunes_and_help_resumes_the_hunt(self):
+        app = self.app
+        self.pet.next_visit = 99
+        app.draw()
+        x, y, w, h = self.pet.bounds
+        app._handle_mouse(0, x + w // 2, y + h // 2, True)
+        self.assertEqual(app.overlay_kind, "sarge")
+        app.draw()
+        col, row = next(pt for pt, key in self.pet.targets.items() if key == "p")
+        app._handle_mouse(0, col + 1, row + 1, True)
+        patch_number = self.pet.hunt
+        self.assertIn(patch_number, (1, 2, 3))
+        app.draw()
+        self.assertEqual(set(self.pet.targets.values()), {"1", "2", "3", "p", "?", "ESC"})
+        app.handle_key("?")
+        self.now += 3
+        app.draw()
+        self.assertIn("SARGE HELP", app.scr.dump_text())
+        app.handle_key("ESC")
+        app.handle_key(str(patch_number))
+        self.assertEqual(self.pet.care.seconds, 0)
+        self.assertEqual(self.pet.care.tin, 1)
+        app.handle_key("ESC")
+        self.assertIsNone(app.panel)
+        self.assertTrue(app.engine.cmds.empty())
+
+    def test_low_need_visits_leave_room_for_new_receiver_readings(self):
+        self.pet.care.chow = 1
+        self.pet.next_visit = 99
+        self.app.draw()
+        self.assertEqual(self.pet.caption, "Low chow")
+        self.pet.close(self.now)
+        self.now = self.pet.next_visit
+        self.app.draw()
+        self.assertNotEqual(self.pet.caption, "Low chow")
+        self.app.handle_key("O")
+        self.app.state.paused = True
+        self.now += 1
+        self.app.draw()
+        self.assertIn("paused", self.pet.caption)
+
+    def test_search_and_resize_text_pixels_and_clean_close(self):
+        app = self.app
+        for key in ("F7", *"sarge", "ENTER"):
+            app.handle_key(key)
+        for size, cell in (((40, 12), None), ((80, 24), (10, 22)), ((124, 27), (10, 24))):
+            app.scr.resize(size)
+            app.scr.sixel = bool(cell)
+            app.scr.cell_px = cell
+            app.draw()
+            self.assertIn("SGT. WARHOG", app.scr.dump_text())
+            x, y, w, h = self.pet.bounds
+            self.assertGreaterEqual(y, 1)
+            self.assertLess(y + h, size[1])
+            if cell:
+                self.assertLessEqual(abs(w * cell[0] - h * cell[1]), cell[0] // 2)
+                self.assertTrue(any(img[0:2] == (x + 1, y + 1) for img in app.scr._shown))
+            for key in ("f", "n", "s", "e", "t", "l", "v", "SPACE"):
+                app.handle_key(key)
+                app.draw()
+                for row in app.scr.cells[y + 1:y + h - 1]:
+                    self.assertEqual((row[x][0], row[x + w - 1][0]), ("║", "║"))
+        app.handle_key("ESC")
+        app.draw()
+        self.assertNotIn("SGT. WARHOG", app.scr.dump_text())
+        self.assertFalse(any(img[0:2] == (x + 1, y + 1) for img in app.scr._shown))
+        self.assertTrue(app.engine.cmds.empty())
+
+    def test_reacts_to_current_conditions_without_reading_identifiers(self):
+        state = State(connected=True, mode="LIVE")
+        signals = [Peak(2412, -40, 1, 20, -60), Peak(2462, -28, 1, 32, -60)]
+        def caption(replay=False):
+            return reaction(state, 100, signals, replay, BatteryStatus())[0]
+
+        self.assertEqual(caption(), "2462.000 MHz")
+        state.trigger_db = -25
+        self.assertIn("Armed", caption())
+        state.paused = True
+        self.assertIn("Latched", caption())
+        state.connected = False
+        self.assertEqual(caption(), "OFFLINE")
+        state = State(connected=True, mode="ADSB")
+        state.aircraft_snapshot = aircraft.Snapshot(({"seen": 1},), 1, 100, 100, 100)
+        self.assertEqual(caption(), "Contacts 1")
+        self.assertIn("replay", caption(True))
+        state = State(connected=True, mode="DATA", centre_mhz=162., data_count=5)
+        self.assertEqual(caption(), "AIS x5")
+        state = State(connected=True, mode="TETRA")
+        state.tetra_snapshot = tetra.Snapshot(sync=True, received_at=100, slot_encryption=(True,))
+        self.assertIn("Encrypted", caption())
+        self.assertNotIn("Encrypted", reaction(state, 500, (), False, BatteryStatus())[0])
+
+    def test_bundle_contains_original_faces_all_routines_and_accessories(self):
+        with np.load(sarge_view.ART) as gallery:
+            self.assertEqual(len(gallery.files), 50)
+            self.assertEqual(bytes(gallery["Excited"]["pose"][0, :6]), b"!!@00z")
+            for name in gallery:
+                scene = gallery[name]["scene"]
+                self.assertEqual(scene.shape[1:], (80, 160))
+                self.assertTrue(np.all(scene & 15 <= 8))
+            variants = {sarge_view.raster(gallery["Content"]["scene"][0], look).tobytes()
+                        for look in (0, 4, 6, 7)}
+            self.assertEqual(len(variants), 4)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -352,7 +352,11 @@ def context_lines(context):
         lines += [('HELP NAVIGATION', theme.OVERLAY_TITLE)]
         lines += control_lines(replace(context, owner='help'), headings=False)
     lines += [('NOTES', theme.OVERLAY_TITLE)]
-    if context.owner == 'elrs':
+    if context.owner == 'sarge':
+        lines += ["F is food, J is joy (spirit), E is energy, T is the truffle tin and B is bond.",
+                  "Fill a need at two bars or lower to earn bond. Only time in the window drains needs.",
+                  "During a hunt, pick 1, 2 or 3, or press p to cancel. Esc closes the window."]
+    elif context.owner == 'elrs':
         if context.elrs_transport == 'pocket-usb':
             lines += ["Pocket USB uses one data cable to the top USB-C data port and reviewed CRSF USB trainer firmware. USB joystick mode sends controls in the opposite direction.",
                       "Set --elrs-transport pocket-usb --elrs-port PATH, then connect explicitly with c. Bind and configure ELRS on the handset; this transport sends no module ping or bind command.",
@@ -438,7 +442,7 @@ def _reference_contexts(profile, wifi_enabled):
         if mode == 'VTX':
             continue  # The video controller owns its input.
         yield mode, Snapshot(profile=profile, mode=mode, band=profile.default_band, wifi_enabled=wifi_enabled)
-    for owner in ('mesh', 'mesh_read', 'mesh_message', 'mesh_radio', 'mesh_nodes', 'mesh_node', 'mesh_report'):
+    for owner in ('sarge', 'mesh', 'mesh_read', 'mesh_message', 'mesh_radio', 'mesh_nodes', 'mesh_node', 'mesh_report'):
         yield owner, Snapshot(profile=profile, mode='WIFI' if profile.key == 'ac1200' else 'LIVE',
                               owner=owner, band=profile.default_band, wifi_enabled=wifi_enabled,
                               mesh_reply_available=owner in ('mesh_read', 'mesh_node'))

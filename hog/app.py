@@ -21,7 +21,7 @@ from typing import Optional
 import numpy as np
 
 from . import VERSION
-from . import actions, activity, aircraft, aircraft_alerts, aircraft_audio, aircraft_history, aircraft_map, aircraft_map_data, aircraft_sources, aircraft_stats, aircraft_view, audiorec, badge_link, carriers, gps, helptext, listen_channels, logo, measure, navigation, packet_radio, power, panels, spectrum_view, tetra, theme, ui_controls, video, widgets
+from . import actions, activity, aircraft, aircraft_alerts, aircraft_audio, aircraft_history, aircraft_map, aircraft_map_data, aircraft_sources, aircraft_stats, aircraft_view, audiorec, badge_link, carriers, gps, helptext, listen_channels, logo, measure, navigation, packet_radio, power, panels, sarge, sarge_view, spectrum_view, tetra, theme, ui_controls, video, widgets
 from .ac1200 import busy_summary, covered_channels
 from .aircraft_voice import ListenTarget
 from .aircraft_watch import Watchlist
@@ -128,6 +128,7 @@ class App(WorkspaceViews):
         # The Badger 2040 W link: off until --badge or the badge panel starts it.
         self.badge = badge_link.BadgeLink(self.engine, self.state, self.lock)
         self._battery = power.BatteryMonitor()
+        self.sarge = sarge.Sarge()
         self.panel: Optional[panels.Panel] = None
         self._feature_group = None
         self._feature_context = None
@@ -522,6 +523,15 @@ class App(WorkspaceViews):
         # targets still describe the old frame until draw() rebuilds them.
         if self.resized or self.scr.w < 40 or self.scr.h < 12 or self._receiver_request is not None:
             return
+        if down:
+            self.sarge.idle_since = time.monotonic()
+            if self.sarge.until is not None:
+                left, top, width, height = self.sarge.bounds
+                if left <= x - 1 < left + width and top <= y - 1 < top + height:
+                    if btn & ~0b11100 == 0:
+                        self.handle_key(self.sarge.targets.get((x - 1, y - 1), "O"))
+                    return
+                self.sarge.close(self.sarge.idle_since)
         if self._notice_bounds is not None:
             cells, left, top, width, height = self._notice_bounds
             if (cells is self.scr.cells and left <= x - 1 < left + width
@@ -1626,7 +1636,7 @@ class App(WorkspaceViews):
         self._airband_recall = {}
 
     def handle_key(self, key: str):
-        if actions.dispatch_global(self, key):
+        if self.sarge.key(key, time.monotonic()) or actions.dispatch_global(self, key):
             return
         self._apply_resize()
         if self._receiver_request is not None and key == "q":
@@ -2249,6 +2259,10 @@ class App(WorkspaceViews):
             # not seen yet. A later signal remains pending for the next frame.
             self.resized = False
             self.scr.resize()
+            self.sarge.targets.clear()
+            self.sarge.bounds = None
+            if self.sarge.until is not None:
+                self.sarge.close(time.monotonic())
             self._plot = None
             self._aircraft_targets = []
             self._aircraft_table = None
@@ -2390,6 +2404,7 @@ class App(WorkspaceViews):
             # Another mode is a reception gap for the session trackers too.
             self._observe_live_aircraft([], None, time.monotonic(), False, None)
         if self._draw_size_warning():
+            self.sarge.last_tick = None
             if s.mode == "ADSB":
                 now = time.monotonic()
                 receiver, label, receiver_expires_at = self._aircraft_reference(now)
@@ -2520,6 +2535,7 @@ class App(WorkspaceViews):
             self._seen_err = ""
         if last_capture and last_capture != getattr(self, "_seen_capture", ""):
             self._seen_capture = last_capture
+            self.sarge.saved_until = time.monotonic() + 20
             self.say("saved %s" % os.path.basename(last_capture), 3.0, log=False)
         mode_items, active_key = ui_controls.mode_keys(profile.key, mode, wifi_enabled=wifi_enabled,
                                                      receiver_profiles=receiver_profiles, profile=profile)
@@ -2941,6 +2957,14 @@ class App(WorkspaceViews):
         # Leave the isometric cursor reading and history ages visible
         # while confirming a marker change over the plot.
         self._draw_notice(iy + 2 if self._plot is not None and self.spectrum_style == "isometric" else 2)
+        # A passing visit owns no input. Notices and the operator's work win.
+        now = time.monotonic()
+        available = (self.panel is None and self.tune_entry is None and now >= self.toast_until
+                     and self._receiver_request is None and self._input_mode() == mode
+                     and not recording and trigger_db is None and not paused and not err
+                     and self._aircraft_replay_at is None and mode != "VTX")
+        if self.sarge.visit(now, available):
+            sarge_view.draw(self, now)
         if list_view and self.panel is None and self.tune_entry is None:
             self._workspace_pointer = (scr.cells, profile.key, mode, self._wifi_view)
         scr.flush()
@@ -3408,6 +3432,7 @@ class App(WorkspaceViews):
                 if survey and not actions.card_scans(self.state.profile, self.state.wifi_enabled):
                     self.engine.post("mode", "WIFI")
                 if not self.headless:
+                    self.sarge.start(time.monotonic())
                     cleanup.callback(self._restore_tty)
                     self._setup_tty()
                     cleanup.callback(self.scr.leave)
@@ -3488,6 +3513,8 @@ class App(WorkspaceViews):
                 with ExitStack() as shutdown:
                     shutdown.callback(self.engine.post, "quit")
                     shutdown.callback(self._aircraft_audio.cancel)
+                    if self.sarge.until is not None:
+                        self.sarge.close(time.monotonic())
                     if self.panel is not None:
                         self.panel.close("shutdown")
                 if dump:

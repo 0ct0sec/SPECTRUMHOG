@@ -10,7 +10,7 @@
 ║ -50 ┤·······║  Decoders     2  │>* Live spectrum                                                         3 ║·········    ║
 ║     │    ·  ║  Receiver    10  │   Signals                                                               s ║             ║
 ║ -60 ┤·······║  Display     11  │   Single-shot trigger                                                   ! ║·········    ║
-║     │▂▂▂▂▂▂▂║  Session      9  │                                                                           ║▂▂▂▂▂▂▂▂▂    ║
+║     │▂▂▂▂▂▂▂║  Session     10  │                                                                           ║▂▂▂▂▂▂▂▂▂    ║
 ║ -70 ┤███████║ Inspect the spectrum at the cursor frequency.                                                ║█████████    ║
 ║ WATERFALL  2║ Left/Right or Tab: group  PgUp/PgDn page  Home/End first/last                                ║5 dB  pk -62 ║
 ║now   ▀▀▀▀▀▀▀╚═ Up/Dn select  Enter run  Esc close ═════════════════════════════════════════════════════════╝▀▀▀▀▀▀▀▀▀ ▀HI║

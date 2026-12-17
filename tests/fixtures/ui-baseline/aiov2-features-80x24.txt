@@ -9,7 +9,7 @@
 ║  Decoders     2  │   Signals                                               s ║
 ║  Receiver     9  │   Span occupancy                                        o ║
 ║  Display     11  │   Single-shot trigger                                   ! ║
-║  Session      9  │                                                           ║
+║  Session     10  │                                                           ║
 ║ Inspect the spectrum at the cursor frequency.                                ║
 ║ Left/Right or Tab: group  PgUp/PgDn page  Home/End first/last                ║
 ╚═ Up/Dn select  Enter run  Esc close ═════════════════════════════════════════╝

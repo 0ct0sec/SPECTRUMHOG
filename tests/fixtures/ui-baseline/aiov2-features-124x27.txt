@@ -11,7 +11,7 @@
 ║     │       ║  Decoders     2  │   Signals                                                               s ║             ║
 ║ -60 ┤·······║  Receiver     9  │   Span occupancy                                                        o ║·········    ║
 ║     │▂▂▂▂▂▂▂║  Display     11  │   Single-shot trigger                                                   ! ║▂▂▂▂▂▂▂▂▂    ║
-║ -70 ┤███████║  Session      9  │                                                                           ║█████████    ║
+║ -70 ┤███████║  Session     10  │                                                                           ║█████████    ║
 ║ WATERFALL  9║ Inspect the spectrum at the cursor frequency.                                                ║5 dB  pk -62 ║
 ║now   ▀▀▀▀▀▀▀║ Left/Right or Tab: group  PgUp/PgDn page  Home/End first/last                                ║▀▀▀▀▀▀▀▀▀ ▀HI║
 ║             ╚═ Up/Dn select  Enter run  Esc close ═════════════════════════════════════════════════════════╝          ▀  ║

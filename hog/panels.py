@@ -874,6 +874,40 @@ class ElrsPanel(Panel):
         self.refresh()
 
 
+class SargePanel(Panel):
+    kind = "sarge"
+
+    def on_open(self):
+        self.app.sarge.open(time.monotonic())
+
+    def handle_key(self, key):
+        handled = super().handle_key(key)
+        if self.app.panel is not self:
+            self.app.sarge.last_tick = None
+        return handled
+
+    def refresh(self):
+        pass  # The square has its own controls and needs no scrolling view.
+
+    def draw(self):
+        from . import sarge_view
+        sarge_view.draw(self.app, time.monotonic())
+
+    def handle_mouse(self, btn, col, row, down):
+        if down and btn & ~0b11100 == 0:
+            pet = self.app.sarge
+            key = pet.targets.get((col, row))
+            if key:
+                self.handle_key(key)
+            elif pet.bounds:
+                x, y, w, _ = pet.bounds
+                if x < col < x + w - 1 and y < row <= y + pet.picture:
+                    self.handle_key("e")
+
+    def on_close(self, reason):
+        self.app.sarge.close(time.monotonic())
+
+
 class AboutPanel(Panel):
     kind = "about"
     title = "ABOUT"
@@ -1883,7 +1917,7 @@ class AirbandPanel(Panel):
 PANEL_TYPES = {cls.kind: cls for cls in (
     FeaturePanel, FeatureSearchPanel, HelpPanel, LogPanel, RadioPanel, SurveyPanel, CapturePanel, TriggerPanel,
     RDSPanel, PresetsPanel, NetworksPanel, SignalsPanel, ChannelsPanel, AircraftPanel, AircraftSourcePanel, AircraftSearchPanel,
-    AircraftStatsPanel, VideoPanel, AirbandPanel, MeshPanel, ElrsPanel, AboutPanel, BadgePanel,
+    AircraftStatsPanel, VideoPanel, AirbandPanel, MeshPanel, ElrsPanel, AboutPanel, SargePanel, BadgePanel,
 )}
 
 

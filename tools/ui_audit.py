@@ -550,6 +550,12 @@ def scenarios():
             add(kind, "entry", "f", "1", "2", "3", ".", "4")
             add(kind, "entryerr", "f", "9", "9", "9", "9", "9", "ENTER")
             add(kind, "iso", "V")
+    add("c5/LIVE", "sarge", "O")
+    add("c5/LIVE", "sarge-hunt", "O", "p")
+    add("aio/LIVE", "sarge-latched", "trigger:hit", "O")
+    add("aio/DATA", "sarge", "O")
+    add("aio/DATA/ais", "sarge", "O")
+    add("ac/WIFI", "sarge", "O")
     add("c5/BLE", "page", "DOWN")
     add("aio/DATA/ais", "paused")
     add("aio/DATA/ais", "scroll", "DOWN", "DOWN")
@@ -818,6 +824,7 @@ def show(kind, steps, hold):
     app.scr.out.close()
     app.scr = screen.Screen(out=sys.stdout, truecolor=True)
     app.scr.resize(size)
+    app.scr.sixel = os.environ.get("SPECTRUMHOG_SIXEL") == "1"
     app.scr.enter()
     try:
         app.draw()

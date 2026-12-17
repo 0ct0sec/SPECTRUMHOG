@@ -7,6 +7,7 @@ room to advertise; hiding a hint never removes its keyboard binding.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, fields, replace
+import time
 from typing import Callable
 
 from . import aircraft_sources, theme
@@ -321,7 +322,7 @@ def owners(*names):
 
 
 ORDINARY_PANELS = ("help", "log", "radio", "survey", "capture", "trigger", "rds", "presets", "aps", "signals",
-                  "channels", "signal_info", "aircraft", "aircraft_source", "aircraft_stats", "details", "elrs", "about", "badge",
+                  "channels", "signal_info", "aircraft", "aircraft_source", "aircraft_stats", "details", "elrs", "about", "sarge", "badge",
                   "mesh", "mesh_read", "mesh_nodes", "mesh_node", "mesh_report")
 
 
@@ -1249,6 +1250,8 @@ MAIN_ACTIONS = (
               "Open Air65 II bench setup and telemetry for a CRSF module bridge or Pocket USB trainer.", panel("elrs")),
     ActionDef("mesh", ("F6",), "Session", 5, "Meshtastic messages",
               "Read and send mesh text or configure the LoRa node.", panel("mesh")),
+    ActionDef("sarge", ("O",), "Session", 6.5, "Sgt. Warhog pet",
+              "Visit Sarge, feed the pig or switch surprise visits off and on.", panel("sarge")),
     ActionDef("about", ("F4",), "Session", 3, "About SPECTRUMHOG",
               "Show the logo, the version, the session's receivers and the licence.", panel("about")),
     ActionDef("badge", ("F5",), "Session", 4, "Badger 2040 W badge",
@@ -1425,6 +1428,20 @@ def _panel_actions():
                   panel_hint("Esc", "", 2, when=owners("signals")),
                   panel_hint("Esc", "signals", 99, when=owners("signal_info")),
                panel_hint("Esc", "Back", 0, when=owners(*ordinary), surface="header_navigation"),)),
+        *(ActionDef("sarge." + name, keys, "Session", order, label, detail,
+                    lambda app, key: app.sarge.press(key, time.monotonic()), eligible=owners("sarge"), visible=never)
+          for order, (name, keys, label, detail) in enumerate((
+              ("feed", ("f",), "Feed", "Fill chow."),
+              ("play", ("p",), "Play", "Start or cancel a truffle hunt. Needs two energy. Full spirit gives free practice."),
+              ("patch", ("1", "2", "3"), "Pick a patch", "Follow the snout. A find fills spirit, costs one energy and adds a truffle if the tin has room."),
+              ("nap", ("n",), "Nap", "Restore all five energy bars."),
+              ("snack", ("s",), "Snack", "Spend a truffle for up to two chow and one energy."),
+              ("ear", ("e",), "Scratch an ear", "Bring low spirit up to three. Clicking Sarge does the same."),
+              ("poke", ("SPACE",), "Poke", "Test the sergeant's patience."),
+              ("trick", ("t",), "Show a trick", "Cycle learned tricks at 3, 10 and 25 bond."),
+              ("look", ("l",), "Restyle", "Cycle all eight looks. The choice sticks."),
+              ("visits", ("v",), "Toggle visits", "Turn surprise visits off or on. O always works from the main view."),
+          ))),
         ActionDef("presets.group", ("LEFT", "RIGHT", "TAB"), "Audio", 0, "Change preset group",
                   "Left goes back. Right or Tab advances through FM, NFM and AM.",
                   lambda app, key: app.panel.change_group(-1 if key == "LEFT" else 1),
@@ -1453,7 +1470,7 @@ def _panel_actions():
                   if c.owner == "log" else "Browse messages with the arrows or page keys. Home follows the latest arrival."
                   if c.owner == "mesh" else "Up/Down move one row; Page Up/Down move a page; Home/End choose the first/last row.",
                   lambda app, key: app.panel.navigate(key),
-                  eligible=lambda c: c.owner != "trigger" and c.owner in (*ordinary, "mesh_message", "aircraft_search"), visible=never,
+                  eligible=lambda c: c.owner not in ("trigger", "sarge") and c.owner in (*ordinary, "mesh_message", "aircraft_search"), visible=never,
               panel_footer=(
                   panel_hint("Up/Down", "scroll", 0, when=owners("signal_info", "aircraft_stats", "details")),
                   panel_hint("Up/Down", "scroll", 1, 1, owners("aircraft")),
@@ -1810,7 +1827,7 @@ def available(action, context):
             identity.startswith(("audio.", "fm.", "voice.", "display.")) or
             identity in ("signals", "span.occupancy", "sample_rate", "fft_size", "averages", "continuous")):
         return False
-    if identity == "mesh" or identity.startswith("mesh."):
+    if identity in ("mesh", "sarge") or identity.startswith(("mesh.", "sarge.")):
         return True
     if identity == "elrs.bind" and not context.elrs_bind:
         return False

@@ -1526,6 +1526,8 @@ class AircraftSearchPanel(ListPanel):
                 app.say("Recording expired for " + address)
                 self.refresh()
                 return
+            if app.aircraft_db:
+                app.aircraft_db.annotate([current], flags_only=True)
             app._aircraft_replay_at = target.at
         else:
             # The decoder can replace its document between drawing and Enter.

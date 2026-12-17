@@ -254,6 +254,93 @@ class AircraftSearchTests(unittest.TestCase):
         self.assertIn("EMERGENCY 123ABC", text)
         self.assertIn("Aircraft filter: watched", text)
 
+    def test_military_flags_are_independent_of_identity_and_never_guessed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            (path / "files.js").write_text('["A"]')
+            flags = ("10", "11", "1001", "01", "0010", "0001", None, True, 1, "1x", ["1"])
+            entries = {"BC%03d" % i: ["LOCAL", "TYPE", flag] for i, flag in enumerate(flags)}
+            (path / "A.js").write_bytes(gzip.compress(json.dumps(entries).encode()))
+            directory = Directory(path)
+            rows = [dict(hex="A" + suffix, flight="MIL123", category="A6") for suffix in entries]
+            rows += [dict(hex="~ABC000"), dict(hex="@ABC000"), dict(hex="ABC000", dbFlags=0),
+                     dict(hex="ABC000", dbFlags=2), dict(hex="ABC003", dbFlags=9)]
+            directory.annotate(rows)
+            matches = aircraft_view.select_rows(rows, filter_mode="military")
+            self.assertEqual([r["hex"] for r in matches], ["ABC000", "ABC001", "ABC002", "ABC003"])
+            self.assertEqual(aircraft_view.military_source(matches[-1]), "readsb DB")
+            self.assertEqual(aircraft_view.search_rows(rows, "military", ()), matches)
+            self.assertEqual(aircraft_view.search_rows(rows, "MiL mil12", ()), matches[:3])
+            self.assertEqual(len(aircraft_view.search_rows(rows, "mil12", ())), len(entries))
+
+    def test_local_military_flag_follows_lookup_filter_map_and_replay_without_changing_reports(self):
+        app = self.app
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            (path / "files.js").write_text('["A", "1"]')
+            (path / "A.js").write_text('{"BC123":["OLD","WRONG","10"]}')
+            (path / "1.js").write_text('{"23ABC":["LOCAL","TYPE","00"]}')
+            app.aircraft_db = Directory(path)
+            app.scr.resize((40, 12))
+            self.now += 1
+            self.snapshot([dict(self.rows[0], squawk="7700"), *self.rows[1:]])
+            app.aircraft_log = Mock()
+            self.draw()
+            observed = app.aircraft_log.observe.call_args.args[0]
+            self.assertNotIn("r", observed[0])
+            self.assertNotIn("_local_military", app.state.aircraft_snapshot.aircraft[1])
+            (path / "A.js").unlink()
+            self.press("DOWN", "*", "f", "f", "f", "f", "f")
+            self.assertEqual(app._aircraft_filter, "military")
+            screen = self.draw()
+            self.assertIn("1/3 aircraft", screen)
+            self.assertIn("EMERGENCY 123ABC", screen)
+            self.assertIn("*QF712", screen)
+            self.assertIn(" MIL", screen)
+            self.assertEqual(app._aircraft_stats.aircraft, 3)
+            self.press("F", *"mil a32")
+            self.assertIn("*ABC123", self.draw())
+            self.assertEqual(len(app.panel.items), 1)
+            self.press("ENTER", "ENTER")
+            self.assertIn("Military flag: local DB", self.draw())
+            self.assertIn("Registration: SP-TEST", app.overlay.lines)
+            self.assertNotIn("Aircraft type (local DB): WRONG", app.overlay.lines)
+            self.press("ESC")
+            app.state.aircraft_receiver = (50.0, 20.0)
+            app.scr.resize((124, 27))
+            screen = self.draw()
+            self.assertIn("*QF712 MIL", screen)
+            self.assertIn(" MIL", next(line for line in screen.splitlines() if "*ABC123" in line))
+            self.now += 75
+            self.snapshot(self.rows[:1])
+            self.assertIn("No military database flags here.", self.draw())
+            self.press("H", *"mil", "ENTER")
+            self.assertEqual(app._aircraft_filter, "military")
+            self.assertEqual(app._aircraft_replay_at, 101)
+            self.assertEqual(app._aircraft_selected, "ABC123")
+            self.assertNotIn("_local_military", app._aircraft_history.frame(101).rows[1])
+            self.press("F", *"hog", "ENTER")
+            self.assertEqual(app._aircraft_filter, "all")
+
+    def test_decoder_flag_changes_are_searchable_at_the_matching_time(self):
+        for flags in (3, 2):
+            self.now += 5
+            self.snapshot([dict(self.rows[1], dbFlags=flags)])
+            self.draw()
+        self.press("f", "f", "f", "f")
+        self.assertEqual(self.app._aircraft_filter, "military")
+        self.assertFalse(self.app._aircraft_rows())
+        self.press("H", *"mil")
+        self.assertEqual(len(self.app.panel.items), 1)
+        self.assertIn(" MIL", self.draw())
+        self.press("ENTER", "ENTER")
+        self.assertEqual(self.app._aircraft_replay_at, 105)
+        self.assertIn("Military flag: readsb DB", self.draw())
+        self.press("ESC", "\\")
+        self.snapshot([])
+        self.press("f")
+        self.assertEqual(self.app._aircraft_filter, "all")
+
     def test_conflict_fits_below_the_search_panel_and_preserves_the_watchlist(self):
         self.app.scr.resize((40, 12))
         with tempfile.TemporaryDirectory() as folder:

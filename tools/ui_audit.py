@@ -461,6 +461,9 @@ def make(kind, size):
         mono = time.monotonic()
         s.aircraft_status = "Receiving 1090 MHz - readsb"
         s.aircraft_snapshot = AircraftSnapshot(tuple(aircraft_rows()), 12345, mono, mono, time.time(), mono - 60)
+        if "flags" in views:
+            for row, flags in zip(s.aircraft_snapshot.aircraft, (1, 2, 0, 3)):
+                row["dbFlags"] = flags
         if "rx" in views:
             s.aircraft_receiver = (50.06, 19.94)
         if "history" in views:
@@ -543,6 +546,9 @@ def scenarios():
         add(kind, "aircraft", "ENTER")
         add(kind, "sources", "u", "DOWN")
         add(kind, "find-aircraft", "F", *"sample1", "DOWN")
+        add(kind + "/flags", "military", "*", "f", "f", "f", "f", "f")
+        add(kind + "/flags", "military-history", "H", *"mil")
+        add(kind + "/flags", "military-detail", "ENTER")
         add(kind + "/history", "history-search", "F", *"early", "RIGHT", "HOME")
         add(kind + "/history", "history-watch", "H", *"early2", "*", "TAB")
         add(kind + "/history", "history-jump", "H", *"early2", "ENTER")

@@ -1568,7 +1568,8 @@ on-screen direction of the reported ground track; captions show callsign (or
 address), altitude, ground speed and true track where space permits. Unknown
 track uses a generic plane symbol and `TRK --`. This view shows received
 broadcasts; an arrow or callsign does not establish aircraft type or
-military affiliation. A scale bar and the `RX` marker anchor the map. Only
+military affiliation. [MIL](#military-aircraft) comes from a database.
+A scale bar and the `RX` marker anchor the map. Only
 the selected aircraft shows its observed trail, including visible parts of
 the path after it moves offscreen or loses its latest position. Fresh reports
 at unchanged coordinates preserve continuity. Millisecond rounding of a
@@ -1626,6 +1627,7 @@ Press `s` to cycle sorting by address, most recent message, highest reported
 altitude, nearest range (when a receiver location is available), and strongest
 signal. Press `f` to cycle through all, positioned, airborne and ground.
 When the [watchlist](#find-and-watch-aircraft) has entries, watched comes next.
+With a database, [military](#military-aircraft) is the last filter before all.
 Airborne requires a numeric altitude, and ground requires the decoder's
 explicit ground indication. The altitude column uses barometric altitude
 when available. VDL2 can supply an XID altitude, and Glider, P3I and UAT
@@ -1721,6 +1723,28 @@ take effect on each successful `*` and survive a restart. If another
 session is saving at the same time, a busy notice asks you to retry.
 If the list changed on disk, restart hog to load it before editing
 again. Headless runs and the offline audit leave the file alone.
+
+#### Military aircraft
+
+Press **`7`** and look for **MIL** in the list or beside a map label.
+Press **`f`** until the filter reads **military** to see just those
+reports. One more `f` returns to all. Try **`F`** and type `mil` for the
+displayed frame, or **`H`** and `mil` for the last five minutes.
+`mil` and `military` as whole search terms require the flag. You can add
+another term, such as `mil 7000`, to narrow the results.
+
+Enter on the aircraft shows **Military flag** and its source. The
+interactive AIO session checks the ICAO address against the
+[local tar1090 database](#find-and-watch-aircraft) even if the decoder
+already supplied a registration. If the decoder supplies
+[`dbFlags`](https://github.com/wiedehopf/readsb/blob/dev/README-json.md),
+that value takes precedence, including zero. Without either source the
+filter is skipped. Registration-only ACARS and `~` addresses stay unmarked.
+
+The receiver still needs an ordinary report it can decode. A database can
+be incomplete or stale. We gave a test flight the callsign `MIL123` and
+the bloody thing still needed a database entry. A blank leaves affiliation
+unknown. The flag changes no alerts, callouts or sighting records.
 
 #### Alerts, altitude colours and session statistics
 
@@ -3549,7 +3573,8 @@ Run these checks from the desktop launcher's checkout.
 ```sh
 ./tools/check.py host 'test_aircraft*.py'
 .venv/bin/python tools/ui_audit.py --sizes 40x12,80x24,124x27 \
-    --only 'aio/ADSB*+find-aircraft' --only 'aio/ADSB*+watch*' --only 'aio/ADSB*+history*'
+    --only 'aio/ADSB*+find-aircraft' --only 'aio/ADSB*+watch*' --only 'aio/ADSB*+history*' \
+    --only 'aio/ADSB*+military*'
 ```
 
 In the frames, check that `sample1` finds eleven matches, the second is
@@ -3559,6 +3584,11 @@ selected, and the watched list and map show one of thirty. In the
 check it appears on the next launch. Remove it with `*`. With traffic,
 watch a received address and check the next live arrival in `l`. Rewind
 over it twice and check the log still has just one arrival.
+
+The [military filter](#military-aircraft) fixtures show two of thirty.
+Check for `MIL` beside `SAMPLE0` and `SAMPLE3`, the star on the first
+and the emergency on the second. Both should appear in history.
+Enter on the first should show `Military flag: readsb DB` even at 40×12.
 
 In the history frames, `F` then `early` and Right should find both
 `EARLY1` from VDL2 and `EARLY2` from the lower ACARS preset. The watched

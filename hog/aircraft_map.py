@@ -681,6 +681,8 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         name = aircraft_view.value(row, "flight") if row.get("flight") else row["hex"]
         star = "*" if row["hex"] in watched else ""
         name = ("!" if emergency else "") + ("~" if pos.estimated else "") + star + name[:8]
+        if aircraft_view.military_source(row):
+            name += " MIL"
         if not labels:
             name = ("!" if emergency else "") + ("~EST" if pos.estimated else "")
         if not name:
@@ -754,15 +756,21 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         index = next((i for i, row in enumerate(rows) if row["hex"] == selected), 0)
         scr.put(sx, y, "TRACKED %d/%d | %d in view" % (index + 1 if rows else 0, len(rows), len(visible)),
                 theme.CYAN, maxw=sidebar)
-        scr.put(sx, y + 1, "CALLSIGN  ICAO     ALT ft AGE s", theme.DIM, maxw=sidebar)
         start = max(0, min(index - (visible_rows - 1) // 2, len(rows) - visible_rows))
-        for i, row in enumerate(rows[start:start + visible_rows]):
+        shown = rows[start:start + visible_rows]
+        show_flags = any(aircraft_view.military_source(row) for row in shown)
+        age_width = 3 if show_flags else 4
+        header = " CALLSIGN ICAO    ALT ft AGE  DB" if show_flags else "CALLSIGN  ICAO     ALT ft AGE s"
+        scr.put(sx, y + 1, header, theme.DIM, maxw=sidebar)
+        for i, row in enumerate(shown):
             chosen = row["hex"] == selected
-            line = "%s%-8s%s%-7s %6s %4s" % (
+            line = "%s%-8s%s%-7s %6s %*s" % (
                 ">" if chosen else " ", aircraft_view.value(row, "flight")[:8],
                 "*" if row["hex"] in watched else " ", row["hex"],
                 aircraft_view.column_value(row, aircraft_view.altitude_key(row), 6, "%.0f"),
-                aircraft_view.column_value(row, "_age", 4, "%.0f"))
+                age_width, aircraft_view.column_value(row, "_age", age_width, "%.0f"))
+            if aircraft_view.military_source(row):
+                line += " MIL"
             scr.put(sx, y + 2 + i, line, row_ink(row), maxw=sidebar)
             targets.update({(sx + col, y + 2 + i): row["hex"] for col in range(sidebar)})
         scr.put(sx, y + mh - 1, "Natural Earth / approximate", theme.DIM, maxw=sidebar)
@@ -796,6 +804,8 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
     estimate = next((pos for row, _, _, _, pos, _ in visible if row["hex"] == selected), None)
     if estimate is not None and estimate.estimated:
         info = "EST %.1fs | " % estimate.seconds + info
+    if chosen and aircraft_view.military_source(chosen) and len(info) + 4 <= w:
+        info += " MIL"
     scr.put(x, y + h - 2, info, theme.YELLOW, maxw=w)
     legend = "-/+ range  m list  w labels | ~ EST"
     if sort is not None and filter_mode is not None:
@@ -803,6 +813,8 @@ def draw(scr, x, y, w, h, *, receiver, rows, selected, radius_nm=50,
         legend = legend + " | " + selection if w >= 70 else "m list | " + selection
         if w < 70 and any(pos.estimated for *_, pos, _ in visible):
             legend = "~EST | " + legend
+            if len(legend) > w:
+                legend = "~EST | " + selection
         for hint in ("F find", "* watch"):
             if len(legend) + 2 + len(hint) <= w:
                 legend += "  " + hint

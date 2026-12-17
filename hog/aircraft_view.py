@@ -6,12 +6,13 @@ import time
 
 from . import theme
 from .proto import clean_text
-from .aircraft import AIRCRAFT_TTL, POSITION_TTL, SOURCE_TTL, number, valid_contact
+from .aircraft import (AIRCRAFT_TTL, POSITION_TTL, SOURCE_TTL, database_flags, number,
+                       valid_address, valid_contact)
 
 
 MAX_AGE_S = AIRCRAFT_TTL
 SORT_MODES = ("address", "recent", "altitude", "range", "signal")
-FILTER_MODES = ("all", "positioned", "airborne", "ground", "watched")
+FILTER_MODES = ("all", "positioned", "airborne", "ground", "watched", "military")
 ACARS_SORT_MODES = ("address", "recent", "signal")
 ACARS_FILTER_MODES = ("all", "watched")
 SEARCH_FIELDS = ("hex", "flight", "r", "t", "squawk", "type")
@@ -223,7 +224,18 @@ def column_value(row, key, columns, fmt="%g"):
     return text if len(text) <= columns else "--"
 
 
-def rows(snapshot, now=None, *, receiver=None, sort="address", filter_mode="all", watched=()):
+def military_source(row):
+    """Only explicit database flags on ICAO addresses establish a display label."""
+    address = row.get("hex")
+    if not valid_address(address) or address.startswith("~"):
+        return None
+    flags = database_flags(row)
+    if flags is not None:
+        return "readsb DB" if flags & 1 else None
+    return "local DB" if row.get("_local_military") else None
+
+
+def rows(snapshot, now=None, *, receiver=None, sort="address", filter_mode="all", watched=(), directory=None):
     """Independent display rows; ages advance even during pause/disconnection."""
     if snapshot is None:
         return []
@@ -243,7 +255,8 @@ def rows(snapshot, now=None, *, receiver=None, sort="address", filter_mode="all"
             row.pop("lat", None)
             row.pop("lon", None)
         # Derived display fields never come from the decoder document.
-        for key in ("_receiver", "_range_nm", "_bearing_deg", "_elevation_deg", "_slant_nm", "_local_db"):
+        for key in ("_receiver", "_range_nm", "_bearing_deg", "_elevation_deg", "_slant_nm",
+                    "_local_db", "_local_military"):
             row.pop(key, None)
         if receiver is not None:
             row["_receiver"] = tuple(receiver)
@@ -260,6 +273,8 @@ def rows(snapshot, now=None, *, receiver=None, sort="address", filter_mode="all"
                 row["_elevation_deg"] = elevation
                 row["_slant_nm"] = slant
         result.append(row)
+    if directory is not None:
+        directory.annotate(result, flags_only=True)
     return select_rows(result, sort=sort, filter_mode=filter_mode, watched=watched)
 
 
@@ -278,6 +293,7 @@ def select_rows(rows, *, sort="address", filter_mode="all", watched=()):
         "airborne": lambda row: number(row.get(altitude_key(row))),
         "ground": lambda row: row.get("alt_baro") == "ground",
         "watched": lambda row: row.get("hex") in watched,
+        "military": military_source,
     }
     fields = {"recent": ("_age", 1), "altitude": ("alt_baro", -1),
               "range": ("_range_nm", 1), "signal": ("rssi", -1)}
@@ -308,6 +324,9 @@ def search_rows(rows, query, watched, *, saved_only=False, history=False):
         if valid_contact(exact):
             rows = [row for row in rows if row["hex"] == exact]
     terms = query.upper().split()
+    if "MILITARY" in terms or "MIL" in terms:
+        rows = [row for row in rows if military_source(row)]
+        terms = [term for term in terms if term not in ("MIL", "MILITARY")]
     if terms:
         def matches(row):
             text = " ".join(row.get(key) or "" for key in SEARCH_FIELDS).upper()
@@ -346,6 +365,7 @@ def search_prompt(query, width, *, registration_only=False, history=False):
 
 def search_line(row, width, watched, query):
     address = ("*" if row["hex"] in watched else " ") + row["hex"]
+    flag = " MIL" if military_source(row) else ""
     if "_frame" in row:
         frame = row["_frame"]
         offset = max(0, int(time.monotonic() - frame.at))
@@ -358,15 +378,15 @@ def search_line(row, width, watched, query):
         if width >= 72:
             age = row["seen"] + (frame.at - frame.snapshot.updated_at)
             line = _identity_line(row, address, 41, query)
-            return prefix + "%-41s%5.1f" % (line, age)
-        return prefix + _identity_line(row, address, width - len(prefix), query)
+            return prefix + "%-41s%5.1f" % (line, age) + flag
+        return prefix + _identity_line(row, address, width - len(prefix) - len(flag), query) + flag
     if "_age" not in row:
         return address + "  No recent report"
     if row.get("type") == "acars":
         return "%-9s %-8s %7s %5s" % (
             address, value(row, "flight")[:8], column_value(row, "channel", 7, "%.3f"),
             column_value(row, "_age", 5, "%.1f"))
-    line = _identity_line(row, address, width, query)
+    line = _identity_line(row, address, width - len(flag), query) + flag
     extra = "  %s  %s ago" % (value(row, altitude_key(row), "%.0f", " ft"), value(row, "_age", "%.1f", " s"))
     return line + (extra if len(line) + len(extra) <= width else "")
 
@@ -481,6 +501,9 @@ def _details(row):
         "Address: %s%s" % (value(row, "hex").upper(), " (non-ICAO)" if str(row.get("hex", "")).startswith("~") else ""),
         "Callsign: " + value(row, "flight"),
     ]
+    source = military_source(row)
+    if source:
+        lines.append("Military flag: " + source)
     if "channel" in row:
         lines.append("Channel: " + value(row, "channel", "%.3f", " MHz"))
     if "alt_reported" in row:

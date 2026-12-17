@@ -1693,7 +1693,7 @@ class App(WorkspaceViews):
         sort, mode = self._aircraft_ordering(aircraft_sources.SOURCES[source])
         return aircraft_view.rows(snapshot, at, receiver=receiver, sort=sort,
                                   filter_mode=mode if filtered else "all",
-                                  watched=self.aircraft_watch.addresses)
+                                  watched=self.aircraft_watch.addresses, directory=self.aircraft_db)
 
     def _aircraft_receiver(self, now=None):
         return self._aircraft_reference(now)[:2]
@@ -1905,7 +1905,7 @@ class App(WorkspaceViews):
         if receiver is not None and self._aircraft_map_mode is None and not radio.registration_only:
             self._aircraft_map_mode = True
         sort, filter_mode = self._aircraft_ordering(radio)
-        all_rows = aircraft_view.rows(snapshot, at, receiver=receiver)
+        all_rows = aircraft_view.rows(snapshot, at, receiver=receiver, directory=self.aircraft_db)
         watched = self.aircraft_watch.addresses
         rows = aircraft_view.select_rows(all_rows, sort=sort, filter_mode=filter_mode, watched=watched)
         self._select_aircraft(rows)
@@ -1986,7 +1986,9 @@ class App(WorkspaceViews):
         empty_lines = ()
         if not rows:
             if available and all_rows and filter_mode == "watched":
-                empty, hint = "No watched aircraft here.", "f shows all, F then Tab lists saved."
+                empty, hint = "No watched aircraft here.", "f filter, F then Tab lists saved."
+            elif available and all_rows and filter_mode == "military":
+                empty, hint = "No military database flags here.", "Press f to show all aircraft."
             elif replay:
                 empty = "No aircraft at this replay time." if available else "Recorded reception gap."
                 hint = "[ / ] seeks; \\ returns to live."
@@ -2029,7 +2031,11 @@ class App(WorkspaceViews):
                 coverage=self._aircraft_stats.coverage() if self._aircraft_coverage else None)
             self._draw_aircraft_timeline(x + 1, y + h - 1, w - 2, now)
             return
-        header = aircraft_view.table_header(w - 2, receiver=receiver is not None)
+        show_flags = not radio.registration_only and any(aircraft_view.military_source(row) for row in rows)
+        table_width = w - 2 - (4 if show_flags else 0)
+        header = aircraft_view.table_header(table_width, receiver=receiver is not None)
+        if show_flags:
+            header += " DB"
         if radio.registration_only:
             header = aircraft_view.acars_line(width=w - 2)
         elif radio.label in ("Glider", "P3I"):
@@ -2062,7 +2068,9 @@ class App(WorkspaceViews):
                 self.scr.fill(x + 1, y + 3 + i, w - 2, 1, " ", fg, bg)
                 self.scr.put(x, y + 3 + i, ">", fg, bg, True)
             text = (aircraft_view.acars_line(row, w - 2) if radio.registration_only else
-                    aircraft_view.table_row(row, w - 2, receiver=receiver is not None))
+                    aircraft_view.table_row(row, table_width, receiver=receiver is not None))
+            if show_flags and aircraft_view.military_source(row):
+                text += " MIL"
             self.scr.put(x + 1, y + 3 + i, text, fg, bg, maxw=w - 2)
             if row["hex"] in watched:
                 self.scr.put(x + 8, y + 3 + i, "*", fg, bg, True)

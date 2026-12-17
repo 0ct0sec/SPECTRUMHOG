@@ -20,6 +20,19 @@ def document(*rows, now=1000.0, messages=10):
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_database_flags_require_an_icao_address_and_an_unsigned_integer(self):
+        for flags in (0, 1, 2, 9, 65535, 65537, -1, True, 1.0, "1", [], None):
+            with self.subTest(flags=flags):
+                data = document(*[dict(hex=address, seen=0, dbFlags=flags, _local_military=True)
+                                  for address in ("ABC123", "~ABC123")])
+                icao, other = aircraft.normalize_snapshot(data, wall_time=1000).aircraft
+                if type(flags) is int and 0 <= flags <= 65535:
+                    self.assertEqual(icao["dbFlags"], flags)
+                else:
+                    self.assertNotIn("dbFlags", icao)
+                self.assertNotIn("_local_military", icao)
+                self.assertNotIn("dbFlags", other)
+
     def test_optional_fields_zero_values_and_units_are_preserved(self):
         row = {"hex": "aBc123", "seen": 0, "flight": "TEST123 ", "lat": 0,
                "lon": 0, "seen_pos": 0, "alt_baro": "ground", "alt_geom": 0,

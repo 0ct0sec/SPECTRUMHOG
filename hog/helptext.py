@@ -216,12 +216,15 @@ def wrap(lines, width):
     return _wrap(lines, width)[0]
 
 
-def _wrap(lines, width):
+def _wrap(lines, width, *, indent=False):
     result, origins = [], []
     for index, line in enumerate(lines):
         value, colour = line if isinstance(line, tuple) else (line, None)
         offset = 0
-        for part in textwrap.wrap(value, max(1, width), break_on_hyphens=False) or [""]:
+        # A hanging indent marks continuation lines. Never split a long
+        # option or frequency that fits when given the full column.
+        inset = "  " if indent and colour is None and all(len(w) <= width - 2 for w in value.split()) else ""
+        for part in textwrap.wrap(value, max(1, width), break_on_hyphens=False, subsequent_indent=inset) or [""]:
             result.append((part, colour) if colour is not None else part)
             origins.append((index, offset))
             # Whitespace disappears at wrap boundaries; count only the source
@@ -249,11 +252,11 @@ def column_layout(lines, width):
     """Return rendered rows and each column's (source line, text offset)."""
     body = max(1, width - 10)
     if width < 110:
-        rows, origins = _wrap(lines, body)
+        rows, origins = _wrap(lines, body, indent=True)
         return rows, [(origin,) for origin in origins]
-    gap = 3
-    column = (body - gap) // 2
-    wrapped, origins = _wrap(lines, column)
+    gap = " │ "
+    column = (body - len(gap)) // 2
+    wrapped, origins = _wrap(lines, column, indent=True)
     split = (len(wrapped) + 1) // 2
     # Prefer a new section or paragraph at the top right. Moving the break
     # by one row keeps both columns visible even on a four-row help page.
@@ -272,7 +275,7 @@ def column_layout(lines, width):
         second = right[index] if index < len(right) else ""
         a, ac = first if isinstance(first, tuple) else (first, theme.OVERLAY_FG)
         b, bc = second if isinstance(second, tuple) else (second, theme.OVERLAY_FG)
-        rows.append([(a.ljust(column), ac), (" " * gap, theme.OVERLAY_FG), (b, bc)])
+        rows.append([(a.ljust(column), ac), (gap, theme.GRID), (b, bc)])
         row_origins.append((origins[index],) +
                            ((origins[split + index],) if index < len(right) else ()))
     return rows, row_origins
@@ -297,8 +300,21 @@ def control_lines(context, *, exclude=(), headings=True):
     controls = tuple(action for action in actions.eligible_actions(context)
                      if action.identity not in exclude)
     if headings:
-        groups = [(group, sorted((item for item in controls if item.group == group), key=lambda item: item.order))
-                  for group in actions.GROUP_ORDER]
+        # Start with this mode and its controls. Leave the other launchers
+        # in the same section, after the controls the operator can use now.
+        current = (actions.active_workflow(context.profile.key, context.mode, context.profile)
+                   if context.owner == "main" else None)
+
+        def order(item):
+            if item.group == current:
+                if item.launch:
+                    return (-1 if actions.value(item.active, context) else 2), item.order
+                if not item.visible(context):
+                    return 1, item.order
+            return 0, item.order
+
+        groups = [(group, sorted((item for item in controls if item.group == group), key=order))
+                  for group in sorted(actions.GROUP_ORDER, key=lambda group: group != current)]
     else:
         # A panel has a short list of its own. Lead with its controls, so
         # the first compact page does more than explain how to open help.
@@ -318,11 +334,13 @@ def context_lines(context):
     from . import actions
     contextual = context.owner not in ('airband', 'frequency', 'help')
     lines = []
-    if contextual:
-        lines += [((context.mode if context.owner == 'main' else context.owner.replace('_', ' ')).upper()
-                   + ' CONTROLS', theme.OVERLAY_TITLE)]
+    if contextual and context.owner != 'main':
+        lines += [(context.owner.replace('_', ' ').upper() + ' CONTROLS', theme.OVERLAY_TITLE)]
     lines += control_lines(context, exclude=actions.GLOBAL_IDENTITIES if contextual else (),
                            headings=not contextual or context.owner == 'main')
+    if context.owner == 'main' and lines:
+        # Leave three of the four compact help rows for the first command.
+        lines[0] = (context.mode + ' CONTROLS  ' + lines[0][0], theme.MENU_HOT)
     if context.owner in ('features', 'feature_search'):
         # The menu's own section already lists help; global controls follow
         # once under help navigation, as for every other contextual panel.

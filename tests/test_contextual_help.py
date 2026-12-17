@@ -158,6 +158,35 @@ class ContextualHelpTests(unittest.TestCase):
         self.assertEqual(app.overlay_kind, 'help')
         self.assertIs(app.panel.parent, parent)
 
+    def test_first_compact_help_page_starts_with_the_current_mode(self):
+        for profile, mode, group, first in (
+                (C5_PROFILE, 'LIVE', 'SPECTRUM', '3: Live spectrum'),
+                (C5_PROFILE, 'BLE', 'DECODERS', '4: BLE advertising'),
+                (AC1200_PROFILE, 'WIFI', 'WI-FI', '5: Wi-Fi networks'),
+                (AIOV2_PROFILE, 'ADSB', 'AIRCRAFT', '7: Aircraft / ADS-B'),
+                (AIOV2_PROFILE, 'NFM', 'AUDIO', '5: NFM voice'),
+                (AIOV2_PROFILE, 'TETRA', 'DECODERS', 'T: TETRA downlink')):
+            with self.subTest(mode=mode):
+                app = App(lambda: None, headless=True, size=(40, 12))
+                self.addCleanup(app.scr.out.close)
+                app.state.profile = profile
+                configure_start(app.state, profile.default_band, mode)
+                app.handle_key('h')
+                app.draw()
+                lines = app.scr.dump_text().splitlines()
+                self.assertIn(mode + ' CONTROLS  ' + group, lines[4])
+                self.assertIn(first, lines[5])
+                self.assertTrue(app.overlay.lines[2].startswith('  '))
+                app.handle_key('SHIFT-TAB')
+                app.scr.resize((124, 27))
+                app.draw()
+                self.assertIn('NOTES', app.scr.dump_text())
+                app.handle_key('TAB')
+                app.draw()
+                self.assertIn(first, app.scr.dump_text())
+                self.assertIn(' │ ', app.scr.dump_text().splitlines()[4])
+                self.assertTrue(app.engine.cmds.empty())
+
     def test_section_shortcuts_apply_to_help_on_every_receiver(self):
         for profile in (C5_PROFILE, AIOV2_PROFILE, AC1200_PROFILE, MEDIATEK_PROFILE):
             for key in ('TAB', 'SHIFT-TAB'):

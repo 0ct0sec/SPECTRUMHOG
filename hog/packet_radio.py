@@ -105,7 +105,7 @@ class _HDLC:
             if self.last and at - self.last[0] <= step and packet == self.last[1]:
                 continue
             self.last = (at, packet)
-            packets_out.append(packet)
+            packets_out.append(self.last)
         return packets_out
 
 
@@ -222,11 +222,13 @@ class Decoder:
             return self.sensors.process(wide)
         reports = []
         for name, channel, parse in self.channels:
-            for frame in channel.process(wide.copy() if len(self.channels) > 1 else wide):
+            for at, frame in channel.process(wide.copy() if len(self.channels) > 1 else wide):
                 text = parse(frame)
                 if text:
-                    reports.append(name + "  " + text)
-        return reports
+                    reports.append((at, name + "  " + text))
+        # Both AIS channels share a sample clock. Merge on the closing flag
+        # before the engine reverses this batch for its newest-first display.
+        return [text for _, text in sorted(reports)]
 
     def close(self):
         if self.sensors:

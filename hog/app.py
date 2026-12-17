@@ -537,7 +537,7 @@ class App(WorkspaceViews):
             self.panel.handle_mouse(btn, x - 1, y - 1, down)
             return
         mode = self._input_mode()
-        if kind in (64, 65) and (mode in ("ADSB", "BLE") or self._list_view(mode=mode)):
+        if kind in (64, 65) and (mode in ("ADSB", "BLE", "DATA") or self._list_view(mode=mode)):
             self.handle_key("UP" if kind == 64 else "DOWN")
             return
         if mode == "ADSB":
@@ -2332,7 +2332,12 @@ class App(WorkspaceViews):
         # Keep the recorded source visible and identify the alert at draw time.
         reviewing = self.state.mode == "ADSB" and (
             self._aircraft_replay_at is not None or self.overlay_kind == "aircraft_search" and self.panel.history)
-        if self.panel is not None or reviewing or self._status_notice and self.state.mode == "ADSB":
+        # DATA has no plot to cover. Keep the report count and newest
+        # packet readable, and leave the status row to any disconnect.
+        data = self.panel is None and self.state.mode == "DATA"
+        if data and not self.state.connected:
+            return
+        if self.panel is not None or reviewing or data or self._status_notice and self.state.mode == "ADSB":
             # Ordinary panels leave the bottom key bar empty. Aircraft details
             # use that bar, but leave the status row above it outside the panel.
             row = scr.h - (2 if self.panel is None or self.overlay_kind == "aircraft" else 1)
@@ -2503,7 +2508,8 @@ class App(WorkspaceViews):
             self._visible_meas_key = None
         if connected and err and err != getattr(self, "_seen_err", ""):
             self._seen_err = err
-            if not list_view:
+            # DATA already shows and logs decoder failures with a retry key.
+            if not list_view and not (mode == "DATA" and err == data_error):
                 # The engine often logs an error before publishing it to the
                 # view. Retain unlogged errors without echoing that entry.
                 with self.lock:
@@ -2560,7 +2566,7 @@ class App(WorkspaceViews):
             kind = "CW" if mode == "CW" else "%s VOICE" % mode
             title = "%s %s" % (kind, widgets.fmt_mhz(centre, profile.frequency_digits))
         if mode == "DATA":
-            title = "DATA  %s  %g MHz" % (packet_radio.protocol(centre), centre)
+            title = "DATA  %s  %s" % (packet_radio.protocol(centre), cursor_txt)
         if mode == "TETRA":
             title = "TETRA %s" % widgets.fmt_mhz(centre, profile.frequency_digits)
         if connected and mode == "FM" and fm_rds is not None and fm_rds.ps:
@@ -3217,7 +3223,7 @@ class App(WorkspaceViews):
 
     def scroll_data(self, key):
         if not self.state.paused:
-            self.say("Pause with Space to read earlier reports", log=False)
+            self.say("Pause with Space to scroll reports", log=False)
             return
         if key == "BACKSPACE":
             self._data_scroll = 0

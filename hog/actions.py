@@ -337,6 +337,14 @@ def control(app, key):
     app.engine.post("control", key)
 
 
+def _pause(app, key):
+    done = app.engine.post("control", key)
+    if app._input_mode() == "DATA":
+        # Report scrolling runs on the UI thread. Keep buffered arrows
+        # behind the receiver's pause or resume acknowledgement.
+        app._wait_for_receiver(done)
+
+
 def _filter_bypass(context):
     from .radios import aio_direct_sampling
     return context.aio and aio_direct_sampling(context.mode, context.centre_mhz, context.radio_caps)
@@ -1217,7 +1225,7 @@ MAIN_ACTIONS = (
               footer=(hint("x", "clr", 45, _display),)),
     ActionDef("pause", ("SPACE",), "Session", 0, lambda c: "Resume reception" if c.paused else "Pause reception",
               lambda c: "Pause/resume the returning view; the survey still finishes." if c.mode == "WIFI" else
-              "Pause or resume receiver acquisition.", control, eligible=_receiver, active=lambda c: c.paused,
+              "Pause or resume receiver acquisition.", _pause, eligible=_receiver, active=lambda c: c.paused,
               footer=(hint("Space", lambda c: "resume" if c.paused else "pause",
                            lambda c: -2 if (_live(c) or c.mode == "DATA") and c.paused else 5 if c.owner == "airband" or c.mode == "ADSB" else
                            2 if c.owner == "vtx" or c.mode == "BLE" or not c.audio else 15, _receiver),),

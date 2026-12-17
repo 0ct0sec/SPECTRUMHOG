@@ -153,3 +153,54 @@ class DataMenuTests(unittest.TestCase):
                 self.assertIn("report00", self.send(app, "BACKSPACE"))
                 self.assertIn("report00", self.send(app, "DOWN", "SPACE"))
                 self.assertNotIn("report00", self.send(app, "3"))
+
+    def test_data_title_keeps_the_dial_precision_when_it_fits(self):
+        for size in ((40, 12), (80, 24), (124, 27)):
+            with self.subTest(size=size):
+                app = self.app(size)
+                frame = self.send(app, "I", "f", *"433.919654", "ENTER")
+                header, title = frame.splitlines()[:2]
+                self.assertIn("433.919654 MHz", header)
+                self.assertIn("DATA Sensors", " ".join(title.split()))
+                if size[0] >= 80 or "MHz" in title:
+                    self.assertIn("433.919654 MHz", title)
+
+    def test_scroll_waits_for_buffered_pause_and_keeps_newest_visible_on_resume(self):
+        app = self.app()
+        self.send(app, "I")
+        app.state.data_reports = tuple(("12:34:56", "report%02d" % i) for i in range(12))
+        app.state.data_count = 12
+        frame = self.send(app, "SPACE", "DOWN", "DOWN")
+        self.assertIn("Paused  12 reports", frame)
+        self.assertNotIn("report01", frame)
+        self.assertIn("report02", frame)
+        frame = self.send(app, "SPACE", "DOWN")
+        self.assertIn("report00", frame)
+        self.assertIn("Pause with Space", frame)
+
+    def test_sensor_failure_shows_retry_immediately_and_clears_on_retry(self):
+        app = self.app()
+        self.send(app, "I", "RIGHT", "RIGHT")
+        with patch("shutil.which", return_value=None):
+            app.engine._data_once()
+        frame = self.send(app)
+        self.assertIn("Stopped  0 reports", frame)
+        self.assertIn("I to retry", frame)
+        self.assertEqual(frame.count("Missing rtl_433"), 1)
+        self.assertNotIn("Missing rtl_433", self.send(app, "I"))
+        self.assertTrue(any("Missing rtl_433" in entry for entry in app.state.log))
+
+    def test_wheel_reads_paused_lines_without_retuning_or_erasing_reports(self):
+        app = self.app()
+        self.send(app, "I", "RIGHT")
+        reports = tuple(("12:34:56", "report%02d" % i) for i in range(12))
+        app.state.data_reports, app.state.data_count = reports, len(reports)
+        app._handle_mouse(65, 5, 6, True)
+        self.assertIn("report00", self.send(app))
+        self.send(app, "SPACE")
+        app._handle_mouse(65, 5, 6, True)
+        self.assertNotIn("report00", self.send(app))
+        app._handle_mouse(64, 5, 6, True)
+        self.assertIn("report00", self.send(app))
+        self.assertEqual(app.state.centre_mhz, 162)
+        self.assertEqual(app.state.data_reports, reports)

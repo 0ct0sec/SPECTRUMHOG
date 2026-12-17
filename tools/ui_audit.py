@@ -454,8 +454,17 @@ def make(kind, size):
         s.voice_tone_hz = 88.5
     if mode == "DATA":
         s.data_running = True
-        s.data_reports = (("12:34:56", "AX.25  N0CALL-1>APRS,WIDE1-1  49.05833N 72.02917W Test station"),
-                          ("12:34:49", "AX.25  N0CALL-2>APRS  >Weather station online"))
+        if "ais" in views:
+            s.centre_mhz, s.paused, s.data_running = 162, True, False
+            s.data_reports = tuple(("12:34:%02d" % (56 - i // 2),
+                                    "AIS %s  123456789  type 1  48.00000,-3.00000  12.3 kn  COG 45.6 deg"
+                                    % "AB"[i % 2]) for i in range(32))
+        elif "sensors" in views:
+            s.centre_mhz, s.data_running = 433.919654, False
+            s.error = s.data_error = "Missing rtl_433. Install rtl-433 for weather sensors"
+        else:
+            s.data_reports = (("12:34:56", "AX.25  N0CALL-1>APRS,WIDE1-1  49.05833N 72.02917W Test station"),
+                              ("12:34:49", "AX.25  N0CALL-2>APRS  >Weather station online"))
         s.data_count = len(s.data_reports)
     if mode == "TETRA":
         s.centre_mhz = 420.0625
@@ -538,6 +547,9 @@ def scenarios():
             add(kind, "entryerr", "f", "9", "9", "9", "9", "9", "ENTER")
             add(kind, "iso", "V")
     add("c5/BLE", "page", "DOWN")
+    add("aio/DATA/ais", "paused")
+    add("aio/DATA/ais", "scroll", "DOWN", "DOWN")
+    add("aio/DATA/sensors", "retry")
     for prof, panels in PANELS.items():
         kind = "%s/%s" % (prof, PANEL_MODE[prof])
         for panel in panels:

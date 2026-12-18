@@ -97,8 +97,9 @@ After installation, run **`spectrumhog --demo`**. Use
 With the current checkout, press `O` to meet
 [Sgt. Warhog](docs/operator-manual.md#sgt-warhog). We asked the pig
 for his name. He said “Ham.exe” and waited for us to double-click.
-Your pig draws a name on his first appearance. In care, `N` draws another,
-`n` puts him to bed and `v` switches visits off. `O` still calls him back.
+Your pig draws a name on his first appearance. In care, `N` draws another
+and `n` puts him to bed. Press `?` then Shift-Tab to count the truffles
+and check his needs. Switch visits off with `v`. `O` still calls him back.
 
 If the waterfall moves, we've proved the terminal works. The USB lead
 marked GOOD has so far answered every question through its solicitor.

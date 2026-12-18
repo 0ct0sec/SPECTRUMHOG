@@ -13,17 +13,25 @@ class Reading(NamedTuple):
     value: float | None = None
 
 
-def reaction(s, now, signals, replay, battery, saved=False):
-    """Choose a topic under the receiver lock. Write the line after releasing it."""
+def fault(s):
+    """Keep automatic visits clear of the same faults manual care reports."""
     mode = s.mode
     host_ble = mode == "BLE" and s.profile.key in ("ac1200", "mediatek")
     if host_ble and s.bt_status.get("error"):
         return Reading("BLE error", "Glitch", "Sad", "ble_error")
     if not s.connected and not (host_ble and s.bt_status.get("running")):
         return Reading("OFFLINE", "Sulk", "Sad", "offline")
-    if s.error or (mode == "DATA" and s.data_error) or (mode == "ADSB" and s.aircraft_error) or (
-            mode == "TETRA" and s.tetra_error):
+    if (s.error or (mode == "DATA" and s.data_error) or (mode == "ADSB" and s.aircraft_error)
+            or (mode == "TETRA" and (s.tetra_error or s.tetra_audio_error))):
         return Reading("Receiver error", "Glitch", "Sad", "error")
+
+
+def reaction(s, now, signals, replay, battery, saved=False):
+    """Choose a topic under the receiver lock. Write the line after releasing it."""
+    problem = fault(s)
+    if problem:
+        return problem
+    mode = s.mode
     if mode == "LIVE" and s.trigger_db is not None:
         if s.paused:
             return Reading(f"Latched {s.trigger_db:+d} dB", "AlertNear", "Excited", "latched")
@@ -68,7 +76,7 @@ def reaction(s, now, signals, replay, battery, saved=False):
             return Reading(f"{s.aircraft_dwell_s} s dwell", "Look", "Working", "scan")
         return Reading("Aircraft", "Stargaze", "Working", "sky")
     if mode == "BLE":
-        count = s.bt_packets if host_ble else s.ble_packets
+        count = s.bt_packets if s.profile.key in ("ac1200", "mediatek") else s.ble_packets
         if count:
             return Reading(f"BLE x{count}", "AlertFaint", "Happy", "ble", count)
         return Reading("BLE", "Listen", "Working", "ble_wait")

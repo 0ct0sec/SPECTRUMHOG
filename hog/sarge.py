@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_right
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 import fcntl
 import json
@@ -17,6 +18,7 @@ ACCESSORIES = (4, 6, 7)  # Extra layers in the sampled LCD scenes.
 TRICKS = ((3, "Mess Mate", "Salute"), (10, "Bunk Mate", "TailChase"), (25, "Old Guard", "Moonwalk"))
 VISIT_SECONDS = 8
 REVEAL = .65
+CARE_CYCLE = 2880
 
 
 @dataclass
@@ -40,7 +42,7 @@ class Care:
                 or not self.name.isascii() or not self.name.isprintable() or "|" in self.name):
             raise ValueError("Invalid pig name")
         for value, maximum in ((self.chow, 5), (self.spirit, 5), (self.energy, 5),
-                               (self.bond, 65535), (self.tin, 3), (self.seconds, 2879),
+                               (self.bond, 65535), (self.tin, 3), (self.seconds, CARE_CYCLE - 1),
                                (self.look, len(LOOKS) - 1)):
             if type(value) is not int or not 0 <= value <= maximum:
                 raise ValueError("Invalid care record")
@@ -54,7 +56,14 @@ class Care:
         for need, period in (("chow", 480), ("spirit", 720), ("energy", 960)):
             loss = end // period - self.seconds // period
             setattr(self, need, max(0, getattr(self, need) - loss))
-        self.seconds = end % 2880
+        self.seconds = end % CARE_CYCLE
+
+    def clock_change(self, old):
+        """Return elapsed seconds if the clock alone explains this change."""
+        elapsed = (self.seconds - old.seconds) % CARE_CYCLE
+        expected = replace(old)
+        expected.advance(elapsed)
+        return elapsed if self == expected else None
 
     def reward(self, old):
         if old <= 2:
@@ -72,17 +81,25 @@ def read_care(path):
     return Care(**json.loads(data))
 
 
-def _lock_care(directory, first_name):
+@contextmanager
+def _lock_care(parent, first_name):
+    """Lock the parent across comparison and rename, even for the first save."""
+    parent.mkdir(parents=True, exist_ok=True)
+    directory = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
     flags = fcntl.LOCK_EX | fcntl.LOCK_NB
     try:
-        fcntl.flock(directory, flags)
-    except BlockingIOError:
-        if not first_name:
-            raise
-        # Give a simultaneous first visit one chance to publish its name
-        # without waiting indefinitely on the receiver thread.
-        time.sleep(.01)
-        fcntl.flock(directory, flags)
+        try:
+            fcntl.flock(directory, flags)
+        except BlockingIOError:
+            if not first_name:
+                raise
+            # Give a simultaneous first visit one chance to publish its name
+            # without waiting indefinitely on the receiver thread.
+            time.sleep(.01)
+            fcntl.flock(directory, flags)
+        yield
+    finally:
+        os.close(directory)
 
 
 class Sarge:
@@ -99,8 +116,9 @@ class Sarge:
         self.bounds = self.bubble = self.layout = None
         self.arrived_at = None
         self.targets = {}
+        self.painted = ()
         self.picture = self.pointer = None
-        self.last_tick = None
+        self.last_tick = self.hidden_at = None
         self.fraction = 0.
         self.hunt = None
         self.pokes = 0
@@ -137,32 +155,63 @@ class Sarge:
             self.warning = "Care in RAM only"
             self.path = None
 
+    def _merge_time(self, current):
+        """Count overlapping time once. A care action wins over a timer."""
+        other = current.clock_change(self.saved)
+        if other is not None:
+            local = (self.care.seconds - self.saved.seconds) % CARE_CYCLE
+            self.care.advance(max(0, other - local))
+            return True
+        if self.care.clock_change(self.saved) is not None:
+            return False  # Reload the other window's care on arrival.
+        raise ValueError("Care changed in another window")
+
     def save(self, *, first_name=False):
         if self.path is None or self.care == self.saved:
             return
-        # Another receiver window may have fed him or turned off visits.
-        # Like the watchlist, lock the parent across comparison and rename.
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            directory = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                _lock_care(directory, first_name)
+            with _lock_care(self.path.parent, first_name):
                 current = read_care(self.path)
                 if first_name and current.name:
                     # Two windows met him at once. Only the first gets to name him.
                     self.care = current
-                elif current != self.saved:
-                    raise ValueError("Care changed in another window")
-                else:
+                elif current != self.saved and not self._merge_time(current):
+                    self.warning = ""
+                    return
+                if self.care != current:
                     user_config.write_json(self.path, asdict(self.care))
                 self.saved = replace(self.care)
                 self.warning = ""
-            finally:
-                os.close(directory)
         except (OSError, ValueError, TypeError, RecursionError):
             self.warning = "Care in RAM only"
 
+    def clear_layout(self):
+        self.bounds = self.bubble = self.layout = None
+        self.picture = self.pointer = None
+        self.targets.clear()
+
+    def suspend(self, now):
+        """Help and the size warning cover the pig, including his controls."""
+        if self.last_tick is not None:
+            self.tick(now)
+            self.hidden_at = now
+            self.last_tick = None
+            self.clear_layout()
+
     def tick(self, now):
+        if self.hidden_at is not None:
+            # Resume the same gesture, letter or pause. Receiver readings
+            # and their expiry still use the real monotonic clock.
+            gap = now - self.hidden_at
+            self.hidden_at = None
+            if self.arrived_at is not None:
+                self.arrived_at += gap
+            self.since += gap
+            self.letters = [at + gap for at in self.letters]
+            self.quiet_at += gap
+            if self.next_line:
+                self.next_line += gap
+                self.next_check += gap
         # Account for visible time, never a long gap while hidden or suspended.
         if self.last_tick is not None and 0 < now - self.last_tick <= 4:
             self.fraction += now - self.last_tick
@@ -174,28 +223,28 @@ class Sarge:
                     self.save()
         self.last_tick = now
 
-    def open(self, now):
+    def open(self, now, *, visiting=False):
         if self.until is None:
-            self.arrived_at = now
             self.reload()
+            self.arrived_at = now
             self.next_line = self.next_check = 0
             # Alternate a low-need reminder with a receiver observation.
             self.topic = "care" if self.topic == "care" else "arrival"
-            if not self.care.name:
+            if not self.care.name and (not visiting or self.care.visits):
                 self._rename(now)
-        self.until = None
-        self.bounds = self.bubble = self.layout = None
-        self.picture = self.pointer = None
-        self.targets.clear()
+            # A concurrent first naming can also change the visit preference.
+            if visiting and not self.care.visits:
+                self.close(now)
+                return
+        self.until = now + VISIT_SECONDS if visiting else None
+        self.clear_layout()
         self.last_tick = now
 
     def close(self, now):
         self.tick(now)
         self.last_tick = self.until = self.hunt = self.arrived_at = None
         self.punchline = ""
-        self.bounds = self.bubble = self.layout = None
-        self.picture = self.pointer = None
-        self.targets.clear()
+        self.clear_layout()
         if self.next_visit != float("inf"):
             self.next_visit = now + random.uniform(120, 240)
         self.save()
@@ -206,17 +255,15 @@ class Sarge:
                 self.close(now)
                 return False
             return True
-        if available and self.care.visits and now >= self.next_visit and now - self.idle_since >= 6:
-            self.open(now)
-            if not self.care.visits:
-                self.last_tick = None
-                return False
-            self.until = now + VISIT_SECONDS
-            return True
-        return False
+        # Recheck even a quiet window once per scheduled visit. Another
+        # receiver can turn visits back on without restarting this one.
+        if available and now >= self.next_visit and now - self.idle_since >= 6:
+            self.open(now, visiting=True)
+        return self.until is not None
 
     def contains(self, col, row):
-        for box in (self.bounds, self.bubble):
+        """What is still on the terminal, even between dismissal and redraw."""
+        for box in self.painted:
             if box:
                 x, y, w, h = box
                 if x <= col < x + w and y <= row < y + h:
@@ -284,9 +331,8 @@ class Sarge:
         name = self.care.name
         if name in INTRODUCTIONS:
             self._speak(now, "Paperwork", "Happy", f"I'm {name}.|{INTRODUCTIONS[name]}")
-            if first:
-                self.topic = "introduction"
-                self.next_check = now
+            self.topic = "introduction"
+            self.next_check = now
 
     def _speak(self, now, routine, mood, text, caption="", *, spontaneous=False):
         self.line, _, self.punchline = text.partition("|")

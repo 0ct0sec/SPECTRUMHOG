@@ -330,13 +330,15 @@ def control_lines(context, *, exclude=(), headings=True):
     return result
 
 
-def context_lines(context):
+def context_lines(context, *, care=None):
     """Controls for a workflow plus the evidence needed to interpret its display."""
     from dataclasses import replace
     from . import actions
     contextual = context.owner not in ('airband', 'frequency', 'help')
     lines = []
-    if contextual and context.owner != 'main':
+    if context.owner == 'sarge' and care is not None:
+        lines += [('SARGE CONTROLS  Shift-Tab care', theme.OVERLAY_TITLE)]
+    elif contextual and context.owner != 'main':
         lines += [(context.owner.replace('_', ' ').upper() + ' CONTROLS', theme.OVERLAY_TITLE)]
     lines += control_lines(context, exclude=actions.GLOBAL_IDENTITIES if contextual else (),
                            headings=not contextual or context.owner == 'main')
@@ -422,6 +424,12 @@ def context_lines(context):
             lines.append(AC1200_ROUTE_COMPANION_NOTE)
     if context.routed:
         lines += ["F3 switches receiver and restores its saved mode, frequency and gain. Frequency entry and next-band selection also choose a supported receiver; the previous receiver stops first."]
+    if context.owner == 'sarge' and care is not None:
+        # Shift-Tab from the controls shows the whole record in four rows.
+        lines += [(f"CARE  {care.name} · {care.rank}", theme.OVERLAY_TITLE),
+                  f"Chow {care.chow}/5  Spirit {care.spirit}/5",
+                  f"Energy {care.energy}/5  Truffles {care.tin}/3",
+                  f"Bond {care.bond}  Visits {'on' if care.visits else 'off'}"]
     return lines
 
 

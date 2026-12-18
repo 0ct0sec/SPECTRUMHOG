@@ -513,7 +513,7 @@ At 40×12 the bubble sits beside him.
 
 ![A pig named Pink Noise offering tea at 2445.320 MHz on the demo receiver, with O and Esc above him](warhog-sarge.png)
 
-Sarge is his rank. On his first appearance he draws one of 56 names,
+He answers to Sarge. On his first appearance he draws one of 56 names,
 puts it under his picture and introduces himself. We put “Ground Hog”
 in the hat. He asked if he'd already introduced himself.
 
@@ -535,9 +535,10 @@ Esc gives you the whole view back.
 
 He calls in for eight seconds, first after 25–45 seconds and then at
 intervals of two to four minutes after he leaves. He waits for six
-seconds without input and stays out of panels, frequency entry, notices,
-pause, LIVE triggers, recording and aircraft replay. Click his window
-or his bubble, or press `O`, to stay for care. Esc dismisses a visit.
+seconds without input. Panels, frequency entry, notices, receiver and
+decoder faults, pause, LIVE triggers, recording and aircraft replay
+keep him away. Click his window or his bubble, or press `O`, to stay
+for care. Esc dismisses a visit.
 Other keys go straight to the receiver, so Space still pauses it.
 Press **`v`** in care to turn visits off or back on. You can always
 call him with `O`.
@@ -567,7 +568,12 @@ He gets no say in tuning, logging or audio.
 | `t` | Cycle the tricks he knows. Bond 3 earns a salute, 10 a tail chase and 25 the moonwalk. |
 | `l` | Cycle Classic, Rose, Ice, Gold, Fedora, Hype, Star Crown and Ascended. The whole wardrobe is open here. |
 | `N` | Draw a new name. His needs, bond, truffles, look and visits stay as they were. |
-| `?` / Esc | Show all controls or leave care. Reception continues behind the window. |
+| `?` then Shift-Tab | Check his name, bond title, needs, truffles, bond points and visit setting. Tab returns to the controls. |
+| Esc | Return from help or leave care. Reception continues behind the window. |
+
+We used to miss the punchline while looking up the keys. He now waits
+for you to close help. If the terminal shrinks below 40×12, he waits
+for you to make room too.
 
 Sarge asks for a biscuit, a nap or company when he runs low. Chow,
 spirit and energy each hold up to five points. They lose one
@@ -580,8 +586,12 @@ Interactive launches, including the demo, share his name, care, look and visits 
 `$XDG_CONFIG_HOME/spectrumhog/sarge.json` (normally
 `~/.config/spectrumhog/sarge.json`). Screen dumps never load or write it.
 An older save gets a name the first time you see him. He keeps his progress.
-If you see `Care in RAM only`, check the file and directory permissions.
-A malformed record stays untouched.
+Other receiver windows check the visit setting when a visit comes due.
+An older visit's timer cannot undo fresh care. If you change care in two
+windows at once, the first save wins. The other window shows `Care in RAM only`
+or `RAM only`. Reopen the application to load the saved pig. If the
+warning persists, check the file and directory permissions. A malformed
+record stays untouched.
 
 ### Reading the header and status bars
 
@@ -4140,6 +4150,10 @@ immediately and the punchline should stay gone.
 At 40×12 check that `+sarge-visit` shows both `O` and Esc above Pink
 Noise. Compare `+sarge-name` and `+sarge-intro` for a new name and
 its punchline. The name below the picture should stay put through both.
+Check that `n Nap` and `N Name` both fit. Compare `+sarge-help` with
+`?` then Shift-Tab in care. All four rows should fit. Try opening help
+halfway through a name, wait ten seconds and press Esc. He should finish
+the introduction where he left off.
 
 ```sh
 .venv/bin/python tools/ui_audit.py --only '*+sarge*' --sizes 40x12,80x24,124x27
@@ -4157,6 +4171,13 @@ directory. Press `O` and check for the same name, Rose and quiet visits.
 Press `N`, let him finish the joke and restart again. Check the new name
 stuck. Press `s` and check that he eats the saved truffle. Repeat with
 `SPECTRUMHOG_SIXEL=0` for text.
+
+Open two demos using the same temporary directory. Leave the first
+on the main view. In the second, press `O`, draw a name with `N` and
+turn visits off with `v` if still on. Let an existing visit finish.
+The first window should stay quiet. Press `O` there and check for the
+new name and quiet setting. Turn visits back on and close care in both
+windows. Leave them idle for four minutes and check that visits resume.
 
 The bundled scenes need only NumPy. To verify the original poses, build
 the sampler with a C++17 compiler and a local checkout of

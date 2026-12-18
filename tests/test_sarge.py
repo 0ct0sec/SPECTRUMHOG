@@ -14,6 +14,7 @@ from hog.app import App
 from hog.engine import State
 from hog.measure import Peak
 from hog.power import BatteryStatus
+from hog.radios import AC1200_PROFILE, AIOV2_PROFILE
 from hog.sarge import ACCESSORIES, LOOKS, VISIT_SECONDS, Care, Sarge
 from hog.sarge_dialogue import INTRODUCTIONS, LINES
 from hog.sarge_lines import FOLLOW_UP, reaction
@@ -161,6 +162,70 @@ class CareTests(unittest.TestCase):
         self.assertFalse(waiting.visit(60, True))
         self.assertNotEqual(waiting.care.name, visiting.care.name)
         self.assertEqual(waiting.care, Care(chow=5, visits=False, bond=1, seconds=2, name=manual.care.name))
+        # A stale timer must not strand this receiver on its private copy.
+        self.assertFalse(visiting.warning)
+        self.assertFalse(visiting.visit(visiting.next_visit, True))
+        self.assertEqual(visiting.care, waiting.care)
+        self.assertIsNone(visiting.arrived_at)
+
+    def test_quiet_window_checks_for_visits_again_only_when_due(self):
+        manual, quiet = Sarge(), Sarge()
+        manual.start(0)
+        manual.open(1)
+        manual.press("v", 1)
+        quiet.start(2)
+        due = quiet.next_visit
+        self.assertFalse(quiet.visit(due, True))
+        self.assertGreater(quiet.next_visit, due)
+        manual.press("N", due)
+        manual.press("v", due)
+        with patch("hog.sarge.read_care", side_effect=AssertionError("read between visits")):
+            self.assertFalse(quiet.visit(due + 1, True))
+            self.assertFalse(quiet.visit(quiet.next_visit, False))
+        self.assertTrue(quiet.visit(quiet.next_visit, True))
+        self.assertEqual(quiet.care, manual.care)
+
+    def test_passive_timer_cannot_block_a_rename_or_double_charge_overlapping_time(self):
+        visiting, manual = Sarge(), Sarge()
+        self.path.parent.mkdir()
+        original = Care(name="Pink Noise", seconds=2879)
+        self.path.write_text(json.dumps(asdict(original)))
+        for pet in visiting, manual:
+            pet.start(0)
+        self.assertTrue(visiting.visit(50, True))
+        manual.open(51)
+        visiting.close(54)
+        manual.press("v", 54)
+        manual.press("N", 54)
+        self.assertFalse(manual.warning)
+        self.assertNotEqual(manual.care.name, original.name)
+        original.advance(4)
+        expected = replace(original, name=manual.care.name, visits=False)
+        self.assertEqual(manual.care, expected)
+        self.assertEqual(json.loads(self.path.read_text()), asdict(expected))
+
+    def test_two_deliberate_edits_still_protect_the_first_save(self):
+        first, second = Sarge(), Sarge()
+        for pet in first, second:
+            pet.start(0)
+            pet.open(1)
+        first.press("f", 2)
+        second.press("n", 2)
+        second.close(3)
+        self.assertIn("RAM", second.warning)
+        self.assertEqual(json.loads(self.path.read_text()), asdict(first.care))
+
+    def test_quiet_legacy_record_cannot_be_named_by_a_cancelled_visit(self):
+        pet = Sarge()
+        pet.start(0)
+        self.path.parent.mkdir()
+        self.path.write_text('{"visits": false}')
+        self.assertFalse(pet.visit(50, True))
+        self.assertEqual(self.path.read_text(), '{"visits": false}')
+        self.assertIsNone(pet.last_tick)
+        self.assertIsNone(pet.arrived_at)
+        pet.open(51)
+        self.assertEqual(pet.punchline, INTRODUCTIONS[pet.care.name])
 
     def test_two_windows_naming_the_same_pig_announce_the_first_saved_name(self):
         first, second = Sarge(), Sarge()
@@ -175,6 +240,22 @@ class CareTests(unittest.TestCase):
         self.assertEqual((second.line, second.punchline), (first.line, first.punchline))
         second.press("f", 2)
         self.assertEqual(json.loads(self.path.read_text()), asdict(second.care))
+
+    def test_first_visit_respects_quiet_choice_made_during_naming(self):
+        first, second = Sarge(), Sarge()
+        for pet in first, second:
+            pet.start(0)
+
+        def meet_and_quiet(_):
+            first.open(50)
+            first.press("v", 50)
+
+        with patch("hog.sarge.fcntl.flock", side_effect=[BlockingIOError, None, None, None]), \
+                patch("hog.sarge.time.sleep", side_effect=meet_and_quiet):
+            self.assertFalse(second.visit(50, True))
+        self.assertEqual(second.care, first.care)
+        self.assertIsNone(second.arrived_at)
+        self.assertFalse(second.punchline)
 
 
 class VisitTests(unittest.TestCase):
@@ -236,6 +317,28 @@ class VisitTests(unittest.TestCase):
         self.assertIsNone(self.pet.until)
         self.assertIn("WATCH ALERT", app.scr.dump_text())
 
+    def test_decoder_faults_dismiss_visits_but_allow_manual_care(self):
+        app, pet = self.app, self.pet
+        for mode, field in (("DATA", "data_error"), ("ADSB", "aircraft_error"),
+                            ("TETRA", "tetra_error"), ("TETRA", "tetra_audio_error"),
+                            ("BLE", "bt_status")):
+            with self.subTest(field=field):
+                app.state.profile = AC1200_PROFILE if mode == "BLE" else AIOV2_PROFILE
+                app.state.band = app.state.profile.default_band
+                app.state.mode = mode
+                self.now += 10
+                pet.next_visit = self.now
+                app.draw()
+                self.assertIsNotNone(pet.until)
+                setattr(app.state, field, {"error": "failed"} if mode == "BLE" else "failed")
+                app.draw()
+                self.assertIsNone(pet.until)
+                app.handle_key("O")
+                app.draw()
+                self.assertEqual(pet.topic, "ble_error" if mode == "BLE" else "error")
+                app.handle_key("ESC")
+                setattr(app.state, field, {} if mode == "BLE" else "")
+
     def test_visit_keeps_the_whole_name_and_both_clickable_keys(self):
         app, pet = self.app, self.pet
         pet.care.name = "Snoutington"
@@ -289,20 +392,47 @@ class VisitTests(unittest.TestCase):
 
     def test_name_click_is_distinct_from_nap_and_never_renames_during_a_hunt(self):
         app, pet = self.app, self.pet
+        app.scr.resize((40, 12))
         app.handle_key("O")
         app.draw()
+        self.assertIn("n Nap N Name", app.scr.dump_text())
+        self.assertEqual(set(pet.targets.values()), {"f", "p", "n", "N", "?", "ESC"})
         before = pet.care.name
         col, row = next(point for point, key in pet.targets.items() if key == "N")
         app._handle_mouse(0, col + 1, row + 1, True)
         name = pet.care.name
         self.assertNotEqual(name, before)
-        app.handle_key("n")
+        col, row = next(point for point, key in pet.targets.items() if key == "n")
+        app._handle_mouse(0, col + 1, row + 1, True)
         self.assertEqual(pet.routine, "FieldNap")
         self.assertFalse(pet.punchline)
         app.handle_key("p")
         app.handle_key("N")
         self.assertIsNotNone(pet.hunt)
         self.assertEqual(pet.care.name, name)
+        self.assertTrue(app.engine.cmds.empty())
+
+    def test_shift_tab_in_help_shows_the_current_record_on_one_page(self):
+        app, pet = self.app, self.pet
+        pet.care = Care(name="Snoutington", energy=1, bond=65535, tin=3, visits=False)
+        app.handle_key("O")
+        for size in ((40, 12), (80, 24), (124, 27), (177, 12)):
+            app.scr.resize(size)
+            app.handle_key("?")
+            app.draw()
+            self.assertIn("Shift-Tab care", app.scr.dump_text())
+            app.handle_key("SHIFT-TAB")
+            app.draw()
+            for text in ("Snoutington · Old Guard", "Chow 2/5", "Spirit 3/5",
+                         "Energy 1/5", "Truffles 3/3", "Bond 65535", "Visits off"):
+                self.assertIn(text, app.scr.dump_text())
+            app.handle_key("ESC")
+        app.handle_key("s")
+        app.handle_key("?")
+        app.handle_key("SHIFT-TAB")
+        app.draw()
+        self.assertIn("Truffles 2/3", app.scr.dump_text())
+        self.assertIn("Energy 2/5", app.scr.dump_text())
         self.assertTrue(app.engine.cmds.empty())
 
     def test_initial_pause_allows_an_introduction_but_a_new_alert_interrupts(self):
@@ -319,6 +449,50 @@ class VisitTests(unittest.TestCase):
         app.draw()
         self.assertEqual(pet.topic, "offline")
         self.assertFalse(pet.punchline)
+
+    def test_buffered_rename_on_a_paused_receiver_finishes_the_introduction(self):
+        app, pet = self.app, self.pet
+        app.state.paused = True
+        app.handle_key("O")
+        app.handle_key("N")
+        app.draw()
+        self.now += 1
+        app.draw()
+        self.assertEqual(pet.visible_text(self.now), f"I'm {pet.care.name}.")
+        self.now = pet.next_line + 1.5
+        app.draw()
+        self.assertEqual(pet.visible_text(self.now), INTRODUCTIONS[pet.care.name])
+
+    def test_help_and_size_warning_hold_the_same_letter_and_punchline(self):
+        app, pet = self.app, self.pet
+        app.handle_key("O")
+        app.handle_key("N")
+        self.now += .1
+        app.draw()
+        start = pet.visible_text(self.now)
+        name = pet.care.name
+        self.assertTrue(start and start != pet.line)
+        app.handle_key("?")
+        self.now += 45
+        app.draw()
+        app.handle_key("ESC")
+        self.assertFalse(pet.targets)
+        app.draw()
+        self.assertEqual(pet.visible_text(self.now), start)
+        self.now = pet.quiet_at + .1
+        app.draw()
+        self.assertIsNone(pet.bubble)
+        app.scr.resize((39, 12))
+        app.draw()
+        self.now += 45
+        app.scr.resize((40, 12))
+        app.draw()
+        self.assertIsNone(pet.bubble)
+        self.assertEqual(pet.punchline, INTRODUCTIONS[name])
+        self.assertLess(pet.care.seconds, 3)
+        self.now += 2
+        app.draw()
+        self.assertEqual(pet.visible_text(self.now), INTRODUCTIONS[name])
 
     def test_visit_click_never_tunes_and_help_resumes_the_hunt(self):
         app = self.app
@@ -528,6 +702,25 @@ class VisitTests(unittest.TestCase):
         self.assertEqual((pet.arrived_at, pet.line), (arrival, line))
         self.assertIsNotNone(pet.bubble)
         self.assertTrue(app.engine.cmds.empty())
+
+    def test_second_click_cannot_tune_through_a_dismissed_visit_before_redraw(self):
+        app, pet = self.app, self.pet
+        pet.next_visit = self.now
+        app.draw()
+        self.now += 1
+        app.draw()
+        app._plot = (0, 0, 80, 24, 2400., 2500.)
+        col, row = next(point for point, key in pet.targets.items() if key == "ESC")
+        bx, by, _, _ = pet.bubble
+        for x, y in ((col, row), (col, row), (bx, by)):
+            app._handle_mouse(0, x + 1, y + 1, True)
+            app._handle_mouse(0, x + 1, y + 1, False)
+            self.assertIsNone(pet.until)
+            self.assertIsNone(app._pointer_mhz)
+        app.draw()
+        app._plot = (0, 0, 80, 24, 2400., 2500.)
+        app._handle_mouse(0, col + 1, row + 1, True)
+        self.assertIsNotNone(app._pointer_mhz)
 
     def test_balloon_prefers_free_space_and_stays_put_between_lines(self):
         app, pet = self.app, self.pet
@@ -1059,6 +1252,35 @@ class VisitTests(unittest.TestCase):
         self.now += 1.2
         app.draw()
         self.assertIsNotNone(pet.pointer)
+
+    def test_text_pointer_stops_when_the_last_glyph_leaves_the_picture(self):
+        app, pet = self.app, self.pet
+        app.scr.resize((124, 27))
+        app.handle_key("O")
+        for look, cell, tick in ((7, None, 32), (0, (9, 24), 26)):
+            app.scr.cell_px = cell
+            pet.care.look = look
+            pet.say(self.now, "Wrap", "Content", "ear")
+            self.now += tick / 10 + .01
+            app.draw()
+            self.assertIsNotNone(pet.bubble)
+            self.assertIsNone(pet.pointer)
+            self.now = pet.since + 4.3
+            app.draw()
+            self.assertIsNotNone(pet.pointer)
+
+    def test_balancing_keeps_words_and_readings_intact(self):
+        cases = (("One aerial, several appointments.", "appointments."),
+                 ("Bought a self-adhesive cable clip.", "self-adhesive"),
+                 ("Tea at 2445.320 MHz? I'll bring the biscuits.", "2445.320 MHz?"),
+                 ("Latched -30 dB. Keep that one for the album.", "-30 dB."))
+        for text, phrase in cases:
+            for width in range(17, 33):
+                rows = sarge_view._speech(text, width)
+                self.assertTrue(any(phrase in row for row in rows), rows)
+                self.assertEqual(" ".join(rows), text)
+        self.assertEqual(sarge_view._speech("Tea at 2445.320 MHz? I'll bring the biscuits.", 21),
+                         ["Tea at 2445.320 MHz?", "I'll bring", "the biscuits."])
 
     def test_distance_zoom_and_wrap_clip_at_the_edges(self):
         def extent(frame):

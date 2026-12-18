@@ -33,6 +33,7 @@ from .engine import (AUDIO_MODES, BLE_ADV, Engine, SIDEBAND_MODES, State, VOICE_
 from .mediatek import LONG_SAMPLES, sample_rate as snapshot_rate
 from .proto import clean_text
 from .radios import FM_MIN_MHZ, FM_MAX_MHZ, aio_direct_sampling, aio_filter_diagnostics, aio_programmed_bandwidth, bandwidth_text
+from .sarge_lines import fault as sarge_fault
 from .screen import Screen
 
 WF_ROW_S = 0.2          # waterfall advance; rows between pushes are max-held
@@ -525,11 +526,13 @@ class App(WorkspaceViews):
             return
         if down:
             self.sarge.idle_since = time.monotonic()
+            # A second click can arrive before the first dismissal is
+            # painted. Never tune through a picture still on the screen.
+            if self.panel is None and self.sarge.contains(x - 1, y - 1):
+                if self.sarge.until is not None and btn & ~0b11100 == 0:
+                    self.handle_key(self.sarge.targets.get((x - 1, y - 1), "O"))
+                return
             if self.sarge.until is not None:
-                if self.sarge.contains(x - 1, y - 1):
-                    if btn & ~0b11100 == 0:
-                        self.handle_key(self.sarge.targets.get((x - 1, y - 1), "O"))
-                    return
                 self.sarge.close(self.sarge.idle_since)
         if self._notice_bounds is not None:
             cells, left, top, width, height = self._notice_bounds
@@ -2258,8 +2261,7 @@ class App(WorkspaceViews):
             # not seen yet. A later signal remains pending for the next frame.
             self.resized = False
             self.scr.resize()
-            self.sarge.targets.clear()
-            self.sarge.bounds = self.sarge.bubble = self.sarge.layout = None
+            self.sarge.clear_layout()
             if self.sarge.until is not None:
                 self.sarge.close(time.monotonic())
             self._plot = None
@@ -2387,6 +2389,7 @@ class App(WorkspaceViews):
         self._update_aircraft_audio()
         scr, s = self.scr, self.state
         scr.clear()
+        self.sarge.painted = ()
         scr.shadow_floor = scr.h - 2   # the status and key bars are not under any dialog
         self._notice_bounds = None
         self._plot = None
@@ -2403,7 +2406,7 @@ class App(WorkspaceViews):
             # Another mode is a reception gap for the session trackers too.
             self._observe_live_aircraft([], None, time.monotonic(), False, None)
         if self._draw_size_warning():
-            self.sarge.last_tick = None
+            self.sarge.suspend(time.monotonic())
             if s.mode == "ADSB":
                 now = time.monotonic()
                 receiver, label, receiver_expires_at = self._aircraft_reference(now)
@@ -2441,6 +2444,7 @@ class App(WorkspaceViews):
             survey_channel, survey_band = s.survey_channel, s.survey_band
             bt_status, lora_summary = dict(s.bt_status), dict(s.lora)
             err, survey_time = s.error, s.survey_time
+            receiver_fault = sarge_fault(s)
             survey_running, survey_scope = s.survey_running, s.survey_scope
             last_capture = s.last_capture
             ble_channel, ble_hop, gain_range = s.ble_channel, s.ble_hop, s.gain_range
@@ -2960,7 +2964,7 @@ class App(WorkspaceViews):
         now = time.monotonic()
         available = (self.panel is None and self.tune_entry is None and now >= self.toast_until
                      and self._receiver_request is None and self._input_mode() == mode
-                     and not recording and trigger_db is None and not paused and not err
+                     and not recording and trigger_db is None and not paused and not receiver_fault
                      and self._aircraft_replay_at is None and mode != "VTX")
         if self.sarge.visit(now, available):
             sarge_view.draw(self, now)

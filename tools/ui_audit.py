@@ -553,6 +553,7 @@ def scenarios():
     add("c5/LIVE", "sarge-arrival", "sarge:arrival")
     add("c5/LIVE", "sarge-visit", "sarge:visit")
     add("c5/LIVE", "sarge", "sarge:care")
+    add("c5/LIVE", "sarge-help", "sarge:care", "?", "SHIFT-TAB")
     add("c5/LIVE", "sarge-name", "sarge:name")
     add("c5/LIVE", "sarge-intro", "sarge:intro")
     add("c5/LIVE", "sarge-joke", "sarge:joke")

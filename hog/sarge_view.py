@@ -2,6 +2,7 @@
 """One square window, in pixels when available and in Sarge's own type elsewhere."""
 from functools import lru_cache
 import math
+import re
 import textwrap
 
 import numpy as np
@@ -27,14 +28,28 @@ def ink(look, elapsed):
 
 @lru_cache(maxsize=64)
 def _speech(line, width):
-    """Balance lines without adding a row for the sake of a short last word."""
-    rows = textwrap.wrap(line, width)
-    for limit in range(width - 1, 11, -1):
-        shorter = textwrap.wrap(line, limit)
-        if len(shorter) > len(rows):
-            break
-        rows = shorter
-    return rows
+    """Use the fewest rows, then balance their lengths around natural stops."""
+    # Keep readings such as "2445.320 MHz" together and restore ordinary
+    # spaces for the terminal. Never break a word just to centre the text.
+    line = re.sub(r"(?<=\d) (?=(?:MHz|Hz|dB|s|baud)\b)", "\u00a0", line)
+    words = line.split(" ")
+    # Each entry holds the best wrap from this word to the end. Include
+    # the last row in the cost to avoid leaving a single word there.
+    best = {len(words): (0, 0, [])}
+    for start in reversed(range(len(words))):
+        choices = []
+        for end in range(start + 1, len(words) + 1):
+            row = " ".join(words[start:end])
+            if len(row) > width:
+                break
+            count, cost, rest = best[end]
+            slack = width - len(row)
+            stop = row.endswith((".", "!", "?"))
+            choices.append((count + 1, cost + slack ** 2 - (width if stop else 0), [row, *rest]))
+        if not choices:  # A single word exceeds the entire balloon.
+            return textwrap.wrap(line.replace("\u00a0", " "), width)
+        best[start] = min(choices)
+    return [row.replace("\u00a0", " ") for row in best[0][2]]
 
 
 def _obstacles(app):
@@ -318,11 +333,14 @@ def _controls(app, now):
     if pet.hunt:
         items = [("1", "Dig"), ("2", "Dig"), ("3", "Dig"), ("p", "Stop")]
     else:
-        items = [("f", "Feed"), ("p", "Play"), ("n", "Nap"), ("s", "Snack"),
-                 ("e", "Ear"), ("t", "Trick"), ("l", "Look"),
-                 ("v", "Visits" if pet.care.visits else "Quiet"), ("N", "Name"), ("Space", "Poke")]
-    compact = scr.w < 82  # Keep both Visits and Name at 80 columns.
-    tail = [("?", "All"), ("Esc", "Out")] if compact else [("?", "Keys"), ("Esc", "Back")]
+        items = [("f", "Feed"), ("p", "Play"), ("n", "Nap"), ("N", "Name"),
+                 ("v", "Visits" if pet.care.visits else "Quiet"), ("s", "Snack"),
+                 ("e", "Ear"), ("t", "Trick"), ("l", "Look"), ("Space", "Poke")]
+    tail = [("?", "Keys"), ("Esc", "Back")]
+    if scr.w < 82:
+        tail = [("?", "All"), ("Esc", "Out")]
+    if scr.w < 42 and not pet.hunt:
+        tail = [("?", "Keys"), ("Esc", "")]  # Keep n and N side by side at 40 columns.
     targets = {}
     widgets.draw_menu_bar(scr, scr.h - 1, items, tail_items=tail,
                           gap=1 if scr.w < 104 else 2, targets=targets)
@@ -401,11 +419,17 @@ def glyphs(scr, picture, pose, colour, look, routine, frame):
         if base - y >= 4:
             scr.put(x + w - 5, y, "· *", dim)
 
+    visible = False
+
     def put(left, row, text, fg=colour, bg=theme.BLACK, bold=False):
         # Walk through the edges of the picture without painting the rails.
+        nonlocal visible
         start, end = max(x, left), min(x + w, left + len(text))
         if start < end:
-            scr.put(start, row, text[start - left:end - left], fg, bg, bold)
+            part = text[start - left:end - left]
+            scr.put(start, row, part, fg, bg, bold)
+            if bg != theme.BLACK or part.strip():
+                visible = True
 
     if hat:
         put(cx - 3, max(y, base - 3 - (tilt >= 9)), "▄███▀" if tilt >= 3 else hat)
@@ -437,7 +461,7 @@ def glyphs(scr, picture, pose, colour, look, routine, frame):
                 feet = "▀▀▀████▀" if step < 0 else "▀████▀▀▀"
         put(cx - 4, base, feet)
         put(cx - 5 if right else cx + 4, base, tail)
-    return cx, base
+    return (cx, base) if visible else None
 
 
 def _follow(pet, tip, stage, now, side="above"):
@@ -501,19 +525,22 @@ def draw(app, now):
         scene = scene[:, margin:160 - margin]
     size = _pixel_size(scr, room, height, scene) if scr.sixel and scr.cell_px else None
     pixel_art = size is not None and pixels(scr, pet.picture, scene, palette, size)
+    tip = None
     if pixel_art or age < REVEAL:
         if not pixel_art:
             blocks(scr, pet.picture, scene, palette)
         tip = _head(current["pose"], scene, pet.picture, side, scr.cell_px if pixel_art else None)
     elif sarge_art.silhouette(scene).any():
-        cx, base = glyphs(scr, pet.picture, current["pose"], colour, c.look, routine, frame)
-        if side == "above":
-            tx = cx + (2 if current["pose"][6] else -2)
-            tip = max(left + 1, min(left + room - 1, tx)), max(top, base - 4)
-        else:
-            tip = min(left + room, cx + 5), base - .5
-    else:
-        tip = None
+        # A wide pixel silhouette may still be visible after the smaller
+        # punctuation face has walked all the way through the edge.
+        position = glyphs(scr, pet.picture, current["pose"], colour, c.look, routine, frame)
+        if position:
+            cx, base = position
+            if side == "above":
+                tx = cx + (2 if current["pose"][6] else -2)
+                tip = max(left + 1, min(left + room - 1, tx)), max(top, base - 4)
+            else:
+                tip = min(left + room, cx + 5), base - .5
     tip = _follow(pet, tip, pet.picture, now, side)
     bubble = _place(scr, bubble, side, tip, routine, frame, pet.bubble)
     if tip and side == "above" and (visiting or bubble[1] + bubble[3] < y):
@@ -537,5 +564,6 @@ def draw(app, now):
         _controls(app, now)
     visible = pet.visible_text(now)
     pet.bubble = bubble if age >= REVEAL and visible else None
+    pet.painted = pet.bounds, pet.bubble
     if pet.bubble:
         _balloon(scr, bubble, side, rows, tip, colour, pet.mood == "Sleepy", pixel_art, visible)

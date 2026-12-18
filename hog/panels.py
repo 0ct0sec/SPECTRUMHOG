@@ -219,6 +219,10 @@ class HelpPanel(Panel):
     kind = "help"
     invalidates_on_change = True
 
+    def on_open(self):
+        if self.parent is not None and self.parent.kind == "sarge":
+            self.app.sarge.suspend(time.monotonic())
+
     def __init__(self, app, **options):
         super().__init__(app, **options)
         self.signature = None
@@ -240,7 +244,7 @@ class HelpPanel(Panel):
         size = app.scr.w, app.scr.h
         signature = (context, size, theme.current)   # the laid-out lines carry colours
         if signature != self.signature:
-            source = helptext.context_lines(context)
+            source = helptext.context_lines(context, care=app.sarge.care if context.owner == "sarge" else None)
             reflow = self.signature is not None and self.signature[1] != size
             if helptext.plain(source) != helptext.plain(self._source):
                 self._reading_anchor = None
@@ -879,12 +883,6 @@ class SargePanel(Panel):
 
     def on_open(self):
         self.app.sarge.open(time.monotonic())
-
-    def handle_key(self, key):
-        handled = super().handle_key(key)
-        if self.app.panel is not self:
-            self.app.sarge.last_tick = None
-        return handled
 
     def refresh(self):
         pass  # The square has its own controls and needs no scrolling view.

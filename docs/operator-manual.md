@@ -586,12 +586,18 @@ Interactive launches, including the demo, share his name, care, look and visits 
 `$XDG_CONFIG_HOME/spectrumhog/sarge.json` (normally
 `~/.config/spectrumhog/sarge.json`). Screen dumps never load or write it.
 An older save gets a name the first time you see him. He keeps his progress.
-Other receiver windows check the visit setting when a visit comes due.
-An older visit's timer cannot undo fresh care. If you change care in two
-windows at once, the first save wins. The other window shows `Care in RAM only`
-or `RAM only`. Reopen the application to load the saved pig. If the
-warning persists, check the file and directory permissions. A malformed
-record stays untouched.
+
+Feed him in one window and put him down for a nap in another. Both count.
+We tried the same trick with the last truffle. Still one truffle.
+Each care action checks the latest save. Press `?` then Shift-Tab
+in either window to see the shared totals. If you both pick a name or
+look, the last saved choice sticks. Other windows check the visit setting
+when a visit comes due. A passing visit can't undo fresh care.
+
+`Care in RAM only` or `RAM only` means your changes may be lost on exit.
+For a busy or unwritable file, Sarge retries on the next care action
+and when you close care. If the warning persists, check the file and
+directory permissions. A malformed record stays untouched.
 
 ### Reading the header and status bars
 
@@ -4178,6 +4184,15 @@ turn visits off with `v` if still on. Let an existing visit finish.
 The first window should stay quiet. Press `O` there and check for the
 new name and quiet setting. Turn visits back on and close care in both
 windows. Leave them idle for four minutes and check that visits resume.
+
+Point both demos at the same fresh `XDG_CONFIG_HOME`. Press `O` in
+both before feeding him with `f` in one and pressing `n` in the other.
+Press `?` then Shift-Tab in each. Both should show chow 5, energy 5
+and bond 1. Close help. Hunt with `p` in the first window and find
+the truffle. Press `s` in each window. Only one should get a snack.
+Check both summaries again, then quit and relaunch. Before and after
+restart, expect an empty tin, spirit 5, energy 5 and bond 1 with no
+RAM warning.
 
 The bundled scenes need only NumPy. To verify the original poses, build
 the sampler with a C++17 compiler and a local checkout of

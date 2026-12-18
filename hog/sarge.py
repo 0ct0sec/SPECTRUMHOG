@@ -69,6 +69,51 @@ class Care:
         if old <= 2:
             self.bond = min(65535, self.bond + 1)
 
+    def apply(self, action, value=None):
+        """Check the shared needs and tin before choosing a reply."""
+        if action == "feed":
+            if self.chow == 5:
+                return "full"
+            self.reward(self.chow)
+            self.chow = 5
+            return "feed"
+        if action == "nap":
+            if self.energy == 5:
+                return "awake"
+            self.reward(self.energy)
+            self.energy = 5
+            return "sleep"
+        if action == "snack":
+            if not self.tin:
+                return "empty"
+            if self.energy == self.chow == 5:
+                return "save_snack"
+            self.reward(self.chow)
+            self.chow = min(5, self.chow + 2)
+            self.energy = min(5, self.energy + 1)
+            self.tin -= 1
+            return "snack"
+        if action == "find":
+            if self.spirit == 5:
+                return "practice"
+            if self.energy < 2:
+                return "too_tired"
+            self.reward(self.spirit)
+            self.spirit = 5
+            self.energy -= 1
+            if self.tin == 3:
+                return "tin_full"
+            self.tin += 1
+            return "find"
+        if action == "ear":
+            self.spirit = max(self.spirit, 3)
+        elif action == "look":
+            self.look = value
+        elif action == "visits":
+            self.visits = value
+        elif action == "name" or (action == "first_name" and not self.name):
+            self.name = value
+
 
 def read_care(path):
     try:
@@ -82,20 +127,20 @@ def read_care(path):
 
 
 @contextmanager
-def _lock_care(parent, first_name):
+def _lock_care(parent):
     """Lock the parent across comparison and rename, even for the first save."""
     parent.mkdir(parents=True, exist_ok=True)
     directory = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
     flags = fcntl.LOCK_EX | fcntl.LOCK_NB
     try:
-        try:
-            fcntl.flock(directory, flags)
-        except BlockingIOError:
-            if not first_name:
-                raise
-            # Give a simultaneous first visit one chance to publish its name
-            # without waiting indefinitely on the receiver thread.
-            time.sleep(.01)
+        # Allow short simultaneous saves without stalling the receiver loop.
+        for _ in range(2):
+            try:
+                fcntl.flock(directory, flags)
+                break
+            except BlockingIOError:
+                time.sleep(.005)
+        else:
             fcntl.flock(directory, flags)
         yield
     finally:
@@ -108,6 +153,8 @@ class Sarge:
     def __init__(self):
         self.care = Care(name="Pink Noise")  # Stable in fixtures. Interactive start loads the real pig.
         self.saved = replace(self.care)
+        self.pending = []
+        self.elapsed = 0
         self.path = None
         self.warning = ""
         self.next_visit = float("inf")  # no visits or file access in dumps and fixtures
@@ -146,44 +193,70 @@ class Sarge:
         self.idle_since = now
 
     def reload(self):
-        if self.path is None or self.warning:
+        if self.path is None:
+            return
+        if self.warning:
+            self.save(refresh=True)
             return
         try:
             self.care = read_care(self.path)
             self.saved = replace(self.care)
+            self.elapsed = 0
         except (OSError, ValueError, TypeError, RecursionError):
             self.warning = "Care in RAM only"
             self.path = None
 
-    def _merge_time(self, current):
-        """Count overlapping time once. A care action wins over a timer."""
-        other = current.clock_change(self.saved)
-        if other is not None:
-            local = (self.care.seconds - self.saved.seconds) % CARE_CYCLE
-            self.care.advance(max(0, other - local))
-            return True
-        if self.care.clock_change(self.saved) is not None:
-            return False  # Reload the other window's care on arrival.
-        raise ValueError("Care changed in another window")
+    def _reconcile(self, current):
+        """Replay unsaved actions in order, counting overlapping time once."""
+        elapsed = (current.seconds - self.saved.seconds) % CARE_CYCLE
+        updated = replace(current)
+        for at, action, value in self.pending:
+            # A delayed preference must not undo a newer choice. A key
+            # pressed now is applied separately, after these retries.
+            if action in ("name", "look", "visits") and getattr(current, action) != getattr(self.saved, action):
+                continue
+            if at > elapsed:
+                updated.advance(at - elapsed)
+                elapsed = at
+            updated.apply(action, value)
+        updated.advance(max(0, self.elapsed - elapsed))
+        return updated
 
-    def save(self, *, first_name=False):
-        if self.path is None or self.care == self.saved:
+    def save(self, action=None, value=None, *, refresh=False):
+        """Apply each key to the latest record while holding the directory lock."""
+        if self.path is None:
+            return self.care.apply(action, value)
+        if not (action or refresh or self.pending or self.elapsed):
             return
+        base = self.care
         try:
-            with _lock_care(self.path.parent, first_name):
+            with _lock_care(self.path.parent):
                 current = read_care(self.path)
-                if first_name and current.name:
-                    # Two windows met him at once. Only the first gets to name him.
-                    self.care = current
-                elif current != self.saved and not self._merge_time(current):
+                if self.saved.name and not current.name:
+                    raise ValueError("Care record removed or reset")
+                if (self.until is not None and not (action or refresh or self.pending)
+                        and current.clock_change(self.saved) is None):
+                    # A short automatic visit yields to fresh manual care.
                     self.warning = ""
                     return
-                if self.care != current:
-                    user_config.write_json(self.path, asdict(self.care))
-                self.saved = replace(self.care)
+                base = self._reconcile(current)
+                updated = replace(base)
+                reply = updated.apply(action, value)
+                if updated != current:
+                    user_config.write_json(self.path, asdict(updated))
+                self.care = updated
+                self.saved = replace(updated)
+                self.elapsed = 0
+                self.pending.clear()
                 self.warning = ""
+                return reply
         except (OSError, ValueError, TypeError, RecursionError):
             self.warning = "Care in RAM only"
+            self.care = replace(base)
+            reply = self.care.apply(action, value)
+            if self.care != base:
+                self.pending.append((self.elapsed, action, value))
+            return reply
 
     def clear_layout(self):
         self.bounds = self.bubble = self.layout = None
@@ -219,6 +292,7 @@ class Sarge:
             if whole:
                 self.fraction -= whole
                 self.care.advance(whole)
+                self.elapsed += whole
                 if self.care.seconds % 60 < whole:
                     self.save()
         self.last_tick = now
@@ -242,12 +316,12 @@ class Sarge:
 
     def close(self, now):
         self.tick(now)
+        self.save()
         self.last_tick = self.until = self.hunt = self.arrived_at = None
         self.punchline = ""
         self.clear_layout()
         if self.next_visit != float("inf"):
             self.next_visit = now + random.uniform(120, 240)
-        self.save()
 
     def visit(self, now, available):
         if self.until is not None:
@@ -325,9 +399,8 @@ class Sarge:
         if self.care.name != self.last_phrase.get("names"):
             self.decks.pop("names", None)
             self.last_phrase["names"] = self.care.name
-        first = not self.care.name
-        self.care.name = self._draw("names", INTRODUCTIONS)
-        self.save(first_name=first)
+        action = "name" if self.care.name else "first_name"
+        self.save(action, self._draw("names", INTRODUCTIONS))
         name = self.care.name
         if name in INTRODUCTIONS:
             self._speak(now, "Paperwork", "Happy", f"I'm {name}.|{INTRODUCTIONS[name]}")
@@ -350,8 +423,10 @@ class Sarge:
 
     def press(self, key, now):
         self.arrived_at = None  # Give a care action its full animation immediately.
+        # A minute checkpoint in tick() can pick up another window's edit.
+        # Toggle the setting the user saw when they pressed the key.
+        shown = self.care
         self.tick(now)
-        c = self.care
         if key in ("1", "2", "3"):
             if self.hunt is None:
                 return
@@ -360,53 +435,44 @@ class Sarge:
                 self.say(now, "TrackScent", "Working", "miss", way=way)
                 return
             self.hunt = None
-            if c.spirit == 5:
-                self.say(now, "HuntTruffle", "Happy", "practice")
-                return
-            if c.energy < 2:
-                self.say(now, "Weary", "Weary", "too_tired")
-                return
-            c.reward(c.spirit)
-            c.spirit, c.energy = 5, c.energy - 1
-            full = c.tin == 3
-            c.tin = min(c.tin + 1, 3)
-            self.say(now, "HuntTruffle", "Excited", "tin_full" if full else "find")
+            reply = self.save("find")
+            if reply == "too_tired":
+                self.say(now, "Weary", "Weary", reply)
+            else:
+                self.say(now, "HuntTruffle", "Happy" if reply == "practice" else "Excited", reply)
         elif key == "p":
             if self.hunt:
                 self.hunt = None
                 self.say(now, "Look", "Content", "cancel")
-            elif c.energy < 2:
+                return
+            self.save(refresh=True)
+            if self.care.energy < 2:
                 self.say(now, "Yawn", "Weary", "too_tired")
             else:
                 self.hunt = random.randint(1, 3)
-                self.say(now, "Dig", "Working", "practice_hunt" if c.spirit == 5 else "hunt", "Truffle hunt")
-            return
+                topic = "practice_hunt" if self.care.spirit == 5 else "hunt"
+                self.say(now, "Dig", "Working", topic, "Truffle hunt")
         elif self.hunt is not None:
             return
         elif key == "f":
-            if c.chow == 5:
+            if self.save("feed") == "full":
                 just_ate = self.routine == "EatRation" and now < self.next_line
                 self.say(now, "Shake", "Happy", "again" if just_ate else "full")
-                return
-            c.reward(c.chow)
-            c.chow = 5
-            self.say(now, "EatRation", "Happy", "feed")
+            else:
+                self.say(now, "EatRation", "Happy", "feed")
         elif key == "n":
-            if c.energy == 5:
+            if self.save("nap") == "awake":
                 self.say(now, "Wake", "Happy", "awake")
-                return
-            c.reward(c.energy)
-            c.energy = 5
-            self.say(now, "FieldNap", "Sleepy", "sleep")
+            else:
+                self.say(now, "FieldNap", "Sleepy", "sleep")
         elif key == "s":
-            if not c.tin or (c.energy == 5 and c.chow == 5):
-                self.say(now, "Sniff", "Content", "empty" if not c.tin else "save_snack")
-                return
-            c.reward(c.chow)
-            c.chow, c.energy, c.tin = min(5, c.chow + 2), min(5, c.energy + 1), c.tin - 1
-            self.say(now, "EatRation", "Happy", "snack")
+            reply = self.save("snack")
+            if reply == "snack":
+                self.say(now, "EatRation", "Happy", reply)
+            else:
+                self.say(now, "Sniff", "Content", reply)
         elif key == "e":
-            c.spirit = max(c.spirit, 3)
+            self.save("ear")
             again = self.routine == "EarScritch" and now < self.next_line
             self.say(now, "EarScritch", "Happy", "other_ear" if again else "ear")
         elif key == "SPACE":
@@ -425,28 +491,26 @@ class Sarge:
                 self.say(now, random.choice(("PokeHappy", "PokeStartled")), "Happy", "poke")
             return
         elif key == "l":
-            c.look = (c.look + 1) % len(LOOKS)
+            look = (shown.look + 1) % len(LOOKS)
+            self.save("look", look)
             # A close-up of the snout cuts the whole hat out of the picture.
-            routine = "Look" if c.look in ACCESSORIES else "CloseUp"
-            self.say(now, routine, "Happy", LOOKS[c.look], LOOKS[c.look])
+            routine = "Look" if look in ACCESSORIES else "CloseUp"
+            self.say(now, routine, "Happy", LOOKS[look], LOOKS[look])
         elif key == "t":
-            tricks = [name for need, _, name in TRICKS if c.bond >= need]
+            self.save(refresh=True)
+            tricks = [name for need, _, name in TRICKS if self.care.bond >= need]
             if not tricks:
                 self.say(now, "Drill", "Working", "learning")
             else:
                 name = tricks[self.trick % len(tricks)]
                 self.trick += 1
                 self.say(now, name, "Happy", name, name)
-            return
         elif key == "v":
-            c.visits = not c.visits
-            self.say(now, "Peek" if c.visits else "Stare", "Content", "visits_on" if c.visits else "visits_off")
+            visits = not shown.visits
+            self.save("visits", visits)
+            self.say(now, "Peek" if visits else "Stare", "Content", "visits_on" if visits else "visits_off")
         elif key == "N":
             self._rename(now)
-            return
-        else:
-            return
-        self.save()
 
     def _remark(self, old, reading):
         """Give a changing count or peak the first word, then share the time."""

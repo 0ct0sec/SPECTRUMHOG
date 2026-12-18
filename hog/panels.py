@@ -222,6 +222,7 @@ class HelpPanel(Panel):
     def on_open(self):
         if self.parent is not None and self.parent.kind == "sarge":
             self.app.sarge.suspend(time.monotonic())
+            self.app.sarge.save(refresh=True)  # Include care from other windows in the summary.
 
     def __init__(self, app, **options):
         super().__init__(app, **options)

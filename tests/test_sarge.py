@@ -204,16 +204,166 @@ class CareTests(unittest.TestCase):
         self.assertEqual(manual.care, expected)
         self.assertEqual(json.loads(self.path.read_text()), asdict(expected))
 
-    def test_two_deliberate_edits_still_protect_the_first_save(self):
+    def open_pair(self, care):
+        self.path.parent.mkdir(exist_ok=True)
+        self.path.write_text(json.dumps(asdict(care)))
         first, second = Sarge(), Sarge()
         for pet in first, second:
             pet.start(0)
             pet.open(1)
+        return first, second
+
+    def test_feed_and_nap_survive_both_windows_closing_and_a_restart(self):
+        original = Care(name="Pink Noise", energy=1, seconds=2879)
+        first, second = self.open_pair(original)
         first.press("f", 2)
         second.press("n", 2)
         second.close(3)
-        self.assertIn("RAM", second.warning)
+        first.close(3)
+        fresh = Sarge()
+        fresh.start(100)
+        self.assertEqual(fresh.care, replace(original, seconds=1, chow=5, energy=5, spirit=2, bond=2))
+        self.assertFalse(first.warning or second.warning or fresh.warning)
+
+    def test_two_windows_check_the_shared_tin_before_answering(self):
+        for tin, chow, energy, reply in ((1, 3, 2, "empty"), (2, 5, 3, "snack")):
+            with self.subTest(tin=tin):
+                original = Care(name="Pink Noise", tin=tin, chow=1, energy=1)
+                first, second = self.open_pair(original)
+                first.press("s", 1)
+                second.press("s", 1)
+                self.assertIn(second.line, LINES[reply])
+                expected = replace(original, chow=chow, energy=energy, tin=0, bond=1)
+                self.assertEqual(second.care, expected)
+                self.assertEqual(json.loads(self.path.read_text()), asdict(expected))
+                self.assertFalse(second.warning)
+
+    def test_hunts_recheck_spirit_and_a_stale_empty_tin_can_serve_a_new_find(self):
+        original = Care(name="Pink Noise", spirit=1)
+        first, second = self.open_pair(original)
+        for pet in first, second:
+            pet.press("p", 1)
+        first.press(str(first.hunt), 1)
+        second.press(str(second.hunt), 1)
+        self.assertIn(second.line, LINES["practice"])
+        self.assertEqual(second.care, replace(original, spirit=5, energy=3, tin=1, bond=1))
+        self.assertFalse(second.warning)
+
+        first, second = self.open_pair(original)
+        first.press("p", 1)
+        first.press(str(first.hunt), 1)
+        second.press("s", 1)
+        self.assertIn(second.line, LINES["snack"])
+        self.assertEqual(second.care, replace(original, chow=4, spirit=5, bond=2))
+
+    def test_matching_choices_still_agree_if_the_key_triggers_a_minute_save(self):
+        original = Care(name="Pink Noise", seconds=59)
+        for key in "vl":
+            with self.subTest(key=key):
+                first, second = self.open_pair(original)
+                first.press(key, 2)
+                second.press(key, 2)
+                self.assertEqual(second.care, first.care)
+                self.assertEqual(json.loads(self.path.read_text()), asdict(first.care))
+
+    def test_two_windows_cannot_toggle_visits_back_or_feed_twice(self):
+        original = Care(name="Pink Noise")
+        first, second = self.open_pair(original)
+        for key in "vfl":
+            first.press(key, 1)
+            second.press(key, 1)
+            if key == "f":
+                self.assertIn(second.line, LINES["full"])
+        first.press("N", 1)
+        second.press("n", 1)
+        expected = replace(original, visits=False, chow=5, bond=1, look=1, energy=5, name=first.care.name)
+        self.assertEqual(second.care, expected)
+        self.assertEqual(json.loads(self.path.read_text()), asdict(expected))
+        self.assertFalse(first.warning or second.warning)
+
+    def test_hunt_and_trick_see_energy_and_bond_earned_in_another_window(self):
+        first, second = self.open_pair(Care(name="Pink Noise", energy=1, bond=1))
+        first.press("n", 1)
+        second.press("p", 1)
+        self.assertIsNotNone(second.hunt)
+        second.press("p", 1)
+        first.press("f", 1)
+        second.press("t", 1)
+        self.assertEqual(second.routine, "Salute")
+        self.assertEqual(second.care, first.care)
+
+    def test_open_care_keeps_counting_after_another_window_feeds_him(self):
+        first, second = self.open_pair(Care(name="Pink Noise"))
+        first.press("f", 2)
+        first.close(2)
+        for now in range(2, 482):
+            second.tick(now)
+        self.assertEqual(second.care, Care(name="Pink Noise", chow=4, seconds=480, bond=1))
+        self.assertEqual(json.loads(self.path.read_text()), asdict(second.care))
+
+    def test_delayed_preferences_yield_to_newer_choices_but_retry_the_meal(self):
+        original = Care(name="Pink Noise")
+        first, second = self.open_pair(original)
+        first.rng.seed(1)
+        second.rng.seed(2)
+        with patch("hog.user_config.write_json", side_effect=OSError):
+            for key in "Nlf":
+                first.press(key, 1)
+        self.assertIn("RAM", first.warning)
+        for key in "Nllv":
+            second.press(key, 1)
+        self.assertNotEqual(first.care.name, second.care.name)
+        first.close(1)
+        self.assertFalse(first.warning)
+        self.assertEqual(first.care, replace(second.care, chow=5, bond=1))
         self.assertEqual(json.loads(self.path.read_text()), asdict(first.care))
+
+    def test_retry_credits_a_meal_before_the_next_chow_loss(self):
+        original = Care(name="Pink Noise", seconds=478, energy=2)
+        first, second = self.open_pair(original)
+        with patch("hog.user_config.write_json", side_effect=OSError):
+            first.press("f", 1)
+        second.press("n", 1)
+        first.close(3)
+        self.assertFalse(first.warning)
+        self.assertEqual(first.care, replace(original, seconds=480, chow=4, energy=5, bond=2))
+        self.assertEqual(json.loads(self.path.read_text()), asdict(first.care))
+
+    def test_failed_write_keeps_the_latest_tin_and_retries_before_next_visit(self):
+        original = Care(name="Pink Noise", tin=1, chow=1, energy=1)
+        first, second = self.open_pair(original)
+        first.press("s", 1)
+        with patch("hog.user_config.write_json", side_effect=OSError):
+            second.press("l", 1)
+            second.close(1)
+        self.assertIn("RAM", second.warning)
+        self.assertEqual(second.care, replace(first.care, look=1))
+        second.open(10)
+        self.assertFalse(second.warning)
+        self.assertEqual(json.loads(self.path.read_text()), asdict(second.care))
+
+    def test_disappearing_record_does_not_replace_a_named_pig_with_default_care(self):
+        original = Care(name="Pink Noise", bond=25, tin=3)
+        first, _ = self.open_pair(original)
+        self.path.unlink()
+        first.press("f", 1)
+        self.assertFalse(self.path.exists())
+        self.assertIn("RAM", first.warning)
+        self.assertEqual(first.care, replace(original, chow=5, bond=26))
+
+    def test_busy_directory_defers_actions_then_rechecks_the_tin_on_close(self):
+        original = Care(name="Pink Noise", tin=1, chow=1, energy=1)
+        first, second = self.open_pair(original)
+        with patch("hog.sarge.fcntl.flock", side_effect=BlockingIOError), patch("hog.sarge.time.sleep"):
+            second.press("s", 1)
+            second.press("l", 1)
+        self.assertIn("RAM", second.warning)
+        self.assertEqual(second.care.tin, 0)
+        first.press("s", 1)
+        second.close(1)
+        self.assertFalse(second.warning)
+        self.assertEqual(second.care, replace(original, tin=0, chow=3, energy=2, look=1, bond=1))
+        self.assertEqual(json.loads(self.path.read_text()), asdict(second.care))
 
     def test_quiet_legacy_record_cannot_be_named_by_a_cancelled_visit(self):
         pet = Sarge()
@@ -411,6 +561,22 @@ class VisitTests(unittest.TestCase):
         self.assertIsNotNone(pet.hunt)
         self.assertEqual(pet.care.name, name)
         self.assertTrue(app.engine.cmds.empty())
+
+    def test_opening_help_picks_up_care_from_another_window(self):
+        with tempfile.TemporaryDirectory() as home, patch.dict("os.environ", XDG_CONFIG_HOME=home):
+            app, other = self.app, Sarge()
+            self.pet.start(self.now)
+            app.handle_key("O")
+            app.handle_key("f")
+            other.start(self.now)
+            other.open(self.now)
+            other.press("n", self.now)
+            app.handle_key("?")
+            app.handle_key("SHIFT-TAB")
+            app.draw()
+            for text in ("Chow 5/5", "Energy 5/5", "Bond 1"):
+                self.assertIn(text, app.scr.dump_text())
+            self.assertEqual(self.pet.care, other.care)
 
     def test_shift_tab_in_help_shows_the_current_record_on_one_page(self):
         app, pet = self.app, self.pet

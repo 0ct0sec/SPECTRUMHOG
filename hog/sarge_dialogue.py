@@ -1,6 +1,79 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Sarge's repertoire. A | takes the balloon down before the punchline."""
 
+# Draw the name and its punchline together. Eleven cells between the rails.
+INTRODUCTIONS = {
+    # The radio bench
+    "Pink Noise": "I went in white. Someone left a red sock.",
+    "Swine Wave": "I go through phases.",
+    "Pigtail": "I came with the wrong connector.",
+    "Ham Radio": "I can pick up dinner from three rooms away.",
+    "Boarband": "They promised fibre. I got bran.",
+    "Hamplitude": "Turn me down and I'll just come closer.",
+    "Squealch": "I shut up at a very specific level.",
+    "Pig Hertz": "It does when I sit on the aerial.",
+
+    # Computing and other ways to lose an afternoon
+    "Ham.exe": "I ran once. Horrible.",
+    "Root User": "I came for truffles. I own the disk.",
+    "Spamuel": "Mum found me in her junk folder.",
+    "Bacon Bit": "Eight of us make a bite.",
+    "Pig Endian": "Big end first. Mind the door.",
+    "Boar Code": "They scanned my arse at the till.",
+    "Hog Wild": "I clicked Accept All.",
+    "Truffle Pi": "I live in a tin. I run a bit hot.",
+
+    # The learned pig
+    "Pig Newton": "The apple fell. I ate the evidence.",
+    "Niels Boar": "I only jump between certain floors.",
+    "Sowcrates": "What, exactly, is 'enough' dinner?",
+    "Snoutnik": "I orbit the kitchen every 90 minutes.",
+    "Pig Bang": "I started out small and very dense.",
+    "Einswine": "Time slows down near a full plate.",
+    "Hoggs Boson": "They built a bloody big ring to find me.",
+    "Ground Hog": "Didn't I just introduce myself?",
+
+    # Library fines
+    "Hamlet": "To be. I've seen the lunch menu.",
+    "Lard Byron": "She walks in beauty. I leave prints.",
+    "Boarwell": "Four legs good. Two biscuits better.",
+    "Hogarth": "I paint in mud. Mostly on trousers.",
+    "Pig Latin": "My friends call me Igpay.",
+    "Oinkwell": "I sign everything with the same hoof.",
+    "Hambo": "They drew first gravy.",
+    "Ham Solo": "Chewie's what the chef called me.",
+
+    # Second-hand records
+    "Iggy Pork": "I do the whole gig shirtless.",
+    "Boar Dylan": "I put the harmonica where the words go.",
+    "Oink Floyd": "That wall was only waist high.",
+    "Hamadeus": "A little night grunting?",
+    "Lil Grunt": "I made a diss track about the vet.",
+    "Busta Rinds": "I spit bars. Mostly cereal.",
+    "Porkestra": "I play the triangle. Dinner's at six.",
+    "Snoop Hog": "I sniff other people's business.",
+
+    # Police statements
+    "Al Capork": "They got me for truffle evasion.",
+    "Snoutlaw": "I'm wanted in three allotments.",
+    "Hamnesia": "You haven't fed me yet. Have you?",
+    "Don Porcini": "I made him an offal he couldn't refuse.",
+    "Porky Pie": "I'm six foot four. Ask anybody.",
+    "Sue E": "I heard you calling from the next county.",
+    "Pork Chop": "That's my karate name.",
+    "Hogwash": "I was promised there'd be no bath.",
+
+    # Names on the good china
+    "Snortimer": "It's a family noise.",
+    "Hamish": "The 'ish' is legally important.",
+    "Trotter": "It's a surname. I mostly sit.",
+    "Snoutington": "It's pronounced Smith.",
+    "Full Boar": "I lied. There's room for cake.",
+    "Count Oink": "One. That's all they asked me to do.",
+    "Kevin Bakin": "I'm six pens from every other pig.",
+    "Mudlark": "I sing in the bath. You should see it.",
+}
+
 LINES = {
     # Off duty. These work on any receiver, even with the cable out.
     "idle": (
@@ -526,7 +599,7 @@ LINES = {
     ),
     "named": (
         "Ah! There's the name we were waiting for.",
-        "They've introduced themselves. I'm Sarge.",
+        "They've introduced themselves. I'm {name}.",
         "The dial just got a name tag.",
     ),
     "unmuted": (

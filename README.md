@@ -95,8 +95,10 @@ After installation, run **`spectrumhog --demo`**. Use
    `F10` quits from anywhere.
 
 With the current checkout, press `O` to meet
-[Sgt. Warhog](docs/operator-manual.md#sgt-warhog). Press `v` in his
-window to switch visits off. You can still call him back with `O`.
+[Sgt. Warhog](docs/operator-manual.md#sgt-warhog). We asked the pig
+for his name. He said “Ham.exe” and waited for us to double-click.
+Your pig draws a name on his first appearance. In care, `N` draws another,
+`n` puts him to bed and `v` switches visits off. `O` still calls him back.
 
 If the waterfall moves, we've proved the terminal works. The USB lead
 marked GOOD has so far answered every question through its solicitor.
@@ -383,7 +385,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, BLE, WIFI | `q` | Quit | Close the application and release the receiver. |
 | PANO, LIVE, BLE, WIFI | `F8` | ELRS drone setup | Open Air65 II bench setup and telemetry for a CRSF module bridge or Pocket USB trainer. |
 | PANO, LIVE, BLE, WIFI | `F6` | Meshtastic messages | Read and send mesh text or configure the LoRa node. |
-| PANO, LIVE, BLE, WIFI | `O` | Sgt. Warhog pet | Visit Sarge, feed the pig or switch surprise visits off and on. |
+| PANO, LIVE, BLE, WIFI | `O` | Sgt. Warhog pet | Visit Sarge, feed the pig, draw a new name or toggle visits. |
 | PANO, LIVE, BLE, WIFI | `F4` | About SPECTRUMHOG | Show the logo, the version, the session's receivers and the licence. |
 | PANO, LIVE, BLE, WIFI | `F5` | Badger 2040 W badge | Show the e-paper badge's link, battery and settings; start or stop the link. |
 | All contexts | `F10` / `CTRL-C` | Quit from any context | Close the application, including from panels and frequency entry. |
@@ -407,10 +409,11 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | sarge | `1` / `2` / `3` | Pick a patch | Follow the snout. A find fills spirit, costs one energy and adds a truffle if the tin has room. |
 | sarge | `n` | Nap | Restore all five energy points. |
 | sarge | `s` | Snack | Spend a truffle for up to two chow and one energy. |
-| sarge | `e` | Scratch an ear | Bring low spirit up to three. Clicking Sarge does the same. |
+| sarge | `e` | Scratch an ear | Bring low spirit up to three. Clicking the picture does the same. |
 | sarge | `SPACE` | Poke | Test the sergeant's patience. |
 | sarge | `t` | Show a trick | Cycle learned tricks at 3, 10 and 25 bond. |
 | sarge | `l` | Restyle | Cycle all eight looks. The choice sticks. |
+| sarge | `N` | New name | Draw and save another pig name. Keep the same pig and bond. |
 | sarge | `v` | Toggle visits | Turn surprise visits off or on. O always works from the main view. |
 | mesh | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Browse messages with the arrows or page keys. Home follows the latest arrival. |
 | mesh | `TAB` | Switch inbox and link details | View the TCP endpoint, node status and active channels. Tab returns to the inbox. |
@@ -554,7 +557,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA | `q` | Quit | Close the application and release the receiver. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA | `F8` | ELRS drone setup | Open Air65 II bench setup and telemetry for a CRSF module bridge or Pocket USB trainer. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA | `F6` | Meshtastic messages | Read and send mesh text or configure the LoRa node. |
-| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA | `O` | Sgt. Warhog pet | Visit Sarge, feed the pig or switch surprise visits off and on. |
+| PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA | `O` | Sgt. Warhog pet | Visit Sarge, feed the pig, draw a new name or toggle visits. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA | `F4` | About SPECTRUMHOG | Show the logo, the version, the session's receivers and the licence. |
 | PANO, LIVE, FM, NFM, AM, USB, LSB, CW, ADSB, TETRA, DATA | `F5` | Badger 2040 W badge | Show the e-paper badge's link, battery and settings; start or stop the link. |
 | All contexts | `F10` / `CTRL-C` | Quit from any context | Close the application, including from panels and frequency entry. |
@@ -612,10 +615,11 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | sarge | `1` / `2` / `3` | Pick a patch | Follow the snout. A find fills spirit, costs one energy and adds a truffle if the tin has room. |
 | sarge | `n` | Nap | Restore all five energy points. |
 | sarge | `s` | Snack | Spend a truffle for up to two chow and one energy. |
-| sarge | `e` | Scratch an ear | Bring low spirit up to three. Clicking Sarge does the same. |
+| sarge | `e` | Scratch an ear | Bring low spirit up to three. Clicking the picture does the same. |
 | sarge | `SPACE` | Poke | Test the sergeant's patience. |
 | sarge | `t` | Show a trick | Cycle learned tricks at 3, 10 and 25 bond. |
 | sarge | `l` | Restyle | Cycle all eight looks. The choice sticks. |
+| sarge | `N` | New name | Draw and save another pig name. Keep the same pig and bond. |
 | sarge | `v` | Toggle visits | Turn surprise visits off or on. O always works from the main view. |
 | mesh | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Browse messages with the arrows or page keys. Home follows the latest arrival. |
 | mesh | `TAB` | Switch inbox and link details | View the TCP endpoint, node status and active channels. Tab returns to the inbox. |

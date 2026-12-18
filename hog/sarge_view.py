@@ -320,12 +320,12 @@ def _controls(app, now):
     else:
         items = [("f", "Feed"), ("p", "Play"), ("n", "Nap"), ("s", "Snack"),
                  ("e", "Ear"), ("t", "Trick"), ("l", "Look"),
-                 ("v", "Visits" if pet.care.visits else "Quiet"), ("Space", "Poke")]
-    compact = scr.w < 50
+                 ("v", "Visits" if pet.care.visits else "Quiet"), ("N", "Name"), ("Space", "Poke")]
+    compact = scr.w < 82  # Keep both Visits and Name at 80 columns.
     tail = [("?", "All"), ("Esc", "Out")] if compact else [("?", "Keys"), ("Esc", "Back")]
     targets = {}
     widgets.draw_menu_bar(scr, scr.h - 1, items, tail_items=tail,
-                          gap=1 if scr.w < 90 else 2, targets=targets)
+                          gap=1 if scr.w < 104 else 2, targets=targets)
     for key, columns in targets.items():
         for col in columns:
             pet.targets[col, scr.h - 1] = key.upper() if len(key) > 1 else key
@@ -516,25 +516,24 @@ def draw(app, now):
         tip = None
     tip = _follow(pet, tip, pet.picture, now, side)
     bubble = _place(scr, bubble, side, tip, routine, frame, pet.bubble)
-    if tip and side == "above" and bubble[1] + bubble[3] < y:
-        # On zoom, tuck the point into the lower padding. The exposed row
-        # between the balloon and the rail belongs to the receiver again.
+    if tip and side == "above" and (visiting or bubble[1] + bubble[3] < y):
+        # Tuck the point into the lower padding to clear the visit keys
+        # or the row of receiver readings exposed during a close-up.
         tip = tip[0], bubble[1] + bubble[3]
     bottom = y + h - 1
+    label = c.name
     if pet.warning:
         label = pet.warning if w >= len(pet.warning) + 2 else "RAM only"
-    elif visiting:
-        label = "O SARGE Esc"
-    else:
-        label = "SGT. WARHOG"
     if w >= len(label) + 4:
         label = " " + label + " "
     start = x + (w - len(label)) // 2
     scr.put(start, bottom, label, theme.YELLOW if pet.warning else theme.OVERLAY_TITLE, bg, True)
-    if visiting and not pet.warning:
-        for i in range(len(label)):
-            pet.targets[start + i, bottom] = "O" if i < label.index("Esc") else "ESC"
-    if not visiting:
+    if visiting:
+        for col, key in ((x + 1, " O "), (x + w - 6, " Esc ")):
+            scr.put(col, y, key, theme.OVERLAY_TITLE, bg, True)
+            for i in range(len(key)):
+                pet.targets[col + i, y] = key.strip().upper()
+    else:
         _controls(app, now)
     visible = pet.visible_text(now)
     pet.bubble = bubble if age >= REVEAL and visible else None

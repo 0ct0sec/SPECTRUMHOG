@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Sarge lives in the terminal. Nothing here opens a receiver or a real care file."""
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import json
 from pathlib import Path
 import tempfile
@@ -15,7 +15,7 @@ from hog.engine import State
 from hog.measure import Peak
 from hog.power import BatteryStatus
 from hog.sarge import ACCESSORIES, LOOKS, VISIT_SECONDS, Care, Sarge
-from hog.sarge_dialogue import LINES
+from hog.sarge_dialogue import INTRODUCTIONS, LINES
 from hog.sarge_lines import FOLLOW_UP, reaction
 
 
@@ -30,19 +30,21 @@ class CareTests(unittest.TestCase):
 
     def test_original_cycle_no_penalty_between_visits_or_while_suspended(self):
         pet = Sarge()
+        original = replace(pet.care)
         pet.open(10)
         pet.care.seconds = 479
         pet.tick(11)
-        self.assertEqual(pet.care, Care(chow=1, seconds=480))
+        self.assertEqual(pet.care, replace(original, chow=1, seconds=480))
         pet.tick(999)
         pet.close(999)
         pet.open(2000)
         self.assertEqual(pet.care.seconds, 480)
         pet.care.advance(2400)
-        self.assertEqual(pet.care, Care(chow=0, spirit=0, energy=1))
+        self.assertEqual(pet.care, replace(original, chow=0, spirit=0, energy=1))
 
     def test_find_clue_free_practice_snack_and_exhaustion(self):
         pet = Sarge()
+        original = replace(pet.care)
         pet.care.spirit = 1
         with patch("hog.sarge.random.randint", return_value=2):
             pet.press("p", 0)
@@ -50,14 +52,14 @@ class CareTests(unittest.TestCase):
             self.assertIn("right", pet.line)
             pet.press("3", 0)
             self.assertIn("left", pet.line)
-            self.assertEqual(pet.care, Care(spirit=1))
+            self.assertEqual(pet.care, replace(original, spirit=1))
             pet.press("2", 0)
-            self.assertEqual(pet.care, Care(spirit=5, energy=3, tin=1, bond=1))
+            self.assertEqual(pet.care, replace(original, spirit=5, energy=3, tin=1, bond=1))
             pet.press("p", 0)
             pet.press("2", 0)
             self.assertIn("Practice", pet.line)
             pet.press("s", 0)
-            self.assertEqual(pet.care, Care(chow=4, spirit=5, energy=4, bond=2))
+            self.assertEqual(pet.care, replace(original, chow=4, spirit=5, energy=4, bond=2))
             pet.care.energy = pet.care.spirit = 0
             pet.press("p", 0)
             self.assertIsNone(pet.hunt)
@@ -73,15 +75,43 @@ class CareTests(unittest.TestCase):
         pet.start(0)
         self.assertFalse(self.path.exists())
         pet.open(1)
+        name = pet.care.name
+        self.assertIn(name, INTRODUCTIONS)
+        self.assertEqual(json.loads(self.path.read_text())["name"], name)
         for key in "fflv":
             pet.press(key, 2)
         pet.close(3)
         fresh = Sarge()
         fresh.start(2000)
-        self.assertEqual(fresh.care, Care(chow=5, bond=1, seconds=2, look=1, visits=False))
+        self.assertEqual(fresh.care, Care(chow=5, bond=1, seconds=2, look=1, visits=False, name=name))
         self.assertEqual(json.loads(self.path.read_text()), asdict(fresh.care))
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
         self.assertFalse(fresh.visit(9000, True))
+
+    def test_quiet_legacy_pig_gets_one_name_without_losing_care(self):
+        old = Care(chow=1, spirit=2, energy=3, bond=25, tin=2, seconds=2879, look=4, visits=False)
+        fields = asdict(old)
+        del fields["name"]
+        self.path.parent.mkdir()
+        self.path.write_text(json.dumps(fields))
+        pet = Sarge()
+        pet.start(0)
+        self.assertFalse(pet.visit(50, True))
+        self.assertEqual(json.loads(self.path.read_text()), fields)
+        pet.open(51)
+        first = pet.care.name
+        self.assertEqual(pet.punchline, INTRODUCTIONS[first])
+        self.assertEqual(json.loads(self.path.read_text()), dict(fields, name=first))
+        pet.close(51)
+        fresh = Sarge()
+        fresh.start(100)
+        fresh.open(101)
+        self.assertEqual(fresh.care, replace(old, name=first))
+        self.assertFalse(fresh.punchline)
+        fresh.press("N", 101)
+        self.assertNotEqual(fresh.care.name, first)
+        self.assertEqual(fresh.care, replace(old, name=fresh.care.name))
+        self.assertEqual(json.loads(self.path.read_text()), asdict(fresh.care))
 
     def test_pokes_escalate_then_leave_him_in_peace(self):
         pet = Sarge()
@@ -93,14 +123,18 @@ class CareTests(unittest.TestCase):
         self.assertEqual(pet.routine, "Hide")
         pet.press("SPACE", 24)
         self.assertIn(pet.routine, ("PokeHappy", "PokeStartled"))
-        self.assertEqual(pet.care, Care(seconds=7))
+        self.assertEqual(pet.care, Care(seconds=7, name="Pink Noise"))
 
     def test_bad_record_survives_and_save_failures_leave_the_pet_usable(self):
         self.path.parent.mkdir()
-        for data in ("{", "null", '{"look": 8}', '{"chow": true}', '{"visits": "yes"}'):
+        for data in ("{", "null", '{"look": 8}', '{"chow": true}', '{"visits": "yes"}',
+                     '{"name": 1}', '{"name": "A|B"}', '{"name": "123456789012"}',
+                     json.dumps({"name": "Hi\x1b[0m"}), json.dumps({"name": "🐷"})):
             self.path.write_text(data)
             pet = Sarge()
             pet.start(0)
+            pet.open(0)
+            pet.press("N", 0)
             pet.press("f", 0)
             self.assertIn("RAM", pet.warning)
             self.assertEqual(self.path.read_text(), data)
@@ -118,12 +152,29 @@ class CareTests(unittest.TestCase):
             pet.start(0)
         self.assertTrue(visiting.visit(50, True))
         manual.open(51)
+        self.assertEqual(manual.care.name, visiting.care.name)
         manual.press("v", 52)
+        manual.press("N", 52)
         manual.press("f", 53)
         manual.close(53)
         visiting.close(54)
         self.assertFalse(waiting.visit(60, True))
-        self.assertEqual(waiting.care, Care(chow=5, visits=False, bond=1, seconds=2))
+        self.assertNotEqual(waiting.care.name, visiting.care.name)
+        self.assertEqual(waiting.care, Care(chow=5, visits=False, bond=1, seconds=2, name=manual.care.name))
+
+    def test_two_windows_naming_the_same_pig_announce_the_first_saved_name(self):
+        first, second = Sarge(), Sarge()
+        for pet in (first, second):
+            pet.start(0)
+        # Both saw a missing file. The first window publishes during the retry.
+        with patch("hog.sarge.fcntl.flock", side_effect=[BlockingIOError, None, None]), \
+                patch("hog.sarge.time.sleep", side_effect=lambda _: first.open(1)):
+            second.open(1)
+        self.assertFalse(second.warning)
+        self.assertEqual(second.care, first.care)
+        self.assertEqual((second.line, second.punchline), (first.line, first.punchline))
+        second.press("f", 2)
+        self.assertEqual(json.loads(self.path.read_text()), asdict(second.care))
 
 
 class VisitTests(unittest.TestCase):
@@ -153,10 +204,10 @@ class VisitTests(unittest.TestCase):
         self.now += 7
         app.draw()
         self.assertIsNone(app.panel)
-        self.assertIn("O SARGE Esc", app.scr.dump_text())
+        self.assertIn(self.pet.care.name, app.scr.dump_text())
         self.now += 8
         app.draw()
-        self.assertNotIn("O SARGE Esc", app.scr.dump_text())
+        self.assertNotIn(self.pet.care.name, app.scr.dump_text())
         self.assertTrue(120 <= self.pet.next_visit - self.now <= 240)
         self.now = self.pet.next_visit
         app.draw()
@@ -184,6 +235,90 @@ class VisitTests(unittest.TestCase):
         app.draw()
         self.assertIsNone(self.pet.until)
         self.assertIn("WATCH ALERT", app.scr.dump_text())
+
+    def test_visit_keeps_the_whole_name_and_both_clickable_keys(self):
+        app, pet = self.app, self.pet
+        pet.care.name = "Snoutington"
+        for size in ((40, 12), (80, 24), (124, 27)):
+            for cell in (None, (10, 22)):
+                app.scr.resize(size)
+                app.scr.sixel, app.scr.cell_px = bool(cell), cell
+                self.now += 10
+                pet.next_visit = self.now
+                app.draw()
+                self.now += 1.5
+                app.draw()
+                x, y, w, h = pet.bounds
+                rows = app.scr.dump_text().splitlines()
+                top, bottom = (rows[r][x:x + w] for r in (y, y + h - 1))
+                self.assertRegex(top, r"^╔ O ═+ Esc ╗$")
+                self.assertRegex(bottom, r"^╚[═ ]*Snoutington[═ ]*╝$")
+                key = "O" if cell else "Esc"
+                app._handle_mouse(0, x + top.index(key) + 1, y + 1, True)
+                self.assertIsNone(pet.until)
+                if cell:
+                    self.assertEqual(app.overlay_kind, "sarge")
+                    app.handle_key("ESC")
+                self.assertIsNone(app.panel)
+                self.assertTrue(app.engine.cmds.empty())
+
+    def test_new_names_shuffle_with_matching_jokes_and_fit_one_visit(self):
+        app, pet = self.app, self.pet
+        app.handle_key("O")
+        pet.rng.seed(97)
+        seen = set()
+        with patch.object(pet.rng, "uniform", side_effect=lambda a, b: b):
+            for _ in INTRODUCTIONS:
+                before = pet.care.name
+                app.handle_key("N")
+                name = pet.care.name
+                self.assertNotEqual(name, before)
+                self.assertTrue(name.isascii() and 1 <= len(name) <= 11)
+                seen.add(name)
+                self.assertEqual(pet.line, f"I'm {name}.")
+                self.assertEqual(pet.punchline, INTRODUCTIONS[name])
+                for beat in (pet.line, pet.punchline):
+                    self.assertLessEqual(len(sarge_view._speech(beat, 17)), 4, beat)
+                    self.assertLessEqual(len(sarge_view._speech(beat, 32)), 3, beat)
+                pet.comment(app, pet.next_line)
+                self.assertEqual(pet.line, INTRODUCTIONS[name])
+                self.assertLess(pet.quiet_at + sarge_view.REVEAL, self.now + VISIT_SECONDS)
+        self.assertEqual(seen, set(INTRODUCTIONS))
+        app.handle_key("N")
+        self.assertNotEqual(pet.care.name, name)
+
+    def test_name_click_is_distinct_from_nap_and_never_renames_during_a_hunt(self):
+        app, pet = self.app, self.pet
+        app.handle_key("O")
+        app.draw()
+        before = pet.care.name
+        col, row = next(point for point, key in pet.targets.items() if key == "N")
+        app._handle_mouse(0, col + 1, row + 1, True)
+        name = pet.care.name
+        self.assertNotEqual(name, before)
+        app.handle_key("n")
+        self.assertEqual(pet.routine, "FieldNap")
+        self.assertFalse(pet.punchline)
+        app.handle_key("p")
+        app.handle_key("N")
+        self.assertIsNotNone(pet.hunt)
+        self.assertEqual(pet.care.name, name)
+        self.assertTrue(app.engine.cmds.empty())
+
+    def test_initial_pause_allows_an_introduction_but_a_new_alert_interrupts(self):
+        app, pet = self.app, self.pet
+        pet.care.name = ""
+        app.state.paused = True
+        app.handle_key("O")
+        app.draw()
+        self.now += 1.4
+        app.draw()
+        self.assertEqual(pet.visible_text(self.now), f"I'm {pet.care.name}.")
+        app.state.connected = False
+        self.now += .5
+        app.draw()
+        self.assertEqual(pet.topic, "offline")
+        self.assertFalse(pet.punchline)
 
     def test_visit_click_never_tunes_and_help_resumes_the_hunt(self):
         app = self.app
@@ -239,7 +374,7 @@ class VisitTests(unittest.TestCase):
             app.scr.sixel = bool(cell)
             app.scr.cell_px = cell
             app.draw()
-            self.assertIn("SGT. WARHOG", app.scr.dump_text())
+            self.assertIn(self.pet.care.name, app.scr.dump_text())
             x, y, w, h = self.pet.bounds
             self.assertGreaterEqual(y, 1)
             self.assertLess(y + h, size[1])
@@ -255,7 +390,7 @@ class VisitTests(unittest.TestCase):
         stage = self.pet.picture
         app.handle_key("ESC")
         app.draw()
-        self.assertNotIn("SGT. WARHOG", app.scr.dump_text())
+        self.assertNotIn(self.pet.care.name, app.scr.dump_text())
         self.assertFalse(any(img[:4] == stage for img in app.scr._shown))
         self.assertTrue(app.engine.cmds.empty())
 
@@ -544,7 +679,7 @@ class VisitTests(unittest.TestCase):
             self.assertIsNone(pet.bubble)
             self.assertFalse(pet.contains(*bubble[:2]))
             self.assertFalse(any(image[:4] == bubble for image in app.scr._shown))
-            self.assertIn("SGT. WARHOG", app.scr.dump_text())
+            self.assertIn(pet.care.name, app.scr.dump_text())
             self.now = pet.next_line + .1
             app.draw()
             self.assertEqual(pet.line, punch)
@@ -963,7 +1098,7 @@ class VisitTests(unittest.TestCase):
                 for template in (beat for phrase in lines for beat in phrase.split("|")):
                     self.assertTrue(template.strip())
                     caption = "Sensors x1234567890" if topic in ("more", "Sensors") else "Latched -99 dB"
-                    words = template.format(caption=caption, before=caption, way="right")
+                    words = template.format(caption=caption, before=caption, way="right", name="Snoutington")
                     for width, height in ((17, 4), (32, 3)):
                         rows = sarge_view._speech(words, width)
                         self.assertLessEqual(len(rows), height, words)

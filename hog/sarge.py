@@ -8,6 +8,7 @@ import fcntl
 import json
 import os
 import random
+import time
 
 from . import user_config
 
@@ -29,10 +30,15 @@ class Care:
     seconds: int = 0
     look: int = 0
     visits: bool = True
+    name: str = ""  # Missing and older records stay nameless until the first appearance.
 
     def __post_init__(self):
         if type(self.visits) is not bool:
             raise ValueError("Invalid visits setting")
+        # A saved name may outlive its joke. Keep it safe for the frame and speech.
+        if (not isinstance(self.name, str) or len(self.name) > 11 or self.name != self.name.strip()
+                or not self.name.isascii() or not self.name.isprintable() or "|" in self.name):
+            raise ValueError("Invalid pig name")
         for value, maximum in ((self.chow, 5), (self.spirit, 5), (self.energy, 5),
                                (self.bond, 65535), (self.tin, 3), (self.seconds, 2879),
                                (self.look, len(LOOKS) - 1)):
@@ -66,12 +72,25 @@ def read_care(path):
     return Care(**json.loads(data))
 
 
+def _lock_care(directory, first_name):
+    flags = fcntl.LOCK_EX | fcntl.LOCK_NB
+    try:
+        fcntl.flock(directory, flags)
+    except BlockingIOError:
+        if not first_name:
+            raise
+        # Give a simultaneous first visit one chance to publish its name
+        # without waiting indefinitely on the receiver thread.
+        time.sleep(.01)
+        fcntl.flock(directory, flags)
+
+
 class Sarge:
     """Only explicit care owns input. A visit is a timed drawing on the main view."""
 
     def __init__(self):
-        self.care = Care()
-        self.saved = Care()
+        self.care = Care(name="Pink Noise")  # Stable in fixtures. Interactive start loads the real pig.
+        self.saved = replace(self.care)
         self.path = None
         self.warning = ""
         self.next_visit = float("inf")  # no visits or file access in dumps and fixtures
@@ -118,7 +137,7 @@ class Sarge:
             self.warning = "Care in RAM only"
             self.path = None
 
-    def save(self):
+    def save(self, *, first_name=False):
         if self.path is None or self.care == self.saved:
             return
         # Another receiver window may have fed him or turned off visits.
@@ -127,10 +146,15 @@ class Sarge:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             directory = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY)
             try:
-                fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                if read_care(self.path) != self.saved:
+                _lock_care(directory, first_name)
+                current = read_care(self.path)
+                if first_name and current.name:
+                    # Two windows met him at once. Only the first gets to name him.
+                    self.care = current
+                elif current != self.saved:
                     raise ValueError("Care changed in another window")
-                user_config.write_json(self.path, asdict(self.care))
+                else:
+                    user_config.write_json(self.path, asdict(self.care))
                 self.saved = replace(self.care)
                 self.warning = ""
             finally:
@@ -157,6 +181,8 @@ class Sarge:
             self.next_line = self.next_check = 0
             # Alternate a low-need reminder with a receiver observation.
             self.topic = "care" if self.topic == "care" else "arrival"
+            if not self.care.name:
+                self._rename(now)
         self.until = None
         self.bounds = self.bubble = self.layout = None
         self.picture = self.pointer = None
@@ -242,7 +268,27 @@ class Sarge:
         return self.line[:bisect_right(self.letters, now)] if self.letters else self.line
 
     def say(self, now, routine, mood, topic, caption="", *, spontaneous=False, way="", before=""):
-        text = self.phrase(topic).format(caption=caption, way=way, before=before)
+        text = self.phrase(topic).format(caption=caption, way=way, before=before, name=self.care.name)
+        self._speak(now, routine, mood, text, caption, spontaneous=spontaneous)
+
+    def _rename(self, now):
+        from .sarge_dialogue import INTRODUCTIONS
+
+        # A fresh session or another window may already have picked a name.
+        if self.care.name != self.last_phrase.get("names"):
+            self.decks.pop("names", None)
+            self.last_phrase["names"] = self.care.name
+        first = not self.care.name
+        self.care.name = self._draw("names", INTRODUCTIONS)
+        self.save(first_name=first)
+        name = self.care.name
+        if name in INTRODUCTIONS:
+            self._speak(now, "Paperwork", "Happy", f"I'm {name}.|{INTRODUCTIONS[name]}")
+            if first:
+                self.topic = "introduction"
+                self.next_check = now
+
+    def _speak(self, now, routine, mood, text, caption="", *, spontaneous=False):
         self.line, _, self.punchline = text.partition("|")
         self.routine, self.mood, self.caption = routine, mood, caption
         self.since = now
@@ -349,6 +395,9 @@ class Sarge:
         elif key == "v":
             c.visits = not c.visits
             self.say(now, "Peek" if c.visits else "Stare", "Content", "visits_on" if c.visits else "visits_off")
+        elif key == "N":
+            self._rename(now)
+            return
         else:
             return
         self.save()
@@ -401,6 +450,9 @@ class Sarge:
             reading = reaction(app.state, now, app.signals, app._aircraft_replay_at is not None,
                                battery, now < self.saved_until)
         topic = reading.topic
+        if self.topic == "introduction":
+            # Only a change since the first frame should interrupt his name.
+            self.topic = topic
         # A fluttering squelch or changing count shouldn't strobe the balloon.
         interrupt = topic != self.topic and topic in ("latched", "paused", "error", "ble_error", "offline")
         self.next_check = now + .5

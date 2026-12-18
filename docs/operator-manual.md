@@ -511,7 +511,16 @@ pixels at a time. We halved the width and height of his window.
 His opinions still come in full size, letter by letter above him.
 At 40×12 the bubble sits beside him.
 
-![Sarge in a small square with a bubble above him offering tea at 2445.320 MHz on the demo receiver](warhog-sarge.png)
+![A pig named Pink Noise offering tea at 2445.320 MHz on the demo receiver, with O and Esc above him](warhog-sarge.png)
+
+Sarge is his rank. On his first appearance he draws one of 56 names,
+puts it under his picture and introduces himself. We put “Ground Hog”
+in the hat. He asked if he'd already introduced himself.
+
+In care, uppercase **`N`** draws another name and saves it straight
+away. Each name has its own punchline. The names shuffle without
+repeating until he runs through the pack in that session. Lowercase
+**`n`** still puts him to bed.
 
 Watch the two zeroes on his snout. Two quick sniffs, then a blink.
 Scratch an ear with `e` and a small heart floats up. Cycle through his
@@ -557,6 +566,7 @@ He gets no say in tuning, logging or audio.
 | Space | Poke him. He counts. |
 | `t` | Cycle the tricks he knows. Bond 3 earns a salute, 10 a tail chase and 25 the moonwalk. |
 | `l` | Cycle Classic, Rose, Ice, Gold, Fedora, Hype, Star Crown and Ascended. The whole wardrobe is open here. |
+| `N` | Draw a new name. His needs, bond, truffles, look and visits stay as they were. |
 | `?` / Esc | Show all controls or leave care. Reception continues behind the window. |
 
 Sarge asks for a biscuit, a nap or company when he runs low. Chow,
@@ -566,9 +576,10 @@ Tending a need at two points or below earns bond. Ear scratches are
 free. Close the window for a week and he'll be exactly as hungry as
 you left him.
 
-Interactive launches, including the demo, share care, look and visits in
+Interactive launches, including the demo, share his name, care, look and visits in
 `$XDG_CONFIG_HOME/spectrumhog/sarge.json` (normally
 `~/.config/spectrumhog/sarge.json`). Screen dumps never load or write it.
+An older save gets a name the first time you see him. He keeps his progress.
 If you see `Care in RAM only`, check the file and directory permissions.
 A malformed record stays untouched.
 
@@ -4126,6 +4137,10 @@ leave `O` open for a minute. Look for varied pauses between remarks.
 Press `e` during a setup. The ear scratch should replace the joke
 immediately and the punchline should stay gone.
 
+At 40×12 check that `+sarge-visit` shows both `O` and Esc above Pink
+Noise. Compare `+sarge-name` and `+sarge-intro` for a new name and
+its punchline. The name below the picture should stay put through both.
+
 ```sh
 .venv/bin/python tools/ui_audit.py --only '*+sarge*' --sizes 40x12,80x24,124x27
 SPECTRUMHOG_SIXEL=1 .venv/bin/python tools/ui_audit.py --show c5/LIVE+sarge-close
@@ -4137,9 +4152,11 @@ With a temporary `XDG_CONFIG_HOME`, open `.venv/bin/python -m hog --demo`.
 Let Sarge arrive and click his bubble. Press `f`, `p`, find the truffle,
 then press `l`, `v` and F10. Check `spectrumhog/sarge.json` in the
 temporary directory for chow 5, spirit 5, energy 3, bond 1, tin 1,
-look 1 and visits false. Launch again using the same directory. Press
-`O` and check for Rose and quiet visits. Press `s` and check that he
-eats the saved truffle. Repeat with `SPECTRUMHOG_SIXEL=0` for text.
+look 1, visits false and the name you saw. Launch again using the same
+directory. Press `O` and check for the same name, Rose and quiet visits.
+Press `N`, let him finish the joke and restart again. Check the new name
+stuck. Press `s` and check that he eats the saved truffle. Repeat with
+`SPECTRUMHOG_SIXEL=0` for text.
 
 The bundled scenes need only NumPy. To verify the original poses, build
 the sampler with a C++17 compiler and a local checkout of

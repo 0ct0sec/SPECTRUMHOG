@@ -553,6 +553,8 @@ def scenarios():
     add("c5/LIVE", "sarge-arrival", "sarge:arrival")
     add("c5/LIVE", "sarge-visit", "sarge:visit")
     add("c5/LIVE", "sarge", "sarge:care")
+    add("c5/LIVE", "sarge-name", "sarge:name")
+    add("c5/LIVE", "sarge-intro", "sarge:intro")
     add("c5/LIVE", "sarge-joke", "sarge:joke")
     add("c5/LIVE", "sarge-breath", "sarge:breath")
     add("c5/LIVE", "sarge-punchline", "sarge:punchline")
@@ -701,6 +703,8 @@ def apply_step(app, step):
                 app.sarge.arrived_at = now - .22
             elif step == "sarge:care":
                 app.sarge.arrived_at = now - 2.5
+            elif step in ("sarge:name", "sarge:intro"):
+                app.sarge.press("N", now - (1 if step == "sarge:name" else 3.8))
             elif step in ("sarge:joke", "sarge:breath", "sarge:punchline"):
                 from hog.sarge_dialogue import LINES
 

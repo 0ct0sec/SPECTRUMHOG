@@ -533,10 +533,15 @@ Other keys go straight to the receiver, so Space still pauses it.
 Press **`v`** in care to turn visits off or back on. You can always
 call him with `O`.
 
-He has 600 lines and shuffles each topic separately. Let him see an armed
-trigger, then watch what he says when it trips. Come back on a different
-FM frequency and he might remember the last one. Give him a second
-biscuit straight away and he remembers that too.
+Leave `O` open on a steady signal. Alongside his 600 receiver and care
+lines, Sarge has 32 passing remarks and 40 two-part jokes. He shuffles
+each pool separately and remembers the draw between visits. We gave him
+two bubbles per joke. He insisted on the silence in between.
+
+The bubble disappears for 3–9 seconds between idle comments. His ears
+keep working. Let him see an armed trigger, then watch what he says
+when it trips. A trigger can interrupt a punchline. So can a biscuit.
+Give him a second biscuit straight away and he remembers that too.
 
 He compares readings less than five minutes apart. This memory stays in
 RAM for the session. He never quotes message text, identifiers or file
@@ -4113,6 +4118,13 @@ brim. In `+sarge-moonwalk` check the bright step under the right
 hoof at 124×27. At 40×12 in text mode he lifts a foot instead.
 In `+sarge-hunt` look for all three patches in the bottom bar. In
 `+sarge-latched` check the trigger threshold above the pig.
+
+Compare `+sarge-joke`, `+sarge-breath` and `+sarge-punchline` at 40×12.
+The cable gets labelled, the bubble and its point disappear, then
+the other end gets a word in. The picture stays put. In the demo,
+leave `O` open for a minute. Look for varied pauses between remarks.
+Press `e` during a setup. The ear scratch should replace the joke
+immediately and the punchline should stay gone.
 
 ```sh
 .venv/bin/python tools/ui_audit.py --only '*+sarge*' --sizes 40x12,80x24,124x27

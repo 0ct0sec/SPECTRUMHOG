@@ -141,7 +141,8 @@ ef7dc21c50fb00749de50939baf09f568737d6e5 (MIT, copyright 2026 0ct0).
 https://github.com/0ct0sec/SGTWARHOG/tree/ef7dc21c50fb00749de50939baf09f568737d6e5
 tools/import_sarge.py and tools/sample_sarge.cpp sample warhog_ui's
 companion, scenery and accessories without its speech balloon. hog/sarge.py
-adapts warhog_core's care model. hog/sarge_dialogue.py includes lines
+adapts warhog_core's care model and the companion's pauses between
+speech balloons. hog/sarge_dialogue.py includes lines
 adapted from the companion. hog/sarge_art.py animates the sampled
 LCD artwork, scenery and accessories. hog/sarge_view.py uses the
 original Classic inks and draws the compact portrait, speech and

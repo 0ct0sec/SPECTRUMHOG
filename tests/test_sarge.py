@@ -14,7 +14,7 @@ from hog.app import App
 from hog.engine import State
 from hog.measure import Peak
 from hog.power import BatteryStatus
-from hog.sarge import ACCESSORIES, LOOKS, Care, Sarge
+from hog.sarge import ACCESSORIES, LOOKS, VISIT_SECONDS, Care, Sarge
 from hog.sarge_dialogue import LINES
 from hog.sarge_lines import FOLLOW_UP, reaction
 
@@ -216,6 +216,10 @@ class VisitTests(unittest.TestCase):
         self.pet.next_visit = 99
         self.app.draw()
         self.assertEqual(self.pet.caption, "Low chow")
+        self.assertEqual(self.pet.visible_text(self.now), "")
+        self.now += 1
+        self.app.draw()
+        self.assertTrue(0 < len(self.pet.visible_text(self.now)) < len(self.pet.line))
         self.pet.close(self.now)
         self.now = self.pet.next_visit
         self.app.draw()
@@ -297,9 +301,10 @@ class VisitTests(unittest.TestCase):
                         frames.append(app.scr.dump_text())
                     self.assertEqual(pet.bubble is None, t < sarge_view.REVEAL)
                 self.assertEqual(len(set(frames)), 4)
-                self.now += 10
+                self.now = pet.quiet_at + .1
                 app.draw()
-                self.assertIsNotNone(pet.bubble)
+                self.assertIsNone(pet.bubble)
+                self.assertIsNotNone(pet.picture)
                 app.handle_key("ESC")
                 app.draw()
                 self.assertIsNone(pet.bubble)
@@ -422,23 +427,160 @@ class VisitTests(unittest.TestCase):
         app.state = State(connected=True, mode="DATA", centre_mhz=162.)
         pet.comment(app, 102)
         self.assertIn(pet.line, LINES["caught"])
-        pet.comment(app, 105)
+        pet.comment(app, pet.quiet_at + .6)
         app.state.data_count = 1
         app.state.data_reports = (("12:31", "PRIVATE"),)
-        pet.comment(app, 109)
+        pet.comment(app, max(pet.quiet_at + .6, pet.since + 3))
         self.assertIn(pet.line, [line.format(caption="AIS x1") for line in LINES["first_report"]])
         previous = pet.line
         app.state.data_count = 20
-        pet.comment(app, 113)
+        pet.comment(app, pet.since + 4)
         self.assertEqual(pet.line, previous)
-        pet.comment(app, 118)
+        pet.comment(app, pet.next_line)
         self.assertIn(pet.line, [line.format(before="AIS x1", caption="AIS x20") for line in LINES["more"]])
         self.assertNotIn("PRIVATE", repr(pet.observed))
-        pet.close(119)
+        pet.close(pet.since + 1)
         pet.open(600)
         app.state.data_count = 21
         pet.comment(app, 600)
         self.assertIn(pet.line, [line.format(caption="AIS x21") for line in LINES["AIS"]])
+
+    def test_idle_jokes_and_readings_share_a_steady_view_and_a_busy_counter(self):
+        for counting in (False, True):
+            pet = Sarge()
+            pet.rng.seed(45)
+            self.app.state = State(connected=True, mode="BLE", ble_packets=1)
+            pet.open(100)
+            pet.comment(self.app, 100)
+            self.assertEqual(pet.topic, "ble")
+            if counting:
+                self.app.state.ble_packets += 1
+                pet.comment(self.app, pet.next_line)
+                self.assertIn(pet.line, [s.format(caption="BLE x2", before="BLE x1") for s in LINES["more"]])
+            pools, gaps = [], set()
+            for i in range(12):
+                if counting:
+                    self.app.state.ble_packets += 1
+                pet.comment(self.app, pet.next_line)
+                if pet.punchline:
+                    pools.append("joke")
+                    self.assertIn(pet.line + "|" + pet.punchline, LINES["joke"])
+                    pet.comment(self.app, pet.next_line)
+                elif pet.line in LINES["idle"]:
+                    pools.append("idle")
+                else:
+                    pools.append("reading")
+                    topic = "more" if counting else "ble"
+                    choices = [s.format(caption=pet.caption, before=f"BLE x{i+2}") for s in LINES[topic]]
+                    self.assertIn(pet.line, choices)
+                gap = pet.next_line - pet.quiet_at
+                self.assertTrue(3 <= gap <= 9)
+                gaps.add(round(gap, 2))
+            self.assertGreater(len(gaps), 1)
+            self.assertIn(pools[0], ("idle", "joke"))
+            self.assertTrue(all(a != b for a, b in zip(pools, pools[1:])))
+            for i in range(0, len(pools), 3):
+                self.assertEqual(set(pools[i:i+3]), {"idle", "reading", "joke"})
+
+    def test_even_the_slowest_joke_fits_in_one_visit(self):
+        pet, app = self.pet, self.app
+        pet.rng.seed(2)
+        pet.open(self.now)
+        pet.comment(app, self.now)
+        pet.close(self.now)
+        pet.next_visit = self.now + 180
+        pet.decks["chatter"] = ["joke"] * len(LINES["joke"])
+        seen = set()
+        with patch.object(pet.rng, "uniform", side_effect=lambda a, b: b):
+            for _ in LINES["joke"]:
+                self.now = pet.next_visit
+                self.assertTrue(pet.visit(self.now, True))
+                pet.comment(app, self.now)
+                setup, punchline = pet.line, pet.punchline
+                seen.add(setup + "|" + punchline)
+                self.assertEqual(pet.visible_text(pet.quiet_at - .1), setup)
+                self.assertEqual(pet.visible_text(pet.quiet_at + .1), "")
+                pet.comment(app, pet.next_line)
+                self.assertEqual(pet.visible_text(pet.quiet_at - .1), punchline)
+                self.assertLess(pet.quiet_at, self.now + VISIT_SECONDS)
+                self.assertFalse(pet.visit(self.now + VISIT_SECONDS, True))
+        self.assertEqual(seen, set(LINES["joke"]))
+
+    def test_speech_pauses_at_a_question_without_stumbling_over_decimals(self):
+        app, pet = self.app, self.pet
+        app.handle_key("O")
+        pet.decks["peak"] = ["Tea at {caption}? I'll bring the biscuits."]
+        pet.say(self.now, "Look", "Content", "peak", "2445.320 MHz", spontaneous=True)
+        decimal = pet.letters[pet.line.index(".")]
+        self.assertIn("2445.3", pet.visible_text(decimal + .04))
+        self.now = pet.letters[pet.line.index("?")] + .15
+        state = pet.rng.getstate()
+        for size in ((80, 24), (40, 12), (124, 27)):
+            app.scr.resize(size)
+            app.draw()
+            self.assertEqual(pet.visible_text(self.now), "Tea at 2445.320 MHz?")
+            self.assertEqual(pet.rng.getstate(), state)
+        self.now += .2
+        app.draw()
+        self.assertIn("I'll", pet.visible_text(self.now))
+
+    def test_joke_breath_leaves_only_the_portrait_and_no_stale_click_target(self):
+        app, pet = self.app, self.pet
+        for pixels in (True, False):
+            app.scr.sixel = pixels
+            app.scr.cell_px = (10, 22) if pixels else None
+            app.scr.resize((40, 12))
+            app.handle_key("O")
+            pet.decks["joke"] = [LINES["joke"][0]]
+            pet.say(self.now, "Look", "Content", "joke", spontaneous=True)
+            self.now = pet.quiet_at - .1
+            app.draw()
+            square, bubble, punch = pet.bounds, pet.bubble, pet.punchline
+            self.assertTrue(pet.contains(*bubble[:2]))
+            self.assertNotIn("OTHER END", app.scr.dump_text())
+            self.now = (pet.quiet_at + pet.next_line) / 2
+            app.draw()
+            self.assertEqual(pet.bounds, square)
+            self.assertIsNone(pet.bubble)
+            self.assertFalse(pet.contains(*bubble[:2]))
+            self.assertFalse(any(image[:4] == bubble for image in app.scr._shown))
+            self.assertIn("SGT. WARHOG", app.scr.dump_text())
+            self.now = pet.next_line + .1
+            app.draw()
+            self.assertEqual(pet.line, punch)
+            self.assertTrue(0 < len(pet.visible_text(self.now)) < len(punch))
+            self.now += 1
+            app.draw()
+            self.assertEqual(pet.bounds, square)
+            self.assertIn("OTHER END", app.scr.dump_text())
+            app.handle_key("ESC")
+
+    def test_care_and_urgent_changes_cancel_a_pending_punchline(self):
+        pet, app = self.pet, self.app
+        app.handle_key("O")
+        for action in ("e", "p", "pause", "close"):
+            pet.say(self.now, "Look", "Content", "joke", spontaneous=True)
+            self.now = pet.quiet_at + .1
+            app.draw()
+            self.assertIsNone(pet.bubble)
+            if action == "pause":
+                app.state.paused = True
+                self.now += .5
+                app.draw()
+                self.assertEqual(pet.topic, "paused")
+                app.state.paused = False
+            elif action == "close":
+                app.handle_key("ESC")
+            else:
+                app.handle_key(action)
+                self.assertEqual(pet.visible_text(self.now), pet.line)
+                if action == "p":
+                    app.handle_key(str(1 if pet.hunt != 1 else 2))
+                    self.now += 30
+                    app.draw()
+                    self.assertIn("right" if pet.hunt != 1 else "left", pet.visible_text(self.now))
+                    app.handle_key("p")
+            self.assertFalse(pet.punchline)
 
     def test_speech_points_into_the_square_and_tracks_the_head(self):
         app, pet = self.app, self.pet
@@ -816,7 +958,10 @@ class VisitTests(unittest.TestCase):
                 first = [pet.phrase(topic) for _ in lines]
                 self.assertEqual(set(first), set(lines))
                 self.assertNotEqual(first[-1], pet.phrase(topic))
-                for template in lines:
+                for phrase in lines:
+                    self.assertEqual(phrase.count("|"), int(topic == "joke"))
+                for template in (beat for phrase in lines for beat in phrase.split("|")):
+                    self.assertTrue(template.strip())
                     caption = "Sensors x1234567890" if topic in ("more", "Sensors") else "Latched -99 dB"
                     words = template.format(caption=caption, before=caption, way="right")
                     for width, height in ((17, 4), (32, 3)):

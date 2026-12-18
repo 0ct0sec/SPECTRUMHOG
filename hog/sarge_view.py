@@ -7,6 +7,7 @@ import textwrap
 import numpy as np
 
 from . import graphics, sarge_art, sixel, theme, widgets
+from .sarge import REVEAL
 from .sarge_art import clip
 
 # Classic RGB565 inks from warhog_ui/include/warhog/palette.hpp.
@@ -280,8 +281,8 @@ def _balloon(scr, box, side, rows, tip, colour, sleepy, pixels, visible):
         scr.box(x, y, w, h, colour, style=style)
     for i, words in enumerate(rows):
         # Reserve the whole line so the lettering never shifts while he speaks.
-        scr.put(x + (w - len(words)) // 2, y + pad + i, words[:max(0, visible)], theme.WHITE, paper, True)
-        visible -= len(words)
+        scr.put(x + (w - len(words)) // 2, y + pad + i, words[:len(visible)], theme.WHITE, paper, True)
+        visible = visible[len(words):].lstrip()  # Wrapping may have swallowed a space.
     if pixels and _pixel_balloon(scr, box, side, tip, colour, paper, sleepy):
         return
     if tip is None:
@@ -328,9 +329,6 @@ def _controls(app, now):
     for key, columns in targets.items():
         for col in columns:
             pet.targets[col, scr.h - 1] = key.upper() if len(key) > 1 else key
-
-
-REVEAL = .65
 
 
 def _materialize(scene, age):
@@ -538,7 +536,7 @@ def draw(app, now):
             pet.targets[start + i, bottom] = "O" if i < label.index("Esc") else "ESC"
     if not visiting:
         _controls(app, now)
-    pet.bubble = bubble if age >= REVEAL else None
+    visible = pet.visible_text(now)
+    pet.bubble = bubble if age >= REVEAL and visible else None
     if pet.bubble:
-        visible = len(pet.line) if pet.arrived_at is None else int((age - REVEAL) * 44)
         _balloon(scr, bubble, side, rows, tip, colour, pet.mood == "Sleepy", pixel_art, visible)

@@ -553,6 +553,9 @@ def scenarios():
     add("c5/LIVE", "sarge-arrival", "sarge:arrival")
     add("c5/LIVE", "sarge-visit", "sarge:visit")
     add("c5/LIVE", "sarge", "sarge:care")
+    add("c5/LIVE", "sarge-joke", "sarge:joke")
+    add("c5/LIVE", "sarge-breath", "sarge:breath")
+    add("c5/LIVE", "sarge-punchline", "sarge:punchline")
     add("c5/LIVE", "sarge-ear", "sarge:ear")
     add("c5/LIVE", "sarge-nap", "sarge:nap")
     add("c5/LIVE", "sarge-fedora", "sarge:fedora")
@@ -688,11 +691,23 @@ def apply_step(app, step):
             app.sarge.next_visit = now
             app.sarge.idle_since = now - 7
             app.sarge.visit(now, True)
+            app.sarge.arrived_at = now - 2.5
             app.sarge.comment(app, now)
             app.sarge.since = now - 1.15  # Land after the jump, before the double sniff.
         else:
             app.handle_key("O")
-            if step == "sarge:ear":
+            app.sarge.arrived_at = None
+            if step == "sarge:arrival":
+                app.sarge.arrived_at = now - .22
+            elif step == "sarge:care":
+                app.sarge.arrived_at = now - 2.5
+            elif step in ("sarge:joke", "sarge:breath", "sarge:punchline"):
+                from hog.sarge_dialogue import LINES
+
+                age = {"sarge:joke": 2, "sarge:breath": 3.2, "sarge:punchline": 5}[step]
+                app.sarge.decks["joke"] = [LINES["joke"][0]]
+                app.sarge.say(now - age, "Content", "Content", "joke", spontaneous=True)
+            elif step == "sarge:ear":
                 app.sarge.press("e", now - .55)
             elif step == "sarge:nap":
                 app.sarge.press("n", now - 1.2)
@@ -713,7 +728,6 @@ def apply_step(app, step):
                                  "sarge:left": ("Wrap", 42)}[step]
                 app.sarge.say(now - tick / 10, routine, "Happy", "poke")
                 app.sarge.line = "Honk."
-        app.sarge.arrived_at = now - .22 if step == "sarge:arrival" else None
     elif step == "offline":
         app.state.connected, app.state.error = False, "USB disconnected"
     elif step.startswith("open:"):

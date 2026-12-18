@@ -2,6 +2,7 @@
 """Sgt. Warhog's field care and visits. SGTWARHOG adaptations in NOTICE."""
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import asdict, dataclass, replace
 import fcntl
 import json
@@ -14,6 +15,7 @@ LOOKS = ("Classic", "Rose", "Ice", "Gold", "Fedora", "Hype", "Star Crown", "Asce
 ACCESSORIES = (4, 6, 7)  # Extra layers in the sampled LCD scenes.
 TRICKS = ((3, "Mess Mate", "Salute"), (10, "Bunk Mate", "TailChase"), (25, "Old Guard", "Moonwalk"))
 VISIT_SECONDS = 8
+REVEAL = .65
 
 
 @dataclass
@@ -85,16 +87,19 @@ class Sarge:
         self.pokes = 0
         self.poked_at = -10
         self.trick = 0
-        self.line = ""
+        self.line = self.punchline = ""
+        self.letters = []
+        self.quiet_at = 0
         self.caption = ""
         self.routine = self.mood = "Content"
         self.since = self.next_line = self.next_check = 0
         self.topic = ""
         self.observed = None
         self.observed_at = 0
+        self.reported_change = False
         self.rng = random.Random()
         self.decks = {}
-        self.last_phrase = {}
+        self.last_phrase = {"chatter": "reading"}  # The first observation already covers the radio.
         self.saved_until = 0
 
     def start(self, now):
@@ -161,6 +166,7 @@ class Sarge:
     def close(self, now):
         self.tick(now)
         self.last_tick = self.until = self.hunt = self.arrived_at = None
+        self.punchline = ""
         self.bounds = self.bubble = self.layout = None
         self.picture = self.pointer = None
         self.targets.clear()
@@ -198,24 +204,57 @@ class Sarge:
             return key == "ESC"
         return False
 
+    def _draw(self, name, choices):
+        """Shuffle each pool independently, including across short visits."""
+        deck = self.decks.setdefault(name, [])
+        if not deck:
+            deck.extend(choices)
+            self.rng.shuffle(deck)
+            if deck[-1] == self.last_phrase.get(name):
+                deck[0], deck[-1] = deck[-1], deck[0]
+        self.last_phrase[name] = deck.pop()
+        return self.last_phrase[name]
+
     def phrase(self, topic):
-        """Shuffle each topic independently, including across short visits."""
         from .sarge_dialogue import LINES
 
-        deck = self.decks.setdefault(topic, [])
-        if not deck:
-            deck.extend(LINES[topic])
-            self.rng.shuffle(deck)
-            if deck[-1] == self.last_phrase.get(topic):
-                deck[0], deck[-1] = deck[-1], deck[0]
-        self.last_phrase[topic] = deck.pop()
-        return self.last_phrase[topic]
+        return self._draw(topic, LINES[topic])
 
-    def say(self, now, routine, mood, topic, caption="", *, seconds=6, way="", before=""):
-        self.line = self.phrase(topic).format(caption=caption, way=way, before=before)
+    def _deliver(self, start):
+        """Time one balloon once, independent of frame rate and resizing."""
+        pace = self.rng.uniform(.022, .026)
+        at = start
+        self.letters = []
+        for i, ch in enumerate(self.line):
+            # Take a breath at a stop, never in the middle of a frequency.
+            if ch == " " and self.line[i - 1] in ",.!?":
+                at += .10 if self.line[i - 1] == "," else .20
+            at += pace
+            self.letters.append(at)
+        self.quiet_at = at + max(1.35, .78 + .04 * len(self.line))
+        gap = self.rng.uniform(.45, .80) if self.punchline else self.rng.uniform(3, 9)
+        self.next_line = self.quiet_at + gap
+
+    def visible_text(self, now):
+        """Return just the letters on screen. Keep the full line for layout."""
+        if self.hunt is None and now >= self.quiet_at:
+            return ""
+        return self.line[:bisect_right(self.letters, now)] if self.letters else self.line
+
+    def say(self, now, routine, mood, topic, caption="", *, spontaneous=False, way="", before=""):
+        text = self.phrase(topic).format(caption=caption, way=way, before=before)
+        self.line, _, self.punchline = text.partition("|")
         self.routine, self.mood, self.caption = routine, mood, caption
         self.since = now
-        self.next_line = self.next_check = now + seconds
+        if spontaneous or self.punchline:
+            arriving = self.arrived_at is not None and not self.next_line
+            self._deliver(self.arrived_at + REVEAL if arriving else now)
+            self.next_check = self.quiet_at if self.topic == "care" else now + .5
+        else:
+            # Care keys answer at once. A hunt clue stays until the next choice.
+            self.letters = []
+            self.quiet_at = now + 6
+            self.next_line = self.next_check = now + (16 if routine == "Hide" else 6)
 
     def press(self, key, now):
         self.arrived_at = None  # Give a care action its full animation immediately.
@@ -285,7 +324,7 @@ class Sarge:
             self.poked_at = now
             if self.pokes >= 7:
                 self.pokes = 0
-                self.say(now, "Hide", "Angry", "hide", seconds=16)
+                self.say(now, "Hide", "Angry", "hide")
             elif self.pokes >= 4:
                 self.say(now, "PokeAnnoyed", "Angry", "annoyed")
             elif self.mood == "Sleepy":
@@ -314,38 +353,70 @@ class Sarge:
             return
         self.save()
 
+    def _remark(self, old, reading):
+        """Give a changing count or peak the first word, then share the time."""
+        from .sarge_lines import follow_up
+
+        reply = follow_up(old, reading)
+        if old is None or old.topic != reading.topic:
+            self.reported_change = False
+            return reply, reading.routine, reading.mood
+        if reply != reading.topic and (not self.reported_change or reply == "retuned"):
+            self.reported_change = True
+            return reply, reading.routine, reading.mood
+
+        pool = self._draw("chatter", ("idle", "joke", "reading"))
+        if pool == "joke":
+            # Keep him in the picture for the punchline.
+            routine = self.rng.choice(("Look", "Stare", "Sniff", "CloseUp", "Content"))
+            return pool, routine, "Content"
+        mood, routine = reading.mood, reading.routine
+        if pool == "idle":
+            reply, mood = pool, "Content"
+        if mood in ("Happy", "Content", "Excited", "Working"):
+            routine = self.rng.choice(("Stroll", "Look", "Hop", "Sneeze", "Wrap", "Trip", "Far",
+                                       "Stare", "Stargaze", "Enter", "CloseUp", "Sniff"))
+        return reply, routine, mood
+
     def comment(self, app, now):
-        """React to a change once, then rotate lines about the current view."""
-        from .sarge_lines import follow_up, reaction
+        """React to changes and leave room for small talk between readings."""
+        from .sarge_lines import reaction
 
         if self.hunt is not None or now < self.next_check:
             return
         c = self.care
-        if self.topic != "care" and now >= self.next_line and min(c.chow, c.energy, c.spirit) <= 1:
+        visiting = self.until is not None and self.next_line > 0
+        if (not visiting and not self.punchline and self.topic != "care" and now >= self.next_line
+                and min(c.chow, c.energy, c.spirit) <= 1):
             self.topic = "care"
             if c.energy <= min(c.chow, c.spirit):
-                self.say(now, "Yawn", "Weary", "tired", "Low energy")
+                self.say(now, "Yawn", "Weary", "tired", "Low energy", spontaneous=True)
             elif c.chow <= c.spirit:
-                self.say(now, "Sniff", "Sad", "hungry", "Low chow")
+                self.say(now, "Sniff", "Sad", "hungry", "Low chow", spontaneous=True)
             else:
-                self.say(now, "Dig", "Sad", "lonely", "Low spirit")
+                self.say(now, "Dig", "Sad", "lonely", "Low spirit", spontaneous=True)
             return
         battery = app._battery.snapshot()
         with app.lock:
             reading = reaction(app.state, now, app.signals, app._aircraft_replay_at is not None,
                                battery, now < self.saved_until)
-        topic, routine = reading.topic, reading.routine
+        topic = reading.topic
         # A fluttering squelch or changing count shouldn't strobe the balloon.
-        urgent = topic in ("latched", "paused", "error", "ble_error", "offline")
-        if now < self.next_line and (self.topic == topic or (not urgent and now - self.since < 3)):
-            self.next_check = now + .5
-            return
+        interrupt = topic != self.topic and topic in ("latched", "paused", "error", "ble_error", "offline")
+        self.next_check = now + .5
+        if not interrupt:
+            if now < self.next_line:
+                self.next_check = min(self.next_check, self.next_line)
+                if self.punchline or self.topic in ("care", topic) or now < max(self.quiet_at, self.since + 3):
+                    return
+            if self.punchline:
+                self.line, self.punchline = self.punchline, ""
+                self._deliver(self.next_line)
+                return
+            if visiting:
+                return  # One whole remark per short visit.
         old = self.observed if now - self.observed_at < 300 else None
-        reply = follow_up(old, reading)
-        if self.topic == topic and reading.mood in ("Happy", "Content", "Excited", "Working"):
-            routine = self.rng.choice(("Stroll", "Look", "Hop", "Sneeze", "Wrap", "Trip", "Far",
-                                       "Stare", "Stargaze", "Enter", "CloseUp", "Sniff"))
+        reply, routine, mood = self._remark(old, reading)
         self.observed, self.observed_at = reading, now
         self.topic = topic
-        self.say(now, routine, reading.mood, reply, reading.caption, before=old.caption if old else "", seconds=9)
-        self.next_check = now + .5
+        self.say(now, routine, mood, reply, reading.caption, before=old.caption if old else "", spontaneous=True)

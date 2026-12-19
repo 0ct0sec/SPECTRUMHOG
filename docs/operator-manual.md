@@ -302,7 +302,7 @@ look in `$XDG_CONFIG_HOME/spectrumhog/` instead.
 | Choice | File | How to change it |
 | --- | --- | --- |
 | [Colour theme](#colour-themes) | `theme` | F9 saves a choice. Use `--theme NAME` to preview one for a single run. |
-| [Aircraft source and scan interval](#offline-aircraft-sources) | `aircraft-source.json` | Press `7`, then `u`, choose a source or Scan all and press Enter. |
+| [Aircraft sources and scan interval](#offline-aircraft-sources) | `aircraft-source.json` | Press `7`, then `u`. Enter holds a named source. Use Space to pick several, then Enter to save. |
 | [Aircraft watchlist](#find-and-watch-aircraft) | `aircraft-watch.json` | Press `*` on an aircraft to add or remove its address. |
 | [Airband presets](#saved-listening-channels) | `airband-channels.json` | Copy and edit the bundled list, then press `R` in the listening panel to reload. |
 | [Sgt. Warhog](#sgt-warhog) | `sarge.json` | Press `O` for care, `l` for his look and `v` for visits. Interactive demos share the same pig. |
@@ -1554,20 +1554,25 @@ are included with the clips.
 
 #### Offline aircraft sources
 
-Press **`7` then `u`** on AIO v2. Highlight a source with Up/Down and press
-Enter to switch. Esc leaves reception alone. The asterisk marks the active
-preset. Each preset uses one continuous I/Q stream. Channels inside its
-passband run together. Switching sources stops the previous decoder.
+Press **`7` then `u`** on AIO v2, or click **u source** when it appears
+beside the aircraft count. Highlight a source with Up/Down, the wheel or
+a click on its name. Press **Enter** to hold it. **Esc** discards edits
+and leaves reception alone. The asterisk marks the current preset.
+
+Press **`i`** on a preset to check the tuner centre, decoder, sample rate
+and individual channels. Esc takes you back to your selection. Each
+preset uses one continuous I/Q stream. Its channels run together.
+Switching sources stops the previous decoder.
 The same address gets one row across presets. ACARS registrations match
 other registrations only. A shared callsign alone never joins two aircraft.
 In a mixed list, `@ABC123` is a registration and `ABC123` is a transponder
 address. The terminal and badge keep the `@` so you can tell them apart.
 
 On a held source, a contact and its position each expire after 60 seconds.
-**Scan all** adds seven dwell times to that window, even if some presets
-are unavailable. At 10 seconds per preset the map keeps the last fix for
-130 seconds. At 30 seconds it keeps it for 270. We used to give a fix
-60 seconds to survive a 70-second lap.
+A scan adds one dwell time per checked preset, even if some are
+unavailable. At 10 seconds per visit the map keeps the last fix for
+80 seconds with two sources and 130 seconds with all seven. We used to
+give a fix 60 seconds to survive a 70-second lap.
 
 **LAST FIX** marks an observed position held on the map. The seconds beside
 it count from the fix. The list age counts from the last message. A new
@@ -1580,10 +1585,26 @@ Message counts and rates follow the current decoder. Retained contacts
 cannot trigger alerts or tune a voice assignment. Use `[` to review
 the original reports.
 
-For **Scan all**, press **`u` then End**. Left/Right cycles through
-10, 30, 60 and 120 seconds per visit. Press Enter to start. The first
-pass starts on the current preset and follows the table below, wrapping
-back to the top. With seven working presets at the default 30 seconds,
+**Choose a scan.** Press **`u` then End** for the scan row. A fresh
+picker offers **Scan all**. If only some boxes are checked, `a` checks
+all seven. With all seven checked, `a` clears the boxes.
+
+To try **ADS-B and VDL2** from a full list, press `a`, Home, Space,
+Down, Space. Check for **Scan 2/7**. Left/Right cycles through 10, 30,
+60 and 120 seconds per visit. Enter starts the scan. The terminal
+counts down the current visit. The badge shows the configured interval.
+
+| In the picker | What happens |
+| --- | --- |
+| Space on a source, or click its box | Add or remove that preset. The receiver carries on while you edit. |
+| End, then `i` | Review the checked sources. Esc returns to the scan row. |
+| Left/Right | Jump to the scan row, then change the interval. While editing boxes the arrows change it in place. |
+| Enter after editing | Apply the checked boxes from any row. One check holds that source. An empty list keeps the picker open. |
+| Enter on a name before editing | Hold that source, even if it was outside your scan. |
+
+The first pass starts on the current preset if checked, otherwise the
+first checked preset in the table below. It follows table order and
+wraps to the top. With seven working presets at the default 30 seconds,
 allow just over 3½ minutes for that pass.
 
 Open `u` again. **`*`** marks the tuned preset. **`+`** means it decoded
@@ -1611,8 +1632,9 @@ Pausing, listening to airband or losing the receiver interrupts the dwell.
 Reception resumes with a full dwell on the same preset if it's still
 available. An interrupted visit leaves its previous priority alone.
 
-The scan skips missing programs and skips Glider without a receiver position.
-If a decoder fails, `l` shows the reason and the scan continues without it.
+The picker marks missing programs, failed decoders and Glider with
+**no fix** when the receiver position is unknown. The scan skips those
+sources. If a decoder fails, `l` from the main view shows the reason.
 Press `7` to retry failed decoders. With one usable preset the stream stays
 open. With no installed decoders or only Glider waiting for a fix, hog waits
 for one to become available. You can still press `u` to change the selection.
@@ -1681,6 +1703,13 @@ To scan with 30 seconds per visit, run
 spectrumhog --radio aiov2 --mode ADSB --aircraft-source all --aircraft-dwell 30
 ```
 
+For just ADS-B and VDL2, give two or more distinct preset names separated
+by commas. The first pass follows picker order even if you reverse them.
+
+```sh
+spectrumhog --radio aiov2 --mode ADSB --aircraft-source 1090,vdl2 --aircraft-dwell 10
+```
+
 Only the explicit build fetches missing pinned sources from GitHub.
 For a disconnected build, copy the populated `~/.cache/spectrumhog/aircraft`
 directory from another machine and pass its location with `--cache`.
@@ -1691,10 +1720,10 @@ No aircraft feeds, remote lookups or decoder services are needed.
 The interactive launcher remembers the choice in
 `$XDG_CONFIG_HOME/spectrumhog/aircraft-source.json`, under `~/.config`
 by default. A missing or unreadable choice falls back to 1090 MHz.
-Scan all saves the interval and starts the next session at the top of
-the table. Priorities stay in RAM. Starting a new scan or leaving
+A scan saves the checked presets and interval. The next session starts
+at the first checked preset. Priorities stay in RAM. Starting a new scan or leaving
 aircraft mode clears them. `--aircraft-source` overrides startup for one run.
-`--aircraft-dwell` requires `--aircraft-source all`. Omit `--frequency`
+`--aircraft-dwell` requires `--aircraft-source all` or a list. Omit `--frequency`
 when scanning in ADSB mode. Headless runs default to `1090` independently
 of the saved choice. If a helper is missing,
 press `u` to choose another source or build the helpers and press `7` to retry.
@@ -1720,7 +1749,12 @@ through a full lap. Check the LAST FIX age keeps increasing until a new
 position arrives. Open `u` after the first pass. Check for `+` beside
 presets that heard aircraft and watch for earlier returns to those
 presets. Check a fresh launch restores scanning with no `+` marks, then
-select a named preset and relaunch to verify the hold. For a synthetic
+select a named preset and relaunch to verify the hold.
+
+Repeat with just ADS-B and VDL2 at 10 seconds. Check **Scan 2/7**,
+open `L` and return with Esc. Relaunch and verify the same two boxes
+and interval. Uncheck one, press Esc and reopen `u` to check both
+are still selected. Press `a` then Enter to restore Scan all. For a synthetic
 voice assignment and the compact picker, run the following check.
 
 ```sh

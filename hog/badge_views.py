@@ -73,7 +73,8 @@ _FIELDS = (
     "pano", "pano_peak", "pano_f0", "pano_f1", "live", "live_peak", "live_f0", "live_f1",
     "frames_per_s", "sweeps_per_s", "fm_status", "fm_seeking", "fm_snr_db", "fm_volume", "fm_muted",
     "voice_squelch_db", "voice_squelch_open", "fm_rds", "voice_tone_hz", "voice_tone_last_hz", "rf_denoise",
-    "aircraft_source", "aircraft_dwell_s", "aircraft_snapshot", "aircraft_retained", "aircraft_status", "aircraft_error",
+    "aircraft_source", "aircraft_dwell_s", "aircraft_scan_sources", "aircraft_snapshot", "aircraft_retained",
+    "aircraft_status", "aircraft_error",
     "aircraft_receiver", "aircraft_listen",
     "aircraft_comms_mhz", "aircraft_scan", "aircraft_scan_holding", "aircraft_scan_position",
     "aircraft_scan_total", "aircraft_scan_hits",
@@ -335,10 +336,12 @@ class BadgeHead:
                       and not state.fm_seeking else None)
             airband = state.aircraft_comms_mhz if state.aircraft_listen and not state.aircraft_scan else None
             ble_channel = state.ble_channel if not state.ble_hop else None
+            selection = ((state.aircraft_dwell_s, state.aircraft_scan_sources) if state.aircraft_dwell_s
+                         else state.aircraft_source)
             return (state.profile.key, state.mode, state.band, state.gain, state.paused, state.peak_hold,
                     state.fm_volume, state.fm_muted, state.voice_squelch_db, state.rf_denoise, state.aircraft_listen,
                     state.aircraft_scan, state.survey_band, state.survey_channel, state.ble_hop,
-                    centre, airband, ble_channel, state.aircraft_dwell_s or state.aircraft_source)
+                    centre, airband, ble_channel, selection)
 
     def _row(self, row, acquired_at):
         """Engine thread, state lock held: keep the strongest level of every column."""
@@ -821,11 +824,13 @@ class BadgeHead:
             return ("%s  %.0f %s" % (name, rate, "sweeps/s" if snap.mode == "PANO" else "fps")) if rate else name
         return ""
 
-    def _frame(self, c, title, right=""):
+    def _frame(self, c, title, right="", short_right=""):
         c.frame(0, FRAME_Y, WIDTH, FRAME_H)
         end = c.text(8, TITLE_Y, " %s " % fit(title, WIDTH - 40), WHITE, BLACK)
-        if right and end + text_width(right) + 3 * CELL_W <= WIDTH - 8:
-            c.text_right(WIDTH - 8, TITLE_Y, " %s " % right, WHITE, BLACK)
+        for label in (right, short_right):
+            if label and end + text_width(label) + 3 * CELL_W <= WIDTH - 8:
+                c.text_right(WIDTH - 8, TITLE_Y, " %s " % label, WHITE, BLACK)
+                break
 
     def _message(self, c, text, y0=IN_Y, y1=IN_B):
         lines = wrap(text, TEXT_COLUMNS - 2)[:(y1 - y0) // CELL_H]
@@ -1047,8 +1052,12 @@ class BadgeHead:
             self.selected = addresses[0] if addresses else None
         messages = snap.aircraft_snapshot.messages if snap.aircraft_snapshot is not None else 0
         source = aircraft_sources.SOURCES[snap.aircraft_source]
-        dwell = "  SCAN %ds" % snap.aircraft_dwell_s if snap.aircraft_dwell_s else ""
-        self._frame(c, source.title + dwell, "%d aircraft" % len(rows))
+        title = source.title
+        if snap.aircraft_dwell_s:
+            selected, total = len(snap.aircraft_scan_sources), len(aircraft_sources.SOURCES)
+            subset = " %d/%d" % (selected, total) if selected < total else ""
+            title += "  SCAN%s %ds" % (subset, snap.aircraft_dwell_s)
+        self._frame(c, title, "%d aircraft" % len(rows), "%d acft" % len(rows))
         if snap.position is None:
             self.map = False
         registration_only = aircraft_sources.registration_only(snap.aircraft_source, snap.aircraft_retained)

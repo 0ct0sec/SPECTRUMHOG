@@ -240,9 +240,13 @@ spectrumhog --radio aiov2 --mode ADSB
 | Listen to airband | `L` opens AM audio. Try `p` for channels or `s` for activity. Esc returns to aircraft. The gap in reception is real. |
 | Change decoder | `u` opens the [sources](docs/operator-manual.md#offline-aircraft-sources). The other presets need local helpers built from the checkout. |
 
-**Current checkout.** Press `u` then End for **Scan all**. Left/Right
-sets 10, 30, 60 or 120 seconds per visit. Enter saves the choice.
-The first pass tries every available preset. Open `u` again and look
+**Current checkout.** Press `u` then End for **Scan all**. To scan just
+ADS-B and VDL2, start with all seven boxes checked. Press `a` to clear
+them, then Home, Space, Down, Space. Left/Right sets 10, 30, 60 or 120
+seconds per visit. Enter saves the choice. Esc discards your edits.
+
+Press `i` on a source to see which channels run together. The first
+pass tries every available source you picked. Open `u` again and look
 for `+` beside the ones that heard aircraft on their last visit.
 They get another turn sooner. Quiet presets still get a full listen.
 We've been wrong about an empty sky before.
@@ -581,7 +585,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | NFM, AM, TETRA | `PGUP` / `PGDN` / `HOME` / `END` | Tune page / band edges | Page keys step 1 MHz; Home/End choose 29.05 / 1740 MHz. |
 | USB, LSB, CW | `LEFT` / `RIGHT` | Tune frequency | Step the cursor or centre by 1 kHz. |
 | USB, LSB, CW | `PGUP` / `PGDN` / `HOME` / `END` | Tune page / band edges | Page keys step 100 kHz and skip 28.8 up to 29.05 MHz; Home/End choose 0.35 / 1740 MHz. |
-| ADSB | `u` | Aircraft source | Hold one source or scan all. Left/Right sets the dwell time. |
+| ADSB | `u` | Aircraft source | Hold one, scan all or mix ADS-B, VDL2, ACARS, Glider, P3I and UAT. Press i for channels. |
 | ADSB | `ENTER` | Aircraft telemetry | Inspect the selected aircraft's received telemetry. |
 | ADSB | `L` | Listen to airband | Listen to AM. Esc resumes aircraft decoding. |
 | ADSB | `m` | Show aircraft map | Switch between the aircraft map and telemetry list. |
@@ -689,8 +693,11 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | aircraft_search | `TAB` | Switch watchlist | Switch between all and watched contacts. In history only recorded matches appear. |
 | aircraft_search | `LEFT` / `RIGHT` | Search frame or history | Left searches the displayed frame. Right searches five minutes across all recorded sources. |
 | aircraft_search | `ENTER` | Select search result | Enter selects the address and opens the recorded frame for a history result. |
-| aircraft_source | `ENTER` | Use source | Retune the AIO and remember this source for the next launch. |
-| aircraft_source | `LEFT` / `RIGHT` | Scan all | Select Scan all and change the seconds spent on each available source. |
+| aircraft_source | `ENTER` | Apply selection | Hold the highlighted source. After editing the boxes, use the checked sources. One checked source means hold. |
+| aircraft_source | `LEFT` / `RIGHT` | Scan interval | Jump to the scan row, then change seconds per visit. While editing, adjust the interval in place. |
+| aircraft_source | `SPACE` | Pick scan sources | Toggle the highlighted checkbox. On the scan row, select all or clear all. Esc discards edits. |
+| aircraft_source | `a` | All or none | Check all sources, or clear the boxes if all are checked. |
+| aircraft_source | `i` | Source details | Inspect channels, sample rate and decoder, or review the checked sources on the scan row. |
 | aircraft_stats | `x` | Reset session statistics | Clear the session's accumulated aircraft statistics. |
 | airband | `p` | Saved channels | Switch between saved channels and recent scan hits. |
 | airband | `s` | Activity scan | Scan 118-137 MHz for channels above squelch; toggle scan off. |

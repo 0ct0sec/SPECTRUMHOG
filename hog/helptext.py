@@ -159,10 +159,11 @@ AIRCRAFT_NOTES = (
     "Click the map timeline to seek; aircraft history and selected trails keep up to five minutes in RAM.",
     "Reception continues during aircraft-history replay; gaps stay gaps. This history is separate from airband audio replay.",
     "Aircraft decoding pauses while listening to airband on the same tuner.",
-    "u then End selects Scan all. Left/Right sets seconds per visit. Enter saves. Choose a named source to stay there.",
-    "Scan all tries each preset, then revisits + presets sooner. + means aircraft heard on the last completed visit.",
-    "Scan all keeps contacts and fixes for seven dwell times plus 60 s. LAST FIX shows the observed position age.",
-    "Scan all skips missing helpers and Glider without an RX fix. Press 7 to retry failed decoders.",
+    "u opens sources. Enter holds a named source. End selects the scan row. Left/Right sets seconds per visit.",
+    "Space or a checkbox click edits the scan. Use a for all or none. Enter saves, Esc cancels. i lists channels.",
+    "Scans try each selected preset, then revisit + presets sooner. + means aircraft heard on the last completed visit.",
+    "Contacts and fixes last 60 s plus one dwell per checked source when scanning. LAST FIX shows the observed position age.",
+    "Scans skip missing helpers and Glider without an RX fix. Press 7 to retry failed decoders.",
     "1090 MHz uses readsb for Mode S and ADS-B. H searches recent reports across sources.",
     "Voice beside a live VDL2 contact means a CPDLC channel assignment. Enter then L tunes the AM carrier.",
     "ADS-B has no voice channel. L from the main view keeps your listening frequency. Try p for presets or s to scan.",
@@ -388,6 +389,14 @@ def context_lines(context, *, care=None):
         lines += list(BADGE_NOTES)
     elif context.wifi_enabled and context.owner in ('survey', 'aps'):
         lines += [note.replace("One scan runs at startup.", "Use --survey to scan at startup.") for note in AC1200_NOTES]
+    elif context.owner == 'aircraft_source':
+        lines += ["* marks the tuned preset. + means it heard aircraft on its last completed visit.",
+                  "End goes to the scan row. Press i there to review the checked sources.",
+                  "To scan ADS-B and VDL2 from a full list, press a, Home, Space, Down, Space, Enter.",
+                  "Checkboxes choose presets. The channels within each preset run together.",
+                  "Missing decoders and Glider without a receiver position sit out the scan.",
+                  "Install readsb for ADS-B. Run python3 tools/build_aircraft.py for the other helpers.",
+                  "Return to aircraft and press 7 to retry failed decoders."]
     elif context.owner == 'airband':
         lines.append(context.aircraft_radio.tuning + " decoding pauses while listening.")
         lines += list(AIRBAND_NOTES)

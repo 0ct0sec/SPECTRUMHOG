@@ -83,6 +83,36 @@ def frequency_mhz(text):
     return value
 
 
+def aircraft_source(text):
+    """A single preset holds the tuner. Multiple presets specify a timed scan."""
+    if text == "all":
+        return tuple(aircraft_sources.SOURCES)
+    if text in aircraft_sources.SOURCES:
+        return (text,)
+    try:
+        return aircraft_sources.scan_members(text.split(","))
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            "use all, one preset or distinct comma-separated presets from " + ", ".join(aircraft_sources.SOURCES)
+        ) from None
+
+
+def _aircraft_selection(a):
+    """Command-line choices override saved preferences for the whole session."""
+    members = tuple(aircraft_sources.SOURCES)
+    if a.aircraft_source:
+        source = a.aircraft_source[0]
+        if len(a.aircraft_source) == 1:
+            return source, 0, members, ""
+        return source, a.aircraft_dwell or aircraft_sources.DEFAULT_DWELL_S, a.aircraft_source, ""
+    if a.frames is None:
+        try:
+            return (*aircraft_sources.load_selection(with_members=True), "")
+        except (OSError, ValueError, RecursionError):
+            return "1090", 0, members, "Cannot read aircraft-source.json. Using 1090 MHz"
+    return "1090", 0, members, ""
+
+
 def receiver_coordinate(text, name, limit):
     try:
         value = float(text)
@@ -233,11 +263,12 @@ def _parser(command, doc_root):
     display.add_argument("--dump", type=path_argument, metavar="FILE", help="write the last frame as text on exit")
 
     aircraft = ap.add_argument_group("AIO v2 aircraft and GPS")
-    aircraft.add_argument("--aircraft-source", choices=(*aircraft_sources.SOURCES, "all"),
-                          help="hold one source or scan all for this run (7 or --mode ADSB). "
-                               "Scan all revisits active sources sooner")
+    aircraft.add_argument("--aircraft-source", type=aircraft_source, metavar="PRESET[,PRESET...]",
+                          help="hold one preset, scan all or scan a list such as 1090,vdl2 for this run "
+                               "(7 or --mode ADSB). Scans revisit active presets sooner. First pass follows "
+                               + ", ".join(aircraft_sources.SOURCES))
     aircraft.add_argument("--aircraft-dwell", type=int, choices=aircraft_sources.DWELL_SECONDS,
-                          help="seconds per visit with --aircraft-source all (default %d)"
+                          help="seconds per visit with --aircraft-source all or a list (default %d)"
                                % aircraft_sources.DEFAULT_DWELL_S)
     aircraft.add_argument("--aircraft-log", type=path_argument, metavar="FILE",
                           help="append one JSON line per aircraft sighting when it leaves the live list")
@@ -381,8 +412,18 @@ def _main(argv, startup, prog, doc_root):
         return 0
     if (a.receiver_lat is None) != (a.receiver_lon is None):
         ap.error("--receiver-lat and --receiver-lon must be supplied together")
-    if a.aircraft_dwell is not None and a.aircraft_source != "all":
-        ap.error("--aircraft-dwell requires --aircraft-source all")
+    if a.aircraft_dwell is not None and len(a.aircraft_source or ()) < 2:
+        ap.error("--aircraft-dwell requires --aircraft-source all or a list of presets")
+    # Check an explicit aircraft dial before enumerating receiver hardware.
+    aircraft_start = None
+    if a.mode == "ADSB" and a.frequency is not None:
+        aircraft_start = _aircraft_selection(a)
+        name, dwell, _, _ = aircraft_start
+        if dwell:
+            ap.error("--frequency needs a single --aircraft-source in ADSB mode")
+        spec = aircraft_sources.SOURCES[name]
+        if a.frequency != spec.mhz:
+            ap.error("--frequency must be %s for --aircraft-source %s" % (spec.tuning, name))
     survey_band = {"all": 0, "2.4": 2, "5": 5, "6": 6}[a.survey_band]
     headless = a.frames is not None
     if not headless and not (sys.stdin.isatty() and sys.stdout.isatty()):
@@ -542,24 +583,10 @@ def _main(argv, startup, prog, doc_root):
     if mode not in profile.modes:
         ap.error("--mode %s is unavailable on %s; choose %s" % (
             mode, selected, ", ".join(name for name in profile.modes if name in MODE_CHOICES)))
-    source, dwell = "1090", 0
-    source_warning = ""
-    if a.aircraft_source == "all":
-        dwell = a.aircraft_dwell or aircraft_sources.DEFAULT_DWELL_S
-    elif a.aircraft_source:
-        source = a.aircraft_source
-    elif session_aio and not headless:
-        try:
-            source, dwell = aircraft_sources.load_selection()
-        except (OSError, ValueError, RecursionError):
-            source_warning = "Cannot read aircraft-source.json. Using 1090 MHz"
-    if mode == "ADSB":
-        spec = aircraft_sources.SOURCES[source]
-        if dwell and a.frequency is not None:
-            ap.error("--frequency needs a single --aircraft-source in ADSB mode")
-        if a.frequency is not None and a.frequency != spec.mhz:
-            ap.error("--frequency must be %s for --aircraft-source %s" % (spec.tuning, source))
-        a.frequency = spec.mhz
+    if session_aio:
+        source, dwell, members, source_warning = aircraft_start or _aircraft_selection(a)
+        if mode == "ADSB":
+            a.frequency = aircraft_sources.SOURCES[source].mhz
     if mode == "DATA" and a.frequency is not None:
         from .packet_radio import BANDS, protocol
         if not protocol(round(a.frequency, profile.frequency_digits)):
@@ -749,10 +776,12 @@ def _main(argv, startup, prog, doc_root):
     app.gps_endpoint = None if a.no_gps else a.gpsd or ("127.0.0.1", 2947)
     if a.receiver_lat is not None:
         app.state.aircraft_receiver = (a.receiver_lat, a.receiver_lon)
-    app.state.aircraft_source = source
-    app.state.aircraft_dwell_s = dwell
-    if source_warning:
-        app.say(source_warning)
+    if session_aio:
+        app.state.aircraft_source = source
+        app.state.aircraft_dwell_s = dwell
+        app.state.aircraft_scan_sources = members
+        if source_warning:
+            app.say(source_warning)
     configure_start(app.state, band, mode)
     if a.frequency is not None:
         app.state.centre_mhz = a.frequency

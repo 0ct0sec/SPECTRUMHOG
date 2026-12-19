@@ -96,6 +96,188 @@ class ScanPickerTests(unittest.TestCase):
                 self.assertIn("*+ ADS-B 1090 MHz", self.app.scr.dump_text())
                 self.press("ESC")
 
+    def test_edit_subset_cancel_save_reopen_and_hold(self):
+        app = self.app
+        app.headless = False
+        self.press("u", "a", "DOWN", "SPACE", "DOWN", "SPACE", "LEFT")
+        for size in ((40, 12), (68, 16), (124, 27)):
+            app.scr.resize(size)
+            app.draw()
+            frame = app.scr.dump_text()
+            self.assertIn("Scan 2/7  10 s each", frame)
+            self.assertIn("Enter scan", frame)
+            self.assertIn("[ ] *  ADS-B", frame)
+            self.assertIn("[x]    VDL2", frame)
+        self.press("ESC")
+        self.assertFalse(self.path.exists())
+        self.assertTrue(app.engine.cmds.empty())
+        self.press("u", "a", "DOWN", "SPACE", "DOWN", "SPACE", "LEFT", "ENTER")
+        app.engine._drain_cmds()
+        members = ("vdl2", "acars")
+        self.assertEqual(app.state.aircraft_scan_sources, members)
+        self.assertEqual(sources.load_selection(with_members=True), ("vdl2", 10, members))
+        self.assertEqual(self.launch(), ("vdl2", 10, 136.8))
+        original = self.path.read_bytes()
+        self.press("u")
+        self.assertEqual(app.panel.selection, members)
+        self.press("a", "RIGHT", "ESC")
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertTrue(app.engine.cmds.empty())
+        self.press("u", "HOME")
+        app.draw()
+        self.assertIn("Enter hold", app.scr.dump_text())
+        self.press("ENTER")
+        app.engine._drain_cmds()
+        self.assertEqual(self.launch(), ("1090", 0, 1090))
+
+    def test_reopening_before_decoder_ack_follows_the_last_request(self):
+        self.press("u", "DOWN", "ENTER", "u")
+        self.assertEqual(self.app.panel.selected_item, "vdl2")
+        self.app.draw()
+        self.assertIn("*  ADS-B 1090 MHz", self.app.scr.dump_text())
+        self.press("ENTER", "u", "END", "LEFT", "ENTER", "u")
+        self.assertEqual(self.app.panel.selected_item, "all")
+        self.assertEqual(self.app.panel.dwell, 10)
+        self.press("a", "HOME", "SPACE", "DOWN", "SPACE", "ENTER", "u")
+        self.assertEqual(self.app.panel.selection, ("1090", "vdl2"))
+        self.press("ENTER")
+        self.app.engine._drain_cmds()
+        self.assertEqual(self.app.state.aircraft_scan_sources, ("1090", "vdl2"))
+        self.assertEqual(self.app.state.aircraft_dwell_s, 10)
+        self.assertEqual(self.app.state.aircraft_source, "vdl2")
+        self.assertFalse(self.path.exists())
+
+    def test_empty_selection_cannot_start_and_one_checked_row_holds(self):
+        self.press("u", "a", "ENTER")
+        self.assertEqual(self.app.overlay_kind, "aircraft_source")
+        self.assertTrue(self.app.engine.cmds.empty())
+        self.press("DOWN", "SPACE", "DOWN", "ENTER")
+        self.assertEqual(self.app.engine.cmds.get_nowait(), ("aircraft_source", ("vdl2",)))
+
+    def test_click_source_hint_and_boxes_only_on_the_painted_screen(self):
+        app = self.app
+        app.draw()
+        line = next(i for i, row in enumerate(app.scr.dump_text().splitlines()) if "u source" in row)
+        column = app.scr.dump_text().splitlines()[line].index("u source")
+        app._handle_mouse(0, column + 1, line + 1, True)
+        self.assertEqual(app.overlay_kind, "aircraft_source")
+        app.draw()
+        x, y, _, _ = app.overlay._row_targets[1]
+        app._handle_mouse(0, x + 7, y + 1, True)
+        self.assertEqual(app.panel.selection, ("vdl2",))
+        app._handle_mouse(0, x + 3, y + 1, True)
+        self.assertEqual(app.panel.picked, set(sources.SOURCES) - {"vdl2"})
+        app.scr.resize((80, 24))
+        app._handle_mouse(0, x + 3, y + 1, True)
+        self.assertNotIn("vdl2", app.panel.picked)
+        self.press("ESC")
+        app._handle_mouse(0, column + 1, line + 1, True)
+        self.assertIsNone(app.panel)
+        self.assertTrue(app.engine.cmds.empty())
+
+    def test_source_search_finds_each_decoder_family(self):
+        for label in sorted({source.label for source in sources.SOURCES.values()}):
+            with self.subTest(label=label):
+                self.press("F7", *label.lower())
+                self.assertIn("aircraft.source", {item.identity for item in self.app.panel.view.actions})
+                self.press("ESC")
+
+    def test_details_show_actual_channels_and_restore_the_draft(self):
+        self.press("F7", *"acars", "ENTER")
+        self.assertEqual(self.app.overlay_kind, "aircraft_source")
+        self.press("a", "DOWN", "SPACE", "DOWN", "SPACE", "i")
+        self.app.draw()
+        frame = self.app.scr.dump_text()
+        for mhz in sources.SOURCES["acars"].channels:
+            self.assertIn("%.3f" % mhz, frame)
+        self.press("ESC", "END", "i")
+        self.app.draw()
+        frame = self.app.scr.dump_text()
+        self.assertIn("2 selected", frame)
+        self.assertIn("136.8 MHz", frame)
+        self.assertIn("131.4 MHz", frame)
+        self.press("ESC", "h", "ESC")
+        self.assertEqual(self.app.panel.selection, ("vdl2", "acars"))
+        self.assertTrue(self.app.engine.cmds.empty())
+
+    def test_picker_reports_skip_reasons_and_rechecks_selected_helpers(self):
+        app = self.app
+        app.state.aircraft_failed_sources = ("vdl2",)
+        with patch.object(sources, "executable", side_effect=lambda spec: spec.program != "acarsdec"):
+            self.press("u", "DOWN", "DOWN", "DOWN", "DOWN")
+            for size in ((40, 12), (68, 16), (74, 20), (124, 27)):
+                app.scr.resize(size)
+                app.draw()
+                frame = app.scr.dump_text()
+                for status in ("no fix", "failed", "missing"):
+                    self.assertIn(status, frame)
+            app.state.aircraft_receiver = (50, 20)
+            app.draw()
+            self.assertNotIn("no fix", app.scr.dump_text())
+            self.press("a", "UP", "SPACE", "UP", "SPACE", "ENTER")
+            self.assertTrue(app.engine.cmds.empty())
+        self.press("ENTER")
+        app.engine._drain_cmds()
+        self.assertEqual(app.state.aircraft_scan_sources, ("acars", "acars-low"))
+        self.assertFalse(app.state.aircraft_failed_sources)
+
+    def test_failed_held_source_shows_retry_until_restarted(self):
+        self.app.engine._aircraft_failed(RuntimeError("decoder exited"))
+        self.press("u")
+        self.assertEqual(self.app.panel.status["1090"], "failed")
+        self.press("ESC", "7")
+        self.app.engine._drain_cmds()
+        self.press("u")
+        self.assertEqual(self.app.panel.status["1090"], "")
+
+    def test_airband_taking_the_receiver_keeps_replay_and_selection(self):
+        self.app.headless = False
+        self.app._aircraft_replay_at = 100
+        self.press("u", "DOWN")
+        self.app.state.aircraft_listen = True
+        self.press("ENTER")
+        self.assertFalse(self.path.exists())
+        self.assertTrue(self.app.engine.cmds.empty())
+        self.assertEqual(self.app._aircraft_replay_at, 100)
+        self.assertEqual(self.app.overlay_kind, "aircraft_source")
+
+    def test_queued_badge_view_change_prevents_saving_a_rejected_choice(self):
+        app = self.app
+        app.headless = False
+        self.press("u", "DOWN")
+        for command in (("receiver", "ac1200"), ("mode", "LIVE")):
+            app.engine.post(*command)
+            self.press("ENTER")
+            self.assertFalse(self.path.exists())
+            self.assertEqual(app.engine.cmds.qsize(), 1)
+            app.engine._drain_cmds()
+        self.assertEqual(app.state.mode, "LIVE")
+        self.assertEqual(app.state.aircraft_source, "1090")
+
+    def test_buffered_aircraft_entry_can_apply_a_source_before_mode_ack(self):
+        self.app.state.mode = "PANO"
+        self.press("7", "u", "DOWN", "ENTER")
+        self.app.engine._drain_cmds()
+        self.assertEqual(self.app.state.mode, "ADSB")
+        self.assertEqual(self.app.state.aircraft_source, "vdl2")
+
+    def test_badge_listen_and_close_ahead_of_picker_in_command_queue(self):
+        app = self.app
+        app.headless = False
+        self.press("u", "DOWN")
+        app.engine.post("aircraft_listen", True)
+        self.press("ENTER")
+        self.assertEqual(app.overlay_kind, "aircraft_source")
+        self.assertFalse(self.path.exists())
+        app.engine._drain_cmds()
+        self.assertTrue(app.state.aircraft_listen)
+        app.engine.post("aircraft_listen", False)
+        self.press("ENTER")
+        app.engine._drain_cmds()
+        self.assertFalse(app.state.aircraft_listen)
+        self.assertEqual(app.state.aircraft_source, "vdl2")
+        self.assertEqual(sources.load_selection(), ("vdl2", 0))
+
     def test_acars_map_controls_follow_retained_addresses_and_replay(self):
         app, s = self.app, self.app.state
         app.scr.resize((124, 27))

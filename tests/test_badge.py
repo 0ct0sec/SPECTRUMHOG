@@ -617,6 +617,23 @@ class AircraftViewTests(unittest.TestCase):
         self.assertEqual(title(picture), "ADS-B 1090 MHz  SCAN 120s")
         self.assertGreaterEqual(find(picture, "12 aircraft", bv.TITLE_Y), 0)
 
+    def test_partial_scan_keeps_the_source_dwell_and_aircraft_count(self):
+        state, _, head = self.aircraft()
+        state.aircraft_scan_sources = ("1090", "glider")
+        state.aircraft_dwell_s = 30
+        picture = head.frame()
+        self.assertEqual(title(picture), "ADS-B 1090 MHz  SCAN 2/7 30s")
+        self.assertGreaterEqual(find(picture, "12 aircraft", bv.TITLE_Y), 0)
+
+        # The longest source name and dwell leave room for a shorter count.
+        state.aircraft_source, state.aircraft_dwell_s = "glider", 120
+        picture = head.frame()
+        label = "Glider 868.3 MHz  SCAN 2/7 120s"
+        self.assertEqual(read(picture, 8 + bc.CELL_W, bv.TITLE_Y, len(label)), label)
+        self.assertGreaterEqual(find(picture, "12 acft", bv.TITLE_Y), 0)
+        state.aircraft_dwell_s = 0
+        self.assertEqual(title(head.frame()), "Glider 868.3 MHz")
+
     def test_the_list_shows_range_and_alerts_and_follows_the_selection(self):
         state, engine, head = self.aircraft()
         picture = head.frame()

@@ -1444,7 +1444,7 @@ class SignalInfoPanel(Panel):
 
 
 class DetailPanel(Panel):
-    """Decoded details of one listed network, station or Bluetooth device.
+    """Details of a listed item.
 
     The rows are read again on every frame, so levels, counts and newly
     decoded fields stay current while the panel is open.
@@ -1486,17 +1486,39 @@ class AircraftSourcePanel(ListPanel):
         return (*aircraft_sources.SOURCES, "all")
 
     def on_open(self):
-        state = self.app.state
-        self.dwell = state.aircraft_dwell_s or aircraft_sources.DEFAULT_DWELL_S
-        self.view.selected = 1 + self.items.index("all" if state.aircraft_dwell_s else state.aircraft_source)
+        app = self.app
+        with app.lock:
+            pending = app._aircraft_source_request
+            if pending is not None and not pending[-1].is_set():
+                # A second u can arrive while the old decoder is closing.
+                name, dwell, members, _ = pending
+            else:
+                app._aircraft_source_request = None
+                state = app.state
+                name, dwell, members = state.aircraft_source, state.aircraft_dwell_s, state.aircraft_scan_sources
+        self.dwell = dwell or aircraft_sources.DEFAULT_DWELL_S
+        self.picked = set(members)
+        self.editing = False
+        self.view.selected = 1 + self.items.index("all" if dwell else name)
+        self._check_helpers()
+
+    def _check_helpers(self):
         self.installed = {name for name, spec in aircraft_sources.SOURCES.items()
                           if aircraft_sources.executable(spec)}
+        self.checked_at = time.monotonic()
 
     def valid(self):
         return super().valid() and self.app._input_mode() == "ADSB"
 
+    @property
+    def selection(self):
+        """Only explicit checkbox edits change Enter on a named row from hold to scan."""
+        if not self.editing and self.selected_item != "all":
+            return (self.selected_item,)
+        return tuple(name for name in aircraft_sources.SOURCES if name in self.picked)
+
     def adjust(self, key):
-        if self.selected_item == "all":
+        if self.editing or self.selected_item == "all":
             times = aircraft_sources.DWELL_SECONDS
             step = 1 if key == "RIGHT" else -1
             self.dwell = times[(times.index(self.dwell) + step) % len(times)]
@@ -1504,45 +1526,151 @@ class AircraftSourcePanel(ListPanel):
             self.view.selected = len(self.items)
         self.refresh()
 
+    def pick(self, *, all_rows=False):
+        if all_rows or self.selected_item == "all":
+            sources = aircraft_sources.SOURCES
+            self.picked = set() if len(self.picked) == len(sources) else set(sources)
+        else:
+            self.picked.symmetric_difference_update((self.selected_item,))
+        self.editing = True
+        self.refresh()
+
+    def handle_mouse(self, btn, col, row, down):
+        if down and btn & ~0b11100 == 0:
+            index = self.view.select_at(col, row, self.app.scr)
+            if index and self.selected_item != "all" and 0 <= col - (self.view._frame[0] + 2) < 3:
+                self.pick()
+        else:
+            super().handle_mouse(btn, col, row, down)
+
+    def draw(self):
+        action = "clear" if len(self.picked) == len(aircraft_sources.SOURCES) else "all"
+        hint = "↑↓  a %s  i info" % action
+        if self.view.width >= 48:
+            hint += "   %d picked" % len(self.picked)
+        self.view.draw(self.app.scr, navigation_hint=hint)
+
+    def info(self):
+        source = aircraft_sources.SOURCES.get(self.selected_item)
+        title = source.title if source else "SCAN SELECTION"
+        self.app.open_details(title, self._details, parent=self)
+
+    def _details(self):
+        self._availability()
+        sources = aircraft_sources.SOURCES
+        if self.selected_item == "all":
+            yield ("%d selected" % len(self.picked), theme.CYAN)
+            for name in self.selection:
+                yield "%-17s %s" % (sources[name].title, self.status[name])
+            if len(self.picked) >= 2:
+                yield "%d s per visit. + returns sooner." % self.dwell
+            elif self.picked:
+                yield "Enter holds this source."
+            else:
+                yield "Use Space to pick sources."
+            return
+        name = self.selected_item
+        source = sources[name]
+        if self.status[name] == "missing":
+            yield ("Install readsb" if name == "1090" else "Run python3 tools/build_aircraft.py", theme.WARN)
+        elif self.status[name] == "failed":
+            yield ("Decoder failed. See log (l). Press 7 from aircraft to retry.", theme.WARN)
+        elif self.status[name] == "no fix":
+            yield ("Glider needs GPS or manual receiver coordinates.", theme.WARN)
+        if source.channels:
+            yield ("Channels (MHz)", theme.CYAN)
+            yield "  ".join("%.3f" % mhz for mhz in source.channels)
+        yield "Tuner centre  " + source.tuning
+        yield "%s  %s MS/s" % (source.program, source.rate / 1e6)
+        yield source.description
+
+    def _availability(self):
+        if time.monotonic() - self.checked_at >= 2:
+            self._check_helpers()
+        with self.app.lock:
+            state = self.app.state
+            failed = state.aircraft_failed_sources
+            if not state.aircraft_dwell_s and state.aircraft_error:
+                failed = (state.aircraft_source,)
+        has_fix = self.app._aircraft_receiver()[0] is not None
+        self.status = {name: "missing" if name not in self.installed else "failed" if name in failed else
+                       "no fix" if name == "glider" and not has_fix else "" for name in aircraft_sources.SOURCES}
+
     def refresh(self):
-        state = self.app.state
-        active, dwell = state.aircraft_source, state.aircraft_dwell_s
-        preferred = state.aircraft_preferred
-        self.view.title = self.title + (" | Scan all %d s" % dwell if dwell else " | End → Scan all")
-        selected = aircraft_sources.SOURCES.get(self.selected_item)
+        self._availability()
+        with self.app.lock:
+            state = self.app.state
+            active, preferred = state.aircraft_source, state.aircraft_preferred
+            listening = self.app.engine.airband_requested()
+        sources = aircraft_sources.SOURCES
+        count = len(self.picked)
+        scope = "Scan all" if count == len(sources) else "Scan %d/%d" % (count, len(sources))
+        scan = "%s  %d s each" % (scope, self.dwell)
+        if not count:
+            scan = "Space picks sources"
+        elif count == 1:
+            scan = "Hold " + sources[next(iter(self.picked))].tuning
+        preview = scan if self.editing or self.selected_item == "all" else "End → " + scope
+        if listening:
+            preview = "Close airband first"
         self.view.width = min(72, self.app.scr.w - 4)
+        wide = self.view.width >= 70
+        self.view.title = (self.title if wide else "AIRCRAFT") + " | " + preview
+        selected = sources.get(self.selected_item)
         heading = "* tuned   + aircraft heard last visit   MHz = tuner centre"
-        if self.view.width < 64:
+        if not wide:
             heading = selected.picker_detail if selected else "* tuned   + heard on last visit"
         self.view.lines = [heading]
-        for name, spec in aircraft_sources.SOURCES.items():
-            status = "" if name in self.installed else "missing"
+        for name, spec in sources.items():
+            status = self.status[name]
             markers = ("*" if name == active else " ") + ("+" if name in preferred else " ")
-            line = "%s %-19s %s" % (markers, spec.title, status)
-            if self.view.width >= 64 and not status:
-                line += spec.picker_detail
-            self.view.lines.append(line)
-        scan = "   Scan all %3d s each" % self.dwell
-        scan += "  Revisit + sooner   Skip missing" if self.view.width >= 64 else "  + sooner"
-        self.view.lines.append(scan)
+            check = "[x]" if name in self.picked else "[ ]"
+            line = "%s %s %-16s" % (check, markers, spec.title)
+            if wide:
+                line += "  %-32s  %s" % (spec.picker_detail, status)
+            elif status:
+                line += " " + status
+            colour = theme.WARN if status else theme.VALUE if name == active else theme.OVERLAY_FG
+            self.view.lines.append((line.rstrip(), colour))
+        if count >= 2:
+            scan += "  Revisit + sooner   Skip missing" if wide else "  + sooner"
+        self.view.lines.append((scan, theme.CYAN))
         super().refresh()
 
     def choose(self):
-        name = self.selected_item
-        if name == "all" and not self.installed:
-            self.app.say("Install readsb or run python3 tools/build_aircraft.py")
+        if not self.valid():
+            self.close("invalid")
+            return
+        selected = self.selection
+        if not selected:
+            self.app.say("Pick a source with Space")
+            return
+        name = selected[0] if len(selected) == 1 else "all"
+        self._check_helpers()
+        if name == "all" and not self.installed.intersection(self.picked):
+            self.app.say("No selected decoder installed. Check help (h)")
             return
         if name != "all" and name not in self.installed:
             self.app.say("Install readsb" if name == "1090" else "Run python3 tools/build_aircraft.py")
             return
+        members = tuple(aircraft_sources.SOURCES)
+        if name == "all":
+            members = selected
+            args = (name, self.dwell)
+            value = {"source": name, "dwell_s": self.dwell}
+            if len(members) < len(aircraft_sources.SOURCES):
+                args += (members,)
+                value["sources"] = members
+        else:
+            args = (name,)
+            value = name
+        done = self.app.engine.request_aircraft_source(*args)
+        if done is None:
+            self.app.say("Return to aircraft and try again")
+            return
         self.close("action")
         self.app._aircraft_replay_at = None
-        if name == "all":
-            self.app.engine.post("aircraft_source", name, self.dwell)
-            value = {"source": name, "dwell_s": self.dwell}
-        else:
-            self.app.engine.post("aircraft_source", name)
-            value = name
+        self.app._aircraft_source_request = (name, self.dwell if name == "all" else 0, members, done)
         if not self.app.headless:
             try:
                 user_config.write_json(user_config.config_path("aircraft-source.json"), value)

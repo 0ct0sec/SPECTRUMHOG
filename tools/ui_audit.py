@@ -491,6 +491,10 @@ def make(kind, size):
             s.aircraft_source, s.centre_mhz = "vdl2", 136.8
             s.aircraft_dwell_s, s.aircraft_dwell_until = 30, mono + 17
             s.aircraft_preferred = ("1090", "vdl2", "uat")
+            if "subset" in views:
+                s.aircraft_scan_sources = ("1090", "vdl2", "acars-low")
+                s.aircraft_preferred = ("1090",)
+                s.aircraft_failed_sources = ("acars-low",)
             s.aircraft_status = "Receiving 136.8 MHz - dumpvdl2"
             row = dict(hex="ABC100", type="vdl2", seen=1, flight="SAMPLE1", channel=136.975,
                        voice_channel=127.835, seen_voice=2, messages=4)
@@ -614,6 +618,10 @@ def scenarios():
         add(kind, "aircraft", "ENTER")
         add(kind, "sources", "u", "DOWN")
         add(kind, "scan-all", "u", "END", "RIGHT")
+        add(kind, "scan-pick", "u", "a", "SPACE", "DOWN", "SPACE", "LEFT")
+        add(kind, "scan-channels", "u", "DOWN", "DOWN", "i")
+        add(kind + "/dwell/subset", "scan-subset")
+        add(kind + "/dwell/subset", "scan-review", "u", "i")
         add(kind + "/dwell", "scanning")
         add(kind + "/dwell", "scan-priority", "u")
         add(kind + "/dwell", "assignment", "ENTER")

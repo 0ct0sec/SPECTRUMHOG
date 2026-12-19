@@ -195,6 +195,8 @@ class App(WorkspaceViews):
         self._header_pointer = None
         self._workspace_pointer = None  # cells and context that painted the active table
         self._aircraft_selected = None
+        self._aircraft_source_request = None  # Picker choice until the engine acknowledges it.
+        self._aircraft_source_target = None
         self._aircraft_detail = None
         self._aircraft_scroll = 0
         self._aircraft_sort = "address"
@@ -555,6 +557,11 @@ class App(WorkspaceViews):
         if mode == "ADSB":
             if kind in (0, 32):
                 col, row = x - 1, y - 1
+                if kind == 0 and self._aircraft_source_target:
+                    cells, left, top = self._aircraft_source_target
+                    if cells is self.scr.cells and top == row and left <= col < left + len("u source"):
+                        self.handle_key("u")
+                        return
                 timeline = self._aircraft_timeline
                 if timeline and row == timeline[1] and timeline[0] <= col < timeline[0] + timeline[2]:
                     left, _, width, oldest, now = timeline
@@ -1045,6 +1052,7 @@ class App(WorkspaceViews):
             return
         self._header_pointer = None
         self._workspace_pointer = None
+        self._aircraft_source_target = None
         if self.panel is not None:
             if (kind == "help" or (kind == "feature_search" and self.panel.kind == "features")
                     or (kind == "airband" and self.panel.kind == "aircraft")):
@@ -2065,8 +2073,10 @@ class App(WorkspaceViews):
         self.scr.put(x + 1, y, summary, theme.CYAN, maxw=w - 2)
         if voice_hint:
             self.scr.put(x + w - 1 - len(voice_hint), y, voice_hint, theme.YELLOW)
-        elif alert is None and len(summary) + 12 <= w - 2:
+        elif alert is None and len(summary) + 10 <= w - 2:
             self.scr.put(x + w - 9, y, "u source", theme.YELLOW)
+            if self.panel is None:
+                self._aircraft_source_target = (self.scr.cells, x + w - 9, y)
         if alert is not None:
             self.scr.put(x + 1 + len(summary) + 3, y, alert, colour, bold=True, maxw=w - 5 - len(summary))
         if replay:
@@ -2398,6 +2408,7 @@ class App(WorkspaceViews):
         self._workspace_pointer = None
         self._wifi_table = self._ble_table = None
         self._aircraft_targets = []
+        self._aircraft_source_target = None
         self._aircraft_table = None
         self._aircraft_timeline = None
         if s.mode != "ADSB" and self._aircraft_history.oldest_at is not None:
@@ -2468,6 +2479,7 @@ class App(WorkspaceViews):
             aircraft_source = s.aircraft_source
             aircraft_radio = aircraft_sources.SOURCES[aircraft_source]
             aircraft_dwell, aircraft_deadline = s.aircraft_dwell_s, s.aircraft_dwell_until
+            aircraft_scan_count = len(s.aircraft_scan_sources)
             aircraft_error = s.aircraft_error
             aircraft_receiver = s.aircraft_receiver
             aircraft_listen, aircraft_comms = s.aircraft_listen, s.aircraft_comms_mhz
@@ -2658,8 +2670,12 @@ class App(WorkspaceViews):
             countdown = ""
             if aircraft_deadline and connected and not paused:
                 countdown = " %ds" % max(0, math.ceil(aircraft_deadline - time.monotonic()))
-            title += "  SCAN ALL" + countdown
-            compact_title += " SCAN" + countdown
+            subset = aircraft_scan_count < len(aircraft_sources.SOURCES)
+            scope = " %d/%d" % (aircraft_scan_count, len(aircraft_sources.SOURCES)) if subset else ""
+            title += "  SCAN" + (scope or " ALL") + countdown
+            compact_title += " SCAN" + scope + countdown
+            if len(compact_title) + len(right) > scr.w - 8:
+                compact_title = aircraft_radio.label + " SCAN" + countdown
         # The accent, padding and gap between fields take eight cells.
         # A long recording timer can leave room only for the mode abbreviation.
         room = scr.w - 8

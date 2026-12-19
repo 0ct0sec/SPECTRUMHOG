@@ -442,6 +442,8 @@ class State:
     # UI can age telemetry even while acquisition is paused or disconnected.
     aircraft_source: str = "1090"
     aircraft_dwell_s: int = 0  # Zero holds this source. The tuner always has a real preset.
+    aircraft_scan_sources: tuple[str, ...] = tuple(aircraft_sources.SOURCES)
+    aircraft_failed_sources: tuple[str, ...] = ()  # Skipped until a retry or a new selection.
     aircraft_dwell_until: float = 0.0  # Monotonic, armed by the first good block.
     aircraft_preferred: tuple[str, ...] = ()  # Heard aircraft on the last completed visit.
     aircraft_snapshot: Optional[aircraft.Snapshot] = None
@@ -577,7 +579,8 @@ class Engine(threading.Thread):
         self._tetra_playback = None
         self._aircraft_decoder = None
         self._aircraft_streaming = False
-        self._aircraft_failed_sources = set()
+        self._airband_request = None  # The badge and terminal share one listening panel.
+        self._view_request = None
         self._aircraft_rotation = aircraft_sources.ScanRotation()
         self._aircraft_acquisition_error = ""  # receiver failure a fresh block/window can clear
         self._airband_scan_index = 0
@@ -1058,6 +1061,28 @@ class Engine(threading.Thread):
         with self.lock:
             self.state.log.append("%s %s" % (time.strftime("%H:%M:%S"), msg))
 
+    def airband_requested(self):
+        """Under the state lock, include a queued listen or close in input routing."""
+        if self._airband_request is not None:
+            listen, done = self._airband_request
+            if not done.is_set():
+                return listen
+        return self.state.aircraft_listen
+
+    def request_aircraft_source(self, *args):
+        """Do not save a choice behind a badge request that leaves aircraft reception."""
+        with self.lock:
+            mode = self.state.mode
+            if self._view_request is not None and not self._view_request.done.is_set():
+                cmd, target = self._view_request
+                # A receiver switch can restore any of its saved views.
+                mode = target[0] if cmd == "mode" and target else None
+            if mode != "ADSB" or self.airband_requested():
+                return None
+            request = _Command("aircraft_source", args)
+            self.cmds.put(request)
+            return request.done
+
     def post(self, cmd: str, *args):
         wifi_command = self._wifi_command(cmd)
         if wifi_command is not None and (not self._wifi_conflicts() or wifi_command == "control"):
@@ -1088,7 +1113,16 @@ class Engine(threading.Thread):
                     self.state.acquisition_generation += 1
                     if route.profile.key != self.state.profile.key and not self._streaming:
                         self._acquisition_cancel.set()
-        self.cmds.put(request)
+        if cmd in ("mode", "receiver", "receiver_next", "aircraft_listen"):
+            with self.lock:
+                if cmd == "aircraft_listen":
+                    listen = bool(args[0]) if args else not self.airband_requested()
+                    self._airband_request = (listen, request.done)
+                else:
+                    self._view_request = request
+                self.cmds.put(request)
+        else:
+            self.cmds.put(request)
         return request.done
 
     def _drain_cmds(self, block: float = 0.0) -> bool:
@@ -1343,21 +1377,25 @@ class Engine(threading.Thread):
             if cmd == "aircraft_source":
                 if s.mode != "ADSB" or "ADSB" not in s.profile.modes or s.aircraft_listen:
                     return False
+                if not args or not isinstance(args[0], str):
+                    raise HogError("Unknown aircraft source")
                 name, dwell = args[0], 0
+                members = tuple(aircraft_sources.SOURCES)
                 if name == "all":
-                    name = s.aircraft_source
                     dwell = args[1] if len(args) > 1 else aircraft_sources.DEFAULT_DWELL_S
                     if type(dwell) is not int or dwell not in aircraft_sources.DWELL_SECONDS:
                         raise HogError("Unknown aircraft dwell time")
-                elif name not in aircraft_sources.SOURCES:
+                    if len(args) > 3:
+                        raise HogError("Invalid aircraft scan selection")
+                    if len(args) == 3:
+                        try:
+                            members = aircraft_sources.scan_members(args[2])
+                        except ValueError as exc:
+                            raise HogError(str(exc)) from exc
+                    name = s.aircraft_source if s.aircraft_source in members else members[0]
+                elif name not in aircraft_sources.SOURCES or len(args) != 1:
                     raise HogError("Unknown aircraft source")
-                self._aircraft_failed_sources.clear()
-                with self.lock:
-                    s.aircraft_dwell_s = dwell
-                    self._reset_aircraft_rotation()
-                    if s.aircraft_retained or dwell:
-                        self._retain_aircraft()
-                return self._switch_aircraft_source(name)
+                return self._switch_aircraft_source(name, members=members, dwell=dwell)
             if cmd in ("aircraft_listen", "aircraft_comms", "aircraft_comms_step",
                        "aircraft_buffer", "aircraft_replay"):
                 if "ADSB" not in s.profile.modes:
@@ -1709,8 +1747,6 @@ class Engine(threading.Thread):
                         return self._apply("centre", (dial,))
                 if voice_limits(args[0]) and not voice_tune_ok(args[0], dial):
                     raise HogError("%s; enter a frequency in LIVE first" % voice_tune_error(args[0]))
-                if args[0] == "ADSB":
-                    self._aircraft_failed_sources.clear()
                 if s.mode != args[0]:
                     if s.mode == "ADSB":
                         self._cancel_airband_replay()
@@ -1718,6 +1754,8 @@ class Engine(threading.Thread):
                         self._refresh_airband_buffer()
                     self._stop_streams()
                 with self.lock:
+                    if args[0] == "ADSB":
+                        s.aircraft_failed_sources = ()
                     if s.mode == args[0]:
                         if s.profile.key == "ac1200" and s.mode == "WIFI" and not s.profile.monitor_hop:
                             s.survey_requested = True
@@ -2921,15 +2959,27 @@ class Engine(threading.Thread):
         s = self.state
         s.aircraft_retained = aircraft.traffic_picture(
             s.aircraft_retained, s.aircraft_snapshot, time.monotonic(), retiring=True,
-            scan_period=len(aircraft_sources.SOURCES) * s.aircraft_dwell_s)
+            scan_period=len(s.aircraft_scan_sources) * s.aircraft_dwell_s)
 
-    def _switch_aircraft_source(self, name):
+    def _switch_aircraft_source(self, name, *, members=None, dwell=0):
+        """Publish the dial and scan together. Keep the stream when the dial stays put."""
         s = self.state
-        if name == s.aircraft_source and not s.aircraft_error:
-            return False
-        self._stop_aircraft()
-        source = aircraft_sources.SOURCES[name]
+        changed = name != s.aircraft_source or bool(s.aircraft_error)
+        if changed:
+            self._stop_aircraft()
         with self.lock:
+            if members is not None:
+                # Only a new selection resets priorities and the retention window.
+                s.aircraft_scan_sources = members
+                s.aircraft_dwell_s = dwell
+                self._reset_aircraft_rotation()
+                if s.aircraft_retained or dwell:
+                    self._retain_aircraft()
+            else:
+                s.aircraft_dwell_until = 0.0
+            if not changed:
+                return False
+            source = aircraft_sources.SOURCES[name]
             if s.error in (s.aircraft_error, self._aircraft_acquisition_error):
                 s.error = ""
             self._aircraft_acquisition_error = s.aircraft_error = ""
@@ -2945,10 +2995,11 @@ class Engine(threading.Thread):
         return fix.receiver if fix else None
 
     def _reset_aircraft_rotation(self):
-        """Under the state lock, forget visit history but keep the selected interval."""
+        """Under the state lock, start fresh with the selected sources and interval."""
         self._aircraft_rotation = aircraft_sources.ScanRotation()
         self.state.aircraft_dwell_until = 0.0
         self.state.aircraft_preferred = ()
+        self.state.aircraft_failed_sources = ()
 
     def _aircraft_dwell_ready(self):
         """Check installed helpers at a dwell boundary, including the first start."""
@@ -2961,28 +3012,26 @@ class Engine(threading.Thread):
             s.aircraft_preferred = self._aircraft_rotation.preferred
         waiting_for_fix = False
         for name in candidates:
-            if (name in self._aircraft_failed_sources
+            if (name not in s.aircraft_scan_sources or name in s.aircraft_failed_sources
                     or not aircraft_sources.executable(aircraft_sources.SOURCES[name])):
                 continue
             if name == "glider" and self._aircraft_position() is None:
                 waiting_for_fix = True
                 continue
             self._switch_aircraft_source(name)
-            with self.lock:
-                s.aircraft_dwell_until = 0.0
             return True
 
         self._stop_aircraft()
         with self.lock:
             if waiting_for_fix:
                 s.aircraft_status = "Glider needs GPS or manual RX coordinates"
-            elif self._aircraft_failed_sources:
-                s.aircraft_error = "All available aircraft decoders failed. See log (l)"
+            elif s.aircraft_failed_sources:
+                s.aircraft_error = "No working decoder in this scan. See log (l)"
                 s.aircraft_status = "Press 7 to retry | " + s.aircraft_error
                 if not s.error:
                     s.error = s.aircraft_error
             else:
-                s.aircraft_status = "Waiting for aircraft decoders | u sources"
+                s.aircraft_status = "Waiting for selected decoders | u sources"
         return False
 
     def _aircraft_failed(self, exc):
@@ -2990,7 +3039,8 @@ class Engine(threading.Thread):
         self._stop_aircraft()
         if self.state.aircraft_dwell_s:
             name = self.state.aircraft_source
-            self._aircraft_failed_sources.add(name)
+            with self.lock:
+                self.state.aircraft_failed_sources += (name,)
             self.log("Aircraft scan skipping %s until 7: %s" % (name, exc))
             self._aircraft_dwell_ready()
             return

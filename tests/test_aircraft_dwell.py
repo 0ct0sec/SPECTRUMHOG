@@ -47,6 +47,91 @@ class AircraftDwellTests(unittest.TestCase):
         self.assertEqual(s.aircraft_dwell_until, self.clock.return_value + s.aircraft_dwell_s)
         return s.aircraft_source
 
+    def test_subset_excludes_in_flight_decoder_and_starts_in_preset_order(self):
+        e, s = self.engine, self.state
+        e._apply("aircraft_source", ("acars",))
+        e._aircraft_once()
+        old = e._aircraft_decoder
+        e.post("aircraft_source", "all", 10, ("uat", "acars-low", "vdl2"))
+        e._aircraft_once()
+        old.feed.assert_called_once()
+        old.close.assert_called_once()
+        members = ("vdl2", "acars-low", "uat")
+        self.assertEqual(s.aircraft_scan_sources, members)
+        self.assertEqual((s.aircraft_source, s.centre_mhz), ("vdl2", 136.8))
+        self.assertEqual([self.visit() for _ in range(6)], list(members * 2))
+        e._apply("aircraft_source", ("all", 10))
+        self.assertEqual(s.aircraft_scan_sources, tuple(sources.SOURCES))
+        self.assertEqual([self.visit(), self.visit()], ["uat", "1090"])
+
+    def test_subset_keeps_included_stream_and_revisits_active_presets(self):
+        e, s = self.engine, self.state
+        e._aircraft_once()
+
+        def traffic():
+            now = self.clock.return_value
+            return aircraft.Snapshot((dict(hex="ABC123", seen=0),), 1, now, now, now + 1000)
+
+        self.adsb.snapshot.side_effect = traffic
+        e.post("aircraft_source", "all", 10, ("1090", "acars-low", "uat"))
+        self.assertEqual(self.visit(), "1090")
+        self.radio.stop_stream.assert_not_called()
+        self.assertEqual(self.adsb.feed.call_count, 2)
+        self.assertEqual([self.visit() for _ in range(6)],
+                         ["acars-low", "uat", "1090", "acars-low", "1090", "uat"])
+        self.assertEqual(s.aircraft_preferred, ("1090",))
+        self.assertEqual(s.aircraft_retained.scan_period, 30)
+        e._apply("aircraft_source", ("uat",))
+        self.assertEqual(s.aircraft_scan_sources, tuple(sources.SOURCES))
+        self.assertEqual(s.aircraft_retained.scan_period, 0)
+        self.assertFalse(s.aircraft_preferred)
+
+    def test_invalid_subset_preserves_running_scan_and_deadline(self):
+        e, s = self.engine, self.state
+        members = ("1090", "uat")
+        e._apply("aircraft_source", ("all", 10, members))
+        self.visit()
+        for invalid in ((), ("1090",), ("uat", "uat"), ("uat", "other"), None, "1090"):
+            with self.subTest(invalid=invalid):
+                s.error = ""
+                e.post("aircraft_source", "all", 30, invalid)
+                e._aircraft_once()
+                self.assertTrue(s.error)
+                self.assertEqual(s.aircraft_scan_sources, members)
+                self.assertEqual((s.aircraft_dwell_s, s.aircraft_dwell_until), (10, 110))
+                self.radio.stop_stream.assert_not_called()
+        self.assertEqual(self.visit(), "uat")
+
+    def test_subset_waits_for_selected_helpers_or_gps_even_with_other_decoders(self):
+        e, s = self.engine, self.state
+        self.available.remove(sources.SOURCES["vdl2"])
+        e._apply("aircraft_source", ("all", 10, ("vdl2", "glider")))
+        with patch.object(e, "_drain_cmds"):
+            e._aircraft_once()
+        self.assertIn("GPS", s.aircraft_status)
+        self.radio.set_freq.assert_not_called()
+        s.aircraft_receiver = (50, 20)
+        self.assertEqual(self.visit(), "glider")
+        self.available.add(sources.SOURCES["vdl2"])
+        self.assertEqual(self.visit(), "vdl2")
+
+    def test_narrower_scan_expires_reports_and_fixes_before_widening_again(self):
+        e, s = self.engine, self.state
+        s.aircraft_snapshot = aircraft.Snapshot((
+            dict(hex="ABC100", seen=20),
+            dict(hex="ABC101", seen=10, lat=50, lon=20, seen_pos=20),
+        ), updated_at=100)
+        e._apply("aircraft_source", ("all", 10))
+        self.clock.return_value = 161
+        # Two selected sources allow 80 seconds, even if a helper is missing.
+        self.available.remove(sources.SOURCES["uat"])
+        e._apply("aircraft_source", ("all", 10, ("vdl2", "uat")))
+        retained, = s.aircraft_retained.aircraft
+        self.assertEqual((retained["hex"], retained["seen"]), ("ABC101", 71))
+        self.assertNotIn("lat", retained)
+        e._apply("aircraft_source", ("all", 10))
+        self.assertEqual(s.aircraft_retained.aircraft, (retained,))
+
     def test_scan_revisits_active_preset_and_still_samples_every_quiet_one(self):
         self.state.aircraft_receiver = (50, 20)
         self.engine._apply("aircraft_source", ("all", 10))
@@ -355,7 +440,8 @@ class AircraftDwellTests(unittest.TestCase):
 
     def test_airband_and_pause_resume_current_source_with_a_full_dwell(self):
         e, s = self.engine, self.state
-        e._apply("aircraft_source", ("all", 10))
+        members = ("1090", "vdl2", "uat")
+        e._apply("aircraft_source", ("all", 10, members))
         e._aircraft_once()
         self.clock.return_value += 10
         e._aircraft_once()
@@ -371,6 +457,8 @@ class AircraftDwellTests(unittest.TestCase):
                 self.assertEqual(s.aircraft_source, "vdl2")
                 self.assertEqual(s.aircraft_dwell_until, self.clock.return_value + 10)
                 self.assertIsNot(e._aircraft_decoder, decoder)
+                self.assertEqual(s.aircraft_scan_sources, members)
+        self.assertEqual(self.visit(), "uat")
 
     def test_only_eligible_source_keeps_stream_until_glider_has_a_fix(self):
         self.available.intersection_update(sources.SOURCES[k] for k in ("1090", "glider"))
@@ -420,12 +508,13 @@ class AircraftDwellTests(unittest.TestCase):
 
     def test_decoder_failures_skip_then_stop_until_retry(self):
         e, s = self.engine, self.state
-        self.available.intersection_update(sources.SOURCES[k] for k in ("1090", "vdl2"))
+        members = ("1090", "vdl2")
         self.adsb.start.side_effect = HogError("readsb exited")
-        e._apply("aircraft_source", ("all", 10))
+        e._apply("aircraft_source", ("all", 10, members))
         e._aircraft_once()
         e._aircraft_once()
         self.assertEqual(s.aircraft_source, "vdl2")
+        self.assertEqual(s.aircraft_failed_sources, ("1090",))
         self.clock.return_value += 10
         e._aircraft_once()
         self.adsb.start.assert_called_once()
@@ -433,10 +522,13 @@ class AircraftDwellTests(unittest.TestCase):
         e._aircraft_once()
         self.assertTrue(s.connected)
         self.assertTrue(s.aircraft_error)
+        self.assertEqual(s.aircraft_failed_sources, members)
         self.assertIsNone(s.aircraft_snapshot)
         self.radio.stop_stream.assert_called_once()
         self.adsb.start.side_effect = None
         e._apply("mode", ("ADSB",))
+        self.assertEqual(s.aircraft_failed_sources, ())
+        self.assertEqual(s.aircraft_scan_sources, members)
         e._aircraft_once()
         self.assertFalse(s.aircraft_error)
         self.clock.return_value += 10

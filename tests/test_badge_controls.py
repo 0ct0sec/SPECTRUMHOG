@@ -147,8 +147,16 @@ class BadgeControlStateTests(unittest.TestCase):
         self.assertNotEqual(scanning, held)
         state.aircraft_source, state.centre_mhz = "vdl2", 136.8
         self.assertEqual(head.control_state(), scanning)
+        state.aircraft_scan_sources = ("1090", "vdl2")
+        subset = head.control_state()
+        self.assertNotEqual(subset, scanning)
+        state.aircraft_scan_sources = ("vdl2", "acars")
+        changed = head.control_state()
+        self.assertNotEqual(changed, subset)
+        state.aircraft_source, state.centre_mhz = "acars", 131.4
+        self.assertEqual(head.control_state(), changed)
         state.aircraft_dwell_s = 60
-        self.assertNotEqual(head.control_state(), scanning)
+        self.assertNotEqual(head.control_state(), changed)
         state.aircraft_dwell_s = 0
         self.assertNotEqual(head.control_state(), held)
         self.assertNotEqual(head.control_state(), scanning)

@@ -762,7 +762,7 @@ class Overlay:
         h = self.height or min(scr.h - 4, len(self.lines) + 4)
         return max(5, min(h, scr.h - 2)) - 4
 
-    def draw(self, scr: Screen, *, format_item=None):
+    def draw(self, scr: Screen, *, format_item=None, navigation_hint=None):
         """Fixed-width lists need only format the items on the current page."""
         self.invalidate_pointer()
 
@@ -827,7 +827,7 @@ class Overlay:
         if max_scroll or self.selectable:
             position = ("Row %d/%d" % (self.selected - self.select_min + 1, len(self.lines) - self.select_min)
                         if self.selectable else "Rows %d-%d/%d" % (self.scroll + 1, min(total, self.scroll + rows), total))
-            hint = "↑↓ PgUp/PgDn" if max_scroll else "↑↓ / click"
+            hint = navigation_hint or ("↑↓ PgUp/PgDn" if max_scroll else "↑↓ / click")
             progress = position + "  " + hint
             if len(progress) > w - 4:
                 progress = position.removeprefix("Rows ").removeprefix("Row ") + "  " + hint

@@ -62,8 +62,9 @@ SOURCES = {
                     (130.825, 130.850, 131.125, 131.475, 131.525, 131.550, 131.725, 131.825, 131.850)),
     "acars-low": Source("ACARS", 129.7, 2_400_000, "acarsdec", "VHF registrations and flight IDs",
                         (129.125, 129.350, 130.025, 130.425, 130.450)),
-    "glider": Source("Glider", 868.3, 1_000_000, "hog-traffic", "FLARM, OGN, ADS-L with RX fix"),
-    "p3i": Source("P3I", 869.4, 1_152_000, "hog-traffic", "PilotAware on 869.525 MHz"),
+    "glider": Source("Glider", 868.3, 1_000_000, "hog-traffic", "FLARM, OGN, ADS-L with RX fix",
+                     (868.2, 868.4)),
+    "p3i": Source("P3I", 869.4, 1_152_000, "hog-traffic", "PilotAware on 869.525 MHz", (869.525,)),
     "uat": Source("UAT", 978.0, 2_083_334, "dump978", "978 MHz UAT and TIS-B"),
 }
 DECODER_RATES = frozenset(s.rate_key for s in SOURCES.values() if s.rate_key)
@@ -136,24 +137,38 @@ def executable(source):
     return shutil.which(str(HELPERS / name)) or shutil.which(name)
 
 
-def load_selection():
-    """Return a real starting preset and seconds per visit (zero holds it)."""
+def scan_members(names):
+    """Validate a scan and keep the source picker's order, including offline presets."""
+    if (not isinstance(names, (list, tuple)) or not 2 <= len(names) <= len(SOURCES)
+            or any(not isinstance(name, str) or name not in SOURCES for name in names)
+            or len(set(names)) != len(names)):
+        raise ValueError("Choose at least two distinct aircraft presets from " + ", ".join(SOURCES))
+    return tuple(name for name in SOURCES if name in names)
+
+
+def load_selection(*, with_members=False):
+    """Return the starting preset, seconds per visit (zero holds it) and optionally the scan list."""
+    members = tuple(SOURCES)
     try:
         with user_config.config_path("aircraft-source.json").open("rb") as stream:
-            raw = stream.read(129)
-            if len(raw) > 128:
+            raw = stream.read(1025)
+            if len(raw) > 1024:
                 raise ValueError("Invalid aircraft source file")
             value = json.loads(raw)
     except FileNotFoundError:
-        return "1090", 0
+        value = "1090"
     if isinstance(value, dict) and value.get("source") == "all":
         dwell = value.get("dwell_s")
         if type(dwell) is not int or dwell not in DWELL_SECONDS:
             raise ValueError("Unknown aircraft dwell time")
-        return "1090", dwell
-    if not isinstance(value, str) or value not in SOURCES:
+        if "sources" in value:
+            members = scan_members(value["sources"])
+        source = members[0]
+    elif isinstance(value, str) and value in SOURCES:
+        source, dwell = value, 0
+    else:
         raise ValueError("Unknown aircraft source")
-    return value, 0
+    return (source, dwell, members) if with_members else (source, dwell)
 
 
 def load_source():

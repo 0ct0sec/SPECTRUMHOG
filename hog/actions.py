@@ -35,6 +35,7 @@ class Snapshot:
     bandwidth: object = None
     centre_mhz: float = 0.0
     aircraft_source: str = "1090"
+    source_pick_count: int = 1
     mixed_traffic: bool = False
     search_history: bool = False
     radio_caps: frozenset = field(default_factory=frozenset)
@@ -159,6 +160,7 @@ def snapshot(app, *, owner="main"):
         return Snapshot.from_state(
             app.state, mode=mode, owner=owner, width=app.scr.w,
             **app._aircraft_controls(owner=owner),
+            source_pick_count=(len(panel.selection) if owner == "aircraft_source" and panel is not None else 1),
             search_history=owner == "aircraft_search" and panel is not None and panel.history,
             spectrum_style=app.spectrum_style, labels=app.show_labels,
             map_mode=app._aircraft_map_mode, altitude_colours=app._aircraft_altitude_colours,
@@ -898,7 +900,7 @@ MAIN_ACTIONS = (
               visible=lambda c: main(c) and c.aio, active=lambda c: c.mode == "ADSB", launch=True,
               notes="Selecting aircraft mode again retries a stopped decoder."),
     ActionDef("aircraft.source", ("u",), "Aircraft", 5.3, "Aircraft source",
-              "Hold one source or scan all. Left/Right sets the dwell time.",
+              "Hold one, scan all or mix ADS-B, VDL2, ACARS, Glider, P3I and UAT. Press i for channels.",
               panel("aircraft_source"), eligible=_aircraft, visible=_aircraft),
     ActionDef("aircraft.telemetry", ("ENTER",), "Aircraft", 1, "Aircraft telemetry",
               "Inspect the selected aircraft's received telemetry.", panel("aircraft"),
@@ -1453,15 +1455,26 @@ def _panel_actions():
                   lambda app, key: app.panel.tune(), eligible=owners("presets"), visible=never,
                   panel_footer=(panel_hint("Enter", "tune", 1, when=owners("presets")),
                                 panel_hint("Esc", "back", 2, when=owners("presets")))),
-        ActionDef("aircraft.source.choose", ("ENTER",), "Aircraft", 0, "Use source",
-                  "Retune the AIO and remember this source for the next launch.",
+        ActionDef("aircraft.source.choose", ("ENTER",), "Aircraft", 0, "Apply selection",
+                  "Hold the highlighted source. After editing the boxes, use the checked sources. One checked source means hold.",
                   lambda app, key: app.panel.choose(), eligible=owners("aircraft_source"), visible=never,
-                  panel_footer=(panel_hint("Enter", "use", 0, when=owners("aircraft_source")),
-                                panel_hint("Esc", "cancel", 2, when=owners("aircraft_source")))),
-        ActionDef("aircraft.source.dwell", ("LEFT", "RIGHT"), "Aircraft", 1, "Scan all",
-                  "Select Scan all and change the seconds spent on each available source.",
+                  panel_footer=(panel_hint("Enter", lambda c: "hold" if c.source_pick_count == 1 else "scan",
+                                           2, when=lambda c: c.owner == "aircraft_source" and c.source_pick_count),
+                                panel_hint("Esc", "cancel", 3, 1, owners("aircraft_source")))),
+        ActionDef("aircraft.source.dwell", ("LEFT", "RIGHT"), "Aircraft", 1, "Scan interval",
+                  "Jump to the scan row, then change seconds per visit. While editing, adjust the interval in place.",
                   lambda app, key: app.panel.adjust(key), eligible=owners("aircraft_source"), visible=never,
                   panel_footer=(panel_hint("←→", "dwell", 1, when=owners("aircraft_source")),)),
+        ActionDef("aircraft.source.pick", ("SPACE",), "Aircraft", 2, "Pick scan sources",
+                  "Toggle the highlighted checkbox. On the scan row, select all or clear all. Esc discards edits.",
+                  lambda app, key: app.panel.pick(), eligible=owners("aircraft_source"), visible=never,
+                  panel_footer=(panel_hint("Space", "pick", 0, when=owners("aircraft_source")),)),
+        ActionDef("aircraft.source.all", ("a",), "Aircraft", 3, "All or none",
+                  "Check all sources, or clear the boxes if all are checked.",
+                  lambda app, key: app.panel.pick(all_rows=True), eligible=owners("aircraft_source"), visible=never),
+        ActionDef("aircraft.source.info", ("i",), "Aircraft", 4, "Source details",
+                  "Inspect channels, sample rate and decoder, or review the checked sources on the scan row.",
+                  lambda app, key: app.panel.info(), eligible=owners("aircraft_source"), visible=never),
         ActionDef("panel.dismiss", ("ENTER",), "Navigation", 1, "Close panel",
                   lambda c: "Restore the retained parent panel, or return to the main view."
                   if c.owner == "help" else "Return to the underlying view.", lambda app, key: app.panel.close("user"),

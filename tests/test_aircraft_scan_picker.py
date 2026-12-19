@@ -79,6 +79,23 @@ class ScanPickerTests(unittest.TestCase):
         self.assertEqual(self.app.state.aircraft_dwell_s, 0)
         self.assertEqual(self.launch(), ("vdl2", 0, 136.8))
 
+    def test_picker_marks_preferred_presets_and_keeps_the_tuned_marker(self):
+        self.app.state.aircraft_dwell_s = 30
+        self.app.state.aircraft_preferred = ("1090", "uat")
+        for size in ((40, 12), (80, 24), (124, 27)):
+            with self.subTest(size=size):
+                self.app.scr.resize(size)
+                self.press("u")
+                self.app.draw()
+                frame = self.app.scr.dump_text()
+                self.assertIn("last visit", frame)
+                self.assertIn("+ UAT 978 MHz", frame)
+                self.assertIn("+ sooner", frame)
+                self.press("HOME")
+                self.app.draw()
+                self.assertIn("*+ ADS-B 1090 MHz", self.app.scr.dump_text())
+                self.press("ESC")
+
     def test_acars_map_controls_follow_retained_addresses_and_replay(self):
         app, s = self.app, self.app.state
         app.scr.resize((124, 27))

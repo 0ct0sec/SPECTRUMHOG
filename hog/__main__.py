@@ -234,9 +234,10 @@ def _parser(command, doc_root):
 
     aircraft = ap.add_argument_group("AIO v2 aircraft and GPS")
     aircraft.add_argument("--aircraft-source", choices=(*aircraft_sources.SOURCES, "all"),
-                          help="hold one source or scan all for this run (7 or --mode ADSB)")
+                          help="hold one source or scan all for this run (7 or --mode ADSB). "
+                               "Scan all revisits active sources sooner")
     aircraft.add_argument("--aircraft-dwell", type=int, choices=aircraft_sources.DWELL_SECONDS,
-                          help="seconds per source with --aircraft-source all (default %d)"
+                          help="seconds per visit with --aircraft-source all (default %d)"
                                % aircraft_sources.DEFAULT_DWELL_S)
     aircraft.add_argument("--aircraft-log", type=path_argument, metavar="FILE",
                           help="append one JSON line per aircraft sighting when it leaves the live list")

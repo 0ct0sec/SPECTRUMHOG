@@ -1581,18 +1581,35 @@ cannot trigger alerts or tune a voice assignment. Use `[` to review
 the original reports.
 
 For **Scan all**, press **`u` then End**. Left/Right cycles through
-10, 30, 60 and 120 seconds per preset. Press Enter to start. The scan
-begins on the current preset and visits the table below in order, wrapping
-back to the top. Pick any named source and press Enter to hold it indefinitely.
-Selecting the one already tuned keeps its stream running.
+10, 30, 60 and 120 seconds per visit. Press Enter to start. The first
+pass starts on the current preset and follows the table below, wrapping
+back to the top. With seven working presets at the default 30 seconds,
+allow just over 3½ minutes for that pass.
 
-The title counts down from the first good block of I/Q. A quiet channel
-gets the same time as a busy one. Retuning and decoder startup take extra
-time. With seven working presets at the default 30 seconds, allow just
-over 3½ minutes per lap. While the tuner is away it misses transmissions.
+Open `u` again. **`*`** marks the tuned preset. **`+`** means it decoded
+at least one aircraft on its last completed visit. A single ACARS
+registration earns the same priority as a hundred ADS-B contacts.
+Cached rows and anonymous Mode A/C replies don't count. A quiet visit
+clears the `+`.
+
+After the first pass, the tuner favours presets with a `+`. Each turn
+they wait counts double, and they win ties. If only 1090 MHz keeps
+hearing aircraft with all seven presets available, it comes round every
+four visits instead of every seven. Quiet presets keep moving up the
+queue. Available presets that haven't had a turn yet go first.
+If all presets are quiet or all have a `+`, the tuner visits the one
+that has waited longest.
+
+The title counts down from the first good block of I/Q. Every visit
+gets the full interval. Two consecutive visits to the same preset keep
+the stream open. Retuning and decoder startup take extra time.
+While the tuner is away it misses transmissions. Pick any named source
+and press Enter to hold it indefinitely. Selecting the one already
+tuned keeps its stream running.
 Press `H` to search up to five minutes of earlier reports across presets.
 Pausing, listening to airband or losing the receiver interrupts the dwell.
-Reception resumes with a full dwell on the same preset if it's still available.
+Reception resumes with a full dwell on the same preset if it's still
+available. An interrupted visit leaves its previous priority alone.
 
 The scan skips missing programs and skips Glider without a receiver position.
 If a decoder fails, `l` shows the reason and the scan continues without it.
@@ -1658,7 +1675,7 @@ python3 tools/build_aircraft.py
 ```
 
 To hold VDL2, run `spectrumhog --radio aiov2 --mode ADSB --aircraft-source vdl2`.
-To scan with 30 seconds per preset, run
+To scan with 30 seconds per visit, run
 
 ```sh
 spectrumhog --radio aiov2 --mode ADSB --aircraft-source all --aircraft-dwell 30
@@ -1675,7 +1692,8 @@ The interactive launcher remembers the choice in
 `$XDG_CONFIG_HOME/spectrumhog/aircraft-source.json`, under `~/.config`
 by default. A missing or unreadable choice falls back to 1090 MHz.
 Scan all saves the interval and starts the next session at the top of
-the table. `--aircraft-source` overrides startup for one run.
+the table. Priorities stay in RAM. Starting a new scan or leaving
+aircraft mode clears them. `--aircraft-source` overrides startup for one run.
 `--aircraft-dwell` requires `--aircraft-source all`. Omit `--frequency`
 when scanning in ADSB mode. Headless runs default to `1090` independently
 of the saved choice. If a helper is missing,
@@ -1699,9 +1717,11 @@ Repeat with `u`, End, Left, Enter for a 10-second scan. Verify the countdown
 and centre change, then open `L` during VDL2. Esc should restart VDL2 with
 10 seconds. With an RX fix and a positioned 1090 contact, watch its marker
 through a full lap. Check the LAST FIX age keeps increasing until a new
-position arrives. Check a fresh launch restores scanning, then select a
-named preset and relaunch to verify the hold. For a synthetic voice assignment
-and the compact picker, run the following check.
+position arrives. Open `u` after the first pass. Check for `+` beside
+presets that heard aircraft and watch for earlier returns to those
+presets. Check a fresh launch restores scanning with no `+` marks, then
+select a named preset and relaunch to verify the hold. For a synthetic
+voice assignment and the compact picker, run the following check.
 
 ```sh
 .venv/bin/python tools/ui_audit.py --sizes 40x12,80x24,124x27 \

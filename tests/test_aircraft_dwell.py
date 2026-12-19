@@ -39,6 +39,119 @@ class AircraftDwellTests(unittest.TestCase):
         self.assertEqual((n, rate), (aircraft.BLOCK_SAMPLES, spec.rate_key))
         return Capture(n, spec.rate, spec.mhz, bytes(n * 2))
 
+    def visit(self):
+        s = self.state
+        if s.aircraft_dwell_until:
+            self.clock.return_value = s.aircraft_dwell_until
+        self.engine._aircraft_once()
+        self.assertEqual(s.aircraft_dwell_until, self.clock.return_value + s.aircraft_dwell_s)
+        return s.aircraft_source
+
+    def test_scan_revisits_active_preset_and_still_samples_every_quiet_one(self):
+        self.state.aircraft_receiver = (50, 20)
+        self.engine._apply("aircraft_source", ("all", 10))
+
+        def traffic():
+            now = self.clock.return_value
+            return aircraft.Snapshot((dict(hex="ABC123", seen=0),), 1, now, now, now + 1000)
+
+        self.adsb.snapshot.side_effect = traffic
+        self.assertEqual([self.visit() for _ in sources.SOURCES], list(sources.SOURCES))
+        for _ in range(3):
+            self.assertEqual([self.visit() for _ in range(8)],
+                             ["1090", "vdl2", "acars", "acars-low", "1090", "glider", "p3i", "uat"])
+        self.assertEqual(self.state.aircraft_preferred, ("1090",))
+        self.engine._apply("aircraft_source", ("uat",))
+        self.assertEqual(self.state.aircraft_preferred, ())
+        self.engine._apply("aircraft_source", ("all", 10))
+        self.assertEqual([self.visit() for _ in range(3)], ["uat", "1090", "vdl2"])
+
+    def test_early_registration_favours_only_its_band_until_a_quiet_visit(self):
+        self.available.intersection_update(sources.SOURCES[k] for k in ("1090", "acars", "acars-low"))
+        self.engine._apply("aircraft_source", ("all", 120))
+        self.assertEqual([self.visit(), self.visit()], ["1090", "acars"])
+        decoder = self.engine._aircraft_decoder
+        self.clock.return_value = 221
+        decoder.snapshot.return_value = aircraft.Snapshot(
+            (dict(hex="@SP-XYZ", seen=0),), 1, 221, 221, 1221, 220, "acars")
+        self.engine._aircraft_once()
+        self.clock.return_value = 300
+        decoder.snapshot.return_value = aircraft.Snapshot((), 1, 300, 300, 1300, 220, "acars")
+        self.engine._aircraft_once()
+        self.assertEqual(self.visit(), "acars-low")
+        self.assertEqual(self.state.aircraft_preferred, ("acars",))
+        self.assertEqual(self.visit(), "acars")
+        self.assertEqual(self.visit(), "1090")
+        self.assertEqual(self.state.aircraft_preferred, ())
+        self.assertEqual(self.visit(), "acars-low")
+
+    def test_consecutive_visits_keep_stream_but_do_not_count_old_reports_again(self):
+        self.available.intersection_update(sources.SOURCES[k] for k in ("1090", "vdl2"))
+        self.engine._apply("aircraft_source", ("all", 10))
+        self.adsb.snapshot.return_value = aircraft.Snapshot(
+            messages=500, modeac=500, updated_at=100, received_at=100, source_time=1100)
+        self.assertEqual([self.visit(), self.visit()], ["1090", "vdl2"])
+        decoder = self.engine._aircraft_decoder
+        for now in (111, 120):
+            self.clock.return_value = now
+            decoder.snapshot.return_value = aircraft.Snapshot(
+                (dict(hex="ABC123", seen=now - 111),), 1, now, now, now + 1000, 110, "vdl2")
+            self.engine._aircraft_once()
+        self.assertEqual(self.state.aircraft_preferred, ("vdl2",))
+        self.assertIs(decoder, self.engine._aircraft_decoder)
+        self.assertEqual(self.state.aircraft_dwell_until, 130)
+        self.assertEqual(self.visit(), "1090")
+        self.assertEqual(self.state.aircraft_preferred, ())
+
+    def test_interrupted_hit_and_retained_rows_cannot_steer_scan(self):
+        self.engine._apply("aircraft_source", ("all", 10))
+        self.adsb.snapshot.return_value = aircraft.Snapshot(
+            (dict(hex="ABC123", seen=0),), 1, 100, 100, 1100)
+        self.visit()
+        self.engine._apply("paused", (True,))
+        self.clock.return_value = 105
+        self.engine._apply("paused", (False,))
+        self.adsb.snapshot.return_value = aircraft.Snapshot()
+        self.assertEqual([self.visit(), self.visit()], ["1090", "vdl2"])
+        self.assertTrue(self.state.aircraft_retained.aircraft)
+        self.assertEqual(self.state.aircraft_preferred, ())
+
+    def test_only_live_documents_for_the_tuned_source_earn_priority(self):
+        self.engine._apply("aircraft_source", ("all", 10))
+        self.visit()
+        self.clock.return_value = 107
+        for at, source, flags in ((101, "1090", {}), (105, "vdl2", {}), (106, "1090", {"_retained": True})):
+            self.adsb.snapshot.return_value = aircraft.Snapshot(
+                (dict(hex="ABC123", seen=0, **flags),), 1, at, at, at + 1000, 100, source)
+            self.engine._aircraft_once()
+        self.assertEqual(self.visit(), "vdl2")
+        self.assertEqual(self.state.aircraft_preferred, ())
+
+    def test_new_helper_gets_a_turn_and_missing_preferred_one_is_skipped(self):
+        self.available.intersection_update(sources.SOURCES[k] for k in ("1090", "vdl2"))
+        self.engine._apply("aircraft_source", ("all", 10))
+        self.adsb.snapshot.return_value = aircraft.Snapshot(
+            (dict(hex="ABC123", seen=0),), 1, 100, 100, 1100)
+        self.assertEqual([self.visit(), self.visit()], ["1090", "vdl2"])
+        self.available.add(sources.SOURCES["uat"])
+        self.assertEqual(self.visit(), "uat")
+        self.available.remove(sources.SOURCES["1090"])
+        self.assertEqual(self.visit(), "vdl2")
+        self.available.add(sources.SOURCES["1090"])
+        self.assertEqual(self.visit(), "1090")
+
+    def test_receiver_handoff_forgets_priority_and_keeps_scan_interval(self):
+        self.engine._apply("aircraft_source", ("all", 10))
+        self.adsb.snapshot.return_value = aircraft.Snapshot(
+            (dict(hex="ABC123", seen=0),), 1, 100, 100, 1100)
+        self.assertEqual([self.visit(), self.visit()], ["1090", "vdl2"])
+        self.assertEqual(self.state.aircraft_preferred, ("1090",))
+        self.engine._stop_streams()
+        self.engine._clear_receiver_history()
+        self.assertEqual(self.visit(), "vdl2")
+        self.assertEqual(self.state.aircraft_preferred, ())
+        self.assertEqual(self.state.aircraft_dwell_s, 10)
+
     def test_scan_retains_contacts_without_putting_them_in_next_decoder(self):
         e, s = self.engine, self.state
         self.adsb.snapshot.return_value = aircraft.Snapshot(

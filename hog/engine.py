@@ -443,6 +443,7 @@ class State:
     aircraft_source: str = "1090"
     aircraft_dwell_s: int = 0  # Zero holds this source. The tuner always has a real preset.
     aircraft_dwell_until: float = 0.0  # Monotonic, armed by the first good block.
+    aircraft_preferred: tuple[str, ...] = ()  # Heard aircraft on the last completed visit.
     aircraft_snapshot: Optional[aircraft.Snapshot] = None
     aircraft_retained: Optional[aircraft.Snapshot] = None
     aircraft_status: str = ""
@@ -577,6 +578,7 @@ class Engine(threading.Thread):
         self._aircraft_decoder = None
         self._aircraft_streaming = False
         self._aircraft_failed_sources = set()
+        self._aircraft_rotation = aircraft_sources.ScanRotation()
         self._aircraft_acquisition_error = ""  # receiver failure a fresh block/window can clear
         self._airband_scan_index = 0
         self._airband_scan_generation = 0
@@ -708,6 +710,7 @@ class Engine(threading.Thread):
             s.tetra_snapshot = None
             s.tetra_status = s.tetra_error = ""
             s.reset_data()
+            self._reset_aircraft_rotation()
             s.aircraft_snapshot = s.aircraft_retained = None
             s.aircraft_listen = False
             s.radio_caps = frozenset()
@@ -1351,7 +1354,7 @@ class Engine(threading.Thread):
                 self._aircraft_failed_sources.clear()
                 with self.lock:
                     s.aircraft_dwell_s = dwell
-                    s.aircraft_dwell_until = 0.0
+                    self._reset_aircraft_rotation()
                     if s.aircraft_retained or dwell:
                         self._retain_aircraft()
                 return self._switch_aircraft_source(name)
@@ -1741,6 +1744,7 @@ class Engine(threading.Thread):
                         return False
                     was_aircraft = s.mode == "ADSB"
                     if was_aircraft:
+                        self._reset_aircraft_rotation()
                         s.aircraft_retained = None
                         s.aircraft_listen = False
                         self._cancel_airband_scan()
@@ -2272,6 +2276,7 @@ class Engine(threading.Thread):
             self._airband_buffer.clear()
             self._refresh_airband_buffer()
             with self.lock:
+                self._reset_aircraft_rotation()
                 self.state.aircraft_listen = False
         with self.lock:
             s = self.state
@@ -2939,17 +2944,23 @@ class Engine(threading.Thread):
         fix = self._receiver_fix()
         return fix.receiver if fix else None
 
+    def _reset_aircraft_rotation(self):
+        """Under the state lock, forget visit history but keep the selected interval."""
+        self._aircraft_rotation = aircraft_sources.ScanRotation()
+        self.state.aircraft_dwell_until = 0.0
+        self.state.aircraft_preferred = ()
+
     def _aircraft_dwell_ready(self):
         """Check installed helpers at a dwell boundary, including the first start."""
         s = self.state
         if time.monotonic() < s.aircraft_dwell_until:
             return True
-        names = tuple(aircraft_sources.SOURCES)
-        # A stopped stream resumes the current preset. An expired dwell starts
-        # with its successor and wraps back to itself if it's the only receiver.
-        index = names.index(s.aircraft_source) + int(bool(s.aircraft_dwell_until))
+        candidates = self._aircraft_rotation.advance(
+            s.aircraft_source, completed=bool(s.aircraft_dwell_until))
+        with self.lock:
+            s.aircraft_preferred = self._aircraft_rotation.preferred
         waiting_for_fix = False
-        for name in names[index:] + names[:index]:
+        for name in candidates:
             if (name in self._aircraft_failed_sources
                     or not aircraft_sources.executable(aircraft_sources.SOURCES[name])):
                 continue
@@ -3084,6 +3095,7 @@ class Engine(threading.Thread):
             s.aircraft_snapshot = snapshot
             if (s.aircraft_dwell_s and snapshot.aircraft
                     and (old is None or old.source_time != snapshot.source_time)):
+                self._aircraft_rotation.observe(s.aircraft_source, snapshot)
                 self._retain_aircraft()
             elif retained and time.monotonic() - retained.updated_at > aircraft.AIRCRAFT_TTL + retained.scan_period:
                 s.aircraft_retained = None

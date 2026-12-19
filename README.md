@@ -241,9 +241,11 @@ spectrumhog --radio aiov2 --mode ADSB
 | Change decoder | `u` opens the [sources](docs/operator-manual.md#offline-aircraft-sources). The other presets need local helpers built from the checkout. |
 
 **Current checkout.** Press `u` then End for **Scan all**. Left/Right
-sets 10, 30, 60 or 120 seconds per source. Enter saves the choice.
-With all seven working at 30 seconds apiece, we give 1090 MHz a full
-three minutes to do something interesting while we're away.
+sets 10, 30, 60 or 120 seconds per visit. Enter saves the choice.
+The first pass tries every available preset. Open `u` again and look
+for `+` beside the ones that heard aircraft on their last visit.
+They get another turn sooner. Quiet presets still get a full listen.
+We've been wrong about an empty sky before.
 
 A VDL2 **Voice** assignment lets you press Enter then `L` to
 [tune the assigned carrier](docs/operator-manual.md#listen-to-airband).

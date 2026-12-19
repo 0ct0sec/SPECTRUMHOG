@@ -490,6 +490,7 @@ def make(kind, size):
         if "dwell" in views:
             s.aircraft_source, s.centre_mhz = "vdl2", 136.8
             s.aircraft_dwell_s, s.aircraft_dwell_until = 30, mono + 17
+            s.aircraft_preferred = ("1090", "vdl2", "uat")
             s.aircraft_status = "Receiving 136.8 MHz - dumpvdl2"
             row = dict(hex="ABC100", type="vdl2", seen=1, flight="SAMPLE1", channel=136.975,
                        voice_channel=127.835, seen_voice=2, messages=4)
@@ -614,6 +615,7 @@ def scenarios():
         add(kind, "sources", "u", "DOWN")
         add(kind, "scan-all", "u", "END", "RIGHT")
         add(kind + "/dwell", "scanning")
+        add(kind + "/dwell", "scan-priority", "u")
         add(kind + "/dwell", "assignment", "ENTER")
         add(kind, "find-aircraft", "F", *"sample1", "DOWN")
         add(kind + "/flags", "military", "*", "f", "f", "f", "f", "f")

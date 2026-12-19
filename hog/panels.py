@@ -1505,24 +1505,25 @@ class AircraftSourcePanel(ListPanel):
         self.refresh()
 
     def refresh(self):
-        active = self.app.state.aircraft_source
-        dwell = self.app.state.aircraft_dwell_s
+        state = self.app.state
+        active, dwell = state.aircraft_source, state.aircraft_dwell_s
+        preferred = state.aircraft_preferred
         self.view.title = self.title + (" | Scan all %d s" % dwell if dwell else " | End → Scan all")
         selected = aircraft_sources.SOURCES.get(self.selected_item)
         self.view.width = min(72, self.app.scr.w - 4)
-        heading = "One tuner   * current source   MHz shows the tuner centre"
+        heading = "* tuned   + aircraft heard last visit   MHz = tuner centre"
         if self.view.width < 64:
-            heading = selected.picker_detail if selected else "* tuned   Skip missing decoders"
+            heading = selected.picker_detail if selected else "* tuned   + heard on last visit"
         self.view.lines = [heading]
         for name, spec in aircraft_sources.SOURCES.items():
             status = "" if name in self.installed else "missing"
-            line = "%s %-19s %s" % ("*" if name == active else " ", spec.title, status)
+            markers = ("*" if name == active else " ") + ("+" if name in preferred else " ")
+            line = "%s %-19s %s" % (markers, spec.title, status)
             if self.view.width >= 64 and not status:
                 line += spec.picker_detail
             self.view.lines.append(line)
-        scan = "  Scan all  %3d s each" % self.dwell
-        if self.view.width >= 64:
-            scan += "  Installed only   Glider needs RX fix"
+        scan = "   Scan all %3d s each" % self.dwell
+        scan += "  Revisit + sooner   Skip missing" if self.view.width >= 64 else "  + sooner"
         self.view.lines.append(scan)
         super().refresh()
 

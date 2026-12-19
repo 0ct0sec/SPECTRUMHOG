@@ -69,6 +69,54 @@ SOURCES = {
 DECODER_RATES = frozenset(s.rate_key for s in SOURCES.values() if s.rate_key)
 
 
+class ScanRotation:
+    """Prefer presets that decoded aircraft, while every preset earns another turn."""
+
+    def __init__(self):
+        self._last = {}
+        self._turn = 0
+        self._heard = False
+        # Scan all can be selected mid-read on an already running decoder.
+        self._since = time.monotonic()
+
+    def observe(self, name, snapshot):
+        # Keep even an early hit in a 120 s visit. A decoder can also span
+        # successive visits, so a new document alone doesn't mean new traffic.
+        if self._heard or snapshot.source != name or not aircraft.source_is_fresh(snapshot):
+            return
+        self._heard = any(not row.get("_retained") and snapshot.updated_at - row["seen"] >= self._since
+                          for row in snapshot.aircraft)
+
+    @property
+    def preferred(self):
+        return tuple(name for name, (_, heard) in self._last.items() if heard)
+
+    def _priority(self, name):
+        if name not in self._last:
+            return math.inf, False
+        turn, heard = self._last[name]
+        # Count the upcoming turn too. Ties favour a hit, so even with only
+        # two presets the busy one can earn a second dwell without a retune.
+        wait = self._turn + 1 - turn
+        return wait * (2 if heard else 1), heard
+
+    def advance(self, current, *, completed):
+        """Close the previous visit and rank the next one, before availability checks."""
+        names = tuple(SOURCES)
+        i = names.index(current)
+        others = names[i + 1:] + names[:i]
+        if completed:
+            self._turn += 1
+            self._last[current] = self._turn, self._heard
+        self._heard = False
+        self._since = time.monotonic()
+        # Stable ties give new presets their normal first pass. An interruption
+        # retries the current preset without scoring its partial dwell.
+        if completed:
+            return sorted((*others, current), key=self._priority, reverse=True)
+        return [current, *sorted(others, key=self._priority, reverse=True)]
+
+
 def registration_only(source, retained):
     """Keep the normal table and map controls while addressed traffic remains."""
     if not SOURCES[source].registration_only:

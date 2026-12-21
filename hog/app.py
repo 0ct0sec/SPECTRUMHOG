@@ -2240,14 +2240,20 @@ class App(WorkspaceViews):
         scr.flush()
         return True
 
-    def _range(self, data: Optional[np.ndarray], peak: Optional[np.ndarray] = None):
+    def _range(self, data: Optional[np.ndarray], peak: Optional[np.ndarray] = None, history=None):
         if not self.auto_range or data is None or len(data) == 0:
             return self.lo_db, self.hi_db
         finite = data[np.isfinite(data)]
+        if not len(finite) and history is not None:
+            finite = history[np.isfinite(history)]
         if len(finite) == 0:
             return self.lo_db, self.hi_db
         floor = float(np.percentile(finite, 8))
         top = float(finite.max())
+        if history is not None:
+            # A burst can outlive peak hold. Fit the same finite rows that
+            # form the ridges, keeping the noise floor on the front trace.
+            top = float(np.fmax.reduce(history, axis=None, initial=top))
         if peak is not None:
             held = peak[np.isfinite(peak)]
             if len(held):
@@ -3096,7 +3102,8 @@ class App(WorkspaceViews):
                 scr.put(x + max(1, (w - len(line)) // 2), top + offset, line, theme.DIM, maxw=w - 2)
             lo, hi = self.lo_db, self.hi_db
         else:
-            lo, hi = self._range(data, pk)
+            samples = spectrum_view.visible_history(history) if isometric else None
+            lo, hi = self._range(data, pk, samples)
             # Subpixel drift in automatic limits would recolour and resend
             # the entire history between sweeps. Keep both plots on the same
             # scale until it moves a pixel, without changing measured values.
@@ -3129,7 +3136,8 @@ class App(WorkspaceViews):
                     cursor_mhz=cursor, peak=pk, markers=[*carrier_markers, *markers],
                     marks=[p.mhz for p in self.signals[:measure.AXIS_MARKS]],
                     frequency_digits=profile.frequency_digits, now=now,
-                    reference_mhz=reference, caption_readout=caption_readout, trigger_db=trigger_db)
+                    reference_mhz=reference, caption_readout=caption_readout, trigger_db=trigger_db,
+                    samples=samples)
             else:
                 widgets.draw_spectrum(scr, x, y, w, h, data, lo, hi, f0, f1, pk, cursor, markers,
                                       marks=[p.mhz for p in self.signals[:measure.AXIS_MARKS]],

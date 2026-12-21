@@ -119,8 +119,10 @@ class Raster:
             return
         height, columns = self.levels.shape
         reach = width / 2 + .5
-        for start in range(0, len(segments), 96):
-            batch = segments[start:start + 96]
+        # A typical 124-column isometric ridge fits in a single batch.
+        batch_size = 256
+        for start in range(0, len(segments), batch_size):
+            batch = segments[start:start + batch_size]
             geometry = np.asarray([segment[:4] for segment in batch], dtype=float)
             x0, y0, x1, y1 = geometry.T
             if not np.isfinite(geometry).all():
@@ -135,6 +137,13 @@ class Raster:
             sizes = widths * heights
             total = int(sizes.sum())
             if total > 65536:
+                # Steep, noisy traces can exceed the pixel budget even
+                # with short segments. Keep batching their smaller runs.
+                if len(batch) > 64:
+                    mid = len(batch) // 2
+                    self.lines(batch[:mid], width)
+                    self.lines(batch[mid:], width)
+                    continue
                 # Long diagonals are cheaper to sample individually, without
                 # allocating coordinates for many large rectangles together.
                 for segment in batch:
@@ -172,7 +181,7 @@ class Raster:
         positions, hits = positions[order], hits[order]
         canvas = self.levels.ravel()
         same = positions[1:] == positions[:-1]
-        active = np.flatnonzero(np.r_[True, ~same])
+        active = np.flatnonzero(np.concatenate(([True], ~same)))
         # A spectrum outline has a single ink. Only the strongest coverage
         # at each pixel matters, including where two rounded caps meet.
         color = batch[0][4]
@@ -188,7 +197,7 @@ class Raster:
         # a second stroke, and so on. Each pass sees the previous ink.
         ramps, ranks = zip(*(self._ramp(segment[4]) for segment in batch))
         ramps, ranks = np.asarray(ramps), np.asarray(ranks)
-        more = np.r_[same, False]
+        more = np.concatenate((same, [False]))
         while len(active):
             pixels = positions[active]
             stroke = hits[active]

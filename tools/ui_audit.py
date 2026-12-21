@@ -566,6 +566,7 @@ def scenarios():
             add(kind, "entry", "f", "1", "2", "3", ".", "4")
             add(kind, "entryerr", "f", "9", "9", "9", "9", "9", "ENTER")
             add(kind, "iso", "V")
+    add("aio/LIVE", "iso-burst", "history:burst", "V")
     add("c5/LIVE", "sarge-arrival", "sarge:arrival")
     add("c5/LIVE", "sarge-visit", "sarge:visit")
     add("c5/LIVE", "sarge", "sarge:care")
@@ -701,7 +702,21 @@ class FixtureBadge:
 
 
 def apply_step(app, step):
-    if step in ("trigger:armed", "trigger:hit"):
+    if step == "history:burst":
+        # A single hot row among drifting carriers, with peak hold off.
+        s = app.state
+        s.peak_hold, s.live_rows = False, 64
+        bins, now = np.arange(s.nfft), time.monotonic()
+        centre = s.nfft // 2
+        app.wf.clear()
+        for age in reversed(range(s.live_rows)):
+            row = s.live.copy()
+            row += min(1, age / 10) * 32 * np.exp(-((bins - 340 + age * 2) / 18) ** 2)
+            row += 24 * np.sin(age / 9) ** 2 * np.exp(-((bins - centre) / 12) ** 2)
+            if age == 37:
+                row = np.maximum(row, -3 - .16 * (bins - centre) ** 2)
+            app.wf.push(row, timestamp=now - age * .2)
+    elif step in ("trigger:armed", "trigger:hit"):
         s = app.state
         s.paused = step == "trigger:hit"
         s.trigger_db = -30 if s.paused else -22

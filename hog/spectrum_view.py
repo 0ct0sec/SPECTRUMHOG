@@ -16,7 +16,8 @@ _HISTORY_ROWS = 64
 _AGE_RESERVE = 5        # columns kept for the receding time axis labels
 _AGE_LABEL_MIN_W = 59   # narrower plots keep every column for the traces
 _FADE = 0.58            # how far a ridge dims at the back of the history
-_SHADOWS = 12           # muted face colours below the older ridges
+_FACE_LEVELS = 8        # three dimmer waterfall ramps fit the Sixel palette
+_FACE_LIGHT = (.53, .39, .25)  # near to far
 
 
 def draw_peak(scr, data, f0, f1, measurement, unit, width):
@@ -135,10 +136,14 @@ class _Pixels:
             # Leave room for the same 48 fill colours as the flat trace.
             strokes = graphics.shades((*theme.TRACE_LUT, theme.TRACE, theme.PEAK,
                                        theme.GRID, theme.CURSOR, theme.REFERENCE, theme.YELLOW), steps=6)
-            shadows = graphics.shades((theme.GRID,), steps=_SHADOWS)
-            palette = strokes + tuple(theme.WATERFALL) + shadows + (theme.BG,)
+            heat = [theme.WATERFALL[round(i * (len(theme.WATERFALL) - 1) / (_FACE_LEVELS - 1))]
+                    for i in range(_FACE_LEVELS)]
+            faces = tuple(
+                tuple(round(bg + light * (channel - bg)) for bg, channel in zip(theme.BG, color))
+                for light in _FACE_LIGHT for color in heat)
+            palette = strokes + tuple(theme.WATERFALL) + faces + (theme.BG,)
             self.fill_start = len(strokes) + 1
-            self.shadow_start = self.fill_start + len(theme.WATERFALL)
+            self.face_start = self.fill_start + len(theme.WATERFALL)
             self.raster = graphics.Raster(width // _SUBCOLS * cell_px[0],
                                           height // _SUBROWS * cell_px[1], palette)
 
@@ -257,9 +262,12 @@ class _Pixels:
         if fill:
             under = self.fill_start + (fraction * (len(theme.WATERFALL) - 1)).astype(np.uint8)
         elif fade < 1:
-            # A quiet wash separates the faces. Only the front encodes dB
-            # with the full waterfall palette.
-            under = self.shadow_start + ((.15 + .6 * fraction) * fade * _SHADOWS).astype(np.uint8)
+            # Height picks the heat colour, depth only dims it. A distant
+            # burst keeps the hue of a nearer one at the same dB level.
+            distance = min(1, (1 - fade) / _FADE)
+            ramp = round(distance * (len(_FACE_LIGHT) - 1))
+            under = (self.face_start + ramp * _FACE_LEVELS
+                     + np.rint(fraction * (_FACE_LEVELS - 1)).astype(np.uint8))
         stroke = max(1, self.stroke * .65) if not occlude else self.stroke
         inks = [color] if color else [tuple(round(c * fade) for c in ink) for ink in theme.TRACE_LUT]
         segments = []
@@ -365,6 +373,21 @@ def source_bin(length, fraction):
     return min(length - 1, int(fraction * length))
 
 
+def visible_history(history):
+    """Private, newest-first rows shared by auto range and the isometric plot."""
+    samples, _ = history.latest(_HISTORY_ROWS)
+    samples[~np.isfinite(samples)] = np.nan
+    return samples
+
+
+def _strongest_row(column):
+    """First finite maximum in newest-first order, before any grouping or clipping."""
+    finite = np.isfinite(column)
+    if not finite.any():
+        return None
+    return int(np.argmax(np.where(finite, column, -np.inf)))
+
+
 def cursor_history(history, fraction, now=None, rows=_HISTORY_ROWS):
     """Strongest finite level at a span fraction over the displayed history.
 
@@ -376,11 +399,14 @@ def cursor_history(history, fraction, now=None, rows=_HISTORY_ROWS):
     if count <= 0 or not (math.isfinite(fraction) and 0 <= fraction <= 1):
         return None
     column, _ = history.latest(count, source_bin(history.rows.shape[1], fraction))
-    finite = np.isfinite(column)
-    if not finite.any():
+    best = _strongest_row(column)
+    if best is None:
         return None
-    best = int(np.argmax(np.where(finite, column, -np.inf)))
     return float(column[best]), history.age_at(best, now)
+
+
+def _history_max(held):
+    return "history max %+.0f dB %s ago" % (held[0], age_text(held[1]))
 
 
 def heading(width, mode, data, f0, f1, cursor, digits, *, peak=None, reference=None, history=None, now=None):
@@ -388,11 +414,12 @@ def heading(width, mode, data, f0, f1, cursor, digits, *, peak=None, reference=N
     isometric = history is not None
     title = " ISOMETRIC | %s | V flat " % mode if isometric else " WATERFALL "
     if data is None or not len(data) or not (math.isfinite(f1 - f0) and f1 > f0):
-        return title, "", ""
+        return title, "", None
 
     frequency = fmt_mhz(cursor, max(1, digits))
     level = "outside"
-    hold = delta = compact = past = ""
+    hold = delta = compact = ""
+    held = None
     if f0 <= cursor <= f1:
         # A screen column can include a stronger neighbour. Read both
         # markers from the source bins even when they share that column.
@@ -415,8 +442,6 @@ def heading(width, mode, data, f0, f1, cursor, digits, *, peak=None, reference=N
                     compact = "%+.0fdB Δ%s %+ddB" % (data[i], offset.replace(" ", ""), change)
         if isometric:
             held = cursor_history(history, fraction, now)
-            if held is not None:
-                past = "history max %+.0f dB %s ago" % (held[0], age_text(held[1]))
 
     # The frequency already appears on the main bar. Preserve the level
     # and an active delta before repeating it or showing optional maxima.
@@ -426,18 +451,51 @@ def heading(width, mode, data, f0, f1, cursor, digits, *, peak=None, reference=N
         titles = (title, " ISOMETRIC | %s " % mode, " ISOMETRIC ") if delta else (title,)
     else:
         titles = (" WATERFALL  %g-%g MHz " % (f0, f1), title)
-    if past:
-        combined = full + "  " + past
+    if held is not None:
+        combined = full + "  " + _history_max(held)
         if len(title) + len(combined) + 2 <= width:
-            return title, combined, ""
+            return title, combined, None
     for text in (full, reading + delta, level + delta, compact, reading, level):
         if not text:
             continue
         for label in titles:
             # Each label already ends with a space. Keep the final cell free.
             if len(label) + len(text) + 1 <= width:
-                return label, text, past
-    return title, "", ""
+                return label, text, held
+    return title, "", None
+
+
+def _history_caption(width, newest, oldest, held):
+    """Keep both ends of the time range and only add a complete maximum."""
+    ages = "%.1f-%.1fs" % (newest, oldest)
+    caption = "history %s ago" % ages
+    if held is None:
+        return caption, ""
+    maximum = _history_max(held)
+    if len(caption) + len(maximum) + 2 <= width:
+        return caption, maximum
+    # At 40 columns the dB unit already sits on the left.
+    if len(ages) > 9:
+        ages = "%s-%s" % (age_text(newest), age_text(oldest))
+    compact = "history " + ages
+    maximum = "max %+.0f@%s" % (held[0], age_text(held[1]))
+    if len(compact) + len(maximum) < width:
+        return compact, maximum
+    return caption, ""
+
+
+def _cursor_strip(label, end, column, lo_db, span):
+    """One bar per original row, oldest first, using the plot's dB range."""
+    best = _strongest_row(column)
+    if best is None:
+        return
+    label(end - len(column) - len("cursor "), 0, "cursor", theme.LABEL)
+    for i, level in enumerate(_levels(column, lo_db, span)):
+        if math.isfinite(level):
+            bar = "▁▂▃▄▅▆▇█"[round(level * 7)]
+            label(end - 1 - i, 0, bar, theme.CURSOR if i == best else theme.CYAN, i == best)
+        else:
+            label(end - 1 - i, 0, "·", theme.DIM)
 
 
 def _levels(values, lo_db, span):
@@ -473,7 +531,7 @@ def _trace(pixels, values, left, baseline, width, lift, lo_db, span, *, fade=1.0
 
 def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
                    cursor_mhz=None, peak=None, markers=(), marks=(), frequency_digits=0, now=None,
-                   reference_mhz=None, caption_readout="", trigger_db=None):
+                   reference_mhz=None, caption_readout=None, trigger_db=None, samples=None):
     """Draw a live front trace and recent max-held acquisition rows behind it.
 
     History depth is row order, not a uniform time scale: each depth line of
@@ -500,7 +558,8 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
             if left < 0:
                 text, left = text[-left:], 0
             scr.put(x + left, y + top, text, color, theme.BG, bold, maxw=w - left)
-            hidden.update((col, top - 1) for col in range(left, min(w, left + len(text))))
+            if 1 <= top < h - 2:
+                hidden.update((col, top - 1) for col in range(left, min(w, left + len(text))))
 
     shift = min(22, max(3, w // 6))
     front = 6
@@ -537,7 +596,9 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
         if 0 < division < 1:
             pixels.guide(left, columns, division, depth_line)
 
-    count = min(history.count, _HISTORY_ROWS)
+    if samples is None:
+        samples = visible_history(history)
+    count = len(samples)
     # Keep ridge density tied to terminal rows, including on pixel terminals.
     # Max-hold contiguous acquisition groups: selecting individual rows loses
     # short bursts between ridges. Each group recedes to its oldest row's depth.
@@ -571,9 +632,6 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
                     right + shift * 2 * distance, baseline - depth * distance, theme.GRID)
     slice_levels = []
     if count:
-        # latest() copies the visible part of the ring, newest first.
-        samples, _ = history.latest(count)
-        samples[~np.isfinite(samples)] = np.nan
         ridges = np.fmax.reduceat(samples, edges[:-1], axis=0)
         for i in reversed(range(layers)):
             row = ridges[i]
@@ -656,29 +714,40 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
 
     label(0, 0, "dB", theme.LABEL)
     hi_row, lo_row = 1 + (baseline - lift) // _SUBROWS, h - 3
-    label(0, hi_row, db_label(hi_db))
-    label(0, lo_row, db_label(lo_db))
     mid_row = 1 + round(baseline - lift * 0.5) // _SUBROWS
+    ticks_db = {hi_row: hi_db, lo_row: lo_db}
     if hi_row < mid_row < lo_row:
-        label(0, mid_row, db_label((lo_db + hi_db) / 2))
+        ticks_db[mid_row] = (lo_db + hi_db) / 2
     if trigger_y is not None:
-        label(0, 1 + round(trigger_y) // _SUBROWS, "%+4d ▶" % trigger_db, theme.YELLOW, True)
+        trigger_row = 1 + round(trigger_y) // _SUBROWS
+        ticks_db.pop(trigger_row, None)
+        label(0, trigger_row, "%+4d ▶" % trigger_db, theme.YELLOW, True)
+    for row, level in ticks_db.items():
+        label(0, row, db_label(level))
     if count:
-        newest = history.age_at(0, now)
-        oldest = history.age_at(count - 1, now)
-        caption = "history %.1f-%.1fs ago" % (newest, oldest)
+        end = w - 1
+        caption, maximum = _history_caption(end - front, history.age_at(0, now),
+                                            history.age_at(count - 1, now), caption_readout)
+        if maximum:
+            end -= len(maximum)
+            label(end, 0, maximum, theme.VALUE)
+        if count > layers:
+            grouping = "  %d rows → %d ridges" % (count, layers)
+            space = end - front - len(caption) - 2
+            strip = len("cursor ") + count
+            # Keep all 64 bars at 124 columns as the ages grow on pause.
+            if fraction is not None and not maximum and len(grouping) + strip > space:
+                short = "  %d→%d ridges" % (count, layers)
+                if len(short) + strip <= space:
+                    grouping = short
+            if len(grouping) <= space:
+                caption += grouping
+            if fraction is not None and not maximum and len(grouping) + strip <= space:
+                column = samples[:, source_bin(samples.shape[1], fraction)]
+                _cursor_strip(label, end, column, lo_db, span)
+        label(front, 0, caption, theme.CYAN)
     else:
-        caption = "history: waiting"
-    # Keep both ends of the time range and only add a complete reading.
-    end = w - 1
-    if caption_readout and front + len(caption) + 2 + len(caption_readout) <= end:
-        end -= len(caption_readout)
-        label(end, 0, caption_readout, theme.VALUE)
-    if count > layers:
-        grouping = "  %d rows → %d ridges" % (count, layers)
-        if front + len(caption) + len(grouping) + 2 <= end:
-            caption += grouping
-    label(front, 0, caption, theme.CYAN)
+        label(front, 0, "history: waiting", theme.CYAN)
     for _, top, text, column in age_labels:
         label(column, top, text, theme.DIM)
 

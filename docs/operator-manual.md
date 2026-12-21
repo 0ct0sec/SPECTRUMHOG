@@ -1383,15 +1383,18 @@ Press uppercase `V` to switch views. Tuning, acquisition and audio keep
 running. Frequency runs across the front axis and level rises vertically.
 Diamonds mark detected signals where no label sits. The filled front ridge
 uses the waterfall colour scale. Its outline stays visible where the
-thinner peak-hold line meets it.
+thinner peak-hold line meets it. In Sixel, the older ridges use dimmer
+shades of the same colours. Press `z` to fit the loudest burst still on
+the plot, even with peak hold off. The noise floor follows the front trace.
+Manual range settings can still clip the tops.
 
 **Follow one frequency.** In Sixel, the solid dot marks the cursor reading
 on the front trace. Follow the line back to the ring for the strongest
 reading at that frequency in the displayed history. Read its level and age
 beside `history max` in the title or, when space is tight, beside the
-history ages. At 40 columns the ages take priority. The cursor follows
-one source bin even if a louder neighbour shares its screen column.
-Missing readings break the line.
+history ages. At 40 columns, `max -3@7.4s` means −3 dB at the cursor
+7.4 seconds ago. The cursor follows one source bin even if a louder
+neighbour shares its screen column. Missing readings break the line.
 
 **Read the right edge.** Older ridges fade into the distance. The caption
 gives the newest and oldest ages. If you see `64 rows → 10 ridges`, each
@@ -1399,6 +1402,14 @@ ridge keeps the strongest reading in each bin across a group of consecutive
 waterfall rows. A brief burst can survive the squeeze. The tick beside a
 ridge gives the age of its oldest row. The ring marks the group containing
 the maximum, so use `history max` for the age of the actual reading.
+
+**Count the rows.** On a wide screen, look beside `cursor` when several
+rows share a ridge. The strip shows one bar per original row, oldest on
+the left and newest on the right. Bar height uses the plot's dB range.
+The highlighted bar marks the maximum. Ties go to the newest row.
+A dot means no reading. The strip appears only when all the bars fit.
+One tall bar tells you which row caught the burst. The burst itself
+could have been shorter than that row.
 
 Depth follows row order. Ages advance while paused without adding samples.
 Resizing preserves the original bins and acquisition times, including
@@ -4706,6 +4717,18 @@ follow the solid cursor dot back to the ring. At 80×24 check that
 in LIVE and check that its dashed line stays on the front plane.
 Open the menu and press Esc. The menu should close even during a slow
 redraw. F10 exits. The theme tests cover saving and restarting separately.
+
+To check a short burst without a radio, run this fixture in Foot.
+
+```sh
+SPECTRUMHOG_SIXEL=1 .venv/bin/python tools/ui_audit.py --show aio/LIVE+iso-burst --hold 10
+```
+
+At 124×27 look for 64 bars above ten ridges. The cursor at 98 MHz
+reads −64 dB now. Follow it back to the ring at −3 dB about 7.4 seconds
+ago. Only one bar reaches that height. With peak hold off, the automatic
+ceiling should still clear the burst. At 40×12 check the short maximum
+beside the ages. Repeat with `SPECTRUMHOG_SIXEL=0` for the text view.
 
 ### LIVE trigger and frozen trace checks
 

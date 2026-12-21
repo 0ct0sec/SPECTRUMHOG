@@ -141,10 +141,19 @@ class RasterTests(unittest.TestCase):
 
     def test_many_strokes_at_one_pixel_keep_their_order_across_batches(self):
         actual, expected = self.canvas(), self.canvas()
-        segments = [(8, 8, 9 + i % 4, 8, theme.LIME if i % 3 else theme.PINK) for i in range(205)]
+        segments = [(8, 8, 9 + i % 4, 8, theme.LIME if i % 3 else theme.PINK) for i in range(305)]
         for segment in segments:
             expected.line(*segment)
         actual.lines(segments)
+        np.testing.assert_array_equal(actual.levels, expected.levels)
+
+    def test_steep_ridges_split_at_the_pixel_budget_without_changing_joins(self):
+        actual, expected = self.canvas(300, 128), self.canvas(300, 128)
+        segments = [(i, 1, i + 1, 126, theme.PINK if i % 2 else theme.LIME) for i in range(256)]
+        for segment in segments:
+            expected.line(*segment)
+        with patch.object(actual, "line", side_effect=AssertionError("lost batching")):
+            actual.lines(segments)
         np.testing.assert_array_equal(actual.levels, expected.levels)
 
     def test_dot_and_clear_clip_without_wrapping_negative_slices(self):

@@ -70,6 +70,34 @@ class RecorderTests(unittest.TestCase):
 
 
 class ScenarioTests(unittest.TestCase):
+    def test_isometric_trigger_owns_its_db_label_row(self):
+        reviews = [item for item in ui_audit.scenarios() if item.tag == "review-iso"]
+        self.assertTrue(reviews)
+        recorder = ui_audit.run(reviews, ((40, 12), (80, 24), (124, 27)))
+        self.assertFalse(recorder.events)
+
+    def test_isometric_burst_fits_above_the_live_peak_without_peak_hold(self):
+        scenarios = {ui_audit.scenario_name(item): item for item in ui_audit.scenarios()}
+        fixture = scenarios["aio/LIVE+iso-burst"]
+        app = ui_audit.make(fixture.kind, (124, 27))
+        self.addCleanup(app.scr.out.close)
+        app.draw()
+        for step in fixture.steps:
+            ui_audit.apply_step(app, step)
+        app.draw()
+        self.assertFalse(app.state.peak_hold)
+        self.assertGreater(app.hi_db, -3)
+        self.assertLess(app.state.live.max(), -20)
+        self.assertIn("history max -3 dB", app.scr.dump_text())
+        caption = app.scr.dump_text().splitlines()[3]
+        self.assertIn("64 rows → 10 ridges", caption)
+        self.assertEqual(len(caption.split("cursor ")[1].strip(" ║")), 64)
+        app.state.paused = True
+        app.wf.times -= 60
+        app.draw()
+        self.assertIn("64→10 ridges", app.scr.dump_text())
+        self.assertIn("cursor ", app.scr.dump_text())
+
     def test_receiver_map_keeps_the_crowded_layout_fixture(self):
         app = ui_audit.make("aio/ADSB/rx", (100, 27))
         self.addCleanup(app.scr.out.close)

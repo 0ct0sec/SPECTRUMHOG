@@ -215,6 +215,49 @@ class SpectrumViewTests(unittest.TestCase):
                 self.assertFalse(ink[:, 65].any())
                 self.assertTrue(ink[:, 64].any() and ink[:, 66].any())
 
+    def test_native_history_faces_follow_level_and_dim_with_depth_in_every_theme(self):
+        self.addCleanup(theme.apply, theme.current)
+        for name in theme.NAMES:
+            with self.subTest(theme=name):
+                theme.apply(name)
+                faces = []
+                for fade in (.95, .7, .42):
+                    pixels = _Pixels(12, 12, (10, 22))
+                    _trace(pixels, [0.] * 12, 0, 11, 12, 10, -70, 70, fade=fade)
+                    raster = pixels.raster
+                    self.assertLessEqual(len(raster.palette), 255)
+                    hot, cool = (raster.palette[raster.levels[y, 20] - 1] for y in (16, 77))
+                    self.assertGreater(sum(hot), sum(cool))
+                    faces.append(sum(hot))
+                self.assertGreater(faces[0], faces[1])
+                self.assertGreater(faces[1], faces[2])
+
+    def test_cursor_strip_shows_every_row_gaps_and_newest_tied_peak_before_clipping(self):
+        history = Waterfall(1024, depth=65)
+        values = np.full(1024, -70.)
+        for i in range(-3, 64):
+            row = values.copy()
+            row[512] = {-1: 0., 1: -3., 12: np.nan, 13: np.inf, 30: -3., 31: -8.}.get(i, -70.)
+            row[513] = -1.  # adjacent in the same character column
+            history.push(row, timestamp=100 + i * .2)
+        for native in (False, True):
+            screen = self.screen(124, 27)
+            screen.sixel, screen.cell_px = native, (10, 22)
+            draw_isometric(screen, 1, 3, 122, 18, values, history, -70, -10, 99, 101,
+                           cursor_mhz=100, now=113)
+            caption = screen.dump_text().splitlines()[3]
+            start = caption.index("cursor ") + len("cursor ")
+            strip = screen.cells[3][start:start + 64]
+            self.assertEqual("".join(cell[0] for cell in strip),
+                             "▁█" + "▁" * 10 + "··" + "▁" * 16 + "██" + "▁" * 32)
+            self.assertEqual([i for i, cell in enumerate(strip) if cell[1] == theme.CURSOR], [30])
+            self.assertIn("64 rows → 9 ridges", caption)
+        for cursor, width in ((98, 124), (100, 80)):
+            screen = self.screen(width, 24)
+            draw_isometric(screen, 1, 1, width - 2, 19, values, history, -70, 0, 99, 101,
+                           cursor_mhz=cursor, now=113)
+            self.assertNotIn("cursor", screen.dump_text())
+
     def test_refused_sixel_repositions_guides_at_text_resolution(self):
         history = self.history()
         values = history.row_at(0)

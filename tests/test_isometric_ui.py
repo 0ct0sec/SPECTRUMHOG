@@ -108,6 +108,40 @@ class IsometricUITests(unittest.TestCase):
         app.draw()
         self.assertEqual(app.wf.count, 0)
 
+    def test_auto_range_includes_only_visible_ridges_without_peak_hold(self):
+        app = self.app()
+        app.state.peak_hold = False
+        self.acquire(app, 100)
+        app.state.paused = True
+        app.wf.clear()
+        row = np.full(app.state.nfft, -65.)
+        row[12:15] = np.nan, np.inf, -np.inf
+        for i in range(65):
+            # The loudest row has just fallen off the back. The next one
+            # holds a single burst well away from the cursor.
+            row[42] = {0: 0., 1: -3.}.get(i, -65.)
+            app.wf.push(row, timestamp=100 + i * .2)
+        app.handle_key("z")
+        app.draw()
+        self.assertEqual(app.hi_db, -12)  # flat view, live peak at -20
+        app.handle_key("V")
+        app.draw()
+        self.assertEqual(app.hi_db, 5)
+        self.assertEqual(app.lo_db, -71)
+        self.assertIn("-20.00 dBFS", app.scr.dump_text())
+        self.assertIn("history max -65 dB", app.scr.dump_text())
+
+        app.handle_key("{")
+        app.handle_key("{")
+        app.draw()
+        self.assertEqual(app.hi_db, -5)  # manual clipping is intentional
+        app.handle_key("z")
+        app.draw()
+        self.assertEqual(app.hi_db, 5)
+        app.wf.push(row, timestamp=113)
+        app.draw()
+        self.assertEqual(app.hi_db, -12)
+
     def test_front_axis_tunes_without_treating_shifted_history_as_current_frequency(self):
         app = self.app()
         self.acquire(app, 100)
@@ -224,12 +258,12 @@ class IsometricUITests(unittest.TestCase):
                     if reference is not None:
                         self.assertIn("Δ +200 kHz +0 dB", header)
                     self.assertNotIn("history max", header)
-                    self.assertIn("history 0.5-1.0s ago", caption)
                     if size[0] >= 60:
+                        self.assertIn("history 0.5-1.0s ago", caption)
                         self.assertIn("98 MHz -65 dB  pk -30", header)
                         self.assertTrue(caption.endswith(maximum + " ║"), caption)
                     else:
-                        self.assertEqual(caption.strip("║ "), "dB    history 0.5-1.0s ago")
+                        self.assertEqual(caption.strip("║ "), "dB    history 0.5-1.0s   max -30@1.0s")
         # Clearing history clears the readout; the live level remains.
         app.scr.resize((124, 27))
         app.handle_key("x")
@@ -237,6 +271,18 @@ class IsometricUITests(unittest.TestCase):
         with patch("hog.app.time.monotonic", return_value=101):
             app.draw()
         self.assertNotIn("history max", app.scr.dump_text())
+
+    def test_compact_maximum_keeps_both_ages_during_a_long_pause(self):
+        app = self.app(size=(40, 12))
+        app.handle_key("V")
+        self.acquire(app, 100, -102)
+        self.acquire(app, 112.6, -105)
+        app.state.paused = True
+        with patch("hog.app.time.monotonic", return_value=220):
+            app.draw()
+        line = app.scr.dump_text().splitlines()[3]
+        self.assertIn("history 1.8m-2.0m", line)
+        self.assertTrue(line.endswith("max -102@2.0m ║"), line)
 
     def test_detected_signals_mark_the_isometric_axis(self):
         app = self.app()

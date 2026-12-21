@@ -4,11 +4,12 @@ set -euo pipefail
 umask 022
 
 usage() {
-    echo "Usage: $0 [--install]"
+    echo "Usage: $0 [--install | --source]"
+    echo "Use --source to export an unsigned Debian source package for review."
     echo "Build the Debian host package in dist/. With --install, ask APT to install this build."
 }
 case "$#:${1-}" in
-    0:|1:--install) ;;
+    0:|1:--install|1:--source) ;;
     1:-h|1:--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
 esac
@@ -19,33 +20,28 @@ export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}"
 mkdir -p dist
 work=$(mktemp -d dist/.spectrumhog.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
-root="$work/root"
-app="$root/usr/share/spectrumhog"
-docs="$root/usr/share/doc/spectrumhog"
+# Export tracked working files only. Both builders start with the same host
+# tree, without .git, firmware, local environments or receiver captures.
+mkdir "$work/host"
+git ls-files -z -- hog README.md LICENSE NOTICE licenses requirements.txt \
+    docs/operator-manual.md 'docs/warhog-*.png' docs/logo.svg docs/cover.svg \
+    'wiki/*.md' firmware/NOTICE firmware/NOTICE.espsoup tools/check_guides.py \
+    packaging/debian/{stage,__main__.py,spectrumhog,spectrumhog.desktop} \
+    tests/fixtures/logo-source.png tools/{make_logo.py,import_sarge.py,sample_sarge.cpp} \
+    badger/{icon-spectrumhog.png,spectrumhog.py} |
+    tar --no-recursion --null -T - -cf - | tar -xf - -C "$work/host"
+if [[ ${1-} == --source ]]; then
+    bash packaging/debian/build-source "$work"
+    exit
+fi
 
-# Keep relative paths for runtime assets and links in the offline manual.
-install_tracked() {
-    local destination=$1
-    shift
-    git ls-files -z -- "$@" | while IFS= read -r -d '' file; do
-        install -Dm644 "$file" "$destination/$file"
-    done
-}
-install_tracked "$app" hog
-install_tracked "$docs" README.md LICENSE licenses docs/operator-manual.md \
-    'docs/warhog-*.png' docs/logo.svg docs/cover.svg 'wiki/*.md' \
-    firmware/NOTICE firmware/NOTICE.espsoup
-install -Dm644 packaging/debian/__main__.py "$app/__main__.py"
-install -Dm644 requirements.txt "$app/requirements.txt"
-install -Dm755 packaging/debian/spectrumhog "$root/usr/bin/spectrumhog"
-install -Dm644 packaging/debian/spectrumhog.desktop "$root/usr/share/applications/spectrumhog.desktop"
-install -d "$root/usr/share/pixmaps"
-ln -s ../spectrumhog/hog/data/logo.png "$root/usr/share/pixmaps/spectrumhog.png"
-install -Dm644 NOTICE "$docs/copyright"
-ln -s copyright "$docs/NOTICE"
-ln -s ../../spectrumhog/hog "$docs/hog"
-# Catch assets or link targets that exist only in the checkout.
-python3 -B tools/check_guides.py "$docs"
+root="$work/root"
+docs="$root/usr/share/doc/spectrumhog"
+(cd "$work/host" && bash packaging/debian/stage ../root)
+install -Dm644 packaging/debian/copyright "$docs/copyright"
+gzip -9n < packaging/debian/changelog > "$docs/changelog.Debian.gz"
+install -d "$root/usr/share/man/man1"
+gzip -9n < packaging/debian/spectrumhog.1 > "$root/usr/share/man/man1/spectrumhog.1.gz"
 install -Dm644 packaging/debian/control "$root/DEBIAN/control"
 (
     cd "$root"

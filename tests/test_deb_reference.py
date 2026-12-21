@@ -25,7 +25,8 @@ class DebianBuildTests(unittest.TestCase):
         for name in ("build_deb.sh", "check_guides.py"):
             shutil.copy(ROOT / "tools" / name, self.root / "tools")
         shutil.copytree(ROOT / "packaging/debian", self.root / "packaging/debian")
-        for name in ("NOTICE", "requirements.txt", "README.md", "docs/operator-manual.md", "hog/data/logo.png"):
+        for name in ("LICENSE", "NOTICE", "requirements.txt", "README.md",
+                     "docs/operator-manual.md", "hog/data/logo.png"):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
@@ -60,6 +61,39 @@ class DebianBuildTests(unittest.TestCase):
         self.assertEqual(self.called.read_text().split(),
                          ["--no-remove", "install", "--reinstall", "./dist/" + package.name])
         self.assertIn("spectrumhog --demo", result.stdout)
+
+    def test_launcher_ignores_relative_data_paths_and_preserves_arguments(self):
+        launcher = self.root / "packaging/debian/spectrumhog"
+        for folder in (".local/share", "custom data", "relative"):
+            python = self.root / folder / "spectrumhog/venv/bin/python"
+            python.parent.mkdir(parents=True)
+            python.write_text('#!/bin/sh\nprintf "%s\\n" "$0" "$@"\n')
+            python.chmod(0o755)
+        args = ["--dump", "frame with spaces.txt"]
+        for data in ("", "relative", str(self.root / "custom data")):
+            with self.subTest(data=data):
+                result = subprocess.run(["sh", launcher, *args], cwd=self.root, text=True, check=True,
+                                        capture_output=True, env=dict(self.env, HOME=str(self.root), XDG_DATA_HOME=data))
+                base = Path(data) if Path(data).is_absolute() else self.root / ".local/share"
+                self.assertEqual(result.stdout.splitlines(),
+                                 [str(base / "spectrumhog/venv/bin/python"), "-B", "/usr/share/spectrumhog", *args])
+
+    @unittest.skipUnless(shutil.which("dpkg-source"), "requires dpkg-dev")
+    def test_source_package_stages_offline_without_git_or_private_files(self):
+        (self.root / "hog/private.py").touch()
+        (self.root / "captures").mkdir()
+        (self.root / "captures/demo.iq").touch()
+        result = self.build("--source")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.called.exists())
+        dsc, = (self.root / "dist").glob("*.dsc")
+        tree = self.root.parent / "unpacked"
+        subprocess.run(["dpkg-source", "-x", dsc, tree], check=True, capture_output=True)
+        for path in (".git", "captures", "hog/private.py"):
+            self.assertFalse((tree / path).exists(), path)
+        self.assertTrue(os.access(tree / "debian/rules", os.X_OK))
+        subprocess.run(["bash", "packaging/debian/stage", "stage"], cwd=tree, check=True)
+        self.assertTrue((tree / "stage/usr/share/pixmaps/spectrumhog.png").is_file())
 
     def test_bad_arguments_or_broken_guides_stop_before_apt(self):
         for args in (("--instal",), ("--install", "extra")):

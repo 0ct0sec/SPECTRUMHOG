@@ -1,0 +1,26 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Run in the exported host tree, either from Git or from dpkg-source.
+set -euo pipefail
+shopt -s nullglob
+root=${1:?missing package root}
+app="$root/usr/share/spectrumhog"
+docs="$root/usr/share/doc/spectrumhog"
+
+for file in hog/*.py hog/data/*.{py,json,png,gz,npz} hog/data/aircraft-audio/*.wav; do
+    install -Dm644 "$file" "$app/$file"
+done
+install -Dm644 packaging/debian/__main__.py "$app/__main__.py"
+install -Dm644 requirements.txt "$app/requirements.txt"
+install -Dm755 packaging/debian/spectrumhog "$root/usr/bin/spectrumhog"
+install -Dm644 packaging/debian/spectrumhog.desktop "$root/usr/share/applications/spectrumhog.desktop"
+install -d "$root/usr/share/pixmaps"
+ln -s ../spectrumhog/hog/data/logo.png "$root/usr/share/pixmaps/spectrumhog.png"
+
+for file in README.md NOTICE LICENSE licenses/*.txt docs/*.md docs/*.svg docs/warhog-*.png wiki/*.md firmware/NOTICE*; do
+    install -Dm644 "$file" "$docs/$file"
+done
+ln -s ../../spectrumhog/hog "$docs/hog"
+python3 -B tools/check_guides.py "$docs"
+# Debian supplies the full GPL text. Keep the offline guides' relative links.
+ln -sf ../../common-licenses/GPL-3 "$docs/LICENSE"

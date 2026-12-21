@@ -16,7 +16,9 @@ class PublicGuideTests(unittest.TestCase):
 
         control = (ROOT / "packaging/debian/control").read_text(encoding="utf-8")
         version = re.search(r"^Version: (\S+)$", control, re.M).group(1)
-        self.assertEqual(version.split("-")[0], VERSION)
+        self.assertRegex(version, rf"^{re.escape(VERSION)}(?:\+git\d{{8}})?-\d+$")
+        changelog = (ROOT / "packaging/debian/changelog").read_text(encoding="utf-8")
+        self.assertTrue(changelog.startswith(f"spectrumhog ({version}) "))
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         manual = (ROOT / "docs/operator-manual.md").read_text(encoding="utf-8")
         # A local Debian revision can be newer than the published download.

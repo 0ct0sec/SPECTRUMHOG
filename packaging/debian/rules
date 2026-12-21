@@ -1,0 +1,21 @@
+#!/usr/bin/make -f
+# SPDX-License-Identifier: GPL-3.0-or-later
+%:
+	dh $@
+
+override_dh_auto_test:
+ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
+	desktop-file-validate packaging/debian/spectrumhog.desktop
+	python3 -B -m hog --demo --frames 12 --size 124x27 --dump debian/frame.txt
+	awk 'END { exit NR != 27 }' debian/frame.txt
+	rm debian/frame.txt
+endif
+
+override_dh_auto_install:
+	bash packaging/debian/stage debian/spectrumhog
+
+override_dh_installman:
+	dh_installman debian/spectrumhog.1
+
+override_dh_compress:
+	dh_compress -X.md -XNOTICE -X.txt

@@ -1,0 +1,97 @@
+.TH SPECTRUMHOG 1 "2026-12-21" "SPECTRUMHOG 0.2.0" "User Commands"
+.SH NAME
+spectrumhog \- terminal spectrum analyser and radio receiver
+.SH SYNOPSIS
+.B spectrumhog
+.RB [ \-\-demo ]
+.RB [ \-\-radio " \fIreceiver\fP" ]
+.RI [ options ]
+.br
+.B spectrumhog \-\-keys
+.I receiver
+.br
+.B spectrumhog
+.RB { \-\-list\-devices " | " \-\-list\-wifi " | " \-\-help " | " \-\-version }
+.SH DESCRIPTION
+.B spectrumhog
+displays spectrum traces and waterfalls on the ClockworkPi uConsole
+and other Linux systems.
+Run it in a terminal or use
+.B \-\-frames
+for a fixed number of frames.
+Press F1 for help, F3 to switch between available receivers and F10 to quit.
+.SH OPTIONS
+.TP
+.B \-\-demo
+Simulate an ESP32-C5 receiver without radio hardware.
+.TP
+.BI \-\-radio " receiver"
+Select the initial receiver.
+The default,
+.BR auto ,
+tries AIO v2 RTL-SDR
+.RB ( aiov2 ),
+ESP32-C5
+.RB ( c5 )
+and Wi-Fi
+.RB ( ac1200 )
+in that order.
+.TP
+.BI \-\-mode " mode"
+Choose a starting view.
+The default is PANO for a panorama, LIVE when tuning a frequency,
+or WIFI on AC1200.
+The AIO v2 also supports FM broadcast reception.
+.TP
+.BI \-\-frequency " MHz"
+Set the tuning frequency in MHz.
+.TP
+.BI \-\-frames " N"
+Draw a positive number of frames without a terminal, then exit.
+.TP
+.BI \-\-size " WIDTHxHEIGHT"
+Set the headless display size in columns and rows.
+The minimum is 40x12.
+.TP
+.BI \-\-dump " file"
+Write the last frame to a text file on exit.
+.TP
+.BI \-\-keys " receiver"
+Print a Markdown keyboard reference and exit.
+Choose c5, aiov2, aiov2\-wifi, ac1200 or mediatek.
+.TP
+.B \-\-list\-devices
+List RTL-SDR USB indices and serial numbers, then exit.
+.TP
+.B \-\-list\-wifi
+List AC1200 interfaces, drivers and USB IDs, then exit.
+.TP
+.BR \-h ", " \-\-help
+Show all options and the paths to the installed guides, then exit.
+.TP
+.B \-\-version
+Print the host version and exit.
+.SH EXAMPLES
+Save a demo frame in the current directory without opening a receiver.
+.PP
+.EX
+spectrumhog \-\-demo \-\-frames 12 \-\-size 124x27 \-\-dump frame.txt
+.EE
+.PP
+Listen to 101.6 MHz with an AIO v2 receiver.
+.PP
+.EX
+spectrumhog \-\-radio aiov2 \-\-mode FM \-\-frequency 101.6
+.EE
+.SH FILES
+.TP
+.I $XDG_CONFIG_HOME/spectrumhog/
+Per-user settings, including the saved theme and receiver preferences.
+The default is
+.IR ~/.config/spectrumhog/ .
+.TP
+.I /usr/share/doc/spectrumhog/wiki/Home.md
+Field guide for a first session.
+.TP
+.I /usr/share/doc/spectrumhog/docs/operator\-manual.md
+Receiver setup, optional decoders and operating procedures.

@@ -83,8 +83,8 @@ To build for another machine, omit `--install`. Copy the resulting
 containing those two files on the destination, run
 
 ```sh
-sha256sum -c spectrumhog_0.2.0-3_all.deb.sha256 &&
-    sudo apt install ./spectrumhog_0.2.0-3_all.deb
+sha256sum -c spectrumhog_0.2.0+git20261221-1_all.deb.sha256 &&
+    sudo apt install ./spectrumhog_0.2.0+git20261221-1_all.deb
 ```
 
 **Which copy is running?** Press `F4` for the host version. Both builds
@@ -95,7 +95,8 @@ bit on the receipt. Run `dpkg-query -W spectrumhog` to see the revision.
 | --- | --- |
 | `0.2.0-1` | Published release. Use its bundled manual and `spectrumhog --keys c5` or `spectrumhog --keys aiov2` for its controls. |
 | `0.2.0-2` and later | `spectrumhog --version` works without a receiver. `spectrumhog --help` lists both offline guides. |
-| `0.2.0-3` | This checkout, including DATA, aircraft Scan all, Kraków presets and Sgt. Warhog. Desktops that show launcher actions also offer **Try the demo without a receiver**. |
+| `0.2.0-3` | DATA, aircraft Scan all, Kraków presets and Sgt. Warhog. Desktops that show launcher actions also offer **Try the demo without a receiver**. |
+| `0.2.0+git20261221-1` | This checkout adds selectable aircraft scans, shared Sgt. Warhog settings and `man spectrumhog`. |
 
 Run `spectrumhog` in a terminal from any directory. The menu entry
 opens a terminal and starts automatic receiver selection. A per-user
@@ -113,6 +114,29 @@ wrapper you rely on. The package leaves your radio power policy alone.
 
 The package installs the host. Use a checkout to build aircraft helpers
 or the TETRA decoder, flash the C5, provision a Badger or run `tools/`.
+
+#### Rebuild from a Debian source package
+
+For review, run `./tools/build_deb.sh --source` in the checkout with
+`dpkg-dev` and `xz-utils` installed. It exports tracked host files,
+including edits in the working tree. Copy the unsigned `.dsc`, its
+`.orig.tar.xz` and its `.debian.tar.xz` from `dist/` to an empty directory.
+Use a trusted source. The checksums in an unsigned file cannot tell you
+who built it.
+
+On a clean Debian build system install `build-essential`, `debhelper`,
+`dh-python`, `desktop-file-utils`, `python3-numpy` and `python3-serial`.
+From the directory with the three files, run as a regular user
+
+```sh
+dpkg-source -x spectrumhog_0.2.0+git20261221-1.dsc source
+cd source
+dpkg-buildpackage -us -uc -b
+```
+
+The rebuild runs the demo, checks the desktop entry and offline guides
+and writes the binary package one directory up. It needs no Git checkout,
+network connection or receiver. The source package is marked `UNRELEASED`.
 
 #### Upgrade or remove
 
@@ -135,7 +159,11 @@ uses this environment on the next start. No shell activation is needed.
 
 ```sh
 sudo apt install python3-venv python3-pil python3-dbus
-hog_venv="${XDG_DATA_HOME:-$HOME/.local/share}/spectrumhog/venv"
+case ${XDG_DATA_HOME-} in
+    /*) data=$XDG_DATA_HOME ;;
+    *)  data=$HOME/.local/share ;;
+esac
+hog_venv="$data/spectrumhog/venv"
 /usr/bin/python3 -m venv --system-site-packages "$hog_venv"
 "$hog_venv/bin/python" -m pip install -r /usr/share/spectrumhog/requirements.txt
 "$hog_venv/bin/python" -m pip check

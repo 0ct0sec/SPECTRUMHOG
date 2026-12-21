@@ -40,7 +40,7 @@ On **Debian 12 or later**, pick one route. Each installs the host,
 a terminal command, a menu entry and the offline guides. Firmware and
 [optional decoders](docs/operator-manual.md#receiver-dependencies) are separate.
 
-**This Git checkout · 0.2.0-3**
+**This Git checkout · 0.2.0+git20261221-1**
 
 For DATA, Kraków presets, aircraft **Scan all** and Sgt. Warhog, open
 **Install SPECTRUMHOG** (`Install.desktop`) in a trusted

@@ -1,0 +1,5 @@
+Test-Command: spectrumhog --version && spectrumhog --keys c5 >/dev/null &&
+ spectrumhog --demo --frames 12 --size 124x27 --dump "$AUTOPKGTEST_TMP/frame" &&
+ awk 'END { exit NR != 27 }' "$AUTOPKGTEST_TMP/frame"
+Depends: @
+Restrictions: superficial

@@ -1,7 +1,12 @@
 #!/bin/sh
-# Use the optional receiver dependencies when the operator has installed them.
-python="${XDG_DATA_HOME:-$HOME/.local/share}/spectrumhog/venv/bin/python"
-if [ ! -x "$python" ]; then
-    python=/usr/bin/python3
+# Use only absolute paths for an optional per-user Python environment.
+python=/usr/bin/python3
+data=${XDG_DATA_HOME-}
+case $data in
+    /*) ;;
+    *)  data=${HOME:+$HOME/.local/share} ;;
+esac
+if [ "${data#/}" != "$data" ] && [ -x "$data/spectrumhog/venv/bin/python" ]; then
+    python=$data/spectrumhog/venv/bin/python
 fi
 exec "$python" -B /usr/share/spectrumhog "$@"

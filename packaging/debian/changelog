@@ -1,0 +1,8 @@
+spectrumhog (0.2.0+git20261221-1) UNRELEASED; urgency=medium
+
+  * Package the host snapshot with selectable aircraft scans and shared
+    Sgt. Warhog settings.
+  * Add a manual page, copyright information and an offline source build.
+  * Ignore relative data directories when selecting the Python environment.
+
+ -- 0ct0 <0ct0sec@users.noreply.github.com>  Mon, 21 Dec 2026 10:00:00 +0100

@@ -1,13 +1,14 @@
 Package: spectrumhog
-Version: 0.2.0-3
+Version: 0.2.0+git20261221-1
 Architecture: all
 Section: hamradio
 Priority: optional
 Maintainer: 0ct0 <0ct0sec@users.noreply.github.com>
+Homepage: https://github.com/0ct0sec/SPECTRUMHOG
 Depends: python3 (>= 3.11), python3-numpy, python3-serial
 Recommends: alsa-utils, iproute2, iw, librtlsdr0, python3-dbus, python3-pil
-Suggests: gpsd, python3-venv, rtl-433, tcpdump | wireshark-common
-Description: Terminal spectrum analyser and radio receiver for the uConsole
+Suggests: gpsd, ieee-data, python3-venv, rtl-433, tcpdump | wireshark-common
+Description: terminal spectrum analyser and radio receiver for the uConsole
  Survey the spectrum with an ESP32-C5, an AIO v2 RTL-SDR or an AC1200
  Wi-Fi adapter. The terminal interface includes waterfalls, broadcast
  audio and receiver diagnostics. A synthetic receiver provides an

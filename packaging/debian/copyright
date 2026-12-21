@@ -1,0 +1,153 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: SPECTRUMHOG
+Upstream-Contact: https://github.com/0ct0sec/SPECTRUMHOG/issues
+Source: https://github.com/0ct0sec/SPECTRUMHOG
+Comment: This package covers the host application and its documentation.
+ The upstream NOTICE also describes separately built firmware, aircraft
+ decoders and TETRA tools. The host package includes no such binaries,
+ third-party decoder trees or ETSI speech codec.
+
+Files: *
+Copyright: 2026 0ct0 <0ct0sec@users.noreply.github.com>
+License: GPL-3
+Comment: The project README, operator manual and NOTICE specify version 3.
+ The following entries identify files with more specific terms.
+
+Files: hog/*.py tools/*.py tools/sample_sarge.cpp badger/spectrumhog.py
+       packaging/debian/__main__.py packaging/debian/stage debian/rules
+Copyright: 2026 0ct0 <0ct0sec@users.noreply.github.com>
+License: GPL-3+
+Comment: The source headers specify GPL-3.0-or-later.
+
+Files: hog/aircraft_sources.py
+Copyright: 2026 0ct0 <0ct0sec@users.noreply.github.com>
+           2015 Oliver Jowett
+License: GPL-3+ and GPL-2+
+Comment: The UAT state-vector and identification fields follow dump978
+ (uat_decode.c, GPL-2.0-or-later) at https://github.com/mutability/dump978.
+
+Files: hog/badge_font.py
+Copyright: 2021 Pimoroni Ltd
+License: Expat
+Comment: The bitmap6 and bitmap8 fonts come from libraries/bitmap_fonts
+ in https://github.com/pimoroni/pimoroni-pico.
+
+Files: hog/sarge.py hog/sarge_dialogue.py
+Copyright: 2026 0ct0
+License: GPL-3+ and Expat
+Comment: The care model, speech timing and some lines of dialogue adapt
+ MIT-licensed material from SGT. WARHOG.
+
+Files: hog/data/sarge.npz
+Copyright: 2026 0ct0 (SGT. WARHOG)
+           2025 0ct0 (M5PORKCHOP)
+           2012 Adafruit Industries. All rights reserved.
+License: Expat and BSD-2-clause
+Comment: tools/import_sarge.py and tools/sample_sarge.cpp sample the
+ SGT. WARHOG renderer at commit ef7dc21c50fb00749de50939baf09f568737d6e5
+ of https://github.com/0ct0sec/SGTWARHOG. It includes the M5PORKCHOP avatar
+ at a634cc2d3c10034c9189169b89244b6031ccdd8c and the Adafruit bitmap font.
+ The two projects use the MIT licence and the font uses the BSD licence.
+ See licenses/SARGE.txt for their original notices.
+
+Files: hog/data/natural_earth.json.gz
+Copyright: Public domain
+License: public-domain
+ Natural Earth places its raster and vector map data in the public domain
+ and permits modification and redistribution for any purpose.
+ https://www.naturalearthdata.com/about/terms-of-use/
+Comment: Made with Natural Earth, by Tom Patterson, Nathaniel Vaughn Kelso
+ and Natural Earth contributors. hog/data/build_natural_earth.py simplifies
+ the 1:10 million coastline, river, lake, country boundary, populated place
+ and airport datasets. The resulting geographic data remains public domain.
+
+Files: hog/data/aircraft-audio/*.wav
+Copyright: 2026 0ct0
+License: GPL-3+
+Comment: The operator manual records the licence and regeneration commands
+ for the synthetic callouts made with the rms voice in CMU Flite 2.2
+ through FFmpeg 5.1.9.
+
+Files: tests/fixtures/logo-source.png hog/data/logo.png docs/logo.svg
+       badger/icon-spectrumhog.png docs/cover.svg docs/warhog-*.png
+Copyright: 2026 0ct0
+License: GPL-3
+Comment: The project owner's drawing of 2026-12-16 is the source for
+ tools/make_logo.py. The guides include the cover and terminal screenshots.
+ The Sarge artwork and Natural Earth data pictured in the guides retain
+ the terms recorded above.
+
+Files: firmware/NOTICE firmware/NOTICE.espsoup
+Copyright: ESP-SDR contributors (ESPARGOS)
+           2026 ESPsoup contributors / Peter Holzhauser
+           2026 0ct0 <0ct0sec@users.noreply.github.com>
+License: GPL-3+
+Comment: Only the upstream firmware notices accompany the host guides.
+ https://github.com/ESPARGOS/esp-sdr
+ https://github.com/pit711/espsoup-firmware
+
+Files: LICENSE licenses/AGPL-3.0.txt
+Copyright: 2007 Free Software Foundation, Inc. <https://fsf.org/>
+License: FSF-verbatim
+ Everyone is permitted to copy and distribute verbatim copies
+ of this license document, but changing it is not allowed.
+
+Files: licenses/SARGE.txt
+Copyright: 2025-2026 0ct0
+           2012 Adafruit Industries. All rights reserved.
+License: Expat and BSD-2-clause
+
+License: GPL-3
+ The GNU General Public License, version 3.
+ On Debian systems the complete text is in /usr/share/common-licenses/GPL-3.
+
+License: GPL-3+
+ The GNU General Public License, version 3 or (at your option) any later
+ version. On Debian systems the complete text of version 3 is in
+ /usr/share/common-licenses/GPL-3.
+
+License: GPL-2+
+ The GNU General Public License, version 2 or (at your option) any later
+ version. On Debian systems the complete text of version 2 is in
+ /usr/share/common-licenses/GPL-2.
+
+License: Expat
+ Permission is hereby granted, free of charge, to any person obtaining a copy
+ of this software and associated documentation files (the "Software"), to deal
+ in the Software without restriction, including without limitation the rights
+ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ copies of the Software, and to permit persons to whom the Software is
+ furnished to do so, subject to the following conditions:
+ .
+ The above copyright notice and this permission notice shall be included in all
+ copies or substantial portions of the Software.
+ .
+ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ SOFTWARE.
+
+License: BSD-2-clause
+ Redistribution and use in source and binary forms, with or without
+ modification, are permitted provided that the following conditions are met:
+ .
+ - Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+ - Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+ .
+ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+ LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ POSSIBILITY OF SUCH DAMAGE.

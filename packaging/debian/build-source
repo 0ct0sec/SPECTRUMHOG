@@ -1,0 +1,32 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Package the same host tree as the quick builder, with a Debian build recipe.
+set -euo pipefail
+work=$1
+version=$(dpkg-parsechangelog -lpackaging/debian/changelog -SVersion)
+grep -Fxq "Version: $version" packaging/debian/control
+upstream=${version%-*}
+src="$work/spectrumhog-$upstream"
+mv "$work/host" "$src"
+tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
+    -C "$work" -cJf "$work/spectrumhog_$upstream.orig.tar.xz" "spectrumhog-$upstream"
+
+deb="$src/debian"
+mkdir -p "$deb/source" "$deb/tests"
+echo '3.0 (quilt)' > "$deb/source/format"
+cp packaging/debian/{rules,changelog,copyright,spectrumhog.1} "$deb/"
+cp packaging/debian/tests/control "$deb/tests/"
+# Keep the lightweight builder's runtime dependencies and description in sync.
+{
+    echo 'Source: spectrumhog'
+    grep -E '^(Section|Priority|Maintainer|Homepage):' packaging/debian/control
+    echo 'Build-Depends: debhelper-compat (= 13), dh-sequence-python3, python3 (>= 3.11),'
+    echo ' desktop-file-utils <!nocheck>, python3-numpy <!nocheck>, python3-serial <!nocheck>'
+    echo 'Standards-Version: 4.7.2'
+    echo 'Rules-Requires-Root: no'
+    echo
+    sed -E '/^(Version|Section|Priority|Maintainer|Homepage):/d
+        s/^Depends: /Depends: ${misc:Depends}, ${python3:Depends}, /' packaging/debian/control
+} > "$deb/control"
+(cd "$work" && dpkg-source -b "spectrumhog-$upstream")
+mv -v "$work"/spectrumhog_*.{tar.xz,dsc} dist/

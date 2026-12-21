@@ -3,9 +3,8 @@
 <div align="center">
 
 **A spectrum analyser and radio receiver for the ClockworkPi uConsole.**
-<br>Survey 2.4 and 5 GHz Wi-Fi, tune FM or follow aircraft from a terminal.
 
-[Install](#install-the-debian-package) · [Radios](#the-radios-on-the-bench) · [Things to try](#at-the-keyboard) · [Keys](#keyboard-reference) · [Field guide](wiki/Home.md) · [Manual](docs/operator-manual.md) · [Troubleshooting](#when-the-screen-is-a-little-too-quiet)
+[Install](#install-the-debian-package) · [Radios](#the-radios-on-the-bench) · [Keys](#keyboard-reference) · [Field guide](wiki/Home.md) · [Manual](docs/operator-manual.md) · [Help](#when-the-screen-is-a-little-too-quiet) · **[☕ Buy me a coffee](https://buymeacoffee.com/0ct0)**
 
 </div>
 
@@ -39,7 +38,7 @@ The recording lasts **6.83 ms**. We slowed the waterfall down 1,875×.
 The `12s` mark is 6.4 ms back in the recording. Click any screenshot for
 the full 2560×1440 frame.
 
-[Isometric history](#hackergadgets-aio-v2-rtl-sdr) · [FM audio](#put-the-fm-radio-on) · [Aircraft map](#aircraft-and-airband-on-one-tuner)
+[Isometric history](#hackergadgets-aio-v2-rtl-sdr) · [FM audio](#put-the-fm-radio-on) · [Aircraft map](#aircraft-and-airband-on-one-tuner) · [More examples](#at-the-keyboard)
 
 ### Install the Debian package
 
@@ -111,6 +110,8 @@ If the waterfall moves, we've proved the terminal works. The USB lead
 marked GOOD has so far answered every question through its solicitor.
 
 ## The radios on the bench
+
+Survey 2.4 and 5 GHz Wi-Fi, tune FM or follow aircraft from a terminal.
 
 Connect the hardware before launch. With no arguments `spectrumhog`
 tries AIO v2, C5 and AC1200 in that order. With none attached it waits

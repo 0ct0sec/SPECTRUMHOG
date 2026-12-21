@@ -9,9 +9,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 import math
-import os
 from pathlib import Path
 
+from . import user_config
 from .radios import FM_MIN_MHZ, FM_MAX_MHZ
 
 
@@ -44,10 +44,7 @@ class ChannelConfigError(ValueError):
 
 
 def default_path() -> Path:
-    """The per-user list; relative XDG_CONFIG_HOME values are not valid."""
-    configured = os.environ.get("XDG_CONFIG_HOME", "")
-    base = Path(configured) if configured and Path(configured).is_absolute() else Path.home() / ".config"
-    return base / "spectrumhog" / "airband-channels.json"
+    return user_config.config_path("airband-channels.json")
 
 
 def _label(value, field, *, optional=False, limit=80):

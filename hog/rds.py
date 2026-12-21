@@ -28,7 +28,7 @@ station beyond what it transmits about itself.
 from __future__ import annotations
 
 import collections
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 import math
 from typing import Optional

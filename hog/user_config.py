@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Per-user JSON settings shared by the badge tools and aircraft watchlist."""
+"""Resolve per-user settings paths and save JSON files atomically."""
 import json
 import os
 from pathlib import Path
 import tempfile
 
 
-def config_path(filename):
+def config_path(filename: str) -> Path:
+    """Use the default config directory if XDG_CONFIG_HOME is unset or relative."""
     base = Path(os.environ.get("XDG_CONFIG_HOME", ""))
     if not base.is_absolute():
         base = Path.home() / ".config"

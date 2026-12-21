@@ -9,7 +9,6 @@ sector is kept, which draws the observed coverage outline on the map.
 from __future__ import annotations
 
 from dataclasses import dataclass
-import math
 
 from . import aircraft_view
 

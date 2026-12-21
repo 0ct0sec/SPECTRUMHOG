@@ -8,8 +8,9 @@ keep a colour from import time (a default argument, a module constant); a
 cache that holds colours registers with ``on_change``. The module ends by
 applying ``DEFAULT``, so an import already has the default theme's colours.
 """
-import os
 from pathlib import Path
+
+from . import user_config
 
 # RGB tuples. Names describe use, not hue, so a theme swap is one edit. The
 # values below are the neon theme, collected into NEON further down; every
@@ -253,10 +254,7 @@ def following(name=None):
 
 
 def saved_path() -> Path:
-    """The per-user choice; relative XDG_CONFIG_HOME values are not valid."""
-    configured = os.environ.get("XDG_CONFIG_HOME", "")
-    base = Path(configured) if configured and Path(configured).is_absolute() else Path.home() / ".config"
-    return base / "spectrumhog" / "theme"
+    return user_config.config_path("theme")
 
 
 def read_saved(path=None):

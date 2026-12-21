@@ -40,7 +40,7 @@ from . import (airband, aircraft, aircraft_sources, audio_buffer, audiorec, ble,
                mediatek, packet_radio, rds, rfauto, speech, tetra, video, voice, vtxsnap)
 from .ac1200 import covered_channels, credit_busy, credit_listen, monitor_hop_plan as stock_hop_plan
 from .fft import spectrum_db
-from .proto import HogCancelled, HogError, HogProtocolError, HogTimeout, RATE_HZ, SURVEY_CHANNELS, clean_text
+from .proto import HogCancelled, HogError, HogProtocolError, HogTimeout, SURVEY_CHANNELS, clean_text
 from .radios import (C5_PROFILE, FM_MIN_MHZ, FM_MAX_MHZ, HF_SWITCH_MHZ, RadioProfile, ReceiverRegistry,
                     aio_bandwidth_choices, aio_direct_sampling, aio_programmed_bandwidth, bandwidth_text)
 

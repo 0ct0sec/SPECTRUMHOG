@@ -600,6 +600,7 @@ def scenarios():
             add(kind, panel, opened)
             if panel == "features":
                 add(kind, "find", opened, "F7", *"session", "PGDN")
+                add(kind, "find-edit", "F7", *"log", "LEFT")
                 add(kind, "find-empty", "F7", *"zzzz")
                 add(kind, "find-help", "F7", "F1")
                 for moves in range(1, 9):
@@ -607,6 +608,11 @@ def scenarios():
             if panel in ("aps", "signals", "channels", "log", "help"):
                 add(kind, panel + "-pg", opened, "PGDN", "PGDN")
                 add(kind, panel + "-end", opened, "END")
+            if panel == "help":
+                add(kind, "help-find", opened, "/", *"receiver", "TAB")
+                add(kind, "help-no-match", opened, "/", *"zzz")
+            if panel == "log":
+                add(kind, "log-find", opened, "/", *"moderately", "SPACE", *"long", "UP")
             if panel == "signals":
                 add(kind, "siginfo", opened, "i")
             if panel not in ("help", "vtx"):

@@ -706,7 +706,7 @@ def draw_status_bar(scr: Screen, y: int, left: str, right: str = "", bg=None, fg
         scr.put(max(1, scr.w - 1 - len(right_fit)), y, right_fit, fg, bg, False, maxw=scr.w - 2)
 
 
-def _line_segments(ln):
+def line_segments(ln):
     """A line is a string, a (text, colour) pair, or a list of those pairs."""
     if isinstance(ln, list):
         return [(str(t), fg) for t, fg in ln]
@@ -770,7 +770,7 @@ class Overlay:
             line = self.lines[index]
             if format_item and self.selectable and index >= self.select_min:
                 line = format_item(line)
-            return _line_segments(line)
+            return line_segments(line)
 
         pinned = self.pinned_rows
         rows = self.page_rows(scr)
@@ -781,13 +781,16 @@ class Overlay:
             longest = max((sum(len(t) for t, _ in segments(i)) for i in range(len(self.lines))), default=20)
             w = min(scr.w - 6, max(len(self.title) + 6, longest + 4, len(self.footer) + 6,
                                    32 if max_scroll or self.selectable else 0))
+            # Panel hints can use all but the frame and two cells per side.
+            # Borrow from the gutters before cutting the last shortcut.
+            w = max(w, len(self.footer) + 4)
         w = max(20, min(w, scr.w - 4))
         self._visible_rows = rows
         h = rows + 4
         x = (scr.w - w) // 2
         y = (scr.h - h) // 2
         self._frame = (x, y, w, h)
-        scr.clear_gutter(x, y, h)
+        scr.clear_gutters(x, y, w, h)
         scr.box(x, y, w, h, theme.OVERLAY_BORDER, theme.OVERLAY_BG, theme.DOUBLE, self.title, theme.OVERLAY_TITLE, shadow=self.shadow)
         if self.selectable:
             if self.selected - pinned < self.scroll:
@@ -824,7 +827,7 @@ class Overlay:
             pos = int((self.scroll / max_scroll) * (rows - 1))
             for i in range(rows):
                 scr.cell(x + w - 1, y + 2 + i, "█" if i == pos else "░", theme.OVERLAY_BORDER, theme.OVERLAY_BG)
-        if max_scroll or self.selectable:
+        if max_scroll or self.selectable or navigation_hint:
             position = ("Row %d/%d" % (self.selected - self.select_min + 1, len(self.lines) - self.select_min)
                         if self.selectable else "Rows %d-%d/%d" % (self.scroll + 1, min(total, self.scroll + rows), total))
             hint = navigation_hint or ("↑↓ PgUp/PgDn" if max_scroll else "↑↓ / click")
@@ -955,7 +958,7 @@ class VideoOverlay(Overlay):
         if live and w < 80:
             status = "DETECTED %s / %s" % (snap.standard, sync_name)
         title = "ANALOG VTX - DEMO / SYNTHETIC" if v.get("demo") else "ANALOG VTX"
-        scr.clear_gutter(x, y, h)
+        scr.clear_gutters(x, y, w, h)
         scr.box(x, y, w, h, theme.OVERLAY_BORDER, theme.OVERLAY_BG, theme.DOUBLE,
                 title, theme.OVERLAY_TITLE, shadow=True)
 

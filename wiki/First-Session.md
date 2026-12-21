@@ -32,7 +32,12 @@ and watch which reading follows it.
 3. **Check a label.** Press `s` to freeze the peak list, pick a row with
    Up/Down and press `i` to see the evidence.
 
-Esc backs out one panel at a time. Press `h` for help or `F10` to quit.
+Esc backs out one panel at a time. Press `F7`, type `log` and press Enter
+to read the event log. Press Esc to return, `h` for help or `F10` to quit.
+
+Running the checkout? Try `h` then `/` and type `waterfall`.
+[Text search](../docs/operator-manual.md#search-help-and-the-event-log)
+also works inside the log.
 
 ---
 

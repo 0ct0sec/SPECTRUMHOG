@@ -10,7 +10,8 @@ from hog.radios import AC1200_PROFILE, AIOV2_PROFILE, C5_PROFILE
 
 
 PROFILES = (C5_PROFILE, AIOV2_PROFILE, AC1200_PROFILE, MEDIATEK_PROFILE)
-OWNERS = ("main", "features", "feature_search", "aircraft_search", *actions.ORDINARY_PANELS, "airband", "vtx", "frequency")
+OWNERS = ("main", "features", "feature_search", "aircraft_search", "reader_search",
+          *actions.ORDINARY_PANELS, "airband", "vtx", "frequency")
 
 
 class ActionRegistryTests(unittest.TestCase):

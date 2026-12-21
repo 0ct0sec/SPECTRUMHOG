@@ -146,6 +146,22 @@ class FeatureSearchTests(unittest.TestCase):
             self.assertIn("Backspace", app.scr.dump_text())
             self.assertNotIn("Enter run", app.scr.dump_text())
 
+    def test_caret_moves_without_changing_results_and_paste_inserts_at_the_caret(self):
+        app = self.app(AIOV2_PROFILE)
+        app.handle_key("F7")
+        self.type_query(app, "gain")
+        for key in ("DOWN", "LEFT", "LEFT", "F1", "ESC"):
+            app.handle_key(key)
+        app.draw()
+        self.assertIn("ga▏in", app.scr.dump_text())
+        self.assertEqual(app.overlay.action.key, "G")
+        for key in ("DELETE", "BACKSPACE", ("paste", b"ai"), "RIGHT"):
+            app.handle_key(key)
+        app.draw()
+        self.assertIn("gain▏", app.scr.dump_text())
+        self.assertEqual(app.overlay.action.key, "g")
+        self.assertTrue(app.engine.cmds.empty())
+
     def test_invalid_paste_leaves_selection_and_query_intact(self):
         app = self.app()
         app.handle_key("F7")

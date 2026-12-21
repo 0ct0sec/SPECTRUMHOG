@@ -425,7 +425,7 @@ class MarkLinesTests(unittest.TestCase):
     ROWS, COLS = widgets.MARK_ROWS, logo.columns(widgets.MARK_ROWS)
 
     def texts(self, lines):
-        return ["".join(text for text, _ in widgets._line_segments(line)) for line in lines]
+        return ["".join(text for text, _ in widgets.line_segments(line)) for line in lines]
 
     def test_a_wide_panel_has_the_text_beside_the_mark(self):
         lines = widgets.mark_lines(self.TEXT, 90)

@@ -351,8 +351,13 @@ If you remember the job and we've buried the key, press `F7` and type
 `gain`, `log` or `mesh`. Enter runs the selected action. Esc takes you back.
 
 Press `h` in the main view for [help](docs/operator-manual.md#moving-around-help)
-on the current mode. Tab and Shift-Tab jump between sections. In search,
+on the current mode. Tab and Shift-Tab jump between sections. In F7 search,
 use `F1` for help. Typing `h` there adds a letter to your query.
+
+**New in the checkout.** Press `/` inside help or the [event log](docs/operator-manual.md#search-help-and-the-event-log) (`l`)
+to find text. Try `peak` in help or `UI:` in the log. Enter finds the next
+match. Esc leaves you on the page. We gave the notice two seconds.
+We spent the first one saying “What?”
 
 Back in the main view, press `F4` to see the pig reach enlightenment.
 We got as far as figuring out which bloody USB socket works.
@@ -468,6 +473,10 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | mesh_node | `m` | Message node | Open a direct message addressed to this node. |
 | mesh_node | `t` | Choose telemetry report | Select a telemetry report to request from this node. |
 | mesh_report | `ENTER` | Request telemetry | Ask this peer for the selected report. Its reply appears in node details. |
+| Help / log search | `ESC` | Return to reading | Close the search and stay at the match. In the log, End resumes following. |
+| Help / log search | `ENTER` / `TAB` / `DOWN` / `SHIFT-TAB` / `UP` | Move between matches | Enter, Tab or Down advances. Shift-Tab or Up goes back. Both directions wrap. |
+| Help / log search, feature_search | `LEFT` / `RIGHT` / `DELETE` | Edit at the cursor | Left and Right move the cursor. Delete removes the character after it. Paste inserts at the cursor. |
+| Help / log search, feature_search | `BACKSPACE` / `CTRL-U` | Edit search | Backspace removes one character. Ctrl-U clears the search. |
 | elrs (Pocket USB) | `c` | Connect Pocket USB trainer | Props off; verify trainer mapping and physical ARM ownership. Open Pocket USB and request fixed minimum-throttle bench channels. |
 | elrs (Pocket USB), elrs | `d` | Disconnect ELRS transport | Stop outgoing channels and close the serial port; this sends no landing command. |
 | trigger | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` | Set trigger level | Up/Down change 1 dB, Page Up/Down change 10 dB. Home sets 3 dB above the latest peak. |
@@ -478,7 +487,6 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | features, feature_search | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select action | Up/Down select a row; Page Up/Down move a page; Home/End choose the first/last action. |
 | features | `ENTER` | Run selected action | Run the selected action, or use its shortcut or alias in the current workflow. |
 | feature_search | `ESC` / `F7` | Cancel search | Return to the menu or main view without running an action. |
-| feature_search | `BACKSPACE` / `CTRL-U` | Edit search | Backspace removes one character. Ctrl-U clears the search. |
 | feature_search | `F1` | Search help | Show search controls and keep the query. |
 | feature_search | `ENTER` | Run selected action | Enter runs the selected result. Letters, digits and spaces type into the search. |
 | signals, aps, channels | `ENTER` | Tune selected row | Tune the frozen selected signal, network or channel and close the panel. |
@@ -487,6 +495,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | signal_info | `ENTER` | Return to signals | Restore the original signal list, selection and scroll position. |
 | log, radio, about, badge | `ENTER` | Close panel | Return to the underlying view. |
 | log | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down and Page Up/Down browse a frozen event log; Home goes to its start. End loads the latest events and resumes following. |
+| log, help | `/` | Find text | Search this page, including wrapped lines. Enter finds the next match. Esc keeps your place. |
 | radio | `r` | Refresh diagnostics | Request receiver status again; briefly stops streams. |
 | radio | `l` | Toggle LED | Toggle the receiver's indicator LED. |
 | capture | `ENTER` | Capture I/Q | Save one I/Q snapshot at the displayed settings (SigMF). |
@@ -674,6 +683,10 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | mesh_node | `m` | Message node | Open a direct message addressed to this node. |
 | mesh_node | `t` | Choose telemetry report | Select a telemetry report to request from this node. |
 | mesh_report | `ENTER` | Request telemetry | Ask this peer for the selected report. Its reply appears in node details. |
+| Help / log search | `ESC` | Return to reading | Close the search and stay at the match. In the log, End resumes following. |
+| Help / log search | `ENTER` / `TAB` / `DOWN` / `SHIFT-TAB` / `UP` | Move between matches | Enter, Tab or Down advances. Shift-Tab or Up goes back. Both directions wrap. |
+| Help / log search, feature_search | `LEFT` / `RIGHT` / `DELETE` | Edit at the cursor | Left and Right move the cursor. Delete removes the character after it. Paste inserts at the cursor. |
+| Help / log search, feature_search, aircraft_search | `BACKSPACE` / `CTRL-U` | Edit search | Backspace removes one character. Ctrl-U clears the search. |
 | elrs (Pocket USB) | `c` | Connect Pocket USB trainer | Props off; verify trainer mapping and physical ARM ownership. Open Pocket USB and request fixed minimum-throttle bench channels. |
 | elrs (Pocket USB), elrs | `d` | Disconnect ELRS transport | Stop outgoing channels and close the serial port; this sends no landing command. |
 | trigger | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` | Set trigger level | Up/Down change 1 dB, Page Up/Down change 10 dB. Home sets 3 dB above the latest peak. |
@@ -684,7 +697,6 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | features, feature_search | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select action | Up/Down select a row; Page Up/Down move a page; Home/End choose the first/last action. |
 | features | `ENTER` | Run selected action | Run the selected action, or use its shortcut or alias in the current workflow. |
 | feature_search | `ESC` / `F7` | Cancel search | Return to the menu or main view without running an action. |
-| feature_search, aircraft_search | `BACKSPACE` / `CTRL-U` | Edit search | Backspace removes one character. Ctrl-U clears the search. |
 | feature_search, aircraft_search | `F1` | Search help | Show search controls and keep the query. |
 | feature_search | `ENTER` | Run selected action | Enter runs the selected result. Letters, digits and spaces type into the search. |
 | signals | `ENTER` | Tune selected row | Tune the frozen selected signal, network or channel and close the panel. |
@@ -694,6 +706,7 @@ Shortcuts remain available when compact menus or footers hide their hints.
 | signal_info | `ENTER` | Return to signals | Restore the original signal list, selection and scroll position. |
 | log, radio, about, badge, rds, aircraft, aircraft_stats | `ENTER` | Close panel | Return to the underlying view. |
 | log | `UP` / `DOWN` / `PGUP` / `PGDN` / `HOME` / `END` | Select / scroll | Up/Down and Page Up/Down browse a frozen event log; Home goes to its start. End loads the latest events and resumes following. |
+| log, help | `/` | Find text | Search this page, including wrapped lines. Enter finds the next match. Esc keeps your place. |
 | radio | `r` | Refresh diagnostics | Request receiver status again; briefly stops streams. |
 | capture | `ENTER` | Capture I/Q | Save one I/Q snapshot at the displayed settings (SigMF). |
 | elrs | `c` | Connect ELRS bridge | Props off; verify AETR and AUX1 ARM-high. Open the configured bridge and send fixed minimum-throttle bench channels. |

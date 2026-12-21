@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """python3 -m hog [--radio auto|aiov2|ac1200|mediatek|c5] [--frequency MHz] [--demo]"""
 import argparse
+from copy import copy
 from contextlib import ExitStack
 import ipaddress
 import math
 import os
+import shutil
 import sys
 import threading
 
@@ -203,16 +205,45 @@ def main(argv=None, *, prog="hog", doc_root=""):
 def _parser(command, doc_root):
     guide = os.path.join(doc_root, "wiki/Home.md")
     manual = os.path.join(doc_root, "docs/operator-manual.md")
+    columns = shutil.get_terminal_size().columns
+    usage = "%(prog)s [--help] [--demo] [--radio RADIO] [options]"
+    intro = "SPECTRUMHOG for uConsole with AIO v2, C5 and AC1200 receivers"
+    example = f"  {command} --demo --frames 12 --size 124x27 --dump /tmp/hog-frame.txt"
+    guides = f"Field guide      {guide}\nOperator manual  {manual}"
+    if columns < 76:
+        usage = "%(prog)s [--help] ..."
+        intro = "SPECTRUMHOG for uConsole\nAIO v2, C5 and AC1200 receivers"
+        example = (f"  {command} --demo \\\n"
+                   "    --frames 12 --size 124x27 \\\n"
+                   "    --dump /tmp/hog-frame.txt")
+        if doc_root:
+            guides = f"Offline guides in\n  {doc_root}\n  wiki/Home.md\n  docs/operator-manual.md"
+
+    class HelpFormatter(argparse.RawDescriptionHelpFormatter):
+        def add_argument(self, action):
+            # Move long choice lists into the wrapped description. Leave the
+            # real parser's choices, validation and error messages alone.
+            if action.choices and not action.metavar:
+                options = ", ".join(map(str, action.choices))
+                if len(action.option_strings[0]) + len(options) + 5 > columns:
+                    action = copy(action)
+                    action.metavar = "RADIO" if action.dest == "keys" else action.dest.upper()
+                    action.help = f"Choose from {options}. " + action.help[0].upper() + action.help[1:]
+            super().add_argument(action)
+
     ap = argparse.ArgumentParser(
         prog=command,
-        usage="%(prog)s [--help] [--demo] [--radio RADIO] [options]",
-        description="SPECTRUMHOG for uConsole with AIO v2, C5 and AC1200 receivers\n\n"
+        usage=usage,
+        description=f"{intro}\n\n"
                     "Try it without a receiver\n"
                     f"  {command} --demo\n"
-                    f"  {command} --demo --frames 12 --size 124x27 --dump /tmp/hog-frame.txt\n"
-                    f"  {command} --keys c5",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=f"Field guide      {guide}\nOperator manual  {manual}",
+                    f"{example}\n"
+                    f"  {command} --keys c5\n\n"
+                    "In the terminal (40x12 or larger)\n"
+                    "  F1 help    F7 find an action\n"
+                    "  / menu     l event log    F10 quit",
+        formatter_class=HelpFormatter,
+        epilog=guides,
     )
     ap.add_argument("--version", action="version", version=f"SPECTRUMHOG {VERSION}",
                     help="print the host version and exit")
@@ -427,7 +458,8 @@ def _main(argv, startup, prog, doc_root):
     survey_band = {"all": 0, "2.4": 2, "5": 5, "6": 6}[a.survey_band]
     headless = a.frames is not None
     if not headless and not (sys.stdin.isatty() and sys.stdout.isatty()):
-        ap.error("interactive mode needs a terminal; use --frames N for a headless run")
+        ap.error("interactive mode needs a terminal. Use --frames N for a headless run.\n"
+                 f"Try {command} --demo --frames 12 --dump /tmp/hog-frame.txt")
 
     if a.radio == "ac1200" and a.port:
         ap.error("--port selects a C5 serial receiver; it cannot be used with --radio %s" % a.radio)

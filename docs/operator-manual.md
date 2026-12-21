@@ -268,10 +268,11 @@ pick the rows you need.
 | --- | --- | --- |
 | Main view | `/` or F2 | Browse the [feature menu](#feature-menu-and-search). |
 | Main view or menu | F7 | Find an action by name or shortcut. Enter runs it, Esc cancels. |
-| Main view | `h`, `?` or F1 | Open [help for the current mode](#moving-around-help). In search or a message draft, use F1. |
+| Help or event log | `/` | [Find text](#search-help-and-the-event-log). Enter advances to the next match. |
+| Main view | `h`, `?` or F1 | Open [help for the current mode](#moving-around-help). |
 | Any view | Ctrl-L | Redraw the screen and keep your place and input. |
 | Any view | F9 | Switch and save the [colour theme](#colour-themes), even in the demo. |
-| Any view | F10 or Ctrl-C | Quit. In the main view, `q` also quits. |
+| Any view | F10 or Ctrl‑C | Quit. In the main view, `q` also quits. |
 
 **Move around.** The `>` points to the selected row. An asterisk in
 the menu marks an active setting. PgUp/PgDn jump a page. Home/End reach
@@ -295,7 +296,7 @@ Ctrl-U clears the entry and Esc cancels.
 **Bracketed paste.** If your terminal supports it, paste one MHz value
 at the cursor, then press Enter to tune. Hog trims surrounding whitespace
 and rejects multiple values or other text. You can also paste into
-[action search](#feature-menu-and-search),
+[action search](#feature-menu-and-search), [help and log search](#search-help-and-the-event-log),
 [aircraft search](#find-and-watch-aircraft) and the
 [mesh message editor](#meshtastic-messages-and-lora-settings).
 Hog ignores bracketed pastes everywhere else.
@@ -510,18 +511,22 @@ press Enter, or use F10.
 
 Press F7 in the main view or menu to search all available groups. You can
 also click **F7 Find** in the menu's top border. Try `gain`, `log` or `F6`.
-Search matches the beginnings of words in action names, descriptions and
-groups. Try `freq` for frequency,
-`iq` for I/Q capture or `adsb` for ADS-B on the AIO. Both `wifi` and
-`wi fi` find Wi-Fi. You can use `ble` or `bluetooth` on either the C5 or
-the AC1200.
-Words ignore case. A one-letter shortcut keeps its case, so
-`g` and `G` put different gain controls first. Up/Down selects a result.
+Up/Down selects a result. Press Enter to run it or Esc to return.
 The last column shows the shortcut to use back in the main view.
 On a narrow screen the selected group sits beside your query.
-Press Enter to run the selection. While searching, `q` and `h` are letters. Use F1 for help,
-Backspace to correct a letter, Ctrl-U to clear the query and Esc to return.
-You can also paste one line of up to 64 ASCII characters.
+
+**Find a shortcut.** Search matches the beginnings of words in action
+names, descriptions and groups. Try `freq` for frequency, `iq` for I/Q
+capture or `adsb` for ADS-B on the AIO. Both `wifi` and `wi fi` find Wi-Fi.
+You can use `ble` or `bluetooth` on the C5 or AC1200. Words ignore case.
+A one-letter shortcut keeps its case, so `g` and `G` put different gain
+controls first.
+
+**Edit your query.** While searching, `q` and `h` are letters. Use F1 for
+help. Left and Right move the cursor. Backspace erases to the left,
+Delete to the right. Ctrl-U clears the line. Paste inserts at the cursor.
+The limit is 64 ASCII characters. Home and End still select the first
+and last results.
 
 | Group | Features |
 | --- | --- |
@@ -698,8 +703,9 @@ decoded. An ellipsis marks a name shortened to fit.
 The first short-screen edition put the instructions for leaving Help
 just below the bottom row. For the avoidance of doubt, it's **Esc**.
 
-Use `h`, `?` or F1 for help in the current view. In search and the message
-editor use F1. Finish or cancel frequency entry before opening help.
+Use `h`, `?` or F1 for help in the current view. In action search,
+aircraft search or a message draft, use F1. Finish or cancel frequency
+entry before opening help.
 Main-view help opens on your current workflow. In NFM, for example, the
 volume and squelch keys come before the other audio modes. Indented lines
 continue the previous instruction. Read wide columns down the left first,
@@ -713,6 +719,28 @@ screens, the column to read. PgUp and PgDn still move by a page.
 Esc, `q` or Enter returns to the same panel and selection. Airband keeps its
 inline help. Tab pages it, and Esc/`q`/`L` ends listening. Tab still cycles
 modes in the main view.
+
+#### Search help and the event log
+
+**New in the checkout.** From the main view, press `h` then `/` and
+type `peak`. The highlight starts at the first match in help.
+
+For a notice you missed, press lowercase `l` from the main view, then
+`/` and type `UI:`. Search freezes the displayed log and starts at the
+newest match. Press Up to work backwards.
+
+| In Find | What happens |
+| --- | --- |
+| Enter, Down or Tab | Advance one match, wrapping at the end. |
+| Up or Shift-Tab | Return to the previous match, wrapping at the start. |
+| Left or Right | Move the cursor within the query. |
+| Backspace or Delete | Erase to the left or right of the cursor. |
+| Ctrl-U | Clear the line. |
+| Esc | Keep your place and return to reading. Press End in the log to follow new events. |
+
+Type or paste one line of up to 64 characters. Search ignores case and
+finds phrases across wrapped rows within a single entry. Punctuation
+counts. While typing, `q` and `h` go into the query. F10 still quits.
 
 ### Reading the spectrum and waterfall
 
@@ -4249,6 +4277,12 @@ The demo uses the C5 profile. Use the offline audit for the other receivers.
 7. Check `aio/TETRA` at 40×12 for both the SYSINFO counts and `f MHz`.
    Compare `aio/TETRA+find` and `aio/TETRA+entry`. Searching for `f`
    and pressing Enter should open frequency entry and keep TETRA selected.
+8. Compare `c5/LIVE+find-edit`, `+help-find`, `+help-no-match` and
+   `+log-find`. In F7, type `log` and press Left. Check the cursor between
+   `o` and `g`. In help press `/` and type `receiver`. Step through the
+   matches with Tab and Shift-Tab. Resize across 110 columns and check
+   that the same occurrence stays highlighted. In the log, search for
+   `UI:`, press Esc and then End to see the latest events.
 
 ### Checking Sarge
 

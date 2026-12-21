@@ -2,6 +2,7 @@
 """Explanatory help prose; bindings are generated from actions, never copied here."""
 from __future__ import annotations
 
+import re
 import textwrap
 
 from . import theme
@@ -217,10 +218,11 @@ BADGE_NOTES = (
 
 def wrap(lines, width):
     """Wrap text and headings without clipping any explanatory paragraph."""
-    return _wrap(lines, width)[0]
+    return wrap_layout(lines, width)[0]
 
 
-def _wrap(lines, width, *, indent=False):
+def wrap_layout(lines, width, *, indent=False):
+    """Track non-space source offsets so a match survives wrapping and resizing."""
     result, origins = [], []
     for index, line in enumerate(lines):
         value, colour = line if isinstance(line, tuple) else (line, None)
@@ -235,6 +237,42 @@ def _wrap(lines, width, *, indent=False):
             # characters that survive wrapping, including split long words.
             offset += len(''.join(part.split()))
     return result, origins
+
+
+def matches(lines, query):
+    """Literal hits in reading order, measured in the same offsets as wrap_layout."""
+    words = query.split()
+    if not words:
+        return []
+    pattern = re.compile(r"\s+".join(map(re.escape, words)), re.IGNORECASE)
+    length = sum(map(len, words))
+    hits = []
+    for index, line in enumerate(lines):
+        text = line[0] if isinstance(line, tuple) else line
+        end = offset = 0
+        for hit in pattern.finditer(text):
+            offset += len("".join(text[end:hit.start()].split()))
+            hits.append((index, offset, offset + length))
+            offset += length
+            end = hit.end()
+    return hits
+
+
+def highlight(scr, x, y, text, offset, hit):
+    """Highlight just the part of the match in this column, excluding padding."""
+    _, start, end = hit
+    left = right = None
+    for i, char in enumerate(text):
+        if offset >= end:
+            break
+        if not char.isspace():
+            if offset >= start:
+                if left is None:
+                    left = i
+                right = i + 1
+            offset += 1
+    if left is not None:
+        scr.put(x + left, y, text[left:right], theme.SELECT_FG, theme.SELECT_BG, True)
 
 
 def columns(lines, width):
@@ -256,11 +294,11 @@ def column_layout(lines, width):
     """Return rendered rows and each column's (source line, text offset)."""
     body = max(1, width - 10)
     if width < 110:
-        rows, origins = _wrap(lines, body, indent=True)
+        rows, origins = wrap_layout(lines, body, indent=True)
         return rows, [(origin,) for origin in origins]
     gap = " │ "
     column = (body - len(gap)) // 2
-    wrapped, origins = _wrap(lines, column, indent=True)
+    wrapped, origins = wrap_layout(lines, column, indent=True)
     split = (len(wrapped) + 1) // 2
     # Prefer a new section or paragraph at the top right. Moving the break
     # by one row keeps both columns visible even on a four-row help page.
@@ -464,6 +502,8 @@ def _reference_contexts(profile, wifi_enabled):
         yield owner, Snapshot(profile=profile, mode='WIFI' if profile.key == 'ac1200' else 'LIVE',
                               owner=owner, band=profile.default_band, wifi_enabled=wifi_enabled,
                               mesh_reply_available=owner in ('mesh_read', 'mesh_node'))
+    yield 'Help / log search', Snapshot(profile=profile, mode='WIFI' if profile.key == 'ac1200' else 'LIVE',
+                                       owner='reader_search', band=profile.default_band, wifi_enabled=wifi_enabled)
     yield 'elrs (Pocket USB)', Snapshot(
         profile=profile, mode='WIFI' if profile.key == 'ac1200' else 'LIVE', owner='elrs',
         band=profile.default_band, wifi_enabled=wifi_enabled, elrs_transport='pocket-usb', elrs_bind=False)

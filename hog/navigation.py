@@ -176,7 +176,7 @@ class FeatureMenu(widgets.Overlay):
         x = (scr.w - w) // 2
         body = w - 4
         ax, aw = x + 2 + rail, body - rail
-        scr.clear_gutter(x, y, h)
+        scr.clear_gutters(x, y, w, h)
         scr.box(x, y, w, h, theme.OVERLAY_BORDER, theme.OVERLAY_BG, theme.DOUBLE,
                 self.title, theme.OVERLAY_TITLE, shadow=w < scr.w)
         self._heading(scr, x, y, w, rows, rail)
@@ -240,14 +240,56 @@ def _search_text(text):
     return _ALIAS_WORD.sub(lambda match: match[0] + " " + _SEARCH_ALIASES[match[0]], text.casefold())
 
 
+class Query:
+    """Single-line search input. Moving the caret preserves the selected result."""
+    limit = 64
+
+    def __init__(self):
+        self.text = ""
+        self.cursor = 0
+
+    def insert(self, text):
+        if not text.isprintable() or len(self.text) + len(text) > self.limit:
+            return False
+        self.text = self.text[:self.cursor] + text + self.text[self.cursor:]
+        self.cursor += len(text)
+        return True
+
+    def edit(self, key):
+        if key == "LEFT":
+            self.cursor = max(0, self.cursor - 1)
+        elif key == "RIGHT":
+            self.cursor = min(len(self.text), self.cursor + 1)
+        elif key == "CTRL-U":
+            self.text, self.cursor = "", 0
+        elif key in ("BACKSPACE", "DELETE"):
+            start = self.cursor - (key == "BACKSPACE")
+            if 0 <= start < len(self.text):
+                self.text = self.text[:start] + self.text[start + 1:]
+                self.cursor = start
+
+    def display(self, width):
+        """Show the insertion point and mark either end hidden by the window."""
+        line = self.text[:self.cursor] + "▏" + self.text[self.cursor:]
+        if len(line) <= width:
+            return line
+        start = max(0, min(self.cursor - width // 2, len(line) - width))
+        end = start + width
+        window = line[start:end]
+        if start:
+            window = "…" + window[1:]
+        if end < len(line):
+            window = window[:-1] + "…"
+        return window
+
+
 class FeatureSearch(FeatureMenu):
     """Filter the same rendered actions, without changing the browser's group."""
-    limit = 64
     group_width = 48  # label, workflow and main-view shortcut all fit
 
     def __init__(self, groups, shortcuts):
         self._shortcuts = shortcuts
-        self.query = ""
+        self.field = Query()
         self._results = []
         self._workflows = {}
         super().__init__(groups)
@@ -257,15 +299,19 @@ class FeatureSearch(FeatureMenu):
     def actions(self):
         return self._results
 
+    @property
+    def query(self):
+        return self.field.text
+
     def refresh(self, groups):
         if groups != self.groups:
             selected = self.action.identity if self.action else None
             self.groups = groups
             self._detail_cache = None
-            self.filter(self.query, selected)
+            self.filter(selected)
 
-    def filter(self, query, selected=None):
-        self.query = query
+    def filter(self, selected=None):
+        query = self.query
         self.invalidate_pointer()
         # A word prefix lets "freq" find "frequency" without "log" running
         # into "analog" or "gain" into "scan again". Treat punctuation literally.
@@ -319,11 +365,10 @@ class FeatureSearch(FeatureMenu):
         if self.action:
             headings = ("Group  Main key" if w - 4 >= self.group_width else
                         self._workflows[self.action.identity] + "  Key")
-        limit = w - 5 - len(prefix) - (len(headings) + 2 if headings else 0)
-        text = self.query if len(self.query) <= limit else "…" + self.query[1 - limit:]
+        limit = w - 4 - len(prefix) - (len(headings) + 2 if headings else 0)
         scr.fill(x + 1, y + 1, w - 2, 1, bg=theme.MENU_BG)
         scr.put(x + 2, y + 1, prefix, theme.MENU_FG, theme.MENU_BG)
-        scr.put(x + 2 + len(prefix), y + 1, text + "▏", theme.MENU_HOT, theme.MENU_BG, True)
+        scr.put(x + 2 + len(prefix), y + 1, self.field.display(limit), theme.MENU_HOT, theme.MENU_BG, True)
         if headings:
             scr.put(x + w - 2 - len(headings), y + 1, headings, theme.MENU_FG, theme.MENU_BG)
         if not self.actions:

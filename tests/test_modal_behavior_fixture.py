@@ -138,6 +138,8 @@ def observe(cls, scenario, key):
                         user_scrolled=app.overlay.user_scrolled)
             if panel == 'features':
                 view.update(group=app.overlay.group_name, key=app.overlay.action.key)
+            if panel in ('help', 'log') and app.panel.input_owner == 'reader_search':
+                view.update(search=app.panel.finder.text)
         return dict(opening=opening,
                     commands=[[command, list(args)] for command, args in app.engine.cmds.queue],
                     changed=changed, panel=panel, view=view,
@@ -156,6 +158,10 @@ class ModalBehaviorFixtureTests(unittest.TestCase):
                 for key in group['keys']:
                     with self.subTest(**scenario, key=key):
                         expected = deepcopy(group['effect'])
+                        if scenario['kind'] in ('help', 'log') and key == '/':
+                            # Search holds the visible page and takes keyboard
+                            # input without changing the receiver or scrolling.
+                            expected['view'].update(user_scrolled=True, search='')
                         if (scenario['kind'] == 'features' and scenario['variant'] == 'Aircraft'
                                 and scenario['mode'] == 'ADSB' and key == 'u'):
                             expected.update(panel='aircraft_source',

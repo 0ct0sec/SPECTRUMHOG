@@ -10,6 +10,7 @@ up there, you can reproduce it with the cable in the drawer.
 | Symptom | First check |
 | --- | --- |
 | Display clipped | Run `stty size` in the same terminal. It prints rows first. Hog needs at least 12 rows and 40 columns. |
+| Notice vanished | Press lowercase `l` from the main view. The log keeps up to 200 events. In the checkout, [search for `UI:`](../docs/operator-manual.md#search-help-and-the-event-log) to find recent notices. |
 | Demo works, receiver missing | Check power and try a known USB data cable. Then [check the receiver](#check-the-receiver). |
 | Receiver listed, signal missing | Check the selected radio, band and antenna against a known source you're authorised to measure. Change one thing at a time. |
 | Unexpected label | Open the [evidence panel](Reading-the-Evidence.md). Record the measurements and keep the question mark. |

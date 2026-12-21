@@ -27,6 +27,8 @@ READABLE = (
     ("CYAN", "MENU_BG"), ("STATUS_FG", "STATUS_BG"), ("SELECT_FG", "SELECT_BG"), ("OVERLAY_FG", "OVERLAY_BG"),
     ("OVERLAY_FG", "MENU_BG"), ("OVERLAY_TITLE", "OVERLAY_BG"), ("OVERLAY_TITLE", "MENU_BG"),
     ("BLACK", "YELLOW"), ("BLACK", "CURSOR"), ("BLACK", "CYAN"),
+    ("BLUE", "BG"), ("PURPLE", "BG"), ("BLACK", "BLUE"), ("BLACK", "PURPLE"),
+    ("DIM", "MENU_BG"), ("MENU_HOT", "OVERLAY_BG"), ("MAP_WATER_LABEL", "BG"),
 )
 
 

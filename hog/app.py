@@ -506,7 +506,7 @@ class App(WorkspaceViews):
         if panel is not None:
             # Only navigate. Closing an editor can discard a draft and
             # closing a live dashboard can stop or retune the receiver.
-            if key in ("h", "F1"):
+            if key in ("h", "F1", "/"):
                 self.handle_key(key)
             elif key == "Esc" and panel.kind in (*actions.ORDINARY_PANELS, "features",
                                                   "feature_search", "aircraft_search"):
@@ -1676,7 +1676,8 @@ class App(WorkspaceViews):
             return
         self._flush_pointer_tune()
         if isinstance(key, tuple) and key[0] == "paste":
-            if self.overlay_kind in ("mesh_message", "feature_search", "aircraft_search"):
+            if self.panel is not None and self.panel.input_owner in (
+                    "mesh_message", "feature_search", "aircraft_search", "reader_search"):
                 self.panel.paste(key[1])
             else:
                 self._paste_frequency(key[1])
@@ -2556,7 +2557,7 @@ class App(WorkspaceViews):
                                                      receiver_profiles=receiver_profiles, profile=profile)
         header_context = actions.Snapshot(profile, mode=mode, wifi_enabled=wifi_enabled,
                                          receiver_profiles=receiver_profiles, owner=(
-            "frequency" if self.tune_entry is not None else self.overlay_kind if self.panel is not None else "main"))
+            "frequency" if self.tune_entry is not None else self.panel.input_owner if self.panel is not None else "main"))
         tail_items = actions.panel_keybar(header_context, "header")
         if self.panel is not None or self.tune_entry is not None:
             mode_items = actions.panel_keybar(header_context, "header_navigation")

@@ -233,24 +233,19 @@ class Screen:
             if rx > x:
                 self.put(rx, y, right, title_fg, bg, False, maxw=x + w - 1 - rx)
 
-    def clear_gutter(self, x: int, y: int, h: int, widest: int = 2):
-        """Blank the strip between the left frame edge and a dialog at column `x`.
-
-        A dialog nearly as wide as the screen leaves a column or two of the
-        view underneath beside it. What shows there is clipped: the first
-        letter of an axis label, or a table's selection mark on a row that
-        the dialog's own list does not select. The right-hand strip is the
-        dialog's drop shadow and stays, and so do the frame's own horizontal
-        borders. Each row keeps its own background, so the status and key
-        bars remain whole.
-        """
-        if not 1 < x <= widest + 1:
+    def clear_gutters(self, x: int, y: int, w: int, h: int):
+        """Remove stray labels beside a nearly full-width dialog before shadowing it."""
+        if not 0 < x <= 5:
             return
+        # An odd spare column belongs to the right margin. Keep the receiver
+        # frame intact on both sides, including its bottom corners.
+        columns = (*range(x), *range(x + w, self.w))
+        borders = theme.DOUBLE.values()
         for yy in range(max(0, y), min(self.h, y + h)):
             row = self.cells[yy]
             blank = (" ", theme.TEXT, row[0][2], False)
-            for xx in range(1, min(x, self.w)):
-                if row[xx][0] != theme.DOUBLE["h"]:
+            for xx in columns:
+                if row[xx][0] not in borders:
                     row[xx] = blank
 
     def shadow(self, x: int, y: int, w: int, h: int):

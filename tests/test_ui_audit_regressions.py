@@ -713,6 +713,30 @@ class AircraftRowTests(AuditCase):
 
 
 class DialogTests(AuditCase):
+    def test_capture_hints_fit_between_the_corners_at_each_compact_width(self):
+        app = ui_audit.make("mt/LIVE", (40, 12))
+        self.addCleanup(app.scr.out.close)
+        app.open_overlay("capture")
+        for width in range(40, 82):
+            app.scr.resize((width, 16))
+            rows = self.rows(app)
+            x, y, w, h = app.overlay._frame
+            footer = rows[y + h - 1][x:x + w]
+            self.assertIn("Enter capture", footer)
+            self.assertIn("Esc cancel", footer)
+            self.assertTrue(footer.endswith("╝"))
+            self.assertIn(app.overlay.footer, footer)
+
+    def test_help_clears_stray_plot_and_peak_text_on_both_sides(self):
+        for width in (40, 61, 100, 125):
+            app = ui_audit.make("aio/LIVE", (width, 12))
+            self.addCleanup(app.scr.out.close)
+            app.open_overlay("help")
+            rows = self.rows(app)
+            x, y, w, h = app.overlay._frame
+            for row in rows[y:y + h]:
+                self.assertFalse((row[:x] + row[x + w:]).strip(" ║"), row)
+
     def test_radio_diagnostics_wrap_to_their_panel(self):
         for profile, sentence in ((AC1200_PROFILE, "stations need it or --monitor."),
                                   (AC1200_MONITOR_PROFILE, "EAPOL handshakes do too, and keep the nonce"),

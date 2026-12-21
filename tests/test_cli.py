@@ -48,6 +48,24 @@ class LaunchTests(unittest.TestCase):
                 for page in ("wiki/Home.md", "docs/operator-manual.md"):
                     self.assertIn(prefix + page, result.stdout)
 
+    def test_compact_help_keeps_all_modes_and_a_pasteable_example(self):
+        from hog.__main__ import MODE_CHOICES, _parser
+        import shlex
+
+        for width in (40, 48, 60, 75, 76, 80):
+            for command, root in (("python3 -m hog", ""), ("spectrumhog", "/usr/share/doc/spectrumhog")):
+                with self.subTest(width=width, command=command), mock.patch.dict(os.environ, COLUMNS=str(width)):
+                    parser = _parser(command, root)
+                    text = parser.format_help()
+                    self.assertLessEqual(max(map(len, text.splitlines())), width)
+                    self.assertIn("F7 find an action", text)
+                    for mode in MODE_CHOICES:
+                        self.assertIn(mode, text)
+                    command_line = next(line for line in text.replace("\\\n", "").splitlines() if "--frames 12" in line)
+                    self.assertEqual(shlex.split(command_line), [*command.split(), "--demo", "--frames", "12",
+                                                                 "--size", "124x27", "--dump", "/tmp/hog-frame.txt"])
+                    self.assertEqual(parser.parse_args(["--mode", "LIVE"]).mode, "LIVE")
+
     def test_usage_errors_leave_room_for_the_command_on_a_small_terminal(self):
         for prog, command in (("hog", "python3 -m hog"), ("spectrumhog", "spectrumhog")):
             with self.subTest(prog=prog), mock.patch.dict(os.environ, COLUMNS="80"), \
@@ -149,6 +167,7 @@ class LaunchTests(unittest.TestCase):
                         main(["--demo"])
                 self.assertEqual(raised.exception.code, 2)
                 self.assertIn("--frames N", err.getvalue())
+                self.assertIn("python3 -m hog --demo --frames 12 --dump", err.getvalue())
                 app.assert_not_called()
 
     def test_headless_demo_writes_the_requested_frame_size(self):

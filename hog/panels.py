@@ -55,15 +55,19 @@ class Panel:
             getattr(self.app, self.renderer)()
         self.refresh_footer()
 
+    @property
+    def input_owner(self):
+        return self.kind
+
     def refresh_footer(self):
         from dataclasses import replace
         from . import actions
         width = self.view.width or self.app.scr.w - 4
-        context = replace(actions.snapshot(self.app, owner=self.kind), width=width)
+        context = replace(actions.snapshot(self.app, owner=self.input_owner), width=width)
         self.view.footer = widgets.fit_hints(actions.panel_hints(context), width - self.footer_margin)
 
     def handle_key(self, key):
-        return actions.dispatch(self.app, key, owner=self.kind)
+        return actions.dispatch(self.app, key, owner=self.input_owner)
 
     def navigate(self, key):
         self.refresh()
@@ -192,11 +196,10 @@ class FeatureSearchPanel(FeaturePanel):
             actions.dispatch(self.app, key, owner=self.kind)
 
     def insert(self, text):
-        query = self.view.query + text
-        if not text.isascii() or not text.isprintable() or len(query) > self.view.limit:
-            self.app.say("Use one line of up to %d ASCII characters." % self.view.limit)
+        if not text.isascii() or not self.view.field.insert(text):
+            self.app.say("Use one line of up to %d ASCII characters." % self.view.field.limit)
             return
-        self.view.filter(query)
+        self.view.filter()
 
     def paste(self, payload):
         if payload is None:
@@ -204,8 +207,11 @@ class FeatureSearchPanel(FeaturePanel):
         elif payload:
             self.insert(payload.decode("ascii", errors="replace"))
 
-    def erase(self, key):
-        self.view.filter("" if key == "CTRL-U" else self.view.query[:-1])
+    def edit(self, key):
+        before = self.view.query
+        self.view.field.edit(key)
+        if self.view.query != before:
+            self.view.filter()
 
     def on_close(self, reason):
         if self.parent is not None:
@@ -215,7 +221,127 @@ class FeatureSearchPanel(FeaturePanel):
                 self.parent.close(reason)
 
 
-class HelpPanel(Panel):
+class ReaderPanel(Panel):
+    """Help and the log share a searchable, reflowable reading position."""
+
+    def __init__(self, app, **options):
+        super().__init__(app, **options)
+        self._source = []
+        self._row_origins = []
+        self._reading_anchor = None
+        self._reading_column = 0
+        self.finder = None
+        self.matches = []
+
+    @property
+    def input_owner(self):
+        return "reader_search" if self.finder is not None else self.kind
+
+    def _top_origin(self):
+        origins = self._row_origins[min(self.view.scroll, len(self._row_origins) - 1)]
+        return origins[min(self._reading_column, len(origins) - 1)]
+
+    def _show_anchor(self):
+        line, offset = self._reading_anchor
+        fragments = [(origin[1], row, column)
+                     for row, origins in enumerate(self._row_origins)
+                     for column, origin in enumerate(origins) if origin[0] == line]
+        if not fragments:
+            return
+        _, row, self._reading_column = max(part for part in fragments if part[0] <= offset)
+        page = self.view.page_rows(self.app.scr)
+        if self.finder is not None and self.matches:
+            # Bring the shortcut or timestamp along when the hit is on a
+            # continuation line. Leave room for the end of a wrapped hit.
+            end = self.matches[self.match][2]
+            rows = [r for pos, r, col in fragments if col == self._reading_column and pos < end]
+            row = min(row, max(rows[0], rows[-1] - page + 1))
+        self.view.scroll = min(row, max(0, len(self.view.lines) - page))
+
+    def start_find(self):
+        # Take the log the user saw, even when the live deque has moved on.
+        self.view.user_scrolled = True
+        self.app._header_pointer = None
+        self.finder = navigation.Query()
+        self._find_matches()
+
+    def stop_find(self):
+        self.app._header_pointer = None
+        self.finder = None
+        self.matches = []
+
+    def _find_matches(self):
+        self.matches = helptext.matches(self._source, self.finder.text)
+        self.match = len(self.matches) - 1 if self.matches and self.view.follow_end else 0
+        self.step_find(0)
+
+    def step_find(self, step):
+        if self.matches:
+            self.match = (self.match + step) % len(self.matches)
+            self._reading_anchor = self.matches[self.match][:2]
+            self._show_anchor()
+
+    def handle_key(self, key):
+        if self.finder is not None and (key == "SPACE" or len(key) == 1 and key.isprintable()):
+            self.insert(" " if key == "SPACE" else key)
+        else:
+            super().handle_key(key)
+
+    def paste(self, payload):
+        if self.finder is None or not self.valid():
+            return
+        try:
+            self.insert(payload.decode("utf-8") if payload is not None else None)
+        except UnicodeDecodeError:
+            self.app.say("Paste one line of UTF-8 text.")
+
+    def insert(self, text):
+        if text is None or not self.finder.insert(text):
+            self.app.say("Use one line of up to %d characters." % self.finder.limit)
+        elif text:
+            self._find_matches()
+
+    def edit(self, key):
+        before = self.finder.text
+        self.finder.edit(key)
+        if self.finder.text != before:
+            self._find_matches()
+
+    def draw(self):
+        scr = self.app.scr
+        hint = None
+        if self.finder is not None:
+            hint = "←→ edit  Ctrl-U clear" if self.view.width >= 40 else "←→ edit  Ctrl-U"
+        self.view.draw(scr, navigation_hint=hint)
+        x, y, width, _ = self.view._frame
+        if self.finder is not None:
+            count = ("%d/%d" % (self.match + 1, len(self.matches)) if self.matches else
+                     "No matches" if self.finder.text.strip() else "Type to find")
+            field = self.finder.display(width - 11 - len(count))
+            scr.fill(x + 1, y + 1, width - 2, 1, bg=theme.MENU_BG)
+            scr.put(x + 2, y + 1, "Find ", theme.MENU_FG)
+            scr.put(x + 7, y + 1, field, theme.MENU_HOT, bold=True)
+            scr.put(x + width - 2 - len(count), y + 1, count, theme.MENU_FG)
+        # Style only visible fragments. A paragraph can wrap through the
+        # column break, and each column has its own source offset.
+        current = self.matches[self.match] if self.matches else None
+        top = self.view.scroll
+        for dy, origins in enumerate(self._row_origins[top:top + self.view.page_rows(scr)]):
+            row = self.view.lines[top + dy]
+            left = x + 2
+            segments = widgets.line_segments(row)
+            for (text, _), (index, offset) in zip(segments[::2], origins):
+                if offset == 0:
+                    self.style_prefix(left, y + 2 + dy, text, index)
+                if current and index == current[0]:
+                    helptext.highlight(scr, left, y + 2 + dy, text, offset, current)
+                left += len(text) + 3
+
+    def style_prefix(self, x, y, text, index):
+        pass
+
+
+class HelpPanel(ReaderPanel):
     kind = "help"
     invalidates_on_change = True
 
@@ -227,11 +353,7 @@ class HelpPanel(Panel):
     def __init__(self, app, **options):
         super().__init__(app, **options)
         self.signature = None
-        self._source = []
         self._sections = []
-        self._row_origins = []
-        self._reading_anchor = None
-        self._reading_column = 0
 
     def valid(self):
         return self.parent is None or (not self.parent.closed and self.parent.valid())
@@ -247,7 +369,8 @@ class HelpPanel(Panel):
         if signature != self.signature:
             source = helptext.context_lines(context, care=app.sarge.care if context.owner == "sarge" else None)
             reflow = self.signature is not None and self.signature[1] != size
-            if helptext.plain(source) != helptext.plain(self._source):
+            changed = helptext.plain(source) != helptext.plain(self._source)
+            if changed:
                 self._reading_anchor = None
                 self._reading_column = 0
             elif reflow and self._row_origins and self._reading_anchor is None:
@@ -258,25 +381,14 @@ class HelpPanel(Panel):
             self.view.width = app.scr.w - 6
             self.view.lines, self._row_origins = helptext.column_layout(source, app.scr.w)
             self._sections = helptext.sections(source)
+            self._notes = next((i for i, label in self._sections if label == "NOTES"), len(source))
             if reflow and self._reading_anchor is not None:
                 self._show_anchor()
             self._source = source
+            if changed and self.finder is not None:
+                self._find_matches()
             self.signature = signature
         self.refresh_footer()
-
-    def _top_origin(self):
-        origins = self._row_origins[min(self.view.scroll, len(self._row_origins) - 1)]
-        return origins[min(self._reading_column, len(origins) - 1)]
-
-    def _show_anchor(self):
-        line, offset = self._reading_anchor
-        candidates = [(origin[1], row, column)
-                      for row, origins in enumerate(self._row_origins)
-                      for column, origin in enumerate(origins)
-                      if origin[0] == line and origin[1] <= offset]
-        if candidates:
-            _, row, self._reading_column = max(candidates)
-            self.view.scroll = min(row, max(0, len(self.view.lines) - self.view.page_rows(self.app.scr)))
 
     def _section_index(self):
         # A heading near the end can be visible without being the top row.
@@ -292,9 +404,15 @@ class HelpPanel(Panel):
         self._reading_anchor = self._sections[target][0], 0
         self._show_anchor()
 
+    def style_prefix(self, x, y, text, index):
+        if index < self._notes and not isinstance(self._source[index], tuple):
+            keys, separator, _ = text.partition(":")
+            if separator:
+                self.app.scr.put(x, y, keys, theme.MENU_HOT, bold=True)
+
     def draw(self):
         super().draw()
-        if self._sections:
+        if self._sections and self.finder is None:
             index = self._section_index()
             x, y, width, _ = self.view._frame
             start, label = self._sections[index]
@@ -961,7 +1079,7 @@ class BadgePanel(Panel):
         self.refresh()
 
 
-class LogPanel(Panel):
+class LogPanel(ReaderPanel):
     kind = "log"
     title = "LOG"
 
@@ -972,33 +1090,36 @@ class LogPanel(Panel):
         super().__init__(app, **options)
         self.view.follow_end = True
         self.events = ()
-        self._row_origins = []
+        self._height = None
 
     def refresh(self):
         view = self.view
         width = min(self.app.scr.w - 4, 100)
-        anchor = None
-        if view.user_scrolled and width != view.width and self._row_origins:
-            anchor = self._row_origins[min(view.scroll, len(self._row_origins) - 1)]
         if not view.user_scrolled:
             with self.app.lock:
                 self.events = tuple(self.app.state.log)
-        # Retain the paused events themselves: new arrivals can evict entries
-        # from the live deque, and repeated messages are not unique identities.
-        view.width = width
-        view.lines = []
-        self._row_origins = []
-        for index, event in enumerate(self.events or ("(empty)",)):
-            parts = textwrap.wrap(event, width - 4) or [""]
-            view.lines.extend(parts)
-            self._row_origins.extend((index, row) for row in range(len(parts)))
-        if anchor is not None:
-            event, row = anchor
-            candidates = [index for index, origin in enumerate(self._row_origins) if origin[0] == event]
-            view.scroll = candidates[min(row, len(candidates) - 1)]
+        # Reflow only when the contents or available width change. The
+        # frozen tuple survives duplicate messages and live deque eviction.
+        resized = width != view.width or self._height != self.app.scr.h
+        if resized and view.user_scrolled and self._row_origins and self._reading_anchor is None:
+            self._reading_anchor = self._top_origin()
+        if self.events != self._source or width != view.width:
+            self._source = self.events
+            view.width = width
+            view.lines, origins = helptext.wrap_layout(self.events or ("(empty)",), width - 4)
+            self._row_origins = [(origin,) for origin in origins]
+        self._height = self.app.scr.h
         if not view.user_scrolled:
             view.scroll = max(0, len(view.lines) - view.page_rows(self.app.scr))
+        elif resized and self._reading_anchor is not None:
+            self._show_anchor()
         self.refresh_footer()
+
+    def style_prefix(self, x, y, text, index):
+        if len(text) >= 9 and text[2] == text[5] == ":" and text[8] == " ":
+            self.app.scr.put(x, y, text[:8], theme.DIM)
+            if text[9:12] == "UI:":
+                self.app.scr.put(x + 9, y, "UI:", theme.MENU_HOT, bold=True)
 
     def navigate(self, key):
         # Freeze the last displayed snapshot before refresh sees new arrivals.
@@ -1006,6 +1127,7 @@ class LogPanel(Panel):
         # when another navigation key follows in the same input batch.
         self.view.user_scrolled = key != "END"
         super().navigate(key)
+        self._reading_anchor = None
 
 
 class RadioPanel(Panel):
@@ -1771,7 +1893,7 @@ class AircraftSearchPanel(ListPanel):
         elif payload:
             self.insert(payload.decode("ascii", errors="replace"))
 
-    def erase(self, key):
+    def edit(self, key):
         self.query = "" if key == "CTRL-U" else self.query[:-1]
         self.changed()
 

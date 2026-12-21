@@ -111,7 +111,9 @@ class BatteryTests(unittest.TestCase):
     def test_monotonic_clock_default_custom_interval_and_backwards_refresh(self):
         self.supply(type="Battery", capacity=50)
         monitor = power.BatteryMonitor(self.root, interval=2)
-        with patch("hog.power.time.monotonic", side_effect=(100, 101, 102, 99)):
+        # Other threads may read the process clock while the fake battery changes.
+        with patch("hog.power.time") as clock:
+            clock.monotonic.side_effect = (100, 101, 102, 99)
             self.assertEqual(monitor.snapshot().capacity, 50)
             self.supply(capacity=49)
             self.assertEqual(monitor.snapshot().capacity, 50)

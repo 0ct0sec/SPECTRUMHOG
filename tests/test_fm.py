@@ -67,6 +67,31 @@ class MixerTests(unittest.TestCase):
 
 
 class DecimatorTests(unittest.TestCase):
+    def test_single_tap_keeps_decimation_phase_without_retaining_samples(self):
+        for dtype in (np.float32, np.complex64):
+            with self.subTest(dtype=dtype):
+                samples = np.arange(17, dtype=dtype)
+                decoder = fm._Decimator(np.array([2], dtype=np.float32), 3, dtype)
+                parts = []
+                for chunk in np.split(samples, (4, 5, 13)):
+                    parts.append(decoder.process(chunk))
+                    self.assertEqual(len(decoder.history), 0)
+                np.testing.assert_array_equal(np.concatenate(parts), 2 * samples[::3])
+
+    def test_short_reads_keep_both_planes_when_the_input_buffer_is_reused(self):
+        taps = np.array([3, -1, 2, 0, 7], dtype=np.float32)
+        samples = (np.arange(19) * (1 - 2j)).astype(np.complex64)
+        decoder = fm._Decimator(taps, 3, np.complex64)
+        buffer = np.empty(22, dtype=np.complex64)[::2]
+        parts = []
+        for chunk in np.split(samples, (2, 3, 14, 18)):
+            buffer[:len(chunk)] = chunk
+            parts.append(decoder.process(buffer[:len(chunk)]))
+            buffer.fill(np.nan)
+        expected = np.convolve(samples, taps)[:len(samples):3]
+        np.testing.assert_array_equal(np.concatenate(parts), expected)
+        np.testing.assert_array_equal(decoder.history, samples[-4:])
+
     def test_real_and_complex_filters_match_causal_convolution_across_chunks(self):
         rng = np.random.default_rng(110)
         # Asymmetric taps catch reversal errors hidden by the audio filters'
@@ -178,6 +203,12 @@ class DemodulatorTests(unittest.TestCase):
 
 
 class StationQualityTests(unittest.TestCase):
+    def test_probe_uses_first_32_blocks_but_checks_the_whole_iq_length(self):
+        probe = broadcast(32 * 4096)
+        self.assertEqual(fm.station_quality(probe + bytes(8192)), fm.station_quality(probe))
+        with self.assertRaises(HogError):
+            fm.station_quality(probe + b"x")
+
     def test_modulated_station_is_found_above_noise(self):
         raw = np.frombuffer(broadcast(fm.BLOCK_SAMPLES), dtype=np.int8).astype(np.float32)
         raw += np.random.default_rng(17).normal(0, 4, len(raw))

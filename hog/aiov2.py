@@ -454,8 +454,9 @@ class _RTLDevice:
             # skip the loop above. Do not serve that tail as a live stream
             # after the native producer has unexpectedly exited.
             raise OSError("RTL-SDR asynchronous reader stopped")
-        self._read_tail = bytes(data[size:])
-        return bytes(data[:size])
+        # Detach the short unsigned tail before converting this block in place.
+        self._read_tail = data[size:]
+        return memoryview(data)[:size]
 
     def _read(self, size):
         data = bytearray()
@@ -467,8 +468,11 @@ class _RTLDevice:
             if received.value <= 0 or received.value > length or received.value % 2:
                 raise OSError("RTL-SDR returned an empty or malformed I/Q transfer")
             self.bytes_in += received.value
-            data.extend(buf.raw[:received.value])
-        return bytes(data[:size])
+            chunk = memoryview(buf).cast("B")[:received.value]
+            if not data and len(chunk) >= size:
+                return chunk[:size]
+            data.extend(chunk)
+        return memoryview(data)[:size]
 
     def capture(self, n, rate):
         return self._capture(n, rate, stream=False)
@@ -505,10 +509,11 @@ class _RTLDevice:
             self.settle = False
         raw = reader(n * 2)
         self._stream_active = stream
-        # Flipping the sign bit maps offset binary to two's complement
-        # without expanding each I/Q byte to a 16-bit intermediate.
-        iq = (self._np.frombuffer(raw, dtype=self._np.uint8) ^ 128).tobytes()
-        return Capture(n, self.rate_hz, self.mhz, iq, int((time.monotonic() - started) * 1e6),
+        # Both readers return private writable storage. Flip the sign bit
+        # there and make just one immutable copy for the caller.
+        samples = self._np.frombuffer(raw, dtype=self._np.uint8)
+        samples ^= 128
+        return Capture(n, self.rate_hz, self.mhz, samples.tobytes(), int((time.monotonic() - started) * 1e6),
                        int((started - self.t0) * 1e6))
 
 
@@ -578,7 +583,12 @@ class AIOV2Radio:
 
     def _check_cancelled(self):
         if self._stop_unconfirmed:
-            raise HogError("RTL-SDR worker stop unconfirmed; USB ownership has not been released")
+            if self._process.is_alive():
+                raise HogError("RTL-SDR worker stop unconfirmed; USB ownership has not been released")
+            # A stalled USB operation can finish after the kill deadline.
+            # Reap the owner and let the engine reopen the disconnected link.
+            self._abort()
+            raise OSError("RTL-SDR worker exited after a delayed stop")
         if self.cancelled():
             self._abort()
             raise HogCancelled()

@@ -131,6 +131,8 @@ class EncoderTests(unittest.TestCase):
         for bits in (np.zeros(100, dtype=np.uint8), np.empty(0, dtype=np.uint8)):
             self.assertEqual(sixel._runs(bits), "")
         self.assertEqual(sixel._runs(np.array([1, 0, 0, 0, 0, 1], dtype=np.uint8)), "@!4?@")
+        mixed = np.repeat(np.array([0, 1, 0, 63, 0, 2, 0], dtype=np.uint8), [4, 4, 3, 5, 400, 1, 7])
+        self.assertEqual(sixel._runs(mixed), "!4?!4@???!5~!400?A")
 
     def test_many_inks_preserve_partial_bands_strides_and_undefined_colours(self):
         rng = np.random.default_rng(31)

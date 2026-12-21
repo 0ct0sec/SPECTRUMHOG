@@ -541,11 +541,13 @@ class Decoder:
         if rotation != 0:
             phi = math.atan2(rotation.imag, rotation.real) / 2
             if self._phase is not None:
-                while phi - self._phase > math.pi / 2:
+                if phi - self._phase > math.pi / 2:
                     phi -= math.pi
-                while phi - self._phase < -math.pi / 2:
+                elif phi - self._phase < -math.pi / 2:
                     phi += math.pi
-            self._phase = phi
+            # Drop whole turns to preserve polarity. With the previous phase
+            # in [-pi, pi], the next block needs at most one half-turn above.
+            self._phase = math.remainder(phi, math.tau)
         phase = self._phase or 0.0
         return (data * complex(math.cos(phase), -math.sin(phase))).real.astype(np.float32)
 

@@ -38,6 +38,7 @@ from .screen import Screen
 
 WF_ROW_S = 0.2          # waterfall advance; rows between pushes are max-held
 PAUSED_REDRAW_S = 1.0   # keep ages and the clock current on a frozen spectrum
+INPUT_BATCH_LIMIT = 64  # service the display even during a continuous drag
 RECEIVER_KEY_LIMIT = 64
 CONTROL_SEQUENCE_LIMIT = 48
 PASTE_LIMIT = 256
@@ -2444,17 +2445,23 @@ class App(WorkspaceViews):
             wf_acquired_at = s.wf_acquired_at
             pano_measurement, live_measurement = s.pano_measurement, s.live_measurement
             aps = list(s.aps)
-            host_bluetooth = profile.key in ("ac1200", "mediatek")
-            bluetooth_devices = s.bt_devices if host_bluetooth else s.ble_devices
-            devices = {key: dict(device) for key, device in bluetooth_devices.items()}
-            ble_packets = s.bt_packets if host_bluetooth else s.ble_packets
-            wifi_details, wifi_clients = dict(s.wifi_details), dict(s.wifi_clients)
-            wifi_handshakes = dict(s.wifi_handshakes)
+            # Retained device tables can be large. Only copy the ones this
+            # frame will draw, while the receiver still holds them steady.
+            list_view = self._list_view(profile, mode)
+            if mode == "BLE":
+                bluetooth_devices = s.bt_devices if list_view else s.ble_devices
+                devices = {key: dict(device) for key, device in bluetooth_devices.items()}
+                ble_packets = s.bt_packets if list_view else s.ble_packets
+                if list_view:
+                    bt_status = dict(s.bt_status)
+            elif list_view:
+                wifi_details, wifi_clients = dict(s.wifi_details), dict(s.wifi_clients)
+                wifi_handshakes = dict(s.wifi_handshakes)
+                wifi_busy = dict(s.wifi_busy)
             wifi_monitor, wifi_hop_mhz = dict(s.wifi_monitor), s.wifi_channel_mhz
-            wifi_busy = dict(s.wifi_busy)
             wifi_heard, wifi_listen, wifi_tuned = s.wifi_heard, s.wifi_listen, s.wifi_tuned
             survey_channel, survey_band = s.survey_channel, s.survey_band
-            bt_status, lora_summary = dict(s.bt_status), dict(s.lora)
+            lora_summary = dict(s.lora)
             err, survey_time = s.error, s.survey_time
             receiver_fault = sarge_fault(s)
             survey_running, survey_scope = s.survey_running, s.survey_scope
@@ -2498,7 +2505,6 @@ class App(WorkspaceViews):
             live, live_measurement = review.selected.db, review.selected.measurement
             live_peak = None
             live_rows -= len(frames) - 1 - review.index
-        list_view = self._list_view(profile, mode)
         if mode == "BLE" and not list_view:
             catcher_gain = gain if gain is not None else ble_default_gain(gain_range)
         else:
@@ -3488,15 +3494,19 @@ class App(WorkspaceViews):
                 while not self.quit:
                     had_input = False
                     if not self.headless:
-                        key = self._read_key(max(0.0, next_frame - time.monotonic()))
-                        had_input = key is not None
-                        while key is not None and not self.quit:
+                        timeout = max(0.0, next_frame - time.monotonic())
+                        for _ in range(INPUT_BATCH_LIMIT):
+                            key = self._read_key(timeout)
+                            if key is None:
+                                break
+                            had_input = True
                             if isinstance(key, tuple) and key[0] == "mouse":
                                 self._handle_mouse(*key[1:])
                             else:
                                 self.handle_key(key)
-                            if not self.quit:
-                                key = self._read_key(0)
+                            if self.quit:
+                                break
+                            timeout = 0
                         if self.quit:
                             break
                         self._flush_pointer_tune()

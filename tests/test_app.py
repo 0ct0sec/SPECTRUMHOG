@@ -14,7 +14,7 @@ import numpy as np
 
 from hog.app import App, CONTROL_SEQUENCE_LIMIT, KEYMAP
 from tests.help_assertions import logical_text, rendered_segments
-from hog.radios import AIOV2_PROFILE
+from hog.radios import AC1200_PROFILE, AIOV2_PROFILE, C5_PROFILE
 
 
 class AppTests(unittest.TestCase):
@@ -97,6 +97,18 @@ class AppTests(unittest.TestCase):
         self.assertTrue(app.quit)
         self.assertEqual(app._read_key.call_count, 2)
         app.draw.assert_not_called()
+        self.assert_stopped(app)
+
+    def test_continuous_drag_repaints_and_tunes_without_losing_the_next_event(self):
+        app = self.interactive_app()
+        app._plot = (0, 4, 3, 1, 2412, 2462)
+        drag = [("mouse", 32, x, 5, True) for x in (1, 2, 3)]
+        app._read_key = Mock(side_effect=["CTRL-L", *drag, None, "CTRL-C"])
+        painted = []
+        app.draw.side_effect = lambda: painted.append(app.engine.post.call_args.args)
+        with patch("hog.app.INPUT_BATCH_LIMIT", 2):
+            app.run()
+        self.assertEqual(painted, [("centre", 2437), ("centre", 2462)])
         self.assert_stopped(app)
 
     def test_startup_failures_restore_the_terminal_and_stop_the_engine(self):
@@ -295,6 +307,21 @@ class AppTests(unittest.TestCase):
         app.state.connected = False
         app.draw()
         self.assertNotIn("°C", app.scr.dump_text())
+
+    def test_frame_does_not_copy_inactive_device_tables(self):
+        for profile, mode in ((C5_PROFILE, "LIVE"), (C5_PROFILE, "WIFI"),
+                              (AC1200_PROFILE, "BLE"), (AC1200_PROFILE, "WIFI")):
+            with self.subTest(profile=profile.key, mode=mode):
+                app = self.app()
+                s = app.state
+                s.profile, s.mode = profile, mode
+                hidden = Mock(spec=dict)
+                hidden.items.side_effect = hidden.keys.side_effect = AssertionError("copied inactive table")
+                if mode != "BLE":
+                    s.ble_devices = s.bt_devices = hidden
+                if profile is C5_PROFILE or mode != "WIFI":
+                    s.wifi_details = s.wifi_clients = s.wifi_handshakes = s.wifi_busy = hidden
+                app.draw()
 
     def test_ble_frame_keeps_a_coherent_snapshot_during_packet_updates(self):
         app = self.app()

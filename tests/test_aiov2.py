@@ -389,9 +389,16 @@ class NativeBindingTests(unittest.TestCase):
         radio, lib = self.driver()
         radio.settle = False
         lib.short = 256
-        self.assertEqual(len(radio.capture(256, 0).iq), 512)
+        first = radio.capture(129, 0)
+        self.assertIsInstance(first.iq, bytes)
         self.assertEqual([c for c in lib.calls if c[0] == "read_sync"],
                          [("read_sync", 512), ("read_sync", 512)])
+        lib.short = None
+        lib.payload = b"\x80"
+        second = radio.capture(129, 0)
+        self.assertIsInstance(second.iq, bytes)
+        self.assertEqual(second.iq, bytes(258))
+        self.assertEqual(first.iq, bytes((i % 256) ^ 128 for i in range(258)))
         for bad in (0, 3, 1024):
             lib.short = bad
             with self.subTest(bad=bad), self.assertRaisesRegex(OSError, "malformed"):
@@ -401,6 +408,8 @@ class NativeBindingTests(unittest.TestCase):
         radio, lib = self.driver()
         first = radio.read_stream(129, 0)
         second = radio.read_stream(129, 0)
+        self.assertIsInstance(first.iq, bytes)
+        self.assertIsInstance(second.iq, bytes)
         expected = (np.arange(516, dtype=np.int16) % 256 - 128).astype(np.int8)
         np.testing.assert_array_equal(np.frombuffer(first.iq + second.iq, dtype=np.int8), expected)
         self.assertEqual([c for c in lib.calls if c[0] == "reset_buffer"], [("reset_buffer",)])
@@ -919,6 +928,22 @@ class WorkerTransportTests(unittest.TestCase):
         self.assertFalse(radio._stop_unconfirmed)
         process.close.assert_called_once()
         radio.close()  # Confirmed stop is idempotent.
+
+    def test_late_worker_exit_turns_a_blocked_read_into_a_disconnect(self):
+        radio = self.radio()
+        process, connection = radio._process, radio._connection
+        connection.poll.return_value = False
+        with patch("hog.aiov2.time.monotonic", side_effect=[0, 1]):
+            with self.assertRaisesRegex(HogError, "stop unconfirmed"):
+                radio.capture(256, 0)
+        with self.assertRaisesRegex(HogError, "stop unconfirmed"):
+            radio.capture(256, 0)
+        process.is_alive.return_value = False
+        # The engine retries HogError in place. OSError requests a reopen.
+        with self.assertRaises(OSError):
+            radio.capture(256, 0)
+        process.close.assert_called_once()
+        connection.send.assert_called_once()
 
     def test_close_is_bounded_and_idempotent(self):
         radio = self.radio()

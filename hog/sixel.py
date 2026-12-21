@@ -14,7 +14,9 @@ import numpy as np
 ESC = "\x1b"
 BAND = 6    # pixel rows per sixel character
 _SIXEL_BYTES = bytes.maketrans(bytes(range(64)), bytes(range(63, 127)))
-_LONG_RUN = re.compile(rb"(.)\1{3,}")
+# Blank columns dominate sparse traces. Match them as a literal run so
+# the regex engine need not compare each one against a captured byte.
+_LONG_RUN = re.compile(rb"\?{4,}|([^?])\1{3,}")
 
 
 def rows_covered(levels, cell_height):
@@ -64,12 +66,6 @@ def _band(data, width, colours):
 
 def _runs(bits):
     """Run-length encode one colour of a band; trailing blanks are dropped."""
-    raw = bits.tobytes().rstrip(b"\0")
-    body = raw.lstrip(b"\0")
-    leading = len(raw) - len(body)
-    prefix = "!%d?" % leading if leading > 3 else "?" * leading
-    # Translate and scan in C; only compressed runs need Python formatting.
-    # Sparse traces also avoid scanning their often long blank left margin.
-    packed = _LONG_RUN.sub(lambda match: b"!%d%s" % (len(match[0]), match[1]),
-                           body.translate(_SIXEL_BYTES))
-    return prefix + packed.decode("ascii")
+    raw = bits.tobytes().rstrip(b"\0").translate(_SIXEL_BYTES)
+    packed = _LONG_RUN.sub(lambda match: b"!%d%s" % (len(match[0]), match[1] or b"?"), raw)
+    return packed.decode("ascii")

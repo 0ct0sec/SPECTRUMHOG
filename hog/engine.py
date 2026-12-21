@@ -785,7 +785,14 @@ class Engine(threading.Thread):
             self.radio_factory = route.factory
             if cmd == "mode":
                 self._apply("mode", args)
-            self._connect()
+            try:
+                self._connect()
+            except HogCancelled:
+                # Another selection can interrupt open even during a retry
+                # wait, outside _serve. Let the queue finish this handoff
+                # and close the interrupted owner before opening the next.
+                if self.stop_flag or not self._acquisition_cancel.is_set():
+                    raise
         except (HogError, OSError) as exc:
             self._route_blocked = True
             if getattr(s.profile, "key", "") not in ("ac1200", "mediatek"):
@@ -819,9 +826,10 @@ class Engine(threading.Thread):
         managed mode under a live frame reader is how the interface gets
         left in monitor mode, and a failed restore has to be visible.
 
-        ``detach`` clears the handle before close, which a reconnect needs
-        so a failed close cannot keep the dead receiver. Shutdown leaves
-        the handle in place; callers still inspect it after the thread ends.
+        On reconnect, detach the standalone AIO only once its USB worker
+        has exited. A later close can confirm a previously stuck worker
+        finally stopped. Shutdown leaves the standalone handle available
+        for inspection after the thread ends.
         """
         radio = self.radio
         if radio is None:
@@ -830,6 +838,11 @@ class Engine(threading.Thread):
         restores = getattr(radio, "restores_interface", False) is True
         if self.receivers is not None or self.state.profile.key == "mediatek" or restores:
             self._close_receiver()
+            return
+        if self.state.profile.key == "aiov2":
+            radio.close()
+            if detach:
+                self.radio = None
             return
         if detach:
             self.radio = None
@@ -2598,6 +2611,15 @@ class Engine(threading.Thread):
                         self._rx_dirty = False
                         self._restore_receiver(s.gain, s.bandwidth)
                     self._link_failures = 0
+                except HogCancelled:
+                    if self.stop_flag or self.receivers is None:
+                        return False
+                    # The old link never finished recovery. Leave through
+                    # the disconnect path so any deferred stream handoff
+                    # is resolved before the new selection runs.
+                    with self.lock:
+                        s.connected = False
+                    return True
                 except (HogError, OSError) as e2:
                     self._needs_sync = True
                     self._link_failures += 1

@@ -82,7 +82,9 @@ class RollingBuffer:
             if skip >= len(chunk):
                 skip -= len(chunk)
                 continue
-            pieces.append(chunk[skip:].tobytes())
+            # join accepts contiguous arrays directly. Copying each chunk
+            # first would allocate another full replay on the receiver thread.
+            pieces.append(chunk[skip:] if skip else chunk)
             skip = 0
         # A bytes-backed array cannot have WRITEABLE re-enabled by a caller.
         return start, np.frombuffer(b"".join(pieces), dtype="<i2")

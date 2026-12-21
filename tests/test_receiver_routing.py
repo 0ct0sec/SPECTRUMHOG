@@ -9,8 +9,9 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from hog import fm
+from hog.aiov2 import AIOV2Radio
 from hog.engine import Engine, State
-from hog.proto import Capture, DeviceInfo, HogCancelled, HogError, Spectrum
+from hog.proto import Capture, DeviceInfo, HogCancelled, HogError, HogTimeout, Spectrum
 from hog.radios import AIOV2_PROFILE, C5_PROFILE, ReceiverRegistry, ReceiverRoute
 from hog.mediatek import PROFILE as MEDIATEK_PROFILE
 from hog.wifi_worker import WiFiWorker
@@ -182,6 +183,26 @@ class RoutingTests(unittest.TestCase):
         self.assertNotIn(("test-wide", "open"), events)
         self.assertIn("recover the device", engine.state.error)
 
+    def test_standalone_aio_retries_close_before_replacing_a_stuck_worker(self):
+        owner = AIOV2Radio()
+        worker = owner._process = Mock()
+        worker.is_alive.return_value = True
+        factory = Mock(return_value=Radio(AIOV2_PROFILE, []))
+        engine = Engine(factory, State(profile=AIOV2_PROFILE, mode="LIVE", band="fm"), threading.Lock())
+        engine.radio = owner
+
+        for _ in range(2):
+            with self.assertRaisesRegex(HogError, "stop unconfirmed"):
+                engine._connect()
+            self.assertIs(engine.radio, owner)
+            factory.assert_not_called()
+        worker.is_alive.return_value = False
+        engine._connect()
+        worker.close.assert_called_once()
+        factory.assert_called_once()
+        self.assertIs(engine.radio, factory.return_value)
+        self.assertTrue(engine.state.connected)
+
     def test_mode_handoff_uses_destination_workflow_initialization(self):
         for mode, expected in (("FM", 98.0), ("ADSB", 1090.0)):
             with self.subTest(mode=mode):
@@ -254,6 +275,32 @@ class RoutingTests(unittest.TestCase):
             engine.post("quit")
             engine.join(3)
         self.assertFalse(engine.is_alive())
+
+    def test_new_selection_can_cancel_a_handoff_during_connect_retry(self):
+        engine, aio, c5, events = self.make_engine(wide_profile=C5_PROFILE)
+        receipts = []
+        opened, spec = aio.open, aio.spec
+
+        def absent():
+            aio.open = opened
+            receipts.append(engine.post("receiver", "c5"))
+            raise HogError("AIO unplugged")
+
+        def interrupted():
+            receipts.append(engine.post("receiver", "aiov2"))
+            self.assertTrue(c5.cancelled())
+            raise HogCancelled()
+
+        def acquired(*args):
+            engine.post("quit")
+            return spec(*args)
+
+        aio.open, c5.open, aio.spec = absent, interrupted, acquired
+        engine.run()
+        self.assertEqual([done.is_set() for done in receipts], [True, True])
+        self.assertEqual(aio.frames, 1)
+        self.assertEqual(events.count(("aiov2", "open")), 1)
+        self.assertLess(events.index(("c5", "close")), events.index(("aiov2", "open")))
 
     def test_failed_handoff_stays_blocked_until_explicit_retry_then_serves_once(self):
         engine, aio, wide, events = self.make_engine()
@@ -506,6 +553,39 @@ class ExplicitReceiverTests(unittest.TestCase):
             for radio in radios.values()))
         engine._connect()
         return engine, radios, events
+
+    def test_cancellation_during_resync_distinguishes_handoff_from_quit(self):
+        for quit_now in (False, True):
+            with self.subTest(quit_now=quit_now):
+                engine, radios, events = self.make_engine(C5_PROFILE)
+                aio, c5 = radios["aiov2"], radios["c5"]
+                receipts = []
+                spec = aio.spec
+
+                def interrupted():
+                    if quit_now:
+                        engine.post("quit")
+                    else:
+                        receipts.append(engine.post("receiver", "aiov2"))
+                    self.assertTrue(c5.cancelled())
+                    raise HogCancelled()
+
+                def acquired(*args):
+                    engine.post("quit")
+                    return spec(*args)
+
+                c5.spec = Mock(side_effect=HogTimeout("missed block"))
+                c5.sync = Mock(side_effect=interrupted)
+                aio.spec = acquired
+                engine.run()
+                c5.sync.assert_called_once()
+                self.assertEqual(events.count(("c5", "close")), 1)
+                if quit_now:
+                    self.assertNotIn(("aiov2", "open"), events)
+                else:
+                    self.assertTrue(receipts[0].is_set())
+                    self.assertEqual(aio.frames, 1)
+                    self.assertLess(events.index(("c5", "close")), events.index(("aiov2", "open")))
 
     def test_selection_restores_each_receiver_frequency_mode_and_controls(self):
         engine, _, events = self.make_engine()

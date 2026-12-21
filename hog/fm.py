@@ -31,13 +31,15 @@ SETTLE_MUTE_SAMPLES = AUDIO_RATE * 5 // 1000
 SETTLE_FADE_SAMPLES = AUDIO_RATE * 5 // 1000
 
 
-def _complex(iq):
+def _complex(iq, *, max_samples=None):
     """Decode the AIO backend's signed, standard-orientation I/Q bytes."""
     if len(iq) % 2:
         raise HogError("FM needs complete signed I/Q sample pairs")
-    samples = np.frombuffer(iq, dtype=np.int8).astype(np.float32).view(np.complex64)
-    samples *= 1 / 128.0
-    return samples
+    values = np.frombuffer(iq, dtype=np.int8)
+    if max_samples is not None:
+        values = values[:2 * max_samples]
+    # Convert and scale both planes in one pass before pairing I and Q.
+    return np.multiply(values, 1 / 128, dtype=np.float32).view(np.complex64)
 
 
 def _lowpass(taps, cutoff, sample_rate):
@@ -125,23 +127,27 @@ class _Decimator:
     def process(self, samples):
         if not len(samples):
             return np.empty(0, dtype=self.history.dtype)
-        combined = np.concatenate((self.history, samples))
+        history = self.history
+        samples = np.asarray(samples)
         start = (-self.count) % self.factor
-        if np.iscomplexobj(combined) and not np.iscomplexobj(self.taps):
-            # Contiguous real planes let NumPy use its fast real FIR
-            # reduction. Interleaved complex samples and reversed-stride
-            # taps otherwise force the slower strided multiplication loop.
+        if (np.iscomplexobj(history) or np.iscomplexobj(samples)) and not np.iscomplexobj(self.taps):
+            # Build each contiguous real plane directly for the fast FIR
+            # reduction, avoiding a full interleaved copy of the input.
             out = np.empty(len(range(start, len(samples), self.factor)),
-                           dtype=np.result_type(combined, self.taps))
-            for values, result in ((combined.real, out.real), (combined.imag, out.imag)):
+                           dtype=np.result_type(history, samples, self.taps))
+            for head, values, result in ((history.real, samples.real, out.real),
+                                         (history.imag, samples.imag, out.imag)):
                 windows = np.lib.stride_tricks.sliding_window_view(
-                    np.ascontiguousarray(values), len(self.taps))
+                    np.concatenate((head, values)), len(self.taps))
                 np.einsum("ij,j->i", windows[start::self.factor], self.taps, out=result)
         else:
+            combined = np.concatenate((history, samples))
             windows = np.lib.stride_tricks.sliding_window_view(combined, len(self.taps))
             out = np.einsum("ij,j->i", windows[start::self.factor], self.taps)
         self.count += len(samples)
-        self.history = combined[-len(self.history):].copy()
+        if len(history):
+            # A short read replaces only the oldest part of the FIR history.
+            self.history = np.concatenate((history[len(samples):], samples[-len(history):]))
         return out
 
 
@@ -219,9 +225,9 @@ def station_quality(iq, rate_hz=SAMPLE_RATE, offset_hz=250_000):
     Require excess energy, occupied bandwidth and a centered signal so a
     narrow carrier or a neighboring station's shoulder does not stop seek.
     """
-    samples = _complex(iq)
     nfft = 4096
-    count = min(32, len(samples) // nfft)
+    samples = _complex(iq, max_samples=32 * nfft)
+    count = len(samples) // nfft
     if count < 2 or not math.isfinite(rate_hz) or rate_hz <= 0:
         return False, 0.0
     blocks = samples[:count * nfft].reshape(count, nfft)

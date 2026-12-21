@@ -445,6 +445,17 @@ class GroupTests(unittest.TestCase):
 
 
 class DemodulationTests(unittest.TestCase):
+    def test_repeated_full_turns_keep_phase_bounded_and_preserve_polarity(self):
+        symbols = np.array([-1, 1, -1, 1], dtype=np.float32)
+        for direction in (-1, 1):
+            with self.subTest(direction=direction):
+                decoder = rds.Decoder()
+                for step in range(129):
+                    phase = direction * math.tau * step / 8
+                    data = symbols * np.complex64(np.exp(1j * phase))
+                    np.testing.assert_allclose(decoder._symbols(data), symbols, atol=1e-6)
+                    self.assertLessEqual(abs(decoder._phase), math.pi)
+
     def test_decodes_a_station_from_the_multiplex_with_programme_and_noise(self):
         mjd = (date(2026, 11, 4) - date(1858, 11, 17)).days
         mpx = multiplex(station_bits(mjd=mjd, repeats=2), noise=0.02, phase=1.1, audio=0.4, tail_s=0.0)

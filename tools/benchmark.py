@@ -13,7 +13,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.ui_audit import make  # noqa: E402
-from hog import actions, fm  # noqa: E402
+from hog import actions, audio_buffer, fm  # noqa: E402
 from hog.aiov2 import AIOV2Radio  # noqa: E402
 from hog.proto import Capture  # noqa: E402
 from hog.radios import AIOV2_PROFILE  # noqa: E402
@@ -68,6 +68,8 @@ def display(kind, style, repeats):
 def signal_processing(repeats):
     rng = np.random.default_rng(42)
     iq = rng.bytes(2 * fm.BLOCK_SAMPLES)
+    measure("Signed I/Q to complex 100 ms", lambda: fm._complex(iq), 20, repeats)
+    measure("FM station probe 100 ms", lambda: fm.station_quality(iq), 3, repeats)
     samples = fm._complex(iq)
     for offset in (250_000, 250_123.5):
         mixer = fm._Mixer(fm.SAMPLE_RATE, offset)
@@ -92,6 +94,14 @@ def signal_processing(repeats):
                     data, 2437 - span / 2, 2437 + span / 2, time.monotonic()), 100, repeats)
 
 
+def replay(repeats):
+    history = audio_buffer.RollingBuffer()
+    block = np.zeros(fm.AUDIO_RATE // 10, dtype=np.float32)
+    for _ in range(audio_buffer.MAX_SECONDS * 10):
+        history.append(block)
+    measure(f"Airband replay snapshot {audio_buffer.MAX_SECONDS} s", history.snapshot, 2, repeats)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repeats", type=int, default=5, help="timed batches per case (default 5)")
@@ -108,6 +118,7 @@ def main():
     for style in ("flat", "flat sixel", "isometric", "sixel"):
         display("aio/LIVE", style, args.repeats)
     signal_processing(args.repeats)
+    replay(args.repeats)
 
 
 if __name__ == "__main__":

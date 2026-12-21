@@ -3,40 +3,43 @@
 <div align="center">
 
 **A spectrum analyser and radio receiver for the ClockworkPi uConsole.**
-Survey 2.4 and 5 GHz Wi-Fi, tune FM or follow aircraft from a terminal.
+<br>Survey 2.4 and 5 GHz Wi-Fi, tune FM or follow aircraft from a terminal.
 
-**[Demo](#quick-start)** · [Install](#install-the-debian-package) · [Radios](#the-radios-on-the-bench) · [Keys](#keyboard-reference) · [Guide](wiki/Home.md) · [Manual](docs/operator-manual.md)
+[Install](#install-the-debian-package) · [Radios](#the-radios-on-the-bench) · [Things to try](#at-the-keyboard) · [Keys](#keyboard-reference) · [Field guide](wiki/Home.md) · [Manual](docs/operator-manual.md) · [Troubleshooting](#when-the-screen-is-a-little-too-quiet)
 
 </div>
 
-[![Recorded FM waterfall with the dial at 97.99 MHz and the strongest bin at 97.232969 MHz](docs/warhog-rf-waterfall.png)](docs/warhog-rf-waterfall.png?raw=true)
-
-**Follow the bright stripe up.** The yellow line marks our dial at
-97.99 MHz. The loudest bin is three quarters of a megahertz to the left.
-The `PEAK` line gives its frequency and level, 97.232969 MHz at −19.78 dBFS.
-
-The [AIO v2 recording](docs/operator-manual.md#recorded-fm-spectrum) lasts
-6.83 ms. We slowed the waterfall down 1,875×. The `12s` mark is 6.4 ms
-back in the recording. Click any screenshot for the full 2560×1440 frame.
-
-[Isometric history](#hackergadgets-aio-v2-rtl-sdr) · [FM audio](#put-the-fm-radio-on) · [Aircraft map](#aircraft-and-airband-on-one-tuner)
-
 ## Quick start
 
-**No receiver required.** The demo supplies an ESP32-C5 and a whole
+**No receiver required.** The demo simulates an ESP32-C5 and a whole
 neighbourhood of synthetic signals. We even put the interference back in.
 
-After [installing the Debian package](#install-the-debian-package), open
-a terminal at least 40 columns wide and 12 rows high.
+Open a terminal at least **40 columns × 12 rows**. Pick the command for
+your copy of SPECTRUMHOG.
 
-```sh
-spectrumhog --demo
-```
+| Starting point | Run the demo |
+| --- | --- |
+| [Debian package](#install-the-debian-package) installed | `spectrumhog --demo` |
+| [Checkout root](docs/operator-manual.md#run-from-a-checkout) with `python3-numpy` and `python3-serial` | `/usr/bin/python3 -m hog --demo` |
 
-Look for `DEMO` and a moving waterfall. Press **Left** or **Right** to tune,
-**V** for isometric history and **F10** to quit.
+Look for **`DEMO`** and a moving 2.4 GHz waterfall. Press Left or Right
+to move the cursor, `V` to see older traces behind it and F10 to quit.
+[Read your first sweep](#read-your-first-sweep) or
+[save a text frame without a terminal](docs/operator-manual.md#dump-a-frame).
 
-[Read your first sweep](#read-your-first-sweep) · [Run from source](docs/operator-manual.md#run-from-a-checkout) · [Troubleshooting](#when-the-screen-is-a-little-too-quiet)
+[![Recorded FM waterfall with the dial at 97.99 MHz and the strongest bin at 97.232969 MHz](docs/warhog-rf-waterfall.png)](docs/warhog-rf-waterfall.png?raw=true)
+
+**Same display, different radio.** This is an
+[AIO v2 recording](docs/operator-manual.md#recorded-fm-spectrum).
+Follow the bright stripe up. The yellow line marks our dial at 97.99 MHz.
+The loudest bin is three quarters of a megahertz to the left. The `PEAK`
+line gives its frequency and level, 97.232969 MHz at −19.78 dBFS.
+
+The recording lasts **6.83 ms**. We slowed the waterfall down 1,875×.
+The `12s` mark is 6.4 ms back in the recording. Click any screenshot for
+the full 2560×1440 frame.
+
+[Isometric history](#hackergadgets-aio-v2-rtl-sdr) · [FM audio](#put-the-fm-radio-on) · [Aircraft map](#aircraft-and-airband-on-one-tuner)
 
 ### Install the Debian package
 
@@ -77,14 +80,16 @@ guides and asks APT to install it. Or run this from the repository root.
 ./tools/build_deb.sh --install
 ```
 
-After installation, run **`spectrumhog --demo`**. Use
-`dpkg-query -W spectrumhog` to see which revision you have.
+After installation, run **`spectrumhog --demo`**. For the guides that
+came with your build, run `man spectrumhog` or look in
+`/usr/share/doc/spectrumhog/`. A local build and the published package
+can both report `0.3.0-1`. [Check which controls you have](docs/operator-manual.md#which-copy-is-running).
 
 [Check a download by hand](docs/operator-manual.md#debian-package) · [Run the source without installing](docs/operator-manual.md#run-from-a-checkout) · [Upgrade or remove](docs/operator-manual.md#upgrade-or-remove)
 
 ### Read your first sweep
 
-1. **Move Left or Right.** In the [C5 demo](docs/warhog-sweep.png) the yellow cursor reads −13 dB
+1. **Move Left or Right.** In [this demo frame](docs/warhog-sweep.png) the yellow cursor reads −13 dB
    at 2437 MHz. `PEAK` reads −9.73 dB at 2432.890625 MHz. One follows
    your hand. The other follows the loudest bin. Press `V` to put the
    [history behind the trace](docs/operator-manual.md#flat-and-isometric-views).
@@ -107,10 +112,20 @@ marked GOOD has so far answered every question through its solicitor.
 
 ## The radios on the bench
 
-Connect the hardware before starting `spectrumhog`. With no arguments
-it tries AIO v2, C5 and AC1200 in that order. If it finds none, it waits
-for the AIO. Press `F3` in an AIO or C5 main view to
-[switch receivers](docs/operator-manual.md#switching-aio-c5-and-ac1200).
+Connect the hardware before launch. With no arguments `spectrumhog`
+tries AIO v2, C5 and AC1200 in that order. With none attached it waits
+for the AIO. To pick the first receiver yourself, use one of these.
+
+| I want to… | Start here | Look for |
+| --- | --- | --- |
+| [Tune a station](#put-the-fm-radio-on) | `spectrumhog --radio aiov2` | FM panorama. Press `4` for audio. |
+| [Measure a peak](#measure-that-suspicious-lump-at-5-ghz) | `spectrumhog --radio c5` | 2.4 GHz panorama. Press `2` for 5 GHz. |
+| [List Wi-Fi networks](docs/operator-manual.md#standalone-wi-fi-view) | `spectrumhog --radio ac1200` | One scan. Press `r` for a fresh one. |
+
+In an AIO or C5 session, F3 [switches receivers](docs/operator-manual.md#switching-aio-c5-and-ac1200)
+and stops the current stream. To keep listening while the AC1200 scans,
+use `W` then `r` on the AIO. [Check the hardware and dependencies](wiki/The-Bench.md)
+if a receiver is missing.
 
 ### HackerGadgets AIO v2 RTL-SDR
 
@@ -135,6 +150,10 @@ catch BLE advertisements or inspect [analog video](#bench-log--where-the-missing
 For 5 GHz fit a dual-band antenna to U.FL. The stock one is a 2.4 GHz
 part and has shown very little interest in our plans for its career.
 
+With an AC1200 attached, `5` requests a scan on the card. To [scan on
+the C5 itself](docs/operator-manual.md#c5-wi-fi-surveys), start with
+`spectrumhog --radio c5 --no-wifi`.
+
 ### HackerGadgets AC1200
 
 Check `spectrumhog --list-wifi`. Use the stock `mt7921u` driver,
@@ -157,7 +176,7 @@ The examples use the installed command. From the repository root,
 substitute `/usr/bin/python3 -m hog` or `.venv/bin/python -m hog` for
 `spectrumhog`. Keys are case-sensitive.
 
-[FM](#put-the-fm-radio-on) · [DATA](#read-a-data-stream) · [Record](#keep-a-recording) · [Mesh](#send-a-mesh-message-while-the-tuner-is-busy) · [Aircraft](#aircraft-and-airband-on-one-tuner) · [5 GHz](#measure-that-suspicious-lump-at-5-ghz)
+[FM](#put-the-fm-radio-on) · [DATA](#read-a-data-stream) · [Trigger](#catch-a-burst) · [Record](#keep-a-recording) · [Mesh](#send-a-mesh-message-while-the-tuner-is-busy) · [Aircraft](#aircraft-and-airband-on-one-tuner) · [5 GHz](#measure-that-suspicious-lump-at-5-ghz)
 
 ### Put the FM radio on
 
@@ -214,19 +233,31 @@ Space pauses reception. Scroll the newest 64 reports with the wheel or
 Up/Down. Backspace returns to the top. Retuning clears the list.
 [Presets, decoded fields and limits](docs/operator-manual.md#aprs-ais-and-weather-sensors)
 
+### Catch a burst
+
+On the C5 or AIO, press `3` for **LIVE**. The C5 demo works too.
+Watch `PEAK` for a few seconds, then press `!`. Set the threshold with Up/Down in 1 dB
+steps and press Enter. The first new trace to reach that level **anywhere
+in the span** freezes the display. Look for `TRIGGERED`.
+
+Press Up to step back through [earlier traces](docs/operator-manual.md#review-the-last-32-traces),
+Backspace to return to the hit and Space to resume. The trigger keeps
+the trace in memory. To try it without waiting for a real burst, follow
+the [demo exercise](wiki/First-Session.md#stop-on-a-peak).
+
 ### Keep a recording
 
 We muted the mattress advert. It came out beautifully on the recording.
 
-| Key | What lands in `captures/` |
-| --- | --- |
-| `C` in AIO audio | A mono WAV taken before volume and mute. Press `C` again to stop. |
-| `c` then Enter in AIO or C5 spectrum | A **fresh** I/Q snapshot and its SigMF metadata. Even with the trace frozen, you get the next read. Esc cancels the preview. |
+| What to keep | What to press | What lands in `captures/` |
+| --- | --- | --- |
+| [Audio](docs/operator-manual.md#audio-recording) | `C` in AIO audio, then `C` again to stop | A mono WAV taken before volume and mute. |
+| [Raw I/Q samples](docs/operator-manual.md#check-an-iq-recording) | `c` in AIO or C5 spectrum, then Enter to save or Esc to cancel | A **fresh** snapshot and its SigMF metadata. Even on a frozen trace you get the next read. |
 
 Start in a writable directory. Press lowercase `l` in the main view
 to find the filename or read any error. **Check for receiver coordinates
-before sharing.** Use `--no-gps` to omit them from new recordings.
-[Files and saved settings](docs/operator-manual.md#recordings-and-saved-settings)
+before sharing.** On the AIO, add `--no-gps` at launch to omit GPS fixes
+from new recordings. [Files and saved settings](docs/operator-manual.md#recordings-and-saved-settings)
 
 ### Send a mesh message while the tuner is busy
 
@@ -234,17 +265,25 @@ Fit the LoRa antenna, power the rail and start `meshtasticd` configured
 for the AIO's SX1262. Install the [Meshtastic client](docs/operator-manual.md#optional-python-dependencies).
 LoRa uses a separate radio. The FM programme carries on.
 
-Press `F6` for the inbox, `c` to connect and `m` to write to a channel
-or node. Enter reads a message and `m` there replies. Check `n` for
-nearby nodes and `r` for LoRa settings. Esc returns to the tuner.
-[Messages, receipts and the two-radio check](docs/operator-manual.md#meshtastic-messages-and-lora-settings)
+Press F6 for the inbox, `c` to connect and `m` to compose. Check the
+recipient before sending. Tab switches fields. **Enter in the address
+field accepts the recipient. Enter in the text field sends.** Esc
+discards the draft.
+
+In the inbox, `n` lists nodes and `r` opens LoRa settings. Open a message
+with Enter and press `m` to reply. On a direct message,
+`Delivered` means the other radio acknowledged the packet. Its owner
+could still be looking for his glasses.
+[Nodes, settings and receipts](docs/operator-manual.md#meshtastic-messages-and-lora-settings)
 
 ### Aircraft and airband on one tuner
 
-Press `7` on the AIO or start here with `readsb` on your path.
+Press `7` on the AIO to use the saved aircraft source. To start on
+**1090 MHz** for this run, put [readsb](docs/operator-manual.md#install-aircraft-decoders)
+on your path and run
 
 ```sh
-spectrumhog --radio aiov2 --mode ADSB
+spectrumhog --radio aiov2 --mode ADSB --aircraft-source 1090
 ```
 
 [![Six sample aircraft on the 50 NM map with SAMPLE0 selected in yellow and SAMPLE3 in red](docs/warhog-map.png)](docs/warhog-map.png?raw=true)
@@ -262,10 +301,11 @@ red emergency on `SAMPLE3` are test data.
 | Listen to airband | `L` opens AM audio. Try `p` for channels or `s` for activity. Esc returns to aircraft. The gap in reception is real. |
 | Change decoder | `u` opens the [sources](docs/operator-manual.md#offline-aircraft-sources). The other presets need local helpers built from the checkout. |
 
-Press `u` then End for **Scan all**. To scan just
-ADS-B and VDL2, start with all seven boxes checked. Press `a` to clear
-them, then Home, Space, Down, Space. Left/Right sets 10, 30, 60 or 120
-seconds per visit. Enter saves the choice. Esc discards your edits.
+**Try a two-source scan.** Press `u` then End. If only some boxes are
+checked, press `a` for **Scan all**. With all seven checked, press `a`
+to clear them. Press Home, Space, Down, Space to pick ADS-B and VDL2.
+Look for **Scan 2/7**. Left/Right sets 10, 30, 60 or 120 seconds per
+visit. Enter saves the choice. Esc discards your edits.
 
 Press `i` on a source to see which channels run together. The first
 pass tries every available source you picked. Open `u` again and look
@@ -354,17 +394,21 @@ Press `h` in the main view for [help](docs/operator-manual.md#moving-around-help
 on the current mode. Tab and Shift-Tab jump between sections. In F7 search,
 use `F1` for help. Typing `h` there adds a letter to your query.
 
-**New in the checkout.** Press `/` inside help or the [event log](docs/operator-manual.md#search-help-and-the-event-log) (`l`)
-to find text. Try `peak` in help or `UI:` in the log. Enter finds the next
-match. Esc leaves you on the page. We gave the notice two seconds.
+**Find text.** This checkout adds `/` inside help and the
+[event log](docs/operator-manual.md#search-help-and-the-event-log) (`l`).
+The published v0.3.0 package predates this shortcut.
+[Check your build](docs/operator-manual.md#which-copy-is-running) if you're unsure.
+Try `peak` in help or `UI:` in the log. Enter finds the next match.
+Esc leaves you on the page. We gave the notice two seconds.
 We spent the first one saying “What?”
 
 Back in the main view, press `F4` to see the pig reach enlightenment.
 We got as far as figuring out which bloody USB socket works.
 
-From a checkout, run `/usr/bin/python3 -m hog --keys c5`. Both commands
-also accept `aiov2-wifi`, `ac1200` and `mediatek`. Take any dispute over
-what a key does up with the executable. It has prepared a lengthy statement.
+From a checkout, run `/usr/bin/python3 -m hog --keys c5`. Use `aiov2-wifi`
+for an AIO with the AC1200 companion, `ac1200` for the standalone card or
+`mediatek` for the experimental workspace. Run the reference command separately from launch options.
+We asked for a short answer. The executable has prepared a lengthy statement.
 
 <details>
 <summary>XIAO ESP32-C5 keys</summary>

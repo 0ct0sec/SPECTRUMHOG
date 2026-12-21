@@ -8,6 +8,9 @@
 **Reference**
 
 - [Quick start](../README.md#quick-start)
+- [First live reading](The-Bench.md#first-live-reading)
+- [Find a control](First-Session.md#find-a-control-or-recover-a-notice)
+- [Recordings and settings](../docs/operator-manual.md#recordings-and-saved-settings)
 - [Operator manual](../docs/operator-manual.md#find-a-procedure)
 - [Keyboard reference](../README.md#keyboard-reference)
 

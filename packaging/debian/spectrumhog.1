@@ -16,53 +16,39 @@ spectrumhog \- terminal spectrum analyser and radio receiver
 .B spectrumhog
 displays spectrum traces and waterfalls on the ClockworkPi uConsole
 and other Linux systems.
-Run it in a terminal or use
+For a first session, run
+.B spectrumhog \-\-demo
+in a terminal at least 40 columns wide and 12 rows high.
+Use
 .B \-\-frames
-for a fixed number of frames.
-Press F1 for help, F3 to switch between available receivers and F10 to quit.
-Press F7 in the main view to find an action by name or shortcut.
-Enter runs the selected action.
-In help or the event log (lowercase l), press / to find text.
-Enter finds the next match and Esc returns to reading.
+to run without a terminal.
+.SH CONTROLS
+Keys are case-sensitive.
+Press F1 for help, F4 for the version and session receivers,
+and F10 to quit from any view.
+.PP
+In the main view, press / for the menu or F7 to find an action by
+name or shortcut. Enter runs it. Lowercase l opens the event log.
+In help or the log, / finds text. Enter advances to the next match.
+Esc returns to reading. End in the log resumes following new events.
+.PP
+In an AIO or C5 session, F3 switches between registered receivers
+and stops the current stream. With an AC1200 companion, press W then r
+to scan while the primary receiver stays tuned.
+.PP
+In a spectrum view, f opens frequency entry in MHz.
+Press 3 for LIVE and ! to set a single-shot trigger.
+A hit freezes a trace in memory.
+Lowercase c followed by Enter saves a fresh I/Q snapshot.
+In AIO listening modes, uppercase C starts or stops WAV recording.
 .SH OPTIONS
-.TP
-.B \-\-demo
-Simulate an ESP32-C5 receiver without radio hardware.
-.TP
-.BI \-\-radio " receiver"
-Select the initial receiver.
-The default,
-.BR auto ,
-tries AIO v2 RTL-SDR
-.RB ( aiov2 ),
-ESP32-C5
-.RB ( c5 )
-and Wi-Fi
-.RB ( ac1200 )
-in that order.
-.TP
-.BI \-\-mode " mode"
-Choose a starting view.
-The default is PANO for a panorama, LIVE when tuning a frequency,
-or WIFI on AC1200.
-The AIO v2 also supports FM broadcast reception.
-.TP
-.BI \-\-frequency " MHz"
-Set the tuning frequency in MHz.
-.TP
-.BI \-\-frames " N"
-Draw a positive number of frames without a terminal, then exit.
-.TP
-.BI \-\-size " WIDTHxHEIGHT"
-Set the headless display size in columns and rows.
-The minimum is 40x12.
-.TP
-.BI \-\-dump " file"
-Write the last frame to a text file on exit.
+.SS Information
+Run these commands separately from launch options.
 .TP
 .BI \-\-keys " receiver"
 Print a Markdown keyboard reference and exit.
 Choose c5, aiov2, aiov2\-wifi, ac1200 or mediatek.
+Use aiov2\-wifi for an AIO with an AC1200 companion.
 .TP
 .B \-\-list\-devices
 List RTL-SDR USB indices and serial numbers, then exit.
@@ -75,27 +61,241 @@ Show all options and the paths to the installed guides, then exit.
 .TP
 .B \-\-version
 Print the host version and exit.
+.SS Receiver and tuning
+.TP
+.B \-\-demo
+Simulate an ESP32-C5 without radio hardware.
+.TP
+.BI \-\-radio " receiver"
+Select the initial receiver. With no other options,
+.B auto
+tries AIO v2 RTL-SDR
+.RB ( aiov2 ),
+ESP32-C5
+.RB ( c5 )
+and stock Wi-Fi
+.RB ( ac1200 )
+in that order. If none is detected, it waits for the AIO.
+The experimental
+.B mediatek
+receiver requires a separate snapshot driver and an explicit interface.
+Read the rollback precautions in the operator manual first.
+.TP
+.BI \-\-mode " mode"
+Start in PANO for a panorama, LIVE for a tuned spectrum or WIFI
+for the stock AC1200. C5 and AC1200 support BLE.
+AIO also supports FM, NFM, AM, USB, LSB, CW, ADSB, TETRA and DATA.
+Mode names are uppercase.
+.TP
+.BI \-\-frequency " MHz"
+Set the dial in MHz. Without an explicit mode, this opens LIVE.
+Use FM for broadcast audio. NFM, AM, USB, LSB, CW and TETRA require
+a frequency. In PANO the cursor must be inside the chosen band.
+.TP
+.BI \-\-band " band"
+Choose fm, air, 2m, 70cm or ism on AIO,
+2.4, 5, 5lo or 5hi on C5, or 2.4, 5 or 6 on AC1200.
+.TP
+.BI \-\-squelch " dB"
+Set the voice or airband threshold from 0 to 40 dB.
+The default is 8. Use 0 for open audio.
+.TP
+.BI \-\-port " path"
+Name the C5 serial port. This selects C5 in automatic mode.
+An explicit path stays fixed across reconnects.
+.TP
+.BI \-\-device " index"
+Select an RTL-SDR by USB index, starting at 0.
+.TP
+.BI \-\-serial " serial"
+Select an RTL-SDR by exact USB serial in place of
+.BR \-\-device .
+The serial is resolved again on reconnect.
+.TP
+.BI \-\-ppm " N"
+Apply a whole-number AIO frequency correction from \-1000 to 1000 ppm.
+The default is 0.
+.SS Display and scripts
+.TP
+.BI \-\-theme " name"
+Start with warhog, dos\-cyan, neon or grayscale for this run.
+F9 changes and saves the theme, including in interactive demos.
+.TP
+.BI \-\-fps " rate"
+Set a positive UI frame rate. The default is 12 frames per second.
+.TP
+.BI \-\-frames " N"
+Draw a positive number of frames without a terminal, then exit.
+A run can finish while waiting for a receiver.
+.TP
+.BI \-\-size " WIDTHxHEIGHT"
+Set the headless display size in columns and rows.
+The minimum is 40x12.
+.TP
+.BI \-\-dump " file"
+Write the last screen as text on exit. Use with
+.B \-\-frames
+in scripts.
+.SS AIO aircraft and position
+.TP
+.BI \-\-aircraft\-source " preset"
+Choose 1090, vdl2, acars, acars\-low, glider, p3i or uat for this run.
+Use all or a comma-separated list to scan.
+Press 7 to start aircraft reception or launch with
+.BR "\-\-mode ADSB" .
+.TP
+.BI \-\-aircraft\-dwell " seconds"
+Spend 10, 30, 60 or 120 seconds per visit (default 30).
+Requires all or multiple sources. Omit
+.B \-\-frequency
+when scanning.
+.TP
+.BI \-\-aircraft\-log " file"
+Append one JSON line per completed sighting.
+Open sightings are written on normal exit.
+.TP
+.BI \-\-airband " MHz"
+Set the AM channel for L in aircraft mode (default 121.5 MHz).
+Listening interrupts aircraft decoding. Esc resumes it.
+.TP
+.BI \-\-airband\-channels " file"
+Read named AM channels from a JSON file.
+.TP
+.BI \-\-receiver\-lat " degrees " \-\-receiver\-lon " degrees"
+Supply both coordinates in decimal degrees for aircraft views.
+Manual coordinates take precedence over GPS in those views only.
+.TP
+.BI \-\-gpsd " host:port"
+Use this GPS service for aircraft views and AIO capture positions.
+The default is 127.0.0.1:2947.
+.TP
+.B \-\-no\-gps
+Disable gpsd for the session. Use this to omit GPS fixes from
+new AIO recordings. Mutually exclusive with
+.BR \-\-gpsd .
+.SS Wi-Fi and Bluetooth
+.TP
+.BI \-\-wifi\-interface " name"
+Select the AC1200 interface shown by
+.BR \-\-list\-wifi .
+.TP
+.B \-\-no\-wifi
+Leave the AC1200 out of this session. The C5 can still scan.
+.TP
+.B \-\-survey
+Request a passive scan at startup. An AC1200 companion handles
+the scan when present. A C5 scanning on its own pauses its sweep.
+.TP
+.BI \-\-survey\-band " band"
+Select all (default), 2.4, 5 or 6 GHz. Only AC1200 scans 6 GHz.
+.TP
+.BI \-\-survey\-channel " channel"
+Choose a channel within the survey band. Use 0 for all channels.
+.TP
+.BI \-\-survey\-dwell " ms"
+Set the C5 dwell or AC1200 monitor hop interval to 20 through 1500 ms
+(default 120). The stock driver times its own scans.
+.TP
+.B \-\-monitor
+Listen continuously on a standalone, unassociated AC1200.
+Requires permission to change interface mode.
+Managed mode returns on exit. Mutually exclusive with
+.BR \-\-survey .
+.TP
+.BI \-\-bluetooth " controller"
+Choose an AC1200 Bluetooth controller such as hci1, or off to disable
+passive Bluetooth scanning. The default uses the card's controller.
+.SS C5 video
+.TP
+.BI \-\-vtx\-width " samples"
+Select 96, 192 or 256 samples per line (default 256).
+Press 6 at the video carrier to open the preview.
+.TP
+.BI \-\-video\-port " port"
+Serve the preview on the loopback interface at /video.mjpg.
+Requires Pillow.
+.SS Badge, mesh and ELRS
+.TP
+.BR \-\-badge " [\fIport\fP]"
+Start the Badger 2040 W display and button link on TCP and UDP
+(default port 47873). F5 opens its controls.
+.TP
+.BI \-\-badge\-ap " interface"
+Use auto for an idle Wi-Fi radio, off for an existing network,
+or name an interface. A named interface leaves its current network
+while hosting the badge. The default is auto in the terminal and off
+with
+.BR \-\-frames .
+.TP
+.B \-\-mesh
+Open the F6 Meshtastic inbox. Press c to connect.
+.TP
+.BI \-\-mesh\-endpoint " host:port"
+Choose the Meshtastic node's TCP API (default 127.0.0.1:4403).
+.TP
+.B \-\-elrs
+Open the F8 setup panel without connecting or transmitting.
+Remove props before bench setup. Only one of
+.B \-\-mesh
+and
+.B \-\-elrs
+can open at startup.
+.TP
+.BI \-\-elrs\-transport " type"
+Select module\-bridge (default) or pocket\-usb.
+Pocket USB requires custom EdgeTX USB trainer firmware.
+.TP
+.BI \-\-elrs\-port " path"
+Name a serial port separate from the C5. Connect explicitly in F8.
+.TP
+.BI \-\-elrs\-baud " rate"
+Set the bridge rate to 400000 (default) or 420000.
+Pocket USB uses 115200. Requires
+.BR \-\-elrs\-port .
 .SH EXAMPLES
-Save a demo frame in the current directory without opening a receiver.
+Save one synthetic screen without opening a terminal or receiver.
 .PP
 .EX
-spectrumhog \-\-demo \-\-frames 12 \-\-size 124x27 \-\-dump frame.txt
+spectrumhog \-\-demo \e
+    \-\-frames 12 \-\-size 124x27 \e
+    \-\-dump frame.txt
 .EE
 .PP
-Listen to 101.6 MHz with an AIO v2 receiver.
+Listen to a local FM station on the AIO. Substitute its frequency in MHz.
 .PP
 .EX
-spectrumhog \-\-radio aiov2 \-\-mode FM \-\-frequency 101.6
+spectrumhog \-\-radio aiov2 \e
+    \-\-mode FM \-\-frequency 101.6
+.EE
+.PP
+Use the C5 itself for a single-channel Wi-Fi survey.
+.PP
+.EX
+spectrumhog \-\-radio c5 \e
+    \-\-no\-wifi \-\-survey \e
+    \-\-survey\-band 5 \e
+    \-\-survey\-channel 36
 .EE
 .SH FILES
 .TP
+.I ./captures/
+I/Q snapshots, SigMF metadata and WAV audio under the working directory.
+Check metadata and WAV comments for coordinates before sharing.
+.TP
 .I $XDG_CONFIG_HOME/spectrumhog/
-Per-user settings, including the saved theme and receiver preferences.
-The default is
+Per-user settings, including the theme, aircraft sources and watchlist.
+If XDG_CONFIG_HOME is unset or relative, the default is
 .IR ~/.config/spectrumhog/ .
 .TP
-.I /usr/share/doc/spectrumhog/wiki/Home.md
-Field guide for a first session.
-.TP
-.I /usr/share/doc/spectrumhog/docs/operator\-manual.md
-Receiver setup, optional decoders and operating procedures.
+.I /usr/share/doc/spectrumhog/
+.na
+Installed guides. Start with
+.I wiki/Home.md
+for a first session. See
+.I docs/operator\-manual.md
+for receiver setup, optional decoders and operating procedures.
+.ad
+.SH EXIT STATUS
+Returns 0 on normal completion, including an empty device listing.
+An error in the command line returns 2.
+Check the last frame or event log to verify reception.

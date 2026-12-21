@@ -55,6 +55,12 @@ class DebianBuildTests(unittest.TestCase):
         package, = dist.glob("*.deb")
         subprocess.run(["sha256sum", "--check", package.name + ".sha256"], cwd=dist, check=True,
                        capture_output=True)
+        unpacked = self.root.parent / "payload"
+        subprocess.run(["dpkg-deb", "-x", package, unpacked], check=True)
+        size = sum(1 if not p.is_symlink() and p.is_dir() else (p.lstat().st_size + 1023) // 1024
+                   for p in unpacked.rglob("*"))
+        declared = subprocess.check_output(["dpkg-deb", "-f", package, "Installed-Size"])
+        self.assertEqual(int(declared), size)
         (dist / "spectrumhog_0.0.1-1_all.deb").touch()
         result = self.build("--install")
         self.assertEqual(result.returncode, 0, result.stderr)

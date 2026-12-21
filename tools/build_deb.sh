@@ -45,7 +45,12 @@ gzip -9n < packaging/debian/spectrumhog.1 > "$root/usr/share/man/man1/spectrumho
 install -Dm644 packaging/debian/control "$root/DEBIAN/control"
 (
     cd "$root"
-    du -sk --apparent-size usr | awk '{print "Installed-Size: " $1}' >> DEBIAN/control
+    # Like dpkg-gencontrol, round each file and symlink up to a KiB and
+    # count directories as one KiB regardless of the build filesystem.
+    find usr -printf '%y %s\n' | awk '
+        { size += ($1 == "d" ? 1 : int(($2 + 1023) / 1024)) }
+        END { print "Installed-Size: " size }
+    ' >> DEBIAN/control
     find usr -type f -print0 | LC_ALL=C sort -z | xargs -0 md5sum > DEBIAN/md5sums
 )
 dpkg-deb --root-owner-group --build "$root" "$work"

@@ -11,10 +11,13 @@ Survey 2.4 and 5 GHz Wi-Fi, tune FM or follow aircraft from a terminal.
 
 [![Recorded FM waterfall with the dial at 97.99 MHz and the strongest bin at 97.232969 MHz](docs/warhog-rf-waterfall.png)](docs/warhog-rf-waterfall.png?raw=true)
 
-**Follow the bright stripe up.** We set the dial to 97.99 MHz. The loudest
-bin turned up at 97.232969 MHz, −19.78 dBFS. This [AIO v2 recording](docs/operator-manual.md#recorded-fm-spectrum)
-holds 6.83 ms of RF. We slowed the replay clock by a factor of 1,875.
-Open any screenshot for the full 2560×1440 frame.
+**Follow the bright stripe up.** The yellow line marks our dial at
+97.99 MHz. The loudest bin is three quarters of a megahertz to the left.
+The `PEAK` line gives its frequency and level, 97.232969 MHz at −19.78 dBFS.
+
+The [AIO v2 recording](docs/operator-manual.md#recorded-fm-spectrum) lasts
+6.83 ms. We slowed the waterfall down 1,875×. The `12s` mark is 6.4 ms
+back in the recording. Click any screenshot for the full 2560×1440 frame.
 
 [Isometric history](#hackergadgets-aio-v2-rtl-sdr) · [FM audio](#put-the-fm-radio-on) · [Aircraft map](#aircraft-and-airband-on-one-tuner)
 
@@ -48,8 +51,8 @@ and open it with your desktop's package installer, such as GDebi.
 The [v0.3.0 release](https://github.com/0ct0sec/SPECTRUMHOG/releases/tag/v0.3.0)
 also includes the checksums and Debian source package.
 
-**Install from a terminal** with `curl` and `sudo`. This checks the
-download against the release's SHA-256 list before asking APT to install it.
+**Install from a terminal** with `curl` and `sudo`. Paste the whole block.
+It checks the package against its entry in `SHA256SUMS` before starting APT.
 
 ```sh
 (
@@ -60,7 +63,7 @@ download against the release's SHA-256 list before asking APT to install it.
   deb=spectrumhog_0.3.0-1_all.deb
   curl -fsSL --proto '=https' -o "$deb" "$base/$deb" &&
   curl -fsSL --proto '=https' -o SHA256SUMS "$base/SHA256SUMS" &&
-  sha256sum --ignore-missing -c SHA256SUMS &&
+  awk -v file="$deb" '$2 == file' SHA256SUMS | sha256sum -c - &&
   sudo apt install "./$deb"
 )
 ```
@@ -92,9 +95,9 @@ After installation, run **`spectrumhog --demo`**. Use
    press Enter and then `6`. Esc closes video. `F1` opens help.
    `F10` quits from anywhere.
 
-Press `O` to meet
-[Sgt. Warhog](docs/operator-manual.md#sgt-warhog). We asked the pig
-for his name. He said “Ham.exe” and waited for us to double-click.
+Press `O` to meet [Sgt. Warhog](docs/operator-manual.md#sgt-warhog).
+We asked the pig for his name. He said “Ham.exe” and waited for us
+to double-click.
 Your pig draws a name on his first appearance. In care, `N` draws another
 and `n` puts him to bed. Press `?` then Shift-Tab to count the truffles
 and check his needs. Switch visits off with `v`. `O` still calls him back.
@@ -119,10 +122,10 @@ all three jobs. Airband gets its turn when you let go of ADS-B.
 
 [![Recorded spectrum centred at 102.02 MHz with a peak at 102.901250 MHz and older ridges behind it](docs/warhog-rf-isometric.png)](docs/warhog-rf-isometric.png?raw=true)
 
-**Press `V` for isometric history.** Read the front ridge first. The scale
-on the right gives the age of the traces behind it. In this second
-[recording](docs/operator-manual.md#recorded-fm-spectrum), 12 seconds
-of replay cover 6.4 ms between the first and last measurements.
+**Press `V` for isometric history.** Start at `now` on the right.
+The filled ridge is the latest trace. Follow the yellow line back to
+see how the level at 102.02 MHz changed during this
+[replay](docs/operator-manual.md#recorded-fm-spectrum).
 
 ### Seeed XIAO ESP32-C5
 
@@ -177,9 +180,9 @@ clean enough signal and a station sending it.
 
 [![Paused FM display with the dial at 98.25 MHz and a recorded peak at 97.200781 MHz](docs/warhog-fm.png)](docs/warhog-fm.png?raw=true)
 
-**Read the yellow triangle.** In this [recorded example](docs/operator-manual.md#fm-broadcast-audio)
-the FM dial sits at 98.25 MHz. The strongest signal is a good megahertz
-to the left. We paused the audio display so you can check our aim.
+**Read the yellow triangle.** In this [paused replay](docs/operator-manual.md#fm-broadcast-audio)
+the dial sits at 98.25 MHz. `PEAK` reads 97.200781 MHz.
+We called that a megahertz out. The pig wants the other 49 kHz on record.
 
 **Kraków presets.** From the opening AIO panorama press `P`
 then Enter for Radio Kraków at 101.6 MHz. Press Down before Enter for
@@ -246,9 +249,11 @@ spectrumhog --radio aiov2 --mode ADSB
 
 [![Six sample aircraft on the 50 NM map with SAMPLE0 selected in yellow and SAMPLE3 in red](docs/warhog-map.png)](docs/warhog-map.png?raw=true)
 
-**Match the yellow arrow to the list.** `SAMPLE0` is selected. The
-`~` marks an estimated position. All six aircraft and the emergency
-are [test data](docs/operator-manual.md#aircraft-map-and-rewind).
+**Only seeing a list?** The [map](docs/operator-manual.md#aircraft-map-and-rewind)
+needs a fresh GPS fix or [both receiver coordinates](docs/operator-manual.md#receiver-position-and-aircraft-details).
+Press `m` to switch views. The yellow arrow matches the selected row,
+`SAMPLE0`. The `~` marks an estimated position. All six aircraft and the
+red emergency on `SAMPLE3` are test data.
 
 | You want to… | Press |
 | --- | --- |
@@ -276,9 +281,10 @@ database entry. A blank tells you nothing about who operates the aircraft.
 
 [![Synthetic history search with two matches for EARLY from different sources](docs/warhog-history.png)](docs/warhog-history.png?raw=true)
 
-The highlighted report arrived on ACARS 75 seconds ago. The receiver
-is on 1090 MHz. Enter visits the past without touching the dial. We've
-had requests for the same key on the soldering iron.
+**Read the two clocks.** We saved the highlighted frame 75 seconds ago
+(`-1:15`). The ACARS report for `EARLY2` was already a second old
+(`AGE s`). Enter replays the frame while the tuner stays on 1090 MHz.
+We've had requests for the same key on the soldering iron.
 
 ### Measure that suspicious lump at 5 GHz
 

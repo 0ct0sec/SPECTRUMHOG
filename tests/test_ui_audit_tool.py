@@ -70,14 +70,30 @@ class RecorderTests(unittest.TestCase):
 
 
 class ScenarioTests(unittest.TestCase):
-    def test_guide_map_has_six_separate_sixel_arrows(self):
-        app = ui_audit.make("aio/ADSB/rx/spaced", (100, 27))
+    def test_receiver_map_keeps_the_crowded_layout_fixture(self):
+        app = ui_audit.make("aio/ADSB/rx", (100, 27))
+        self.addCleanup(app.scr.out.close)
+        self.assertEqual(len(app.state.aircraft_snapshot.aircraft), 30)
+
+    def test_guide_map_has_six_separate_sixel_arrows_and_captions(self):
+        scenarios = {ui_audit.scenario_name(item): item for item in ui_audit.scenarios()}
+        guide = scenarios["aio/ADSB/rx/spaced+map"]
+        app = ui_audit.make(guide.kind, (100, 27))
         self.addCleanup(app.scr.out.close)
         app.scr.sixel, app.scr.cell_px = True, (25, 52)
         app.draw()
-        self.assertIn("6 in view", app.scr.dump_text())
-        # The basemap is followed by one image per aircraft.
-        arrows = app.scr.images[1:]
+        text = app.scr.dump_text()
+        self.assertIn("6 in view", text)
+        self.assertIn(">SAMPLE0", text)
+        self.assertIn("squawk 7700", text)
+
+        # Count captions inside the map only. The sidebar repeats the callsigns.
+        basemap, *arrows = app.scr.images
+        left, top, width, height = basemap[:4]
+        chart = "\n".join(line[left:left + width] for line in text.splitlines()[top:top + height])
+        for i in range(6):
+            self.assertIn(f"SAMPLE{i}", chart)
+        self.assertRegex(chart, r"!~?SAMPLE3")
         self.assertEqual(len(arrows), 6)
         occupied = set()
         for x, y, w, h, *_ in arrows:

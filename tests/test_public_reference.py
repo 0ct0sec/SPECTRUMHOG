@@ -23,31 +23,36 @@ class PublicGuideTests(unittest.TestCase):
         self.assertIn(f'"SPECTRUMHOG {VERSION}"', man_page.splitlines()[0])
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         manual = (ROOT / "docs/operator-manual.md").read_text(encoding="utf-8")
-        # A local Debian revision can be newer than the published download.
-        release = re.search(r"/releases/tag/v([\d.]+)\)", readme)
-        self.assertIsNotNone(release, "link to the release that supplies the downloaded package")
-        download = re.search(r"sha256sum --ignore-missing -c SHA256SUMS &&\s+sudo apt install "
-                             r"\./spectrumhog_([\d.]+)-(\d+)_all\.deb\n", manual)
-        self.assertIsNotNone(download, "check the downloaded package before installing it")
-        self.assertEqual(download.group(1), release.group(1))
-        published = f"{download[1]}-{download[2]}"
-        base = f"https://github.com/0ct0sec/SPECTRUMHOG/releases/download/v{release[1]}"
-        deb = f"spectrumhog_{published}_all.deb"
-        self.assertIn(f"]({base}/{deb})", readme)
-        self.assertIn(f"Published release · {published}", readme)
-        self.assertIn(f"""  base={base}
-  deb={deb}
-  curl -fsSL --proto '=https' -o "$deb" "$base/$deb" &&
-  curl -fsSL --proto '=https' -o SHA256SUMS "$base/SHA256SUMS" &&
-  sha256sum --ignore-missing -c SHA256SUMS &&
-  sudo apt install "./$deb"
-""", readme)
-        self.assertIn(f"dpkg-source -x spectrumhog_{version}.dsc source", manual)
+        self.assertIn(f"dpkg-source -x spectrumhog_{version}.dsc source &&", manual)
         for guide in (readme, manual):
             self.assertIn("./tools/build_deb.sh --install\n", guide)
             self.assertIn(version, guide)
         local = f"spectrumhog_{version}_all.deb"
         self.assertIn(f"sha256sum -c {local}.sha256 &&\n    sudo apt install ./{local}\n", manual)
+
+    def test_published_install_checks_the_named_binary_in_both_guides(self):
+        # A local Debian revision can be newer than the published download.
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        manual = (ROOT / "docs/operator-manual.md").read_text(encoding="utf-8")
+        release = re.search(r"/releases/tag/v([\d.]+)\)", readme)
+        self.assertIsNotNone(release, "link to the release that supplies the downloaded package")
+        self.assertIn(f"/releases/tag/v{release[1]})", manual)
+        revision = re.search(r"Published release · ([\d.]+-\d+)\b", readme)
+        self.assertIsNotNone(revision)
+        published = revision[1]
+        self.assertEqual(published.split("-")[0], release[1])
+        base = f"https://github.com/0ct0sec/SPECTRUMHOG/releases/download/v{release[1]}"
+        deb = f"spectrumhog_{published}_all.deb"
+        self.assertIn(f"]({base}/{deb})", readme)
+        check = """awk -v file="$deb" '$2 == file' SHA256SUMS | sha256sum -c - &&"""
+        self.assertIn(f"""  base={base}
+  deb={deb}
+  curl -fsSL --proto '=https' -o "$deb" "$base/$deb" &&
+  curl -fsSL --proto '=https' -o SHA256SUMS "$base/SHA256SUMS" &&
+  {check}
+  sudo apt install "./$deb"
+""", readme)
+        self.assertIn(f'deb={deb}\n{check}\n    sudo apt install "./$deb"\n', manual)
 
     def test_local_links_and_anchors(self):
         self.assertEqual(list(broken_links(ROOT)), [])
@@ -70,8 +75,10 @@ class PublicGuideTests(unittest.TestCase):
         self.assertEqual(images, {p.name for p in manual.parent.glob("warhog-*.png")})
         for name in images:
             with self.subTest(image=name):
-                header = (manual.parent / name).read_bytes()[:24]
+                with (manual.parent / name).open("rb") as png:
+                    header = png.read(24)
                 self.assertEqual(header[:8], b"\x89PNG\r\n\x1a\n")
+                self.assertEqual(header[12:16], b"IHDR")
                 self.assertEqual(int.from_bytes(header[16:20], "big"), 2560)
                 self.assertEqual(int.from_bytes(header[20:24], "big"), 1440)
 

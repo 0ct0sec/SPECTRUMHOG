@@ -364,6 +364,16 @@ def aircraft_rows(count=30):
              "category": "A3", "emergency": "general" if i == 3 else "none"} for i in range(count)]
 
 
+def _guide_aircraft_rows():
+    """Space the six captions around the Kraków receiver for the 100×27 map."""
+    positions = ((50.25, 19.35), (50.62, 20.60), (49.67, 18.80),
+                 (49.95, 21.12), (49.50, 20.12), (50.50, 18.30))
+    rows = aircraft_rows(len(positions))
+    for row, (lat, lon) in zip(rows, positions):
+        row.update(lat=lat, lon=lon)
+    return rows
+
+
 def _spectrum(state, with_aps):
     s, now = state, time.monotonic()
     if s.mode in ("PANO", "WIFI"):
@@ -486,16 +496,7 @@ def make(kind, size):
     if mode == "ADSB":
         mono = time.monotonic()
         s.aircraft_status = "Receiving 1090 MHz - readsb"
-        if "spaced" in views:
-            # Keep the dense receiver fixture for collision tests. Give the
-            # guide's selected track and emergency room for separate captions.
-            positions = ((50.25, 19.35), (50.62, 20.60), (49.67, 18.80),
-                         (49.95, 21.12), (49.50, 20.12), (50.50, 18.30))
-            rows = aircraft_rows(len(positions))
-            for row, (lat, lon) in zip(rows, positions):
-                row.update(lat=lat, lon=lon)
-        else:
-            rows = aircraft_rows()
+        rows = _guide_aircraft_rows() if "spaced" in views else aircraft_rows()
         s.aircraft_snapshot = AircraftSnapshot(tuple(rows), 12345, mono, mono, time.time(), mono - 60)
         if "dwell" in views:
             s.aircraft_source, s.centre_mhz = "vdl2", 136.8

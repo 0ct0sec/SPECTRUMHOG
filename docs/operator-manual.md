@@ -47,20 +47,21 @@ C5 demo or offline fixtures, including all aircraft, alerts and network names.
 
 ### Debian package
 
-**Debian 12 or later.** The [README install block](../README.md#install-the-debian-package)
-offers a desktop download and a single terminal command for the
-[published release](https://github.com/0ct0sec/SPECTRUMHOG/releases/tag/v0.3.0).
-If you already downloaded the package and `SHA256SUMS`, put them together
-in an empty directory. From there run
+**Debian 12 or later.** Follow the [README install steps](../README.md#install-the-debian-package)
+or download the `.deb` and `SHA256SUMS` from the
+[v0.3.0 release](https://github.com/0ct0sec/SPECTRUMHOG/releases/tag/v0.3.0).
+In the directory containing both files, check the entry for the binary
+package and install it with APT.
 
 ```sh
-sha256sum --ignore-missing -c SHA256SUMS &&
-    sudo apt install ./spectrumhog_0.3.0-1_all.deb
+deb=spectrumhog_0.3.0-1_all.deb
+awk -v file="$deb" '$2 == file' SHA256SUMS | sha256sum -c - &&
+    sudo apt install "./$deb"
 ```
 
-The list also covers the source archives. Expect the package name
-followed by `OK`. On a mismatch, discard the
-download and check the release and filename before trying again.
+Expect the package name followed by `OK`. If the entry is missing or the
+checksum fails, APT won't start. Check the release and filename before
+downloading both files again.
 
 **Build this version from Git.** Use a trusted checkout on Debian with
 Git, Bash, Python 3.11 or later and `dpkg-deb`. A host build needs no
@@ -81,9 +82,10 @@ edits, and checks the links and illustrations in the staged guides.
 Only the APT step uses `sudo` as needed. APT resolves dependencies and
 stops if it would need to remove packages. Review its proposed changes.
 
-To build for another machine, omit `--install`. Copy the resulting
-`.deb` and its `.deb.sha256` file from `dist/` together. In the directory
-containing those two files on the destination, run
+To build for another machine, omit `--install`. Copy the `.deb` and its
+`.deb.sha256` file from `dist/` together. A local build can have the same
+filename as the release and different contents. Keep the two builds in
+separate directories. On the destination, run
 
 ```sh
 sha256sum -c spectrumhog_0.3.0-1_all.deb.sha256 &&
@@ -133,9 +135,8 @@ On a clean Debian build system install `build-essential`, `debhelper`,
 From the directory with the three files, run as a regular user
 
 ```sh
-dpkg-source -x spectrumhog_0.3.0-1.dsc source
-cd source
-dpkg-buildpackage -us -uc -b
+dpkg-source -x spectrumhog_0.3.0-1.dsc source &&
+    (cd source && dpkg-buildpackage -us -uc -b)
 ```
 
 The rebuild runs the demo, checks the desktop entry and offline guides
@@ -1117,24 +1118,31 @@ setup. Main-view `x` clears the strip, waterfall, peak hold and trigger.
 
 [![AIO v2 recording centred at 97.99 MHz with a bright stripe below the strongest peak](warhog-rf-waterfall.png)](warhog-rf-waterfall.png?raw=true)
 
-The yellow line marks the dial at 97.99 MHz. Follow the bright stripe
-up from the waterfall and you reach the strongest bin at 97.232969 MHz,
-−19.78 dBFS. The dial missed it by three quarters of a megahertz.
-We were dead on until somebody switched the scale on.
+**Dial and peak.** The waterfall divider reads −68 dB at the yellow line,
+97.99 MHz. Follow the bright stripe on the left up to the trace.
+That's the peak, 97.232969 MHz at −19.78 dBFS. We were dead on until
+somebody switched the scale on.
 
 [![AIO v2 recording centred at 102.02 MHz with a front peak at 102.901250 MHz and older ridges behind](warhog-rf-isometric.png)](warhog-rf-isometric.png?raw=true)
 
-The second recording puts the history behind the trace. Its strongest
-bin reads 102.901250 MHz at −17.63 dBFS. Both pictures use real AIO v2
-RTL-SDR samples rendered offline in Foot with Sixel graphics.
+**Now and then.** At 102.02 MHz the front ridge reads −42 dB.
+Follow the yellow line back. The highest reading at that frequency
+was −35 dB ten replay seconds ago (`history max`). The strongest bin
+anywhere on the front ridge is at 102.901250 MHz, −17.63 dBFS (`PEAK`).
 
-**Read the replay clock.** Each recording holds 16,384 complex samples
-at 2.4 MS/s, about 6.83 ms. The front trace averages 16 Hann-windowed
-1,024-point power spectra. For the waterfall we advanced the window by
-128 samples every 0.1 seconds of replay. For the isometric view we used
-256 samples every 0.2 seconds. Either way, 12 seconds of replay cover
-6.4 ms between the first and last window centres. Only the time axis
-runs 1,875× slower. Levels are uncalibrated dBFS.
+**Read the replay clock.** Both pictures use AIO v2 RTL-SDR samples
+rendered offline in Foot with Sixel graphics. Each recording holds
+16,384 complex samples at 2.4 MS/s, about 6.83 ms. The front trace
+averages 16 Hann-windowed, 1,024-point power spectra.
+
+| View | Step between windows | Time on the replay clock |
+| --- | ---: | ---: |
+| Waterfall | 128 samples | 0.1 s |
+| Isometric | 256 samples | 0.2 s |
+
+In both views, 12 seconds of replay cover 6.4 ms between the first and
+last window centres. Only the time axis runs 1,875× slower. Levels are
+uncalibrated dBFS.
 
 #### Flat and isometric views
 
@@ -1147,10 +1155,10 @@ ones down. Press `V` to put the past behind the trace instead.
 
 [![C5 demo with the filled LIVE trace in front and 8.8 seconds of history on the right](warhog-isometric.png)](warhog-isometric.png?raw=true)
 
-**Isometric view.** Read the front ridge first. In this v0.2.0 demo
-the cursor sits at 2437 MHz, just left of the peak. The scale on the right
-gives the age of each ridge behind it. We added that after a reader asked
-when the ski lifts opened.
+**Isometric view.** This v0.2.0 C5 demo shows LIVE at 2437 MHz. Read the
+filled ridge first. Its peak is at 2443.914062 MHz, to the right of
+the cursor. The scale on the right gives the age of each ridge behind
+it. We added that after a reader asked when the ski lifts opened.
 
 The layout follows the [Spectrum screens in 0ct0sec's SGT. WARHOG](https://github.com/0ct0sec/SGTWARHOG/blob/main/MANUAL.md#---0x0a----spectrum-the-band-live).
 The title shows the band or tuned frequency. On a wide screen `SWEEP` or
@@ -2082,11 +2090,15 @@ spectrumhog --radio aiov2 --mode ADSB --airband 121.5 --squelch 8
 [![Six sample aircraft at 50 NM range, with SAMPLE0 selected in yellow and an emergency on SAMPLE3 in red](warhog-map.png)](warhog-map.png?raw=true)
 
 **What just went over the house?** Match the yellow arrow to `SAMPLE0`
-in the list. The `~` marks an estimated position. All six aircraft and
-the red emergency on `SAMPLE3` are fixtures. The rivers, borders and
-towns come from the [offline map](#aircraft-basemap-data).
-For a real contact check the age before you tell the neighbours where
-it is. We once spent a very pleasant minute waving at the past.
+in the list. The `~` marks an estimate. Here `EST 2.4s` means the map
+has projected the aircraft 2.4 seconds beyond its last reported position.
+`OBS RNG NM 25.4` gives the range to the last reported position. Check the age
+before you tell the neighbours where it is. We once spent a very
+pleasant minute waving at the past.
+
+All six aircraft and the red emergency on `SAMPLE3` are test data.
+The rivers, borders and towns come from the [offline map](#aircraft-basemap-data).
+`MANUAL RX` means we supplied the [receiver coordinates](#receiver-position-and-aircraft-details).
 
 With a fresh GPS fix, aircraft mode opens a north-up **aircraft map** in
 the terminal's colour theme. A local `gpsd` service supplies the receiver
@@ -2213,19 +2225,19 @@ Tab limits history to watched contacts with a matching recording.
 
 [![History search for early showing an ACARS report and a VDL2 report](warhog-history.png)](warhog-history.png?raw=true)
 
-**Read the two clocks.** In this example `EARLY2` was one second old
-when the receiver saved that frame 75 seconds ago. Enter opens the frame
-at 130.025 MHz. The live receiver stays at 1090 MHz. Press `\` to come back.
+**Read the two clocks.** On the highlighted row, `-1:15` means the
+receiver saved the frame 75 seconds ago. The `1.0` under `AGE s` tells
+you the `EARLY2` report was one second old **when the frame was saved**.
+Enter opens that ACARS frame at 130.025 MHz. The live tuner stays at
+1090 MHz.
 
 Each contact appears once per source, at the latest frame matching all
 your terms. For example, an old callsign can still find the frame where
-it appeared. `-1:15` means the frame was recorded 75 seconds ago. On a
-wide screen, `AGE s` gives the message age **at that moment**. The two
-ACARS presets appear separately. `AC-LOW` means the lower band.
+it appeared. The two ACARS presets appear separately. On narrower
+screens `ACARS-LOW` shortens to `AC-LOW` and the age column may disappear.
 
-Enter selects that contact in replay with the recorded receiver position.
-It leaves the live tuner on its current source. A broadcast alert marked
-`LIVE` is arriving on that tuner. Press `\` to return to live reports.
+Replay uses the receiver position saved with the frame. An alert marked
+`LIVE` comes from the live tuner. Press `\` to return to live reports.
 Esc from search leaves your original view in place. History keeps rolling
 while you search and clears on exit.
 
@@ -2339,11 +2351,14 @@ prediction; sectors without reports stay open, and `x` in the statistics panel
 clears it with the rest of the session. Each report is drawn where it was
 heard, so a receiver that has moved since does not drag the outline along.
 
-For a fixed receiver without GPS, supply its latitude and longitude in decimal
-degrees. This also enables the map, range and bearing. Manual coordinates take
-precedence over GPS. For example, using an illustrative location:
+#### Receiver position and aircraft details
 
-```
+For a fixed receiver without GPS, supply its latitude and longitude in
+decimal degrees to enable the map, range and bearing. Manual coordinates
+take precedence over GPS. Replace the example coordinates near Kraków
+with your own.
+
+```sh
 spectrumhog --radio aiov2 --mode ADSB --receiver-lat 50.06 --receiver-lon 19.94
 ```
 
@@ -4465,13 +4480,13 @@ and 27 rows. On a display of that size at 100% scaling, open a fresh
 terminal from the checkout with these settings.
 
 ```sh
-foot -F -o dpi-aware=no -o pad=30x18 -o line-height=52px -f 'JetBrains Mono:pixelsize=42'
+foot -c /dev/null -F -o dpi-aware=no -o pad=30x18 -o line-height=52px \
+    -f 'JetBrains Mono:pixelsize=42'
 ```
 
-In that terminal, run the fixtures below. Each one holds for ten seconds.
-The audit needs `SPECTRUMHOG_SIXEL=1` for pixel graphics. Check the
-curves on the spectrum and the river bends and arrow tips on the map.
-If you see blocks, check that the terminal reports its cell size in pixels.
+This window ignores your saved Foot settings. Run `stty size` inside it
+and check for `27 100` (rows, then columns). Each fixture below holds
+for ten seconds. The audit needs `SPECTRUMHOG_SIXEL=1` for pixel graphics.
 
 ```sh
 for view in c5/LIVE+sarge-visit c5/LIVE+features c5/LIVE+siginfo \
@@ -4480,6 +4495,10 @@ do
     SPECTRUMHOG_SIXEL=1 .venv/bin/python tools/ui_audit.py --hold 10 --show "$view"
 done
 ```
+
+Check the curves on the spectrum and the river bends on the map.
+Look for six separate arrows with readable callsigns. If you see blocks,
+check that the terminal reports its cell size in pixels.
 
 For the C5 demo follow the [display](#warhog-display-standard) and
 [trigger](#live-trigger-and-frozen-trace-checks) checks above. The

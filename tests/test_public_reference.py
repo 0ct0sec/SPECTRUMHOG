@@ -19,22 +19,30 @@ class PublicGuideTests(unittest.TestCase):
         self.assertRegex(version, rf"^{re.escape(VERSION)}(?:\+git\d{{8}})?-\d+$")
         changelog = (ROOT / "packaging/debian/changelog").read_text(encoding="utf-8")
         self.assertTrue(changelog.startswith(f"spectrumhog ({version}) "))
+        man_page = (ROOT / "packaging/debian/spectrumhog.1").read_text(encoding="utf-8")
+        self.assertIn(f'"SPECTRUMHOG {VERSION}"', man_page.splitlines()[0])
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         manual = (ROOT / "docs/operator-manual.md").read_text(encoding="utf-8")
         # A local Debian revision can be newer than the published download.
         release = re.search(r"/releases/tag/v([\d.]+)\)", readme)
         self.assertIsNotNone(release, "link to the release that supplies the downloaded package")
-        download = re.search(r"sha256sum -c SHA256SUMS &&\s+sudo apt install "
+        download = re.search(r"sha256sum --ignore-missing -c SHA256SUMS &&\s+sudo apt install "
                              r"\./spectrumhog_([\d.]+)-(\d+)_all\.deb\n", manual)
         self.assertIsNotNone(download, "check the downloaded package before installing it")
         self.assertEqual(download.group(1), release.group(1))
         published = f"{download[1]}-{download[2]}"
-        url = (f"https://github.com/0ct0sec/SPECTRUMHOG/releases/download/v{release[1]}/"
-               f"spectrumhog_{published}_all.deb")
-        self.assertIn(f"]({url})", readme)
+        base = f"https://github.com/0ct0sec/SPECTRUMHOG/releases/download/v{release[1]}"
+        deb = f"spectrumhog_{published}_all.deb"
+        self.assertIn(f"]({base}/{deb})", readme)
         self.assertIn(f"Published release · {published}", readme)
-        self.assertRegex(readme, re.escape(url) + r' &&\s+echo "[a-f0-9]{64}  \$deb" '
-                         r'\| sha256sum -c - &&\s+sudo apt install "\$deb"')
+        self.assertIn(f"""  base={base}
+  deb={deb}
+  curl -fsSL --proto '=https' -o "$deb" "$base/$deb" &&
+  curl -fsSL --proto '=https' -o SHA256SUMS "$base/SHA256SUMS" &&
+  sha256sum --ignore-missing -c SHA256SUMS &&
+  sudo apt install "./$deb"
+""", readme)
+        self.assertIn(f"dpkg-source -x spectrumhog_{version}.dsc source", manual)
         for guide in (readme, manual):
             self.assertIn("./tools/build_deb.sh --install\n", guide)
             self.assertIn(version, guide)

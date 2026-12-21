@@ -47,16 +47,17 @@ The illustrations come from the C5 demo or synthetic fixtures in Foot at
 
 **Debian 12 or later.** The [README install block](../README.md#install-the-debian-package)
 offers a desktop download and a single terminal command for the
-[published release](https://github.com/0ct0sec/SPECTRUMHOG/releases/tag/v0.2.0).
+[published release](https://github.com/0ct0sec/SPECTRUMHOG/releases/tag/v0.3.0).
 If you already downloaded the package and `SHA256SUMS`, put them together
 in an empty directory. From there run
 
 ```sh
-sha256sum -c SHA256SUMS &&
-    sudo apt install ./spectrumhog_0.2.0-1_all.deb
+sha256sum --ignore-missing -c SHA256SUMS &&
+    sudo apt install ./spectrumhog_0.3.0-1_all.deb
 ```
 
-Expect the package name followed by `OK`. On a mismatch, discard the
+The list also covers the source archives. Expect the package name
+followed by `OK`. On a mismatch, discard the
 download and check the release and filename before trying again.
 
 **Build this version from Git.** Use a trusted checkout on Debian with
@@ -83,20 +84,18 @@ To build for another machine, omit `--install`. Copy the resulting
 containing those two files on the destination, run
 
 ```sh
-sha256sum -c spectrumhog_0.2.0+git20261221-1_all.deb.sha256 &&
-    sudo apt install ./spectrumhog_0.2.0+git20261221-1_all.deb
+sha256sum -c spectrumhog_0.3.0-1_all.deb.sha256 &&
+    sudo apt install ./spectrumhog_0.3.0-1_all.deb
 ```
 
-**Which copy is running?** Press `F4` for the host version. Both builds
-say `0.2.0`. We printed the same number on two boxes and put the useful
-bit on the receipt. Run `dpkg-query -W spectrumhog` to see the revision.
+**Which copy is running?** Press `F4` or run `spectrumhog --version`
+for the host version. Run `dpkg-query -W spectrumhog` for the installed
+Debian revision. The C5 reports its own firmware version separately.
 
 | Debian revision | What to expect |
 | --- | --- |
-| `0.2.0-1` | Published release. Use its bundled manual and `spectrumhog --keys c5` or `spectrumhog --keys aiov2` for its controls. |
-| `0.2.0-2` and later | `spectrumhog --version` works without a receiver. `spectrumhog --help` lists both offline guides. |
-| `0.2.0-3` | DATA, aircraft Scan all, Kraków presets and Sgt. Warhog. Desktops that show launcher actions also offer **Try the demo without a receiver**. |
-| `0.2.0+git20261221-1` | This checkout adds selectable aircraft scans, shared Sgt. Warhog settings and `man spectrumhog`. |
+| `0.3.0-1` | DATA, Kraków presets, selectable aircraft scans, Sgt. Warhog and `man spectrumhog`. Desktops with launcher actions offer **Try the demo without a receiver**. |
+| `0.2.0-1` | First release. Use its bundled manual and `spectrumhog --keys c5` or `spectrumhog --keys aiov2` for its controls. |
 
 Run `spectrumhog` in a terminal from any directory. The menu entry
 opens a terminal and starts automatic receiver selection. A per-user
@@ -117,26 +116,30 @@ or the TETRA decoder, flash the C5, provision a Badger or run `tools/`.
 
 #### Rebuild from a Debian source package
 
-For review, run `./tools/build_deb.sh --source` in the checkout with
-`dpkg-dev` and `xz-utils` installed. It exports tracked host files,
-including edits in the working tree. Copy the unsigned `.dsc`, its
-`.orig.tar.xz` and its `.debian.tar.xz` from `dist/` to an empty directory.
-Use a trusted source. The checksums in an unsigned file cannot tell you
-who built it.
+Download the `.dsc`, `.orig.tar.xz` and `.debian.tar.xz` files from the
+[v0.3.0 release](https://github.com/0ct0sec/SPECTRUMHOG/releases/tag/v0.3.0).
+Put them in an empty directory with `SHA256SUMS`. Run
+`sha256sum --ignore-missing -c SHA256SUMS` and check for three `OK` lines.
+These are unsigned upstream packages. Use a trusted source.
+
+To export the same three files from Git, install `dpkg-dev` and
+`xz-utils` and run `./tools/build_deb.sh --source`. It copies tracked
+host files, including edits in the working tree, into archives in `dist/`.
 
 On a clean Debian build system install `build-essential`, `debhelper`,
 `dh-python`, `desktop-file-utils`, `python3-numpy` and `python3-serial`.
 From the directory with the three files, run as a regular user
 
 ```sh
-dpkg-source -x spectrumhog_0.2.0+git20261221-1.dsc source
+dpkg-source -x spectrumhog_0.3.0-1.dsc source
 cd source
 dpkg-buildpackage -us -uc -b
 ```
 
 The rebuild runs the demo, checks the desktop entry and offline guides
 and writes the binary package one directory up. It needs no Git checkout,
-network connection or receiver. The source package is marked `UNRELEASED`.
+network connection or receiver. The Debian changelog names the target
+suite. A GitHub release does not add the package to the Debian archive.
 
 #### Upgrade or remove
 
@@ -920,7 +923,7 @@ qualification procedure involved a marker pen.
 | `sha256sum` reports a failure | Stop. Check the release tag, exact filename and matching checksum. Download again from the same release. |
 | The build cannot find Git files | Use a Git checkout. An extracted source archive lacks the index the builder uses. For a downloaded `.deb`, skip the build. |
 | `spectrumhog` is missing | Run `dpkg-query -W spectrumhog`. Building without `--install` only writes files to `dist/`. |
-| F4 says 0.2.0 but `I` or `O` is missing | Check the [Debian revision and launcher](#debian-package). Try `/usr/bin/spectrumhog` to bypass a checkout launcher. |
+| F4 still says 0.2.0 after upgrading | Check the [Debian revision and launcher](#debian-package). Try `/usr/bin/spectrumhog` to bypass a checkout launcher. |
 | `No module named numpy` or `serial` | Check the [base packages](#run-from-a-checkout) and interpreter. An existing [optional environment](#optional-python-dependencies) takes priority over system Python in the package. |
 | `interactive mode needs a terminal` | Open a terminal, or supply `--frames N` for a headless run. `--dump` alone still needs a terminal. |
 
@@ -1107,6 +1110,26 @@ One trace is a snapshot or a C5 continuous block maximum, except for the
 triggered trace itself, which shows the first matching spectrum. The last
 32 traces can cover much less than a second. They live in RAM for this
 setup. Main-view `x` clears the strip, waterfall, peak hold and trigger.
+
+#### Recorded FM spectrum
+
+![AIO v2 recording centred at 97.99 MHz with a bright stripe below the strongest peak](warhog-rf-waterfall.png)
+
+The yellow line marks the dial at 97.99 MHz. Follow the bright stripe
+up from the waterfall and you reach the strongest bin at 97.232969 MHz,
+−19.78 dBFS. The dial missed it by three quarters of a megahertz.
+We were dead on until somebody switched the scale on.
+
+![AIO v2 recording centred at 102.02 MHz with a front peak at 102.901250 MHz and older ridges behind](warhog-rf-isometric.png)
+
+This second recording puts the history behind the trace. Both pictures
+use real AIO v2 RTL-SDR samples rendered offline in Foot with Sixel graphics.
+Each capture holds 16,384 complex samples at 2.4 MS/s, about 6.83 ms.
+The front trace averages 16 Hann-windowed 1,024-point power spectra.
+For the history we advanced the same window by 256 samples per row
+and displayed a row every 0.2 seconds of replay time. The 12 seconds
+on screen cover 6.4 ms between the first and last window centres.
+Only the time axis runs 1,875× slower. Levels are uncalibrated dBFS.
 
 #### Flat and isometric views
 

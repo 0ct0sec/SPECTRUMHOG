@@ -1,3 +1,13 @@
+spectrumhog (0.3.0-1) unstable; urgency=medium
+
+  * Release the host with APRS, AIS and rtl-433 sensor reports, Kraków
+    listening presets and selectable aircraft scans.
+  * Add Sgt. Warhog and a desktop demo action. Improve F7 action search.
+  * Include the offline manual, a man page and Debian source build rules.
+  * Calculate installed size consistently across build filesystems.
+
+ -- 0ct0 <0ct0sec@users.noreply.github.com>  Mon, 21 Dec 2026 10:19:00 +0100
+
 spectrumhog (0.2.0+git20261221-1) UNRELEASED; urgency=medium
 
   * Package the host snapshot with selectable aircraft scans and shared

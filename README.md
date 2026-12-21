@@ -9,13 +9,15 @@ Survey 2.4 and 5 GHz Wi-Fi, tune FM or follow aircraft from a terminal.
 
 </div>
 
-| [Read a sweep](#read-your-first-sweep) · ESP32-C5 | [3D history](docs/operator-manual.md#flat-and-isometric-views) · ESP32-C5 |
+| [RF waterfall](docs/operator-manual.md#recorded-fm-spectrum) · 97.99 MHz | [Isometric history](docs/operator-manual.md#recorded-fm-spectrum) · 102.02 MHz |
 | :---: | :---: |
-| ![2.4 GHz panorama with a yellow cursor at 2437 MHz and the strongest bin to its left](docs/warhog-sweep.png) | ![Older traces receding behind the latest spectrum reading](docs/warhog-isometric.png) |
-| **[Listen to FM](#put-the-fm-radio-on) · RTL-SDR** | **[Track aircraft](#aircraft-and-airband-on-one-tuner) · RTL-SDR** |
+| ![Recorded FM spectrum with a bright waterfall stripe near 97.23 MHz](docs/warhog-rf-waterfall.png) | ![Recorded FM signals near 102 MHz with older traces behind the front ridge](docs/warhog-rf-isometric.png) |
+| **[FM demo](#put-the-fm-radio-on) · RTL-SDR** | **[Aircraft demo](#aircraft-and-airband-on-one-tuner) · RTL-SDR** |
 | ![FM receiver tuned to 98 MHz](docs/warhog-fm.png) | ![Aircraft map, contact list and replay timeline](docs/warhog-map.png) |
 
-*All four screens use synthetic signals. Open a picture at full size to read the terminal.*
+The top pair shows real AIO v2 recordings in Foot with Sixel graphics.
+Each spans 6.83 ms of RF, replayed 1,875× slower for the pictures.
+The lower pair uses synthetic signals. Open a picture for the full 1280×720 view.
 
 ## Quick start
 
@@ -40,40 +42,37 @@ On **Debian 12 or later**, pick one route. Each installs the host,
 a terminal command, a menu entry and the offline guides. Firmware and
 [optional decoders](docs/operator-manual.md#receiver-dependencies) are separate.
 
-**This Git checkout · 0.2.0+git20261221-1**
+**Published release · 0.3.0-1**
 
-For DATA, Kraków presets, aircraft **Scan all** and Sgt. Warhog, open
-**Install SPECTRUMHOG** (`Install.desktop`) in a trusted
-[Git checkout](docs/operator-manual.md#run-from-a-checkout).
-Choose **Execute** if prompted. The launcher opens a terminal, builds
-the package as your user, checks the guides and asks APT to install it.
-You can run the same command yourself at the repository root.
-
-```sh
-./tools/build_deb.sh --install
-```
-
-**Published release · 0.2.0-1**
-
-[Download the Debian package](https://github.com/0ct0sec/SPECTRUMHOG/releases/download/v0.2.0/spectrumhog_0.2.0-1_all.deb)
+[Download the Debian package](https://github.com/0ct0sec/SPECTRUMHOG/releases/download/v0.3.0/spectrumhog_0.3.0-1_all.deb)
 and open it with your desktop's package installer, such as GDebi.
-Review the package and click **Install**. The
-[v0.2.0 release](https://github.com/0ct0sec/SPECTRUMHOG/releases/tag/v0.2.0)
-predates the four features above. Its own manual is in
-`/usr/share/doc/spectrumhog/docs/operator-manual.md`.
+The [v0.3.0 release](https://github.com/0ct0sec/SPECTRUMHOG/releases/tag/v0.3.0)
+also includes the checksums and Debian source package.
 
-**Install the same release from a terminal** with `curl` and `sudo`.
-Paste the whole block as one command. It checks the download against
-the published SHA-256 before asking APT to install it.
+**Install from a terminal** with `curl` and `sudo`. This checks the
+download against the release's SHA-256 list before asking APT to install it.
 
 ```sh
 (
-  deb=$(mktemp /tmp/spectrumhog.XXXXXXXX.deb) || exit 1
-  trap 'rm -f -- "$deb"' EXIT
-  curl -fsSL --proto '=https' -o "$deb" https://github.com/0ct0sec/SPECTRUMHOG/releases/download/v0.2.0/spectrumhog_0.2.0-1_all.deb &&
-  echo "da89b00fade23c6854ddfb11be54830c3348929b5e17681f40a33f54a8074862  $deb" | sha256sum -c - &&
-  sudo apt install "$deb"
+  dir=$(mktemp -d /tmp/spectrumhog.XXXXXXXX) || exit 1
+  trap 'rm -r -- "$dir"' EXIT
+  cd "$dir" || exit 1
+  base=https://github.com/0ct0sec/SPECTRUMHOG/releases/download/v0.3.0
+  deb=spectrumhog_0.3.0-1_all.deb
+  curl -fsSL --proto '=https' -o "$deb" "$base/$deb" &&
+  curl -fsSL --proto '=https' -o SHA256SUMS "$base/SHA256SUMS" &&
+  sha256sum --ignore-missing -c SHA256SUMS &&
+  sudo apt install "./$deb"
 )
+```
+
+**Build from a trusted [Git checkout](docs/operator-manual.md#run-from-a-checkout).**
+Open **Install SPECTRUMHOG** (`Install.desktop`) and choose **Execute**
+if prompted. The launcher builds the package as your user, checks the
+guides and asks APT to install it. Or run this from the repository root.
+
+```sh
+./tools/build_deb.sh --install
 ```
 
 After installation, run **`spectrumhog --demo`**. Use
@@ -83,7 +82,7 @@ After installation, run **`spectrumhog --demo`**. Use
 
 ### Read your first sweep
 
-1. **Move Left or Right.** In the [first picture](docs/warhog-sweep.png) the yellow cursor reads −13 dB
+1. **Move Left or Right.** In the [C5 demo](docs/warhog-sweep.png) the yellow cursor reads −13 dB
    at 2437 MHz. `PEAK` reads −9.73 dB at 2432.890625 MHz. One follows
    your hand. The other follows the loudest bin. Press `V` to put the
    [history behind the trace](docs/operator-manual.md#flat-and-isometric-views).
@@ -94,7 +93,7 @@ After installation, run **`spectrumhog --demo`**. Use
    press Enter and then `6`. Esc closes video. `F1` opens help.
    `F10` quits from anywhere.
 
-With the current checkout, press `O` to meet
+Press `O` to meet
 [Sgt. Warhog](docs/operator-manual.md#sgt-warhog). We asked the pig
 for his name. He said “Ham.exe” and waited for us to double-click.
 Your pig draws a name on his first appearance. In care, `N` draws another
@@ -170,7 +169,7 @@ Press `j` or `k` to seek, `R` for RDS and `m` to mute the bloke selling
 mattresses. Check the station name against what you hear. RDS needs a
 clean enough signal and a station sending it.
 
-**Kraków, current checkout.** From the opening AIO panorama press `P`
+**Kraków presets.** From the opening AIO panorama press `P`
 then Enter for Radio Kraków at 101.6 MHz. Press Down before Enter for
 RMF Classic at 87.8 MHz. Left/Right changes the
 [preset group](docs/operator-manual.md#kraków-presets). Those names
@@ -184,7 +183,7 @@ restores managed mode.
 
 ### Read a data stream
 
-**AIO v2, current checkout.** Press uppercase `I` from the opening FM
+**AIO v2.** Press uppercase `I` from the opening FM
 panorama for APRS on 144.8 MHz. Press Right once for both marine AIS
 channels or twice for 433.92 MHz sensors. APRS and AIS are built in.
 For sensors install `rtl-433`. To go straight to AIS, run
@@ -240,7 +239,7 @@ spectrumhog --radio aiov2 --mode ADSB
 | Listen to airband | `L` opens AM audio. Try `p` for channels or `s` for activity. Esc returns to aircraft. The gap in reception is real. |
 | Change decoder | `u` opens the [sources](docs/operator-manual.md#offline-aircraft-sources). The other presets need local helpers built from the checkout. |
 
-**Current checkout.** Press `u` then End for **Scan all**. To scan just
+Press `u` then End for **Scan all**. To scan just
 ADS-B and VDL2, start with all seven boxes checked. Press `a` to clear
 them, then Home, Space, Down, Space. Left/Right sets 10, 30, 60 or 120
 seconds per visit. Enter saves the choice. Esc discards your edits.
@@ -320,7 +319,7 @@ PAL still needs a hardware check. [Video controls and coverage limits](docs/oper
 
 ## Keyboard reference
 
-These tables follow the checkout. For the keys in your installed build,
+For the keys in your installed build,
 run `spectrumhog --keys aiov2` or `spectrumhog --keys c5`.
 
 Press `/` or `F2` to browse the [menu](docs/operator-manual.md#feature-menu-and-search).
@@ -739,11 +738,11 @@ the present state of the cable.
 | --- | --- |
 | `0x001` | We labelled the cable before we tested it. |
 | `0x054` | FM works. A man immediately tries to sell us a mattress. |
-| `0x073` | The pilot speaks. His plane vanishes from the live feed. |
-| `0x135` | The badge joins the show. The test finishes before the ink. |
-| `0x18f` | We find a missing flight and get the original question back. |
-| `0x1ac` | A boat overtakes itself in a hundred milliseconds of I/Q. |
-| `0x1b0` | We measure the upper limit of a pig's affection. |
+| `0x072` | The pilot speaks. His plane vanishes from the live feed. |
+| `0x134` | We hold the same radio in both hands, one screen apiece. |
+| `0x18d` | We find a missing flight and get the original question back. |
+| `0x1ab` | A boat overtakes itself in a hundred milliseconds of I/Q. |
+| `0x1af` | We measure the upper limit of a pig's affection. |
 
 Read in order from a Git checkout. Type `/0x054` in the pager to skip
 to FM or press `q` to leave.

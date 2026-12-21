@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="224" viewBox="0 0 1200 224" role="img" aria-labelledby="title description">
 <title id="title">SPECTRUMHOG</title>
-<desc id="description">The three-eyed hog meditates in a lotus pose.</desc>
+<desc id="description">The three-eyed hog in the lotus position.</desc>
 <rect x="0" y="0" width="1200" height="224" fill="#081e22"/>
 
 <g transform="translate(64 56) scale(.98 1.12)" fill-rule="evenodd">
@@ -17,8 +17,9 @@
   <path fill="#ff8e69" d="M64 33H43V19H21V81H43V62H32V44H64V86L50 100H14L0 86V14L14 0H50L64 14Z" transform="translate(744 0)"/>
 </g>
 
-<g transform="translate(947.6 24) scale(.435)" fill="#ffefce">
-  <path fill-rule="evenodd" stroke="#ffefce" stroke-width="1.8" stroke-linejoin="round" d="
+<!-- Hog from hog/data/logo.png as used by hog/logo.py. The path matches docs/logo.svg. -->
+<g transform="translate(945.77778 22) scale(0.44444)">
+  <path fill="#fff0ce" fill-rule="evenodd" d="
       M172 0h44v5h29v6h20v7h14v1h2v6h12v7h10v6h1v1h9v6h7v7h8v1h1v6h7v9h7v10h7v8h1v1h6v12h6v1h1v13h6v15h7v5h-1v4h1v4h-1v4h1v1h6v27h5v51h-4v1h-1v25h-7v17h-6v16h-7v12h-6v11h-6v1h-1v9h-7v7h-5v-12h7v-10h6v-11h7v-12h6v-16h7v-17h6v-26h5v-41h-5v-27h-6v-18h-6v-15h-7v-14h-7v-12h-6v-9h-7v-10h-8v-9h-7v-6h-8v-7h-7v-7h-10v-7h-11v-7h-12v-6h-15v-7h-20v-6h-29v-5h-34v5h-29v6h-20v7h-15v6h-12v7h-11v7h-10v7h-7v7h-9v2h1v4h-7v9h-7v10h-8v9h-6v12h-6v1h-1v13h-6v14h-1v1h-6v18h-6v27h-5v41h5v26h6v17h7v16h6v12h7v11h6v10h8v11h-1v1h-5v-7h-7v-9h-1v-1h-5v-10h-1v-1h-6v-12h-7v-16h-6v-17h-7v-26h-5v-51h5v-27h6v-1h1v-17h6v-15h6v-13h1v-1h6v-12h6v-1h1v-8h7v-10h7v-9h7v-6h1v-1h8v-7h7v-6h10v-7h10v-1h1v-6h11v-2h1v-4h1v-1h1v1h3v-1h10v-6h1v-1h19v-6h29z
       M172 28h44v5h20v5h18v7h13v1h1v6h13v7h10v7h10v7h7v7h7v9h1v1h7v10h1v1h7v13h6v15h7v17h6v21h1v1h4v62h-4v1h-1v21h-2v1h-4v18h-7v14h-7v12h-6v1h-1v5h-5v-11h6v-11h1v-1h6v-13h1v-1h6v-18h1v-1h6v-22h4v-52h-4v-22h-6v-1h-1v-16h-6v-14h-4v-1h-3v-13h-7v-11h-8v-9h-6v-1h-1v-7h-8v-7h-9v-7h-11v-6h-12v-7h-14v-7h-18v-5h-20v-4h-1v-1h-32v1h-1v4h-20v5h-18v7h-13v6h-1v1h-12v6h-10v1h-1v6h-9v7h-7v1h-1v7h-7v9h-8v11h-7v13h-1v1h-6v14h-6v16h-1v1h-5v1h-1v17h1v3h-1v1h-4v52h4v1h1v21h6v19h7v14h7v12h6v11h-5v-6h-7v-12h-7v-14h-7v-18h-6v-23h-5v-62h4v-1h1v-21h6v-17h7v-14h1v-1h3v1h1v-1h1v-13h8v-11h8v-10h7v-7h8v-7h9v-7h10v-1h1v-6h12v-6h1v-1h13v-6h4v-1h5v1h2v-1h7v-4h1v-1h19z
       M174 56h40v5h20v6h13v7h12v7h10v7h9v9h-6v-4h-8v-7h-10v-7h-12v-6h-13v-6h-20v-5h-30v5h-20v6h-13v6h-11v7h-10v1h-1v6h-7v4h-6v-9h8v-7h10v-1h1v-6h11v-6h1v-1h12v-6h20z
@@ -47,5 +48,4 @@
       M117 351h-1v9h-5v-7h-7v10h3v1h1v3h18v-10h-2v-3h-3v-3z
       M269 352h-1v2h-3v3h-2v10h18v-4h3v-10h-7v7h-4v-8z"/>
 </g>
-<path fill="#ff8766" d="M1028 84l4 -4 4 4 -4 4Z"/>
 </svg>

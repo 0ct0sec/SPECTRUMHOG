@@ -5,7 +5,7 @@
 Press `s` to freeze the signal list, pick a row and press `i`.
 Start with the numbers above the label.
 
-![Synthetic carrier evidence at 2445.320312 MHz with the proposed label Zigbee? and a nearby network named net-01](../docs/warhog-carrier.png)
+[![Synthetic carrier evidence at 2445.320312 MHz with the proposed label Zigbee? and a nearby network named net-01](../docs/warhog-carrier.png)](../docs/warhog-carrier.png?raw=true)
 
 **Why the question mark?** The peak sits 320 kHz above
 the 2445 MHz channel centre. Its flat top and 2.03 MHz width at −6 dB

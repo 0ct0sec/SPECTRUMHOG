@@ -23,8 +23,10 @@ line. Here's how to check each part of the receiver separately.
 | Connect a second device | [Meshtastic](#meshtastic-messages-and-lora-settings) · [Badger](#badger-2040-w-remote-head) · [Pair a badge](#badge-installation) | [Desktop power](#aio-v2-desktop-power-controls) · [ELRS bench setup](#elrs-drone-setup-and-telemetry) · [Pocket USB](#pocket-usb-bench-checks) |
 | Check a build | [Offline tests](#checks) · [Display checks](#repeatable-checks) | [AIO measurements](#hardware-validation) · [C5 measurements](#hardware-validation-history) · [Recreate the illustrations](#recreate-the-illustrations) |
 
-The illustrations come from the C5 demo or synthetic fixtures in Foot at
-1280×720. The hardware measurements have their own test conditions.
+Open any screenshot for the full **2560×1440** terminal frame.
+The [two spectrum views](#recorded-fm-spectrum) and [FM audio display](#fm-broadcast-audio)
+marked `RF REPLAY` use recorded AIO v2 samples. The other screens use the
+C5 demo or offline fixtures, including all aircraft, alerts and network names.
 
 ## Quick start
 
@@ -486,7 +488,7 @@ waterfall scale as a heatmap, as described under spectrum views.
 
 ### Feature menu and search
 
-![Spectrum menu with Live spectrum active and selected, and F7 Find in the corner](warhog-menu.png)
+[![Spectrum menu with Live spectrum active and selected, and F7 Find in the corner](warhog-menu.png)](warhog-menu.png?raw=true)
 
 **Selected and active.** In this frame `>` and `*` are on the same row.
 Tap Down once. Selection moves to Signals, LIVE keeps running and the
@@ -542,7 +544,7 @@ pixels at a time. We halved the width and height of his window.
 His opinions still come in full size, letter by letter above him.
 At 40×12 the bubble sits beside him.
 
-![A pig named Pink Noise offering tea at 2445.320 MHz on the demo receiver, with O and Esc above him](warhog-sarge.png)
+[![A pig named Pink Noise offering tea at 2445.320 MHz on the demo receiver, with O and Esc above him](warhog-sarge.png)](warhog-sarge.png?raw=true)
 
 He answers to Sarge. On his first appearance he draws one of 56 names,
 puts it under his picture and introduces himself. We put “Ground Hog”
@@ -792,7 +794,7 @@ Press `s` to freeze the signal list, pick a row and press `i`. Reopen
 the list to refresh it. Our senior RF engineer, the question mark,
 refuses to identify a transmitter on looks alone.
 
-![C5 candidate at 2445.320312 MHz with width, offset and crest in its evidence window](warhog-carrier.png)
+[![C5 candidate at 2445.320312 MHz with width, offset and crest in its evidence window](warhog-carrier.png)](warhog-carrier.png?raw=true)
 
 **Why the question mark?** Here `Zigbee?` fits the channel grid and
 the flat top. `net-01` is a nearby survey result. Neither tells you
@@ -1082,7 +1084,7 @@ it checks every spectrum in the block and stops at the first hit. A snapshot
 can miss a burst between reads. No I/Q file is written. Changing the receiver,
 mode, tuning, gain, filter or acquisition settings clears the trigger.
 
-![C5 demo stopped at a −25 dB threshold with the latest of 32 traces selected](warhog-triggered.png)
+[![C5 demo stopped at a −25 dB threshold with the latest of 32 traces selected](warhog-triggered.png)](warhog-triggered.png?raw=true)
 
 **Why the trigger fired.** The cursor at 2437 MHz reads −63 dB.
 Over at 2405.085938 MHz a bin reached −18.46 dB, above the −25 dB
@@ -1113,36 +1115,40 @@ setup. Main-view `x` clears the strip, waterfall, peak hold and trigger.
 
 #### Recorded FM spectrum
 
-![AIO v2 recording centred at 97.99 MHz with a bright stripe below the strongest peak](warhog-rf-waterfall.png)
+[![AIO v2 recording centred at 97.99 MHz with a bright stripe below the strongest peak](warhog-rf-waterfall.png)](warhog-rf-waterfall.png?raw=true)
 
 The yellow line marks the dial at 97.99 MHz. Follow the bright stripe
 up from the waterfall and you reach the strongest bin at 97.232969 MHz,
 −19.78 dBFS. The dial missed it by three quarters of a megahertz.
 We were dead on until somebody switched the scale on.
 
-![AIO v2 recording centred at 102.02 MHz with a front peak at 102.901250 MHz and older ridges behind](warhog-rf-isometric.png)
+[![AIO v2 recording centred at 102.02 MHz with a front peak at 102.901250 MHz and older ridges behind](warhog-rf-isometric.png)](warhog-rf-isometric.png?raw=true)
 
-This second recording puts the history behind the trace. Both pictures
-use real AIO v2 RTL-SDR samples rendered offline in Foot with Sixel graphics.
-Each capture holds 16,384 complex samples at 2.4 MS/s, about 6.83 ms.
-The front trace averages 16 Hann-windowed 1,024-point power spectra.
-For the history we advanced the same window by 256 samples per row
-and displayed a row every 0.2 seconds of replay time. The 12 seconds
-on screen cover 6.4 ms between the first and last window centres.
-Only the time axis runs 1,875× slower. Levels are uncalibrated dBFS.
+The second recording puts the history behind the trace. Its strongest
+bin reads 102.901250 MHz at −17.63 dBFS. Both pictures use real AIO v2
+RTL-SDR samples rendered offline in Foot with Sixel graphics.
+
+**Read the replay clock.** Each recording holds 16,384 complex samples
+at 2.4 MS/s, about 6.83 ms. The front trace averages 16 Hann-windowed
+1,024-point power spectra. For the waterfall we advanced the window by
+128 samples every 0.1 seconds of replay. For the isometric view we used
+256 samples every 0.2 seconds. Either way, 12 seconds of replay cover
+6.4 ms between the first and last window centres. Only the time axis
+runs 1,875× slower. Levels are uncalibrated dBFS.
 
 #### Flat and isometric views
 
-![C5 panorama with a yellow cursor at 2437 MHz and the strongest bin at 2432.890625 MHz](warhog-sweep.png)
+[![C5 panorama with a yellow cursor at 2437 MHz and the strongest bin at 2432.890625 MHz](warhog-sweep.png)](warhog-sweep.png?raw=true)
 
 **Flat view.** The peak and the stripe directly below it share a
 frequency. The cursor sits at 2437 MHz, but the
 strongest bin is at 2432.890625 MHz. Each new row pushes the older
 ones down. Press `V` to put the past behind the trace instead.
 
-![C5 LIVE trace with older ridges receding towards the seven-second mark on the right](warhog-isometric.png)
+[![C5 demo with the filled LIVE trace in front and 8.8 seconds of history on the right](warhog-isometric.png)](warhog-isometric.png?raw=true)
 
-**Isometric view.** Read the front ridge first. The scale on the right
+**Isometric view.** Read the front ridge first. In this v0.2.0 demo
+the cursor sits at 2437 MHz, just left of the peak. The scale on the right
 gives the age of each ridge behind it. We added that after a reader asked
 when the ski lifts opened.
 
@@ -1248,12 +1254,13 @@ including your own file if configured.
 
 ### FM broadcast audio
 
-![Synthetic AIO FM receiver at 98 MHz showing playback and the peak near the dial](warhog-fm.png)
+[![Paused FM display with the dial at 98.25 MHz and a recorded peak at 97.200781 MHz](warhog-fm.png)](warhog-fm.png?raw=true)
 
-**Dial and peak.** The yellow triangle is your
-98 MHz dial. The strongest bin reads 97.998438 MHz. The SNR is an
-estimate. The only thing the announcer guarantees will go up on Monday is
-the price of a mattress.
+**Dial and peak.** The yellow triangle marks 98.25 MHz. In FM mode the
+receiver centres the sampled band 250 kHz below the dial, here at 98 MHz.
+The strongest bin in this [offline replay](#recorded-fm-spectrum) is
+97.200781 MHz at −10.09 dBFS. The display is paused. The picture tells
+you where the energy was. We can't get a station name out of it.
 
 Press `4` for FM broadcast audio at the cursor (87.5–108 MHz). Outside
 that range it starts at 98 MHz. The FM panorama still spans 88–108 MHz.
@@ -2072,11 +2079,12 @@ spectrumhog --radio aiov2 --mode ADSB --airband 121.5 --squelch 8
 
 ### Aircraft map and rewind
 
-![Synthetic map with a selected aircraft in yellow, contact list and live timeline](warhog-map.png)
+[![Six sample aircraft at 50 NM range, with SAMPLE0 selected in yellow and an emergency on SAMPLE3 in red](warhog-map.png)](warhog-map.png?raw=true)
 
-**What just went over the house?** The yellow symbol and
-highlighted callsign belong together. The `~` marks an estimated position.
-The red emergency and every aircraft in this example are fixtures.
+**What just went over the house?** Match the yellow arrow to `SAMPLE0`
+in the list. The `~` marks an estimated position. All six aircraft and
+the red emergency on `SAMPLE3` are fixtures. The rivers, borders and
+towns come from the [offline map](#aircraft-basemap-data).
 For a real contact check the age before you tell the neighbours where
 it is. We once spent a very pleasant minute waving at the past.
 
@@ -2203,7 +2211,7 @@ If you've already typed a query in `F`, press Right to search history
 with the same words. Left goes back to searching the displayed frame.
 Tab limits history to watched contacts with a matching recording.
 
-![History search for early showing an ACARS report and a VDL2 report](warhog-history.png)
+[![History search for early showing an ACARS report and a VDL2 report](warhog-history.png)](warhog-history.png?raw=true)
 
 **Read the two clocks.** In this example `EARLY2` was one second old
 when the receiver saved that frame 75 seconds ago. Enter opens the frame
@@ -4371,7 +4379,7 @@ other session should report a busy or changed list and keep its own view.
 ### WarHog display standard
 
 The [panorama](warhog-sweep.png) and [isometric history](warhog-isometric.png)
-show the C5 demo in Foot on a 1280×720 desktop. The palette and default
+show the C5 demo in Foot at 2560×1440. The palette and default
 live in `hog/theme.py`. A saved F9 choice in `~/.config/spectrumhog/theme`
 or its XDG equivalent takes precedence. The tests check a fresh start
 without a saved theme. Preview WarHog without changing that choice.
@@ -4452,20 +4460,32 @@ audio continuity each need a device check.
 
 ### Recreate the illustrations
 
-In Foot at 1280×720, use the WarHog theme and a 12-point JetBrains Mono
-font. Each fixture below holds its frame for ten seconds. These sample
-callsigns and alerts come from `tools/ui_audit.py`. For the live demo
-screens follow the [display](#warhog-display-standard) and
-[trigger](#live-trigger-and-frozen-trace-checks) checks above.
+We captured Foot directly at 2560×1440 with the WarHog theme, 100 columns
+and 27 rows. On a display of that size at 100% scaling, open a fresh
+terminal from the checkout with these settings.
 
 ```sh
-SPECTRUMHOG_SIXEL=1 .venv/bin/python tools/ui_audit.py --hold 10 --show c5/LIVE+sarge-visit
-.venv/bin/python tools/ui_audit.py --hold 10 --show c5/LIVE+features
-.venv/bin/python tools/ui_audit.py --hold 10 --show c5/LIVE+siginfo
-.venv/bin/python tools/ui_audit.py --hold 10 --show aio/FM
-.venv/bin/python tools/ui_audit.py --hold 10 --show aio/ADSB/rx
-.venv/bin/python tools/ui_audit.py --hold 10 --show aio/ADSB/history+history-search
+foot -F -o dpi-aware=no -o pad=30x18 -o line-height=52px -f 'JetBrains Mono:pixelsize=42'
 ```
+
+In that terminal, run the fixtures below. Each one holds for ten seconds.
+The audit needs `SPECTRUMHOG_SIXEL=1` for pixel graphics. Check the
+curves on the spectrum and the river bends and arrow tips on the map.
+If you see blocks, check that the terminal reports its cell size in pixels.
+
+```sh
+for view in c5/LIVE+sarge-visit c5/LIVE+features c5/LIVE+siginfo \
+            aio/ADSB/rx/spaced+map aio/ADSB/history+history-search
+do
+    SPECTRUMHOG_SIXEL=1 .venv/bin/python tools/ui_audit.py --hold 10 --show "$view"
+done
+```
+
+For the C5 demo follow the [display](#warhog-display-standard) and
+[trigger](#live-trigger-and-frozen-trace-checks) checks above. The
+[recorded FM screens](#recorded-fm-spectrum) use private I/Q captures.
+For a synthetic FM display, run
+`SPECTRUMHOG_SIXEL=1 .venv/bin/python tools/ui_audit.py --show aio/FM`.
 
 [Back to the procedure index](#find-a-procedure)
 

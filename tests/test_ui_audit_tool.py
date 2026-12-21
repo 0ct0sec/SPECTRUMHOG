@@ -70,6 +70,21 @@ class RecorderTests(unittest.TestCase):
 
 
 class ScenarioTests(unittest.TestCase):
+    def test_guide_map_has_six_separate_sixel_arrows(self):
+        app = ui_audit.make("aio/ADSB/rx/spaced", (100, 27))
+        self.addCleanup(app.scr.out.close)
+        app.scr.sixel, app.scr.cell_px = True, (25, 52)
+        app.draw()
+        self.assertIn("6 in view", app.scr.dump_text())
+        # The basemap is followed by one image per aircraft.
+        arrows = app.scr.images[1:]
+        self.assertEqual(len(arrows), 6)
+        occupied = set()
+        for x, y, w, h, *_ in arrows:
+            cells = {(i, j) for i in range(x, x + w) for j in range(y, y + h)}
+            self.assertTrue(occupied.isdisjoint(cells))
+            occupied.update(cells)
+
     def test_scenario_names_are_unique_and_cover_every_profile(self):
         for build in (ui_audit.scenarios, ui_audit.sweep_scenarios):
             names = [ui_audit.scenario_name(item) for item in build()]

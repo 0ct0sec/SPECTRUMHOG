@@ -18,7 +18,7 @@ works. The USB cable has yet to give evidence.
 
 ## Read one sweep
 
-![Synthetic 2.4 GHz panorama with a trace above the waterfall and a peak readout below](../docs/warhog-sweep.png)
+[![Synthetic 2.4 GHz panorama with a trace above the waterfall and a peak readout below](../docs/warhog-sweep.png)](../docs/warhog-sweep.png?raw=true)
 
 **Two readings, one sweep.** In this frame the yellow cursor sits at
 2437 MHz, where the trace reads −13 dB. The `PEAK` line at the bottom

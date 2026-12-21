@@ -72,5 +72,13 @@ class PublicGuideTests(unittest.TestCase):
             with self.subTest(image=name):
                 header = (manual.parent / name).read_bytes()[:24]
                 self.assertEqual(header[:8], b"\x89PNG\r\n\x1a\n")
-                self.assertEqual(int.from_bytes(header[16:20], "big"), 1280)
-                self.assertEqual(int.from_bytes(header[20:24], "big"), 720)
+                self.assertEqual(int.from_bytes(header[16:20], "big"), 2560)
+                self.assertEqual(int.from_bytes(header[20:24], "big"), 1440)
+
+    def test_terminal_screenshots_get_their_own_line_and_open_full_size(self):
+        guides = [ROOT / "README.md", ROOT / "docs/operator-manual.md", *ROOT.glob("wiki/*.md")]
+        for guide in guides:
+            for line in guide.read_text(encoding="utf-8").splitlines():
+                if "![" in line and "warhog-" in line:
+                    with self.subTest(guide=guide.name, line=line):
+                        self.assertRegex(line, r"^\[!\[[^]]+\]\(([^()]*warhog-[\w-]+\.png)\)\]\(\1\?raw=true\)$")

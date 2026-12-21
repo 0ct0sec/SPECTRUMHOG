@@ -9,15 +9,14 @@ Survey 2.4 and 5 GHz Wi-Fi, tune FM or follow aircraft from a terminal.
 
 </div>
 
-| [RF waterfall](docs/operator-manual.md#recorded-fm-spectrum) · 97.99 MHz | [Isometric history](docs/operator-manual.md#recorded-fm-spectrum) · 102.02 MHz |
-| :---: | :---: |
-| ![Recorded FM spectrum with a bright waterfall stripe near 97.23 MHz](docs/warhog-rf-waterfall.png) | ![Recorded FM signals near 102 MHz with older traces behind the front ridge](docs/warhog-rf-isometric.png) |
-| **[FM demo](#put-the-fm-radio-on) · RTL-SDR** | **[Aircraft demo](#aircraft-and-airband-on-one-tuner) · RTL-SDR** |
-| ![FM receiver tuned to 98 MHz](docs/warhog-fm.png) | ![Aircraft map, contact list and replay timeline](docs/warhog-map.png) |
+[![Recorded FM waterfall with the dial at 97.99 MHz and the strongest bin at 97.232969 MHz](docs/warhog-rf-waterfall.png)](docs/warhog-rf-waterfall.png?raw=true)
 
-The top pair shows real AIO v2 recordings in Foot with Sixel graphics.
-Each spans 6.83 ms of RF, replayed 1,875× slower for the pictures.
-The lower pair uses synthetic signals. Open a picture for the full 1280×720 view.
+**Follow the bright stripe up.** We set the dial to 97.99 MHz. The loudest
+bin turned up at 97.232969 MHz, −19.78 dBFS. This [AIO v2 recording](docs/operator-manual.md#recorded-fm-spectrum)
+holds 6.83 ms of RF. We slowed the replay clock by a factor of 1,875.
+Open any screenshot for the full 2560×1440 frame.
+
+[Isometric history](#hackergadgets-aio-v2-rtl-sdr) · [FM audio](#put-the-fm-radio-on) · [Aircraft map](#aircraft-and-airband-on-one-tuner)
 
 ## Quick start
 
@@ -118,6 +117,13 @@ Power the SDR rail and run `spectrumhog --list-devices`. Reception uses
 [aircraft](#aircraft-and-airband-on-one-tuner). The same tuner does
 all three jobs. Airband gets its turn when you let go of ADS-B.
 
+[![Recorded spectrum centred at 102.02 MHz with a peak at 102.901250 MHz and older ridges behind it](docs/warhog-rf-isometric.png)](docs/warhog-rf-isometric.png?raw=true)
+
+**Press `V` for isometric history.** Read the front ridge first. The scale
+on the right gives the age of the traces behind it. In this second
+[recording](docs/operator-manual.md#recorded-fm-spectrum), 12 seconds
+of replay cover 6.4 ms between the first and last measurements.
+
 ### Seeed XIAO ESP32-C5
 
 [Flash the receive-only firmware](docs/operator-manual.md#build-and-flash)
@@ -168,6 +174,12 @@ spectrumhog --radio aiov2 --mode FM --frequency 98.0
 Press `j` or `k` to seek, `R` for RDS and `m` to mute the bloke selling
 mattresses. Check the station name against what you hear. RDS needs a
 clean enough signal and a station sending it.
+
+[![Paused FM display with the dial at 98.25 MHz and a recorded peak at 97.200781 MHz](docs/warhog-fm.png)](docs/warhog-fm.png?raw=true)
+
+**Read the yellow triangle.** In this [recorded example](docs/operator-manual.md#fm-broadcast-audio)
+the FM dial sits at 98.25 MHz. The strongest signal is a good megahertz
+to the left. We paused the audio display so you can check our aim.
 
 **Kraków presets.** From the opening AIO panorama press `P`
 then Enter for Radio Kraków at 101.6 MHz. Press Down before Enter for
@@ -232,6 +244,12 @@ Press `7` on the AIO or start here with `readsb` on your path.
 spectrumhog --radio aiov2 --mode ADSB
 ```
 
+[![Six sample aircraft on the 50 NM map with SAMPLE0 selected in yellow and SAMPLE3 in red](docs/warhog-map.png)](docs/warhog-map.png?raw=true)
+
+**Match the yellow arrow to the list.** `SAMPLE0` is selected. The
+`~` marks an estimated position. All six aircraft and the emergency
+are [test data](docs/operator-manual.md#aircraft-map-and-rewind).
+
 | You want to… | Press |
 | --- | --- |
 | Find a callsign or watch an address | `F`, type a fragment, then Enter. Press `*` on the contact to toggle a watch. `F` then Tab shows the [watchlist](docs/operator-manual.md#find-and-watch-aircraft). |
@@ -256,7 +274,7 @@ ADS-B alone can't tell you where the pilot is talking. A
 [MIL flag](docs/operator-manual.md#military-aircraft) needs an explicit
 database entry. A blank tells you nothing about who operates the aircraft.
 
-![Synthetic history search with two matches for EARLY from different sources](docs/warhog-history.png)
+[![Synthetic history search with two matches for EARLY from different sources](docs/warhog-history.png)](docs/warhog-history.png?raw=true)
 
 The highlighted report arrived on ACARS 75 seconds ago. The receiver
 is on 1090 MHz. Enter visits the past without touching the dial. We've

@@ -486,7 +486,17 @@ def make(kind, size):
     if mode == "ADSB":
         mono = time.monotonic()
         s.aircraft_status = "Receiving 1090 MHz - readsb"
-        s.aircraft_snapshot = AircraftSnapshot(tuple(aircraft_rows()), 12345, mono, mono, time.time(), mono - 60)
+        if "spaced" in views:
+            # Keep the dense receiver fixture for collision tests. Give the
+            # guide's selected track and emergency room for separate captions.
+            positions = ((50.25, 19.35), (50.62, 20.60), (49.67, 18.80),
+                         (49.95, 21.12), (49.50, 20.12), (50.50, 18.30))
+            rows = aircraft_rows(len(positions))
+            for row, (lat, lon) in zip(rows, positions):
+                row.update(lat=lat, lon=lon)
+        else:
+            rows = aircraft_rows()
+        s.aircraft_snapshot = AircraftSnapshot(tuple(rows), 12345, mono, mono, time.time(), mono - 60)
         if "dwell" in views:
             s.aircraft_source, s.centre_mhz = "vdl2", 136.8
             s.aircraft_dwell_s, s.aircraft_dwell_until = 30, mono + 17
@@ -614,6 +624,7 @@ def scenarios():
     add("aio/PANO", "presets", "P")
     add("aio/PANO", "presets-nfm", "P", "RIGHT")
     add("aio/PANO", "presets-am", "P", "LEFT", "END")
+    add("aio/ADSB/rx/spaced", "map")
     for kind in ("aio/ADSB", "aio/ADSB/rx"):
         add(kind, "aircraft", "ENTER")
         add(kind, "sources", "u", "DOWN")

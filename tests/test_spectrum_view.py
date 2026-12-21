@@ -155,6 +155,95 @@ class SpectrumViewTests(unittest.TestCase):
                     self.assertEqual(pixels.rows[11][2], theme.WATERFALL[0])
                     self.assertIn(pixels.rows[5][2], theme.WATERFALL[1:])
 
+    def test_native_peak_and_guides_move_within_one_axis_cell(self):
+        history = Waterfall(1024, depth=1)
+        for guide, bins in ((None, (502, 507)), ("cursor_mhz", (499, 509)),
+                            ("reference_mhz", (499, 509))):
+            with self.subTest(guide=guide):
+                frames = []
+                for index in bins:
+                    screen = self.screen()
+                    screen.sixel, screen.cell_px = True, (10, 22)
+                    values = np.full(1024, -50.)
+                    if guide is None:
+                        values[index] = -20
+                    options = {guide: index / len(values)} if guide else {}
+                    target = draw_isometric(screen, 0, 0, 100, 24, values, history,
+                                            -70, 0, 0, 1, now=100, **options)
+                    frames.append((screen.cells[target[1]], screen.images[0][4]))
+                self.assertEqual(frames[0][0], frames[1][0])
+                self.assertTrue(frames[0][1] != frames[1][1], "native plot did not move")
+
+    def test_equal_peak_hold_keeps_the_live_outline(self):
+        values = np.full(128, -40.)
+        for native in (False, True):
+            with self.subTest(native=native):
+                frames = []
+                for peak in (None, values.copy()):
+                    screen = self.screen()
+                    screen.sixel, screen.cell_px = native, (10, 22) if native else None
+                    draw_isometric(screen, 0, 0, 100, 24, values, Waterfall(128),
+                                   -70, 0, 99, 101, peak=peak, now=100)
+                    frames.append(screen.images[0][4] if native else screen.cells[1:-2])
+                self.assertTrue(frames[0] == frames[1], "held peak covered the live trace")
+
+    def test_text_ridge_at_half_pixel_offset_stays_continuous(self):
+        pixels = _Pixels(21, 9)
+        _trace(pixels, np.full(20, -35.), .5, 8, 20, 8, -70, 70)
+        self.assertTrue(all(ink is not None for ink in pixels.rows[4][1:-1]))
+
+    def test_text_cursor_keeps_the_fill_beside_its_stem(self):
+        screen = self.screen()
+        pixels = _Pixels(2, 3)
+        pixels.line(0, 0, 0, 2, theme.CURSOR, priority=True)
+        pixels.line(1, 0, 1, 2, theme.WATERFALL[10])
+        pixels.draw(screen, 0, 0)
+        self.assertEqual(screen.cells[0][0][:3], ("▌", theme.CURSOR, theme.WATERFALL[10]))
+
+    def test_native_ridges_keep_a_pixel_gap_and_two_close_peaks(self):
+        # A 100-pixel span with two maxima six pixels apart in one cell.
+        values = np.full(100, -65.)
+        values[[31, 37]] = -5
+        values[65] = np.inf
+        for options in (dict(color=theme.TRACE, fill=True), dict(fade=.7)):
+            with self.subTest(options=options):
+                pixels = _Pixels(20, 12, (10, 22))
+                _trace(pixels, values, 0, 11, 20, 10, -70, 70, **options)
+                ink = pixels.raster.levels
+                self.assertTrue(ink[:30, 31].any() and ink[:30, 37].any())
+                self.assertFalse(ink[:30, 34].any())
+                self.assertFalse(ink[:, 65].any())
+                self.assertTrue(ink[:, 64].any() and ink[:, 66].any())
+
+    def test_refused_sixel_repositions_guides_at_text_resolution(self):
+        history = self.history()
+        values = history.row_at(0)
+        frames = []
+        with patch.object(graphics.Raster, "draw", return_value=False):
+            for native in (False, True):
+                screen = self.screen()
+                screen.sixel, screen.cell_px = native, (10, 22)
+                draw_isometric(screen, 0, 0, 100, 24, values, history, -70, 0, 99, 101,
+                               cursor_mhz=100.012, reference_mhz=101, peak=values + 5, now=110)
+                frames.append(screen.cells)
+        self.assertEqual(*frames)
+
+    def test_history_ring_follows_the_newest_maximum_in_the_cursor_bin(self):
+        history = Waterfall(1024)
+        for level in (-30, -40, -30, np.nan):
+            row = np.full(1024, -65.)
+            row[512] = level
+            row[513] = -5  # A stronger neighbour shares the plotted column.
+            history.push(row, timestamp=100)
+        with patch.object(_Pixels, "cursor_point", autospec=True) as point:
+            draw_isometric(self.screen(), 0, 0, 100, 24, row, history, -70, 0, 99, 101,
+                           cursor_mhz=100, now=110)
+        # The front is missing. Only the ring at the second of four ridges
+        # remains, halfway along the 16-cell (32 subcolumn) depth axis.
+        self.assertEqual(point.call_count, 1)
+        self.assertTrue(point.call_args.kwargs["ring"])
+        self.assertEqual(point.call_args.args[1][0], 42 * 2 + 16)
+
     def test_native_lines_connect_between_samples_without_bridging_missing_bins(self):
         pixels = _Pixels(12, 12, (10, 22))
         _trace(pixels, [-60, -50, -40, -30, np.nan, np.nan, np.nan,

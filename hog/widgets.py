@@ -83,7 +83,7 @@ def _resample_rows(clean, width):
     return out
 
 
-def _pixel_runs(values, width):
+def pixel_runs(values, width):
     """Yield the same finite runs and bin centres for a trace and its history."""
     if not len(values):
         return
@@ -127,7 +127,7 @@ def _pixel_trace(raster, values, lo_db, span, color, stroke, *, fill=False):
         rows = np.arange(height)[:, None]
         heat = heat_scale(height)
     segments = []
-    for left, right, xs, samples in _pixel_runs(values, width):
+    for left, right, xs, samples in pixel_runs(values, width):
         ys = .5 + (1 - np.clip((samples - lo_db) / span, 0, 1)) * (height - 1)
         if fill:
             edge = np.interp(np.arange(left, right) + .5, xs, ys)
@@ -428,7 +428,7 @@ def _waterfall_row(width, source):
     """Cache by projected width and immutable bin values, independent of ring wrap."""
     row = np.full(width, np.nan)
     centres = np.arange(width) + .5
-    for left, right, xs, samples in _pixel_runs(np.frombuffer(source, dtype=float), width):
+    for left, right, xs, samples in pixel_runs(np.frombuffer(source, dtype=float), width):
         if len(samples) == 1:
             row[left:right] = samples[0]
         else:

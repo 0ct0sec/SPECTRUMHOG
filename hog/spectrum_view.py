@@ -4,17 +4,19 @@ from __future__ import annotations
 
 import math
 import time
+from functools import partial
 
 import numpy as np
 
 from . import graphics, measure, theme
-from .widgets import Waterfall, axis_ticks, fmt_delta, fmt_mhz, heat_scale, resample_max
+from .widgets import Waterfall, axis_ticks, fmt_delta, fmt_mhz, heat_scale, pixel_runs, resample_max
 
 _SUBCOLS, _SUBROWS = 2, 3
 _HISTORY_ROWS = 64
 _AGE_RESERVE = 5        # columns kept for the receding time axis labels
 _AGE_LABEL_MIN_W = 59   # narrower plots keep every column for the traces
 _FADE = 0.58            # how far a ridge dims at the back of the history
+_SHADOWS = 12           # muted face colours below the older ridges
 
 
 def draw_peak(scr, data, f0, f1, measurement, unit, width):
@@ -130,18 +132,28 @@ class _Pixels:
         if cell_px:
             self.sx, self.sy = cell_px[0] / _SUBCOLS, cell_px[1] / _SUBROWS
             self.stroke = max(1.5, cell_px[0] * .15)
-            # 29 inks at eight coverage steps leave space for the front
-            # trace's 16 fill bands in an indexed (255-colour) image.
+            # Leave room for the same 48 fill colours as the flat trace.
             strokes = graphics.shades((*theme.TRACE_LUT, theme.TRACE, theme.PEAK,
-                                       theme.GRID, theme.CURSOR, theme.REFERENCE), steps=8)
-            palette = strokes + tuple(theme.WATERFALL[round(i * (len(theme.WATERFALL) - 1) / 15)]
-                                      for i in range(16))
+                                       theme.GRID, theme.CURSOR, theme.REFERENCE, theme.YELLOW), steps=6)
+            shadows = graphics.shades((theme.GRID,), steps=_SHADOWS)
+            palette = strokes + tuple(theme.WATERFALL) + shadows + (theme.BG,)
             self.fill_start = len(strokes) + 1
+            self.shadow_start = self.fill_start + len(theme.WATERFALL)
             self.raster = graphics.Raster(width // _SUBCOLS * cell_px[0],
                                           height // _SUBROWS * cell_px[1], palette)
 
     def _native(self, x, y):
         return (x + .5) * self.sx, (y + .5) * self.sy
+
+    def guide(self, left, columns, fraction, paint):
+        """Use the precise frequency in pixels and the axis glyph in text."""
+        if self.raster is None:
+            paint(self, left + round(fraction * (columns - 1)) * _SUBCOLS)
+            return
+        # If Sixel is refused, place the whole guide again at text resolution.
+        start = len(self._fallback)
+        paint(self, left + fraction * columns * _SUBCOLS - .5)
+        self._fallback[start:] = [(_Pixels.guide, (left, columns, fraction, paint))]
 
     def dot(self, x, y, color, priority=False):
         if self.raster is not None:
@@ -159,10 +171,33 @@ class _Pixels:
             elif self.priority:
                 self.priority.discard((x, y))
 
+    def cursor_point(self, point, ring=False):
+        """Pick out the front reading and the strongest ridge along the slice."""
+        if self.raster is None:
+            self.dot(*point, theme.CURSOR, priority=True)
+            return
+        self._fallback.append((_Pixels.cursor_point, (point, ring)))
+        centre = self._native(*point)
+        size = max(6, self.stroke * 4)
+        self.raster.dot(*centre, theme.BG, width=size + 3)
+        self.raster.dot(*centre, theme.CURSOR, width=size)
+        if ring:
+            self.raster.dot(*centre, theme.BG, width=size * .5)
+
     def line(self, x0, y0, x1, y1, color, priority=False):
         """Draw a segment; `priority` ink wins its glyph cell over brighter traces."""
         if self.raster is not None:
-            self.raster.line(*self._native(x0, y0), *self._native(x1, y1), color, width=self.stroke)
+            ax, ay = self._native(x0, y0)
+            bx, by = self._native(x1, y1)
+            # The raster samples a whole bounding box. Keep the long
+            # diagonals on the ground plane in a narrow strip instead.
+            parts = math.ceil(min(abs(bx - ax), abs(by - ay)) / 16)
+            if parts > 1:
+                points = [(ax + (bx - ax) * i / parts, ay + (by - ay) * i / parts)
+                          for i in range(parts + 1)]
+                self.raster.lines([(*a, *b, color) for a, b in zip(points, points[1:])], width=self.stroke)
+            else:
+                self.raster.line(ax, ay, bx, by, color, width=self.stroke)
             self._fallback.append((_Pixels.line, (x0, y0, x1, y1, color, priority)))
             return
         self._line(x0, y0, x1, y1, color, priority)
@@ -191,8 +226,6 @@ class _Pixels:
             self._fallback.append((_Pixels._segments, (segments, priority, baseline, fill_height)))
             native = [(*self._native(x0, y0), *self._native(x1, y1), color)
                       for x0, y0, x1, y1, color in segments]
-            if baseline is not None:
-                self._clear_ridge(native, baseline, fill_height)
             self.raster.lines(native, width=self.stroke)
             return
         if baseline is not None:
@@ -201,46 +234,57 @@ class _Pixels:
                 last = len(theme.WATERFALL) - 1
                 fill = [theme.WATERFALL[round(min(1, (baseline - row) / fill_height) * last)]
                         for row in range(baseline + 1)]
-            for x0, y0, x1, y1, _ in segments:
-                self.clear_under(x0, y0, x1, y1, baseline, fill)
+            # Text ridges have exactly one sample per subcolumn.
+            for _, _, xx, yy, _ in segments:
+                self.clear_under(xx, yy, xx, yy, baseline, fill)
         for segment in segments:
             self._line(*segment, priority)
 
-    def _clear_ridge(self, segments, baseline, fill_height=None):
-        """Occlude older rows, filling only under the front ridge."""
+    def ridge(self, values, left, baseline, width, lift, lo_db, span, fade, color, occlude, fill):
+        """Resolve the same bin centres and gaps as the native flat trace."""
+        # If the terminal refuses the image, resample the source for sextants.
+        # Replaying pixel vertices into cells would discard narrow peaks.
+        fallback = partial(_trace, fade=fade, color=color, occlude=occlude, fill=fill)
+        self._fallback.append((fallback, (values, left, baseline, width, lift, lo_db, span)))
+        origin = round(left * self.sx)
+        base = self._native(0, baseline)[1]
+        height = lift * self.sy
         levels = self.raster.levels
-        ax, ay, bx, by = np.asarray([s[:4] for s in segments]).T
-        # A lone sample conceals one full sample width. Connected segments
-        # cover the pixel centres between their two endpoints.
-        dots = ax == bx
-        ax[dots] -= self.sx / 2
-        bx[dots] += self.sx / 2
-        left = np.maximum(0, np.ceil(ax - .5).astype(int))
-        right = np.minimum(levels.shape[1], np.floor(bx - .5).astype(int) + 1)
-        widths = np.maximum(0, right - left)
-        owner = np.repeat(np.arange(len(widths)), widths)
-        columns = np.arange(len(owner)) + np.repeat(left - (widths.cumsum() - widths), widths)
-        fraction = (columns + .5 - ax[owner]) / (bx - ax)[owner]
-        tops = np.floor(ay[owner] + fraction * (by - ay)[owner] - .5).astype(int) + 1
-        bottom = min(len(levels), math.ceil(self._native(0, baseline)[1]) + 1)
-        if bottom <= 0:
-            return
-        # Shared columns are cleared down from the higher of the two edges.
-        edge = np.full(levels.shape[1], bottom)
-        np.minimum.at(edge, columns, tops)
-        rows = np.arange(bottom)[:, None]
-        fill = 0
-        if fill_height:
-            fraction = (self._native(0, baseline)[1] - rows - .5) / (fill_height * self.sy)
-            fill = self.fill_start + np.rint(np.clip(fraction, 0, 1) * 15).astype(np.uint8)
-        np.copyto(levels[:bottom], fill, where=rows >= edge)
+        top, bottom = max(0, math.floor(base - height)), min(len(levels), math.ceil(base))
+        rows = np.arange(top, bottom)[:, None] + .5
+        under = 0
+        fraction = np.clip((base - rows) / height, 0, 1)
+        if fill:
+            under = self.fill_start + (fraction * (len(theme.WATERFALL) - 1)).astype(np.uint8)
+        elif fade < 1:
+            # A quiet wash separates the faces. Only the front encodes dB
+            # with the full waterfall palette.
+            under = self.shadow_start + ((.15 + .6 * fraction) * fade * _SHADOWS).astype(np.uint8)
+        stroke = max(1, self.stroke * .65) if not occlude else self.stroke
+        inks = [color] if color else [tuple(round(c * fade) for c in ink) for ink in theme.TRACE_LUT]
+        segments = []
+        for start, stop, xs, samples in pixel_runs(values, round(width * self.sx)):
+            start, stop = origin + start, origin + stop
+            # Keep rounded caps inside the run, even beside a one-pixel
+            # gap. Interpolate the fill to those same vertices.
+            inset = min(stroke, stop - start) / 2
+            xs = np.clip(origin + xs, start + inset, stop - inset)
+            fractions = _levels(samples, lo_db, span)
+            ys = base - fractions * height
+            if occlude:
+                # Only paint beneath finite runs, including lone samples.
+                edge = np.interp(np.arange(start, stop) + .5, xs, ys)
+                np.copyto(levels[top:bottom, start:stop], under, where=rows >= edge)
+            colors = [inks[i] for i in np.rint(fractions * (len(inks) - 1)).astype(int)]
+            if stop - start < stroke:
+                levels[int(ys[0]), start:stop] = self.raster._ramp(colors[0])[0][-1]
+                continue
+            points = [(start + inset, ys[0]), *zip(xs, ys), (stop - inset, ys[-1])]
+            segments.extend((*a, *b, ink) for a, b, ink in zip(points, points[1:], [*colors, colors[-1]]))
+        self.raster.lines(segments, width=stroke)
 
     def clear_under(self, x0, y0, x1, y1, baseline, fill=None):
         """Hide older ridges beneath this segment, preserving missing bins."""
-        if self.raster is not None:
-            self._fallback.append((_Pixels.clear_under, (x0, y0, x1, y1, baseline)))
-            self._clear_ridge([(*self._native(x0, y0), *self._native(x1, y1))], baseline)
-            return
         for xx in range(max(0, round(x0)), min(self.width, round(x1) + 1)):
             fraction = (xx - x0) / (x1 - x0) if x1 != x0 else 0
             top = round(y0 + fraction * (y1 - y0)) + 1
@@ -251,11 +295,17 @@ class _Pixels:
     def draw(self, scr, x, y, hidden=()):
         hidden = set(hidden)
         if self.raster is not None:
-            for top in range(0, self.height, _SUBROWS):
-                for left in range(0, self.width, _SUBCOLS):
-                    col, row = left // _SUBCOLS, top // _SUBROWS
-                    if (col, row) not in hidden:
-                        scr.cell(x + col, y + row, " ", theme.BG, theme.BG, False)
+            # Clear whole runs between labels instead of touching every cell.
+            width = self.width // _SUBCOLS
+            holes = {}
+            for col, row in hidden:
+                holes.setdefault(row, []).append(col)
+            for row in range(self.height // _SUBROWS):
+                start = 0
+                for stop in [*sorted(holes.get(row, ())), width]:
+                    if start < stop:
+                        scr.fill(x + start, y + row, stop - start, 1, fg=theme.BG, bg=theme.BG)
+                    start = stop + 1
             if self.raster.draw(scr, x, y, self.cell_px, hidden):
                 return
             # A sixel touching the scrolling row is refused. Only then
@@ -281,7 +331,18 @@ class _Pixels:
                             first = (xx, yy) in self.priority
                             if (first, sum(color)) > (annotated, sum(ink)):
                                 ink, annotated = color, first
-                scr.cell(x + col, y + row, graphics.sextant(mask), ink, theme.BG, False)
+                bg = theme.BG
+                if mask == 63 and (annotated or ink == theme.TRACE):
+                    # In a full cell the background can carry the fill.
+                    # Reserve the foreground for the cursor or live edge.
+                    mask = 0
+                    for i in range(6):
+                        color = self.rows[top + i // 2][left + i % 2]
+                        if color == ink:
+                            mask |= 1 << i
+                        elif bg == theme.BG or sum(color) < sum(bg):
+                            bg = color
+                scr.cell(x + col, y + row, graphics.sextant(mask), ink, bg, False)
 
 
 def age_text(seconds):
@@ -323,11 +384,11 @@ def cursor_history(history, fraction, now=None, rows=_HISTORY_ROWS):
 
 
 def heading(width, mode, data, f0, f1, cursor, digits, *, peak=None, reference=None, history=None, now=None):
-    """Fit whole cursor readings beside the waterfall or isometric title."""
+    """Return the title, cursor reading and any history maximum for the caption."""
     isometric = history is not None
     title = " ISOMETRIC | %s | V flat " % mode if isometric else " WATERFALL "
     if data is None or not len(data) or not (math.isfinite(f1 - f0) and f1 > f0):
-        return title, ""
+        return title, "", ""
 
     frequency = fmt_mhz(cursor, max(1, digits))
     level = "outside"
@@ -355,7 +416,7 @@ def heading(width, mode, data, f0, f1, cursor, digits, *, peak=None, reference=N
         if isometric:
             held = cursor_history(history, fraction, now)
             if held is not None:
-                past = "  history max %+.0f dB %s ago" % (held[0], age_text(held[1]))
+                past = "history max %+.0f dB %s ago" % (held[0], age_text(held[1]))
 
     # The frequency already appears on the main bar. Preserve the level
     # and an active delta before repeating it or showing optional maxima.
@@ -365,16 +426,18 @@ def heading(width, mode, data, f0, f1, cursor, digits, *, peak=None, reference=N
         titles = (title, " ISOMETRIC | %s " % mode, " ISOMETRIC ") if delta else (title,)
     else:
         titles = (" WATERFALL  %g-%g MHz " % (f0, f1), title)
-    if past and len(title) + len(full) + len(past) + 2 <= width:
-        return title, full + past
+    if past:
+        combined = full + "  " + past
+        if len(title) + len(combined) + 2 <= width:
+            return title, combined, ""
     for text in (full, reading + delta, level + delta, compact, reading, level):
         if not text:
             continue
         for label in titles:
             # Each label already ends with a space. Keep the final cell free.
             if len(label) + len(text) + 1 <= width:
-                return label, text
-    return title, ""
+                return label, text, past
+    return title, "", ""
 
 
 def _levels(values, lo_db, span):
@@ -389,6 +452,12 @@ def _fade(distance):
 
 def _trace(pixels, values, left, baseline, width, lift, lo_db, span, *, fade=1.0,
            color=None, occlude=True, fill=False):
+    if pixels.raster is not None:
+        pixels.ridge(values, left, baseline, width, lift, lo_db, span, fade, color, occlude, fill)
+        return
+    # Round the shift once. Rounding each x separately at a half-pixel
+    # offset would send alternating samples to the same even column.
+    left = round(left)
     values = resample_max(np.asarray(values, dtype=float), width)
     # The remaining work is scalar geometry; Python floats avoid dispatching
     # NumPy scalar operations for every segment and every covered pixel.
@@ -404,7 +473,7 @@ def _trace(pixels, values, left, baseline, width, lift, lo_db, span, *, fade=1.0
 
 def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
                    cursor_mhz=None, peak=None, markers=(), marks=(), frequency_digits=0, now=None,
-                   reference_mhz=None):
+                   reference_mhz=None, caption_readout="", trigger_db=None):
     """Draw a live front trace and recent max-held acquisition rows behind it.
 
     History depth is row order, not a uniform time scale: each depth line of
@@ -451,14 +520,22 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
     depth = max(3, round(graph_height * 0.45))
     lift = max(2, baseline - depth - 1)
     left, right = front * 2, (front + columns - 1) * 2
+    width = columns * _SUBCOLS
     fraction = None
     if valid_span and cursor_mhz is not None and math.isfinite(cursor_mhz) and f0 <= cursor_mhz <= f1:
         fraction = (cursor_mhz - f0) / (f1 - f0)
 
-    # The ground plane gives the unshifted front edge and the receding time axis.
-    for step in (0, 0.25, 0.5, 0.75, 1):
-        gx = left + (right - left) * step
-        pixels.line(gx, baseline, gx + shift * 2, baseline - depth, theme.GRID)
+    # Follow the labelled MHz divisions back through the ground plane.
+    decimals, frequencies = axis_ticks(f0, f1, max(2, columns // 14))
+    divisions = [(freq - f0) / (f1 - f0) for freq in frequencies]
+
+    def depth_line(canvas, gx):
+        canvas.line(gx, baseline, gx + shift * 2, baseline - depth, theme.GRID)
+
+    pixels.guide(left, columns, 0, depth_line)
+    for division in divisions:
+        if 0 < division < 1:
+            pixels.guide(left, columns, division, depth_line)
 
     count = min(history.count, _HISTORY_ROWS)
     # Keep ridge density tied to terminal rows, including on pixel terminals.
@@ -493,56 +570,81 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
         pixels.line(left + shift * 2 * distance, baseline - depth * distance,
                     right + shift * 2 * distance, baseline - depth * distance, theme.GRID)
     slice_levels = []
-    for start, stop in reversed(list(zip(edges[:-1], edges[1:]))):
-        rows = [history.row_at(age) for age in range(int(start), int(stop))]
-        rows = [row for row in rows if row is not None]
-        if not rows:
-            continue
-        samples = np.asarray(rows, dtype=float)
-        row = np.fmax.reduce(np.where(np.isfinite(samples), samples, np.nan), axis=0)
-        distance = int(stop) / count
-        _trace(pixels, row, left + shift * 2 * distance,
-               baseline - depth * distance, (columns - 1) * 2 + 1, lift,
-               lo_db, span, fade=_fade(distance))
-        if fraction is not None and len(row):
-            slice_levels.append((distance, float(row[source_bin(len(row), fraction)])))
-    _trace(pixels, values, left, baseline, (columns - 1) * 2 + 1, lift, lo_db, span,
-           color=theme.TRACE, fill=True)
+    if count:
+        # latest() copies the visible part of the ring, newest first.
+        samples, _ = history.latest(count)
+        samples[~np.isfinite(samples)] = np.nan
+        ridges = np.fmax.reduceat(samples, edges[:-1], axis=0)
+        for i in reversed(range(layers)):
+            row = ridges[i]
+            distance = int(edges[i + 1]) / count
+            _trace(pixels, row, left + shift * 2 * distance,
+                   baseline - depth * distance, width, lift,
+                   lo_db, span, fade=_fade(distance))
+            if fraction is not None and len(row):
+                slice_levels.append((distance, float(row[source_bin(len(row), fraction)])))
+    # Keep the live outline in front wherever it meets the held peak.
     if peak is not None:
-        _trace(pixels, peak, left, baseline, (columns - 1) * 2 + 1, lift, lo_db, span,
+        _trace(pixels, peak, left, baseline, width, lift, lo_db, span,
                color=theme.PEAK, occlude=False)
+    _trace(pixels, values, left, baseline, width, lift, lo_db, span,
+           color=theme.TRACE, fill=True)
+    # Keep the receding edge unbroken beside the shaded faces.
+    pixels.guide(left, columns, 1, depth_line)
     for distance, _, _, column in age_labels:
         # Nearer ridges hide most of a depth line; a stub from the plot's
         # right edge to the label keeps a tick beside each age. It follows
         # the ridges so the ridge on its line does not occlude its start.
         line_y = baseline - depth * distance
         pixels.line(right + shift * 2 * distance, line_y, column * _SUBCOLS - 1, line_y, theme.GRID)
+
+    trigger_y = None
+    if trigger_db is not None and lo_db <= trigger_db <= hi_db:
+        trigger_y = baseline - (trigger_db - lo_db) / span * lift
+        # A dashed threshold belongs to the front trace only. Draw the
+        # cursor and reference over it where the guides cross.
+        for col in range(left, right, 4):
+            pixels.line(col, trigger_y, col + 1, trigger_y, theme.YELLOW)
+
     reference = None
     if (valid_span and reference_mhz is not None and math.isfinite(reference_mhz)
             and f0 <= reference_mhz <= f1 and len(values)):
         # The delta reference stands on the front plane only; its level is
         # read from the live trace, like the cursor's front level.
         reference = (reference_mhz - f0) / (f1 - f0)
-        reference_x = left + round(reference * (columns - 1)) * 2
         level = float(values[source_bin(len(values), reference)])
         if math.isfinite(level):
-            pixels.line(reference_x, baseline, reference_x,
-                        baseline - float(_levels(level, lo_db, span)) * lift, theme.REFERENCE, priority=True)
-    if fraction is not None:
+            reference_y = baseline - float(_levels(level, lo_db, span)) * lift
+
+            def reference_line(canvas, xx):
+                canvas.line(xx, baseline, xx, reference_y, theme.REFERENCE, priority=True)
+
+            pixels.guide(left, columns, reference, reference_line)
+
+    def cursor_slice(canvas, cursor_x):
         # The cursor drops to its level on the front plane, then slices back
         # through the ridges at its source bin: the same bin as the readout,
         # not the column maximum the ridges display. Missing bins break it.
-        cursor_x = left + round(fraction * (columns - 1)) * 2
         front_level = float(values[source_bin(len(values), fraction)]) if len(values) else math.nan
         points, colors = [], []
+        best, highest = None, -math.inf
         for distance, level in [(0.0, front_level), *reversed(slice_levels)]:
             points.append((cursor_x + shift * 2 * distance,
                            baseline - depth * distance - float(_levels(level, lo_db, span)) * lift)
                           if math.isfinite(level) else None)
-            colors.append(tuple(round(channel * _fade(distance)) for channel in theme.CURSOR))
+            colors.append(tuple(round(channel * _fade(distance * .6)) for channel in theme.CURSOR))
+            if distance and math.isfinite(level) and level > highest:
+                best, highest = points[-1], level
         if points[0] is not None:
-            pixels.line(cursor_x, baseline, cursor_x, points[0][1], theme.CURSOR, priority=True)
-        pixels.trace(points, colors, priority=True)
+            canvas.line(cursor_x, baseline, cursor_x, points[0][1], theme.CURSOR, priority=True)
+        canvas.trace(points, colors, priority=True)
+        if best is not None:
+            canvas.cursor_point(best, ring=True)
+        if points[0] is not None:
+            canvas.cursor_point(points[0])
+
+    if fraction is not None:
+        pixels.guide(left, columns, fraction, cursor_slice)
     pixels.line(left - 2, baseline, left - 2, baseline - lift, theme.GRID)
     for step in (0, 0.5, 1):
         level_y = baseline - lift * step
@@ -559,14 +661,23 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
     mid_row = 1 + round(baseline - lift * 0.5) // _SUBROWS
     if hi_row < mid_row < lo_row:
         label(0, mid_row, db_label((lo_db + hi_db) / 2))
+    if trigger_y is not None:
+        label(0, 1 + round(trigger_y) // _SUBROWS, "%+4d ▶" % trigger_db, theme.YELLOW, True)
     if count:
         newest = history.age_at(0, now)
         oldest = history.age_at(count - 1, now)
         caption = "history %.1f-%.1fs ago" % (newest, oldest)
     else:
         caption = "history: waiting"
-    if w >= 70:
-        caption += " / older rows recede"
+    # Keep both ends of the time range and only add a complete reading.
+    end = w - 1
+    if caption_readout and front + len(caption) + 2 + len(caption_readout) <= end:
+        end -= len(caption_readout)
+        label(end, 0, caption_readout, theme.VALUE)
+    if count > layers:
+        grouping = "  %d rows → %d ridges" % (count, layers)
+        if front + len(caption) + len(grouping) + 2 <= end:
+            caption += grouping
     label(front, 0, caption, theme.CYAN)
     for _, top, text, column in age_labels:
         label(column, top, text, theme.DIM)
@@ -580,10 +691,9 @@ def draw_isometric(scr, x, y, w, h, values, history, lo_db, hi_db, f0, f1, *,
         scr.cell(x + front + columns, axis_y, "─", theme.GRID)
         label(front + columns + 1, h - 2, "now", theme.DIM)
     if valid_span:
-        decimals, ticks = axis_ticks(f0, f1, 3 if columns >= 40 else 2)
         previous_end = -1
-        for frequency in ticks:
-            offset = round((frequency - f0) / (f1 - f0) * (columns - 1))
+        for frequency, division in zip(frequencies, divisions):
+            offset = round(division * (columns - 1))
             text = fmt_mhz(frequency, decimals).removesuffix(" MHz")
             pos = max(front, min(front + offset - len(text) // 2, front + columns - len(text)))
             scr.cell(x + front + offset, axis_y, "┼", theme.GRID)

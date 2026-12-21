@@ -3084,6 +3084,9 @@ class App(WorkspaceViews):
             self._plot = (x + 6, y, plot_w, h, f0, f1)
         pk = peak if peak_hold else None
         reference = self._reference_mhz
+        label, readout, caption_readout = spectrum_view.heading(
+            inner_width, mode, data, f0, f1, cursor, profile.frequency_digits, peak=pk,
+            reference=reference, history=history if isometric else None, now=now)
         if data is None:
             msg = waiting or ("waiting for the radio..." if connected else (err or "connecting to the radio..."))
             message_y, message_h = (y + 1, h - 1) if isometric else (y, spec_h)
@@ -3126,16 +3129,13 @@ class App(WorkspaceViews):
                     cursor_mhz=cursor, peak=pk, markers=[*carrier_markers, *markers],
                     marks=[p.mhz for p in self.signals[:measure.AXIS_MARKS]],
                     frequency_digits=profile.frequency_digits, now=now,
-                    reference_mhz=reference)
+                    reference_mhz=reference, caption_readout=caption_readout, trigger_db=trigger_db)
             else:
                 widgets.draw_spectrum(scr, x, y, w, h, data, lo, hi, f0, f1, pk, cursor, markers,
                                       marks=[p.mhz for p in self.signals[:measure.AXIS_MARKS]],
                                       frequency_digits=profile.frequency_digits,
                                       priority_markers=carrier_markers, reference_mhz=reference, trigger_db=trigger_db,
                                       history_height=wf_h + 1, outline=True)
-        label, readout = spectrum_view.heading(
-            inner_width, mode, data, f0, f1, cursor, profile.frequency_digits, peak=pk,
-            reference=reference, history=history if isometric else None, now=now)
         heading_y = y if isometric else wf_y - 1
         if not isometric:
             scr.fill(x, heading_y, inner_width, 1, bg=theme.MENU_BG)

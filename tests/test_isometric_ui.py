@@ -205,24 +205,38 @@ class IsometricUITests(unittest.TestCase):
         self.assertEqual(app.wf.count, 2)
         with patch("hog.app.time.monotonic", return_value=101):
             app.draw()
-        header = app.scr.dump_text().splitlines()[2]
+        maximum = "history max -30 dB 1.0s ago"
+        header, caption = app.scr.dump_text().splitlines()[2:4]
         self.assertIn("98 MHz -65 dB", header)
-        self.assertIn("history max -30 dB 1.0s ago", header)
-        # A short header keeps the live readout and drops the history first.
-        app.scr.resize((60, 16))
-        with patch("hog.app.time.monotonic", return_value=101):
-            app.draw()
-        header = app.scr.dump_text().splitlines()[2]
-        self.assertIn("98 MHz -65 dB", header)
-        self.assertNotIn("history max", header)
+        self.assertIn(maximum, header)
+        self.assertNotIn("history max", caption)
+        # A shorter header keeps its live readings. The maximum moves down
+        # if the caption can still show both ends of the history.
+        for size in ((80, 24), (60, 16), (40, 12)):
+            app.scr.resize(size)
+            for reference in (None, 97.8):
+                with self.subTest(size=size, reference=reference):
+                    app._reference_mhz = reference
+                    with patch("hog.app.time.monotonic", return_value=101):
+                        app.draw()
+                    header, caption = app.scr.dump_text().splitlines()[2:4]
+                    self.assertIn("-65 dB", header)
+                    if reference is not None:
+                        self.assertIn("Δ +200 kHz +0 dB", header)
+                    self.assertNotIn("history max", header)
+                    self.assertIn("history 0.5-1.0s ago", caption)
+                    if size[0] >= 60:
+                        self.assertIn("98 MHz -65 dB  pk -30", header)
+                        self.assertTrue(caption.endswith(maximum + " ║"), caption)
+                    else:
+                        self.assertEqual(caption.strip("║ "), "dB    history 0.5-1.0s ago")
         # Clearing history clears the readout; the live level remains.
         app.scr.resize((124, 27))
         app.handle_key("x")
         app.engine._drain_cmds()
         with patch("hog.app.time.monotonic", return_value=101):
             app.draw()
-        header = app.scr.dump_text().splitlines()[2]
-        self.assertNotIn("history max", header)
+        self.assertNotIn("history max", app.scr.dump_text())
 
     def test_detected_signals_mark_the_isometric_axis(self):
         app = self.app()

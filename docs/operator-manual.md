@@ -1259,8 +1259,9 @@ Press `3` for LIVE, then `!` or use F7 and search for `trigger`.
    Up/Down move 1 dB, PgUp/PgDn move 10 dB, and Home measures that
    starting point again. Esc discards your edits.
 2. Enter arms the trigger and resumes reception. Look for `ARMED` and the
-   threshold in the title. In the flat view a dashed line marks that level
-   whenever it's on the scale. Press `!` then `x` to disarm.
+   threshold in the title. A dashed line marks that level whenever it's on
+   the scale. In isometric view the line crosses the front trace.
+   Press `!` then `x` to disarm.
 3. The first new spectrum with a bin at or above the threshold freezes the
    trace. `TRIGGERED` stays in the title. The peak readout and event log show
    the strongest bin's centre and level. Space resumes without rearming.
@@ -1378,27 +1379,32 @@ On a narrow screen, both views keep the cursor level or the word
 takes priority over the held peak and the repeated frequency. Widen
 the terminal to see the span and additional readings together.
 
-Press uppercase `V` to switch between the flat spectrum/waterfall and an
-isometric spectrum history. The display names the active view and receiver
-mode; switching views keeps tuning, acquisition and audio running. Frequency
-runs across the front axis, level rises vertically, and older spectra recede
-into the background. A time axis along the receding right edge labels each
-depth line with the age of the row drawn there, from `now` at the front axis
-to the oldest visible row at the back; the caption gives the newest and oldest
-ages. The cursor drops a line to its level on the front trace and slices back
-through the history at its source bin, and the heading reports the strongest
-level that history holds at the cursor and how long ago it was acquired.
-Detected signals mark the front axis with diamonds where no label sits.
-History uses the waterfall's acquired, max-held rows.
-Compact isometric ridges combine neighboring rows with max-hold so brief
-signals survive reducing the number of visible ridges. Depth follows row order,
-and age labels continue to advance while paused without adding samples.
-Resizing preserves the original history bins and acquisition times, including
-while a compact audio layout hides the plot. The cursor reads its source
-bin. The flat trace and the front isometric ridge both use the waterfall
-colour scale. The older ridges fade with distance. Terminals without
-pixel graphics use eighth blocks for the flat trace and sextant blocks
-for the ridges. Each bar keeps the strongest bin in its column.
+Press uppercase `V` to switch views. Tuning, acquisition and audio keep
+running. Frequency runs across the front axis and level rises vertically.
+Diamonds mark detected signals where no label sits. The filled front ridge
+uses the waterfall colour scale. Its outline stays visible where the
+thinner peak-hold line meets it.
+
+**Follow one frequency.** In Sixel, the solid dot marks the cursor reading
+on the front trace. Follow the line back to the ring for the strongest
+reading at that frequency in the displayed history. Read its level and age
+beside `history max` in the title or, when space is tight, beside the
+history ages. At 40 columns the ages take priority. The cursor follows
+one source bin even if a louder neighbour shares its screen column.
+Missing readings break the line.
+
+**Read the right edge.** Older ridges fade into the distance. The caption
+gives the newest and oldest ages. If you see `64 rows → 10 ridges`, each
+ridge keeps the strongest reading in each bin across a group of consecutive
+waterfall rows. A brief burst can survive the squeeze. The tick beside a
+ridge gives the age of its oldest row. The ring marks the group containing
+the maximum, so use `history max` for the age of the actual reading.
+
+Depth follows row order. Ages advance while paused without adding samples.
+Resizing preserves the original bins and acquisition times, including
+while a compact audio layout hides the plot. Terminals without pixel
+graphics use eighth blocks for the flat trace and sextant blocks for the
+ridges. Each bar keeps the strongest bin in its column.
 
 Click or drag the front frequency axis to tune. The wheel and keyboard
 also work. In either view, `w` toggles carrier candidates and `x` clears
@@ -4661,6 +4667,7 @@ without a saved theme. Preview WarHog without changing that choice.
 ./tools/check.py host test_theme.py
 ./tools/check.py host test_widgets.py
 ./tools/check.py host 'test_spectrum*.py'
+./tools/check.py host test_isometric_ui.py
 ./tools/check.py host test_graphics.py
 ./tools/check.py host test_sixel.py
 ./tools/check.py host test_ui_baseline.py
@@ -4693,8 +4700,11 @@ Check the cursor level and delta in both views while the marker notice
 is visible. Move the cursor one column to either side of the reference.
 Both `▲` and `△` should stay visible, including near the edge of the axis.
 Press `D` to clear the marker. At 124×27 check the colour scale,
-noise floor and bin width. Press `V` for the filled front ridge, then
-open the menu and press Esc. The menu should close even during a slow
+noise floor and bin width. Press `V` for the filled front ridge. In Foot,
+follow the solid cursor dot back to the ring. At 80×24 check that
+`history max` still fits with peak hold on. Arm an in-range trigger
+in LIVE and check that its dashed line stays on the front plane.
+Open the menu and press Esc. The menu should close even during a slow
 redraw. F10 exits. The theme tests cover saving and restarting separately.
 
 ### LIVE trigger and frozen trace checks
